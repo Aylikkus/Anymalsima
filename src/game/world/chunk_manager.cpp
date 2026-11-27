@@ -2279,13 +2279,17 @@ std::shared_ptr<const ChunkColumnInputs> ChunkManager::prepareColumns(
     return cache.data;
 }
 
-int ChunkManager::generatedSurfaceY(unsigned tileX, unsigned tileZ) {
+int ChunkManager::generatedSurfaceY(unsigned tileX, unsigned tileZ,
+                                    bool includeWaterCover) {
     tileX = unsigned(wrap().wrapTile(tileX));
     const Vec2u rc{tileX / TerrainTuning::RegionX,
                    tileZ / TerrainTuning::RegionZ};
-    return TerrainSampler(terrainNeighborhood(rc))
-        .sample(tileX, tileZ)
-        .surface_y;
+    const TerrainSampler sampler(terrainNeighborhood(rc));
+    const int ground = sampler.sample(tileX, tileZ).surface_y;
+    // Generated water can also carry a one-block snow cap over feature ice.
+    return includeWaterCover
+               ? std::max(ground, sampler.water(tileX, tileZ, ground).surfaceY)
+               : ground;
 }
 
 const TreeSet* ChunkManager::regionTrees(Vec2u region) {

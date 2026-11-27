@@ -187,6 +187,9 @@ set(world_cases
     surface_ice_projects_a_fractional_lid_and_distant_top
     surface_ice_regional_features_supply_deep_and_sea_ice
     surface_ice_feature_cover_projects_without_a_ledger_record
+    surface_ice_loads_under_one_metre
+    surface_ice_break_restores_only_the_contacted_patch
+    surface_ice_v12_records_restore_without_fractures
     climate_calendar_dates
     climate_year_curve_continuous
     climate_opposite_seasons_and_latitude

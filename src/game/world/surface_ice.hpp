@@ -7,7 +7,6 @@
 #include <memory>
 #include <optional>
 #include <set>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -118,10 +117,9 @@ class Simulation {
                        double dtDays, int centreX, int centreZ, int radius,
                        size_t budget = 4096,
                        const ManagedFn& featureManaged = {});
-    // Gives cold, still-unseeded water in one chunk column an initial lid
-    // from the current regional temperature. This is the broad footprint
-    // that keeps ice from appearing only beside the camera; the detailed
-    // update above refines it with local progress. Returns columns seeded.
+    bool breakPatch(Reservoirs& water, const Terrain& terrain, TilePos contact,
+                    double day);
+    void resetProgress(const SurfaceKey& key) { pendingProgress.erase(key); }
 
    private:
     // Sub-stage progress that has not crossed the persistence threshold yet.
@@ -135,6 +133,12 @@ class Simulation {
 // unequal and trigger a remesh.
 class IceCover {
    public:
+    struct Lid {
+        int32_t top = 0;  // millionths of a metre
+        float thickness = 0;
+        bool bedSupported = false;
+    };
+
     void rebuild(
         Reservoirs& water, const Terrain& terrain, uint8_t iceBlock,
         const std::set<std::pair<unsigned, unsigned>>* changed = nullptr,
@@ -145,19 +149,17 @@ class IceCover {
     }
     EnvironmentCell cellAt(TilePos pos) const;
     int iceTop(int x, int z) const;
-    // Debug/step-19 removal: cut one ice cell and remember the opening so a
-    // regional rebuild does not immediately fill it again. Cuts are
-    // session-local until step 20 owns their persistence.
-    bool cut(TilePos pos);
+    std::optional<TilePos> contactAt(int x, int z, Vec2 local,
+                                     float feet) const;
+    // Generated solid ice is removed by the ordinary block-edit path.
     void cutColumn(int x, int z);
     const std::set<std::pair<int, int>>& cutColumns() const {
         return cutColumns_;
     }
-    uint64_t cutRevision() const { return cutRevision_; }
     const std::vector<ChunkCoord>& changedChunks() const { return changed_; }
     uint64_t revision() const { return revision_; }
-    // Ice tops in millionths of a metre for the distant height field.
-    const std::map<std::pair<int, int>, int32_t>& tops() const { return tops_; }
+    const Lid* lidAt(int x, int z) const;
+    const auto& lids() const { return lids_; }
     void fillTops(unsigned chunkX, unsigned chunkZ,
                   std::map<std::pair<int, int>, int32_t>& out) const;
     size_t cellCount() const;
@@ -166,11 +168,9 @@ class IceCover {
     std::shared_ptr<const EnvironmentMap> environment_ =
         std::make_shared<const EnvironmentMap>();
     std::vector<ChunkCoord> changed_;
-    std::map<std::pair<int, int>, int32_t> tops_;
-    std::set<std::tuple<int, int, int>> holes_;
+    std::map<std::pair<int, int>, Lid> lids_;
     std::set<std::pair<int, int>> cutColumns_;
     uint64_t revision_ = 0;
-    uint64_t cutRevision_ = 0;
 };
 
 }  // namespace surface_ice

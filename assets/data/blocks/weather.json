@@ -67,6 +67,11 @@
         "name": "blocks.ice",
         "material": "materials.ice",
         "render_category": "Terrain Rock",
+        "ice_strength": {
+            "strength_kg_per_square_metre": 10000.0,
+            "light_probe_kg": 40.0,
+            "heavy_probe_kg": 250.0
+        },
         "properties": {
             "hardness": 1,
             "flammable": false,

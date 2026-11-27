@@ -1,6 +1,6 @@
 # Weather, temperature, snow and ice
 
-**Steps 01–19 complete · Step 20 pending.**
+**Steps 01–20 complete · Step 21 pending.**
 
 The first playable target is a snow-covered landing at the foot of a stone ramp. A light snowfall slides down the 45° face. When the standing depth on the landing reaches 5 cm, snow fills the bottom 5 cm of open space at the toe and the upper rock stays bare. The same tile can hold stone and snow. Later a builder can use that capability for stone and timber, and a lake can have a walkable ice lid with liquid below it.
 
@@ -31,7 +31,7 @@ Take the first pending step in order. Mark it **In progress**. Implement its del
 | 17 | Partial-cell water capacity and connectivity | Complete | |
 | 18 | Water–ice transfers, persistence and meltwater | Complete | |
 | 19 | Surface ice in still and flowing water | Complete | H · Frozen shore |
-| 20 | Load-bearing ice and local break-through | Pending | I · Thin ice |
+| 20 | Load-bearing ice and local break-through | Complete | I · Thin ice |
 | 21 | Migration, extended travel and performance | Pending | J · End-to-end |
 
 ## Starting points and ownership
@@ -213,7 +213,7 @@ Use prolonged subzero or positive local temperatures to drive phase progress. Sh
 
 ### 20. Break ice under a load
 
-Keep ice strength a separate gameplay rule reading thickness, support and applied load. Provide data-defined test thresholds and a grounded debug probe with selectable loads until actors supply their own. Break the contacted patch once, remove its support, and let the probe fall into the exposed liquid. Route the displaced ice through a documented budget policy; an acceptable V1 approximation is to credit the broken mass back to local liquid. Persist the opening and reset local growth progress so it refreezes over elapsed time.
+Keep ice strength a separate gameplay rule reading thickness, support and applied load. Only lids thinner than 1 m enter the load calculation. Provide data-defined test thresholds and a grounded debug probe with selectable loads until actors supply their own. Break the contacted patch once, remove its support, and let the probe fall into the exposed liquid. Route the displaced ice through a documented budget policy; an acceptable V1 approximation is to credit the broken mass back to local liquid. Persist the opening and reset local growth progress so it refreezes over elapsed time.
 
 **Playcheck I.** Put a light and a heavy load on matching thin lids, then the heavy load on thick ice. Break through near the shore and at a chunk edge. Inspect the fall, adjacent intact ice, and the saved hole; wait for refreezing. Confirm breakage and thaw cannot both credit the same ice.
 
@@ -2565,3 +2565,92 @@ The maintainer accepted the in-game result and marked step 19 complete.
 Snow on seasonal ice outside the generated ice features is recorded as a
 step 21 carry-over; it is to be fixed with the same partial-cell treatment
 as water in partially solid tiles.
+
+
+### Step 20 · 2026-11-28
+
+The grounded debug walker applies its selected static load to the one-square-metre
+patch beneath the centre of its feet. The load rule applies to floating lids
+strictly below 1 m. Frozen-through lids are supported by the bed. The probe
+rests on whole-block and deeper ice through normal solid collision.
+
+In `assets/data/blocks/weather.json`, the optional `ice_strength` object on
+`blocks.ice` sets `strength_kg_per_square_metre`, `light_probe_kg` and
+`heavy_probe_kg`. The load limit in kilograms is the strength coefficient
+times the square of the thickness in metres. The test values give a 10 cm
+lid a 100 kg limit. The selectable loads are 0, 40 and 250 kg. This is a
+local gameplay approximation with no stress propagation between patches.
+
+The water ledger returns the contacted patch's frozen water equivalent to
+its local cell or standing body, with overflow booked as disposal. River
+and legacy sea ice reverse their accounted supply input. A regional lid
+already has its liquid underneath, so breaking it only removes the
+projection. The same ledger transaction resets growth and records the
+fracture in `RSVR` v13. Reloads and regional refreshes preserve the opening.
+When the patch is in range of the local ice simulation at 1×, it can freeze
+from zero after enough cold time. The opening and any regrown lid take
+precedence over the regional projection. **Remove Piece** uses the same
+transaction for projected ice. Generated ice blocks use normal block edits.
+
+#### Playcheck I · Thin ice
+
+Use a disposable world, for example a new world with seed `2024`. Launch
+from the repository root:
+
+```bash
+ANYM_ICE_FIXTURE=1 ./build/src/app/app
+```
+
+1. Click **ICE FILL** and wait for **Ice test lids ready**. The basin starts
+   at world X/Z **4/13**. The debug panel gives its bottom water cell Y.
+   The deep compartment spans X 4–6 and Z 13–18. Its lids are at bottom
+   water Y + 4, with 10 cm lids at Z 13–16 and 1 m lids at Z 17–18. The
+   **ICE SITE** button revisits the basin without resetting it.
+2. Click **THIN SHORE** (X/Z 4/14). Cycle the probe to **40 kg** and enter
+   **Walk mode**. The lid should hold. Cycle to **250 kg**. The same patch
+   should break, and the probe should fall below the waterline. The
+   surrounding patches should still hold.
+3. Click **THICK ICE** (5/17) and enter **Walk mode** with **250 kg** still
+   selected. The 1 m lid should hold. Repeat at **THIN EDGE** (5/15).
+   The patch at Z 15 should open and the neighbouring lid at Z 16 should
+   remain in place across the chunk boundary.
+4. Exit to the menu and reload the same save with the fixture enabled.
+   Use **ICE SITE** to inspect the saved openings. For a closer look,
+   **THIN EDGE** moves the orbit target above the hole. Click **ICE COLD**
+   and then **WEATHER +6H** twice at 1×, waiting for the ice update between
+   jumps. The test temperature is −12 °C and each jump contributes up to
+   1.2 game hours to detailed ice. A 5 cm lid should reappear. Return the
+   load to 0 kg before stepping onto the new lid to inspect it.
+
+**ICE FILL** resets the basin. **ICE CLEAR** empties it. The fixture holds
+ice phase changes at 0 °C until **ICE COLD** is enabled.
+
+
+#### Execution checks
+
+```bash
+cmake --build build --target app world_logic_tests --parallel 4
+ctest --test-dir build --output-on-failure --no-tests=error -j 6
+cmake --build build/tests-san-clang --target world_logic_tests --parallel 6
+ASAN_OPTIONS=detect_leaks=0 UBSAN_OPTIONS=halt_on_error=1 \
+  ctest --test-dir build/tests-san-clang -R 'surface_ice_|hydrology_water_phase' \
+  --output-on-failure --no-tests=error -j 4
+```
+
+The Release app built and all 524 CTest cases passed, including 519
+gameplay cases. The deterministic headless fixture uses matching 10 cm
+lids at X 15 and 16, waterline Y 9 and Z 4. It checks grounded probe
+contact and fall, adjacent ice across the chunk boundary, conserved
+water, and rejection of a repeated break or thaw credit. The seasonal
+fixture checks reload and elapsed-time regrowth. The load cases cover
+bed support and 0.999 m, 1 m and thicker lids. A v12 payload restores as
+intact ice.
+
+All 12 focused cases passed under ASan/UBSan. LeakSanitizer could not
+inspect processes in the sandbox, so leak detection was disabled for the
+pass.
+
+#### Maintainer sign-off · 2026-11-28
+
+The maintainer confirmed in-game ice break-through and verified that the
+opening persisted after reloading the save. Playcheck I is complete.

@@ -355,7 +355,8 @@ class ChunkManager {
     int getColumnTopY(unsigned cx, unsigned cz) const;
     int getStructureTopY(unsigned cx, unsigned cz) const;
     void raiseColumnTopY(unsigned cx, unsigned cz, int worldY);
-    int generatedSurfaceY(unsigned tileX, unsigned tileZ);
+    int generatedSurfaceY(unsigned tileX, unsigned tileZ,
+                          bool includeWaterCover = false);
     size_t cachedColumnInputs() const { return columnInputs.size(); }
     // Uploads finished meshes. Call on the main thread before drawing. Kept
     // inline: the headless test library does not link bgfx.

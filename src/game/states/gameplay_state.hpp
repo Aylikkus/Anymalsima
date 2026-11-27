@@ -134,10 +134,11 @@ class GameplayState : public IGameState {
     std::unique_ptr<surface_ice::Regional> iceRegional;
     uint64_t iceRegionalRevision = UINT64_MAX;
     uint8_t iceId = 0;
+    std::optional<IceStrength> iceStrength;
+    float iceProbeLoadKg = 0.f;
     double iceUpdateSeconds = 0;
     double lastIceDay = 0;
     std::set<snow::ChunkColumn> iceDirtyColumns;
-    bool iceFullRebuild = false;
     bool iceSurfaceAll = false;
     std::optional<TilePos> iceFixtureSite;
     bool iceFixtureFillPending = false;
@@ -146,6 +147,12 @@ class GameplayState : public IGameState {
     void applyIceFixtureWater();
     void clearIceFixture();
     void visitIceSite();
+    void aimAtIcePatch(int dx, int dz);
+    bool iceFixtureColumn(int x, int z) const;
+    float regionalIceTarget(int x, int z) const;
+    bool breakIcePatch(TilePos pos);
+    void rebuildIceCover(const snow::ChunkColumns& columns);
+    void checkIceLoad();
     void updateIce();
     void refreshEnvironment(const std::vector<ChunkCoord>& changed);
     std::shared_ptr<const EnvironmentMap> mergedEnvironment;

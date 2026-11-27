@@ -1019,6 +1019,12 @@ WaterVolume Reservoirs::freezeSurface(const SurfaceKey& key, WaterVolume amount,
 
 WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
                                     const SurfaceIceInput& input, double day) {
+    return thawSurface(key, amount, input, day, std::nullopt);
+}
+
+WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
+                                    const SurfaceIceInput& input, double day,
+                                    std::optional<int> openCapacity) {
     if (amount <= 0 || key.x < 0 || key.z < 0) return 0;
     const auto current = snapshot();
     const auto found = current->surfaceIce.find(key);
@@ -1054,9 +1060,10 @@ WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
         ProfileView profiles(profileQuery,
                              generated ? generated->periodX() : 0);
         const int fill = next->cells.fill(cell);
+        const int capacity =
+            openCapacity ? *openCapacity : profiles.capacity(cell);
         accepted = std::max<WaterVolume>(
-            0,
-            std::min<WaterVolume>(available, profiles.capacity(cell) - fill));
+            0, std::min<WaterVolume>(available, capacity - fill));
         if (accepted > 0) {
             next->cells.set(cell, uint8_t(fill + accepted));
             change.local = cell;
@@ -1070,15 +1077,44 @@ WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
     state.stage = input.stage;
     state.through = input.through;
     state.stranded = input.stranded;
+    if (openCapacity) state.fractured = true;
     if (day >= 0) state.appliedDay = day;
     if (overflow > 0 && !supplied)
         totals[size_t(ReservoirExchange::Disposal)] =
             add(totals[size_t(ReservoirExchange::Disposal)], -overflow);
-    if (state.frozen <= 0 && state.progress == 0) next->surfaceIce.erase(key);
+    if (state.frozen <= 0 && state.progress == 0 && !state.fractured)
+        next->surfaceIce.erase(key);
     change.surfaceOwners.push_back(key);
     ++serial;
     publish(std::move(next), change);
     return available;
+}
+
+bool Reservoirs::breakSurface(const SurfaceKey& key, int cellY,
+                              int openCapacity, double day) {
+    if (key.x < 0 || key.z < 0 || cellY < 0 || cellY >= WORLD_HEIGHT_Y ||
+        openCapacity < 0 || openCapacity > WaterUnitsPerBlock ||
+        !std::isfinite(day) || day < 0)
+        return false;
+    const auto current = snapshot();
+    const auto* state = current->surfaceIceAt(key.x, key.z);
+    if (state && state->frozen > 0)
+        return thawSurface(key, state->frozen, {}, day, openCapacity) > 0;
+    if (state && state->fractured) return false;
+
+    // A seasonal projection has no frozen credit. Its liquid is already
+    // accounted for, so only publish the opening and reset phase progress.
+    auto next = std::make_shared<ReservoirSnapshot>(*current);
+    auto& opening = next->surfaceIce[key];
+    opening = {};
+    opening.cellY = int16_t(cellY);
+    opening.appliedDay = day;
+    opening.fractured = true;
+    ReservoirChange change;
+    change.surfaceOwners.push_back(key);
+    ++serial;
+    publish(std::move(next), change);
+    return true;
 }
 
 bool Reservoirs::setSurfaceIce(const SurfaceKey& key,
@@ -1097,7 +1133,7 @@ bool Reservoirs::setSurfaceIce(const SurfaceKey& key,
             state.thickness == input.thickness && state.stage == input.stage &&
             state.through == input.through && state.stranded == input.stranded;
         if (unchanged && (day < 0 || state.appliedDay == day)) return false;
-        if (state.frozen <= 0 && input.progress == 0) {
+        if (state.frozen <= 0 && input.progress == 0 && !state.fractured) {
             auto next = std::make_shared<ReservoirSnapshot>(*current);
             next->surfaceIce.erase(key);
             ReservoirChange change;
@@ -3364,7 +3400,7 @@ Bytes Reservoirs::encode() const {
         out.write(interval);
     }
     // v12 adds per-column surface ice. Its owner and presentation metadata
-    // travel with the frozen water equivalent.
+    // travel with the frozen water equivalent. v13 adds the fracture flag.
     out.write<uint32_t>(phaseSnapshot->surfaceIce.size());
     for (const auto& [key, state] : phaseSnapshot->surfaceIce) {
         out.write(key.x);
@@ -3380,16 +3416,17 @@ Bytes Reservoirs::encode() const {
         out.write(state.stage);
         out.write(state.through);
         out.write(state.stranded);
+        out.write(state.fractured);
     }
     SectionContainer file;
-    file.put("RSVR", 12, out.take());
+    file.put("RSVR", 13, out.take());
     return file.encode();
 }
 
 void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
     const auto* section = file.find("RSVR");
-    if (!section || section->version > 12 || !section->version)
+    if (!section || section->version > 13 || !section->version)
         throw SerializationError("Unsupported reservoir ledger");
     BinaryReader in(section->data);
     const auto savedStep = in.read<uint64_t>();
@@ -3740,12 +3777,15 @@ void Reservoirs::restore(ByteView bytes) {
                 state.stage = in.read<uint8_t>();
                 state.through = in.read<uint8_t>() != 0;
                 state.stranded = in.read<uint8_t>() != 0;
+                const auto fractured =
+                    section->version >= 13 ? in.read<uint8_t>() : uint8_t(0);
+                state.fractured = fractured != 0;
                 if (key.x < 0 || key.z < 0 || (state.body && state.reach) ||
                     state.cellY < 0 || state.cellY >= WORLD_HEIGHT_Y ||
                     state.frozen < 0 || !std::isfinite(state.appliedDay) ||
                     state.appliedDay < 0 || !std::isfinite(state.waterline) ||
                     !std::isfinite(state.thickness) || state.thickness < 0 ||
-                    state.stage > 8 ||
+                    state.stage > 8 || fractured > 1 ||
                     (state.body && !savedCurve(state.body)) ||
                     !savedSurface.emplace(key, state).second)
                     throw SerializationError("Invalid surface ice");

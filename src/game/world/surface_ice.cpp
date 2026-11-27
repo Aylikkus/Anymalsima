@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 #include <unordered_map>
 
+#include "fluid_cell.hpp"
 #include "generated_hydrology.hpp"
 #include "world.hpp"
 #include "world_calendar.hpp"
@@ -98,7 +100,6 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
                                const ManagedFn& featureManaged) {
     UpdateStats stats;
     if (dtDays <= 0 || radius < 0) return stats;
-    const double hours = dtDays * 24.;
     for (int dz = -radius; dz <= radius; ++dz)
         for (int dx = -radius; dx <= radius; ++dx) {
             if (stats.visited >= budget) return stats;
@@ -125,6 +126,10 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             const bool flowing =
                 wet ? sample->water.reach != 0 : prior->reach != 0;
             const float temp = temperature(x, z, surface, day);
+            const double hours =
+                24. * (prior && prior->fractured
+                           ? std::clamp(day - prior->appliedDay, 0., dtDays)
+                           : dtDays);
             const double rate = temp < 0
                                     ? FreezeMetresPerHourPerC * -temp * hours *
                                           (flowing ? FlowFreezeFactor : 1.)
@@ -263,7 +268,8 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
                             stranded != prior->stranded ||
                             std::abs(thickness - prior->thickness) > 1e-5 ||
                             std::abs(waterline - prior->waterline) > 1e-4 ||
-                            (thickness <= 1e-5 && progress == 0) ||
+                            (thickness <= 1e-5 && progress == 0 &&
+                             (!prior->fractured || prior->progress != 0)) ||
                             std::abs(progress - prior->progress) >=
                                 int64_t(ProgressPerMetre * .01);
             }
@@ -284,6 +290,28 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
     return stats;
 }
 
+bool Simulation::breakPatch(Reservoirs& water, const Terrain& terrain,
+                            TilePos contact, double day) {
+    const SurfaceKey key{terrain.wrapX(contact.x), contact.z};
+    if (!terrain.inBounds(key.x, key.z)) return false;
+    const auto current = water.snapshot();
+    const auto* state = current->surfaceIceAt(key.x, key.z);
+    int capacity = 0;
+    if (state && state->frozen > 0 && !state->body && !state->reach) {
+        // Use the capacity after removing the lid. The live fluid profile
+        // still contains the ice until the transaction has committed.
+        const auto geometry = terrain.cell({key.x, state->cellY, key.z});
+        if (!geometry) return false;
+        if (geometry->empty())
+            capacity = WaterUnitsPerBlock;
+        else if (water.partialCellWater())
+            capacity = fluid::Profile::make(*geometry).unitsAt(1.f);
+    }
+    if (!water.breakSurface(key, contact.y, capacity, day)) return false;
+    resetProgress(key);
+    return true;
+}
+
 void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                        uint8_t iceBlock,
                        const std::set<std::pair<unsigned, unsigned>>* changed,
@@ -297,7 +325,8 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
             if (state.frozen <= 0 || state.thickness <= 0) return;
             const double top = state.waterline;
             const double bottom = std::max(0., top - state.thickness);
-            tops_[{key.x, key.z}] = int32_t(std::llround(top * 1'000'000.0));
+            lids_[{key.x, key.z}] = {int32_t(std::llround(top * 1'000'000.0)),
+                                     state.thickness, state.through};
             if (!iceBlock) return;
             // Only loaded columns need near geometry. The distant top above is
             // kept so an unloaded frozen shore still reaches the height field.
@@ -338,7 +367,7 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
     };
 
     if (!changed) {
-        tops_.clear();
+        lids_.clear();
         for (const auto& [key, state] : current->surfaceIce)
             project(key, state, cells);
         std::erase_if(cells,
@@ -373,10 +402,10 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                 ++it;
             }
         }
-        for (auto it = tops_.begin(); it != tops_.end();) {
+        for (auto it = lids_.begin(); it != lids_.end();) {
             if (changed->contains({unsigned(it->first.first / Chunk::SIZE_X),
                                    unsigned(it->first.second / Chunk::SIZE_Z)}))
-                it = tops_.erase(it);
+                it = lids_.erase(it);
             else
                 ++it;
         }
@@ -397,7 +426,7 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                 for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z)
                     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
                         if (const auto* state = current->surfaceIceAt(x, z);
-                            state && state->frozen > 0)
+                            state && (state->frozen > 0 || state->fractured))
                             continue;
                         const float target = (*regionalTarget)(x, z);
                         if (target < .01f) continue;
@@ -416,6 +445,7 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                         state.waterline = float(waterline);
                         state.thickness =
                             float(std::min<double>(depth, target));
+                        state.through = depth <= target;
                         project({x, z}, state, cells);
                     }
             }
@@ -461,68 +491,33 @@ EnvironmentCell IceCover::cellAt(TilePos pos) const {
     return cell == found->second->end() ? EnvironmentCell{} : cell->second;
 }
 
+const IceCover::Lid* IceCover::lidAt(int x, int z) const {
+    const auto found = lids_.find({x, z});
+    return found == lids_.end() ? nullptr : &found->second;
+}
+
 int IceCover::iceTop(int x, int z) const {
-    const auto found = tops_.find({x, z});
-    return found == tops_.end() ? INT_MIN
-                                : int((found->second - 1) / 1'000'000);
+    const auto* lid = lidAt(x, z);
+    return lid ? int((lid->top - 1) / 1'000'000) : INT_MIN;
+}
+
+std::optional<TilePos> IceCover::contactAt(int x, int z, Vec2 local,
+                                           float feet) const {
+    const TilePos contact{x, iceTop(x, z), z};
+    const auto geometry = cellAt(contact);
+    if (!geometry) return std::nullopt;
+    constexpr float tolerance = .0002f;
+    constexpr float radius = .01f;
+    const auto top =
+        geometry->supportHeight({local.x - radius, local.y - radius},
+                                {local.x + radius, local.y + radius});
+    if (top && std::abs(contact.y + *top - feet) <= tolerance) return contact;
+    return std::nullopt;
 }
 
 void IceCover::cutColumn(int x, int z) {
     cutColumns_.insert({x, z});
-    tops_.erase({x, z});
-    ++cutRevision_;
-}
-
-bool IceCover::cut(TilePos pos) {
-    const ChunkCoord coord{unsigned(pos.x / Chunk::SIZE_X),
-                           unsigned(pos.y / Chunk::SIZE_Y),
-                           unsigned(pos.z / Chunk::SIZE_Z)};
-    const uint16_t index = Chunk::cell(
-        pos.x % Chunk::SIZE_X, pos.y % Chunk::SIZE_Y, pos.z % Chunk::SIZE_Z);
-    const auto found = environment_->find(coord);
-    if (found == environment_->end() || !found->second ||
-        !found->second->contains(index))
-        return false;
-    holes_.insert({pos.x, pos.y, pos.z});
-    const bool wholeColumn = pos.y >= iceTop(pos.x, pos.z);
-    if (wholeColumn) {
-        cutColumns_.insert({pos.x, pos.z});
-        tops_.erase({pos.x, pos.z});
-    }
-    auto next = std::make_shared<EnvironmentMap>(*environment_);
-    changed_.clear();
-    if (wholeColumn) {
-        const unsigned cx = unsigned(pos.x / Chunk::SIZE_X);
-        const unsigned cz = unsigned(pos.z / Chunk::SIZE_Z);
-        for (unsigned cy = 0; cy < Y_CHUNKS; ++cy) {
-            const ChunkCoord c{cx, cy, cz};
-            const auto at = next->find(c);
-            if (at == next->end() || !at->second) continue;
-            auto chunk = std::make_shared<ChunkEnvironment>(*at->second);
-            const size_t before = chunk->size();
-            for (int ly = 0; ly < Chunk::SIZE_Y; ++ly)
-                chunk->erase(Chunk::cell(pos.x % Chunk::SIZE_X, ly,
-                                         pos.z % Chunk::SIZE_Z));
-            if (chunk->size() == before) continue;
-            changed_.push_back(c);
-            if (chunk->empty())
-                next->erase(c);
-            else
-                next->insert_or_assign(c, std::move(chunk));
-        }
-    } else {
-        auto chunk = std::make_shared<ChunkEnvironment>(*found->second);
-        chunk->erase(index);
-        changed_.push_back(coord);
-        if (chunk->empty())
-            next->erase(coord);
-        else
-            next->insert_or_assign(coord, std::move(chunk));
-    }
-    environment_ = std::move(next);
-    ++revision_;
-    ++cutRevision_;
-    return true;
+    lids_.erase({x, z});
 }
 
 void IceCover::clear() {
@@ -532,11 +527,9 @@ void IceCover::clear() {
         changed_.push_back(coord);
     }
     environment_ = std::make_shared<const EnvironmentMap>();
-    tops_.clear();
-    holes_.clear();
+    lids_.clear();
     cutColumns_.clear();
     ++revision_;
-    ++cutRevision_;
 }
 
 void IceCover::fillTops(unsigned chunkX, unsigned chunkZ,
@@ -545,9 +538,8 @@ void IceCover::fillTops(unsigned chunkX, unsigned chunkZ,
     const int z0 = int(chunkZ) * Chunk::SIZE_Z;
     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x)
         for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z) {
-            const auto found = tops_.find({x, z});
-            if (found != tops_.end())
-                out.insert_or_assign(found->first, found->second);
+            if (const auto* lid = lidAt(x, z))
+                out.insert_or_assign(std::pair{x, z}, lid->top);
         }
 }
 

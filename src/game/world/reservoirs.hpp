@@ -127,6 +127,9 @@ struct SurfaceIceState {
     uint8_t stage = 0;      // 0 none, 1..6 stage thickness, 7 freeze-through
     bool through = false;   // ice reaches the bed
     bool stranded = false;  // liquid has fallen below a fixed ice sheet
+    // After a break the column follows elapsed local phase changes instead
+    // of receiving an immediate regional lid.
+    bool fractured = false;
 };
 
 // Metadata written with one surface freeze/thaw step. The volume itself is
@@ -320,6 +323,8 @@ class Reservoirs {
                               const SurfaceIceInput& input, double day = -1);
     WaterVolume thawSurface(const SurfaceKey& key, WaterVolume amount,
                             const SurfaceIceInput& input, double day = -1);
+    bool breakSurface(const SurfaceKey& key, int cellY, int openCapacity,
+                      double day);
     bool setSurfaceIce(const SurfaceKey& key, const SurfaceIceInput& input,
                        double day = -1);
     bool clearSurfaceIce(const SurfaceKey& key);
@@ -480,6 +485,9 @@ class Reservoirs {
 
    private:
     friend class ChunkManager;
+    WaterVolume thawSurface(const SurfaceKey& key, WaterVolume amount,
+                            const SurfaceIceInput& input, double day,
+                            std::optional<int> openCapacity);
     WaterVolume divert(uint32_t body, TilePos recipient, WaterVolume amount);
     bool needsFixedSteps() const;
     bool detachLake(uint32_t parent, TilePos seed, BreachSurvey survey,

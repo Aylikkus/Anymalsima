@@ -64,6 +64,11 @@ std::string pieceEditLabel(CellPieceEdit status) {
     return "";
 }
 
+bool inIceBasin(const std::optional<TilePos>& site, int x, int z) {
+    return site && x >= site->x && x <= site->x + 6 && z >= site->z &&
+           z <= site->z + 5;
+}
+
 }  // namespace
 
 // Settlement reads the chunk's own solids, never the environmental snow
@@ -228,12 +233,19 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
 // environment that may sit above it.
 class ChunkIceTerrain final : public surface_ice::Terrain {
    public:
-    ChunkIceTerrain(ChunkManager& chunks, const World& world)
-        : chunks(chunks), world(world) {}
+    ChunkIceTerrain(ChunkManager& chunks, const World& world,
+                    std::optional<TilePos> fixture)
+        : chunks(chunks), world(world), fixture(fixture) {}
 
     std::optional<surface_ice::Column> column(int x, int z) const override {
         const auto sample = chunks.projectedWaterAt(x, z);
         if (!sample) return std::nullopt;
+        if (inIceBasin(fixture, x, z)) {
+            const int floor = fixture->y - 1;
+            return surface_ice::Column{
+                floor, sample->second.height() > floor + 1 ? sample->second
+                                                           : WaterSurface{}};
+        }
         return surface_ice::Column{sample->first, sample->second};
     }
     std::optional<tile_geometry::CellGeometry> cell(
@@ -252,6 +264,7 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
    private:
     ChunkManager& chunks;
     const World& world;
+    std::optional<TilePos> fixture;
 };
 
 struct GameplayState::EnvironmentMergeCache {
@@ -410,6 +423,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         timberId = id("blocks.oak_timber", 0);
         snowId = id("blocks.snow", 0);
         iceId = id("blocks.ice", 0);
+        if (iceId) iceStrength = blocks.get(iceId).iceStrength;
         heaterBlockId = id("blocks.heater", 0);
         coolerBlockId = id("blocks.cooler", 0);
         thermostatBlockId = id("blocks.thermostat", 0);
@@ -610,12 +624,34 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         })->setText(_("ICE SITE"));
         makeDebugButton({6, 5, 6, 1}, [this] {
             iceFixtureCold = !iceFixtureCold;
-            lastBuildAction =
-                iceFixtureCold ? _("Ice cold spell") : _("Ice ambient");
+            lastBuildAction = iceFixtureCold ? _("Ice cold spell")
+                                             : _("Ice temperature held");
         })->setText(_("ICE COLD"));
         makeDebugButton({12, 5, 6, 1}, [this] {
             clearIceFixture();
         })->setText(_("ICE CLEAR"));
+        makeDebugButton({18, 5, 6, 1}, [this] {
+            visitIceSite();
+            iceFixtureFillPending = true;
+        })->setText(_("ICE FILL"));
+        makeDebugButton({0, 4, 6, 1}, [this] {
+            aimAtIcePatch(0, 1);
+        })->setText(_("THIN SHORE"));
+        makeDebugButton({6, 4, 6, 1}, [this] {
+            aimAtIcePatch(1, 2);
+        })->setText(_("THIN EDGE"));
+        makeDebugButton({12, 4, 6, 1}, [this] {
+            aimAtIcePatch(1, 4);
+        })->setText(_("THICK ICE"));
+    }
+    if (iceStrength) {
+        auto* load = makeDebugButton({18, 4, 6, 1}, [this] {
+            iceProbeLoadKg = iceProbeLoadKg == 0.f ? iceStrength->lightProbeKg
+                             : iceProbeLoadKg == iceStrength->lightProbeKg
+                                 ? iceStrength->heavyProbeKg
+                                 : 0.f;
+        });
+        load->setText(_("Cycle ice load"));
     }
     if (const char* fixture = std::getenv("ANYM_WEATHER_DEPOSITION_FIXTURE"))
         depositionFixture = std::string_view(fixture) == "1";
@@ -792,7 +828,8 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         *chunkManager, *this->world, *skyMap, *edits, polarPackSite);
     snowSettlement = std::make_unique<snow::SnowSettlement>(*snowTerrain);
     snowCover = std::make_unique<snow::SnowCover>();
-    iceTerrain = std::make_unique<ChunkIceTerrain>(*chunkManager, *this->world);
+    iceTerrain = std::make_unique<ChunkIceTerrain>(*chunkManager, *this->world,
+                                                   iceFixtureSite);
     iceSimulation = std::make_unique<surface_ice::Simulation>();
     iceCover = std::make_unique<surface_ice::IceCover>();
     iceRegional = std::make_unique<surface_ice::Regional>(*this->world);
@@ -843,8 +880,9 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     lastIceDay = clock.days();
     if (iceRegional) iceRegional->update(clock.days());
     if (this->world->reservoirs && iceRegional)
-        this->world->reservoirs->clearSurfaceIceWhere(
-            [this](int x, int z) { return iceRegional->featureAt(x, z); });
+        this->world->reservoirs->clearSurfaceIceWhere([this](int x, int z) {
+            return !iceFixtureColumn(x, z) && iceRegional->featureAt(x, z);
+        });
     if (iceId && this->world->reservoirs)
         iceCover->rebuild(*this->world->reservoirs, *iceTerrain, iceId);
     publishSnowSurface(true);
@@ -864,9 +902,11 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                 snowPackChanges.insert(column);
             }
             if (iceId && this->world->reservoirs &&
-                (!iceRegional || !iceRegional->featureAt(
-                                     int(column.first) * Chunk::SIZE_X + 8,
-                                     int(column.second) * Chunk::SIZE_Z + 8)))
+                (!iceRegional ||
+                 !iceRegional->featureAt(
+                     int(column.first) * Chunk::SIZE_X + 8,
+                     int(column.second) * Chunk::SIZE_Z + 8) ||
+                 iceFixtureSite))
                 iceDirtyColumns.insert(column);
         });
     snowColumnReleased =
@@ -910,15 +950,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         snowTerrain->resetQueries();
         if (!snowSettlement->excavatePack(pos, id) &&
             !snowSettlement->excavateLoose(pos, id)) {
-            if (!iceCover || !iceCover->cut(pos)) return false;
-            const auto& changed = iceCover->changedChunks();
-            refreshEnvironment(changed);
-            const snow::ChunkColumn column{unsigned(pos.x / Chunk::SIZE_X),
-                                           unsigned(pos.z / Chunk::SIZE_Z)};
-            snowSettlement->supportChanged(pos);
-            snowDirtyColumns.insert(column);
-            publishSnow({column});
-            publishSnowSurface(true);
+            if (!breakIcePatch(pos)) return false;
             lastBuildAction = _("Ice cut");
             return true;
         }
@@ -1248,12 +1280,12 @@ void GameplayState::setupIceFixture() {
     // Region row zero is the northern pole. Keep the fixture away from the
     // wrapped X seam so its two compartments cannot alias.
     const int x = 4;
-    const int z = 4;
+    const int z = Chunk::SIZE_Z - 3;
     int maxTop = 0;
     for (int dz = -2; dz <= 10; ++dz)
         for (int dx = -2; dx <= 10; ++dx)
-            maxTop = std::max(maxTop,
-                              chunkManager->generatedSurfaceY(x + dx, z + dz));
+            maxTop = std::max(
+                maxTop, chunkManager->generatedSurfaceY(x + dx, z + dz, true));
     const int groundY = maxTop + 1;
     if (groundY + 9 >= WORLD_HEIGHT_Y) return;
 
@@ -1267,16 +1299,9 @@ void GameplayState::setupIceFixture() {
     const auto solid = [&](int px, int py, int pz) {
         layout.voxels[{px, py, pz}] = OverrideVoxel(stoneId);
     };
-    const auto support = [&](int px, int pz) {
-        const int top = chunkManager->generatedSurfaceY(px, pz);
-        for (int y = top + 1; y <= groundY; ++y) solid(px, y, pz);
-    };
     // Interior is 7 x 6: three deep columns, a divider, three shallow ones.
     for (int px = x - 1; px <= x + 7; ++px)
-        for (int pz = z - 1; pz <= z + 6; ++pz) {
-            support(px, pz);
-            solid(px, groundY, pz);
-        }
+        for (int pz = z - 1; pz <= z + 6; ++pz) solid(px, groundY, pz);
     for (int py = groundY + 1; py <= groundY + 6; ++py) {
         for (int px = x - 1; px <= x + 7; ++px) {
             solid(px, py, z - 1);
@@ -1291,56 +1316,69 @@ void GameplayState::setupIceFixture() {
     chunkManager->setGeneratedStructureKinds(
         applyOverrides({}, {{"ice_fixture", {{Key, std::move(layout)}}}}));
 
-    iceFixtureSite = TilePos{x + 1, groundY + 1, z};
-    iceFixtureFillPending = true;
+    iceFixtureSite = TilePos{x, groundY + 1, z};
 }
 
 void GameplayState::applyIceFixtureWater() {
     if (!iceFixtureSite || !world->reservoirs || !iceFixtureFillPending) return;
     const auto [x, y, z] = *iceFixtureSite;
     const int groundY = y - 1;
-    // Wait for the basin floor to stream in before crediting water.
-    if (!chunkManager->getChunk({unsigned(x / Chunk::SIZE_X),
-                                 unsigned(groundY / Chunk::SIZE_Y),
-                                 unsigned(z / Chunk::SIZE_Z)}))
-        return;
-    if (!chunkManager->tileAt(x, groundY + 1, z)) return;
-    const auto clear = [&](int px, int pz, int py) {
-        world->reservoirs->clearLocal({px, py, pz});
-        world->reservoirs->clearSurfaceIce({px, pz});
-    };
-    for (int py = groundY + 1; py <= groundY + 4; ++py)
-        for (int px = x; px <= x + 2; ++px)
-            for (int pz = z; pz <= z + 5; ++pz) clear(px, pz, py);
-    for (int px = x + 4; px <= x + 6; ++px)
-        for (int pz = z; pz <= z + 5; ++pz) clear(px, pz, groundY + 1);
+    const snow::ChunkColumns columns{
+        {unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z)},
+        {unsigned(x / Chunk::SIZE_X), unsigned((z + 5) / Chunk::SIZE_Z)}};
+    // The test basin straddles a chunk edge. Wait for the complete footprint
+    // and its water slabs before changing either compartment.
+    for (int pz : {z, z + 5})
+        for (int py = groundY; py <= groundY + 4; ++py)
+            if (!chunkManager->tileAt(x, py, pz)) return;
+    clearIceFixture();
+    // The fluid profile must see the cleared cells when the basin is refilled.
+    rebuildIceCover(columns);
+    auto& water = *world->reservoirs;
     for (int py = groundY + 1; py <= groundY + 4; ++py)
         for (int px = x; px <= x + 2; ++px)
             for (int pz = z; pz <= z + 5; ++pz)
-                world->reservoirs->creditLocal({px, py, pz},
-                                               py == groundY + 4 ? 128 : 255,
-                                               ReservoirExchange::Input);
+                water.creditLocal({px, py, pz}, WaterUnitsPerBlock,
+                                  ReservoirExchange::Input);
     for (int px = x + 4; px <= x + 6; ++px)
         for (int pz = z; pz <= z + 5; ++pz)
-            world->reservoirs->creditLocal({px, groundY + 1, pz}, 5,
-                                           ReservoirExchange::Input);
-    iceFixtureFillPending = false;
-    iceFullRebuild = true;
-    lastBuildAction = _("Ice fixture filled");
+            water.creditLocal({px, y, pz}, 5, ReservoirExchange::Input);
+    for (int px = x; px <= x + 2; ++px)
+        for (int pz = z; pz <= z + 5; ++pz) {
+            SurfaceIceInput lid;
+            lid.cellY = int16_t(groundY + 4);
+            lid.waterline = float(lid.cellY + 1);
+            lid.stage = pz >= z + 4 ? 6 : 2;
+            lid.thickness = surface_ice::stageThickness(lid.stage);
+            water.freezeSurface({px, pz},
+                                surface_ice::waterUnitsForMetres(lid.thickness),
+                                lid, clock.days());
+        }
+    lastBuildAction = _("Ice test lids ready");
 }
 
 void GameplayState::clearIceFixture() {
     if (!iceFixtureSite || !world->reservoirs) return;
     const auto [x, y, z] = *iceFixtureSite;
     const int groundY = y - 1;
-    for (int py = groundY + 1; py <= groundY + 5; ++py)
-        for (int px = x; px <= x + 6; ++px)
-            for (int pz = z; pz <= z + 5; ++pz) {
+    for (int px = x; px <= x + 6; ++px)
+        for (int pz = z; pz <= z + 5; ++pz) {
+            if (const auto* ice = world->reservoirs->surfaceIceAt(px, pz);
+                ice && ice->frozen > 0)
+                world->reservoirs->breakSurface(
+                    {px, pz}, ice->cellY, WaterUnitsPerBlock, clock.days());
+            world->reservoirs->clearSurfaceIce({px, pz});
+            iceSimulation->resetProgress({px, pz});
+            for (int py = groundY + 1; py <= groundY + 5; ++py)
                 world->reservoirs->clearLocal({px, py, pz});
-                world->reservoirs->clearSurfaceIce({px, pz});
-            }
+        }
     iceFixtureFillPending = false;
-    iceFullRebuild = true;
+    for (int pz : {z, z + 5}) {
+        const snow::ChunkColumn column{unsigned(x / Chunk::SIZE_X),
+                                       unsigned(pz / Chunk::SIZE_Z)};
+        iceDirtyColumns.insert(column);
+        snowPackChanges.insert(column);
+    }
     lastBuildAction = _("Ice cleared");
 }
 
@@ -1352,8 +1390,16 @@ void GameplayState::visitIceSite() {
     camera.yaw = 0;
     camera.pitch = -.5f;
     camera.distance = 16.f;
-    iceFixtureFillPending = true;
     lastBuildAction = _("Ice site");
+}
+
+void GameplayState::aimAtIcePatch(int dx, int dz) {
+    if (!iceFixtureSite) return;
+    if (probe) toggleWalk();
+    const auto [x, y, z] = *iceFixtureSite;
+    camera.position = {x + dx + .5f, y + 4.25f, z + dz + .5f};
+    camera.pitch = -.4f;
+    camera.distance = 8.f;
 }
 
 // A reproducible step 15/16 scene: a stone pad carrying a small sealed room
@@ -1851,8 +1897,13 @@ void GameplayState::publishSnowSurface(bool all) {
     next->iceBlock = iceId;
     next->weatherDay = clock.days();
     if (iceCover) {
-        next->iceCuts = std::make_shared<const std::set<std::pair<int, int>>>(
+        auto cuts = std::make_shared<std::set<std::pair<int, int>>>(
             iceCover->cutColumns());
+        if (world->reservoirs)
+            for (const auto& [key, state] :
+                 world->reservoirs->snapshot()->surfaceIce)
+                if (state.fractured) cuts->emplace(key.x, key.z);
+        next->iceCuts = std::move(cuts);
     }
     if (iceRegional) {
         next->iceTargetWidth = iceRegional->width;
@@ -1869,9 +1920,9 @@ void GameplayState::publishSnowSurface(bool all) {
         if (all) {
             next->ice.clear();
             std::map<snow::ChunkColumn, snow::PackTops> grouped;
-            for (const auto& [pos, top] : iceCover->tops())
+            for (const auto& [pos, lid] : iceCover->lids())
                 grouped[{unsigned(pos.first / Chunk::SIZE_X),
-                         unsigned(pos.second / Chunk::SIZE_Z)}][pos] = top;
+                         unsigned(pos.second / Chunk::SIZE_Z)}][pos] = lid.top;
             for (auto& [column, tops] : grouped)
                 next->ice.insert_or_assign(
                     column,
@@ -1904,6 +1955,43 @@ void GameplayState::publishSnowSurface(bool all) {
     snowPackChanges.clear();
 }
 
+bool GameplayState::iceFixtureColumn(int x, int z) const {
+    return inIceBasin(iceFixtureSite, x, z);
+}
+
+float GameplayState::regionalIceTarget(int x, int z) const {
+    return iceFixtureColumn(x, z) || iceRegional->featureAt(x, z)
+               ? 0.f
+               : iceRegional->targetAt(x, z);
+}
+
+bool GameplayState::breakIcePatch(TilePos pos) {
+    if (!world->reservoirs || !iceCover->cellAt(pos) ||
+        !iceSimulation->breakPatch(*world->reservoirs, *iceTerrain, pos,
+                                   clock.days()))
+        return false;
+    const snow::ChunkColumn column{unsigned(pos.x / Chunk::SIZE_X),
+                                   unsigned(pos.z / Chunk::SIZE_Z)};
+    const snow::ChunkColumns dirty{column};
+    rebuildIceCover(dirty);
+    snowTerrain->resetQueries();
+    snowSettlement->supportChanged(pos);
+    snowDirtyColumns.insert(column);
+    publishSnow(dirty);
+    snowPackChanges.insert(column);
+    publishSnowSurface(false);
+    return true;
+}
+
+void GameplayState::rebuildIceCover(const snow::ChunkColumns& columns) {
+    const std::function<float(int, int)> target = [this](int x, int z) {
+        return regionalIceTarget(x, z);
+    };
+    iceCover->rebuild(*world->reservoirs, *iceTerrain, iceId, &columns,
+                      &target);
+    refreshEnvironment(iceCover->changedChunks());
+}
+
 void GameplayState::updateIce() {
     if (!world->reservoirs) {
         lastIceDay = clock.days();
@@ -1923,6 +2011,7 @@ void GameplayState::updateIce() {
     std::unordered_map<uint64_t, float> temperatureCache;
     const auto temperature = [this, &temperatureCache](
                                  int x, int z, double waterline, double day) {
+        if (iceFixtureColumn(x, z)) return iceFixtureCold ? -12.f : 0.f;
         if (!thermalQuery) return 0.f;
         const int qx = int(std::floor(double(x) / 4.));
         const int qz = int(std::floor(double(z) / 4.));
@@ -1937,15 +2026,8 @@ void GameplayState::updateIce() {
             thermalQuery
                 ->at({double(x) + .5, waterline + .05, double(z) + .5}, day)
                 .temperatureC;
-        if (iceFixtureCold) value = std::min(value, -12.f);
         temperatureCache.emplace(key, value);
         return value;
-    };
-    const auto fixtureColumn = [this](int x, int z) {
-        if (!iceFixtureSite) return false;
-        const auto [sx, sy, sz] = *iceFixtureSite;
-        (void)sy;
-        return std::abs(x - sx) <= 10 && std::abs(z - sz) <= 10;
     };
     // Recompute the seasonal target only at 1x. At 60x/7200x a five-day step
     // would arrive every few frames and force a full LOD refresh.
@@ -1959,9 +2041,8 @@ void GameplayState::updateIce() {
         stats = iceSimulation->update(
             *world->reservoirs, *iceTerrain, temperature, now, dt,
             int(std::floor(camera.position.x)),
-            int(std::floor(camera.position.z)), 24, 4096,
-            [this, &fixtureColumn](int x, int z) {
-                return !fixtureColumn(x, z) &&
+            int(std::floor(camera.position.z)), 24, 4096, [this](int x, int z) {
+                return !iceFixtureColumn(x, z) &&
                        iceRegional->targetAt(x, z) >= .01f;
             });
 
@@ -1996,31 +2077,20 @@ void GameplayState::updateIce() {
         dirty.insert(*nearest);
         iceDirtyColumns.erase(nearest);
     }
-    for (const auto& key : stats.changedColumns)
-        dirty.insert(
-            {unsigned(key.x / Chunk::SIZE_X), unsigned(key.z / Chunk::SIZE_Z)});
-    if (stats.frozen <= 0 && stats.thawed <= 0 && dirty.empty() &&
-        !iceFullRebuild && !regionalChanged)
-        return;
-    const std::function<float(int, int)> regionalTarget =
-        [this, &fixtureColumn](int x, int z) {
-            return fixtureColumn(x, z) || iceRegional->featureAt(x, z)
-                       ? 0.f
-                       : iceRegional->targetAt(x, z);
-        };
-    if (iceFullRebuild) {
-        iceCover->rebuild(*world->reservoirs, *iceTerrain, iceId);
-        iceFullRebuild = false;
-        for (const auto& column : snowResident) iceDirtyColumns.insert(column);
-    } else if (!dirty.empty()) {
-        iceCover->rebuild(*world->reservoirs, *iceTerrain, iceId, &dirty,
-                          &regionalTarget);
+    const auto water = world->reservoirs->snapshot();
+    for (const auto& key : stats.changedColumns) {
+        const snow::ChunkColumn column{unsigned(key.x / Chunk::SIZE_X),
+                                       unsigned(key.z / Chunk::SIZE_Z)};
+        dirty.insert(column);
+        if (const auto* state = water->surfaceIceAt(key.x, key.z);
+            state && state->fractured)
+            snowPackChanges.insert(column);
     }
-    const auto& changed = iceCover->changedChunks();
+    if (dirty.empty() && !regionalChanged) return;
     // Near ice geometry does not change the distant target field. Refreshing
     // LOD patches here made every ice chunk crossing rebuild several distant
     // patches; only a seasonal target change or an explicit cut publishes.
-    refreshEnvironment(changed);
+    if (!dirty.empty()) rebuildIceCover(dirty);
     if (regionalChanged) {
         iceSurfaceAll = true;
         for (const auto& column : snowResident)
@@ -2028,7 +2098,8 @@ void GameplayState::updateIce() {
                                         int(column.second) * Chunk::SIZE_Z + 8))
                 iceDirtyColumns.insert(column);
         publishSnowSurface(true);
-    }
+    } else if (!snowPackChanges.empty())
+        publishSnowSurface(false);
 }
 
 void GameplayState::rebuildSnow(size_t maxColumns, bool streamingOnly) {
@@ -2855,9 +2926,28 @@ void GameplayState::updateWalk(float dt) {
                   {scale * (walkInput.y * sin + walkInput.x * cos),
                    scale * (walkInput.y * cos - walkInput.x * sin)},
                   dt);
+    checkIceLoad();
     walkInput = {};
     walkFast = false;
     camera.position = probe->feet() + Vec3{0, GroundedProbe::EyeHeight, 0};
+}
+
+void GameplayState::checkIceLoad() {
+    if (!iceStrength || iceProbeLoadKg <= 0.f || !probe->grounded()) return;
+    const auto feet = probe->feet();
+    const int x = int(std::floor(feet.x));
+    const int z = int(std::floor(feet.z));
+    const int canonicalX = int(world->wrap().wrapTile(x));
+    const auto* lid = iceCover->lidAt(canonicalX, z);
+    if (!lid ||
+        !iceStrength->breaks(lid->thickness, lid->bedSupported, iceProbeLoadKg))
+        return;
+    // Put the whole static load on the patch beneath the centre of the
+    // footprint. Check its geometry so standing above it does not break it.
+    const auto contact =
+        iceCover->contactAt(canonicalX, z, {feet.x - x, feet.z - z}, feet.y);
+    if (contact && breakIcePatch(*contact))
+        lastBuildAction = _("Ice broke under the probe");
 }
 
 std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
@@ -3207,6 +3297,13 @@ void GameplayState::update(Game& game, float dt) {
             controls += probe->grounded() ? _("Walking: WASD, Shift to run")
                                           : _("Falling");
         if (!controls.empty()) controls += '\n';
+        if (iceStrength && (probe || iceFixtureSite))
+            controls += fmt::format(fmt::runtime(_("Probe load: {} kg\n")),
+                                    iceProbeLoadKg);
+        if (iceFixtureSite) {
+            const auto [x, y, z] = *iceFixtureSite;
+            controls += fmt::format("Ice basin [{}, {}, {}]\n", x, y, z);
+        }
         if (constructionSite) {
             const auto [x, y, z] = *constructionSite;
             controls +=
@@ -3412,7 +3509,9 @@ void GameplayState::update(Game& game, float dt) {
                     world->reservoirs
                         ? world->reservoirs->surfaceIceAt(hit->tx, hit->tz)
                         : nullptr;
-                if (!ice || ice->frozen <= 0) {
+                if (ice && ice->fractured && ice->frozen <= 0) {
+                    ss << "open water after ice break\n";
+                } else if (!ice || ice->frozen <= 0) {
                     ss << "no surface ice\n";
                 } else {
                     double liquid = 0;

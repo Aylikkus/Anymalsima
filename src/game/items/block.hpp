@@ -5,6 +5,7 @@
 #include <string>
 
 #include "enums.hpp"
+#include "ice_strength.hpp"
 #include "light_emission.hpp"
 #include "render/renderer_api.hpp"
 #include "serialization/serializable_api.hpp"
@@ -35,6 +36,7 @@ struct Block {
     std::optional<LightEmission> light;
     // Present when the block warms or cools nearby space (thermal_emission).
     std::optional<ThermalEmission> thermal;
+    std::optional<IceStrength> iceStrength;
 };
 
 inline void from_json(const Json& j, BlockProperties& p) {
@@ -64,6 +66,13 @@ inline void from_json(const Json& j, Block& b) {
             throw std::runtime_error(b.name + ": " + e.what());
         }
         if (!b.thermal->emits()) b.thermal.reset();
+    }
+    if (j.contains("ice_strength")) {
+        try {
+            b.iceStrength = j.at("ice_strength").get<IceStrength>();
+        } catch (const std::exception& e) {
+            throw std::runtime_error(b.name + ": " + e.what());
+        }
     }
     if (j.contains("render_category")) {
         b.renderCategory = EnumParser<BlockRenderCategory>::parse(

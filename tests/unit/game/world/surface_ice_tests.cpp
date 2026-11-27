@@ -3,10 +3,14 @@
 #include <optional>
 #include <utility>
 
+#include "items/ice_strength.hpp"
+#include "serialization/section_container.hpp"
 #include "test.hpp"
+#include "world/grounded_probe.hpp"
 #include "world/reservoirs.hpp"
 #include "world/surface_ice.hpp"
 #include "world/world.hpp"
+#include "world_fixture.hpp"
 
 namespace {
 
@@ -35,10 +39,11 @@ WaterSurface surface(uint32_t body, int top, uint8_t fill = 255,
 }
 
 void freezeStep(Reservoirs& water, surface_ice::Simulation& simulation,
-                FakeTerrain& terrain, double days, float temperature) {
+                FakeTerrain& terrain, double days, float temperature,
+                double now = 10.) {
     simulation.update(
         water, terrain,
-        [temperature](int, int, double, double) { return temperature; }, 10.,
+        [temperature](int, int, double, double) { return temperature; }, now,
         days, 8, 8, 8);
 }
 
@@ -215,9 +220,9 @@ TEST(surface_ice_projects_a_fractional_lid_and_distant_top) {
 
     surface_ice::IceCover cover;
     cover.rebuild(water, terrain, 7);
-    const auto top = cover.tops().find({4, 4});
-    CHECK(top != cover.tops().end());
-    CHECK((std::abs(double(top->second) / 1'000'000. - (400. + 128. / 255.)) <
+    const auto* lid = cover.lidAt(4, 4);
+    CHECK(lid);
+    CHECK((std::abs(double(lid->top) / 1'000'000. - (400. + 128. / 255.)) <
            1e-5));
 
     const ChunkCoord coord{0, 25, 0};
@@ -259,21 +264,127 @@ TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {
     Reservoirs water(nullptr);
     FakeTerrain terrain;
     terrain.columns[{1, 1}] = {399, surface(0, 401, 255)};
+    water.creditLocal({1, 400, 1}, 255, ReservoirExchange::Input);
     surface_ice::IceCover cover;
     const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
-    const std::function<float(int, int)> target = [](int, int) { return 1.f; };
+    const std::function<float(int, int)> target = [](int, int) { return .1f; };
     cover.rebuild(water, terrain, 7, &dirty, &target);
     CHECK(!cover.environment()->empty());
-    const auto top = cover.tops().find({1, 1});
-    CHECK(top != cover.tops().end());
+    CHECK(cover.lidAt(1, 1));
     CHECK(!water.snapshot()->surfaceIceAt(1, 1));
 
-    // A picked surface cell removes the whole regional column and the cut
-    // survives a rebuild instead of being filled again.
-    CHECK(cover.cellAt({1, 400, 1}) != EnvironmentCell{});
-    CHECK(cover.cut({1, 400, 1}));
-    CHECK(cover.cellAt({1, 400, 1}) == EnvironmentCell{});
-    CHECK(cover.cutColumns().contains({1, 1}));
-    cover.rebuild(water, terrain, 7, &dirty, &target);
-    CHECK(cover.cellAt({1, 400, 1}) == EnvironmentCell{});
+    surface_ice::Simulation simulation;
+    CHECK(simulation.breakPatch(water, terrain, {1, 400, 1}, 10.));
+    CHECK(!simulation.breakPatch(water, terrain, {1, 400, 1}, 10.));
+    EQUAL(water.liquidTotal(), 255, "a derived lid has no frozen debit");
+
+    Reservoirs loaded(nullptr);
+    loaded.restore(water.encode());
+    cover.rebuild(loaded, terrain, 7, &dirty, &target);
+    CHECK(!cover.cellAt({1, 400, 1}));
+    CHECK(loaded.surfaceIceAt(1, 1)->fractured);
+    EQUAL(loaded.surfaceIceAt(1, 1)->progress, 0, "the hole starts from zero");
+    const auto cold = [](int, int, double, double) { return -10.f; };
+    const auto managed = [](int, int) { return true; };
+    simulation.update(loaded, terrain, cold, 10.05, .5, 1, 1, 0, 1, managed);
+    EQUAL(loaded.surfaceIceAt(1, 1)->frozen, 0,
+          "elapsed time before the break supplies no growth");
+    cover.rebuild(loaded, terrain, 7, &dirty, &target);
+    CHECK(!cover.lidAt(1, 1));
+    simulation.update(loaded, terrain, cold, 10.15, .1, 1, 1, 0, 1, managed);
+    cover.rebuild(loaded, terrain, 7, &dirty, &target);
+    CHECK(cover.lidAt(1, 1));
+    EQUAL(cover.lidAt(1, 1)->thickness, .05f,
+          "local freezing restores the first stage");
+    EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 255,
+          "refreeze debits the real liquid exactly once");
+}
+
+TEST(surface_ice_loads_under_one_metre) {
+    const auto strength = Json{{"strength_kg_per_square_metre", 10000.f},
+                               {"light_probe_kg", 40.f},
+                               {"heavy_probe_kg", 250.f}}
+                              .get<IceStrength>();
+    CHECK(!strength.breaks(.10f, false, strength.lightProbeKg));
+    CHECK(strength.breaks(.10f, false, strength.heavyProbeKg));
+    CHECK(!strength.breaks(.10f, true, strength.heavyProbeKg));
+    CHECK(strength.breaks(.999f, false, 100000.f));
+    CHECK(!strength.breaks(1.f, false, 100000.f));
+    CHECK(!strength.breaks(4.f, false, 100000.f));
+}
+
+TEST(surface_ice_break_restores_only_the_contacted_patch) {
+    Reservoirs water(nullptr);
+    FakeTerrain terrain;
+    surface_ice::Simulation simulation;
+    surface_ice::IceCover cover;
+    const TilePos edge{Chunk::SIZE_X - 1, 8, 4};
+    const TilePos neighbour{Chunk::SIZE_X, 8, 4};
+    const auto volume = surface_ice::waterUnitsForMetres(.1);
+    for (const auto p : {edge, neighbour}) {
+        water.creditLocal(p, 255, ReservoirExchange::Input);
+        terrain.columns[{p.x, p.z}] = {4, surface(0, 9, 255)};
+        SurfaceIceInput lid;
+        lid.cellY = int16_t(p.y);
+        lid.waterline = 9.f;
+        lid.thickness = .1f;
+        lid.stage = 2;
+        lid.progress = surface_ice::ProgressPerMetre / 10;
+        EQUAL(water.freezeSurface({p.x, p.z}, volume, lid, 9.), volume,
+              "set up matching lids");
+    }
+    test::WorldFixture fixture;
+    fixture.load({0, 0, 0});
+    fixture.load({1, 0, 0});
+    fixture.tile(edge.x, 4, edge.z).block_id = 1;
+    cover.rebuild(water, terrain, 1);
+    fixture.chunks.setEnvironment(cover.environment());
+    auto probe = GroundedProbe::spawn(fixture.chunks,
+                                      {edge.x + .5f, 10.f, edge.z + .5f});
+    CHECK(probe && probe->grounded());
+    const auto contact =
+        cover.contactAt(edge.x, edge.z, {.5f, .5f}, probe->feet().y);
+    CHECK(contact && *contact == edge);
+    CHECK(!cover.contactAt(edge.x, edge.z, {.5f, .5f}, 10.f));
+    const auto intact = cover.cellAt(neighbour);
+    CHECK(intact);
+    water.setProfileQuery([](TilePos) { return fluid::Profile::closed(); });
+    CHECK(simulation.breakPatch(water, terrain, *contact, 10.));
+    CHECK(!simulation.breakPatch(water, terrain, edge, 10.));
+    EQUAL(water.thawSurface({edge.x, edge.z}, volume, {}, 10.), 0,
+          "thaw cannot credit ice that has already broken");
+    const auto state = water.snapshot();
+    EQUAL(state->cells.fill(edge), 255, "broken mass returns to the open cell");
+    EQUAL(state->cells.fill(neighbour), 255 - volume,
+          "adjacent water unchanged");
+    EQUAL(state->surfaceIceAt(edge.x, edge.z)->progress, 0, "reset growth");
+    EQUAL(water.liquidTotal() + water.frozenTotal(), 510, "closed balance");
+    const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
+    cover.rebuild(water, terrain, 1, &dirty);
+    CHECK(!cover.cellAt(edge));
+    CHECK(!cover.contactAt(edge.x, edge.z, {.5f, .5f}, 9.f));
+    CHECK(cover.cellAt(neighbour) == intact);
+    fixture.chunks.setEnvironment(cover.environment());
+    probe->update(fixture.chunks, {}, .25f);
+    CHECK(!probe->grounded() && probe->feet().y < 9.f);
+}
+
+TEST(surface_ice_v12_records_restore_without_fractures) {
+    Reservoirs water(nullptr);
+    water.creditLocal({1, 400, 1}, 255, ReservoirExchange::Input);
+    SurfaceIceInput lid;
+    lid.cellY = 400;
+    lid.waterline = 401.f;
+    lid.thickness = .05f;
+    lid.stage = 1;
+    CHECK(water.freezeSurface({1, 1}, 12, lid, 9.) > 0);
+    const auto current = SectionContainer::decode(water.encode());
+    auto payload = current.find("RSVR")->data;
+    payload.pop_back();  // The v13 fracture flag on the only ice record.
+    SectionContainer legacy;
+    legacy.put("RSVR", 12, std::move(payload));
+    Reservoirs loaded(nullptr);
+    loaded.restore(legacy.encode());
+    CHECK(!loaded.surfaceIceAt(1, 1)->fractured);
+    EQUAL(loaded.surfaceIceAt(1, 1)->frozen, 12, "v12 ice remains intact");
 }

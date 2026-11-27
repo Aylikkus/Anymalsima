@@ -616,8 +616,10 @@ The first proxy shows only certified ocean: deep connected regions or
 ready shoreline masks. Low ground in a pending coastal survey stays dry
 until connectivity is known.
 
-`RSVR` v12 adds per-column surface ice (owner, top water cell, frozen water
-equivalent, signed sub-stage progress, mean waterline, visible thickness,
+`RSVR` v13 records fractured columns so seasonal ice stays open until local
+freezing rebuilds the lid. v12 adds per-column surface ice (owner, top water
+cell, frozen water equivalent, signed sub-stage progress, mean waterline,
+visible thickness,
 stage and freeze-through/stranded flags). v11 adds freeze/thaw phase entries
 (frozen water equivalent, residual progress and last applied day), the
 removed-ice total, a dated input cursor map and the exact cm³ conversion
@@ -765,7 +767,7 @@ detail cannot both apply a transfer. A full body keeps the surplus in
 overflow is booked as `Disposal`. `addMeltwater` and `addRain` convert bulk
 snow and liquid centimetres through an exact remainder
 (`InputRemainderDenominator = 5,000,000`). The cursors and remainder live in
-`RSVR` v12 beside freeze/thaw phase state and per-column surface ice. Surface
+`RSVR` v13 beside freeze/thaw phase state and per-column surface ice. Surface
 ice is projected from the waterline into the shared environment map and is
 not written into chunks. Rain is routed only where an exposure ray already
 hits liquid. Bare ground runoff, flood envelopes and unloaded inhabitants
