@@ -183,7 +183,9 @@ build/tests/shape_benchmark --legacy
 build/tests/shape_benchmark
 ```
 
-`weather` runs the ordinary chunk-face view alone. `weather_walk` measures 60
+`weather_village` repeats the streaming route with four buildings using
+two-piece wall cells. `weather` runs the ordinary chunk-face view alone.
+`weather_walk` measures 60
 frames after the view settles, moves the camera for 500 frames, then captures
 the settled destination. Each step moves 2 m west and 1.5 m south, following
 terrain at 24 m above the surface. `weather_seam` repeats the stationary view
@@ -204,6 +206,27 @@ checkpoint writes. The queue peak is sampled immediately before submission and
 after flush. The shape benchmark measures isolated CPU mesh builds with air
 neighbors. The [weather handoff](../docs/handoff/weather.md#execution-log)
 records the fixture coordinates and reference measurements.
+
+### Ice-sheet shoreline replay
+
+Copy the save to a disposable slot. Set the saved camera to the shoreline
+view, then run the production gameplay camera approach and capture each
+phase. The harness measures the distant view, the final 160 m of streaming
+and the settled close view.
+
+```bash
+SMOKE_TERRAIN=0 SMOKE_CAPTURE=/tmp/shore build/tests/lod_render_smoke \
+  /path/to/disposable/save 0 weather_shore
+```
+
+For a cold river, create a seed-2024 save and pass the dated directory
+printed by the harness to the same camera approach.
+
+```bash
+build/tests/lod_render_smoke /tmp/cold-river 0 weather_frozen_river_save
+SMOKE_TERRAIN=0 SMOKE_CAPTURE=/tmp/river build/tests/lod_render_smoke \
+  /tmp/cold-river/<dated-save-folder> 0 weather_shore
+```
 
 ### Regional weather fixture
 

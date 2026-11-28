@@ -72,10 +72,15 @@ class GameplayState : public IGameState {
     struct SnowWork {
         double replayMs = 0, projectionMs = 0;
         double waterMs = 0, floraMs = 0, treeMs = 0, seasonMs = 0;
-        double lodMs = 0, chunkMs = 0;
+        double lodMs = 0, chunkMs = 0, iceProjectionMs = 0;
         size_t batches = 0, weatherSamples = 0, projectedColumns = 0;
+        size_t meshUploads = 0;
     };
     void startWeatherClockMeasurement(double speed);
+    void setWeatherBenchmarkCamera(Vec3 position) {
+        camera.position = position;
+    }
+    bool weatherBenchmarkDrawsDetail(Vec3 position) const;
     SnowWork measuredSnowWork() const { return snowWork; }
 
    private:
@@ -154,6 +159,7 @@ class GameplayState : public IGameState {
     void rebuildIceCover(const snow::ChunkColumns& columns);
     void checkIceLoad();
     void updateIce();
+    void projectStreamingIce();
     void refreshEnvironment(const std::vector<ChunkCoord>& changed);
     std::shared_ptr<const EnvironmentMap> mergedEnvironment;
     struct EnvironmentMergeCache;

@@ -7,6 +7,7 @@
 
 #include "fluid_cell.hpp"
 #include "generated_hydrology.hpp"
+#include "terrain_sampler.hpp"
 #include "world.hpp"
 #include "world_calendar.hpp"
 #include "world_climate.hpp"
@@ -35,29 +36,30 @@ bool Regional::update(double worldDays) {
     lastStep = step;
     width = int(world.width);
     height = int(world.height);
-    values.assign(size_t(width) * height, 0.f);
-    feature.assign(size_t(width) * height, 0);
+    std::vector<float> next(size_t(width) * height);
+    const bool first = feature.empty();
+    if (first) feature.resize(next.size());
     for (int rz = 0; rz < height; ++rz) {
         const float seasonal =
             world_climate::seasonalOffsetC(rz, height, worldDays);
         for (int rx = 0; rx < width; ++rx) {
-            const auto& region = world.regions[size_t(rz) * width + rx];
-            float target = 0.f;
-            if (region.hasFeature(FeatureMask::ICE_SHEET) ||
-                region.hasFeature(FeatureMask::GLACIER)) {
-                target = 16.f;
-                feature[size_t(rz) * width + rx] = 1;
-            } else if (region.hasFeature(FeatureMask::SEA_ICE)) {
-                target = 1.f;
-                feature[size_t(rz) * width + rx] = 2;
-            } else {
-                const float temperature = region.temperature_c + seasonal;
-                if (temperature < -.1f)
-                    target = std::min(1.f, -temperature * .02f);
+            const auto i = size_t(rz) * width + rx;
+            const auto& region = world.regions[i];
+            if (first) {
+                feature[i] = uint8_t(
+                    coastalIceDepth(rx, rz, [&](int x, int z) -> const Region& {
+                        const auto ix = world.wrap().wrapRegion(x);
+                        const auto iz = std::clamp(z, 0, height - 1);
+                        return world.regions[size_t(iz) * width + ix];
+                    }));
             }
-            values[size_t(rz) * width + rx] = target;
+            const float temperature = region.temperature_c + seasonal;
+            if (temperature < -.1f)
+                next[i] = std::min(1.f, -temperature * .02f);
         }
     }
+    if (values == next) return false;
+    values = std::move(next);
     ++revision_;
     return true;
 }
@@ -72,7 +74,19 @@ bool Regional::featureAt(int tileX, int tileZ) const {
 }
 
 float Regional::targetAt(int tileX, int tileZ) const {
-    if (values.empty() || width <= 0 || height <= 0) return 0.f;
+    if (featureAt(tileX, tileZ)) {
+        constexpr int size = WorldWrap::RegionSize;
+        const auto rx = world.wrap().wrapTile(tileX) / size;
+        const int rz = std::clamp(tileZ, 0, height * size - 1) / size;
+        return float(feature[size_t(rz) * width + rx]);
+    }
+    return seasonalTargetAt(world, values, tileX, tileZ);
+}
+
+float seasonalTargetAt(const World& world, std::span<const float> targets,
+                       int tileX, int tileZ) {
+    const int width = world.width, height = world.height;
+    if (targets.size() != size_t(width) * height || targets.empty()) return 0;
     constexpr double size = WorldWrap::RegionSize;
     const double fx = (world.wrap().wrapX(tileX) + .5) / size - .5;
     const double fz =
@@ -87,7 +101,7 @@ float Regional::targetAt(int tileX, int tileZ) const {
             const int rx = int(world.wrap().wrapRegion(gx + dx));
             const float weight =
                 float((dx ? tx : 1. - tx) * (dz ? tz : 1. - tz));
-            result += values[size_t(rz) * width + rx] * weight;
+            result += targets[size_t(rz) * width + rx] * weight;
         }
     }
     return result;
@@ -320,17 +334,18 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
     std::unordered_map<ChunkCoord, ChunkEnvironment> cells;
     const auto project =
         [&](const SurfaceKey& key, const SurfaceIceState& state,
-            std::unordered_map<ChunkCoord, ChunkEnvironment>& out) {
+            std::unordered_map<ChunkCoord, ChunkEnvironment>& out,
+            bool regional = false) {
             if (cutColumns_.contains({key.x, key.z})) return;
             if (state.frozen <= 0 || state.thickness <= 0) return;
             const double top = state.waterline;
             const double bottom = std::max(0., top - state.thickness);
             lids_[{key.x, key.z}] = {int32_t(std::llround(top * 1'000'000.0)),
-                                     state.thickness, state.through};
+                                     state.thickness, state.through, regional};
             if (!iceBlock) return;
             // Only loaded columns need near geometry. The distant top above is
             // kept so an unloaded frozen shore still reaches the height field.
-            if (!terrain.column(key.x, key.z)) return;
+            if (!regional && !terrain.column(key.x, key.z)) return;
             const int first = std::max(0, int(std::floor(bottom + 1e-5)));
             const int last =
                 std::min(terrain.maxY() - 1, int(std::floor(top - 1e-5)));
@@ -391,38 +406,31 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
         }
         environment_ = std::move(next);
     } else {
-        std::unordered_map<ChunkCoord, std::shared_ptr<const ChunkEnvironment>>
-            prior;
-        auto next = std::make_shared<EnvironmentMap>(*environment_);
-        for (auto it = next->begin(); it != next->end();) {
-            if (changed->contains({it->first.x, it->first.z})) {
-                prior.insert_or_assign(it->first, it->second);
-                it = next->erase(it);
-            } else {
-                ++it;
+        for (const auto& column : *changed) {
+            const int x0 = int(column.first) * Chunk::SIZE_X;
+            const int z0 = int(column.second) * Chunk::SIZE_Z;
+            const int z1 = z0 + Chunk::SIZE_Z;
+            for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
+                lids_.erase(lids_.lower_bound({x, z0}),
+                            lids_.lower_bound({x, z1}));
+                const auto end = current->surfaceIce.lower_bound({x, z1});
+                for (auto it = current->surfaceIce.lower_bound({x, z0});
+                     it != end; ++it)
+                    project(it->first, it->second, cells);
             }
         }
-        for (auto it = lids_.begin(); it != lids_.end();) {
-            if (changed->contains({unsigned(it->first.first / Chunk::SIZE_X),
-                                   unsigned(it->first.second / Chunk::SIZE_Z)}))
-                it = lids_.erase(it);
-            else
-                ++it;
-        }
-        for (const auto& [key, state] : current->surfaceIce) {
-            if (!changed->contains({unsigned(key.x / Chunk::SIZE_X),
-                                    unsigned(key.z / Chunk::SIZE_Z)}))
-                continue;
-            project(key, state, cells);
-        }
-        // Feature ice is derived directly from the seasonal target instead
-        // of a per-column ledger record. A newly loaded sea-ice chunk shows
-        // its cover immediately and the save stays bounded.
+        // Seasonal ice is derived from the target without ledger entries.
         if (regionalTarget)
             for (const auto& column : *changed) {
                 const int x0 = int(column.first) * Chunk::SIZE_X;
                 const int z0 = int(column.second) * Chunk::SIZE_Z;
-                if ((*regionalTarget)(x0 + 8, z0 + 8) < .01f) continue;
+                const int x1 = x0 + Chunk::SIZE_X - 1;
+                const int z1 = z0 + Chunk::SIZE_Z - 1;
+                if (std::max({(*regionalTarget)(x0, z0),
+                              (*regionalTarget)(x1, z0),
+                              (*regionalTarget)(x0, z1),
+                              (*regionalTarget)(x1, z1)}) < .01f)
+                    continue;
                 for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z)
                     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
                         if (const auto* state = current->surfaceIceAt(x, z);
@@ -446,28 +454,34 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                         state.thickness =
                             float(std::min<double>(depth, target));
                         state.through = depth <= target;
-                        project({x, z}, state, cells);
+                        project({x, z}, state, cells, true);
                     }
             }
         std::erase_if(cells,
                       [](const auto& item) { return item.second.empty(); });
         changed_.clear();
-        for (const auto& [coord, chunk] : prior) {
-            (void)chunk;
-            if (!cells.contains(coord)) changed_.push_back(coord);
-        }
-        for (auto& [coord, chunk] : cells) {
-            const auto before = prior.find(coord);
-            if (before != prior.end() && same(chunk, *before->second)) {
-                next->insert_or_assign(coord, before->second);
-                continue;
+        std::vector<ChunkCoord> removed;
+        for (const auto& [cx, cz] : *changed)
+            for (int y = 0; y < terrain.maxY(); y += Chunk::SIZE_Y) {
+                const ChunkCoord coord{cx, unsigned(y / Chunk::SIZE_Y), cz};
+                if (environment_->contains(coord) && !cells.contains(coord))
+                    removed.push_back(coord);
             }
-            next->insert_or_assign(
-                coord,
-                std::make_shared<const ChunkEnvironment>(std::move(chunk)));
-            changed_.push_back(coord);
+        for (const auto& [coord, chunk] : cells) {
+            const auto before = environment_->find(coord);
+            if (before == environment_->end() || !same(chunk, *before->second))
+                changed_.push_back(coord);
         }
-        environment_ = std::move(next);
+        if (!removed.empty() || !changed_.empty()) {
+            auto next = std::make_shared<EnvironmentMap>(*environment_);
+            for (const auto& coord : changed_)
+                next->insert_or_assign(coord,
+                                       std::make_shared<const ChunkEnvironment>(
+                                           std::move(cells.at(coord))));
+            for (const auto& coord : removed) next->erase(coord);
+            changed_.insert(changed_.end(), removed.begin(), removed.end());
+            environment_ = std::move(next);
+        }
     }
     std::sort(changed_.begin(), changed_.end(),
               [](const ChunkCoord& a, const ChunkCoord& b) {
@@ -538,7 +552,7 @@ void IceCover::fillTops(unsigned chunkX, unsigned chunkZ,
     const int z0 = int(chunkZ) * Chunk::SIZE_Z;
     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x)
         for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z) {
-            if (const auto* lid = lidAt(x, z))
+            if (const auto* lid = lidAt(x, z); lid && !lid->regional)
                 out.insert_or_assign(std::pair{x, z}, lid->top);
         }
 }

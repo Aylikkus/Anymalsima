@@ -8,6 +8,7 @@
 #include "test.hpp"
 #include "world/grounded_probe.hpp"
 #include "world/reservoirs.hpp"
+#include "world/snow_settlement.hpp"
 #include "world/surface_ice.hpp"
 #include "world/world.hpp"
 #include "world_fixture.hpp"
@@ -237,6 +238,58 @@ TEST(surface_ice_projects_a_fractional_lid_and_distant_top) {
     CHECK((std::abs(*height - (128.f / 255.f)) < .01f));
 }
 
+TEST(surface_ice_fractional_lid_supports_weather_snow) {
+    struct SnowOnLid : snow::SnowTerrain {
+        surface_ice::IceCover ice;
+
+        std::optional<tile_geometry::CellGeometry> cell(
+            TilePos pos) const override {
+            tile_geometry::CellGeometry geometry;
+            if (pos.y == 400)
+                geometry.tryAdd(
+                    {1, 1, TileShape::make(TileShapeProfile::Ramp)});
+            if (const auto lid = ice.cellAt(pos)) geometry.append(*lid);
+            return geometry;
+        }
+        bool inBounds(int x, int z) const override { return x == 4 && z == 4; }
+        int minY() const override { return 0; }
+        int maxY() const override { return 420; }
+        int top(int, int) const override { return 400; }
+        std::optional<float> iceSupport(TilePos pos) const override {
+            const auto lid = ice.cellAt(pos);
+            return lid ? lid->supportHeight({0, 0}, {1, 1}) : std::nullopt;
+        }
+    } snowy;
+    struct IceBank : surface_ice::Terrain {
+        std::optional<surface_ice::Column> column(int x, int z) const override {
+            if (x != 4 || z != 4) return std::nullopt;
+            return surface_ice::Column{399, surface(42, 401, 128)};
+        }
+        std::optional<tile_geometry::CellGeometry> cell(
+            TilePos pos) const override {
+            tile_geometry::CellGeometry geometry;
+            if (pos.y == 400)
+                geometry.tryAdd(
+                    {1, 1, TileShape::make(TileShapeProfile::Ramp)});
+            return geometry;
+        }
+        bool inBounds(int x, int z) const override { return x == 4 && z == 4; }
+        int maxY() const override { return 420; }
+    } bank;
+    Reservoirs water(nullptr);
+    const std::set<std::pair<unsigned, unsigned>> changed{{0, 0}};
+    const std::function<float(int, int)> cold = [](int, int) { return .1f; };
+    snowy.ice.rebuild(water, bank, 7, &changed, &cold);
+
+    snow::SnowSettlement settlement(snowy);
+    CHECK(settlement.snowfall(4, 4, 419, 20'000) ==
+          snow::DepositOutcome::Settled);
+    const auto* snow = settlement.columnAt(4, 4, 400);
+    CHECK(snow);
+    CHECK(std::abs(snow->baseLocal - 128.f / 255) < .001f);
+    CHECK(settlement.level(*snow).value_or(400) > 400 + 128.f / 255);
+}
+
 TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
     World world{};
     world.width = 1;
@@ -254,10 +307,9 @@ TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
     CHECK(regional.targetAt(64, 64) > 15.f);
     CHECK(
         (regional.targetAt(64, 192) > .5f && regional.targetAt(64, 192) < 2.f));
-    // The boundary between the sheet and the one-metre sea ice is blended
-    // rather than a hard step.
-    const auto boundary = regional.targetAt(64, 128);
-    CHECK((boundary > 1.f && boundary < 16.f));
+    EQUAL(regional.targetAt(64, 127), 16.f, "sheet edge");
+    EQUAL(regional.targetAt(64, 128), 1.f, "sea ice edge");
+    CHECK(regional.targetAt(64, 256) < .75f);
 }
 
 TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {

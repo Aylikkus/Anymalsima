@@ -171,4 +171,15 @@ TEST(generation_feature_ice_and_snow_blocks) {
     CHECK(chunk.tiles[0][iceY][0].block_id == 7);
     CHECK(chunk.tiles[0][iceY][0].liquid == LiquidType::None);
     CHECK(chunk.tiles[0][snowY][0].block_id == 8);
+
+    // A full water voxel ends at a slab boundary. The cap occupies the
+    // next slab and must survive the empty-chunk shortcut.
+    const ChunkCoord cap{0, cy + 1, 0};
+    for (auto& column : columns.columns)
+        column.water = {int(cap.y) * Chunk::SIZE_Y};
+    LocationGenerator generator;
+    CHECK(generator.isAirChunk(cap, columns));
+    CHECK(!generator.isAirChunk(cap, columns, true));
+    generator.generateChunk(chunk, cap, {}, region, layers, {}, &columns, 7, 8);
+    CHECK(chunk.tiles[0][0][0].block_id == 8);
 }

@@ -32,8 +32,8 @@ class LocationGenerator {
     // True when generateChunk would leave every tile of the chunk as air, so
     // callers may skip the worker job. Keep every "is this chunk air?" rule
     // here (future sky islands and underworld layers must extend it).
-    bool isAirChunk(const ChunkCoord& coord,
-                    const ChunkColumnInputs& columns) const;
+    bool isAirChunk(const ChunkCoord& coord, const ChunkColumnInputs& columns,
+                    bool featureSnow = false) const;
 
    private:
     static const RegionLayer* layerAtDepth(
@@ -43,6 +43,6 @@ class LocationGenerator {
                         const Region& region,
                         const std::vector<RegionLayer>& layers,
                         const SoilColumn& soil, int surfaceY,
-                        WaterSurface water, TileShape shape = {},
-                        uint8_t iceBlock = 0, uint8_t snowBlock = 0) const;
+                        WaterSurface water, TileShape shape, uint8_t iceBlock,
+                        uint8_t snowBlock, int iceDepth) const;
 };

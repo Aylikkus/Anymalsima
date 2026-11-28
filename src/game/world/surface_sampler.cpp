@@ -1,8 +1,11 @@
 #include "surface_sampler.hpp"
 
+#include "fluid_cell.hpp"
 #include "generated_hydrology.hpp"
 #include "ground_cover_climate.hpp"
 #include "items/ground_cover.hpp"
+#include "save/chunk_codec.hpp"
+#include "surface_ice.hpp"
 
 const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const uint64_t key = regionKey(x, z);
@@ -62,52 +65,52 @@ void SurfaceSampler::setSnow(
     regionalIceTops.clear();
 }
 
+bool SurfaceSampler::iceFeatureAt(int x, int z) const {
+    if (!snow || !snow->iceFeature || snow->iceTargetWidth != world.width ||
+        snow->iceTargetHeight != world.height)
+        return false;
+    const int rx = wrapX(x) / WorldWrap::RegionSize;
+    const int rz = std::clamp(z, 0, depth() - 1) / WorldWrap::RegionSize;
+    return (*snow->iceFeature)[size_t(rz) * snow->iceTargetWidth + rx] != 0;
+}
+
 float SurfaceSampler::regionalIceTop(int x, int z) {
-    if (!snow || !snow->iceBlock) return 0;
+    if (!snow || !snow->iceBlock || !snow->iceTargets ||
+        snow->iceTargetWidth <= 0 || snow->iceTargetHeight <= 0)
+        return 0;
     x = wrapX(x);
     z = std::clamp(z, 0, depth() - 1);
-    if (snow->iceTop(x, z)) return 0;
-    if (snow->iceCuts && snow->iceCuts->contains({x, z})) return 0;
-    const int ground = height(x, z);
-    const auto water = generatedWater(x, z, ground);
-    if (!water.wet()) return 0;
-    if (!snow->iceTargets || snow->iceTargetWidth <= 0 ||
-        snow->iceTargetHeight <= 0)
-        return 0;
-    constexpr double regionSize = WorldWrap::RegionSize;
-    const double fx = (x + .5) / regionSize - .5;
-    const double fz = (z + .5) / regionSize - .5;
-    const int gx = int(std::floor(fx)), gz = int(std::floor(fz));
-    const double tx = fx - gx, tz = fz - gz;
-    double target = 0;
-    for (int dz = 0; dz < 2; ++dz) {
-        const int rz = std::clamp(gz + dz, 0, snow->iceTargetHeight - 1);
-        for (int dx = 0; dx < 2; ++dx) {
-            const int rx = int(WorldWrap::mod(gx + dx, snow->iceTargetWidth));
-            const auto& values = *snow->iceTargets;
-            target += values[size_t(rz) * snow->iceTargetWidth + rx] *
-                      (dx ? tx : 1. - tx) * (dz ? tz : 1. - tz);
+    const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
+    if (const auto it = regionalIceTops.find(key); it != regionalIceTops.end())
+        return it->second;
+
+    float top = 0;
+    if (!snow->iceCuts || !snow->iceCuts->contains({x, z})) {
+        const bool feature = iceFeatureAt(x, z);
+        const float target = feature ? 0.f
+                                     : surface_ice::seasonalTargetAt(
+                                           world, *snow->iceTargets, x, z);
+        if (feature || target >= .01) {
+            const int ground = feature ? height(x, z) : -1;
+            const auto water = feature ? generatedWater(x, z, ground)
+                                       : projectedWater(x, z, false);
+            const bool sea = !water.reach && water.body &&
+                             water.body <= GeneratedHydrology::Sea;
+            if (feature) {
+                const auto* edit = editAt(x, z);
+                if (water.wet() && water.topTile() > ground &&
+                    (!edit ||
+                     !edit->suppresses(x % Chunk::SIZE_X, water.topTile(),
+                                       z % Chunk::SIZE_Z)))
+                    top = float(water.topTile() + 1);
+            } else if (water.wet() && (!sea || target >= .75)) {
+                top = water.height();
+            }
         }
     }
-    bool feature = false;
-    if (snow->iceFeature && snow->iceTargetWidth > 0 &&
-        snow->iceTargetHeight > 0) {
-        constexpr double regionSize = WorldWrap::RegionSize;
-        const int rx = int(WorldWrap::mod(
-            int(std::floor((x + .5) / regionSize - .5)), snow->iceTargetWidth));
-        const int rz = std::clamp(int(std::floor((z + .5) / regionSize - .5)),
-                                  0, snow->iceTargetHeight - 1);
-        feature =
-            (*snow->iceFeature)[size_t(rz) * snow->iceTargetWidth + rx] != 0;
-    }
-    const bool sea =
-        !water.reach && water.body && water.body <= GeneratedHydrology::Sea;
-    if (sea) {
-        if (target < .75) return 0;
-        return water.height() + (feature ? 1.f : 0.f);
-    }
-    if (target < .01) return 0;
-    return water.height() + (feature ? 1.f : 0.f);
+    if (regionalIceTops.size() >= 65536) regionalIceTops.clear();
+    regionalIceTops.emplace(key, top);
+    return top;
 }
 
 float SurfaceSampler::packTop(int x, int z) {
@@ -123,8 +126,14 @@ float SurfaceSampler::packTop(int x, int z) {
         top = std::max(top, double(*loose) / snow::UnitsPerCubicMetre);
     if (const auto ice = snow->iceTop(x, z))
         top = std::max(top, double(*ice) / snow::UnitsPerCubicMetre);
-    else if (const auto regional = regionalIceTop(x, z); regional > 0)
-        top = std::max(top, double(regional));
+    else if (const auto regional = regionalIceTop(x, z); regional > 0) {
+        const auto* edit = editAt(x, z);
+        const bool cap =
+            iceFeatureAt(x, z) &&
+            (!edit || !edit->suppresses(x % Chunk::SIZE_X, int(regional),
+                                        z % Chunk::SIZE_Z));
+        top = std::max(top, double(regional) + (cap ? 1. : 0.));
+    }
     return float(top);
 }
 
@@ -225,15 +234,18 @@ void SurfaceSampler::setReservoirs(
     std::shared_ptr<const ReservoirSnapshot> value) {
     reservoirs = std::move(value);
     waterSamples.clear();
+    regionalIceTops.clear();
 }
 
 void SurfaceSampler::setEdits(std::shared_ptr<const EditMap> value) {
     edits = std::move(value);
     lastEditKey = UINT64_MAX;
     lastEdit = nullptr;
+    localGeometry.clear();
     // Generated columns stay valid; heights include edits.
     heights.clear();
     waterSamples.clear();
+    regionalIceTops.clear();
 }
 
 uint16_t SurfaceSampler::material(const RegionInput& data,
@@ -283,9 +295,9 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     const auto ice = snow
                          ? snow->iceTop(wrapX(x), std::clamp(z, 0, depth() - 1))
                          : std::nullopt;
-    const bool iceSurface =
-        ice && snow->iceBlock &&
-        double(*ice) / snow::UnitsPerCubicMetre >= double(top) - .001;
+    const double iceTop =
+        ice ? double(*ice) / snow::UnitsPerCubicMetre : regionalIceTop(x, z);
+    const bool iceSurface = iceTop > 0 && iceTop >= double(top) - .001;
     if (top > result.surfaceY + 1) {
         result.snowTop = top;
         const auto block = iceSurface ? snow->iceBlock : snow->block;
@@ -363,7 +375,7 @@ bool SurfaceSampler::submerged(int x, int z, float y, bool preview) {
                                 : WaterSurface::SeaBoundary;
         if (y >= ceiling) return false;
     }
-    const auto water = sampleWater(x, z, preview);
+    const auto water = projectedWater(x, z, preview);
     return water.wet() && water.submerged(y, height(x, z));
 }
 
@@ -397,6 +409,15 @@ WaterSurface SurfaceSampler::waterAt(int x, int z) {
 }
 
 WaterSurface SurfaceSampler::sampleWater(int x, int z, bool preview) {
+    auto water = projectedWater(x, z, preview);
+    if (!water.wet() || !snow || !snow->iceBlock) return water;
+    const auto ice = snow->iceTop(wrapX(x), std::clamp(z, 0, depth() - 1));
+    const double top =
+        ice ? double(*ice) / snow::UnitsPerCubicMetre : regionalIceTop(x, z);
+    return top > 0 && top + .01 >= water.height() ? WaterSurface{} : water;
+}
+
+WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     x = wrapX(x);
     z = std::clamp(z, 0, depth() - 1);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
@@ -440,16 +461,44 @@ WaterSurface SurfaceSampler::sampleWater(int x, int z, bool preview) {
     // by the live ledger into the newly dug opening.
     if (reservoirs &&
         (reservoirs->poolIntersects(x, z, x + 1, z + 1, width()) ||
-         reservoirs->localTop(x, z) >= 0 || reservoirs->streams.contains(key)))
-        result = reservoirs->projectLocal(x, z, height(x, z), result);
-    // A frozen lid hides the liquid below it from the distant water pass.
-    // The ice itself is drawn by the height field above the waterline.
-    if (snow && snow->iceBlock)
-        if (const auto ice = snow->iceTop(x, z);
-            ice &&
-            (!result.wet() ||
-             double(*ice) / snow::UnitsPerCubicMetre + .01 >= result.height()))
-            result = {};
+         reservoirs->localTop(x, z) >= 0 ||
+         reservoirs->streams.contains(key))) {
+        const int ground = height(x, z);
+        std::optional<uint8_t> localFill;
+        const int local = reservoirs->localTop(x, z) - 1;
+        if (local >= ground &&
+            (!world.reservoirs || world.reservoirs->partialCellWater()))
+            if (const auto* edit = editAt(x, z)) {
+                const auto* blob = edit->slab(local / Chunk::SIZE_Y);
+                const int lx = x % Chunk::SIZE_X, lz = z % Chunk::SIZE_Z;
+                const int index = ColumnEdit::index(lx, lz);
+                tile_geometry::CellGeometry geometry;
+                if (blob && *blob) {
+                    if (localGeometry.size() >= 16) localGeometry.clear();
+                    auto& slab = localGeometry[blob->get()];
+                    if (!slab) {
+                        slab = std::make_unique<Chunk>();
+                        chunk_codec::decode(**blob, *slab);
+                    }
+                    geometry =
+                        slab->solidCellAt(
+                                Chunk::cell(lx, local % Chunk::SIZE_Y, lz))
+                            .geometry();
+                }
+                if (geometry.empty() && local == ground &&
+                    edit->groundShape[index].code())
+                    geometry.tryAdd({1, edit->groundBlock[index],
+                                     edit->groundShape[index]});
+                if (!geometry.empty()) {
+                    const auto profile = fluid::Profile::make(geometry);
+                    const auto units = reservoirs->cells.fill({x, local, z});
+                    localFill = uint8_t(
+                        std::lround(255 * profile.levelForUnits(units)));
+                }
+            }
+        result =
+            reservoirs->projectLocal(x, z, ground, result, nullptr, localFill);
+    }
     if (!preview) {
         if (waterSamples.size() >= 65536) waterSamples.clear();
         waterSamples.emplace(key, result);

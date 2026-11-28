@@ -31,20 +31,12 @@ void LocationGenerator::generateColumn(Chunk& chunk, int localX, int localZ,
                                        const std::vector<RegionLayer>& layers,
                                        const SoilColumn& soil, int surfaceY,
                                        WaterSurface water, TileShape shape,
-                                       uint8_t iceBlock,
-                                       uint8_t snowBlock) const {
-    const bool feature =
-        region.hasFeature(FeatureMask::ICE_SHEET) ||
-        region.hasFeature(FeatureMask::GLACIER) ||
-        region.hasFeature(FeatureMask::SEA_ICE);
-    const double target =
-        region.hasFeature(FeatureMask::ICE_SHEET) ||
-                region.hasFeature(FeatureMask::GLACIER)
-            ? 16.
-            : 1.;
+                                       uint8_t iceBlock, uint8_t snowBlock,
+                                       int iceDepth) const {
+    const bool feature = iceDepth > 0;
     const double waterline = water.height();
-    const double iceBottom = waterline - target;
-    const int snowY = int(std::floor(waterline - 1e-4)) + 1;
+    const double iceBottom = waterline - iceDepth;
+    const int snowY = water.topTile() + 1;
     for (int localY = 0; localY < Chunk::SIZE_Y; ++localY) {
         const int tileY = chunkBaseY + localY;
         Tile& tile = chunk.tiles[localZ][localY][localX];
@@ -62,8 +54,9 @@ void LocationGenerator::generateColumn(Chunk& chunk, int localX, int localZ,
             if (tileY == surfaceY && shape.code())
                 chunk.setCell(Chunk::cell(localX, localY, localZ), tile, shape);
 
-        } else if (feature && iceBlock && water.fills(tileY, surfaceY) &&
-                   tileY + 1 > iceBottom && tileY < waterline) {
+        } else if (feature && iceBlock && water.wet() &&
+                   water.fills(tileY, surfaceY) && tileY + 1 > iceBottom &&
+                   tileY < waterline) {
             tile.block_id = iceBlock;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
@@ -71,7 +64,7 @@ void LocationGenerator::generateColumn(Chunk& chunk, int localX, int localZ,
             tile.block_id = 0;
             tile.liquid = water.kind();
             tile.liquidLevel = water.fillAt(tileY, surfaceY);
-        } else if (feature && snowBlock && tileY == snowY &&
+        } else if (feature && snowBlock && water.wet() && tileY == snowY &&
                    tileY > surfaceY) {
             tile.block_id = snowBlock;
             tile.liquid = LiquidType::None;
@@ -84,14 +77,11 @@ void LocationGenerator::generateColumn(Chunk& chunk, int localX, int localZ,
     }
 }
 
-void LocationGenerator::generateChunk(Chunk& chunk, const ChunkCoord& coord,
-                                      const ChunkCoord& regionOriginChunk,
-                                      const Region& region,
-                                      const std::vector<RegionLayer>& layers,
-                                      const SoilProfile& soil,
-                                      const ChunkColumnInputs* columns,
-                                      uint8_t iceBlock,
-                                      uint8_t snowBlock) const {
+void LocationGenerator::generateChunk(
+    Chunk& chunk, const ChunkCoord& coord, const ChunkCoord& regionOriginChunk,
+    const Region& region, const std::vector<RegionLayer>& layers,
+    const SoilProfile& soil, const ChunkColumnInputs* columns, uint8_t iceBlock,
+    uint8_t snowBlock) const {
     chunk.clearSolidStorage();
     chunk.rootTerrain.reset();
     chunk.legacyRootTerrain = false;
@@ -112,18 +102,25 @@ void LocationGenerator::generateChunk(Chunk& chunk, const ChunkCoord& coord,
                         : nullptr;
             const int ground =
                 column ? column->surface_y : region.land_height_m;
-            generateColumn(chunk, localX, localZ, chunkBaseY, region, layers,
-                           cover, ground,
-                           column ? column->water : WaterSurface::sea(ground),
-                           column ? column->groundShape : TileShape{},
-                           iceBlock, snowBlock);
+            generateColumn(
+                chunk, localX, localZ, chunkBaseY, region, layers, cover,
+                ground, column ? column->water : WaterSurface::sea(ground),
+                column ? column->groundShape : TileShape{}, iceBlock, snowBlock,
+                column && column->iceDepth >= 0 ? column->iceDepth
+                                                : permanentIceDepth(region));
         }
 }
 
 bool LocationGenerator::isAirChunk(const ChunkCoord& coord,
-                                   const ChunkColumnInputs& columns) const {
+                                   const ChunkColumnInputs& columns,
+                                   bool featureSnow) const {
     int top = -1;
     for (const auto& column : columns.columns)
-        top = std::max({top, column.surface_y, column.water.topTile()});
+        top = std::max(
+            {top, column.surface_y,
+             column.water.topTile() +
+                 (featureSnow && column.iceDepth != 0 && column.water.wet()
+                      ? 1
+                      : 0)});
     return int(coord.y) * Chunk::SIZE_Y > top;
 }

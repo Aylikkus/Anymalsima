@@ -34,7 +34,9 @@ Point riverTerrainPoint(const Patch& p, SurfaceSampler& sampler, float x,
     const int level =
         sampler.channelFloorLevel(int(x), int(z), channelSpacing(p));
     if (level > 0)
-        point.y = std::clamp(float(level - 1), point.y - 96.f, point.y);
+        point.y =
+            std::max(sampler.packTop(int(x), int(z)),
+                     std::clamp(float(level - 1), point.y - 96.f, point.y));
     return point;
 }
 // Corners of one tessellation cell, counter-clockwise from (x, z).
@@ -104,11 +106,36 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
     auto& mesh = patch.water;
     const float a = x, b = x + 1, c = z, d = z + 1;
     const float y = water.height();
-    if (top)
-        quad(mesh, {a, y, c}, {a, y, d}, {b, y, d}, {b, y, c},
-             (water.flow.x || water.flow.y) ? (water.reach ? -3 : -4) : -2,
-             (water.flow.x || water.flow.y) ? water.flow.x : -1, water.flow.y,
-             WaterSurface::depthTint(y - sampler.height(x, z) - 1));
+    if (top) {
+        const bool flowing = water.flow.x || water.flow.y;
+        const float layer = flowing ? (water.reach ? -3 : -4) : -2;
+        const float u = flowing ? water.flow.x : -1;
+        const int ground = sampler.height(x, z);
+        const auto tint = WaterSurface::depthTint(y - ground - 1);
+        const auto shape =
+            water.topTile() == ground ? sampler.groundShape(x, z) : TileShape{};
+        if (!shape.code()) {
+            quad(mesh, {a, y, c}, {a, y, d}, {b, y, d}, {b, y, c}, layer, u,
+                 water.flow.y, tint);
+        } else {
+            tile_geometry::CellGeometry solid;
+            solid.tryAdd({1, 1, shape});
+            const float head = water.topFill / 255.f;
+            const auto filled = solid.freeSpaceBetween(0, head, 1, 1);
+            for (const auto& face : filled.exteriorFaces()) {
+                if (face.plane.normal.y < .999f ||
+                    std::abs(face.plane.offset - head) > 1e-5f)
+                    continue;
+                const auto point = [&](size_t i) {
+                    return Point{a + face.vertices[i].x, y,
+                                 c + face.vertices[i].z};
+                };
+                for (size_t i = 1; i + 1 < face.vertices.size(); ++i)
+                    triangle(mesh, point(0), point(i), point(i + 1), layer, u,
+                             water.flow.y, tint);
+            }
+        }
+    }
     // Sides wherever the neighbor stands lower: river steps, edits and two
     // standing bodies at different levels. A natural shore is higher ground.
     for (const auto& [dx, dz] :

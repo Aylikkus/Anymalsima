@@ -139,6 +139,8 @@ class SurfaceSampler {
     // Broad cold-water lid for unloaded terrain, derived from the dated
     // regional weather. Explicit ledger ice always wins.
     float regionalIceTop(int x, int z);
+    bool iceFeatureAt(int x, int z) const;
+    WaterSurface projectedWater(int x, int z, bool preview);
     WaterSurface generatedWater(int x, int z, int groundY) const;
     SurfaceColumn generatedColumn(int x, int z);
     const World& world;
@@ -159,6 +161,7 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, WaterSurface> waterSamples;
     std::unordered_map<uint64_t, SurfaceColumn> columns;
     std::unordered_map<uint64_t, float> regionalIceTops;
+    std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,
                       int y) const;
 };

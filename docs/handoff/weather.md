@@ -1,6 +1,6 @@
 # Weather, temperature, snow and ice
 
-**Steps 01–20 complete · Step 21 pending.**
+**Steps 01–20 complete · Step 21 awaiting maintainer Playcheck J.**
 
 The first playable target is a snow-covered landing at the foot of a stone ramp. A light snowfall slides down the 45° face. When the standing depth on the landing reaches 5 cm, snow fills the bottom 5 cm of open space at the toe and the upper rock stays bare. The same tile can hold stone and snow. Later a builder can use that capability for stone and timber, and a lake can have a walkable ice lid with liquid below it.
 
@@ -32,7 +32,7 @@ Take the first pending step in order. Mark it **In progress**. Implement its del
 | 18 | Water–ice transfers, persistence and meltwater | Complete | |
 | 19 | Surface ice in still and flowing water | Complete | H · Frozen shore |
 | 20 | Load-bearing ice and local break-through | Complete | I · Thin ice |
-| 21 | Migration, extended travel and performance | Pending | J · End-to-end |
+| 21 | Migration, extended travel and performance | Awaiting maintainer | J · End-to-end |
 
 ## Starting points and ownership
 
@@ -2654,3 +2654,94 @@ pass.
 
 The maintainer confirmed in-game ice break-through and verified that the
 opening persisted after reloading the save. Playcheck I is complete.
+
+
+### Step 21 · Combined rollout
+
+Permanent ice follows the generated wet footprint, including across
+wrapped X. Wet columns in a coastal land region adjoining an ice sheet
+carry shore ice and its generated snow cap even when that region has no
+ice-sheet flag. Ordinary seasonal ice interpolates the
+dated climate field. The permanent sheet thickness no longer contributes to
+that interpolation. Distant water is hidden at the same surface that receives
+the regional ice material. Generated snow caps count toward slab occupancy
+at the upper chunk face. Saved chunks migrate ice during decoding, including
+reservoir water omitted by the chunk codec. That conversion respects recorded
+cell edits.
+
+Streaming projects seasonal lids before admitting new detail coverage. Weather
+can accumulate snow on a loaded fractional lid even if the tile also holds
+water, and accumulated snow keeps its ordinary distant snow proxy and saved
+volume. Thaw rechecks affected resident snow supports. Regional targets refresh
+visible LOD patches whose contributing climate cells changed. Ice projection
+looks up only the dirty columns in the ledger, and environment updates
+reconcile water only where geometry changed. Migration reads the existing
+chunk, terrain edit and reservoir formats.
+
+The shoreline replay uses a disposable copy of the matching seed
+`15409769832299539262` at camera target `35596.734, 398, 35839.777` on Low.
+It holds 160 m back, approaches the saved target at 20 m/s, then settles at
+the original view. Run it with the production gameplay Vulkan harness.
+
+```bash
+SMOKE_TERRAIN=0 SMOKE_CAPTURE=/tmp/shore build/tests/lod_render_smoke \
+  /path/to/disposable/save 0 weather_shore
+```
+
+The Release app and device harness built. All 529 CTest cases passed,
+including 524 gameplay cases. The save label ran 38 cases, including legacy
+and malformed payloads. The suite also covers teardown with pending work.
+
+| Seed 2024, Low | Before p50 / p95 (ms) | Step 21 p50 / p95 (ms) | Worker queue peak before / after | Save bytes before / after |
+|---|---:|---:|---:|---:|
+| Ordinary settled | 1.15 / 1.73 | 1.21 / 2.02 | 0 / 0 | 138,517 / 138,517 |
+| Ordinary streaming | 12.05 / 23.08 | 10.41 / 19.22 | 28 / 25 | 1,555,564 / 1,569,676 |
+
+The original step 01 reference was 3.44 ms settled p95 and 19.07 ms
+streaming p95. The final replay peaked at 63.999 MiB resident LOD and
+933.6 KiB uploaded in one frame. The streaming save includes the newly
+visited slabs.
+
+The isolated Release mesh benchmark measured 24,576 tile bytes and 24,648
+bytes per ordinary chunk object. Ordinary chunks had zero sparse piece
+storage. Mean serialized size stayed at 132.19 bytes for cube-only chunks
+and 282.75 bytes for natural-shaped chunks. Mean mesh build times were
+0.2207 and 0.3482 ms respectively. The 256-cell compound wall used
+40,984 bytes of piece storage and took 5.91 ms per CPU mesh.
+
+| Vulkan workload, Low | Settled p50 / p95 (ms) | Streaming or crossing p50 / p95 (ms) | Notes |
+|---|---:|---:|---|
+| Wrapped face | 1.02 / 1.57 | | No queued workers in the settled window |
+| Four-building compound village | 1.21 / 2.42 | 10.83 / 20.03 | Peak queue 28. Saves 151,748 and 1,574,279 bytes |
+| Active snowfall | 0.67 / 0.86 | 0.80 / 1.96 | Up to 1,001 particles on the crossing |
+| Matching ice-sheet shore | 2.82 / 4.69 | 4.80 / 9.82 | Worst approach frame 15.32 ms. 682 uploads during approach |
+
+The initial shoreline diagnostic reproduced the rectangular water patch
+on the unflagged coastal region and spent 558.5 ms projecting ice during
+the approach. The maintainer clarified that the shore should be frozen
+and snow-covered. The corrected replay spent 0.25 ms projecting ice
+during the approach. The first detailed frame arrived 6.19 s into the
+route. The [distant view](../../build/weather-step21/frame-shore_lod.png),
+[first detailed frame](../../build/weather-step21/frame-shore_handoff.png)
+and [settled view](../../build/weather-step21/frame-shore_settled.png)
+all show snow across the former patch of water.
+
+Coarse river terrain keeps the lid or snow top above the carved channel
+floor. The wrapped river regression checks the fractional frozen surface
+at a waterfall lip as well as the original liquid profile and mesh.
+
+Deep polar projection was checked at 1×, at 7200× and after returning
+to 1×. Frame p95 was 13.23 ms at baseline, 16.36 ms at 7200×, then 12.71
+and 11.91 ms in the two return windows. The cold-river replay reached the
+first detailed frame 4.07 s into its route. It measured 15.23 ms p95
+during the approach and 9.94 ms p95 after settling.
+
+The disposable pre-feature save loaded generator 27 at its stored day
+1/3. After 30 s of 1× play it checkpointed at day 0.34028. Its stored world
+map and terrain edits matched the source files byte for byte. The device
+shape, moving-river, snowfall, compound village, polar and frozen-river
+scenes completed. See [the capture commands](../../tests/README.md#weather-comparison)
+and the logs in `build/weather-step21/`.
+
+Maintainer sign-off for the full rain-to-polar travel, excavation and
+season-away reload sequence in Playcheck J is pending.

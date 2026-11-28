@@ -89,6 +89,9 @@ class SnowTerrain {
     // Conservative highest occupied cell, inclusive. Overhead air can be
     // skipped; a missing cell below this bound is still unknown.
     virtual int top(int, int) const { return maxY() - 1; }
+    virtual std::optional<float> iceSupport(TilePos) const {
+        return std::nullopt;
+    }
     virtual std::optional<PackRun> initialPack(int, int) const {
         return std::nullopt;
     }

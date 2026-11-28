@@ -115,7 +115,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                         ground = old->groundY[i];
                         block = old->groundBlock[i];
                         if (!block)
-                            block = chunks.generatedGroundBlock(
+                            block = chunks.generatedTerrainBlock(
                                 cx, cz, baseline, ground);
                         shape = old->groundShape[i];
                         // Generated ground below an unloaded slab keeps the
@@ -137,7 +137,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                     } else {
                         ground = y;
                         block =
-                            chunks.generatedGroundBlock(cx, cz, baseline, y);
+                            chunks.generatedTerrainBlock(cx, cz, baseline, y);
                         complete = false;
                     }
                     break;
@@ -175,9 +175,9 @@ bool TerrainEditTracker::refresh(uint64_t key) {
             next->groundY[i] = int16_t(ground);
             next->groundBlock[i] = block;
             next->groundShape[i] = shape;
-            generated &=
-                ground == surface && shape == baseline.groundShape &&
-                block == chunks.generatedGroundBlock(cx, cz, baseline, surface);
+            generated &= ground == surface && shape == baseline.groundShape &&
+                         block == chunks.generatedTerrainBlock(cx, cz, baseline,
+                                                               surface);
             const int generatedWater = baseline.water.surfaceY;
             if (projected) {
                 const bool unchanged =
@@ -270,10 +270,17 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                         continue;
                     }
                     const bool aboveWater = worldY >= column.water.surfaceY;
-                    const auto expected =
-                        baseline && aboveWater ? baseline->tileAt(cell) : 0;
-                    const auto expectedShape =
-                        expected ? baseline->shapeAt(cell) : TileShape{};
+                    const auto generatedBlock =
+                        column.iceDepth != 0 ? chunks.generatedTerrainBlock(
+                                                   cx, cz, column, worldY)
+                                             : 0;
+                    const auto expected = generatedBlock ? generatedBlock
+                                          : baseline && aboveWater
+                                              ? baseline->tileAt(cell)
+                                              : 0;
+                    const auto expectedShape = expected && !generatedBlock
+                                                   ? baseline->shapeAt(cell)
+                                                   : TileShape{};
                     const bool explicitPieces = chunk->hasPieceEntry(cell);
                     const bool livingWood =
                         !explicitPieces && grown.test(tile.block_id);
@@ -292,14 +299,17 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                         (baseline && baseline->pieces.contains(cell));
                     const auto actualCell = detailed ? chunk->solidCellAt(cell)
                                                      : SolidCellSnapshot{};
-                    const auto baselineCell = detailed && expected
-                                                  ? baseline->solidCellAt(cell)
-                                                  : SolidCellSnapshot{};
+                    const auto baselineCell =
+                        detailed && expected && !generatedBlock
+                            ? baseline->solidCellAt(cell)
+                            : SolidCellSnapshot{};
                     const bool changed =
                         actual != expected || shape != expectedShape ||
                         (detailed &&
-                         !std::ranges::equal(actualCell.pieces(),
-                                             baselineCell.pieces()));
+                         (generatedBlock
+                              ? explicitPieces
+                              : !std::ranges::equal(actualCell.pieces(),
+                                                    baselineCell.pieces())));
                     if (wound || (expected && changed)) removed.push_back(cell);
                     if (changed && actual) {
                         if (detailed) {

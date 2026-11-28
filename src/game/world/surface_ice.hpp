@@ -7,6 +7,7 @@
 #include <memory>
 #include <optional>
 #include <set>
+#include <span>
 #include <utility>
 #include <vector>
 
@@ -53,10 +54,11 @@ struct Column {
     WaterSurface water;
 };
 
-// A seasonal, feature-aware target thickness in metres. Ice sheets and
-// glaciers are deep, sea ice is one metre and ordinary cold water freezes to
-// the 1 m stage. Bilinear sampling across region centres gives the smooth
-// hand-over that the feature masks need at their boundaries.
+// Samples the dated climate field between region centres. Permanent ice
+// features use the containing region's footprint.
+float seasonalTargetAt(const World& world, std::span<const float> targets,
+                       int tileX, int tileZ);
+
 class Regional {
    public:
     explicit Regional(const World& world) : world(world) {}
@@ -137,6 +139,7 @@ class IceCover {
         int32_t top = 0;  // millionths of a metre
         float thickness = 0;
         bool bedSupported = false;
+        bool regional = false;
     };
 
     void rebuild(

@@ -133,6 +133,8 @@ std::optional<ColumnInfo> findBase(int x, int z, int fromY,
                 return ColumnInfo{x, z, above, 0};
             return std::nullopt;
         }
+        if (const auto ice = terrain.iceSupport({x, y, z}))
+            return ColumnInfo{x, z, y, *ice};
         if (const auto support = cell->lowestUpwardSupport())
             return ColumnInfo{x, z, y, std::clamp(*support, 0.f, 1.f)};
     }

@@ -776,13 +776,41 @@ void TerrainLodManager::setSnow(
     const int before = snowSurface ? snowSurface->day : value->day;
     const int after = value->day;
     const bool seasonal = value->initialPacks && before != after;
+    const auto previousIce = snowSurface ? snowSurface->iceTargets : nullptr;
+    const auto nextIce = value->iceTargets;
+    const bool iceChanged = previousIce != nextIce;
     snowSurface = std::move(value);
     detailSampler.setSnow(snowSurface);
-    if (all || seasonal) {
+    if (all || seasonal || iceChanged) {
         const auto affects = [&](int x, int z, int size, int halo) {
-            return all || snow::polar::seasonChanges(
-                              world, x - halo, z - halo, x + size + halo,
-                              z + size + halo, before, after);
+            if (all) return true;
+            if (seasonal && snow::polar::seasonChanges(
+                                world, x - halo, z - halo, x + size + halo,
+                                z + size + halo, before, after))
+                return true;
+            if (!iceChanged) return false;
+            if (!previousIce || !nextIce ||
+                previousIce->size() != nextIce->size())
+                return true;
+
+            // Each region centre contributes one region in each direction
+            // to the bilinear seasonal target field.
+            constexpr int regionSize = WorldWrap::RegionSize;
+            const auto first = [&](int pos) {
+                return int(std::floor(double(pos - halo) / regionSize - .5));
+            };
+            const auto last = [&](int pos) {
+                return int(
+                    std::floor(double(pos + size + halo) / regionSize + .5));
+            };
+            for (int rz = std::max(0, first(z));
+                 rz <= std::min(int(world.height) - 1, last(z)); ++rz)
+                for (int rx = first(x); rx <= last(x); ++rx) {
+                    const auto i =
+                        size_t(rz) * world.width + world.wrap().wrapRegion(rx);
+                    if ((*previousIce)[i] != (*nextIce)[i]) return true;
+                }
+            return false;
         };
         invalidatePatches([&](const TerrainLod::Patch& p) {
             return affects(p.x, p.z, p.size(), p.spacing);
@@ -1103,7 +1131,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         return chunks.isMeshUploaded(coord) && waterDrawable(coord);
     };
     waterCoverage.update(detailCentre, waterCandidates, waterCurrent,
-                         waterDrawable, wrap.chunks(), true);
+                         waterDrawable, wrap.chunks(), true, pendingSnow);
     detailX = cx - DetailSize / 2;
     detailZ = cz - DetailSize / 2;
 }

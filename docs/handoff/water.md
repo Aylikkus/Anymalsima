@@ -85,9 +85,11 @@ supplies the free volume below a head, the bottom run's sealed ceiling and
 the opening on each face. Flow compares water levels, checks the shared
 opening and refuses a fully closed face. Old ledgers keep the whole-cell
 barrier rule through the `RSVR` v10 migration flag, and a player-placed
-partial solid remains a barrier until it carries a local credit. Sealed
-upper pockets and the exact distant query for local partial cells are V1
-limitations; loaded chunk projection and near meshing use the geometry.
+partial solid remains a barrier until it carries a local credit. The near
+water mesh clips its top and sides to the open space. The distant surface
+query converts local credits in saved edited partial cells to head using
+their saved shape or pieces. V1 still models the bottom-connected run of
+each cell. Water entering a sealed upper pocket from the side is deferred.
 
 ## Shared data and ownership
 

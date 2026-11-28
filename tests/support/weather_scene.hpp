@@ -19,11 +19,12 @@ struct WeatherScene {
 
     int x, y, z;
     std::vector<Cell> cells;
+    std::vector<Cell> compoundWalls;
 
     // Both sites use the same local coordinates. The rim at dx=-1,0 crosses
     // either a regular chunk face or the world's wrapped X face.
     WeatherScene(int x, int y, int z, uint8_t stone, uint8_t clearRoof,
-                 uint8_t soil)
+                 uint8_t soil, bool village = false)
         : x(x), y(y), z(z) {
         using enum TileShapeProfile;
         const auto put = [&](int dx, int dy, int dz, uint8_t block,
@@ -56,14 +57,32 @@ struct WeatherScene {
                 if (dx == 1 || dx == 4 || dz != -1) put(dx, 1, dz, stone);
         put(5, 0, 3, soil);
         put(5, 0, 5, soil);
+        if (village)
+            for (int oz : {-15, -6})
+                for (int ox : {8, 17})
+                    for (int dz = 0; dz < 6; ++dz)
+                        for (int dx = 0; dx < 6; ++dx) {
+                            put(ox + dx, 0, oz + dz, stone);
+                            put(ox + dx, 3, oz + dz, stone);
+                            const bool wall =
+                                dx == 0 || dx == 5 || dz == 0 || dz == 5;
+                            if (!wall || (dx == 2 && dz == 5)) continue;
+                            for (int dy : {1, 2})
+                                compoundWalls.push_back(
+                                    {{x + ox + dx, y + dy, z + oz + dz},
+                                     stone,
+                                     {}});
+                        }
     }
 
     bool ready(ChunkManager& chunks) const {
+        const auto loaded = [&](const Cell& cell) {
+            const auto [x, y, z] = cell.pos;
+            return chunks.tileAt(x, y, z) != nullptr;
+        };
         return chunks.tileAt(tree().x, y + 1, tree().z) &&
-               std::all_of(cells.begin(), cells.end(), [&](const Cell& cell) {
-                   const auto [x, y, z] = cell.pos;
-                   return chunks.tileAt(x, y, z);
-               });
+               std::ranges::all_of(cells, loaded) &&
+               std::ranges::all_of(compoundWalls, loaded);
     }
 
     bool place(ChunkManager& chunks, WorldEditor& editor,
@@ -79,6 +98,24 @@ struct WeatherScene {
             if (status != EditStatus::Applied &&
                 status != EditStatus::Unchanged)
                 return false;
+
+        for (const auto& wall : compoundWalls) {
+            using namespace tile_geometry;
+            const auto floor = chunks.solidCellAt(wall.pos);
+            if (!floor ||
+                editor.placePiece(
+                    wall.pos, floor->revision,
+                    TilePiece::layer(0, wall.block, LayerThickness::Cm50)) !=
+                    CellPieceEdit::Applied)
+                return false;
+            const auto top = chunks.solidCellAt(wall.pos);
+            if (!top ||
+                editor.placePiece(
+                    wall.pos, top->revision,
+                    TilePiece::layer(1, wall.block, LayerThickness::Cm50,
+                                     {0, .5f, 0})) != CellPieceEdit::Applied)
+                return false;
+        }
 
         const auto water = poolStart();
         const auto waterChunk = owner(water, chunks.wrap());

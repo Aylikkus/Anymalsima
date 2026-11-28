@@ -228,7 +228,8 @@ struct ReservoirSnapshot {
     WaterSurface project(const GeneratedHydrology* hydrology, int x, int z,
                          int ground, WaterSurface baseline) const;
     WaterSurface projectLocal(int x, int z, int ground, WaterSurface baseline,
-                              int* poolGround = nullptr) const;
+                              int* poolGround = nullptr,
+                              std::optional<uint8_t> localFill = {}) const;
 };
 
 enum class ReservoirExchange : uint8_t {

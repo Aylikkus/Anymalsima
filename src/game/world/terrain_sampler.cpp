@@ -633,6 +633,12 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             heights[index] = heightsAt(originX + x, originZ + z);
             rememberShapeHeight(originX + x, originZ + z, heights[index]);
         }
+    const auto iceDepth =
+        int8_t(coastalIceDepth(int(originX / TerrainTuning::RegionX),
+                               int(originZ / TerrainTuning::RegionZ),
+                               [&](int rx, int rz) -> const Region& {
+                                   return data.at(rx, rz).region;
+                               }));
     ChunkColumnInputs out;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
         for (int x = 0; x < Chunk::SIZE_X; ++x) {
@@ -657,6 +663,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.naturalShapes() ? surfaceShape(originX + x, originZ + z)
                                      : TileShape{},
                 surfaceWater.wet(),
+                iceDepth,
                 !surfaceWater.wet() && terrain.slope < 1 &&
                         data.generatorVersion >= WorldMeta::PolarPackVersion
                     ? snowNeighbourhoodSlope([&](int dx, int dz) {

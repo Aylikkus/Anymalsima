@@ -118,6 +118,26 @@ struct TerrainNeighborhood {
     }
 };
 
+inline int permanentIceDepth(const Region& region) {
+    if (region.hasFeature(FeatureMask::ICE_SHEET) ||
+        region.hasFeature(FeatureMask::GLACIER))
+        return 16;
+    return region.hasFeature(FeatureMask::SEA_ICE) ? 1 : 0;
+}
+
+template <typename RegionAt>
+int coastalIceDepth(int x, int z, RegionAt regionAt) {
+    const auto& region = regionAt(x, z);
+    if (const int depth = permanentIceDepth(region)) return depth;
+    if (region.land_height_m < SEA_LEVEL_Y) return 0;
+    // A sheet reaches the wet shoreline even if the containing region was
+    // classified as land before the detailed coastline was generated.
+    for (int dz : {-1, 0, 1})
+        for (int dx : {-1, 0, 1})
+            if (permanentIceDepth(regionAt(x + dx, z + dz)) == 16) return 1;
+    return 0;
+}
+
 struct ColumnGenerationInput {
     int surface_y = 0;
     SoilColumn soil;
@@ -129,6 +149,8 @@ struct ColumnGenerationInput {
     TileShape groundShape{};
     // Preserve the original hydrology when a reservoir snapshot updates water.
     bool generatedWet = false;
+    // Metres of generated ice. Flat fixtures can use the region's feature.
+    int8_t iceDepth = -1;
     // Largest local grade in the one-tile neighbourhood of a polar footprint.
     double snowSlope = 0;
 };

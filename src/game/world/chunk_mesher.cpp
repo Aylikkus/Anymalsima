@@ -758,7 +758,7 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
     // General water polygon, clipped against partial solids. Vertices are in
     // chunk-local space, like the quads above.
     const auto emitWaterPolygon = [&](std::span<const Vec3> polygon,
-                                      Vec3 normal, Face face, Vec2 flow,
+                                      Vec3 normal, Vec2 flow,
                                       bool movingRiver) {
         if (polygon.size() < 3) return;
         const size_t base = mesh.water.vertices.size();
@@ -826,9 +826,10 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                 // film would otherwise draw a grid of vertical faces between
                 // cells differing by just one unit.
                 const bool localTop =
-                    sampled && tile.waterOrigin == WaterOrigin::Local &&
-                    above && above->isAir() && water.topTile() == wy &&
-                    !water.body && !water.reach && water.edited;
+                    sampled && !tile.block_id && !iceCovered &&
+                    tile.waterOrigin == WaterOrigin::Local && above &&
+                    above->isAir() && water.topTile() == wy && !water.body &&
+                    !water.reach && water.edited;
                 const auto joinsLocal = [&](const WaterSurface& s) {
                     return localTop && s.edited && !s.body && !s.reach &&
                            s.topTile() == wy;
@@ -860,15 +861,34 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                 if (fluid && above && above->liquid == LiquidType::None &&
                     !above->block_id && !iceCovered) {
                     const float top = y + height;
-                    if (mesh.waterTops.empty())
-                        mesh.waterTops.resize(Chunk::SIZE_X * Chunk::SIZE_Z,
-                                              -1);
-                    mesh.waterTops[z * Chunk::SIZE_X + x] = top;
-                    emitWater(x, top, z, 0, 0, 1, 1, 0, 0, Face::PosY,
-                              tile.waterOrigin == WaterOrigin::Local
-                                  ? Vec2{}
-                                  : water.flow,
-                              river && !iceCovered);
+                    const auto firstVertex = mesh.water.vertices.size();
+                    const Vec2 flow = tile.waterOrigin == WaterOrigin::Local
+                                          ? Vec2{}
+                                          : water.flow;
+                    if (!tile.block_id) {
+                        emitWater(x, top, z, 0, 0, 1, 1, 0, 0, Face::PosY, flow,
+                                  river);
+                    } else {
+                        auto solid = chunk.solidCellAt(Chunk::cell(x, y, z));
+                        const auto filled =
+                            solid.geometry().freeSpaceBetween(0, height, 1, 1);
+                        for (auto face : filled.exteriorFaces()) {
+                            if (face.plane.normal.y < .999f ||
+                                std::abs(face.plane.offset - height) > 1e-5f)
+                                continue;
+                            for (auto& vertex : face.vertices)
+                                vertex =
+                                    vertex + Vec3{float(x), float(y), float(z)};
+                            emitWaterPolygon(face.vertices, {0, 1, 0}, flow,
+                                             river);
+                        }
+                    }
+                    if (mesh.water.vertices.size() > firstVertex) {
+                        if (mesh.waterTops.empty())
+                            mesh.waterTops.resize(Chunk::SIZE_X * Chunk::SIZE_Z,
+                                                  -1);
+                        mesh.waterTops[z * Chunk::SIZE_X + x] = top;
+                    }
                     float depth = height;
                     for (int h = y - 1; depth < 6 && h >= -1; --h) {
                         const auto* lower = at(0, h, 0);
@@ -879,7 +899,7 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                         water.wet())
                         depth = water.height() - ground - 1;
                     for (auto& vertex :
-                         std::span(mesh.water.vertices).last(4)) {
+                         std::span(mesh.water.vertices).subspan(firstVertex)) {
                         if (localTop) vertex.y = topAt(vertex);
                         vertex.tint = WaterSurface::depthTint(depth);
                         if (!sampled) continue;
@@ -1026,7 +1046,7 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                             opposite(faces[i]), x + dx, y, z + dz);
                     const Vec3 normal{fd.nx, fd.ny, fd.nz};
                     for (const auto& fragment : fragments)
-                        emitWaterPolygon(fragment, normal, faces[i], flow,
+                        emitWaterPolygon(fragment, normal, flow,
                                          river && !iceCovered);
                 }
             }

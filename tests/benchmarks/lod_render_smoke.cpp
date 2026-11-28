@@ -93,11 +93,13 @@ class WeatherSmokeTerrain final : public snow::SnowTerrain {
 };
 
 // Runs the production gameplay update, rendering, and jobs at one camera.
-int weatherClock(const std::filesystem::path& directory) {
+int weatherClock(const std::filesystem::path& directory, bool shore) {
     using Clock = std::chrono::steady_clock;
     SaveSlot slot{directory, {}};
     slot.meta.deserialize(
         FileIO::readJson((directory / "world.json").string()));
+    const auto shoreCamera = slot.meta.camera;
+    if (shore && !shoreCamera) return 2;
     auto world = save_catalog::readWorldMap(slot);
     Platform platform(1280, 720);
     Renderer renderer(platform);
@@ -119,7 +121,8 @@ int weatherClock(const std::filesystem::path& directory) {
     InputSystem input;
     RenderTarget target;
     platform.setFpsLimit(0);
-    const auto phase = [&](std::string_view name, double speed, int seconds) {
+    const auto phase = [&](std::string_view name, double speed, int seconds,
+                           float startOffset = 0, float endOffset = 0) {
         gameplay->startWeatherClockMeasurement(speed);
         std::vector<double> frames;
         const auto start = Clock::now();
@@ -127,13 +130,37 @@ int weatherClock(const std::filesystem::path& directory) {
         float dt = 0;
         const char* capture = std::getenv("SMOKE_CAPTURE");
         bool captured = false;
+        double firstDetailMs = -1;
+        size_t queuePeak = 0;
         while (platform.isRunning() &&
                last - start < std::chrono::seconds(seconds)) {
             platform.pollEvents(input);
+            if (shore) {
+                const auto& view = *shoreCamera;
+                const float elapsed =
+                    std::chrono::duration<float>(last - start).count();
+                const float offset =
+                    std::lerp(startOffset, endOffset, elapsed / seconds);
+                gameplay->setWeatherBenchmarkCamera(
+                    view.position - Vec3{std::sin(view.yaw) * offset, 0,
+                                         std::cos(view.yaw) * offset});
+            }
             gameplay->update(game, dt);
             gameplay->render(target, context);
             renderer.beginFrame();
             renderer.draw(target);
+            queuePeak =
+                std::max(queuePeak, context.threadPool.get_tasks_queued());
+            if (shore && name == "shore_approach" && firstDetailMs < 0 &&
+                gameplay->weatherBenchmarkDrawsDetail(shoreCamera->position)) {
+                firstDetailMs =
+                    std::chrono::duration<double, std::milli>(last - start)
+                        .count();
+                if (capture) {
+                    const auto path = std::string(capture) + "-shore_handoff";
+                    bgfx::requestScreenShot(BGFX_INVALID_HANDLE, path.c_str());
+                }
+            }
             if (!captured && capture &&
                 last - start >= std::chrono::seconds(seconds - 1)) {
                 const auto path =
@@ -164,15 +191,21 @@ int weatherClock(const std::filesystem::path& directory) {
                   << " water=" << snow.waterMs << " flora=" << snow.floraMs
                   << " tree=" << snow.treeMs << " season=" << snow.seasonMs
                   << " lod=" << snow.lodMs << " chunk=" << snow.chunkMs
-                  << std::endl;
+                  << " ice_projection=" << snow.iceProjectionMs
+                  << " worst_ms=" << frames.back()
+                  << " mesh_uploads=" << snow.meshUploads
+                  << " peak_queue=" << queuePeak
+                  << " first_detail_ms=" << firstDetailMs << std::endl;
     };
-    phase("warmup", 1, 25);
-    phase("baseline", 1, 10);
-    if (std::getenv("SMOKE_NO_ACCEL")) {
-        phase("returned", 1, 15);
-        phase("later_at_1x", 1, 15);
+    if (shore) {
+        phase("shore_lod", 1, 12, 160, 160);
+        phase("shore_approach", 1, 8, 160, 0);
+        phase("shore_settled", 1, 10);
     } else {
-        phase("accelerated", 7200, 15);
+        phase("warmup", 1, 25);
+        phase("baseline", 1, 10);
+        if (!std::getenv("SMOKE_NO_ACCEL")) phase("accelerated", 7200, 15);
+
         phase("returned", 1, 15);
         phase("later_at_1x", 1, 15);
     }
@@ -192,7 +225,8 @@ int main(int argc, char** argv) {
     const std::string output = argc > 1 ? argv[1] : "build/lod_capture";
     const int maxFrames = argc > 2 ? std::stoi(argv[2]) : 1200;
     const std::string scenario = argc > 3 ? argv[3] : "mountains";
-    if (scenario == "weather_clock") return weatherClock(output);
+    if (scenario == "weather_clock" || scenario == "weather_shore")
+        return weatherClock(output, scenario == "weather_shore");
     if (scenario == "weather_clock_save") {
         auto world = weatherDistanceScene();
         const Vec2u region{12, 9};
@@ -204,6 +238,29 @@ int main(int argc, char** argv) {
         slot.meta.camera = WorldMeta::CameraState{
             Vec3{float((region.x + 1) * 128), 550, float(region.y * 128 + 63)},
             0, -.5f, 0};
+        save_catalog::writeMeta(slot);
+        std::cout << slot.directory << '\n';
+        return 0;
+    }
+    if (scenario == "weather_frozen_river_save") {
+        auto world = riverLodScene(256);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        for (auto& region : world.regions) region.temperature_c = -35;
+        world.hydrology = GeneratedHydrology::build(world);
+        const auto& reaches = world.hydrology->riverReaches();
+        if (reaches.empty()) return 2;
+        const auto& river = reaches.front();
+        const auto site =
+            river.falls.empty() ? river.outlet : river.falls.front().lip;
+        const auto water =
+            world.hydrology->sampleRiverColumn(site.x, site.y).second;
+        if (!water.wet()) return 2;
+        const Vec2u region{unsigned(site.x) / WorldWrap::RegionSize,
+                           unsigned(site.y) / WorldWrap::RegionSize};
+        auto slot = save_catalog::create(world, region, output);
+        slot.meta.camera = WorldMeta::CameraState{
+            Vec3{site.x + .5f, water.height() + 16.f, site.y + .5f}, 1.5f, -.6f,
+            16};
         save_catalog::writeMeta(slot);
         std::cout << slot.directory << '\n';
         return 0;
@@ -221,7 +278,8 @@ int main(int argc, char** argv) {
     if (!bgfx::init(init)) return 2;
     int result = 0;
     const bool weatherSeam = scenario == "weather_seam";
-    const bool weatherWalk = scenario == "weather_walk";
+    const bool weatherVillage = scenario == "weather_village";
+    const bool weatherWalk = scenario == "weather_walk" || weatherVillage;
     const bool weather = scenario == "weather" || weatherSeam || weatherWalk;
     const bool weatherDistance = scenario == "weather_distance";
     const bool naturalWeather =
@@ -602,11 +660,15 @@ int main(int argc, char** argv) {
             for (int dx = -6; dx <= 5; ++dx)
                 for (int dz = -5; dz <= 5; ++dz)
                     y = std::max(y, surface.height(x + dx, ShapeZ + dz));
+            if (weatherVillage)
+                for (int dx = 8; dx <= 22; ++dx)
+                    for (int dz = -15; dz <= -1; ++dz)
+                        y = std::max(y, surface.height(x + dx, ShapeZ + dz));
             // Leave sufficient vertical margin within the requested slabs.
             y += 3;
-            comparison.emplace(x, y, ShapeZ, blocks.get("blocks.slate").id,
-                               clearRoof.id,
-                               blocks.get("blocks.loam_topsoil").id);
+            comparison.emplace(
+                x, y, ShapeZ, blocks.get("blocks.slate").id, clearRoof.id,
+                blocks.get("blocks.loam_topsoil").id, weatherVillage);
             camera = {{float(x), y + 1.f, ShapeZ + .5f}, -.18f, -.75f, 18.f};
             skyState =
                 skyAtTime(weatherSave->meta.worldDays, world.genSettings.seed);

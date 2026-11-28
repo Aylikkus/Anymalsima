@@ -169,9 +169,9 @@ class ChunkManager {
     bool isQueued(const ChunkCoord& coord) const;
     // A ready slab differs from the terrain or structures it was built against.
     bool isEdited(const ChunkCoord& coord) const;
-    uint8_t generatedGroundBlock(unsigned chunkX, unsigned chunkZ,
-                                 const ColumnGenerationInput& column,
-                                 int y) const;
+    uint8_t generatedTerrainBlock(unsigned chunkX, unsigned chunkZ,
+                                  const ColumnGenerationInput& column,
+                                  int y) const;
     const structure_voxels::Slab* structureBaseline(
         const ChunkCoord& coord) const;
     // Generated surface inputs of a registered chunk column, or null for an

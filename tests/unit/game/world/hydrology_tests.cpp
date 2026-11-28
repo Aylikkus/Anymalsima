@@ -520,6 +520,21 @@ TEST(hydrology_wrapped_river_profiles_and_meshes) {
           spring.surfaceY);
     CHECK(!previous.waterAt(main.spring.tile.x, main.spring.tile.y).wet());
     std::filesystem::remove_all(root);
+
+    const int fx = fall.lip.x, fz = fall.lip.y;
+    const float lid = sampler.waterAt(fx, fz).height();
+    auto frozen = std::make_shared<snow::polar::SurfaceSnapshot>();
+    frozen->initialPacks = false;
+    frozen->block = 3;
+    frozen->iceBlock = 1;
+    frozen->iceTargetWidth = world.width;
+    frozen->iceTargetHeight = world.height;
+    frozen->iceTargets =
+        std::make_shared<const std::vector<float>>(world.regions.size(), .2f);
+    sampler.setSnow(frozen);
+    CHECK(!sampler.waterAt(fx, fz).wet());
+    EQUAL(TerrainLod::meshHeight({fx, fz, 2}, sampler, fx, fz), lid,
+          "the coarse channel keeps the ice lid above the carved floor");
 }
 
 TEST(hydrology_natural_reach_profiles_and_coastal_preview) {

@@ -102,33 +102,45 @@ StructureSlab decodeStructureBaseline(ByteView blob) {
 size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                        const Region& region, const ChunkColumnInputs& columns,
                        uint8_t iceBlock, uint8_t snowBlock) {
-    if (!iceBlock) return 0;
-    const bool sheet = region.hasFeature(FeatureMask::ICE_SHEET) ||
-                       region.hasFeature(FeatureMask::GLACIER);
-    if (!sheet && !region.hasFeature(FeatureMask::SEA_ICE)) return 0;
-    const double target = sheet ? 16. : 1.;
+    if (!iceBlock || columns.columns.front().iceDepth == 0) return 0;
     const int baseY = int(coord.y) * Chunk::SIZE_Y;
     size_t changed = 0;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
         for (int x = 0; x < Chunk::SIZE_X; ++x) {
             const auto& column = columns.columns[z * Chunk::SIZE_X + x];
-            if (!column.water.wet()) continue;
+            const int target = column.iceDepth < 0 ? permanentIceDepth(region)
+                                                   : column.iceDepth;
+            if (!target || !column.water.wet()) continue;
             const double waterline = column.water.height();
             const double bottom = std::max(0., waterline - target);
-            for (int ly = 0; ly < Chunk::SIZE_Y; ++ly) {
-                const int y = baseY + ly;
-                if (y + 1 <= bottom || y >= waterline) continue;
+            const int first = std::max(
+                {baseY, column.surface_y + 1, int(std::floor(bottom))});
+            const int end =
+                std::min(baseY + Chunk::SIZE_Y, column.water.topTile() + 2);
+            for (int y = first; y < end; ++y) {
+                const int ly = y - baseY;
+                const auto index = Chunk::cell(x, ly, z);
+                if (chunk.rootEdited(index) || chunk.hasPieceEntry(index))
+                    continue;
                 auto& tile = chunk.tiles[z][ly][x];
-                if (chunk.rootEdited(Chunk::cell(x, ly, z)) ||
-                    tile.liquid != LiquidType::Water)
+                if (!column.water.fills(y, column.surface_y) ||
+                    y + 1 <= bottom || y >= waterline)
+                    continue;
+                const bool omittedWater =
+                    chunk.projectsWater && tile.isAir() &&
+                    (column.water.body || column.water.reach);
+                if (tile.isSolid() ||
+                    (tile.liquid != LiquidType::Water && !omittedWater) ||
+                    tile.waterOrigin == WaterOrigin::Local)
                     continue;
                 tile.block_id = iceBlock;
                 tile.liquid = LiquidType::None;
                 tile.liquidLevel = 0;
+                tile.waterOrigin = WaterOrigin::Independent;
                 ++changed;
             }
             if (snowBlock) {
-                const int snowY = int(std::floor(waterline - 1e-4)) + 1;
+                const int snowY = column.water.topTile() + 1;
                 const int ly = snowY - baseY;
                 if (ly >= 0 && ly < Chunk::SIZE_Y) {
                     auto& tile = chunk.tiles[z][ly][x];
@@ -141,6 +153,20 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
             }
         }
     return changed;
+}
+
+uint8_t featureIceBlock(const Region& region,
+                        const ColumnGenerationInput& column, int y,
+                        uint8_t iceBlock, uint8_t snowBlock) {
+    if (!column.water.wet() || y <= column.surface_y) return 0;
+    const int thickness =
+        column.iceDepth < 0 ? permanentIceDepth(region) : column.iceDepth;
+    if (!thickness) return 0;
+    if (y == column.water.topTile() + 1) return snowBlock;
+    return column.water.fills(y, column.surface_y) &&
+                   y + 1 > column.water.height() - thickness
+               ? iceBlock
+               : 0;
 }
 
 bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
@@ -174,28 +200,9 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                                                 column.surface_y, worldY)
                                    : structures ? structures->tileAt(cell)
                                                 : 0;
-                const bool feature =
-                    region.hasFeature(FeatureMask::ICE_SHEET) ||
-                    region.hasFeature(FeatureMask::GLACIER) ||
-                    region.hasFeature(FeatureMask::SEA_ICE);
-                if (!expected && feature && column.water.wet()) {
-                    const double target =
-                        region.hasFeature(FeatureMask::ICE_SHEET) ||
-                                region.hasFeature(FeatureMask::GLACIER)
-                            ? 16.
-                            : 1.;
-                    const double waterline = column.water.height();
-                    const double iceBottom = waterline - target;
-                    const bool iceCell =
-                        column.water.fills(worldY, column.surface_y) &&
-                        worldY + 1 > iceBottom && worldY < waterline;
-                    const int snowY = int(std::floor(waterline - 1e-4)) + 1;
-                    if (iceCell && iceBlock)
-                        expected = iceBlock;
-                    else if (worldY == snowY && worldY > column.surface_y &&
-                             snowBlock)
-                        expected = snowBlock;
-                }
+                if (!expected)
+                    expected = featureIceBlock(region, column, worldY, iceBlock,
+                                               snowBlock);
                 const auto expectedShape =
                     ground ? (worldY == column.surface_y ? column.groundShape
                                                          : TileShape{})
@@ -523,13 +530,15 @@ bool ChunkManager::isEdited(const ChunkCoord& coord) const {
     return *handle.edited;
 }
 
-uint8_t ChunkManager::generatedGroundBlock(unsigned chunkX, unsigned chunkZ,
-                                           const ColumnGenerationInput& column,
-                                           int y) const {
-    if (y < 0 || y > column.surface_y) return 0;
+uint8_t ChunkManager::generatedTerrainBlock(unsigned chunkX, unsigned chunkZ,
+                                            const ColumnGenerationInput& column,
+                                            int y) const {
+    if (y < 0 || terrainWorld.regions.empty()) return 0;
     const auto& region =
         terrainWorld.regions[(chunkZ / CHUNKS_PER_REGION) * terrainWorld.width +
                              chunkX / CHUNKS_PER_REGION];
+    if (y > column.surface_y)
+        return featureIceBlock(region, column, y, iceBlockId, snowBlockId);
     return LocationGenerator::terrainBlock(region,
                                            regionLayers.at(region.coord),
                                            column.soil, column.surface_y, y);
@@ -797,24 +806,6 @@ void ChunkManager::setEnvironment(std::shared_ptr<const EnvironmentMap> value) {
     }
     const auto wrapX = wrap();
     auto remesh = affected;
-    // A new solid in the environmental layer changes the free volume and
-    // face openings the water ledger projects into this cell. Reconcile the
-    // visible water before the remesh jobs capture it.
-    if (reservoirs())
-        for (const auto& coord : affected) {
-            const auto key = (uint64_t{coord.x} << 32) | coord.z;
-            const auto it = columnInputs.find(key);
-            if (it == columnInputs.end()) continue;
-            bool changed = false;
-            withChunkLocked(coord, [&](Chunk& chunk) {
-                changed = reconcileWater(chunk, coord, it->second.data.get(),
-                                         false, nullptr);
-            });
-            if (changed) {
-                markDirty(coord, true, true);
-                markLightChanged(coord);
-            }
-        }
     const ChunkEnvironment empty;
     const auto slab = [&](const EnvironmentMap& map,
                           const ChunkCoord& coord) -> const ChunkEnvironment& {
@@ -822,11 +813,13 @@ void ChunkManager::setEnvironment(std::shared_ptr<const EnvironmentMap> value) {
         return found == map.end() || !found->second ? empty : *found->second;
     };
     for (const auto& coord : affected) {
+        std::bitset<Chunk::SIZE_X * Chunk::SIZE_Z> dirtyWater;
         // Mesh snapshots consult adjacent slabs only across their shared face.
         const auto invalidateBorder = [&](uint16_t index) {
             const int x = index % Chunk::SIZE_X;
             const int y = index / Chunk::SIZE_X % Chunk::SIZE_Y;
             const int z = index / (Chunk::SIZE_X * Chunk::SIZE_Y);
+            dirtyWater.set(z * Chunk::SIZE_X + x);
             const auto neighbor = [&](int dx, int dy, int dz) {
                 const auto nx = wrapX.wrapChunk(int64_t(coord.x) + dx);
                 const auto ny = int64_t(coord.y) + dy;
@@ -853,6 +846,21 @@ void ChunkManager::setEnvironment(std::shared_ptr<const EnvironmentMap> value) {
         for (const auto& [index, cell] : after) {
             (void)cell;
             if (!before.contains(index)) invalidateBorder(index);
+        }
+        // Reproject only columns where changed solid geometry can affect water.
+        const auto inputs =
+            columnInputs.find((uint64_t{coord.x} << 32) | coord.z);
+        if (reservoirs() && dirtyWater.any() && inputs != columnInputs.end()) {
+            bool changed = false;
+            withChunkLocked(coord, [&](Chunk& chunk) {
+                changed =
+                    reconcileWater(chunk, coord, inputs->second.data.get(),
+                                   false, &dirtyWater);
+            });
+            if (changed) {
+                markDirty(coord, true, true);
+                markLightChanged(coord);
+            }
         }
     }
     for (const auto& coord : remesh) markDirty(coord, true);
@@ -1647,17 +1655,6 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
     }
     const auto inputs =
         column != columnInputs.end() ? column->second.data : nullptr;
-    if (data.data && inputs && !terrainWorld.regions.empty()) {
-        const unsigned rx = coord.x / CHUNKS_PER_REGION;
-        const unsigned rz = coord.z / CHUNKS_PER_REGION;
-        if (rx < terrainWorld.width && rz < terrainWorld.height) {
-            const auto& region =
-                terrainWorld.regions[size_t(rz) * terrainWorld.width + rx];
-            data.iceApplied =
-                applyFeatureIce(*data.data, coord, region, *inputs, iceBlockId,
-                                snowBlockId) > 0;
-        }
-    }
     if (data.data && reservoirs() && inputs) {
         if (!data.fromDisk) {
             data.data->projectsWater = true;
@@ -1830,7 +1827,7 @@ void ChunkManager::dispatchGeneration() {
         const auto structures = prepareStructures(coord, *trees);
         const TreeStamp stamp{floraDay, TreeVersion};
         const bool terrainAir =
-            columns && generator.isAirChunk(coord, *columns);
+            columns && generator.isAirChunk(coord, *columns, snowBlockId);
         if (!info.stored && terrainAir && !structures->mayContain(coord.y) &&
             structures->projectedTop()) {
             // The oldest pick always proceeds so the starvation guard cannot
@@ -1917,6 +1914,9 @@ void ChunkManager::dispatchGeneration() {
                                 baselineChanged = true;
                             }
                         }
+                        const bool iceApplied =
+                            columns && applyFeatureIce(*result, coord, region,
+                                                       *columns, ice, snow) > 0;
                         const bool edited =
                             columns
                                 ? differsFromGeneration(
@@ -1926,6 +1926,7 @@ void ChunkManager::dispatchGeneration() {
                         GeneratedChunk out{result, true, edited, nullptr};
                         out.structuresUsed = structures;
                         out.baselineChanged = baselineChanged;
+                        out.iceApplied = iceApplied;
                         const auto growRoots = [&](double since,
                                                    bool legacyBark = false) {
                             if (!columns) return false;

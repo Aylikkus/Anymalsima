@@ -47,7 +47,8 @@ Shape changes use the existing save dirtiness, topology revision, border
 remesh, and lighting notifications. The enclosed-slab shortcuts require
 cube coverage. A partial solid occupies the whole fluid cell in ledgers
 saved before weather step 17; newer worlds give water the geometry's free
-volume and side openings (see [water](water.md)). Flora and tree support
+volume and clip its visible top and sides against the solid (see
+[water](water.md)). Flora and tree support
 checks currently require full cube support. Device validation begins with
 shape meshing in step 3.
 

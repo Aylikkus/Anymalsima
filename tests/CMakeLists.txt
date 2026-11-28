@@ -185,6 +185,7 @@ set(world_cases
     surface_ice_thaw_restores_liquid_and_substage_progress
     surface_ice_flowing_reach_forms_ice_slower
     surface_ice_projects_a_fractional_lid_and_distant_top
+    surface_ice_fractional_lid_supports_weather_snow
     surface_ice_regional_features_supply_deep_and_sea_ice
     surface_ice_feature_cover_projects_without_a_ledger_record
     surface_ice_loads_under_one_metre
@@ -282,6 +283,7 @@ set(world_cases
     mesh_skips_hidden_chunks
     mesh_local_positions_overlap
     mesh_river_step_edges
+    mesh_water_top_clips_to_rotated_ramp
     light_volume_encoding shaped_light_shared_face_and_volume
     light_volume_neighbor_borders
     light_volume_missing_neighbor
@@ -574,6 +576,9 @@ endforeach()
 foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_geology_order_independent
              lod_polar_snow_surface
              lod_stepped_surface_and_bands lod_smooth_skirts_cover_edges
+             lod_seasonal_ice_hides_water_and_retains_snow
+             lod_feature_ice_cap_matches_region_and_wrap
+             lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_cover_fallback lod_edits_lower_ground
              lod_loaded_water_mesh lod_detail_survives_refresh

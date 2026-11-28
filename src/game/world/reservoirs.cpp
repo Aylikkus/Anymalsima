@@ -348,9 +348,9 @@ WaterSurface ReservoirSnapshot::projectLakeInflow(
     return {ground + 2, 0, source.reach, source.flow, true, fill, 1};
 }
 
-WaterSurface ReservoirSnapshot::projectLocal(int x, int z, int ground,
-                                             WaterSurface baseline,
-                                             int* poolGround) const {
+WaterSurface ReservoirSnapshot::projectLocal(
+    int x, int z, int ground, WaterSurface baseline, int* poolGround,
+    std::optional<uint8_t> localFill) const {
     // A runtime pool covers exactly its certified footprint columns; its
     // level moves with the pool's storage without a hydrology survey.
     if (!pools.empty()) {
@@ -387,10 +387,10 @@ WaterSurface ReservoirSnapshot::projectLocal(int x, int z, int ground,
             baseline = sheet;
     }
     const int local = localTop(x, z);
-    if (local > ground + 1) {
-        const WaterSurface surface{local, 0,    0,
-                                   {},    true, cells.at({x, local - 1, z})};
-        if (surface.height() > baseline.height()) return surface;
+    if (local > ground + 1 || (local == ground + 1 && localFill)) {
+        const auto fill = localFill.value_or(cells.at({x, local - 1, z}));
+        const WaterSurface surface{local, 0, 0, {}, true, fill};
+        if (fill && surface.height() > baseline.height()) return surface;
     }
     return baseline;
 }

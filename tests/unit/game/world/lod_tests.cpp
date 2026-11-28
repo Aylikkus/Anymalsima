@@ -12,6 +12,8 @@
 #include "world/location_generator.hpp"
 #include "world/lod_cover.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/surface_ice.hpp"
+#include "world/world_calendar.hpp"
 
 namespace {
 World worldForLod(int width = 6, int depth = 6, int height = 430) {
@@ -321,6 +323,170 @@ TEST(lod_polar_snow_surface) {
     const auto bands = TerrainLod::sampleBands(0, 1, sampler);
     CHECK(bands.ground.minY <= ground / Chunk::SIZE_Y);
     CHECK(bands.ground.maxY >= int(top) / Chunk::SIZE_Y);
+}
+
+TEST(lod_seasonal_ice_hides_water_and_retains_snow) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    for (auto& region : world.regions) region.temperature_c = 5;
+    SurfaceSampler sampler(world, assets);
+    constexpr int x = 64, z = 0;
+    const auto water = sampler.waterAt(x, z);
+    CHECK(water.wet());
+    surface_ice::Regional regional(world);
+    const auto publish = [&](double day) {
+        CHECK(regional.update(day));
+        auto surface = std::make_shared<snow::polar::SurfaceSnapshot>();
+        surface->initialPacks = false;
+        surface->iceBlock = 1;
+        surface->block = 3;
+        surface->iceTargets =
+            std::make_shared<const std::vector<float>>(regional.targets());
+        surface->iceFeature =
+            std::make_shared<const std::vector<uint8_t>>(regional.features());
+        surface->iceTargetWidth = regional.width;
+        surface->iceTargetHeight = regional.height;
+        sampler.setSnow(surface);
+        return surface;
+    };
+    publish(world_calendar::DaysPerYear / 2);
+    CHECK(sampler.waterAt(x, z).wet());
+    auto cold = publish(world_calendar::DaysPerYear);
+    CHECK(!sampler.waterAt(x, z).wet());
+    EQUAL(sampler.exteriorHeight(x, z), water.height(), "fractional lid");
+    const auto ice = sampler.column(x, z).material;
+    auto snow = std::make_shared<snow::PackTops>();
+    const float cap = water.height() + .125f;
+    (*snow)[{x, z}] = std::lround(double(cap) * snow::UnitsPerCubicMetre);
+    auto snowy = std::make_shared<snow::polar::SurfaceSnapshot>(*cold);
+    snowy->loose[{x / Chunk::SIZE_X, z / Chunk::SIZE_Z}] = snow;
+    sampler.setSnow(snowy);
+    EQUAL(sampler.exteriorHeight(x, z), cap, "snow atop fractional ice");
+    CHECK(sampler.column(x, z).material != ice);
+    publish(3 * world_calendar::DaysPerYear / 2);
+    CHECK(sampler.waterAt(x, z).wet());
+    CHECK(sampler.exteriorHeight(x, z) < water.height());
+}
+
+TEST(lod_partial_water_uses_volume_to_head) {
+    test::Assets assets;
+    auto world = worldForLod();
+    constexpr int x = 1, z = 2, y = 430;
+    auto edit = std::make_shared<ColumnEdit>();
+    edit->groundY.fill(y);
+    edit->waterY.fill(ColumnEdit::GeneratedWater);
+    const int index = ColumnEdit::index(x, z);
+    edit->groundBlock[index] = 1;
+    edit->groundShape[index] = TileShape::make(TileShapeProfile::Ramp);
+    auto edits = std::make_shared<EditMap>();
+    edits->emplace(editKey(0, 0), edit);
+    world.reservoirs = std::make_shared<Reservoirs>(nullptr);
+    world.reservoirs->creditLocal({x, y, z}, 32, ReservoirExchange::Input);
+
+    SurfaceSampler modern(world, assets, nullptr, edits);
+    const auto water = modern.waterAt(x, z);
+    CHECK(water.wet());
+    EQUAL(water.topTile(), y, "wet ramp cell");
+    CHECK(std::abs(water.topFill / 255.f - .5f) < .01f);
+    const auto patch = TerrainLod::build({0, 0, 1}, modern, running);
+    CHECK(!patch.water.indices.empty());
+    float width = 0;
+    for (const auto& vertex : patch.water.vertices)
+        if (vertex.ny > .999f) width = std::max(width, vertex.z - z);
+    CHECK(std::abs(width - water.topFill / 255.f) < .01f);
+    world.reservoirs->setPartialCellWater(false);
+    SurfaceSampler legacy(world, assets, nullptr, edits);
+    CHECK(!legacy.waterAt(x, z).wet());
+}
+
+TEST(lod_feature_ice_cap_matches_region_and_wrap) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    for (auto& region : world.regions) region.temperature_c = 30;
+    world.regions.front().addFeature(FeatureMask::ICE_SHEET);
+    auto& coast = world.regions[1];
+    coast.land_height_m = SEA_LEVEL_Y;
+    SurfaceSampler sampler(world, assets);
+    const auto water = sampler.waterAt(0, 0);
+    CHECK(water.wet());
+    int shoreX = -1, shoreZ = -1;
+    for (int z = 0; z < 128 && shoreX < 0; ++z)
+        for (int x = 128; x < 144 && shoreX < 0; ++x)
+            if (sampler.waterAt(x, z).wet()) {
+                shoreX = x;
+                shoreZ = z;
+            }
+    CHECK(shoreX >= 128);
+    const auto shoreWater = sampler.waterAt(shoreX, shoreZ);
+    surface_ice::Regional regional(world);
+    CHECK(regional.update(0));
+    auto surface = std::make_shared<snow::polar::SurfaceSnapshot>();
+    surface->initialPacks = false;
+    surface->iceBlock = 1;
+    surface->block = 3;
+    surface->iceTargets =
+        std::make_shared<const std::vector<float>>(regional.targets());
+    surface->iceFeature =
+        std::make_shared<const std::vector<uint8_t>>(regional.features());
+    surface->iceTargetWidth = regional.width;
+    surface->iceTargetHeight = regional.height;
+    sampler.setSnow(surface);
+    const float sheetTop = float(water.topTile() + 2);
+    for (int x : {0, 64, 103, sampler.width()})
+        EQUAL(sampler.exteriorHeight(x, 0), sheetTop, "generated sheet cap");
+    CHECK(sampler.waterAt(-1, 0).wet());
+    const auto solidSheet = TerrainLod::build({32, 32, 2}, sampler, running);
+    CHECK(!solidSheet.vertices.empty());
+    CHECK(solidSheet.water.indices.empty());
+    CHECK(std::ranges::any_of(solidSheet.vertices, [&](const auto& vertex) {
+        return vertex.ny > .999f && vertex.y == sheetTop;
+    }));
+
+    CHECK(!coast.hasFeature(FeatureMask::ICE_SHEET));
+    CHECK(!sampler.waterAt(shoreX, shoreZ).wet());
+    const unsigned shoreCap = unsigned(shoreWater.topTile() + 1);
+    EQUAL(sampler.exteriorHeight(shoreX, shoreZ), float(shoreCap + 1),
+          "snow-covered ice extends into the coastal region");
+    const auto terrain = TerrainNeighborhood::capture(world, {1, 0}, assets);
+    const auto columns = TerrainSampler(terrain).columns(
+        shoreX / Chunk::SIZE_X, shoreZ / Chunk::SIZE_Z);
+    Chunk generated;
+    LocationGenerator{}.generateChunk(
+        generated,
+        {unsigned(shoreX) / Chunk::SIZE_X, shoreCap / Chunk::SIZE_Y,
+         unsigned(shoreZ) / Chunk::SIZE_Z},
+        {}, coast, LayersGenerator(world.genSettings, &assets).get(coast), {},
+        &columns, 1, 3);
+    EQUAL(generated
+              .tiles[shoreZ % Chunk::SIZE_Z][shoreCap % Chunk::SIZE_Y]
+                    [shoreX % Chunk::SIZE_X]
+              .block_id,
+          uint8_t(3), "near shoreline has the same snow cap");
+    const unsigned cap = unsigned(water.topTile() + 1);
+
+    auto edits = std::make_shared<EditMap>();
+    auto cleared = std::make_shared<ColumnEdit>();
+    cleared->groundY.fill(int16_t(sampler.height(64, 0)));
+    cleared->waterY.fill(ColumnEdit::GeneratedWater);
+    cleared->removed = {{uint16_t(cap / Chunk::SIZE_Y),
+                         {Chunk::cell(0, cap % Chunk::SIZE_Y, 0)}}};
+    edits->emplace(editKey(4, 0), cleared);
+    sampler.setEdits(edits);
+    EQUAL(sampler.exteriorHeight(64, 0), float(cap), "snow cleared");
+    CHECK(!sampler.waterAt(64, 0).wet());
+
+    auto opening = std::make_shared<ColumnEdit>(*cleared);
+    const int iceY = water.topTile();
+    if (unsigned(iceY) / Chunk::SIZE_Y != cap / Chunk::SIZE_Y)
+        opening->removed.insert(opening->removed.begin(),
+                                {uint16_t(iceY / Chunk::SIZE_Y), {}});
+    opening->removed.front().second.insert(
+        opening->removed.front().second.begin(),
+        Chunk::cell(0, iceY % Chunk::SIZE_Y, 0));
+    auto opened = std::make_shared<EditMap>();
+    opened->emplace(editKey(4, 0), opening);
+    sampler.setEdits(opened);
+    CHECK(sampler.waterAt(64, 0).wet());
 }
 
 TEST(lod_smooth_skirts_cover_edges) {

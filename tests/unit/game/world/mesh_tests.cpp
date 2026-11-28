@@ -101,6 +101,29 @@ TEST(mesh_river_step_edges) {
     }
 }
 
+TEST(mesh_water_top_clips_to_rotated_ramp) {
+    Chunk chunk;
+    const Tile wetRamp{.block_id = 1,
+                       .liquid = LiquidType::Water,
+                       .liquidLevel = 128,
+                       .lightLevel = {}};
+    for (int turn = 0; turn < 4; ++turn) {
+        chunk.setCell(Chunk::cell(15, 3, 2), wetRamp,
+                      TileShape::make(TileShapeProfile::Ramp).rotated(turn));
+        const auto result = mesh(chunk);
+        float surface = 0;
+        for (size_t i = 0; i < result.water.indices.size(); i += 3) {
+            const auto& a = result.water.vertices[result.water.indices[i]];
+            if (a.ny < .999f) continue;
+            const auto& b = result.water.vertices[result.water.indices[i + 1]];
+            const auto& c = result.water.vertices[result.water.indices[i + 2]];
+            surface += triangleArea(a, b, c);
+            CHECK(std::abs(a.y - (3 + 128.f / 255)) < .0001f);
+        }
+        CHECK(std::abs(surface - 128.f / 255) < .0001f);
+    }
+}
+
 TEST(mesh_greedy_prism) {
     Chunk chunk;
     chunk.tiles[8][8][8].block_id = 1;
