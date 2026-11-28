@@ -8,6 +8,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/reservoirs.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/fluid_cell.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generated_hydrology.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/terrain_lod.cpp
@@ -630,7 +631,15 @@ target_include_directories(terrain_heightmap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 
 foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
              wrap_chunks_tiles_ray_editor wrap_sunlight_crosses_seam
-             wrap_lod_selection_across_seam wrap_lod_build_has_no_seam_walls)
+             wrap_lod_selection_across_seam wrap_lod_build_has_no_seam_walls
+             wrap_helper_math_rectangular wrap_world_versions_select_topology
+             wrap_z_chunks_tiles_ray_editor wrap_z_sunlight_crosses_seam
+             wrap_z_lod_partial_root wrap_z_surface_and_climate_continuous
+             ice_grave_weight_margin ice_grave_deep_water_column
+             ice_grave_feature_and_warm_world
+             ice_grave_transition_strips_and_seasons wrap_z_edit_save_reload
+             ice_grave_h300_core wrap_z_grounded_probe_crosses_pole
+             wrap_z_hydrology_save_roundtrip)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;wrap" TIMEOUT 30)

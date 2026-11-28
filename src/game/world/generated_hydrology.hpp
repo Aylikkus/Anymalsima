@@ -124,7 +124,10 @@ class GeneratedHydrology {
 
     const std::vector<Reach>& riverReaches() const { return reaches; }
     int periodX() const { return width * Side; }
+    int periodZ() const { return height * Side; }
     bool containsColumn(int x, int z) const {
+        if (wrapZ) z = int(WorldWrap::mod(z, periodZ()));
+        if (wrapX) x = int(WorldWrap::mod(x, periodX()));
         return x >= 0 && x < periodX() && z >= 0 && z < height * Side;
     }
     std::optional<Channel> riverAt(int x, int z) const;
@@ -271,6 +274,7 @@ class GeneratedHydrology {
     std::shared_ptr<const Footprint> footprint(uint64_t key) const;
 
     int width = 0, height = 0;
+    bool wrapX = false, wrapZ = false;
     bool naturalProfiles = false, boundedBanks = false;
     bool riverSediment = false;
     bool connectCoastalBasins = false;

@@ -81,13 +81,13 @@ class GroundCoverGenerator {
         return result;
     }
 
-    // Cover density 0-15 of the column at world (x, z). periodX: world width
-    // in tiles when X wraps (0: no wrapping).
+    // Cover density 0-15 of the column at world (x, z). periodX/periodZ: world
+    // periods in tiles when an axis wraps (0: no wrapping).
     static uint8_t density(const GroundCoverProfile& p, int64_t x, int64_t z,
-                           double slope, int periodX = 0) {
+                           double slope, int periodX = 0, int periodZ = 0) {
         if (!p.cover_id) return 0;
-        const double noise = SoilGenerator::field(double(x), double(z),
-                                                  p.scale_m, p.seed, periodX);
+        const double noise = SoilGenerator::field(
+            double(x), double(z), p.scale_m, p.seed, periodX, periodZ);
         double value = std::clamp(
             (noise - p.threshold) * p.contrast / (1.0 - p.threshold), 0.0, 1.0);
         const double steep = slope / p.max_slope;

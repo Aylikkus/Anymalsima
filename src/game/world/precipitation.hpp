@@ -26,7 +26,7 @@ inline std::optional<Surface> firstSurface(
     const snow::SnowTerrain& terrain, double x, double z,
     std::optional<snow::PackRun> pack = std::nullopt) {
     const double x0 = std::floor(x), z0 = std::floor(z);
-    const int tx = terrain.wrapX(int(x0)), tz = int(z0);
+    const int tx = terrain.wrapX(int(x0)), tz = terrain.wrapZ(int(z0));
     if (!terrain.inBounds(tx, tz)) return std::nullopt;
 
     const Vec2 point{float(x - x0), float(z - z0)};
@@ -55,6 +55,7 @@ inline std::optional<Surface> firstSurface(
 inline auto footprint(const snow::SnowTerrain& terrain, int x, int z,
                       std::optional<snow::PackRun> pack = std::nullopt) {
     x = terrain.wrapX(x);
+    z = terrain.wrapZ(z);
     if (terrain.inBounds(x, z)) {
         const int y = terrain.top(x, z);
         if (pack && double(pack->top) / snow::UnitsPerCubicMetre > y + 1.) {

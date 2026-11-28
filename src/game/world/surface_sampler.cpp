@@ -3,6 +3,7 @@
 #include "fluid_cell.hpp"
 #include "generated_hydrology.hpp"
 #include "ground_cover_climate.hpp"
+#include "ice_grave.hpp"
 #include "items/ground_cover.hpp"
 #include "save/chunk_codec.hpp"
 #include "surface_ice.hpp"
@@ -17,7 +18,7 @@ const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
         regions.clear();
     }
     const unsigned rx = wrapX(x) / TerrainTuning::RegionX;
-    const unsigned rz = std::clamp(z, 0, depth() - 1) / TerrainTuning::RegionZ;
+    const unsigned rz = wrapZ(z) / TerrainTuning::RegionZ;
     const auto make = [&] {
         return RegionInput{
             TerrainNeighborhood::capture(world, {rx, rz}, assets),
@@ -30,7 +31,7 @@ const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
 
 uint64_t SurfaceSampler::regionKey(int x, int z) const {
     const unsigned rx = wrapX(x) / TerrainTuning::RegionX;
-    const unsigned rz = std::clamp(z, 0, depth() - 1) / TerrainTuning::RegionZ;
+    const unsigned rz = wrapZ(z) / TerrainTuning::RegionZ;
     return (uint64_t(rx) << 32) | rz;
 }
 
@@ -44,7 +45,7 @@ TerrainSampler& SurfaceSampler::samplerFor(int x, int z) {
 
 int SurfaceSampler::height(int x, int z) {
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = heights.find(key); it != heights.end()) return it->second;
     if (heights.size() > 65536) heights.clear();
@@ -71,7 +72,7 @@ bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
         return false;
     const auto wrap = world.wrap();
     return featureIceDepthAt(
-               wrapX(x), std::clamp(z, 0, depth() - 1), wrap.tiles,
+               wrapX(x), wrapZ(z), wrap.tiles, wrap.depth,
                world.genSettings.feature_seed, [&](int rx, int rz) {
                    const size_t i =
                        size_t(std::clamp(rz, 0, int(world.height) - 1)) *
@@ -86,7 +87,7 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
         snow->iceTargetWidth <= 0 || snow->iceTargetHeight <= 0)
         return {};
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (const auto it = regionalIceTops.find(key); it != regionalIceTops.end())
         return it->second;
@@ -130,9 +131,16 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
 
 float SurfaceSampler::iceTop(int x, int z) {
     if (!snow || !snow->iceBlock) return 0;
-    const auto top = snow->iceTop(wrapX(x), std::clamp(z, 0, depth() - 1));
-    return top ? float(double(*top) / snow::UnitsPerCubicMetre)
-               : regionalIceAt(x, z).top;
+    const auto top = snow->iceTop(wrapX(x), wrapZ(z));
+    float result = top ? float(double(*top) / snow::UnitsPerCubicMetre)
+                       : regionalIceAt(x, z).top;
+    // The Ice Grave freezes every occupied water cell to the bed, so distant
+    // water is covered even when no runtime feature or ledger record names it.
+    if (const float grave = ice_grave::weightAt(world, x, z); grave > 0.f) {
+        const auto water = generatedWater(x, z, height(x, z));
+        if (water.wet()) result = std::max(result, float(water.topTile() + 1));
+    }
+    return result;
 }
 
 bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
@@ -177,7 +185,7 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
 float SurfaceSampler::packTop(int x, int z) {
     if (!snow || !snow->block) return 0;
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     double top = 0;
     if (const auto pinned = snow->editedTop(x, z))
         top = double(*pinned) / snow::UnitsPerCubicMetre;
@@ -208,8 +216,11 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (const auto cached = packHeights.find(key); cached != packHeights.end())
         return cached->second;
-    const double depth = polar.depth(x, z, snow->day);
-    if (depth <= 0) {
+    const float grave = ice_grave::weightAt(world, x, z);
+    const double depth = polar.stock(x, z, snow->day);
+    const auto water =
+        generatedWater(x, z, samplerFor(x, z).sample(x, z).surface_y);
+    if ((depth <= 0 && grave <= 0.f) || (water.wet() && grave <= 0.f)) {
         if (packHeights.size() >= 65536) packHeights.clear();
         return packHeights.emplace(key, 0.f).first->second;
     }
@@ -220,14 +231,19 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     // The chunk stores its starting pack from the *generated* water. The
     // rendered lake/reservoir projection may temporarily cover a shore cell;
     // using it here made the LOD bare where a loaded chunk had snow.
-    if ((shape.code() || ground.slope < 1) &&
-        !generatedWater(x, z, ground.surface_y).wet()) {
+    if (water.wet()) {
+        if (grave > 0.f)
+            pack = snow::polar::Baselines::runAbove(
+                water.topTile() + 1, double(ice_grave::SnowDepth) * grave);
+    } else if (shape.code() || ground.slope < 1 || grave > 0.f) {
         ColumnGenerationInput stock;
         stock.surface_y = ground.surface_y;
         stock.slope = ground.slope;
         stock.snowSlope = sampler.snowSlope(x, z);
         stock.groundShape = shape;
-        pack = snow::polar::Baselines::run(stock, depth);
+        stock.water = water;
+        stock.generatedWet = water.wet();
+        pack = snow::polar::Baselines::run(stock, depth, grave);
     }
     if (packHeights.size() >= 65536) packHeights.clear();
     return packHeights
@@ -248,7 +264,7 @@ TileShape SurfaceSampler::groundShape(int x, int z) {
 const ColumnEdit* SurfaceSampler::editAt(int x, int z) {
     if (!edits || edits->empty()) return nullptr;
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     const uint64_t key =
         editKey(unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z));
     if (key != lastEditKey) {
@@ -266,7 +282,7 @@ CoverTexel SurfaceSampler::cover(int x, int z) {
     const auto column = generatedColumn(x, z);
     if (!column.soil.cover || !assets.hasStorage<GroundCover>()) return {};
     if (const auto* edit = editAt(x, z)) {
-        const int wx = wrapX(x), wz = std::clamp(z, 0, depth() - 1);
+        const int wx = wrapX(x), wz = wrapZ(z);
         const int i = ColumnEdit::index(wx % Chunk::SIZE_X, wz % Chunk::SIZE_Z);
         // A shape-only edit clears the generated cover just like a moved
         // ground tile does.
@@ -341,7 +357,7 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     result.water = waterAt(x, z);
     if (edit) {
         x = wrapX(x);
-        z = std::clamp(z, 0, depth() - 1);
+        z = wrapZ(z);
         const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
         const bool heightChanged = edit->groundY[i] != result.surfaceY;
         result.surfaceY = edit->groundY[i];
@@ -373,7 +389,7 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
 
 SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = columns.find(key); it != columns.end()) return it->second;
     if (columns.size() > 8192) columns.clear();
@@ -481,7 +497,7 @@ WaterSurface SurfaceSampler::sampleWater(int x, int z, bool preview) {
 
 WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     x = wrapX(x);
-    z = std::clamp(z, 0, depth() - 1);
+    z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (!preview)
         if (auto it = waterSamples.find(key); it != waterSamples.end())

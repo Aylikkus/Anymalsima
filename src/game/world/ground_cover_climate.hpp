@@ -25,11 +25,14 @@ inline std::pair<float, float> at(const World& world, double x, double z) {
     const double fx = x / size - 0.5, fz = z / size - 0.5;
     const auto gx = int64_t(std::floor(fx)), gz = int64_t(std::floor(fz));
     const double tx = fx - double(gx), tz = fz - double(gz);
+    const auto wrap = world.wrap();
     double humidity = 0, temperature = 0;
     for (int dz = 0; dz < 2; ++dz)
         for (int dx = 0; dx < 2; ++dx) {
-            const auto rx = world.wrap().wrapRegion(gx + dx);
-            const auto rz = std::clamp<int64_t>(gz + dz, 0, world.height - 1);
+            const auto rx = wrap.wrapRegion(gx + dx);
+            const auto rz = wrap.wrapsZ() ? wrap.wrapRegionZ(gz + dz)
+                                          : std::clamp<int64_t>(
+                                                gz + dz, 0, world.height - 1);
             const auto& r = world.regions[size_t(rz) * world.width +
                                           size_t(std::clamp<int64_t>(
                                               rx, 0, world.width - 1))];

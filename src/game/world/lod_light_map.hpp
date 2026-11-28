@@ -28,7 +28,7 @@ class LodLightMap {
     // eyeX/eyeZ: camera position (canonical X); periodX: world width when X
     // wraps. Light X positions are placed at their copy nearest the centre.
     void build(const LightSourceRegistry& registry, double eyeX, double eyeZ,
-               int periodX);
+               int periodX, int periodZ = 0);
 
     bool valid() const { return built; }
     double originX() const { return minX; }

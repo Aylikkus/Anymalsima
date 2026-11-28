@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "generated_hydrology.hpp"
+#include "ice_grave.hpp"
 #include "natural_shape.hpp"
 #include "polar_snow.hpp"
 #include "save/world_meta.hpp"
@@ -65,9 +66,13 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
     result.hydrology = world.hydrology;
     for (int dz = -2; dz <= 2; ++dz) {
         for (int dx = -2; dx <= 2; ++dx) {
-            // X wraps around the world; Z clamps to its edge rows.
+            // X wraps around the world; Z wraps for wrapped worlds and
+            // clamps to its edge rows for older saves.
             const int x = int(world.wrap().wrapRegion(int64_t(center.x) + dx));
-            const int z = std::clamp(int(center.y) + dz, 0, world.height - 1);
+            const int z =
+                world.wrap().wrapsZ()
+                    ? int(world.wrap().wrapRegionZ(int64_t(center.y) + dz))
+                    : std::clamp(int(center.y) + dz, 0, world.height - 1);
             const auto& source = world.regions[z * world.width + x];
             auto& target = result.regions[(dz + 2) * 5 + dx + 2];
             // Copy only the generation inputs, not entities and their storage.
@@ -98,6 +103,24 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
     return result;
 }
 
+float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
+    constexpr double size = TerrainTuning::RegionX;
+    const double rx = x / size, rz = z / size;
+    const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
+    double best = 2.0;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const auto& region = at(cx + dx, cz + dz).region;
+            if (!region.hasFeature(FeatureMask::ICE_GRAVE)) continue;
+            const double x0 = double(cx + dx), x1 = x0 + 1;
+            const double z0 = double(cz + dz), z1 = z0 + 1;
+            const double ddx = std::max({x0 - rx, 0.0, rx - x1});
+            const double ddz = std::max({z0 - rz, 0.0, rz - z1});
+            best = std::min(best, std::hypot(ddx, ddz));
+        }
+    return float(std::clamp(1.0 - best, 0.0, 1.0));
+}
+
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
                                bool repeatedCenterSamples)
     : data(data) {
@@ -118,13 +141,24 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
     const auto axis = [&](int scale) {
         return SoilGenerator::PeriodicAxis::of(scale, data.periodX());
     };
+    const int periodZ = data.wrapsZ() ? data.periodZ() : 0;
+    const auto axisZ = [&](int scale) {
+        return SoilGenerator::PeriodicAxis::of(scale, periodZ);
+    };
     controls.broad = axis(TerrainTuning::BroadScale);
     controls.fine = axis(TerrainTuning::FineScale);
     controls.jitter = axis(TerrainTuning::CoastJitterScale);
-    for (size_t i = 0; i < controls.coast.size(); ++i)
+    controls.broadZ = axisZ(TerrainTuning::BroadScale);
+    controls.fineZ = axisZ(TerrainTuning::FineScale);
+    controls.jitterZ = axisZ(TerrainTuning::CoastJitterScale);
+    for (size_t i = 0; i < controls.coast.size(); ++i) {
         controls.coast[i] = axis(TerrainTuning::CoastWarp[i].scale);
-    for (size_t i = 0; i < controls.ridge.size(); ++i)
+        controls.coastZ[i] = axisZ(TerrainTuning::CoastWarp[i].scale);
+    }
+    for (size_t i = 0; i < controls.ridge.size(); ++i) {
         controls.ridge[i] = axis(TerrainTuning::RidgeOctaves[i].scale);
+        controls.ridgeZ[i] = axisZ(TerrainTuning::RidgeOctaves[i].scale);
+    }
     centerControls = controls;
 }
 
@@ -135,8 +169,12 @@ double TerrainSampler::gradientField(double x, double z, size_t octave,
     const auto axis =
         centerControls ? centerControls->ridge[octave]
                        : SoilGenerator::PeriodicAxis::of(scale, data.periodX());
+    const auto axisZ = centerControls
+                           ? centerControls->ridgeZ[octave]
+                           : SoilGenerator::PeriodicAxis::of(
+                                 scale, data.wrapsZ() ? data.periodZ() : 0);
     x /= axis.cell;
-    z /= scale;
+    z /= axisZ.cell;
     const auto gx = int64_t(std::floor(x)), gz = int64_t(std::floor(z));
     GradientCell local;
     auto& cell = centerControls ? gradients[octave] : local;
@@ -145,7 +183,8 @@ double TerrainSampler::gradientField(double x, double z, size_t octave,
         cell.z = gz;
         for (int i = 0; i < 4; ++i) {
             const double angle =
-                SoilGenerator::unit(axis.wrap(gx + i % 2), gz + i / 2, seed) *
+                SoilGenerator::unit(axis.wrap(gx + i % 2),
+                                    axisZ.wrap(gz + i / 2), seed) *
                 6.283185307179586;
             cell.directions[i] = {std::cos(angle), std::sin(angle)};
         }
@@ -203,7 +242,7 @@ double TerrainSampler::cliffLift(int rx, int rz, double x, double z) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     for (const auto& [dx, dz] : std::array<std::pair<int, int>, 4>{
              {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
-        if (rz + dz < 0 || rz + dz >= data.height) continue;
+        if (!data.wrapsZ() && (rz + dz < 0 || rz + dz >= data.height)) continue;
         const auto& other = data.at(rx + dx, rz + dz).region;
         const int drop = owner.land_height_m - other.land_height_m;
         if (drop <= 0) continue;
@@ -227,7 +266,8 @@ double TerrainSampler::cliffLift(int rx, int rz, double x, double z) const {
         const int edgeZ = dz ? rz + (dz > 0) : rz;
         const uint32_t salt = data.feature_seed ^ (dx ? 0x6791u : 0x9b23u);
         const double segment = SoilGenerator::field(
-            dx ? edgeX * sx : x, dz ? edgeZ * sz : z, 32, salt, data.periodX());
+            dx ? edgeX * sx : x, dz ? edgeZ * sz : z, 32, salt, data.periodX(),
+            data.wrapsZ() ? data.periodZ() : 0);
         const double mask = smooth((segment - .25) / .35);
         lift = std::max(
             lift,
@@ -274,33 +314,42 @@ double TerrainSampler::coastDistance(int rx, int rz, double x, double z) const {
                                   ? centerControls->coast[i]
                                   : SoilGenerator::PeriodicAxis::of(
                                         octave.scale, data.periodX());
+            const auto axisZ =
+                centerControls
+                    ? centerControls->coastZ[i]
+                    : SoilGenerator::PeriodicAxis::of(
+                          octave.scale, data.wrapsZ() ? data.periodZ() : 0);
             offset += octave.amplitude *
                       (2 * SoilGenerator::field(x, z, octave.scale, seed ^ salt,
-                                                axis) -
+                                                axis, axisZ) -
                        1);
             salt = salt * 0x9e3779b1u + 0x7f4au;
         }
         return offset;
     };
-    // X stays unwrapped so distances below share one frame; at() wraps.
+    // X and Z stay unwrapped so distances below share one frame; at() wraps.
+    // Keeping qz unwrapped lets a point just across the pole measure against
+    // the row beyond the seam instead of against the far edge.
     const double qx = x + warp(0x2c1bu);
-    const double qz =
-        std::clamp(z + warp(0x58d3u), 0.0, double(data.height) * sz - 1e-3);
+    double qz = z + warp(0x58d3u);
+    if (!data.wrapsZ())
+        qz = std::clamp(qz, 0.0, double(data.height) * sz - 1e-3);
     const bool land =
-        data.at(int(std::floor(qx / sx)), int(qz / sz)).region.land_height_m >=
-        SEA_LEVEL_Y;
+        data.at(int(std::floor(qx / sx)), int(std::floor(qz / sz)))
+            .region.land_height_m >= SEA_LEVEL_Y;
     double distance = TerrainTuning::CoastCap;
     for (int dz = -1; dz <= 1; ++dz)
         for (int dx = -1; dx <= 1; ++dx) {
             const int nx = rx + dx, nz = rz + dz;
-            if (nz < 0 || nz >= data.height) continue;
+            if (!data.wrapsZ() && (nz < 0 || nz >= data.height)) continue;
             const bool neighborLand =
                 centered ? (centerControls->landMask &
                             (1u << ((dz + 1) * 3 + dx + 1))) != 0
                          : data.at(nx, nz).region.land_height_m >= SEA_LEVEL_Y;
             if (neighborLand == land) continue;
+            const double nzz = double(nz) * sz;
             const double ax = std::max({nx * sx - qx, 0.0, qx - (nx + 1) * sx});
-            const double az = std::max({nz * sz - qz, 0.0, qz - (nz + 1) * sz});
+            const double az = std::max({nzz - qz, 0.0, qz - (nzz + sz)});
             distance = std::min(distance, std::hypot(ax, az));
         }
     // Jitter the signed value: it stays continuous across the boundary.
@@ -308,10 +357,15 @@ double TerrainSampler::coastDistance(int rx, int rz, double x, double z) const {
         centerControls ? centerControls->jitter
                        : SoilGenerator::PeriodicAxis::of(
                              TerrainTuning::CoastJitterScale, data.periodX());
+    const auto jitterZ = centerControls
+                             ? centerControls->jitterZ
+                             : SoilGenerator::PeriodicAxis::of(
+                                   TerrainTuning::CoastJitterScale,
+                                   data.wrapsZ() ? data.periodZ() : 0);
     return (land ? distance : -distance) +
            TerrainTuning::CoastJitter *
                (2 * SoilGenerator::field(x, z, TerrainTuning::CoastJitterScale,
-                                         seed ^ 0x3ad7u, jitter) -
+                                         seed ^ 0x3ad7u, jitter, jitterZ) -
                 1);
 }
 
@@ -326,14 +380,17 @@ int TerrainSampler::tileSurface(int64_t x, int64_t z) const {
 TerrainSampler::Heights TerrainSampler::heightsAt(
     double x, double z, std::optional<double> knownCoast) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
-    // X wraps around the world; Z clamps to its edges.
+    // X wraps around the world. Z wraps for wrapped worlds; older saves
+    // clamp to their edge rows.
     const int period = data.periodX();
     if (period > 0) {
         if (x < 0 || x >= period) x = WorldWrap::modf(x, period);
     } else {
         x = std::max(x, 0.0);
     }
-    z = std::clamp(z, 0.0, double(data.height) * sz - 1);
+    const int periodY = data.periodZ();
+    (void)periodY;
+    if (!data.wrapsZ()) z = std::clamp(z, 0.0, double(data.height) * sz - 1);
     const int rx = int(x / sx), rz = int(z / sz);
     const int gx = int(x / (sx / 2)), gz = int(z / (sz / 2));
     const double tx = smooth(x / (sx / 2) - gx);
@@ -361,6 +418,7 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
     if (!centered || centerControls->cliffs)
         base = std::lerp(base, double(owner.land_height_m),
                          cliffLift(rx, rz, x, z));
+    const int zPeriod = data.wrapsZ() ? data.periodZ() : 0;
     const auto broadAxis = centerControls
                                ? centerControls->broad
                                : SoilGenerator::PeriodicAxis::of(
@@ -369,10 +427,20 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
         centerControls
             ? centerControls->fine
             : SoilGenerator::PeriodicAxis::of(TerrainTuning::FineScale, period);
-    const double broad = SoilGenerator::field(
-        x, z, TerrainTuning::BroadScale, data.height_seed ^ 0x1459u, broadAxis);
-    const double fine = SoilGenerator::field(
-        x, z, TerrainTuning::FineScale, data.height_seed ^ 0x43a1u, fineAxis);
+    const auto broadAxisZ = centerControls
+                                ? centerControls->broadZ
+                                : SoilGenerator::PeriodicAxis::of(
+                                      TerrainTuning::BroadScale, zPeriod);
+    const auto fineAxisZ = centerControls
+                               ? centerControls->fineZ
+                               : SoilGenerator::PeriodicAxis::of(
+                                     TerrainTuning::FineScale, zPeriod);
+    const double broad =
+        SoilGenerator::field(x, z, TerrainTuning::BroadScale,
+                             data.height_seed ^ 0x1459u, broadAxis, broadAxisZ);
+    const double fine =
+        SoilGenerator::field(x, z, TerrainTuning::FineScale,
+                             data.height_seed ^ 0x43a1u, fineAxis, fineAxisZ);
     double valleys = broad;
     if (elevation > 0) {
         // Ridged fBm: sharp crests where each octave crosses 0.5, wide valleys
@@ -624,19 +692,26 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     // Value noise (uniform-ish weights) sampled in a domain rotated by 30
     // degrees at a scale coprime with the chunk size, so the mixed pattern
     // follows neither the axes nor chunk borders.
-    const auto rotated = [&](double px) {
-        const double u = px * 0.8660254037844386 + double(z) * 0.5;
-        const double v = double(z) * 0.8660254037844386 - px * 0.5;
+    const auto rotated = [&](double px, double pz) {
+        const double u = px * 0.8660254037844386 + pz * 0.5;
+        const double v = pz * 0.8660254037844386 - px * 0.5;
         return SoilGenerator::field(u, v, 21, data.feature_seed ^ 0x6187u);
     };
-    // A rotated lattice cannot repeat along X, so the last tiles before the
-    // seam blend into the pattern continuing from x = 0.
-    double pattern = rotated(double(x));
+    // A rotated lattice cannot repeat along either axis, so the last tiles
+    // before each seam blend into the pattern continuing from the far side.
+    double pattern = rotated(double(x), double(z));
     if (const int period = data.periodX(); period > 0) {
         constexpr double SeamBlend = 64;
         const double into = double(x) - (period - SeamBlend);
         if (into > 0)
-            pattern = std::lerp(pattern, rotated(double(x) - period),
+            pattern = std::lerp(pattern, rotated(double(x) - period, double(z)),
+                                smooth(into / SeamBlend));
+    }
+    if (const int period = data.periodZ(); data.wrapsZ() && period > 0) {
+        constexpr double SeamBlend = 64;
+        const double into = double(z) - (period - SeamBlend);
+        if (into > 0)
+            pattern = std::lerp(pattern, rotated(double(x), double(z) - period),
                                 smooth(into / SeamBlend));
     }
     double choice = pattern * total;
@@ -660,7 +735,8 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     auto profile = selected->soil;
     if (submerged || source.vegetation == VegetationType::NONE)
         profile.topsoil_block_id = 0;
-    auto cover = SoilGenerator::sample(profile, source, x, z, data.periodX());
+    auto cover = SoilGenerator::sample(profile, source, x, z, data.periodX(),
+                                       data.wrapsZ() ? data.periodZ() : 0);
     // River cuts can create abrupt one-block steps on otherwise gentle land.
     const double slope = riverSediment
                              ? std::min(terrain.slope, terrain.originalSlope)
@@ -684,9 +760,15 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     if (result.count > 0 && result.layers[0].topsoil &&
         result.layers[0].depth_from_surface_m == 0 && !submerged &&
         selected->cover.cover_id) {
-        result.cover = selected->cover.cover_id;
-        result.coverDensity = GroundCoverGenerator::density(
-            selected->cover, x, z, terrain.slope, data.periodX());
+        const float grave = data.iceGraveWeight(double(x), double(z));
+        if (grave < 1.f) {
+            result.cover = selected->cover.cover_id;
+            const float density = float(GroundCoverGenerator::density(
+                selected->cover, x, z, terrain.slope, data.periodX(),
+                data.wrapsZ() ? data.periodZ() : 0));
+            result.coverDensity = uint8_t(std::lround(density * (1.f - grave)));
+            if (!result.coverDensity) result.cover = 0;
+        }
     }
     return result;
 }
@@ -730,6 +812,33 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             }
             const auto surfaceWater =
                 water(originX + x, originZ + z, terrain.surface_y);
+            const int ordinaryIce =
+                surfaceWater.wet()
+                    ? featureIceDepth(
+                          originX + x, originZ + z,
+                          !surfaceWater.reach &&
+                              surfaceWater.body <= GeneratedHydrology::Sea)
+                    : 0;
+            const float grave =
+                data.iceGraveWeight(double(originX + x), double(originZ + z));
+            int ice = ordinaryIce;
+            int snow = 0;
+            if (grave > 0.f) {
+                // The available water column reaches from the first free
+                // cell above the bed to the waterline. Freeze all of it in
+                // the core and blend the ordinary feature thickness in.
+                if (surfaceWater.wet() &&
+                    surfaceWater.topTile() > terrain.surface_y) {
+                    const int available =
+                        surfaceWater.topTile() - terrain.surface_y;
+                    ice = int(std::lround(ordinaryIce +
+                                          (available - ordinaryIce) * grave));
+                }
+                const int ordinarySnow = ordinaryIce ? 1 : 0;
+                snow = int(
+                    std::lround(ordinarySnow +
+                                (ice_grave::SnowDepth - ordinarySnow) * grave));
+            }
             out.columns[z * Chunk::SIZE_X + x] = {
                 terrain.surface_y,
                 soil(originX + x, originZ + z, terrain, surfaceWater),
@@ -738,12 +847,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.naturalShapes() ? surfaceShape(originX + x, originZ + z)
                                      : TileShape{},
                 surfaceWater.wet(),
-                int8_t(surfaceWater.wet()
-                           ? featureIceDepth(originX + x, originZ + z,
-                                             !surfaceWater.reach &&
-                                                 surfaceWater.body <=
-                                                     GeneratedHydrology::Sea)
-                           : 0),
+                int16_t(surfaceWater.wet() ? ice : 0),
+                int8_t(snow),
                 !surfaceWater.wet() && terrain.slope < 1 &&
                         data.generatorVersion >= WorldMeta::PolarPackVersion
                     ? snowNeighbourhoodSlope([&](int dx, int dz) {
@@ -760,15 +865,19 @@ int TerrainSampler::featureIceDepth(int x, int z, bool sea) const {
     if (!iceFeatures) {
         iceFeatures.emplace();
         for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int rz = data.wrapsZ()
+                                   ? int(WorldWrap::mod(cz + dz, data.height))
+                                   : std::clamp(cz + dz, 0, data.height - 1);
                 (*iceFeatures)[(dz + 1) * 3 + dx + 1] = iceFeatureDepth(
-                    cx + dx, std::clamp(cz + dz, 0, data.height - 1),
-                    [&](int rx, int rz) -> const Region& {
-                        return data.at(rx, rz).region;
+                    cx + dx, rz, [&](int rx, int rz2) -> const Region& {
+                        return data.at(rx, rz2).region;
                     });
+            }
     }
     return featureIceDepthAt(
-        x, z, data.periodX(), data.feature_seed, [&](int rx, int rz) {
+        x, z, data.periodX(), data.wrapsZ() ? data.periodZ() : 0,
+        data.feature_seed, [&](int rx, int rz) {
             const int dx = rx - cx, dz = rz - cz;
             const int depth = std::abs(dx) <= 1 && std::abs(dz) <= 1
                                   ? (*iceFeatures)[(dz + 1) * 3 + dx + 1]

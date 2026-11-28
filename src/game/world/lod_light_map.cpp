@@ -12,7 +12,7 @@ bool LodLightMap::stale(double eyeX, double eyeZ,
 }
 
 void LodLightMap::build(const LightSourceRegistry& registry, double eyeX,
-                        double eyeZ, int periodX) {
+                        double eyeZ, int periodX, int periodZ) {
     centreX = snapped(eyeX);
     centreZ = snapped(eyeZ);
     minX = centreX - Extent / 2.0;
@@ -29,7 +29,10 @@ void LodLightMap::build(const LightSourceRegistry& registry, double eyeX,
             if (!e.emits() || e.isFar() || s.sealed()) return;
             const double lx =
                 centreX + WorldWrap::deltaf(s.position[0], centreX, periodX);
-            const double lz = s.position[2];
+            const double lz =
+                periodZ > 0 ? centreZ + WorldWrap::deltaf(s.position[2],
+                                                          centreZ, periodZ)
+                            : s.position[2];
             const double tx = (lx - minX) / TilesPerTexel;
             const double tz = (lz - minZ) / TilesPerTexel;
             const int reach = int(std::ceil(e.radius / TilesPerTexel)) + 1;

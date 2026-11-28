@@ -98,11 +98,12 @@ void LightRenderer::update(const LightSourceRegistry& sources,
     wrap = worldWrap;
     const Vec3 eye = camera.eye();
     visible = visibleFarLights(sources, {eye.x, eye.y, eye.z},
-                               camera.viewDistance, wrap.tiles);
+                               camera.viewDistance, wrap.tiles, wrap.depth);
     shadowMaps->assign(visible);
     if (glow.stale(camera.position.x, camera.position.z, sources.version()) &&
         now - lastGlowBuild >= GlowRebuildSeconds) {
-        glow.build(sources, camera.position.x, camera.position.z, wrap.tiles);
+        glow.build(sources, camera.position.x, camera.position.z, wrap.tiles,
+                   wrap.depth);
         uploadGlow();
         lastGlowBuild = now;
     }
@@ -205,12 +206,14 @@ void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,
             if (!s.emission.emits() || s.sealed()) return;
             std::array<double, 3> p = s.position;
             p[0] = eye.x + wrap.deltaX(p[0], eye.x);
+            if (wrap.wrapsZ()) p[2] = eye.z + wrap.deltaZ(p[2], eye.z);
             const double dx = p[0] - eye.x, dy = p[1] - eye.y,
                          dz = p[2] - eye.z;
             const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
             if (d <= GlareNear || d >= camera.viewDistance) return;
             candidates.push_back({&s, id, p, d});
-        });
+        },
+        wrap.depth);
     if (candidates.size() > size_t(MaxGlares)) {
         std::nth_element(candidates.begin(), candidates.begin() + MaxGlares,
                          candidates.end(), [](const auto& a, const auto& b) {

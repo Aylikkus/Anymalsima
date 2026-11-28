@@ -86,7 +86,9 @@ The layers should feel distinct in terrain, light, materials, and inhabitants, n
 
 An unnamed, large, white, fluffy fox is one of several primordial beings. She disperses herself and spreads her energy through the world, after which life and societies develop. Humans are one expression of this shared origin, alongside elves, dwarves, goblins, slimes, and other creatures. Wild creatures can accumulate enough energy to become sapient and establish civilizations of their own.
 
-At the dawn of creation, primordial beings planted the original elder trees. These elders already stand in a newly generated world. The other primordial beings' identities and roles are open.
+At the dawn of creation, primordial beings planted the original elder trees. These elders already stand in a newly generated world. In the proposed cosmology, the white fox represents light, and a spider-like primordial represents darkness. Heat, gravity and vegetation are possible aspects of other primordials.
+
+The **Ice Grave** is the territory of the primordial of cold, a being of the white fox's stature. The band joins the two poles. As travellers enter it, the snow deepens and the ice thickens until even deep water is frozen to its bed beneath sixteen metres of snow. Little grows there and there is little to gather. Travellers cross it for the passage between poles. Walking north through the band brings them out in the far south, and walking south brings them out in the far north.
 
 Clicking “Create World” could represent this dispersal, followed by procedural development and history. Whether the fox is gone, dormant, still conscious, or able to return is undecided. The creation sequence is a lore concept, not a requirement for an expensive animation or a full physical simulation of creation.
 

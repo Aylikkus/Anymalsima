@@ -90,14 +90,18 @@ bool Regional::update(double worldDays) {
 int Regional::featureDepthAt(int tileX, int tileZ, bool sea) const {
     if (feature.empty()) return 0;
     const auto wrap = world.wrap();
+    int z = tileZ;
+    if (wrap.wrapsZ())
+        z = int(WorldWrap::mod(z, height * WorldWrap::RegionSize));
+    else
+        z = std::clamp(z, 0, height * WorldWrap::RegionSize - 1);
     return featureIceDepthAt(
-        wrap.wrapTile(tileX),
-        std::clamp(tileZ, 0, height * WorldWrap::RegionSize - 1), wrap.tiles,
+        wrap.wrapTile(tileX), z, wrap.tiles, wrap.depth,
         world.genSettings.feature_seed, [&](int rx, int rz) {
+            const int row = wrap.wrapsZ() ? int(WorldWrap::mod(rz, height))
+                                          : std::clamp(rz, 0, height - 1);
             return iceFeatureForWater(
-                feature[size_t(std::clamp(rz, 0, height - 1)) * width +
-                        wrap.wrapRegion(rx)],
-                sea);
+                feature[size_t(row) * width + wrap.wrapRegion(rx)], sea);
         });
 }
 
@@ -115,15 +119,21 @@ float seasonalTargetAt(const World& world, std::span<const float> targets,
     const int width = world.width, height = world.height;
     if (targets.size() != size_t(width) * height || targets.empty()) return 0;
     constexpr double size = WorldWrap::RegionSize;
-    const double fx = (world.wrap().wrapX(tileX) + .5) / size - .5;
+    const auto wrap = world.wrap();
+    const double fx = (wrap.wrapTile(tileX) + .5) / size - .5;
     const double fz =
-        (std::clamp(tileZ, 0, int(world.height) * int(size) - 1) + .5) / size -
+        ((wrap.wrapsZ()
+              ? wrap.wrapTileZ(tileZ)
+              : std::clamp(tileZ, 0, int(world.height) * int(size) - 1)) +
+         .5) /
+            size -
         .5;
     const int gx = int(std::floor(fx)), gz = int(std::floor(fz));
     const double tx = fx - gx, tz = fz - gz;
     float result = 0;
     for (int dz = 0; dz < 2; ++dz) {
-        const int rz = std::clamp(gz + dz, 0, height - 1);
+        const int rz = wrap.wrapsZ() ? int(wrap.wrapRegionZ(gz + dz))
+                                     : std::clamp(gz + dz, 0, height - 1);
         for (int dx = 0; dx < 2; ++dx) {
             const int rx = int(world.wrap().wrapRegion(gx + dx));
             const float weight =
@@ -145,7 +155,7 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
         for (int dx = -radius; dx <= radius; ++dx) {
             if (stats.visited >= budget) return stats;
             const int x = terrain.wrapX(centreX + dx);
-            const int z = centreZ + dz;
+            const int z = terrain.wrapZ(centreZ + dz);
             if (x < 0 || z < 0 || !terrain.inBounds(x, z)) continue;
             ++stats.visited;
             const auto sample = terrain.column(x, z);
@@ -355,7 +365,7 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
 
 bool Simulation::breakPatch(Reservoirs& water, const Terrain& terrain,
                             TilePos contact, double day) {
-    const SurfaceKey key{terrain.wrapX(contact.x), contact.z};
+    const SurfaceKey key{terrain.wrapX(contact.x), terrain.wrapZ(contact.z)};
     if (!terrain.inBounds(key.x, key.z)) return false;
     const auto current = water.snapshot();
     const auto* state = current->surfaceIceAt(key.x, key.z);

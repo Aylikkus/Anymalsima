@@ -1,9 +1,10 @@
 #pragma once
 
-#include <unordered_map>
 #include <string>
-#include "world/enums.hpp"
+#include <unordered_map>
+
 #include "gettext_wrapper.hpp"
+#include "world/enums.hpp"
 
 struct RegionEnumMaps {
     // Forward maps (string -> enum) - raw untranslated strings
@@ -15,8 +16,7 @@ struct RegionEnumMaps {
             {__("Plains"), LandType::PLAINS},
             {__("Hills"), LandType::HILLS},
             {__("Mountains"), LandType::MOUNTAINS},
-            {__("Peak"), LandType::PEAK}
-        };
+            {__("Peak"), LandType::PEAK}};
         return m;
     }
 
@@ -32,7 +32,8 @@ struct RegionEnumMaps {
         return m;
     }
 
-    // Localized reverse map (enum -> translated string) - mutable, rebuilt on locale change
+    // Localized reverse map (enum -> translated string) - mutable, rebuilt on
+    // locale change
     static std::unordered_map<LandType, std::string>& landReverseLocalized() {
         static std::unordered_map<LandType, std::string> m;
         return m;
@@ -65,12 +66,13 @@ struct RegionEnumMaps {
             {__("Badlands"), FeatureMask::BADLANDS},
             {__("Beach"), FeatureMask::BEACH},
             {__("Rocky Shore"), FeatureMask::ROCKY_SHORE},
-            {__("Coral Reef"), FeatureMask::CORAL_REEF}
-        };
+            {__("Coral Reef"), FeatureMask::CORAL_REEF},
+            {__("Ice Grave"), FeatureMask::ICE_GRAVE}};
         return m;
     }
 
-    static const std::unordered_map<FeatureMask, std::string>& featuresReverse() {
+    static const std::unordered_map<FeatureMask, std::string>&
+    featuresReverse() {
         static const std::unordered_map<FeatureMask, std::string> m = []() {
             std::unordered_map<FeatureMask, std::string> reverse;
             for (const auto& [str, val] : features()) {
@@ -81,7 +83,8 @@ struct RegionEnumMaps {
         return m;
     }
 
-    static std::unordered_map<FeatureMask, std::string>& featuresReverseLocalized() {
+    static std::unordered_map<FeatureMask, std::string>&
+    featuresReverseLocalized() {
         static std::unordered_map<FeatureMask, std::string> m;
         return m;
     }
@@ -90,8 +93,7 @@ struct RegionEnumMaps {
         static const std::unordered_map<std::string, CrustType> m = {
             {__("Continental"), CrustType::CONTINENTAL},
             {__("Oceanic"), CrustType::OCEANIC},
-            {__("Transitional"), CrustType::TRANSITIONAL}
-        };
+            {__("Transitional"), CrustType::TRANSITIONAL}};
         return m;
     }
 
@@ -118,8 +120,7 @@ struct RegionEnumMaps {
             {__("Subtropical"), BiomeType::SUBTROPICAL},
             {__("Temperate"), BiomeType::TEMPERATE},
             {__("Tropical"), BiomeType::TROPICAL},
-            {__("Tundra"), BiomeType::TUNDRA}
-        };
+            {__("Tundra"), BiomeType::TUNDRA}};
         return m;
     }
 
@@ -134,12 +135,10 @@ struct RegionEnumMaps {
         return m;
     }
 
-
     static std::unordered_map<BiomeType, std::string>& biomeReverseLocalized() {
         static std::unordered_map<BiomeType, std::string> m;
         return m;
     }
-
 
     static const std::unordered_map<std::string, VegetationType>& vegetation() {
         static const std::unordered_map<std::string, VegetationType> m = {
@@ -147,12 +146,12 @@ struct RegionEnumMaps {
             {__("Grass"), VegetationType::GRASS},
             {__("None"), VegetationType::NONE},
             {__("Rainforest"), VegetationType::RAINFOREST},
-            {__("Shrub"), VegetationType::SHRUB}
-        };
+            {__("Shrub"), VegetationType::SHRUB}};
         return m;
     }
 
-    static const std::unordered_map<VegetationType, std::string>& vegetationReverse() {
+    static const std::unordered_map<VegetationType, std::string>&
+    vegetationReverse() {
         static const std::unordered_map<VegetationType, std::string> m = []() {
             std::unordered_map<VegetationType, std::string> reverse;
             for (const auto& [str, val] : vegetation()) {
@@ -163,14 +162,14 @@ struct RegionEnumMaps {
         return m;
     }
 
-
-    static std::unordered_map<VegetationType, std::string>& vegetationReverseLocalized() {
+    static std::unordered_map<VegetationType, std::string>&
+    vegetationReverseLocalized() {
         static std::unordered_map<VegetationType, std::string> m;
         return m;
     }
 
-
-    static const std::unordered_map<std::string, RiverFlowDirection>& flowDirection() {
+    static const std::unordered_map<std::string, RiverFlowDirection>&
+    flowDirection() {
         static const std::unordered_map<std::string, RiverFlowDirection> m = {
             {__("East"), RiverFlowDirection::E},
             {__("North"), RiverFlowDirection::N},
@@ -185,19 +184,21 @@ struct RegionEnumMaps {
         return m;
     }
 
-    static const std::unordered_map<RiverFlowDirection, std::string>& flowDirectionReverse() {
-        static const std::unordered_map<RiverFlowDirection, std::string> m = []() {
-            std::unordered_map<RiverFlowDirection, std::string> reverse;
-            for (const auto& [str, val] : flowDirection()) {
-                reverse[val] = str;
-            }
-            return reverse;
-        }();
+    static const std::unordered_map<RiverFlowDirection, std::string>&
+    flowDirectionReverse() {
+        static const std::unordered_map<RiverFlowDirection, std::string> m =
+            []() {
+                std::unordered_map<RiverFlowDirection, std::string> reverse;
+                for (const auto& [str, val] : flowDirection()) {
+                    reverse[val] = str;
+                }
+                return reverse;
+            }();
         return m;
     }
 
-
-    static std::unordered_map<RiverFlowDirection, std::string>& flowDirectionReverseLocalized() {
+    static std::unordered_map<RiverFlowDirection, std::string>&
+    flowDirectionReverseLocalized() {
         static std::unordered_map<RiverFlowDirection, std::string> m;
         return m;
     }
@@ -212,7 +213,7 @@ struct RegionEnumMaps {
         buildFlowDirectionLocalized();
     }
 
-private:
+   private:
     static void buildLandLocalized() {
         auto& reverse = landReverse();
         auto& localized = landReverseLocalized();

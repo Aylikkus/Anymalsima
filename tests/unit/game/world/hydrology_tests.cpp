@@ -228,6 +228,7 @@ TEST(hydrology_surface_runoff_reaches_the_sill) {
 TEST(hydrology_saved_baseline_matches_new_chunk) {
     test::Assets assets;
     auto world = basinWorld();
+    world.generatorVersion = WorldMeta::ShapedIceMarginVersion;
     world.hydrology = GeneratedHydrology::build(world);
     const auto p = center(First);
     const auto h = water(*world.hydrology, First).surfaceY;
@@ -650,8 +651,8 @@ TEST(hydrology_river_banks_close_dry_faces) {
 TEST(hydrology_generated_river_profile_cache) {
     auto world = riverLodScene(32);
     world.generatorVersion = WorldMeta::GeneratorVersion;
-    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true, true,
-                                                true, true, true);
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true,
+                                                true, true, true, true);
     CHECK(!world.hydrology->riverReaches().empty());
     const auto profiles =
         world.hydrology->encodeRiverProfiles(world.generatorVersion);
@@ -660,9 +661,9 @@ TEST(hydrology_generated_river_profile_cache) {
     // could not generate the expected channels.
     auto routeLess = world;
     routeLess.rivers.clear();
-    const auto restored = GeneratedHydrology::build(
-        routeLess, {}, true, true, true, true, true, true, true, nullptr,
-        profiles);
+    const auto restored =
+        GeneratedHydrology::build(routeLess, {}, true, true, true, true, true,
+                                  true, true, nullptr, profiles);
     CHECK(restored->encodeRiverProfiles(world.generatorVersion) == profiles);
     for (const auto& reach : world.hydrology->riverReaches()) {
         const auto a = world.hydrology->riverAt(reach.outlet.x, reach.outlet.y);
@@ -670,7 +671,8 @@ TEST(hydrology_generated_river_profile_cache) {
         CHECK(bool(a) == bool(b));
         if (a) {
             EQUAL(b->water.reach, a->water.reach, "restored channel identity");
-            EQUAL(b->water.surfaceY, a->water.surfaceY, "restored channel head");
+            EQUAL(b->water.surfaceY, a->water.surfaceY,
+                  "restored channel head");
             EQUAL(b->bedY, a->bedY, "restored channel bed");
         }
     }
@@ -696,9 +698,8 @@ TEST(hydrology_parallel_lake_preview_matches_lazy_footprints) {
     std::vector<uint16_t> coverage;
     const auto batched = GeneratedHydrology::build(
         world, {}, true, true, true, true, true, true, true, &coverage);
-    const auto lazy =
-        GeneratedHydrology::build(world, {}, true, true, true, true,
-                                  true, true, true);
+    const auto lazy = GeneratedHydrology::build(world, {}, true, true, true,
+                                                true, true, true, true);
     CHECK(!coverage.empty());
     CHECK(coverage == lazy->refinedLakeCoverage());
     CHECK(batched->encodeRiverProfiles(WorldMeta::GeneratorVersion) ==
@@ -817,6 +818,7 @@ TEST(hydrology_river_continues_from_lake) {
     // A separate inland lake has no saved downstream path.
     scene.rivers.emplace_back().path = {{{8, 5}, 8}, {{8, 4}, 12}};
 
+    scene.generatorVersion = WorldMeta::ShapedIceMarginVersion;
     const auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "lake_outlet";
     std::filesystem::remove_all(root);
     auto slot = save_catalog::create(scene, scene.regions[First].coord, root);
@@ -1283,6 +1285,7 @@ TEST(hydrology_reservoir_reconciles_saved_and_unloaded_water) {
             r.land_height_m = 325;
         }
     world.rivers.clear();
+    world.generatorVersion = WorldMeta::ShapedIceMarginVersion;
     world.hydrology = GeneratedHydrology::build(world);
     constexpr auto sea = GeneratedHydrology::Sea;
     constexpr int top = WaterSurface::SeaBoundary;

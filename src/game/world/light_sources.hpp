@@ -82,9 +82,9 @@ class LightSourceRegistry {
     }
     // Sources whose bucket lies within `range` tiles of (x, z) horizontally;
     // callers test exact distances. periodX: world width when X wraps.
-    void forEachNear(
-        double x, double z, double range, int periodX,
-        const std::function<void(Id, const LightSource&)>& fn) const;
+    void forEachNear(double x, double z, double range, int periodX,
+                     const std::function<void(Id, const LightSource&)>& fn,
+                     int periodZ = 0) const;
     size_t size() const { return sources.size(); }
     size_t entityCount() const { return entities.size(); }
     // Increments on every change; caches (distant glow) rebuild on it.
@@ -128,4 +128,5 @@ struct FarLightView {
 // world width in tiles when X wraps, 0 otherwise.
 std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
                                            std::array<double, 3> eye,
-                                           double viewRange, int periodX);
+                                           double viewRange, int periodX,
+                                           int periodZ = 0);

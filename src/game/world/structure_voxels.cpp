@@ -162,7 +162,11 @@ void Kind::appendLandmarks(std::vector<SourcePtr>& sources,
         const double dx =
             std::max(0.0, std::abs(wrap.deltaX(b.x0 + halfX, eye.x)) - halfX);
         const double dz =
-            std::max({0.0, double(b.z0) - eye.z, double(eye.z) - b.z1});
+            wrap.wrapsZ()
+                ? std::max(0.0,
+                           std::abs(wrap.deltaZ(b.z0 + b.sizeZ() * .5, eye.z)) -
+                               b.sizeZ() * .5)
+                : std::max({0.0, double(b.z0) - eye.z, double(eye.z) - b.z1});
         if (dx * dx + dz * dz <= double(range) * range)
             sources.push_back(source);
     }
@@ -357,7 +361,11 @@ std::vector<Planned> plan(const TileBox& bounds, double eyeX, double eyeY,
         const double dy =
             std::max({0.0, double(box.y0) - eyeY, eyeY - double(box.y1)});
         const double dz =
-            std::max({0.0, double(box.z0) - eyeZ, eyeZ - double(box.z1)});
+            wrap.wrapsZ()
+                ? std::max(0.0, std::abs(wrap.deltaZ(box.z0 + box.sizeZ() * .5,
+                                                     eyeZ)) -
+                                    box.sizeZ() * .5)
+                : std::max({0.0, double(box.z0) - eyeZ, eyeZ - double(box.z1)});
         return float(std::sqrt(dx * dx + dy * dy + dz * dz));
     };
     const auto had = [&](int level, int sx, int sy, int sz) {

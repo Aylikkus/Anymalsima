@@ -5,8 +5,8 @@ $output v_position, v_normal, v_layer, v_color0, v_cover
 #include "../river_wave.sh"
 
 // x = offset (0 or +-world width) placing this patch at its copy nearest the
-// eye when the world wraps on X. Added exactly, so v_position keeps the
-// precision of the stored absolute vertex.
+// eye when the world wraps on X; z = the same offset on Z. Added exactly, so
+// v_position keeps the precision of the stored absolute vertex.
 uniform vec4 u_lod_shift;
 
 void main()
@@ -15,7 +15,7 @@ void main()
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
         vertex.y += riverRise(a_position.xz);
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
-    v_position = a_position + vec3(u_lod_shift.x, 0.0, 0.0);
+    v_position = a_position + vec3(u_lod_shift.x, 0.0, u_lod_shift.z);
     v_normal = a_normal;
     v_layer = a_texcoord1;
     v_color0 = a_color0;

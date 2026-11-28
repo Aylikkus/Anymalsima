@@ -12,6 +12,7 @@
 #include "render/frustrum.hpp"
 #include "world/day_night.hpp"
 #include "world/generated_hydrology.hpp"
+#include "world/ice_grave.hpp"
 #include "world/polar_snow.hpp"
 #include "world/precipitation.hpp"
 #include "world/world_calendar.hpp"
@@ -120,10 +121,12 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
         return std::max(boundsAt(x, z), ice);
     }
     int wrapX(int x) const override { return int(chunks.wrap().wrapTile(x)); }
+    int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
     bool inBounds(int x, int z) const override {
         if (world.width <= 0 || world.height <= 0) return x >= 0 && z >= 0;
         return x >= 0 && x < chunks.wrap().tiles && z >= 0 &&
-               z < world.height * CHUNKS_PER_REGION * Chunk::SIZE_Z;
+               (chunks.wrap().wrapsZ() ||
+                z < world.height * CHUNKS_PER_REGION * Chunk::SIZE_Z);
     }
     int minY() const override { return 0; }
     int maxY() const override { return WORLD_HEIGHT_Y; }
@@ -131,7 +134,9 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
     bool mayHaveInitialPack(int x, int z) const override {
         // Chunk projection tests both edge rows. The fixture is positioned
         // on a chunk's first row in Z.
-        return inFixture(x, z) || polar.depth(x, z, season) > 0.;
+        return inFixture(x, z) ||
+               ice_grave::weightAt(world, x, z) > 0.f ||
+               polar.depth(x, z, season) > 0.;
     }
     std::optional<snow::PackRun> initialPack(int x, int z) const override {
         if (fixture)
@@ -275,10 +280,12 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
         return chunks.rawCellGeometryAt(pos);
     }
     int wrapX(int x) const override { return int(chunks.wrap().wrapTile(x)); }
+    int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
     bool inBounds(int x, int z) const override {
         if (world.width <= 0 || world.height <= 0) return x >= 0 && z >= 0;
         return x >= 0 && x < chunks.wrap().tiles && z >= 0 &&
-               z < world.height * CHUNKS_PER_REGION * Chunk::SIZE_Z;
+               (chunks.wrap().wrapsZ() ||
+                z < world.height * CHUNKS_PER_REGION * Chunk::SIZE_Z);
     }
     int maxY() const override { return WORLD_HEIGHT_Y; }
 
@@ -3252,13 +3259,19 @@ void GameplayState::update(Game& game, float dt) {
     chunkManager->commitWaterEdits();
     if (probe) updateWalk(dt);
     updateThermalItem();
-    // X wraps around the world (stored canonically in [0, W)); Z is bounded.
-    camera.position.x = float(world->wrap().wrapX(camera.position.x));
-    if (camera.position.x >= float(world->wrap().tiles))
+    // Both horizontal axes wrap for new worlds (stored canonically in
+    // [0, period)); older saves keep a bounded Z.
+    const auto wrap = world->wrap();
+    camera.position.x = float(wrap.wrapX(camera.position.x));
+    if (camera.position.x >= float(wrap.tiles))
         camera.position.x = 0;  // float rounding of a value just below W
-    if (!probe)
+    if (wrap.wrapsZ()) {
+        camera.position.z = float(wrap.wrapZ(camera.position.z));
+        if (camera.position.z >= float(wrap.depth)) camera.position.z = 0;
+    } else if (!probe) {
         camera.position.z =
             std::clamp(camera.position.z, 0.f, float(world->height * 128 - 1));
+    }
     const Vec2u region{unsigned(camera.position.x) / 128,
                        unsigned(camera.position.z) / 128};
     if (!focusRegion || *focusRegion != region) {
@@ -3864,8 +3877,11 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
     const auto* pending = &snowFullProjection;
     snow::ChunkColumns pendingEnvironment;
-    if (!iceDirtyColumns.empty() || !snowSeasonProjection.empty()) {
-        pendingEnvironment = snowFullProjection;
+    if (!iceDirtyColumns.empty() || !snowSeasonProjection.empty() ||
+        !snowDirtyColumns.empty()) {
+        pendingEnvironment = snowDirtyColumns;
+        pendingEnvironment.insert(snowFullProjection.begin(),
+                                  snowFullProjection.end());
         pendingEnvironment.insert(iceDirtyColumns.begin(),
                                   iceDirtyColumns.end());
         pendingEnvironment.insert(snowSeasonProjection.begin(),
@@ -3917,6 +3933,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     Frustum frustum = Frustum::fromViewProj(vp);
 
     int camCX = int(camera.position.x) / Chunk::SIZE_X;
+    int camCZ = int(camera.position.z) / Chunk::SIZE_Z;
     const WorldWrap wrap = world->wrap();
 
     chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
@@ -3930,12 +3947,13 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                               : nullptr;
         if (!ground && !waterMesh) return;
         const int64_t deltaX = wrap.deltaChunk(coord.x, camCX);
+        const int64_t deltaZ = wrap.deltaChunkZ(coord.z, camCZ);
 
         // Build the AABB for this chunk in world space.
         // X and Z are tile axes, Y is height (slab).
         float wx = float(camCX + deltaX) * Chunk::SIZE_X;
         float wy = float(coord.y) * Chunk::SIZE_Y;
-        float wz = float(coord.z) * Chunk::SIZE_Z;
+        float wz = float(camCZ + deltaZ) * Chunk::SIZE_Z;
 
         AABB aabb{wx,
                   wy,
@@ -3958,7 +3976,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                                               &worldEye, &water, &snowSoft};
         lightRenderer->appendUniforms(uniforms, LightRenderer::Program::Block);
         // Without a light volume the chunk would render unlit; skip it.
-        if (!lightVolumes->bind(coord, uniforms, wx)) return;
+        if (!lightVolumes->bind(coord, uniforms, wx, wz)) return;
         if (ground)
             target.drawVertexBuffer(ground->get(), &blockShader,
                                     std::vector(uniforms), false,
@@ -3993,7 +4011,9 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
                 const double wx = l[0] + wrap.deltaX(ox + 8, l[0]) - 8;
                 const double lx = wx - l[0];
                 const double ly = double(coord.y) * Chunk::SIZE_Y - l[1];
-                const double lz = double(coord.z) * Chunk::SIZE_Z - l[2];
+                const double oz = double(coord.z) * Chunk::SIZE_Z;
+                const double wzImage = l[2] + wrap.deltaZ(oz + 8, l[2]) - 8;
+                const double lz = wzImage - l[2];
                 if (!LightShadowMath::reaches(lx, ly, lz, lx + Chunk::SIZE_X,
                                               ly + Chunk::SIZE_Y,
                                               lz + Chunk::SIZE_Z, face.radius))
@@ -4042,10 +4062,12 @@ void GameplayState::requestChunksAroundCamera() {
                         std::abs(dz) != d)
                         continue;
 
-                    // X wraps around the world.
-                    int cx = int(world->wrap().wrapChunk(camCX + dx));
+                    // Both horizontal axes wrap for new worlds.
+                    const auto wrap = world->wrap();
+                    int cx = int(wrap.wrapChunk(camCX + dx));
                     int cy = camCY + dy;
-                    int cz = camCZ + dz;
+                    int cz = wrap.wrapsZ() ? int(wrap.wrapChunkZ(camCZ + dz))
+                                           : camCZ + dz;
 
                     if (cx < 0 || cy < 0 || cz < 0) continue;
 

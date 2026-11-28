@@ -101,7 +101,9 @@ inline std::optional<TileRaycastHit> castTileRay(ChunkManager& chunks,
                                            : TilePos{int(n.x), 0, int(n.z)};
                 return TileRaycastHit{int(chunks.wrap().wrapTile(tile[0])),
                                       tile[1],
-                                      tile[2],
+                                      int(chunks.wrap().wrapsZ()
+                                              ? chunks.wrap().wrapTileZ(tile[2])
+                                              : tile[2]),
                                       hitTile,
                                       hitShape,
                                       static_cast<float>(t),

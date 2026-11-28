@@ -23,12 +23,19 @@ float patchShift(const TerrainLod::Patch& p, float refX, int periodX) {
         WorldWrap::deltaf(center, refX, periodX) + refX - center;
     return float(std::round(shift / periodX) * periodX);
 }
-float horizontalDistance(const TerrainLod::Patch& p, Vec3 eye,
-                         int periodX = 0) {
+float patchShiftZ(const TerrainLod::Patch& p, float refZ, int periodZ) {
+    if (periodZ <= 0) return 0;
+    const double center = p.z + p.zExtent() * .5;
+    const double shift =
+        WorldWrap::deltaf(center, refZ, periodZ) + refZ - center;
+    return float(std::round(shift / periodZ) * periodZ);
+}
+float horizontalDistance(const TerrainLod::Patch& p, Vec3 eye, int periodX = 0,
+                         int periodZ = 0) {
     const float x = p.x + patchShift(p, eye.x, periodX);
-    return std::hypot(
-        std::max({x - eye.x, 0.f, eye.x - x - p.size()}),
-        std::max({float(p.z) - eye.z, 0.f, eye.z - p.z - p.size()}));
+    const float z = p.z + patchShiftZ(p, eye.z, periodZ);
+    return std::hypot(std::max({x - eye.x, 0.f, eye.x - x - p.size()}),
+                      std::max({z - eye.z, 0.f, eye.z - z - p.zExtent()}));
 }
 }  // namespace
 
@@ -45,6 +52,7 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
       periodX(TerrainLod::wrapsExactly(world.wrap().tiles, quality.viewDistance)
                   ? world.wrap().tiles
                   : 0),
+      periodZ(world.wrap().wrapsZ() ? world.wrap().depth : 0),
       assets(assets),
       pool(pool),
       quality(quality),
@@ -143,7 +151,8 @@ bool TerrainLodManager::inView(const TerrainLod::Patch& p) const {
     // Same visibility rule as TerrainLod::select, at the selection eye, so
     // patches select() dropped never block their parent's replacement.
     return p.x < world.width * 128 && p.z < world.height * 128 &&
-           horizontalDistance(p, selectionEye, periodX) < selectionRange;
+           horizontalDistance(p, selectionEye, periodX, periodZ) <
+               selectionRange;
 }
 
 bool TerrainLodManager::fallbackSatisfied(const TerrainLod::Patch& p) const {
@@ -199,7 +208,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         layout = TerrainLod::select(world.width * 128, world.height * 128, eye,
                                     viewport.y, estimate, false, threshold,
                                     quality.exactRadius, camera.position,
-                                    selectionRange, periodX);
+                                    selectionRange, periodX, periodZ);
         const auto bytes = [&](const TerrainLod::Patch& p) -> size_t {
             if (const auto it = entries.find(p); it != entries.end()) {
                 if (it->second->drawable) return it->second->bytes;
@@ -275,7 +284,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
                                      p.z / rootSize * rootSize,
                                      TerrainLod::RootSpacing};
         const bool foreground =
-            horizontalDistance(root, camera.position, periodX) <
+            horizontalDistance(root, camera.position, periodX, periodZ) <
             quality.exactRadius;
         return std::pair{foreground                             ? 0
                          : p.spacing == TerrainLod::RootSpacing ? 1
@@ -471,8 +480,8 @@ void TerrainLodManager::request() {
         auto future = pool.submit_task(
             [source = &world, definitions = &assets, shared = inputs, cancel, p,
              map = quality.materialMap, wrapX = periodX > 0, provisional,
-             waterOnly, changes = edits ? edits->snapshot() : nullptr,
-             snow = snowSurface,
+             waterOnly, wrapZ = periodZ > 0,
+             changes = edits ? edits->snapshot() : nullptr, snow = snowSurface,
              reservoirs =
                  world.reservoirs ? world.reservoirs->snapshot() : nullptr] {
                 const auto water = provisional
@@ -482,7 +491,7 @@ void TerrainLodManager::request() {
                                        water, reservoirs);
                 sampler.setSnow(snow);
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
-                                         waterOnly);
+                                         waterOnly, wrapZ);
             },
             refiningWater ? BS::pr::low : BS::pr::normal);
         jobs.push_back({p, surfaceRevision, refiningWater, waterOnly,
@@ -536,7 +545,7 @@ void TerrainLodManager::request() {
                          p.size() * .5f - selectionEye.x;
         const float dz = p.z + p.size() * .5f - selectionEye.z;
         const float score =
-            horizontalDistance(p, selectionEye, periodX) +
+            horizontalDistance(p, selectionEye, periodX, periodZ) +
             (dx * viewForward.x + dz * viewForward.z < 0 ? quality.viewDistance
                                                          : 0);
         if (score < best) {
@@ -754,7 +763,7 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
                 const auto& b = *entries.at(*it);
                 if (a.replaceWithNeighbors && b.replaceWithNeighbors &&
                     a.staleRevision == b.staleRevision &&
-                    TerrainLod::shareEdge(group[i], *it, periodX)) {
+                    TerrainLod::shareEdge(group[i], *it, periodX, periodZ)) {
                     group.push_back(*it);
                     it = visible.erase(it);
                 } else {
@@ -861,7 +870,7 @@ void TerrainLodManager::surfaceChanged(const snow::ChunkColumns& columns) {
     for (const auto& column : columns) {
         const TerrainLod::DetailCoverage::Key key{int(column.first),
                                                   int(column.second)};
-        const WorldWrap wrap{periodX};
+        const WorldWrap wrap{periodX, periodZ};
         for (auto& job : bandJobs)
             if (std::abs(wrap.deltaChunk(job.chunk.x, key.first)) <= 1 &&
                 std::abs(int(job.chunk.z) - key.second) <= 1)
@@ -1033,14 +1042,17 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
               cz = int(camera.position.z) / 16;
     detailCentre = {unsigned(cx), unsigned(cy), unsigned(cz)};
     const int keep = detailCoverage.keepRadius();
-    const WorldWrap wrap{periodX};
-    // Chunk-column distance in X, across the seam when the world wraps.
+    const WorldWrap wrap{periodX, periodZ};
+    // Chunk-column distance across each seam when the world wraps.
     const auto distX = [&](int x) {
         return int(std::abs(wrap.deltaChunk(x, cx)));
     };
+    const auto distZ = [&](int z) {
+        return int(std::abs(wrap.deltaChunkZ(z, cz)));
+    };
     for (auto it = surfaceBands.begin(); it != surfaceBands.end();)
         if (distX(it->first.first) > keep + 1 ||
-            std::abs(it->first.second - cz) > keep + 1)
+            distZ(it->first.second) > keep + 1)
             it = surfaceBands.erase(it);
         else
             ++it;
@@ -1052,8 +1064,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
             continue;
         for (const auto& bands : it->second->bands) {
             const auto& band = bands.ground;
-            if (distX(band.x) > keep + 1 || std::abs(band.z - cz) > keep + 1)
-                continue;
+            if (distX(band.x) > keep + 1 || distZ(band.z) > keep + 1) continue;
             auto [cached, inserted] =
                 surfaceBands.try_emplace({band.x, band.z}, CachedBands{bands});
             if (!inserted && cached->second.stale)
@@ -1068,7 +1079,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
                                ? detailCoverage.enterRadius()
                                : keep + 1;
         if (newBands >= 4 || bandJobs.size() >= 4 || distX(x) > radius ||
-            std::abs(z - cz) > radius ||
+            distZ(z) > radius ||
             (cached != surfaceBands.end() && !cached->second.stale) ||
             !chunks.isMeshUploaded(coord))
             return;
@@ -1121,9 +1132,12 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
                   dz[6] = {0, 0, 0, 0, -1, 1};
         for (int i = 0; i < 6; ++i) {
             const int x = int(wrap.wrapChunk(int(coord.x) + dx[i])),
-                      y = int(coord.y) + dy[i], z = int(coord.z) + dz[i];
+                      y = int(coord.y) + dy[i],
+                      z = int(wrap.wrapsZ()
+                                  ? wrap.wrapChunkZ(int(coord.z) + dz[i])
+                                  : int(coord.z) + dz[i]);
             if (x < 0 || z < 0 || y < 0 || x >= world.width * 8 ||
-                z >= world.height * 8 || y >= Y_CHUNKS)
+                (!wrap.wrapsZ() && z >= world.height * 8) || y >= Y_CHUNKS)
                 continue;
             if (!chunks.isReady({unsigned(x), unsigned(y), unsigned(z)}))
                 return false;
@@ -1135,7 +1149,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         [&](ChunkCoord coord) {
             return chunks.hasUploadedMesh(coord) && lit(coord);
         },
-        wrap.chunks(), true, pendingSnow);
+        wrap.chunks(), true, pendingSnow, wrap.chunksZ());
 
     const auto waterDrawable = [&](ChunkCoord coord) {
         return chunks.hasUploadedMesh(coord) && lit(coord);
@@ -1146,7 +1160,8 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         return chunks.isMeshUploaded(coord) && waterDrawable(coord);
     };
     waterCoverage.update(detailCentre, waterCandidates, waterCurrent,
-                         waterDrawable, wrap.chunks(), true, pendingSnow);
+                         waterDrawable, wrap.chunks(), true, pendingSnow,
+                         wrap.chunksZ());
     detailX = cx - DetailSize / 2;
     detailZ = cz - DetailSize / 2;
 }
@@ -1161,7 +1176,7 @@ void TerrainLodManager::uploadCoverage() {
     uploadedDetailZ = detailZ;
     coverage.fill(0);
     // The window is in the camera's frame; columns are canonical.
-    const WorldWrap wrap{periodX};
+    const WorldWrap wrap{periodX, periodZ};
     const int cx = detailX + DetailSize / 2;
     for (const auto& [key, band] : detailCoverage.columns()) {
         const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
@@ -1198,7 +1213,7 @@ void TerrainLodManager::uploadJoins(IRenderer& renderer) {
     // distant uploads do not rebuild the joins.
     const int x0 = detailX * 16, z0 = detailZ * 16, x1 = x0 + DetailSize * 16,
               z1 = z0 + DetailSize * 16;
-    const WorldWrap wrap{periodX};
+    const WorldWrap wrap{periodX, periodZ};
     const int cx = detailX + DetailSize / 2;
     std::vector<TerrainLod::Patch> layout;
     for (const auto& p : drawn) {
@@ -1327,26 +1342,31 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     const auto frustum = Frustum::fromViewProj(vp);
     for (const auto& p : drawn) {
         auto& entry = *entries.at(p);
-        // Each patch is drawn at its copy nearest the eye (X wraps).
+        // Each patch is drawn at its copy nearest the eye (both axes wrap).
         const float shift = patchShift(p, eye.x, periodX);
+        const float shiftZ = patchShiftZ(p, eye.z, periodZ);
         AABB bounds = entry.bounds;
         bounds.minX += shift;
         bounds.maxX += shift;
+        bounds.minZ += shiftZ;
+        bounds.maxZ += shiftZ;
         AABB waterBounds = entry.waterBounds;
         const float waterOffset = lakeMeshOffset(entry.lakeSurface);
         waterBounds.minY += waterOffset;
         waterBounds.maxY += waterOffset;
         waterBounds.minX += shift;
         waterBounds.maxX += shift;
+        waterBounds.minZ += shiftZ;
+        waterBounds.maxZ += shiftZ;
         const bool groundVisible = frustum.intersects(bounds);
         const bool waterVisible =
             entry.waterMesh.drawable() && frustum.intersects(waterBounds);
         if (!groundVisible && !waterVisible) continue;
         // World-space vertices, placed relative to the eye.
-        auto transform = relativeTransform(camera, shift, 0, 0);
-        entry.patchUniform.setVec4({float(p.x) + shift, float(p.z),
+        auto transform = relativeTransform(camera, shift, 0, shiftZ);
+        entry.patchUniform.setVec4({float(p.x) + shift, float(p.z) + shiftZ,
                                     float(p.size()), float(p.spacing)});
-        entry.shiftUniform.setVec4({shift, 0, 0, 0});
+        entry.shiftUniform.setVec4({shift, float(p.zExtent()), shiftZ, 0});
         std::vector<ShaderProperty*> uniforms{
             &textureArray,    &entry.mapUniform,      &entry.patchUniform,
             &detailUniform,   &detailOrigin,          &fogUniform,
@@ -1361,7 +1381,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         if (waterVisible)
             target.drawVertexBuffer(
                 entry.waterMesh.get(), &shader, std::move(uniforms), false,
-                relativeTransform(camera, shift, waterOffset, 0),
+                relativeTransform(camera, shift, waterOffset, shiftZ),
                 DrawLayer::GAME);
     }
     if (joinsDrawable) {
@@ -1410,11 +1430,12 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
         // Patch vertices are absolute world positions: shift the patch to
         // its copy nearest the light, then place it relative to the light.
         const double shift = patchShift(p, float(l[0]), periodX);
+        const double shiftZ = patchShiftZ(p, float(l[2]), periodZ);
         const auto& b = entry.bounds;
         const double lx = b.minX + shift - l[0], ly = b.minY - l[1],
-                     lz = b.minZ - l[2];
+                     lz = b.minZ + shiftZ - l[2];
         const double hx = b.maxX + shift - l[0], hy = b.maxY - l[1],
-                     hz = b.maxZ - l[2];
+                     hz = b.maxZ + shiftZ - l[2];
         if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz, face.radius) ||
             !face.frustum.intersects(AABB{float(lx), float(ly), float(lz),
                                           float(hx), float(hy), float(hz)}))

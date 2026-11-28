@@ -44,5 +44,6 @@ class LocationGenerator {
                         const std::vector<RegionLayer>& layers,
                         const SoilColumn& soil, int surfaceY,
                         WaterSurface water, TileShape shape, uint8_t iceBlock,
-                        uint8_t snowBlock, int iceDepth) const;
+                        uint8_t snowBlock, int iceDepth,
+                        bool featureSnowCap = true) const;
 };

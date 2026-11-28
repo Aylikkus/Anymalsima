@@ -146,9 +146,10 @@ std::vector<TilePos> LightSourceRegistry::blockLightsIn(TilePos min,
 
 void LightSourceRegistry::forEachNear(
     double x, double z, double range, int periodX,
-    const std::function<void(Id, const LightSource&)>& fn) const {
+    const std::function<void(Id, const LightSource&)>& fn, int periodZ) const {
     const int64_t span = int64_t(std::ceil(range / BucketSize)) + 1;
     const int64_t periodBuckets = periodX > 0 ? periodX / BucketSize : 0;
+    const int64_t periodBucketsZ = periodZ > 0 ? periodZ / BucketSize : 0;
     // Few buckets in total: walking them all is cheaper than the window.
     if (buckets.size() <= size_t((2 * span + 1) * (2 * span + 1))) {
         for (const auto& [key, ids] : buckets)
@@ -158,7 +159,11 @@ void LightSourceRegistry::forEachNear(
     const int64_t cx = bucketOf(x), cz = bucketOf(z);
     int64_t width = 2 * span + 1;
     if (periodBuckets > 0) width = std::min(width, periodBuckets);
-    for (int64_t bz = cz - span; bz <= cz + span; ++bz)
+    int64_t depth = 2 * span + 1;
+    if (periodBucketsZ > 0) depth = std::min(depth, periodBucketsZ);
+    for (int64_t j = 0; j < depth; ++j) {
+        int64_t bz = cz - span + j;
+        if (periodBucketsZ > 0) bz = WorldWrap::mod(bz, periodBucketsZ);
         for (int64_t i = 0; i < width; ++i) {
             int64_t bx = cx - span + i;
             if (periodBuckets > 0) bx = WorldWrap::mod(bx, periodBuckets);
@@ -166,32 +171,37 @@ void LightSourceRegistry::forEachNear(
             if (it == buckets.end()) continue;
             for (const Id id : it->second) fn(id, sources.at(id));
         }
+    }
 }
 
 std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
                                            std::array<double, 3> eye,
-                                           double viewRange, int periodX) {
+                                           double viewRange, int periodX,
+                                           int periodZ) {
     std::vector<FarLightView> result;
     // Far lights are rare; the radius can be anything up to 8192, so the
     // whole registry is scanned rather than a bucket window.
-    registry.forEach(
-        [&](LightSourceRegistry::Id id, const LightSource& source) {
-            if (!source.emission.isFar() || source.sealed()) return;
-            FarLightView view;
-            view.source = &source;
-            view.id = id;
-            view.position = source.position;
-            view.position[0] =
-                eye[0] + WorldWrap::deltaf(source.position[0], eye[0], periodX);
-            const double dx = view.position[0] - eye[0],
-                         dy = view.position[1] - eye[1],
-                         dz = view.position[2] - eye[2];
-            view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-            // Lights beyond the view range have no loaded surroundings to light
-            // or shadow.
-            if (view.distance >= viewRange) return;
-            result.push_back(view);
-        });
+    registry.forEach([&](LightSourceRegistry::Id id,
+                         const LightSource& source) {
+        if (!source.emission.isFar() || source.sealed()) return;
+        FarLightView view;
+        view.source = &source;
+        view.id = id;
+        view.position = source.position;
+        view.position[0] =
+            eye[0] + WorldWrap::deltaf(source.position[0], eye[0], periodX);
+        if (periodZ > 0)
+            view.position[2] =
+                eye[2] + WorldWrap::deltaf(source.position[2], eye[2], periodZ);
+        const double dx = view.position[0] - eye[0],
+                     dy = view.position[1] - eye[1],
+                     dz = view.position[2] - eye[2];
+        view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+        // Lights beyond the view range have no loaded surroundings to light
+        // or shadow.
+        if (view.distance >= viewRange) return;
+        result.push_back(view);
+    });
     auto reach = [](const FarLightView& v) {
         return std::max(0.0, v.distance - v.source->emission.radius);
     };

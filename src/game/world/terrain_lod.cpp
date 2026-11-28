@@ -281,42 +281,75 @@ Patch parent(const Patch& p) {
     return {p.x / size * size, p.z / size * size, p.spacing * 2};
 }
 
-bool shareEdge(const Patch& a, const Patch& b, int periodX) {
-    const auto at = [&](int shift) {
-        const int bx = b.x + shift;
+bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ) {
+    const auto at = [&](int shiftX, int shiftZ) {
+        const int bx = b.x + shiftX;
+        const int bz = b.z + shiftZ;
         const bool xOverlap = a.x < bx + b.size() && bx < a.x + a.size();
-        const bool zOverlap = a.z < b.z + b.size() && b.z < a.z + a.size();
+        const bool zOverlap = a.z < bz + b.zExtent() && bz < a.z + a.zExtent();
         return (zOverlap && (a.x + a.size() == bx || bx + b.size() == a.x)) ||
-               (xOverlap && (a.z + a.size() == b.z || b.z + b.size() == a.z));
+               (xOverlap &&
+                (a.z + a.zExtent() == bz || bz + b.zExtent() == a.z));
     };
-    return at(0) || (periodX > 0 && (at(periodX) || at(-periodX)));
+    const int xShifts[3] = {0, periodX, -periodX};
+    const int zShifts[3] = {0, periodZ, -periodZ};
+    for (int ix = 0; ix < (periodX > 0 ? 3 : 1); ++ix)
+        for (int iz = 0; iz < (periodZ > 0 ? 3 : 1); ++iz)
+            if ((ix || iz) || true) {
+                if (at(xShifts[ix], zShifts[iz])) return true;
+            }
+    return false;
 }
 
 std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                           const ErrorFn& error, bool coarse, float pixelError,
                           float exactRadius, std::optional<Vec3> detailFocus,
-                          float viewDistance, int periodX) {
+                          float viewDistance, int periodX, int periodZ) {
     std::vector<Patch> result;
     // A wrapping world is selected in the eye's frame, where patches may lie
-    // past either X end; they are made canonical at the end.
-    const bool wrap = periodX > 0;
-    if (wrap && !wrapsExactly(periodX, viewDistance))
+    // past either end; they are made canonical at the end.
+    const bool wrapX = periodX > 0;
+    const bool wrapZ = periodZ > 0;
+    if (wrapX && !wrapsExactly(periodX, viewDistance))
         throw std::invalid_argument("LOD wrap period does not fit the lattice");
-    if (wrap && detailFocus)
+    if (wrapX && detailFocus)
         detailFocus->x =
             float(WorldWrap::deltaf(detailFocus->x, eye.x, periodX) + eye.x);
+    if (wrapZ && detailFocus)
+        detailFocus->z =
+            float(WorldWrap::deltaf(detailFocus->z, eye.z, periodZ) + eye.z);
+    const auto nearestDistance = [&](const Patch& p, const Vec3& ref) {
+        const double cx = p.x + p.size() * .5;
+        const double cz = p.z + p.zExtent() * .5;
+        const double px =
+            wrapX ? ref.x + WorldWrap::deltaf(cx, ref.x, periodX) : cx;
+        const double pz =
+            wrapZ ? ref.z + WorldWrap::deltaf(cz, ref.z, periodZ) : cz;
+        const double dx =
+            wrapX ? std::max(0.0, std::abs(px - ref.x) - p.size() * .5)
+                  : std::max({p.x - ref.x, 0.f, ref.x - p.x - p.size()});
+        const double dz =
+            wrapZ ? std::max(0.0, std::abs(pz - ref.z) - p.zExtent() * .5)
+                  : std::max({p.z - ref.z, 0.f, ref.z - p.z - p.zExtent()});
+        return float(std::hypot(dx, dz));
+    };
     const auto visible = [&](const Patch& p) {
-        return (wrap || (p.x < width && p.x + p.size() > 0)) && p.z < depth &&
-               p.z + p.size() > 0 && distance(p, eye) < viewDistance;
+        return (wrapX || (p.x < width && p.x + p.size() > 0)) &&
+               (wrapZ || (p.z < depth && p.z + p.zExtent() > 0)) &&
+               nearestDistance(p, eye) < viewDistance;
     };
     std::function<void(Patch)> visit = [&](Patch p) {
         if (!visible(p)) return;
-        const float range = std::max(32.f, distance(p, eye));
-        const bool exact = distance(p, detailFocus.value_or(eye)) < exactRadius;
+        const float range = std::max(32.f, nearestDistance(p, eye));
+        const bool exact =
+            nearestDistance(p, detailFocus.value_or(eye)) < exactRadius;
         const float projected =
             (error ? error(p) : 0.f) * viewportHeight * .8660254f /
             std::hypot(range, std::max(0.f, eye.y - HeightProfile::PlainsTopY));
-        if (!coarse && p.spacing > 1 && (exact || projected > pixelError))
+        // A clipped polar root keeps its coarse spacing: its real depth is
+        // not a multiple of the root lattice, so it has no square children.
+        if (!coarse && !p.sizeZ && p.spacing > 1 &&
+            (exact || projected > pixelError))
             children(p, visit);
         else
             result.push_back(p);
@@ -324,14 +357,36 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     constexpr int root = Cells * RootSpacing;
     const int x0Unbounded =
         int(std::floor((eye.x - viewDistance) / root)) * root;
-    const int x0 = wrap ? x0Unbounded : std::max(0, x0Unbounded);
-    const float x1 = wrap ? eye.x + viewDistance
-                          : std::min(float(width), eye.x + viewDistance);
-    const int z0 =
-        std::max(0, int(std::floor((eye.z - viewDistance) / root)) * root);
-    for (int z = z0; z < std::min(float(depth), eye.z + viewDistance);
-         z += root)
-        for (int x = x0; x < x1; x += root) visit(Patch{x, z, RootSpacing});
+    const int x0 = wrapX ? x0Unbounded : std::max(0, x0Unbounded);
+    const float x1 = wrapX ? eye.x + viewDistance
+                           : std::min(float(width), eye.x + viewDistance);
+    std::vector<std::pair<int, int>> zRoots;
+    if (wrapZ) {
+        const int count = std::max(1, (depth + root - 1) / root);
+        const int eyeRoot =
+            int(WorldWrap::mod(int(std::floor(eye.z / root)), count));
+        const int reach = int(std::ceil(viewDistance / root)) + 1;
+        std::vector<bool> seen(size_t(count), false);
+        for (int i = -reach; i <= reach; ++i) {
+            const int index = int(WorldWrap::mod(eyeRoot + i, count));
+            if (seen[size_t(index)]) continue;
+            seen[size_t(index)] = true;
+            const int start = index * root;
+            zRoots.push_back({start, std::min(root, depth - start)});
+        }
+    } else {
+        const int z0 =
+            std::max(0, int(std::floor((eye.z - viewDistance) / root)) * root);
+        for (int z = z0; z < std::min(float(depth), eye.z + viewDistance);
+             z += root)
+            zRoots.push_back({z, std::min(root, depth - z)});
+    }
+    for (const auto& [z, zSize] : zRoots)
+        for (int x = x0; x < x1; x += root) {
+            Patch p{x, z, RootSpacing};
+            p.sizeZ = zSize == root ? 0 : zSize;
+            visit(p);
+        }
     // A small spatial ownership grid avoids quadratic neighbor scans on the
     // main thread. Its cells represent minimum-size patches, not voxels.
     struct Grid {
@@ -355,14 +410,15 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
             grid.x = std::min(grid.x, p.x / Cells);
             grid.z = std::min(grid.z, p.z / Cells);
             x1 = std::max(x1, p.x / Cells + p.spacing);
-            z1 = std::max(z1, p.z / Cells + p.spacing);
+            z1 = std::max(z1, p.z / Cells + (p.zExtent() + Cells - 1) / Cells);
         }
         grid.width = x1 - grid.x;
         grid.depth = z1 - grid.z;
         grid.owners.assign(grid.width * grid.depth, -1);
         for (size_t i = 0; i < result.size(); ++i) {
             const auto& p = result[i];
-            for (int z = p.z / Cells; z < p.z / Cells + p.spacing; ++z)
+            for (int z = p.z / Cells;
+                 z < p.z / Cells + (p.zExtent() + Cells - 1) / Cells; ++z)
                 for (int x = p.x / Cells; x < p.x / Cells + p.spacing; ++x)
                     grid.owners[(z - grid.z) * grid.width + x - grid.x] =
                         int(i);
@@ -372,24 +428,30 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     const auto eachNeighbor = [&](const Grid& grid, const Patch& p,
                                   const auto& fn) {
         const int x = p.x / Cells, z = p.z / Cells, n = p.spacing;
+        const int nz = (p.zExtent() + Cells - 1) / Cells;
         for (int t = 0; t < n; ++t) {
             fn(0, grid.at(x - 1, z + t));
             fn(1, grid.at(x + n, z + t));
+        }
+        for (int t = 0; t < nz; ++t) {
             fn(2, grid.at(x + t, z - 1));
-            fn(3, grid.at(x + t, z + n));
+            fn(3, grid.at(x + t, z + nz));
         }
     };
-    // Enforce 2:1 balance in batches, at most one pass per tree level.
+    // Enforce 2:1 balance in batches, at most one pass per tree level. A
+    // clipped root keeps its spacing.
     for (;;) {
         const auto grid = gridFor();
         std::vector<bool> split(result.size(), false);
         bool changed = false;
-        for (size_t i = 0; i < result.size(); ++i)
+        for (size_t i = 0; i < result.size(); ++i) {
+            if (result[i].sizeZ) continue;
             eachNeighbor(grid, result[i], [&](int, int neighbor) {
                 if (neighbor >= 0 &&
                     result[i].spacing > result[neighbor].spacing * 2)
                     split[i] = changed = true;
             });
+        }
         if (!changed) break;
         std::vector<Patch> balanced;
         for (size_t i = 0; i < result.size(); ++i)
@@ -401,8 +463,8 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                 balanced.push_back(result[i]);
         result = std::move(balanced);
     }
-    // The period is a whole number of roots, so every patch stays aligned.
-    if (wrap)
+    // The X period is a whole number of roots, so every patch stays aligned.
+    if (wrapX)
         for (auto& p : result) p.x = int(WorldWrap::mod(p.x, periodX));
     std::sort(result.begin(), result.end());
     return result;
@@ -417,7 +479,7 @@ float shapeTopAt(SurfaceSampler& sampler, float x, float z);
 float meshHeight(const Patch& p, SurfaceSampler& sampler, float x, float z) {
     if (p.spacing == 1) return shapeTopAt(sampler, x, z);
     const int endX = std::min(p.x + p.size(), sampler.width());
-    const int endZ = std::min(p.z + p.size(), sampler.depth());
+    const int endZ = std::min(p.z + p.zExtent(), sampler.depth());
     const int step = channelSpacing(p);
     const bool channel = sampler.hasChannel(
         int(x) - step, int(z) - step, int(x) + step + 1, int(z) + step + 1);
@@ -495,7 +557,7 @@ Mesh joinDetails(std::span<const Patch> layout,
                 const auto patch = std::find_if(
                     layout.begin(), layout.end(), [&](const Patch& p) {
                         return ox >= p.x && ox < p.x + p.size() && oz >= p.z &&
-                               oz < p.z + p.size();
+                               oz < p.z + p.zExtent();
                     });
                 if (patch == layout.end() || patch->spacing == 1) continue;
                 const auto inside = sampler.column(ix, iz);
@@ -726,10 +788,10 @@ void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
 
 Mesh build(const Patch& p, SurfaceSampler& sampler,
            const std::atomic_bool& cancelled, int materialMap, bool wrapX,
-           bool waterOnly) {
+           bool waterOnly, bool wrapZ) {
     Mesh mesh;
     const int endX = std::min(p.x + p.size(), sampler.width());
-    const int endZ = std::min(p.z + p.size(), sampler.depth());
+    const int endZ = std::min(p.z + p.zExtent(), sampler.depth());
     if (endX <= p.x || endZ <= p.z) return mesh;
     mesh.provisionalWater = sampler.hasUnrefinedWater(p.x, p.z, endX, endZ);
     mesh.weatherAffectsWater = sampler.weatherAffectsWater(
@@ -959,8 +1021,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         for (int edge = 0; edge < 4; ++edge) {
             const bool outer = edge == 0   ? !wrapX && p.x == 0
                                : edge == 1 ? !wrapX && endX == sampler.width()
-                               : edge == 2 ? p.z == 0
-                                           : endZ == sampler.depth();
+                               : edge == 2 ? !wrapZ && p.z == 0
+                                           : !wrapZ && endZ == sampler.depth();
             if (stepped) continue;
             const float skirt = skirtDepth(p, mesh.error);
             const int length = edge < 2 ? endZ - p.z : endX - p.x;
@@ -1011,9 +1073,9 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         for (int z = 0; z < mesh.coverSize; ++z) {
             if (cancelled.load(std::memory_order_relaxed)) return {};
             for (int x = 0; x < mesh.coverSize; ++x) {
-                const auto c =
-                    sampler.cover(p.x + (x + .5) * p.size() / mesh.coverSize,
-                                  p.z + (z + .5) * p.size() / mesh.coverSize);
+                const auto c = sampler.cover(
+                    p.x + (x + .5) * p.size() / mesh.coverSize,
+                    p.z + (z + .5) * p.zExtent() / mesh.coverSize);
                 const size_t i = (size_t(z) * mesh.coverSize + x) * 4;
                 mesh.covers[i] = c.layer;
                 mesh.covers[i + 1] = c.density;
@@ -1028,7 +1090,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             for (int x = 0; x < mesh.mapSize; ++x) {
                 const auto c =
                     sampler.column(p.x + (x + .5) * p.size() / mesh.mapSize,
-                                   p.z + (z + .5) * p.size() / mesh.mapSize);
+                                   p.z + (z + .5) * p.zExtent() / mesh.mapSize);
                 const int i = (z * mesh.mapSize + x) * 4;
                 mesh.materials[i] = c.material & 255;
                 mesh.materials[i + 1] = c.material >> 8;
@@ -1043,10 +1105,11 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         if (cancelled.load(std::memory_order_relaxed)) return {};
         for (int x = 0; x < mesh.waterMapSize; ++x) {
             const int level = std::max(
-                0, sampler
-                       .waterAt(p.x + (x + .5) * p.size() / mesh.waterMapSize,
-                                p.z + (z + .5) * p.size() / mesh.waterMapSize)
-                       .surfaceY);
+                0,
+                sampler
+                    .waterAt(p.x + (x + .5) * p.size() / mesh.waterMapSize,
+                             p.z + (z + .5) * p.zExtent() / mesh.waterMapSize)
+                    .surfaceY);
             const size_t i = (size_t(z) * mesh.waterMapSize + x) * 2;
             mesh.waterLevels[i] = level & 255;
             mesh.waterLevels[i + 1] = level >> 8;

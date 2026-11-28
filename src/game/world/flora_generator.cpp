@@ -385,6 +385,8 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                 const double density =
                     r.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
                 double chance = std::min(1.0, density * keep);
+                if (in.terrain)
+                    chance *= 1.0 - in.terrain->iceGraveWeight(x, z);
                 chance *= floraClusterMask(
                     r, in.clusterSeed ? in.clusterSeed : in.seed, x, z, period);
                 if (SoilGenerator::unit(wi, j, s ^ 0x44u) >= chance) continue;

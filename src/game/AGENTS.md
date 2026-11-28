@@ -12,14 +12,33 @@ Implement screen behavior through `IGameState` and the existing `Game::changeSta
 
 World generation and chunk processing run asynchronously. Review cancellation, synchronization, captured object lifetimes, and result ownership before changing worker tasks. Keep GPU submission and resource disposal coordinated with the renderer. For voxel changes, check coordinate conversions, chunk dimensions in `world/consts.hpp`, neighbor boundaries, mesh visibility, and sunlight propagation together.
 
-### X wrapping
+### X and Z wrapping
 
-The world wraps on X (the world map is generated tileable): tile `x` and `x + W` are the same column, where `W = world.width * 128`. Z ends at the map edges. Use `WorldWrap` (`world/world_wrap.hpp`, from `World::wrap()` or `ChunkManager::wrap()`). Never clamp or skip X at `0`/`W`.
+The world map is generated tileable on both horizontal axes: tile `(x, z)` and
+`(x + W, z + D)` are the same column, where `W = world.width * 128` and
+`D = world.height * 128`. Use `WorldWrap` (`world/world_wrap.hpp`, from
+`World::wrap()` or `ChunkManager::wrap()`). Never clamp or skip X or Z at the
+map edges.
 
-- Stored coordinates (`ChunkCoord`, regions, edit keys, saved camera) are canonical, in `[0, W)`. Wrap X before any lookup or neighbor step (`wrapTile`/`wrapChunk`/`wrapRegion`). Map-less fixtures (`width == 0`) disable wrapping.
-- Distances and draws use the copy nearest the camera (`deltaChunk`, `imageX`). Chunks are drawn at `camCX + deltaChunk(coord.x, camCX)`, and `LightVolumeManager::bind` gets that draw origin, so `block.vert` light lookups match. LOD patches stay canonical and are drawn shifted by 0 or ±W through `u_lod_shift` and `u_lod_patch`.
-- Terrain noise must repeat every `W` tiles: pass `TerrainNeighborhood::periodX()` to `SoilGenerator::field`/`sample` and to `gradientField`. A lattice that cannot be periodic (the rotated soil-choice field) blends across the seam.
-- Distant terrain wraps only when `TerrainLod::wrapsExactly(W, viewDistance)` holds: the width is a multiple of 16 regions (one LOD root), and the view distance plus two roots is at most half of `W`. New worlds are 2,048 regions wide. Other widths keep distant terrain bounded on X; their voxels still wrap.
+- Stored coordinates (`ChunkCoord`, regions, edit keys, saved camera) are canonical, in `[0, W)` / `[0, D)`. Wrap the axis before any lookup or neighbor step (`wrapTile`/`wrapChunk`/`wrapRegion` and their `*Z` forms). Map-less fixtures (`width == 0`) disable both axes. Worlds saved before generator 31 (`WorldWrap::ZWrapGeneratorVersion`) keep a bounded Z; their `wrap().wrapsZ()` is false.
+- Distances and draws use the copy nearest the camera (`deltaChunk`/`deltaChunkZ`, `imageX`/`imageZ`). Chunks are drawn at `camCX + deltaChunk(coord.x, camCX)` and `camCZ + deltaChunkZ(coord.z, camCZ)`; `LightVolumeManager::bind` gets both draw origins, so `block.vert` light lookups match. LOD patches stay canonical and are drawn shifted by 0 or ±W / ±D through `u_lod_shift` and `u_lod_patch`.
+- Terrain noise must repeat every `W` and `D` tiles: pass `TerrainNeighborhood::periodX()`/`periodZ()` to `SoilGenerator::field`/`sample` and to `gradientField`. A lattice that cannot be periodic (the rotated soil-choice field) blends across each seam. Weather plane waves and storm cells repeat on both axes; the opposite seasonal phases meet across the Z seam through `world_climate::seasonalOffsetWrappedC`.
+- Distant terrain wraps on X only when `TerrainLod::wrapsExactly(W, viewDistance)` holds (width a multiple of 16 regions and the view plus two roots within half of `W`). Z does not need that alignment: the final root is clipped to the real depth (`Patch::zExtent`) and selected across the seam. Other widths keep distant terrain bounded on X; their voxels still wrap.
+
+### Ice Grave
+
+Generator 31 selects `FeatureMask::ICE_GRAVE` on candidate rows `H/100` at
+each pole whose generated annual mean is below `ice_grave::ThresholdC`
+(−15 °C). The ordinary biome and features stay untouched. The flag raises a
+continuous `ice_grave::weightAt` column weight (full inside the flagged
+footprint, tapering over one region outside it, on both axes). The weight cools
+the final outdoor temperature toward `world.min_temp_c`, fades vegetation,
+flora and ground cover, freezes every occupied water cell down to the bed
+(`ColumnGenerationInput::iceDepth`, widened past the old 127 m cap) and gives
+the snow ledger the full 16 m stock. `snow::polar::Baselines` and
+`SurfaceSampler` share that calculation; generated chunks do not also write the
+single feature-snow cap for those columns. Worlds with no qualifying region
+have zero weight everywhere and generate ordinarily.
 
 ### Terrain detail
 

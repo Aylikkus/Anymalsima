@@ -97,7 +97,7 @@ std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
     if (!floor || !clear(chunks, footprint, *floor)) return std::nullopt;
     GroundedProbe probe;
     probe.x = chunks.wrap().wrapX(from.x);
-    probe.z = from.z;
+    probe.z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapZ(from.z) : from.z;
     probe.y = *floor;
     return probe;
 }
@@ -151,5 +151,6 @@ void GroundedProbe::update(ChunkManager& chunks, Vec2 velocity, float dt) {
         }
         if (onGround) verticalSpeed = 0;
         x = chunks.wrap().wrapX(x);
+        if (chunks.wrap().wrapsZ()) z = chunks.wrap().wrapZ(z);
     }
 }

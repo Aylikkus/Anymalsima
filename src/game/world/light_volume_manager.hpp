@@ -57,11 +57,12 @@ class LightVolumeManager {
     // Appends the light uniforms of a chunk about to be drawn, building its
     // volume immediately when it has none. Returns false when no slot is
     // available; the chunk must then be skipped this frame.
-    // originX: world X the chunk is drawn at (its copy nearest the eye when
-    // X wraps); defaults to the canonical chunk origin.
+    // originX/originZ: world position the chunk is drawn at (its copy nearest
+    // the eye when that axis wraps); defaults to the canonical chunk origin.
     bool prepare(const ChunkCoord& coord);
     bool bind(const ChunkCoord& coord, std::vector<ShaderProperty*>& uniforms,
-              std::optional<double> originX = std::nullopt);
+              std::optional<double> originX = std::nullopt,
+              std::optional<double> originZ = std::nullopt);
     size_t pageCount() const { return pages.size(); }
     size_t slotCount() const { return slots.size(); }
 
@@ -99,7 +100,8 @@ class LightVolumeManager {
     void release(const ChunkCoord& coord);
     void rebuild(const ChunkCoord& coord, const Slot& slot);
     const CachedCells* cells(const ChunkCoord& coord);
-    void addPage();
+    bool addPage();
+    bool pageUnavailable = false;
 
     ChunkManager& chunks;
     const DataStorage<Block>& blocks;

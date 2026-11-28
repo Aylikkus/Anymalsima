@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "../world_wrap.hpp"
 #include "core/geometry.hpp"
 #include "serialization/serializable_api.hpp"
 
@@ -50,7 +51,11 @@ struct WorldMeta : ISerializable {
     static constexpr int FeatureIceVersion = 29;
     // 30 curves the generated ice margin between adjacent region features.
     static constexpr int ShapedIceMarginVersion = 30;
-    static constexpr int GeneratorVersion = ShapedIceMarginVersion;
+    // 31 wraps the whole world on Z as well as X and selects the Ice Grave.
+    // Existing saves keep their bounded Z and generated baselines.
+    static constexpr int ZWrapVersion = WorldWrap::ZWrapGeneratorVersion;
+    static constexpr int IceGraveVersion = ZWrapVersion;
+    static constexpr int GeneratorVersion = ZWrapVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

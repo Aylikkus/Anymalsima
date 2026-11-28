@@ -346,6 +346,7 @@ void RegionGenerator::candidates(const TreeSpeciesRule& r, double ax0,
             const double density =
                 r.site.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
             double chance = std::min(1.0, density * keep);
+            chance *= 1.0 - in.terrain->iceGraveWeight(x, z);
             chance *= floraClusterMask(r.site, in.seed, x, z, period);
             if (SoilGenerator::unit(wi, j, s ^ 0x44u) >= chance) continue;
             Candidate c{&r,

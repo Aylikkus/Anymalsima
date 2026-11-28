@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "ice_grave.hpp"
 #include "region.hpp"
 #include "world.hpp"
 #include "world_climate.hpp"
@@ -86,7 +87,7 @@ inline double phaseOf(uint64_t bits) {
 
 // One unit-rank field in [0, 1]. Every component wraps in X over periodX.
 inline float fieldRank(uint64_t seed, int field, double x, double z,
-                       double worldDays, double periodX) {
+                       double worldDays, double periodX, double periodZ = 0) {
     constexpr double tau = 6.28318530717958647692;
     constexpr float amplitude[] = {.55f, .30f, .15f};
     periodX = std::max(1.0, periodX);
@@ -99,7 +100,8 @@ inline float fieldRank(uint64_t seed, int field, double x, double z,
         // at the original 512-region reference width.
         const double kx = tau * double(20 + bits % 100) / periodX;
         bits >>= 8;
-        const double kz = tau / (420.0 + double(bits % 2600));
+        const double kz = periodZ > 0 ? tau * double(20 + bits % 100) / periodZ
+                                      : tau / (420.0 + double(bits % 2600));
         bits >>= 16;
         const double days = .55 + double(bits % 260) / 100.0;
         bits >>= 8;
@@ -119,31 +121,37 @@ inline float cloudCoverFrom(float rank) { return smooth((rank - .18f) / .70f); }
 
 inline float wetnessFrom(float rank) { return smooth((rank - .30f) / .60f); }
 
-inline float stormNoise(uint64_t seed, double x, double z, double period,
-                        double spacing) {
-    const auto columns = std::max<int64_t>(2, std::llround(period / spacing));
-    x = WorldWrap::modf(x, period) / period * columns;
-    z /= spacing;
+inline float stormNoise(uint64_t seed, double x, double z, double periodX,
+                        double periodZ, double spacing) {
+    const auto columnsX = std::max<int64_t>(2, std::llround(periodX / spacing));
+    x = WorldWrap::modf(x, periodX) / periodX * columnsX;
+    const auto columnsZ =
+        periodZ > 0 ? std::max<int64_t>(2, std::llround(periodZ / spacing)) : 0;
+    if (columnsZ > 0)
+        z = WorldWrap::modf(z, periodZ) / periodZ * columnsZ;
+    else
+        z /= spacing;
     const int64_t left = int64_t(std::floor(x)), north = int64_t(std::floor(z));
     const float u = smooth(float(x - left)), v = smooth(float(z - north));
     const auto rank = [&](int64_t dx, int64_t dz) {
-        const auto col = WorldWrap::mod(left + dx, columns);
-        return float(
-            phaseOf(mix64(seed ^ mix64(uint64_t(col)) ^
-                          (uint64_t(north + dz) * 0x94d049bb133111ebull))));
+        const auto col = WorldWrap::mod(left + dx, columnsX);
+        const auto row =
+            columnsZ > 0 ? WorldWrap::mod(north + dz, columnsZ) : north + dz;
+        return float(phaseOf(mix64(seed ^ mix64(uint64_t(col)) ^
+                                   (uint64_t(row) * 0x94d049bb133111ebull))));
     };
     return std::lerp(std::lerp(rank(0, 0), rank(1, 0), u),
                      std::lerp(rank(0, 1), rank(1, 1), u), v);
 }
 
 inline float stormRank(uint64_t seed, double x, double z, double days,
-                       double period) {
+                       double periodX, double periodZ) {
     constexpr double tau = 6.28318530717958647692;
     const double heading = tau * phaseOf(mix64(seed ^ 0x1edf72fb));
     x -= days * 810. * std::cos(heading);
     z -= days * 810. * std::sin(heading);
-    return .84f * stormNoise(seed ^ 0x7cf814fb, x, z, period, 3600.) +
-           .16f * stormNoise(seed ^ 0x35bf24c1, x, z, period, 1450.);
+    return .84f * stormNoise(seed ^ 0x7cf814fb, x, z, periodX, periodZ, 3600.) +
+           .16f * stormNoise(seed ^ 0x35bf24c1, x, z, periodX, periodZ, 1450.);
 }
 
 }  // namespace detail
@@ -194,19 +202,23 @@ inline Sample derive(Sample sample) {
 inline Sample at(const World& world, double x, double z, double worldDays,
                  std::optional<double> localY = std::nullopt,
                  int model = ModelVersion) {
-    const auto climate = world_climate::at(world, x, z, worldDays, localY);
+    const auto climate =
+        world_climate::at(world, x, z, worldDays, localY, false);
     Sample sample;
     sample.baselineC = climate.temperatureC;
+    const WorldWrap wrap = world.wrap();
     const double periodX = world.width > 0
                                ? double(world.width) * WorldWrap::RegionSize
                                : 512.0 * WorldWrap::RegionSize;
+    const double periodZ =
+        world.height > 0 ? double(world.height) * WorldWrap::RegionSize : 0;
     float ranks[5] = {};
     const bool legacy = model == LegacyModelVersion;
     const int firstField = legacy ? 0 : 2;
     if (world.regions.empty() || world.width <= 0 || world.height <= 0) {
         for (int field = firstField; field < 5; ++field)
             ranks[field] = detail::fieldRank(world.genSettings.seed, field, x,
-                                             z, worldDays, periodX);
+                                             z, worldDays, periodX, periodZ);
     } else {
         constexpr double size = WorldWrap::RegionSize;
         const double fx = x / size - .5, fz = z / size - .5;
@@ -214,16 +226,19 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         const double tx = fx - double(gx), tz = fz - double(gz);
         for (int dz = 0; dz < 2; ++dz)
             for (int dx = 0; dx < 2; ++dx) {
-                const auto rx = world.wrap().wrapRegion(gx + dx);
+                const auto rx = wrap.wrapRegion(gx + dx);
                 const auto rz =
-                    std::clamp<int64_t>(gz + dz, 0, world.height - 1);
+                    wrap.wrapsZ()
+                        ? wrap.wrapRegionZ(gz + dz)
+                        : std::clamp<int64_t>(gz + dz, 0, world.height - 1);
                 const double w = (dx ? tx : 1 - tx) * (dz ? tz : 1 - tz);
                 const double cx = (double(rx) + .5) * size;
                 const double cz = (double(rz) + .5) * size;
                 for (int field = firstField; field < 5; ++field)
                     ranks[field] += float(
                         w * detail::fieldRank(world.genSettings.seed, field, cx,
-                                              cz, worldDays, periodX));
+                                              cz, worldDays, periodX,
+                                              wrap.wrapsZ() ? periodZ : 0));
             }
     }
     if (legacy) {
@@ -236,11 +251,16 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     } else {
         const double stormZ =
             world.height > 0
-                ? std::clamp(z, 0.,
-                             double(world.height * WorldWrap::RegionSize))
+                ? (wrap.wrapsZ()
+                       ? WorldWrap::modf(
+                             z, double(world.height * WorldWrap::RegionSize))
+                       : std::clamp(
+                             z, 0.,
+                             double(world.height * WorldWrap::RegionSize)))
                 : z;
-        const float storm = detail::stormRank(world.genSettings.seed, x, stormZ,
-                                              worldDays, periodX);
+        const float storm =
+            detail::stormRank(world.genSettings.seed, x, stormZ, worldDays,
+                              periodX, wrap.wrapsZ() ? periodZ : 0);
         // A single broad system controls rain and its overlying cloud deck.
         // The dry skirt of the system has clouds before there is rainfall.
         sample.cloudCover = detail::smooth((storm - .20f) / .46f);
@@ -255,7 +275,19 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                            std::pow(std::clamp(ranks[4], 0.f, 1.f), 1.4f);
     sample.windX = std::cos(windAngle) * sample.windSpeed;
     sample.windZ = std::sin(windAngle) * sample.windSpeed;
-    return derive(sample);
+    sample = derive(sample);
+    // The Ice Grave cools the final outdoor temperature, after the seasonal,
+    // daily and weather offsets, toward the configured world minimum.
+    const float grave = ice_grave::weightAt(world, x, z);
+    if (grave > 0) {
+        sample.temperatureC = ice_grave::blendTemperature(
+            sample.temperatureC, world.min_temp_c, grave);
+        sample.snowFraction = snowFractionAt(sample.temperatureC);
+        if (sample.precipitationRate >= DryPrecipitationRate)
+            sample.condition =
+                sample.snowFraction >= .5f ? Condition::Snow : Condition::Rain;
+    }
+    return sample;
 }
 
 }  // namespace world_weather

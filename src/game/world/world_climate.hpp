@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "ice_grave.hpp"
 #include "region.hpp"
 #include "world.hpp"
 #include "world_calendar.hpp"
@@ -81,6 +82,29 @@ inline float dailyOffsetC(double worldDays) {
     return float(.5 * DailyRangeC * std::cos(phase));
 }
 
+// Seasonal offset at a region row, reconciling the opposite phases where the
+// wrapped Z seam joins the two poles. The join value is the average of the
+// two polar phases; the ordinary curve returns within the band.
+inline float seasonalOffsetWrappedC(int regionY, int worldHeight,
+                                    double worldDays, bool wrapZ) {
+    if (!wrapZ || worldHeight <= 2)
+        return seasonalOffsetC(regionY, worldHeight, worldDays);
+    const int band = std::min(4, worldHeight / 2);
+    const float join =
+        .5f * (seasonalOffsetC(0, worldHeight, worldDays) +
+               seasonalOffsetC(worldHeight - 1, worldHeight, worldDays));
+    const float raw = seasonalOffsetC(regionY, worldHeight, worldDays);
+    if (regionY < band) {
+        const float t = float(regionY) / band;
+        return join + (raw - join) * (t * t * (3 - 2 * t));
+    }
+    if (regionY >= worldHeight - band) {
+        const float t = float(worldHeight - 1 - regionY) / band;
+        return join + (raw - join) * (t * t * (3 - 2 * t));
+    }
+    return raw;
+}
+
 // Cooler above the region's generated surface, warmer below it.
 inline float elevationOffsetC(double localY, double regionalY) {
     return float(-double(ElevationLapseCPerMetre) * (localY - regionalY));
@@ -103,13 +127,15 @@ inline Sample sampleRegion(const Region& region, int worldHeight,
 // centres exactly like ground_cover_climate::at: X wraps, Z clamps. The
 // map-less fallback matches the mild default of that function.
 inline Sample at(const World& world, double x, double z, double worldDays,
-                 std::optional<double> localY = std::nullopt) {
+                 std::optional<double> localY = std::nullopt,
+                 bool applyIceGrave = true) {
     Sample sample;
     if (world.regions.empty() || world.width <= 0 || world.height <= 0) {
         sample.dailyC = dailyOffsetC(worldDays);
         sample.temperatureC = sample.meanC + sample.dailyC;
         return sample;
     }
+    const WorldWrap wrap = world.wrap();
     constexpr double size = WorldWrap::RegionSize;
     const double fx = x / size - .5, fz = z / size - .5;
     const auto gx = int64_t(std::floor(fx)), gz = int64_t(std::floor(fz));
@@ -117,14 +143,17 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     double mean = 0, seasonal = 0, regionalY = 0;
     for (int dz = 0; dz < 2; ++dz)
         for (int dx = 0; dx < 2; ++dx) {
-            const auto rx = world.wrap().wrapRegion(gx + dx);
-            const auto rz = std::clamp<int64_t>(gz + dz, 0, world.height - 1);
+            const auto rx = wrap.wrapRegion(gx + dx);
+            const auto rz = wrap.wrapsZ() ? wrap.wrapRegionZ(gz + dz)
+                                          : std::clamp<int64_t>(
+                                                gz + dz, 0, world.height - 1);
             const auto& region = world.regions[size_t(rz) * world.width +
                                                size_t(std::clamp<int64_t>(
                                                    rx, 0, world.width - 1))];
             const double w = (dx ? tx : 1 - tx) * (dz ? tz : 1 - tz);
             mean += w * region.temperature_c;
-            seasonal += w * seasonalOffsetC(int(rz), world.height, worldDays);
+            seasonal += w * seasonalOffsetWrappedC(int(rz), world.height,
+                                                   worldDays, wrap.wrapsZ());
             regionalY += w * region.land_height_m;
         }
     sample.meanC = float(mean);
@@ -133,6 +162,12 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     if (localY) sample.elevationC = elevationOffsetC(*localY, regionalY);
     sample.temperatureC =
         sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
+    if (applyIceGrave) {
+        const float grave = ice_grave::weightAt(world, x, z);
+        if (grave > 0)
+            sample.temperatureC = ice_grave::blendTemperature(
+                sample.temperatureC, world.min_temp_c, grave);
+    }
     return sample;
 }
 

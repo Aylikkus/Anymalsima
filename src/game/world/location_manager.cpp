@@ -7,10 +7,14 @@ LocationManager::LocationManager(ChunkManager& chunks, const World& world,
 void LocationManager::loadRegion(const Vec2u& regionCoord, int radius) {
     for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
-            // X wraps around the world; Z ends at its edges.
-            const int x =
-                int(world.wrap().wrapRegion(int64_t(regionCoord.x) + dx));
-            const int z = int(regionCoord.y) + dy;
+            // X and new-world Z wrap around the map; older saves end at
+            // their Z edges.
+            const auto wrap = world.wrap();
+            const int x = int(wrap.wrapRegion(int64_t(regionCoord.x) + dx));
+            const int z =
+                wrap.wrapsZ()
+                    ? int(wrap.wrapRegionZ(int64_t(regionCoord.y) + dy))
+                    : int(regionCoord.y) + dy;
             if (x < 0 || z < 0 || x >= world.width || z >= world.height)
                 continue;
             Vec2u rc{unsigned(x), unsigned(z)};
@@ -85,8 +89,11 @@ void LocationManager::update() {
 void LocationManager::unloadDistant(const Vec2u& centre, int keepRadius,
                                     bool gradual) {
     auto distant = [&](const Vec2u& rc) {
-        const int dx = int(std::abs(world.wrap().deltaRegion(rc.x, centre.x)));
-        const int dy = std::abs(int(rc.y) - int(centre.y));
+        const auto wrap = world.wrap();
+        const int dx = int(std::abs(wrap.deltaRegion(rc.x, centre.x)));
+        const int dy = wrap.wrapsZ()
+                           ? int(std::abs(wrap.deltaRegionZ(rc.y, centre.y)))
+                           : std::abs(int(rc.y) - int(centre.y));
         return dx > keepRadius || dy > keepRadius;
     };
 

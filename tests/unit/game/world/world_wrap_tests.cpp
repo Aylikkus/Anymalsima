@@ -1,9 +1,19 @@
+#include <filesystem>
 #include <set>
 
 #include "test.hpp"
 #include "test_assets.hpp"
+#include "world/generated_hydrology.hpp"
+#include "world/grounded_probe.hpp"
+#include "world/ice_grave.hpp"
+#include "world/location_generator.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/save/save_catalog.hpp"
 #include "world/terrain_lod.hpp"
+#include "world/world_climate.hpp"
 #include "world/world_editor.hpp"
+#include "world/world_generator.hpp"
+#include "world/world_weather.hpp"
 #include "world_fixture.hpp"
 
 // The world wraps on X: x = W - 1 and x = 0 are adjacent columns.
@@ -221,4 +231,562 @@ TEST(wrap_lod_build_has_no_seam_walls) {
     EQUAL(lowestAtX0(false), 0.f, "edge wall");
     // Wrapped: only a skirt, like any inner edge.
     CHECK(lowestAtX0(true) > 300);
+}
+
+// ---------------------------------------------------------------------------
+// Z wrapping, the Ice Grave and rectangular topology.
+
+namespace {
+World rectangularWorld(int width, int depth, int surface = 430) {
+    World world{};
+    world.width = width;
+    world.height = depth;
+    world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    world.genSettings.width = width;
+    world.genSettings.height = depth;
+    world.genSettings.height_seed = 1234;
+    world.genSettings.feature_seed = 5678;
+    world.regions.resize(width * depth);
+    for (int z = 0; z < depth; ++z)
+        for (int x = 0; x < width; ++x) {
+            auto& r = world.regions[z * width + x];
+            r = test::regionAt(surface);
+            r.coord = {unsigned(x), unsigned(z)};
+            r.land = LandType::HILLS;
+            r.vegetation = VegetationType::GRASS;
+        }
+    return world;
+}
+
+struct SeamZFixture : test::WorldFixture {
+    SeamZFixture() {
+        world.width = 1;
+        world.height = 1;
+        world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    }
+    static constexpr int D = 128;
+};
+
+struct SeamZSunlightFixture : test::SunlightFixture {
+    SeamZSunlightFixture() {
+        world.width = 1;
+        world.height = 1;
+        world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    }
+};
+}  // namespace
+
+TEST(wrap_helper_math_rectangular) {
+    const WorldWrap wrap = WorldWrap::fromRegions(2, 3);
+    EQUAL(wrap.tiles, 256, "x period");
+    EQUAL(wrap.depth, 384, "z period");
+    EQUAL(wrap.chunks(), 16, "x chunks");
+    EQUAL(wrap.chunksZ(), 24, "z chunks");
+    EQUAL(wrap.regions(), 2, "x regions");
+    EQUAL(wrap.regionsZ(), 3, "z regions");
+    EQUAL(wrap.wrapTileZ(-1), int64_t(383), "tile z -1");
+    EQUAL(wrap.wrapTileZ(384), int64_t(0), "tile z D");
+    EQUAL(wrap.wrapTileZ(384 * 3 + 5), int64_t(5), "multi-period z");
+    EQUAL(wrap.wrapChunkZ(-1), int64_t(23), "chunk z -1");
+    EQUAL(wrap.wrapRegionZ(-1), int64_t(2), "region z -1");
+    EQUAL(wrap.deltaTileZ(383, 0), int64_t(-1), "nearest z behind seam");
+    EQUAL(wrap.deltaTileZ(0, 383), int64_t(1), "nearest z past seam");
+    EQUAL(wrap.deltaTileZ(192, 0), int64_t(-192), "z half period");
+    EQUAL(wrap.deltaChunkZ(23, 1), int64_t(-2), "z chunk delta");
+    CHECK(std::abs(wrap.imageZ(382.5, 3) - -1.5) < 1e-9);
+    CHECK(std::abs(wrap.wrapZ(-0.25) - 383.75) < 1e-9);
+    // A diagonal corner wraps on both axes at once.
+    const int64_t cx = wrap.wrapTile(-1), cz = wrap.wrapTileZ(-1);
+    EQUAL(cx, int64_t(255), "diagonal x");
+    EQUAL(cz, int64_t(383), "diagonal z");
+    EQUAL(wrap.deltaTile(cx, 0), int64_t(-1), "diagonal x delta");
+    EQUAL(wrap.deltaTileZ(cz, 0), int64_t(-1), "diagonal z delta");
+    const WorldWrap legacy = WorldWrap::fromRegions(2);
+    CHECK(!legacy.wrapsZ());
+    EQUAL(legacy.wrapTileZ(-5), int64_t(-5), "disabled z wrap");
+}
+
+TEST(wrap_world_versions_select_topology) {
+    World world;
+    world.width = 8;
+    world.height = 4;
+    world.generatorVersion = WorldWrap::ZWrapGeneratorVersion - 1;
+    CHECK(!world.wrap().wrapsZ());
+    world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    CHECK(world.wrap().wrapsZ());
+    EQUAL(world.wrap().depth, 4 * WorldWrap::RegionSize, "wrapped depth");
+}
+
+TEST(wrap_z_chunks_tiles_ray_editor) {
+    SeamZFixture f;
+    WorldEditor editor{f.chunks, &f.sunlight, f.assets.getStorage<Block>()};
+    test::fill(f.load({0, 0, 7}), 1);
+    test::fill(f.load({0, 0, 0}), 0);
+    const int x = 3, y = 5, local = 5;
+    CHECK(f.chunks.tileAt(x, y, -1) == f.chunks.tileAt(x, y, 127));
+    CHECK(f.chunks.tileAt(x, y, 128) == f.chunks.tileAt(x, y, 0));
+    // A ray leaving z = 0 towards -Z hits the solid column at z = 127.
+    const auto hit = castTileRay(f.chunks, x + .5f, y + .5f, .5f, 0, 0, -1, 8);
+    CHECK(hit.has_value());
+    EQUAL(hit->tz, 127, "hit reported canonically");
+    EQUAL(hit->placementOffset.z, 1, "hit face");
+    f.tile(x, local, 127).block_id = 0;
+    std::vector<BlockChange> changes;
+    editor.blockChanged.connect(
+        [&](const BlockChange& c) { changes.push_back(c); });
+    EQUAL(int(editor.placeBlock({x, y, -1}, 2)), int(EditStatus::Applied),
+          "place past the pole");
+    EQUAL(int(f.tile(x, local, 127).block_id), 2, "placed at canonical tile");
+    EQUAL(changes.size(), size_t(1), "one change");
+    EQUAL(changes[0].pos.z, 127, "change reported canonically");
+    EQUAL(int(editor.placeBlock({x, y, 128}, 2)), int(EditStatus::Applied),
+          "place past the far end");
+    EQUAL(int(f.tile(x, local, 0).block_id), 2, "placed at z = 0");
+    // The diagonal corner behaves like the X seam only.
+    CHECK(f.chunks.tileAt(-1, y, -1) == f.chunks.tileAt(127, y, 127));
+}
+
+TEST(wrap_z_sunlight_crosses_seam) {
+    SeamZSunlightFixture f;
+    for (unsigned y = 0; y < 2; ++y) {
+        test::fill(f.load({0, y, 7}), 1);
+        test::fill(f.load({0, y, 0}), 1);
+    }
+    const int source = 7 * 16 + 14;
+    for (int y = 20; y < 32; ++y) f.tile(8, y, source).block_id = 0;
+    for (int z = source; z <= source + 17; ++z) f.tile(8, 20, z).block_id = 0;
+    f.light();
+    for (int distance = 0; distance <= 17; ++distance)
+        f.expectSun(8, 20, source + distance, std::max(0, 15 - distance));
+}
+
+TEST(wrap_z_lod_partial_root) {
+    constexpr int depth = 300 * 128;  // 300 regions
+    constexpr float view = 4096;
+    constexpr int periodX = 16384;
+    const Vec3 eye{500, 500, 10};
+    const auto layout = TerrainLod::select(
+        periodX, depth, eye, 1080,
+        [](const auto& p) { return p.spacing * .4f; }, false, 2, 128, eye, view,
+        periodX, depth);
+    CHECK(!layout.empty());
+    std::set<TerrainLod::Patch> unique(layout.begin(), layout.end());
+    EQUAL(unique.size(), layout.size(), "no patch twice");
+    for (const auto& p : layout) {
+        CHECK(p.z >= 0);
+        CHECK(p.z + p.zExtent() <= depth);
+        CHECK(p.x >= 0 && p.x + p.size() <= periodX);
+    }
+    const auto owner = [&](int x, int z) {
+        int found = -1, count = 0;
+        for (size_t i = 0; i < layout.size(); ++i) {
+            const auto& p = layout[i];
+            if (x >= p.x && x < p.x + p.size() && z >= p.z &&
+                z < p.z + p.zExtent()) {
+                found = int(i);
+                ++count;
+            }
+        }
+        CHECK(count <= 1);
+        return found;
+    };
+    for (const int z : {depth - 1000, depth - 1, 0, 1000})
+        for (const int x : {300, 500, 1200}) CHECK(owner(x, z) >= 0);
+    // The final root holds the 12 real regions and never the full 16.
+    bool partial = false;
+    for (const auto& p : layout)
+        if (p.z == 18 * 2048 && p.zExtent() == 12 * 128) partial = true;
+    CHECK(partial);
+    // Both sides of the pole are visible from the seam.
+    const auto west = owner(500, depth - 2);
+    const auto east = owner(500, 2);
+    CHECK(west >= 0 && east >= 0);
+}
+
+TEST(wrap_z_surface_and_climate_continuous) {
+    test::Assets assets;
+    auto world = rectangularWorld(2, 4);  // 256 x 512 tiles
+    const int depth = world.wrap().depth;
+    SurfaceSampler surface(world, assets);
+    for (int x : {0, 37, 127, 128, 255}) {
+        EQUAL(surface.height(x, 0), surface.height(x, depth), "wrapped depth");
+        EQUAL(surface.height(x, -1), surface.height(x, depth - 1),
+              "wrapped -1");
+    }
+    // The last and first tiles behave like adjacent samples of one field.
+    for (int x : {3, 57, 130}) {
+        double interior = 0;
+        for (int z = 1; z < depth; ++z)
+            interior =
+                std::max(interior, std::abs(double(surface.height(x, z)) -
+                                            double(surface.height(x, z - 1))));
+        const double seam = std::abs(double(surface.height(x, 0)) -
+                                     double(surface.height(x, depth - 1)));
+        CHECK(seam <= interior + .5);
+        // The Ice Grave's margin is continuous across the same step.
+        auto grave = rectangularWorld(2, 4);
+        for (int gx = 0; gx < 2; ++gx) {
+            grave.regions[gx].addFeature(FeatureMask::ICE_GRAVE);
+            grave.regions[3 * 2 + gx].addFeature(FeatureMask::ICE_GRAVE);
+        }
+        const int gDepth = grave.wrap().depth;
+        CHECK(std::abs(ice_grave::weightAt(grave, x % 128, gDepth - 1) -
+                       ice_grave::weightAt(grave, x % 128, 0)) < .01f);
+    }
+    for (int x : {0, 64, 128}) {
+        CHECK(std::abs(world_climate::at(world, x + .3, .001, 90.0).seasonalC -
+                       world_climate::at(world, x + .3, depth - .001, 90.0)
+                           .seasonalC) < .01f);
+        const auto before = world_weather::at(world, x + .3, .001, 7.3, 70.0);
+        const auto after =
+            world_weather::at(world, x + .3, depth - .001, 7.3, 70.0);
+        CHECK(std::abs(before.temperatureC - after.temperatureC) < .01f);
+        CHECK(std::abs(before.cloudCover - after.cloudCover) < .01f);
+        CHECK(std::abs(before.precipitationRate - after.precipitationRate) <
+              .01f);
+    }
+}
+
+TEST(ice_grave_weight_margin) {
+    auto world = rectangularWorld(8, 8);
+    world.min_temp_c = -40;
+    world.max_temp_c = 50;
+    // A cold stretch on the north pole, with one warm neighbour in the
+    // middle so the taper also follows an X boundary.
+    for (int x = 0; x < 8; ++x)
+        world.regions[x].addFeature(FeatureMask::ICE_GRAVE);
+    world.regions[3 * 8 + 3].addFeature(FeatureMask::ICE_GRAVE);
+    const double size = WorldWrap::RegionSize;
+    const auto at = [&](int x, int z) {
+        return ice_grave::weightAt(world, (x + .5) * size, (z + .5) * size);
+    };
+    EQUAL(at(0, 0), 1.f, "core is full strength");
+    EQUAL(at(6, 5), 0.f, "far interior stays ordinary");
+    // Row 7 is the southern pole and row 0 the northern: wrapped neighbours.
+    CHECK(at(0, 7) > .0f);
+    // The taper runs over one region: row 1 is warm, but its northern edge
+    // touches row 0 and its southern edge does not.
+    const float northEdge =
+        ice_grave::weightAt(world, 1.5 * size, 1 * size + .01);
+    const float southEdge =
+        ice_grave::weightAt(world, 1.5 * size, 2 * size - .01);
+    CHECK(northEdge > .9f);
+    CHECK(southEdge < .1f);
+    CHECK(northEdge > southEdge);
+    // The middle stretch ends sideways with the same continuous margin.
+    const float inside = ice_grave::weightAt(world, 3.5 * size, 3.5 * size);
+    const float outside = ice_grave::weightAt(world, 4.5 * size, 3.5 * size);
+    const float farther = ice_grave::weightAt(world, 5.5 * size, 3.5 * size);
+    EQUAL(inside, 1.f, "flagged cell");
+    CHECK(outside > 0.f && outside < 1.f);
+    EQUAL(farther, 0.f, "taper ends after one region");
+    // The final outdoor sample cools toward the configured minimum, and a
+    // zero-weight column keeps its ordinary climate.
+    const double day = 90;
+    const auto core = world_climate::at(world, .5 * size, .5 * size, day, 430);
+    const auto warm =
+        world_climate::at(world, 6.5 * size, 5.5 * size, day, 430);
+    CHECK(core.temperatureC < warm.temperatureC);
+    CHECK(std::abs(warm.temperatureC - (warm.meanC + warm.seasonalC +
+                                        warm.dailyC + warm.elevationC)) < .01f);
+}
+
+TEST(ice_grave_deep_water_column) {
+    test::Assets assets;
+    World world;
+    world.width = 1;
+    world.height = 1;
+    world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    world.min_temp_c = -40;
+    world.genSettings = WorldGenSettings::fromSeed(77);
+    world.regions.resize(1);
+    auto& region = world.regions[0];
+    region = test::regionAt(40);  // well below sea level
+    region.coord = {0, 0};
+    region.land = LandType::DEEP_WATER;
+    region.addFeature(FeatureMask::ICE_GRAVE);
+    const auto terrain = TerrainNeighborhood::capture(world, {0, 0}, assets);
+    const auto columns = TerrainSampler(terrain).columns(0, 0);
+    int deepest = 0;
+    for (const auto& column : columns.columns) {
+        deepest = std::max(deepest, int(column.iceDepth));
+        CHECK(column.iceDepth > 0);
+        CHECK(column.generatedWet);
+        // Any water deeper than 127 m must not saturate the old int8 cap.
+        if (column.water.topTile() - column.surface_y > 127)
+            CHECK(column.iceDepth > 127);
+    }
+    CHECK(deepest > 127);
+    // Every cell below the waterline is frozen, and the column reports the
+    // full snow stock to air-chunk culling.
+    const ChunkCoord above{0, 25, 0};
+    CHECK(!LocationGenerator{}.isAirChunk(above, columns));
+    for (const auto& column : columns.columns)
+        EQUAL(int(column.snowDepth), ice_grave::SnowDepth, "core snow stock");
+    // Generate the containing slab: the deepest column is solid ice from the
+    // first free cell above the bed to the waterline, with no water left.
+    const auto& deepestColumn = *std::max_element(
+        columns.columns.begin(), columns.columns.end(),
+        [](const auto& a, const auto& b) { return a.iceDepth < b.iceDepth; });
+    const int index = int(&deepestColumn - columns.columns.begin());
+    const int lx = index % Chunk::SIZE_X, lz = index / Chunk::SIZE_X;
+    const ChunkCoord slab{0u, unsigned(deepestColumn.surface_y / Chunk::SIZE_Y),
+                          0u};
+    std::vector<RegionLayer> layers = {
+        {RegionLayerType::Rock, 1, 1024, 0, 0, 1}};
+    Chunk chunk;
+    LocationGenerator{}.generateChunk(chunk, slab, {0, 0, 0}, region, layers,
+                                      {}, &columns, 4, 5);
+    int frozen = 0;
+    for (int y = deepestColumn.surface_y + 1;
+         y < deepestColumn.water.topTile() + 1; ++y) {
+        const int ly = y - int(slab.y) * Chunk::SIZE_Y;
+        if (ly < 0 || ly >= Chunk::SIZE_Y) continue;
+        const auto& tile = chunk.tiles[lz][ly][lx];
+        EQUAL(int(tile.block_id), 4, "full-depth ice solid");
+        EQUAL(int(tile.liquid), int(LiquidType::None),
+              "frozen cell has no liquid");
+        CHECK(tile.isSolid());
+        ++frozen;
+    }
+    CHECK(frozen > 0);
+    CHECK(frozen <= Chunk::SIZE_Y);
+}
+
+TEST(ice_grave_feature_and_warm_world) {
+    test::Assets assets;
+    // Synthetic whole-world generation needs a base rock for every crust:
+    // the default fixture only carries a continental intrusive rock.
+    auto& rocks = const_cast<DataStorage<Rock>&>(assets.getStorage<Rock>());
+    for (const auto category :
+         {RockType::IGNEOUS_EXTRUSIVE, RockType::SEDIMENTARY}) {
+        Rock rock = rocks.items.front();
+        rock.id = rocks.items.size() + 1;
+        rock.name = category == RockType::IGNEOUS_EXTRUSIVE
+                        ? "test_extrusive"
+                        : "test_sedimentary";
+        rock.category = category;
+        rocks.indexByName[rock.name] = rocks.items.size();
+        rocks.items.push_back(rock);
+    }
+    const auto build = [&](float minC, float maxC) {
+        auto settings = WorldGenSettings::fromSeed(20241128);
+        settings.width = 4;
+        settings.height = 8;
+        settings.min_temp_c = minC;
+        settings.max_temp_c = maxC;
+        return WorldGenerator{}.generate(settings, &assets,
+                                         [] { return false; });
+    };
+    const auto cold = build(-40, 50);
+    const auto warm = build(10, 30);
+    int coldFlags = 0, warmFlags = 0;
+    for (int z = 0; z < warm.height; ++z)
+        for (int x = 0; x < warm.width; ++x) {
+            coldFlags += cold.regions[z * cold.width + x].hasFeature(
+                             FeatureMask::ICE_GRAVE)
+                             ? 1
+                             : 0;
+            warmFlags += warm.regions[z * warm.width + x].hasFeature(
+                             FeatureMask::ICE_GRAVE)
+                             ? 1
+                             : 0;
+        }
+    CHECK(coldFlags > 0);
+    EQUAL(warmFlags, 0, "a warm world has no Ice Grave");
+    // Candidate rows only: every flagged region really is below the cutoff.
+    for (int z = 0; z < 8; ++z)
+        for (int x = 0; x < 4; ++x) {
+            const auto& r = cold.regions[z * 4 + x];
+            if (r.hasFeature(FeatureMask::ICE_GRAVE))
+                CHECK(ice_grave::eligible(r.temperature_c));
+        }
+    // The same tile samples repeat at Z + world depth even in the warm
+    // world, and the Ice Grave is the only difference.
+    SurfaceSampler coldSurface(cold, assets), warmSurface(warm, assets);
+    const int depth = warm.wrap().depth;
+    for (int x : {0, 100, 255, 300}) {
+        EQUAL(warmSurface.height(x, 3), warmSurface.height(x, 3 + depth),
+              "warm terrain repeats");
+        EQUAL(warmSurface.height(x, 3), coldSurface.height(x, 3),
+              "ordinary terrain is unchanged");
+    }
+    // A zero Ice Grave weight leaves the vegetation and feature rules alone.
+    CHECK(ice_grave::weightAt(warm, 64, 64) == 0.f);
+}
+
+TEST(ice_grave_transition_strips_and_seasons) {
+    auto world = rectangularWorld(2, 300, SEA_LEVEL_Y + 20);
+    world.min_temp_c = -40;
+    world.max_temp_c = 50;
+    for (int x = 0; x < 2; ++x)
+        for (const int z : {0, 1, 2, 297, 298, 299}) {
+            auto& r = world.regions[size_t(z) * 2 + x];
+            r.addFeature(FeatureMask::ICE_GRAVE);
+            r.temperature_c = -30.f;
+            r.land = LandType::PLAINS;
+            r.vegetation = VegetationType::NONE;
+        }
+    const double size = WorldWrap::RegionSize;
+    const auto weight = [&](int rz, double edge) {
+        return ice_grave::weightAt(world, .5 * size, (rz + edge) * size);
+    };
+    // Complete bands: the inland transition rows are 3 and 296.
+    CHECK(weight(3, .01) > .98f);
+    CHECK(weight(3, .99) < .03f);
+    CHECK(weight(296, .01) < .03f);
+    CHECK(weight(296, .99) > .98f);
+    // Both seasons: full weight reaches the configured minimum at both
+    // transition endpoints, while the ordinary side keeps its seasonal
+    // swing.
+    for (const double day : {0.0, 180.0}) {
+        const auto frozen =
+            world_climate::at(world, size, .5 * size, day, SEA_LEVEL_Y + 20);
+        CHECK(std::abs(frozen.temperatureC - world.min_temp_c) < .01f);
+        const auto ordinary =
+            world_climate::at(world, size, 150.5 * size, day, SEA_LEVEL_Y + 20);
+        CHECK(ordinary.temperatureC > world.min_temp_c + 5.f);
+    }
+    // A dry sloping column in the core still accepts the full pack; the
+    // transition exposes the ordinary slope retention.
+    test::Assets assets;
+    const auto coreTerrain =
+        TerrainNeighborhood::capture(world, {0, 1}, assets);
+    const auto core = TerrainSampler(coreTerrain).columns(0, 1);
+    for (const auto& column : core.columns)
+        if (!column.generatedWet)
+            EQUAL(int(column.snowDepth), ice_grave::SnowDepth, "core dry snow");
+}
+
+TEST(wrap_z_edit_save_reload) {
+    SeamZFixture f;
+    test::fill(f.load({0, 0, 7}), 1);
+    test::fill(f.load({0, 0, 0}), 0);
+    WorldEditor editor{f.chunks, &f.sunlight, f.assets.getStorage<Block>()};
+    f.tile(3, 5, 127).block_id = 0;
+    EQUAL(int(editor.placeBlock({3, 5, -1}, 2)), int(EditStatus::Applied),
+          "edit past the pole");
+    EQUAL(int(f.tile(3, 5, 127).block_id), 2, "canonical edit");
+    const auto* saved = f.chunks.getChunk({0, 0, 7});
+    CHECK(saved != nullptr);
+    const auto bytes = chunk_codec::encode(*saved);
+    Chunk chunk;
+    chunk_codec::decode(bytes, chunk);
+    EQUAL(int(chunk.tiles[127 % Chunk::SIZE_Z][5][3].block_id), 2,
+          "edit survives a reload");
+    // The saved column is keyed canonically: z = 0 and z = 128 are the same.
+    const auto* seam = f.chunks.tileAt(3, 5, 128);
+    const auto* origin = f.chunks.tileAt(3, 5, 0);
+    CHECK(seam && origin);
+    EQUAL(int(seam->block_id), int(origin->block_id), "z = 128 is z = 0");
+}
+
+TEST(ice_grave_h300_core) {
+    test::Assets assets;
+    auto& rocks = const_cast<DataStorage<Rock>&>(assets.getStorage<Rock>());
+    for (const auto category :
+         {RockType::IGNEOUS_EXTRUSIVE, RockType::SEDIMENTARY}) {
+        Rock rock = rocks.items.front();
+        rock.id = rocks.items.size() + 1;
+        rock.name = category == RockType::IGNEOUS_EXTRUSIVE
+                        ? "test_extrusive"
+                        : "test_sedimentary";
+        rock.category = category;
+        rocks.indexByName[rock.name] = rocks.items.size();
+        rocks.items.push_back(rock);
+    }
+    const auto build = [&](float minC, float maxC) {
+        auto settings = WorldGenSettings::fromSeed(9001);
+        settings.width = 4;
+        settings.height = 300;
+        settings.min_temp_c = minC;
+        settings.max_temp_c = maxC;
+        return WorldGenerator{}.generate(settings, &assets,
+                                         [] { return false; });
+    };
+    const auto cold = build(-40, 50);
+    const auto warm = build(10, 30);
+    EQUAL(cold.height, 300, "300 rows");
+    int warmFlags = 0;
+    int coldFlags = 0;
+    for (int z = 0; z < 300; ++z)
+        for (int x = 0; x < 4; ++x) {
+            const auto& r = cold.regions[size_t(z) * 4 + x];
+            const auto& w = warm.regions[size_t(z) * 4 + x];
+            warmFlags += w.hasFeature(FeatureMask::ICE_GRAVE) ? 1 : 0;
+            if (r.hasFeature(FeatureMask::ICE_GRAVE)) {
+                ++coldFlags;
+                const bool candidate = z < ice_grave::coreRegions(300) ||
+                                       z >= 300 - ice_grave::coreRegions(300);
+                CHECK(candidate);
+                CHECK(ice_grave::eligible(r.temperature_c));
+            }
+        }
+    EQUAL(warmFlags, 0, "no Ice Grave in a warm 300-row world");
+    CHECK(coldFlags > 0);
+    SurfaceSampler warmSurface(warm, assets);
+    const int depth = warm.wrap().depth;
+    EQUAL(depth, 300 * 128, "wrapped depth");
+    for (int x : {0, 64, 255, 400}) {
+        EQUAL(warmSurface.height(x, 0), warmSurface.height(x, depth),
+              "warm pole repeats");
+        CHECK(ice_grave::weightAt(warm, x, 0) == 0.f);
+    }
+}
+
+TEST(wrap_z_grounded_probe_crosses_pole) {
+    SeamZFixture f;
+    for (unsigned y = 0; y < 2; ++y) {
+        test::fill(f.load({0, y, 0}), 0);
+        test::fill(f.load({0, y, 7}), 0);
+    }
+    for (int z : {0, 1, 126, 127}) f.tile(3, 5, z).block_id = 1;
+    const auto probe = GroundedProbe::spawn(f.chunks, {3.5f, 6.f, .5f});
+    CHECK(probe.has_value());
+    EQUAL(probe->feet().z, .5, "spawn z");
+    auto moving = *probe;
+    moving.update(f.chunks, {0.f, -20.f}, .1f);
+    CHECK(moving.feet().z > 126.f && moving.feet().z < 128.f);
+    EQUAL(moving.feet().y, 6.f, "grounded across the pole");
+    CHECK(moving.grounded());
+}
+
+TEST(wrap_z_hydrology_save_roundtrip) {
+    test::Assets assets;
+    auto& rocks = const_cast<DataStorage<Rock>&>(assets.getStorage<Rock>());
+    for (const auto category :
+         {RockType::IGNEOUS_EXTRUSIVE, RockType::SEDIMENTARY}) {
+        Rock rock = rocks.items.front();
+        rock.id = rocks.items.size() + 1;
+        rock.name = category == RockType::IGNEOUS_EXTRUSIVE
+                        ? "test_extrusive"
+                        : "test_sedimentary";
+        rock.category = category;
+        rocks.indexByName[rock.name] = rocks.items.size();
+        rocks.items.push_back(rock);
+    }
+    auto settings = WorldGenSettings::fromSeed(4242);
+    settings.width = 4;
+    settings.height = 8;
+    const auto world =
+        WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    CHECK(world.hydrology != nullptr);
+    const auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "wrap_z_map";
+    std::filesystem::remove_all(root);
+    const auto slot = save_catalog::create(world, {0, 0}, root);
+    const auto reopened = save_catalog::readWorldMap(slot);
+    std::filesystem::remove_all(root);
+    CHECK(reopened != nullptr);
+    CHECK(reopened->wrap().wrapsZ());
+    EQUAL(reopened->generatorVersion, world.generatorVersion, "version");
+    const int depth = world.wrap().depth;
+    for (int x : {0, 63, 127, 255}) {
+        for (int z : {0, 50, 127, 500}) {
+            const auto before = world.hydrology->waterAt(x, z);
+            EQUAL(reopened->hydrology->waterAt(x, z).surfaceY, before.surfaceY,
+                  "saved hydrology surface");
+            EQUAL(reopened->hydrology->waterAt(x, z + depth).surfaceY,
+                  before.surfaceY, "wrapped hydrology surface");
+        }
+    }
 }

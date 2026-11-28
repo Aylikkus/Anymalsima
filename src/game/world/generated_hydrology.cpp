@@ -58,6 +58,8 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     auto result = std::make_shared<GeneratedHydrology>();
     result->width = world.width;
     result->height = world.height;
+    result->wrapX = world.wrap().enabled();
+    result->wrapZ = world.wrap().wrapsZ();
     result->naturalProfiles = naturalRivers;
     result->boundedBanks = boundRivers;
     result->riverSediment = riverSediment;
@@ -95,9 +97,13 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
 }
 
 int GeneratedHydrology::regionAt(int x, int z) const {
-    if (z < 0 || z >= height * Side) return -1;
     const int period = width * Side;
-    if (x < 0 || x >= period) x = int(WorldWrap::mod(x, period));
+    if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    } else if (z < 0 || z >= height * Side) {
+        return -1;
+    }
+    if (wrapX || x < 0 || x >= period) x = int(WorldWrap::mod(x, period));
     return z / Side * width + x / Side;
 }
 
@@ -112,15 +118,18 @@ std::array<int, 9> GeneratedHydrology::shoreNeighborhood(int region) const {
     const int right = x + 1 < width ? x + 1 : 0;
     std::array<int, 9> result;
     for (int dz = -1; dz <= 1; ++dz) {
-        const int base = row + dz * width;
+        int rz = row / width + dz;
         const int i = (dz + 1) * 3;
-        if (base < 0 || base >= int(regions.size())) {
+        if (wrapZ) {
+            rz = int(WorldWrap::mod(rz, height));
+        } else if (rz < 0 || rz >= height) {
             result[i] = result[i + 1] = result[i + 2] = -1;
-        } else {
-            result[i] = base + left;
-            result[i + 1] = base + x;
-            result[i + 2] = base + right;
+            continue;
         }
+        const int base = rz * width;
+        result[i] = base + left;
+        result[i + 1] = base + x;
+        result[i + 2] = base + right;
     }
     return result;
 }
@@ -131,7 +140,8 @@ int GeneratedHydrology::lakeSeedAt(int region, Vec2i tile) const {
     // A shore region can border several basins. Partition it by distance
     // to their core regions, with a stable tie break. Water still needs a
     // surveyed path from its seed on its own side of the partition.
-    const int x = int(WorldWrap::mod(tile.x, Side)), z = tile.y % Side;
+    const int x = int(WorldWrap::mod(tile.x, Side)),
+              z = int(WorldWrap::mod(tile.y, Side));
     const std::array<int, 3> dx{x + 1, 0, Side - x};
     const std::array<int, 3> dz{z + 1, 0, Side - z};
     const auto adjacent = shoreNeighborhood(region);
@@ -148,9 +158,14 @@ int GeneratedHydrology::lakeSeedAt(int region, Vec2i tile) const {
 
 std::array<int, 4> GeneratedHydrology::neighbors(int region) const {
     const int x = region % width, row = region / width * width;
+    const int north =
+        wrapZ ? (region / width == 0 ? (height - 1) * width : region - width)
+              : (region / width > 0 ? region - width : -1);
+    const int south =
+        wrapZ ? (region / width + 1 == height ? x : region + width)
+              : (region + width < int(regions.size()) ? region + width : -1);
     return {row + (x > 0 ? x - 1 : width - 1),
-            row + (x + 1 < width ? x + 1 : 0), row > 0 ? region - width : -1,
-            region + width < int(regions.size()) ? region + width : -1};
+            row + (x + 1 < width ? x + 1 : 0), north, south};
 }
 
 TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
@@ -160,11 +175,13 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
     data.height = height;
     data.height_seed = heightSeed;
     data.feature_seed = featureSeed;
+    if (wrapZ) data.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
     for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
+            int rz = int(data.center.y) + dz;
+            if (wrapZ) rz = int(WorldWrap::mod(rz, height));
             const auto& source =
-                ground[std::clamp(int(data.center.y) + dz, 0, height - 1) *
-                           width +
+                ground[std::clamp(rz, 0, height - 1) * width +
                        WorldWrap::mod(int(data.center.x) + dx, width)];
             auto& target = data.regions[(dz + 2) * 5 + dx + 2].region;
             target.land_height_m = source.y;
@@ -297,12 +314,28 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
         parent[i] = from;
         frontier[y].push(i);
     };
+    bool seeded = false;
     for (int i = 0; i < count; ++i) {
         if (regions[i].oceanSource) {
             regions[i].body = Sea;
             insert(i, SeaY, -1);
-        } else if (i / width == 0 || i / width == height - 1) {
+            seeded = true;
+        } else if (!wrapZ && (i / width == 0 || i / width == height - 1)) {
             insert(i, ground[i].y + 1, -1);
+            seeded = true;
+        }
+    }
+    // A wrapped land world has no map edge to drain through. If it also has
+    // no ocean source, seed the lowest region so the priority flood still
+    // yields deterministic catchment ranks instead of leaving every basin
+    // unvisited.
+    if (wrapZ && !seeded) {
+        auto lowest = std::min_element(
+            ground.begin(), ground.end(),
+            [](const Ground& a, const Ground& b) { return a.y < b.y; });
+        if (lowest != ground.end()) {
+            const int i = int(lowest - ground.begin());
+            if (spill[i] < 0) insert(i, ground[i].y + 1, -1);
         }
     }
     for (int y = 0; y <= WORLD_HEIGHT_Y; ++y) {
@@ -421,8 +454,9 @@ bool GeneratedHydrology::buildRiverBeds(
             // Preview integers represent region centers.
             const int x = int(
                 WorldWrap::modf((double(point.x) + .5) * Side, width * Side));
-            const int z = int(std::clamp((double(point.y) + .5) * Side, 0.,
-                                         double(height * Side - 1)));
+            int z = int((double(point.y) + .5) * Side);
+            z = wrapZ ? int(WorldWrap::mod(z, height * Side))
+                      : std::clamp(z, 0, height * Side - 1);
             const int i = regionAt(x, z);
             const bool centered = x % Side == Side / 2 && z % Side == Side / 2;
             int y = centered ? centerGround[i] : -1;
@@ -506,6 +540,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                 Vec2i next{tile.x + dir.x, tile.y + dir.y};
                 if (next.x < 0) next.x += period;
                 if (next.x == period) next.x = 0;
+                if (wrapZ) next.y = int(WorldWrap::mod(next.y, height * Side));
                 const bool sameRegion = tile.x / Side == next.x / Side &&
                                         tile.y / Side == next.y / Side &&
                                         next.y >= 0;
@@ -656,9 +691,11 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
     for (size_t k = 0; k < wet.size() && !exceededBudget; ++k) {
         if (k % 512 == 0 && stopped(cancelled)) return {};
         const auto tile = wet[k];
-        for (const auto dir : Directions)
-            admit(
-                {int(WorldWrap::mod(tile.x + dir.x, period)), tile.y + dir.y});
+        for (const auto dir : Directions) {
+            int z = tile.y + dir.y;
+            if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+            admit({int(WorldWrap::mod(tile.x + dir.x, period)), z});
+        }
     }
     if (!result.ocean || exceededBudget) return {};
     result.lake = {SeaY, SeaY, {}};
@@ -704,7 +741,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
             if (lowered ? (*thresholds)[i] <= level : regions[i].oceanSource)
                 admit(center(i), i);
             const int row = i / width;
-            if (row == 0 || row == height - 1)
+            if (!wrapZ && (row == 0 || row == height - 1))
                 for (int x = i % width * Side; x < (i % width + 1) * Side; ++x)
                     admit({x, row == 0 ? 0 : height * Side - 1}, i);
         }
@@ -761,7 +798,8 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     const auto enqueue = [&](Vec2i tile, int i) {
         if (i < 0 || !regions[i].possibleOcean) return false;
         const auto& r = regions[i];
-        const bool edge = tile.y == 0 || tile.y == height * Side - 1;
+        const bool edge =
+            !wrapZ && (tile.y == 0 || tile.y == height * Side - 1);
         if (!lowered && r.deep) {
             // All columns of a fully submerged region touch each other.
             // Traverse its perimeter once, even for a large inland basin.
@@ -802,13 +840,14 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
             const auto adjacent = [&](Vec2i p) {
                 if (p.x < 0) p.x += period;
                 if (p.x == period) p.x = 0;
+                if (wrapZ) p.y = int(WorldWrap::mod(p.y, height * Side));
                 return enqueue(p, regionAt(p.x, p.y));
             };
             if (deep) {
                 // Uniform neighbors share a wet face. Visit the neighboring
                 // region once and sample individual columns only at a shore.
                 const int x = i % width * Side, z = i / width * Side;
-                connected = z == 0 || z == (height - 1) * Side;
+                connected = !wrapZ && (z == 0 || z == (height - 1) * Side);
                 const auto next = neighbors(i);
                 for (size_t side = 0; !connected && side < next.size();
                      ++side) {
@@ -828,6 +867,8 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                                                   : d)};
                         if (p.x < 0) p.x += period;
                         if (p.x == period) p.x = 0;
+                        if (wrapZ)
+                            p.y = int(WorldWrap::mod(p.y, height * Side));
                         connected = enqueue(p, across);
                     }
                 }
@@ -919,7 +960,8 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
     for (const int i : adjacent) {
         if (i < 0 || !regions[i].ocean || !canCrossOcean(regions[i])) continue;
         const int row = i / width;
-        const int openZ = row == 0            ? 0
+        const int openZ = wrapZ               ? -1
+                          : row == 0          ? 0
                           : row == height - 1 ? height * Side - 1
                                               : -1;
         if (regions[i].oceanSource || openZ >= 0)
@@ -979,7 +1021,7 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
         const int row = i / width;
         if ((i == region && certified.test(local)) ||
             (r.oceanSource && (r.deep || p == center(i))) ||
-            (r.ocean &&
+            (r.ocean && !wrapZ &&
              (row == 0 ? p.y == 0
                        : row == height - 1 && p.y == height * Side - 1))) {
             certified.set(index);
@@ -991,6 +1033,7 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
             Vec2i next{p.x + dir.x, p.y + dir.y};
             if (next.x < 0) next.x += period;
             if (next.x == period) next.x = 0;
+            if (wrapZ) next.y = int(WorldWrap::mod(next.y, height * Side));
             enqueue(next);
         }
     }
@@ -1265,6 +1308,7 @@ WaterSurface GeneratedHydrology::certifiedSeaAt(int x, int z) const {
 
 WaterSurface GeneratedHydrology::previewWaterAt(int x, int z,
                                                 int groundY) const {
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const auto channel = riverAt(x, z);
     const int i = regionAt(x, z);
     if (i < 0) return {};
@@ -1318,6 +1362,7 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z,
 }
 
 WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const auto channel = riverAt(x, z);
     if (groundY < 0 && channel) return sampleRiverColumn(x, z).second;
     const auto standing = standingWaterAt(x, z, groundY);
@@ -1331,6 +1376,7 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
 }
 
 bool GeneratedHydrology::wetAtPoint(int x, int z) const {
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const int region = regionAt(x, z);
     if (region < 0) return false;
     x = int(WorldWrap::mod(x, periodX()));
@@ -1345,6 +1391,7 @@ bool GeneratedHydrology::wetAtPoint(int x, int z) const {
 
 WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
                                                  OceanQuery query) const {
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const int i = regionAt(x, z);
     if (i < 0) return {};
     const auto& r = regions[i];
@@ -1510,14 +1557,15 @@ const std::vector<int16_t>& GeneratedHydrology::seaThresholds() const {
             const auto c = center(i);
             for (int dz = -1; dz <= 1; ++dz)
                 for (int dx = -1; dx <= 1; ++dx) {
-                    const int j = regionAt(
-                        c.x + dx * Side,
-                        std::clamp(c.y + dz * Side, 0, height * Side - 1));
+                    int zz = c.y + dz * Side;
+                    zz = wrapZ ? int(WorldWrap::mod(zz, height * Side))
+                               : std::clamp(zz, 0, height * Side - 1);
+                    const int j = regionAt(c.x + dx * Side, zz);
                     depth = std::max(depth, ground[j].y + 2);
                 }
             bounds[i] = int16_t(std::min(SeaY, depth));
             if (bounds[i] == SeaY) continue;
-            if (i / width == 0 || i / width == height - 1) {
+            if (wrapZ || i / width == 0 || i / width == height - 1) {
                 oceanThreshold[i] = bounds[i];
                 frontier[bounds[i]].push_back(i);
             }
@@ -1599,6 +1647,7 @@ StorageCurve GeneratedHydrology::storageCurve(uint32_t body) const {
 
 bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
                                      int level) const {
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const int i = regionAt(x, z);
     if (body == Sea) {
         if (i < 0 || level <= 0) return false;

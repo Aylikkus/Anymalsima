@@ -86,6 +86,11 @@ class Field {
     }
 
     Window window(const World& world) const {
+        if (world.wrap().wrapsZ())
+            return {std::max(centreX - radius, centreX - world.width / 2),
+                    std::min(centreX + radius + 1,
+                             centreX + (world.width + 1) / 2),
+                    centreZ - radius, centreZ + radius + 1};
         return {std::max(centreX - radius, centreX - world.width / 2),
                 std::min(centreX + radius + 1, centreX + (world.width + 1) / 2),
                 std::clamp(centreZ - radius, 0, world.height),
@@ -99,8 +104,10 @@ class Field {
     std::optional<Summary> at(const World& world, int rx, int rz,
                               std::optional<Fixture> fixture = {},
                               int force = 0) {
-        if (world.width <= 0 || rz < 0 || rz >= world.height ||
-            world.regions.empty())
+        if (world.width <= 0 || world.regions.empty()) return std::nullopt;
+        if (world.wrap().wrapsZ())
+            rz = int(WorldWrap::mod(rz, world.height));
+        else if (rz < 0 || rz >= world.height)
             return std::nullopt;
         rx = imageRegion(world, rx);
         const int canonical = int(world.wrap().wrapRegion(rx));

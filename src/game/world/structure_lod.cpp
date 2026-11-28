@@ -346,7 +346,7 @@ void StructureLod::choose(Vec3 eye) {
         const float span = float(spanOf(levelOf(coord))), half = span / 2;
         // The column copy nearest the eye (X wraps).
         const float x0 = drawTileX(base.x * span, span, eye.x),
-                    z0 = float(base.z) * span;
+                    z0 = drawTileZ(base.z * span, span, eye.z);
         const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - span});
         const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - span});
         if (std::hypot(dx, dz) >= viewDistance) return;
@@ -362,7 +362,7 @@ void StructureLod::choose(Vec3 eye) {
         for (const auto& [key, edit] : *snapshot) {
             // The column copy nearest the eye (X wraps).
             const float x0 = drawX(unsigned(key >> 32), eye.x),
-                        z0 = float(uint32_t(key)) * Chunk::SIZE_Z;
+                        z0 = drawZ(unsigned(uint32_t(key)), eye.z);
             const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - 16});
             const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - 16});
             if (std::hypot(dx, dz) >= viewDistance) continue;

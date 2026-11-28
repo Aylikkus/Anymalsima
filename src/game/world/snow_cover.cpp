@@ -439,14 +439,18 @@ void SnowCover::appendLooseExterior(
             const auto& [column, exterior] = *it;
             const auto dx =
                 wrap.deltaTile(int(column.first) * Chunk::SIZE_X, x);
-            const auto dz = int(column.second) * Chunk::SIZE_Z - z;
+            const auto dz =
+                wrap.wrapsZ()
+                    ? wrap.deltaTileZ(int(column.second) * Chunk::SIZE_Z, z)
+                    : int(column.second) * Chunk::SIZE_Z - z;
             if (std::abs(dx) <= radius && std::abs(dz) <= radius)
                 sources.push_back(exterior.source);
         }
     };
     if (!wrap.enabled()) {
         if (x + radius >= 0) append(std::max(0, x - radius), x + radius);
-    } else if (2 * radius + Chunk::SIZE_X >= wrap.tiles) {
+    } else if (2 * radius + Chunk::SIZE_X >= wrap.tiles ||
+               (wrap.wrapsZ() && 2 * radius + Chunk::SIZE_Z >= wrap.depth)) {
         append(0, wrap.tiles - 1);
     } else {
         const int first = wrap.wrapTile(x - radius),

@@ -64,9 +64,11 @@ SunLightPropagator::~SunLightPropagator() {
 
 bool SunLightPropagator::offset(ChunkCoord coord, int dx, int dy, int dz,
                                 ChunkCoord& out) const {
-    const int64_t x = chunks.wrap().wrapChunk(int64_t{coord.x} + dx);
+    const auto wrap = chunks.wrap();
+    const int64_t x = wrap.wrapChunk(int64_t{coord.x} + dx);
     const int64_t y = int64_t{coord.y} + dy;
-    const int64_t z = int64_t{coord.z} + dz;
+    int64_t z = int64_t{coord.z} + dz;
+    if (wrap.wrapsZ()) z = wrap.wrapChunkZ(z);
     if (x < 0 || z < 0 || y < 0 || y >= Y_CHUNKS ||
         x > std::numeric_limits<unsigned>::max() ||
         z > std::numeric_limits<unsigned>::max())

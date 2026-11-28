@@ -15,6 +15,8 @@ SAMPLER2D(u_cover_map, 6);
 SAMPLER2D(u_sky_occlusion, 7);
 SAMPLER2D(u_patch_water, 8);
 uniform vec4 u_lod_patch;
+// x/z: nearest-image offset, y: real patch depth in tiles.
+uniform vec4 u_lod_shift;
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
 uniform vec4 u_lod_cover;  // x = cover texels per side
@@ -49,7 +51,8 @@ CoverSample coverTexel(vec2 texel, float size)
 CoverSample sampleCover(vec2 owner)
 {
     float size = u_lod_cover.x;
-    vec2 at = (owner - u_lod_patch.xy) / u_lod_patch.z * size;
+    vec2 patchSize = vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
+    vec2 at = (owner - u_lod_patch.xy) / patchSize * size;
     CoverSample nearest = coverTexel(floor(at), size);
     if (nearest.layer < 0.0) return nearest;
     vec2 base = floor(at - 0.5);
@@ -100,8 +103,9 @@ void main()
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
         if (v_layer < -0.5) {
+            vec2 patchSize = vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
             vec2 uv = ((skirt ? owner : v_position.xz) - u_lod_patch.xy)
-                      / u_lod_patch.z;
+                      / patchSize;
             vec4 encoded = floor(texture2D(u_surface_map, uv) * 255.0 + 0.5);
             layer = normal.y > 0.65 ? encoded.r + encoded.g * 256.0
                                     : encoded.b + encoded.a * 256.0;
@@ -120,7 +124,9 @@ void main()
                     ? surfaceCoverTop(cover.density, overlay.a)
                     : surfaceCoverSide(
                           coverTexel(floor((owner - u_lod_patch.xy)
-                                           / u_lod_patch.z * u_lod_cover.x),
+                                           / vec2(u_lod_patch.z,
+                                                  max(1.0, u_lod_shift.y)) *
+                                           u_lod_cover.x),
                                      u_lod_cover.x).density,
                           overlay.a, 0.9, v_cover.x - v_position.y);
                 surfaceApplyCover(v_position, normal, cover.layer, overlay,
@@ -130,7 +136,8 @@ void main()
     }
     // Without a light volume, approximate the ocean's skylight attenuation.
     // Keep artificial lights independent of this estimate.
-    vec2 waterUv = (owner - u_lod_patch.xy) / u_lod_patch.z;
+    vec2 waterUv = (owner - u_lod_patch.xy) /
+                   vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
     vec2 encoded = floor(texture2D(u_patch_water, waterUv).rg * 255.0 + 0.5);
     float level = v_layer < -1.5 ? v_position.y : encoded.x + 256.0 * encoded.y;
     float sky = surfaceWaterSky(v_position.y, level)

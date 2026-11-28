@@ -59,7 +59,9 @@ void WorldEditor::forPlantsNear(int64_t x, int y, int64_t z, F&& fn) {
     const int lowY = std::max(0, (y - table.maxHeight() - 1) / Chunk::SIZE_Y);
     for (int64_t dz = -1; dz <= 1; ++dz)
         for (int64_t dx = -1; dx <= 1; ++dx) {
-            const int64_t nx = wrap.wrapChunk(cx + dx), nz = cz + dz;
+            const int64_t nx = wrap.wrapChunk(cx + dx);
+            int64_t nz = cz + dz;
+            if (wrap.wrapsZ()) nz = wrap.wrapChunkZ(nz);
             if (nx < 0 || nz < 0) continue;
             for (int ny = lowY; ny <= y / Chunk::SIZE_Y; ++ny) {
                 const ChunkCoord coord{unsigned(nx), unsigned(ny),
@@ -71,8 +73,10 @@ void WorldEditor::forPlantsNear(int64_t x, int y, int64_t z, F&& fn) {
                     const auto* rule = table.find(p.species);
                     if (!rule) continue;
                     auto volume = floraVolume(p, coord, *rule);
-                    // Compare in the edited tile's frame across the X seam.
+                    // Compare in the edited tile's frame across both seams.
                     volume.minX = x + wrap.deltaTile(volume.minX, x);
+                    if (wrap.wrapsZ())
+                        volume.minZ = z + wrap.deltaTileZ(volume.minZ, z);
                     fn(coord, i, p, volume, *rule);
                 }
             }
@@ -96,6 +100,7 @@ CellPieceEdit WorldEditor::checkPiecePlacement(TilePos pos,
         return CellPieceEdit::Invalid;
 
     pos.x = int(chunks.wrap().wrapTile(pos.x));
+    pos.z = chunks.canonicalTileZ(pos.z);
     bool blocked = false;
     forPlantsNear(pos.x, pos.y, pos.z,
                   [&](const ChunkCoord&, size_t, const FloraInstance&,
@@ -120,6 +125,7 @@ CellPieceEdit WorldEditor::editPiece(
     TilePos pos, SolidCellRevision expected, tile_geometry::PieceId id,
     const tile_geometry::TilePiece* placement) {
     pos.x = int(chunks.wrap().wrapTile(pos.x));
+    pos.z = chunks.canonicalTileZ(pos.z);
     const auto before = chunks.solidCellAt(pos);
     if (!before) return CellPieceEdit::NotLoaded;
     if (before->revision != expected) return CellPieceEdit::Stale;
@@ -158,9 +164,11 @@ void WorldEditor::publishStructureChanges(
 }
 
 EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
-    // X wraps: a position just past the seam edits the canonical tile.
+    // Both horizontal axes wrap: a position just past a seam edits the
+    // canonical tile.
     auto pos = request.pos;
     pos.x = decltype(pos.x)(chunks.wrap().wrapTile(pos.x));
+    pos.z = decltype(pos.z)(chunks.canonicalTileZ(pos.z));
     const auto [x, y, z] = pos;
     if (x < 0 || y < 0 || z < 0) return EditStatus::NotLoaded;
     const bool placing = request.mode != EditMode::Remove && request.block;
@@ -328,6 +336,7 @@ void WorldEditor::recordChange(const BlockChange& change, Pending& pending) {
         int64_t c[3] = {coord.x, coord.y, coord.z};
         c[axis] += delta;
         if (axis == 0) c[0] = chunks.wrap().wrapChunk(c[0]);
+        if (axis == 2) c[2] = chunks.canonicalChunkZ(c[2]);
         if (c[axis] < 0) return;
         pending.remesh.insert({unsigned(c[0]), unsigned(c[1]), unsigned(c[2])});
     };

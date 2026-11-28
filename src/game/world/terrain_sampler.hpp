@@ -104,18 +104,44 @@ struct TerrainNeighborhood {
     int periodX() const {
         return width > 0 ? width * TerrainTuning::RegionX : 0;
     }
-    // X wraps around the world; Z clamps to its edge rows.
+    // World depth in tiles: the Z period of every sampled field.
+    int periodZ() const {
+        return height > 0 ? height * TerrainTuning::RegionZ : 0;
+    }
+    bool wrapsZ() const {
+        return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
+    }
+    // Continuous Ice Grave weight at a tile (see world/ice_grave.hpp). The
+    // captured flags are enough; no live World is needed on workers.
+    float iceGraveWeight(double x, double z) const;
+    // X wraps around the world; Z wraps for new worlds and clamps to its edge
+    // rows for older saved worlds.
     const TerrainRegion& at(int x, int z) const {
-        z = std::clamp(z, 0, height - 1);
+        int64_t dz = world_dz(x, z);
         int64_t dx = int64_t(x) - center.x;
         if (width > 0 && (dx < -width / 2 || dx >= width - width / 2))
             dx = WorldWrap::delta(x, center.x, width);
         const auto lx = dx + 2;
-        const int lz = z - static_cast<int>(center.y) + 2;
+        const int lz = int(dz) + 2;
         if (lx < 0 || lx >= 5 || lz < 0 || lz >= 5)
             throw std::out_of_range("Terrain sample outside neighborhood halo");
         return regions[lz * 5 + lx];
     }
+
+   private:
+    int64_t world_dz(int, int z) const {
+        int64_t dz = int64_t(z) - center.y;
+        if (wrapsZ()) {
+            if (dz < -height / 2 || dz >= height - height / 2)
+                dz = WorldWrap::delta(z, center.y, height);
+        } else {
+            const int clamped = std::clamp(z, 0, height - 1);
+            dz = int64_t(clamped) - center.y;
+        }
+        return dz;
+    }
+
+   public:
 };
 
 inline int permanentIceDepth(const Region& region) {
@@ -161,7 +187,7 @@ inline int iceFeatureForWater(int depth, bool sea) {
 }
 
 template <typename DepthAt>
-int featureIceDepthAt(int x, int z, int period, uint32_t seed,
+int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
                       DepthAt depthAt) {
     constexpr double size = WorldWrap::RegionSize;
     const double fx = (x + .5) / size - .5;
@@ -179,11 +205,15 @@ int featureIceDepthAt(int x, int z, int period, uint32_t seed,
                          fz - rz);
     };
     // Vary the ice margin independently of the coast without altering the
-    // interior of a sheet or introducing a seam at wrapped X.
+    // interior of a sheet or introducing a seam at wrapped X or Z.
     const double edge =
         .5 +
-        .32 * (SoilGenerator::field(x, z, 64, seed ^ 0x5a353u, period) - .5) +
-        .12 * (SoilGenerator::field(x, z, 21, seed ^ 0x7861bu, period) - .5);
+        .32 *
+            (SoilGenerator::field(x, z, 64, seed ^ 0x5a353u, periodX, periodZ) -
+             .5) +
+        .12 *
+            (SoilGenerator::field(x, z, 21, seed ^ 0x7861bu, periodX, periodZ) -
+             .5);
     if (blend(1) < edge) return 0;
     return blend(16) >= edge ? 16 : 1;
 }
@@ -200,7 +230,11 @@ struct ColumnGenerationInput {
     // Preserve the original hydrology when a reservoir snapshot updates water.
     bool generatedWet = false;
     // Metres of generated ice. Flat fixtures can use the region's feature.
-    int8_t iceDepth = -1;
+    // A full-depth Ice Grave column can freeze water deeper than 127 m.
+    int16_t iceDepth = -1;
+    // Metres of generated snow the column supports (Ice Grave packing). It is
+    // reported for air-chunk bounds; the snow ledger projects the geometry.
+    int8_t snowDepth = 0;
     // Largest local grade in the one-tile neighbourhood of a polar footprint.
     double snowSlope = 0;
     // Previous region-aligned baseline for decoding persisted ice and caps.
@@ -258,11 +292,17 @@ class TerrainSampler {
     struct CenterControls {
         std::array<double, 9> height, relief;
         SoilGenerator::PeriodicAxis broad, fine, jitter;
+        SoilGenerator::PeriodicAxis broadZ, fineZ, jitterZ;
         std::array<SoilGenerator::PeriodicAxis, TerrainTuning::CoastWarp.size()>
             coast;
+        std::array<SoilGenerator::PeriodicAxis, TerrainTuning::CoastWarp.size()>
+            coastZ;
         std::array<SoilGenerator::PeriodicAxis,
                    TerrainTuning::RidgeOctaves.size()>
             ridge;
+        std::array<SoilGenerator::PeriodicAxis,
+                   TerrainTuning::RidgeOctaves.size()>
+            ridgeZ;
         unsigned landMask = 0;
         bool cliffs = false;
     };

@@ -184,10 +184,13 @@ std::vector<TilePos> ThermalSourceRegistry::blockThermalsIn(TilePos min,
 
 void ThermalSourceRegistry::forEachNear(
     double x, double z, double range, int periodX,
-    const std::function<void(Id, const ThermalSource&)>& fn) const {
+    const std::function<void(Id, const ThermalSource&)>& fn,
+    int periodZ) const {
     const int64_t span = int64_t(std::ceil(range / BucketSize)) + 1;
     const int64_t periodBuckets =
         periodX > 0 ? std::max<int64_t>(1, periodX / BucketSize) : 0;
+    const int64_t periodBucketsZ =
+        periodZ > 0 ? std::max<int64_t>(1, periodZ / BucketSize) : 0;
     // Few buckets in total: walking them all is cheaper than the window.
     if (buckets.size() <= size_t((2 * span + 1) * (2 * span + 1))) {
         for (const auto& [key, ids] : buckets)
@@ -197,7 +200,11 @@ void ThermalSourceRegistry::forEachNear(
     const int64_t cx = bucketOf(x), cz = bucketOf(z);
     int64_t width = 2 * span + 1;
     if (periodBuckets > 0) width = std::min(width, periodBuckets);
-    for (int64_t bz = cz - span; bz <= cz + span; ++bz)
+    int64_t depth = 2 * span + 1;
+    if (periodBucketsZ > 0) depth = std::min(depth, periodBucketsZ);
+    for (int64_t j = 0; j < depth; ++j) {
+        int64_t bz = cz - span + j;
+        if (periodBucketsZ > 0) bz = WorldWrap::mod(bz, periodBucketsZ);
         for (int64_t i = 0; i < width; ++i) {
             int64_t bx = cx - span + i;
             if (periodBuckets > 0) bx = WorldWrap::mod(bx, periodBuckets);
@@ -205,4 +212,5 @@ void ThermalSourceRegistry::forEachNear(
             if (it == buckets.end()) continue;
             for (const Id id : it->second) fn(id, sources.at(id));
         }
+    }
 }

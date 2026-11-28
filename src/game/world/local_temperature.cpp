@@ -140,7 +140,9 @@ Sample Query::at(std::array<double, 3> position, double worldDays) const {
                 if (!source.emission.emits()) return;
                 const double dx = wrap.deltaX(source.position[0], x);
                 const double dy = source.position[1] - y;
-                const double dz = source.position[2] - z;
+                const double dz = wrap.wrapsZ()
+                                      ? wrap.deltaZ(source.position[2], z)
+                                      : source.position[2] - z;
                 const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
                 if (distance >= source.emission.radius) return;
                 float value = source.offsetAt(float(distance));
@@ -151,7 +153,8 @@ Sample Query::at(std::array<double, 3> position, double worldDays) const {
                 }
                 sample.detailedC += value;
                 ++sample.detailedSources;
-            });
+            },
+            wrap.depth);
     }
 
     for (const auto& regional : regional_) {
@@ -159,7 +162,8 @@ Sample Query::at(std::array<double, 3> position, double worldDays) const {
         if (regional.key && sources.containsKey(regional.key)) continue;
         const double dx = wrap.deltaX(regional.position[0], x);
         const double dy = regional.position[1] - y;
-        const double dz = regional.position[2] - z;
+        const double dz = wrap.wrapsZ() ? wrap.deltaZ(regional.position[2], z)
+                                        : regional.position[2] - z;
         const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
         if (distance >= regional.radius) continue;
         sample.regionalC += regional.offsetAt(distance);

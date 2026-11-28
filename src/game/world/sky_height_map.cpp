@@ -172,8 +172,10 @@ void SkyHeightMap::request(unsigned chunkX, unsigned chunkZ) {
 void SkyHeightMap::requestUnloaded(int64_t x, int64_t z) {
     constexpr size_t MaxQueried = 64;
     x = chunks.wrap().wrapTile(x);
+    z = chunks.canonicalTileZ(z);
     if (x < 0 || z < 0 ||
-        z >= int64_t(chunks.worldHeightRegions()) * TerrainTuning::RegionZ)
+        (!chunks.wrap().wrapsZ() &&
+         z >= int64_t(chunks.worldHeightRegions()) * TerrainTuning::RegionZ))
         return;
     const auto cx = unsigned(x / Chunk::SIZE_X);
     const auto cz = unsigned(z / Chunk::SIZE_Z);
@@ -520,6 +522,7 @@ void SkyHeightMap::setSnowSurface(
 
 std::optional<int> SkyHeightMap::rawTop(int x, int z) const {
     x = int(chunks.wrap().wrapTile(x));
+    z = chunks.canonicalTileZ(z);
     if (x < 0 || z < 0) return std::nullopt;
     const auto entry =
         entries.find(columnKey(x / Chunk::SIZE_X, z / Chunk::SIZE_Z));
@@ -530,6 +533,7 @@ std::optional<int> SkyHeightMap::rawTop(int x, int z) const {
 
 int SkyHeightMap::snowOpaqueTop(int x, int z) const {
     x = int(chunks.wrap().wrapTile(x));
+    z = chunks.canonicalTileZ(z);
     if (x < 0 || z < 0) return sky::None;
     const auto found =
         snowTops.find(columnKey(x / Chunk::SIZE_X, z / Chunk::SIZE_Z));
@@ -546,6 +550,7 @@ sky::TilePtr SkyHeightMap::tile(unsigned chunkX, unsigned chunkZ) const {
 
 std::optional<sky::Column> SkyHeightMap::column(int64_t x, int64_t z) const {
     x = chunks.wrap().wrapTile(x);
+    z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapTileZ(z) : z;
     if (x < 0 || z < 0) return std::nullopt;
     const auto t =
         tile(unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z));
@@ -556,6 +561,7 @@ std::optional<sky::Column> SkyHeightMap::column(int64_t x, int64_t z) const {
 
 std::optional<int> SkyHeightMap::top(int64_t x, int64_t z) const {
     x = chunks.wrap().wrapTile(x);
+    z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapTileZ(z) : z;
     if (x < 0 || z < 0) return std::nullopt;
     const auto t =
         tile(unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z));
@@ -567,6 +573,7 @@ std::optional<int> SkyHeightMap::top(int64_t x, int64_t z) const {
 std::optional<uint8_t> SkyHeightMap::directSky(int64_t x, int y,
                                                int64_t z) const {
     x = chunks.wrap().wrapTile(x);
+    z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapTileZ(z) : z;
     if (x < 0 || z < 0) return std::nullopt;
     const auto t =
         tile(unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z));
@@ -577,6 +584,7 @@ std::optional<uint8_t> SkyHeightMap::directSky(int64_t x, int y,
 
 std::optional<uint8_t> SkyHeightMap::skyAt(int64_t x, int y, int64_t z) const {
     x = chunks.wrap().wrapTile(x);
+    z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapTileZ(z) : z;
     if (x < 0 || z < 0 || x > INT_MAX || z > INT_MAX) return std::nullopt;
     if (y < 0) return 0;
     if (y >= WORLD_HEIGHT_Y) return sky::Opaque;

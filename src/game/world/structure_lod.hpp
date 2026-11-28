@@ -84,13 +84,16 @@ class StructureLod {
         forEachDrawn(hidden, [&](const Drawable& d) {
             // Drawn at the copy nearest the eye (X wraps).
             const float x = drawTileX(d.x0, d.width, eyeX);
+            const float z = drawTileZ(d.z0, d.width, camera.eye().z);
             AABB bounds = d.bounds;
             bounds.minX += float(x - d.x0);
             bounds.maxX += float(x - d.x0);
+            bounds.minZ += float(z - d.z0);
+            bounds.maxZ += float(z - d.z0);
             if (!frustum.intersects(bounds)) return;
             // Meshes are local (ChunkMesher, in cells); place them by the
             // eye.
-            auto transform = relativeTransform(camera, x, d.y0, d.z0);
+            auto transform = relativeTransform(camera, x, d.y0, z);
             scale(transform, d.level);
             auto bound = uniforms;
             target.drawVertexBuffer(d.mesh->get(), shader, std::move(bound),
@@ -108,12 +111,14 @@ class StructureLod {
                     HiddenFn&& hidden) {
         forEachDrawn(hidden, [&](const Drawable& d) {
             const double x = drawTileX(d.x0, d.width, float(light[0]));
+            const double z = drawTileZ(d.z0, d.width, float(light[2]));
             const auto& b = d.bounds;
             const double shift = x - d.x0;
+            const double shiftZ = z - d.z0;
             const double lx = b.minX + shift - light[0], ly = b.minY - light[1],
-                         lz = b.minZ - light[2];
+                         lz = b.minZ + shiftZ - light[2];
             const double hx = b.maxX + shift - light[0], hy = b.maxY - light[1],
-                         hz = b.maxZ - light[2];
+                         hz = b.maxZ + shiftZ - light[2];
             if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz, radius))
                 return;
             if (!frustum.intersects(AABB{float(lx), float(ly), float(lz),
@@ -134,14 +139,23 @@ class StructureLod {
     float drawX(unsigned cx, float refX) const {
         return drawTileX(double(cx) * Chunk::SIZE_X, Chunk::SIZE_X, refX);
     }
-    // World X of a slab starting at tile x, `span` tiles wide, at its copy
-    // nearest refX.
+    float drawZ(unsigned cz, float refZ) const {
+        return drawTileZ(double(cz) * Chunk::SIZE_Z, Chunk::SIZE_Z, refZ);
+    }
+    // World X/Z of a slab starting at a tile, `span` tiles wide, at its copy
+    // nearest the reference.
     float drawTileX(double x, double span, float refX) const {
         const int period = world.wrap().tiles;
         if (period <= 0) return float(x);
         // A whole number of periods, so neighbouring slabs stay aligned.
         const double image = world.wrap().imageX(x + span / 2, refX) - span / 2;
         return float(x + std::round((image - x) / period) * period);
+    }
+    float drawTileZ(double z, double span, float refZ) const {
+        const int period = world.wrap().depth;
+        if (period <= 0) return float(z);
+        const double image = world.wrap().imageZ(z + span / 2, refZ) - span / 2;
+        return float(z + std::round((image - z) / period) * period);
     }
     // Proxy keys of coarse structure voxels (see the class comment).
     static constexpr int MaxLevel = structure_voxels::MaxLevel;
@@ -189,7 +203,8 @@ class StructureLod {
             const auto base = baseOf(coord);
             const float span = float(spanOf(level));
             const float x0 = drawTileX(base.x * span, span, eye.x);
-            const float y0 = base.y * span, z0 = base.z * span;
+            const float y0 = base.y * span;
+            const float z0 = drawTileZ(base.z * span, span, eye.z);
             const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - span});
             const float dy = std::max({y0 - eye.y, 0.f, eye.y - y0 - span});
             const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - span});

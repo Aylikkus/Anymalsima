@@ -98,6 +98,7 @@ class Terrain {
     virtual std::optional<tile_geometry::CellGeometry> cell(
         TilePos pos) const = 0;
     virtual int wrapX(int x) const { return x; }
+    virtual int wrapZ(int z) const { return z; }
     virtual bool inBounds(int x, int z) const = 0;
     virtual int maxY() const = 0;
 };

@@ -1,7 +1,6 @@
 #pragma once
 #include <type_traits>
 
-
 enum class FeatureMask {
     None = 0,
     LAKE = 1 << 0,
@@ -29,7 +28,8 @@ enum class FeatureMask {
     BADLANDS = 1 << 22,
     BEACH = 1 << 23,
     ROCKY_SHORE = 1 << 24,
-    CORAL_REEF = 1 << 25
+    CORAL_REEF = 1 << 25,
+    ICE_GRAVE = 1 << 26
 };
 
 // Overload the OR operator so we can combine flags
@@ -50,7 +50,6 @@ inline FeatureMask operator~(FeatureMask m) {
     return static_cast<FeatureMask>(
         ~static_cast<std::underlying_type_t<FeatureMask>>(m));
 }
-
 
 enum class BiomeType {
     POLAR,
@@ -87,9 +86,4 @@ enum class CrustType {
     TRANSITIONAL  // coasts, shelves
 };
 
-
-enum class LayerType {
-    WATER,
-    LAND,
-    COUNT
-};
+enum class LayerType { WATER, LAND, COUNT };

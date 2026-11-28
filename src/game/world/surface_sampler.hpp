@@ -125,8 +125,12 @@ class SurfaceSampler {
     }
     int width() const { return world.width * TerrainTuning::RegionX; }
     int depth() const { return world.height * TerrainTuning::RegionZ; }
-    // X wraps around the world; Z clamps (see the clamps in the .cpp).
+    // X and Z wrap around the world; older saves clamp Z to their depth.
     int wrapX(int x) const { return int(WorldWrap::mod(x, width())); }
+    int wrapZ(int z) const {
+        if (world.wrap().wrapsZ()) return int(WorldWrap::mod(z, depth()));
+        return std::clamp(z, 0, depth() - 1);
+    }
 
    private:
     bool hasEdits(int x0, int z0, int x1, int z1);

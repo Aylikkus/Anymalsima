@@ -80,9 +80,9 @@ class ThermalSourceRegistry {
     // Sources whose bucket lies within `range` metres of (x, z) horizontally;
     // callers test exact distances. periodX: world width in tiles, 0 without
     // wrapping.
-    void forEachNear(
-        double x, double z, double range, int periodX,
-        const std::function<void(Id, const ThermalSource&)>& fn) const;
+    void forEachNear(double x, double z, double range, int periodX,
+                     const std::function<void(Id, const ThermalSource&)>& fn,
+                     int periodZ = 0) const;
 
     // A detailed source with this producer key is registered.
     bool containsKey(uint64_t key) const {

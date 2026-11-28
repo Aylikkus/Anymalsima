@@ -66,8 +66,11 @@ class Cache {
         interval = std::max<int64_t>(0, interval);
         const int cx = int(world.wrap().wrapTile(x)) / CellSize;
         const int maxZ = std::max(0, world.height * WorldWrap::RegionSize - 1);
-        const int cz =
-            (world.height > 0 ? std::clamp(z, 0, maxZ) : z) / CellSize;
+        const int cz = (world.height > 0 ? (world.wrap().wrapsZ()
+                                                ? int(world.wrap().wrapTileZ(z))
+                                                : std::clamp(z, 0, maxZ))
+                                         : z) /
+                       CellSize;
         const auto day = interval / IntervalsPerDay;
         const Key key{cx, cz, day, model};
         auto found = days.find(key);

@@ -32,17 +32,20 @@ class DetailCoverage {
         band.maxY = std::max(band.maxY, y);
     }
 
-    // periodChunks > 0: X wraps with this many chunk columns.
+    // periodChunks/periodChunksZ > 0: that axis wraps with this many chunk
+    // columns.
     template <typename Current, typename Drawable>
     void update(ChunkCoord focus, std::span<const SurfaceBand> candidates,
                 Current&& current, Drawable&& drawable, int periodChunks = 0,
                 bool refreshBands = false,
-                const snow::ChunkColumns* pendingColumns = nullptr) {
+                const snow::ChunkColumns* pendingColumns = nullptr,
+                int periodChunksZ = 0) {
         auto next = visible;
         const auto inRange = [&](const SurfaceBand& band, int radius) {
             return std::abs(WorldWrap::delta(band.x, int(focus.x),
                                              periodChunks)) <= radius &&
-                   std::abs(band.z - int(focus.z)) <= radius &&
+                   std::abs(WorldWrap::delta(band.z, int(focus.z),
+                                             periodChunksZ)) <= radius &&
                    band.minY >= int(focus.y) - keep &&
                    band.maxY <= int(focus.y) + keep;
         };

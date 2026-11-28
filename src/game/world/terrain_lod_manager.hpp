@@ -205,6 +205,9 @@ class TerrainLodManager {
     // whose width is not a whole number of LOD roots stay bounded at
     // distance).
     int periodX = 0;
+    // World depth in tiles when the world wraps on Z; the final root may be
+    // clipped to less than a full lattice root.
+    int periodZ = 0;
     IAssets& assets;
     ThreadPool& pool;
     const TerrainLod::Quality quality;

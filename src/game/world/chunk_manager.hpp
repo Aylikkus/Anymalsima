@@ -153,6 +153,16 @@ class ChunkManager {
     void setFocus(Vec3 value) { focus = value; }
     // X wrapping of the world this manager streams (disabled without a map).
     WorldWrap wrap() const { return terrainWorld.wrap(); }
+    // Canonical Z tile/chunk; negative/overflowing values wrap for new
+    // worlds and stay out of bounds for older saves.
+    int canonicalTileZ(int z) const {
+        const auto w = wrap();
+        return w.wrapsZ() ? int(w.wrapTileZ(z)) : z;
+    }
+    int64_t canonicalChunkZ(int64_t z) const {
+        const auto w = wrap();
+        return w.wrapsZ() ? w.wrapChunkZ(z) : z;
+    }
     void update(WorldEditor* editor = nullptr);
     // stored: saved chunk payload; the chunk is decoded instead of generated.
     // storedFlora: its saved plants; a saved chunk without them regrows its

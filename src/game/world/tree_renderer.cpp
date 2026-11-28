@@ -105,7 +105,9 @@ void TreeRenderer::gather(double eyeX, double eyeZ, double viewDistance) {
     std::unordered_map<uint64_t, TreeDraw> next;
     const auto add = [&](const TreeInstancePtr& tree, double range) {
         const double dx = wrap.deltaX(tree->anchor.x + 0.5, eyeX);
-        const double dz = tree->anchor.z + 0.5 - eyeZ;
+        const double dz = wrap.wrapsZ()
+                              ? wrap.deltaZ(tree->anchor.z + 0.5, eyeZ)
+                              : tree->anchor.z + 0.5 - eyeZ;
         const auto* rule = chunks.treeSpecies().find(tree->species);
         const double reach = range + (rule ? rule->species.extent() : 0);
         if (dx * dx + dz * dz > reach * reach) return;
@@ -134,15 +136,19 @@ void TreeRenderer::gather(double eyeX, double eyeZ, double viewDistance) {
     std::vector<std::pair<double, Vec2u>> wanted;
     for (int64_t dz = -reach; dz <= reach; ++dz)
         for (int64_t dx = -reach; dx <= reach; ++dx) {
-            const int64_t rz = ez + dz;
+            int64_t rz = ez + dz;
             int64_t rx = ex + dx;
-            if (rz < 0 || rz >= chunks.worldHeightRegions()) continue;
+            if (w.wrapsZ())
+                rz = w.wrapRegionZ(rz);
+            else if (rz < 0 || rz >= chunks.worldHeightRegions())
+                continue;
             if (w.enabled())
                 rx = w.wrapRegion(rx);
             else if (rx < 0 || rx >= w.regions())
                 continue;
             const double cx = w.deltaX((rx + 0.5) * tiles, eyeX);
-            const double cz = (rz + 0.5) * tiles - eyeZ;
+            const double cz = w.wrapsZ() ? w.deltaZ((rz + 0.5) * tiles, eyeZ)
+                                         : (rz + 0.5) * tiles - eyeZ;
             const double d = std::sqrt(cx * cx + cz * cz) - tiles * 0.71;
             if (d > range) continue;
             wanted.push_back({d, Vec2u{unsigned(rx), unsigned(rz)}});
@@ -219,15 +225,20 @@ void TreeRenderer::gatherBillboards(double eyeX, double eyeZ, double range) {
     std::vector<std::pair<double, Vec2u>> order;
     for (int64_t dz = -reach; dz <= reach; ++dz)
         for (int64_t dx = -reach; dx <= reach; ++dx) {
-            const int64_t rz = ez + dz;
+            int64_t rz = ez + dz;
             int64_t rx = ex + dx;
-            if (rz < 0 || rz >= height) continue;
+            if (wrap.wrapsZ())
+                rz = wrap.wrapRegionZ(rz);
+            else if (rz < 0 || rz >= height)
+                continue;
             if (wrap.enabled())
                 rx = wrap.wrapRegion(rx);
             else if (rx < 0 || rx >= width)
                 continue;
             const double cx = wrap.deltaX((rx + 0.5) * tiles, eyeX);
-            const double cz = (rz + 0.5) * tiles - eyeZ;
+            const double cz = wrap.wrapsZ()
+                                  ? wrap.deltaZ((rz + 0.5) * tiles, eyeZ)
+                                  : (rz + 0.5) * tiles - eyeZ;
             const double d = std::sqrt(cx * cx + cz * cz);
             // Inside 0.8 DistantEnd only meshes show (once the region's
             // tree set is built); beyond the range none.
@@ -295,7 +306,11 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
     const auto coarseSky = skyMap ? skyMap->skyOcclusion() : nullptr;
     for (const auto& r : billboardRegions) {
         const double x0 = ex + wrap.deltaX(r.region.x * tiles, ex);
-        const double z0 = r.region.y * tiles;
+        const double z0 =
+            wrap.wrapsZ()
+                ? ez + wrap.deltaZ(r.region.y * tiles + tiles * 0.5, ez) -
+                      tiles * 0.5
+                : r.region.y * tiles;
         const double cx = x0 + tiles * 0.5 - ex, cz = z0 + tiles * 0.5 - ez;
         const double d = std::sqrt(cx * cx + cz * cz);
         if (d - tiles * 0.71 > end) continue;
@@ -311,6 +326,7 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
         const size_t count = size_t(std::ceil(share * double(r.set->size())));
         const float boost = float(std::min(1.8, 1 / std::sqrt(share)));
         const double shift = x0 - r.region.x * tiles;
+        const double shiftZ = z0 - r.region.y * tiles;
         for (size_t i = 0; i < count; ++i) {
             const auto& b = (*r.set)[i];
             const double age = today - b.birthDay;
@@ -322,12 +338,13 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             const float crown = b.crown * g * boost;
             const float h = b.height * g * std::sqrt(boost);
             const float sun =
-                coarseSky ? coarseSky->sky(b.x + shift, b.y + h * .75f, b.z)
-                          : 1.f;
+                coarseSky
+                    ? coarseSky->sky(b.x + shift, b.y + h * .75f, b.z + shiftZ)
+                    : 1.f;
             const float data[16] = {
                 float(b.x + shift - ex),
                 float(b.y - ey),
-                float(b.z - ez),
+                float(b.z + shiftZ - ez),
                 float(b.hash & 0xFFFF) / 65536.f * 6.2831853f,
                 crown,
                 h,
@@ -479,7 +496,9 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         const int64_t dx = wrap.enabled()
                                ? wrap.deltaChunk(a.x / Chunk::SIZE_X, tcx)
                                : int64_t(a.x / Chunk::SIZE_X) - tcx;
-        const int64_t dz = int64_t(a.z / Chunk::SIZE_Z) - tcz;
+        const int64_t dz = wrap.wrapsZ()
+                               ? wrap.deltaChunkZ(a.z / Chunk::SIZE_Z, tcz)
+                               : int64_t(a.z / Chunk::SIZE_Z) - tcz;
         return std::abs(dx) <= chunkRadius && std::abs(dz) <= chunkRadius;
     };
 
@@ -501,10 +520,14 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         if (age <= 0) continue;
         const double x = ex + wrap.deltaX(tree.anchor.x + 0.5, ex);
         const double shift = x - (tree.anchor.x + 0.5);
+        const double z = wrap.wrapsZ()
+                             ? ez + wrap.deltaZ(tree.anchor.z + 0.5, ez)
+                             : tree.anchor.z + 0.5;
+        const double shiftZ = z - (tree.anchor.z + 0.5);
         const auto& b = tree.bounds;
         const double nx = std::clamp(ex, b.x0 + shift, b.x1 + shift);
         const double ny = std::clamp(ey, double(b.y0), double(b.y1));
-        const double nz = std::clamp(ez, double(b.z0), double(b.z1));
+        const double nz = std::clamp(ez, b.z0 + shiftZ, b.z1 + shiftZ);
         const double near2 = (nx - ex) * (nx - ex) + (ny - ey) * (ny - ey) +
                              (nz - ez) * (nz - ez);
         const bool near = detailed(tree.anchor);
@@ -515,10 +538,10 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             rule && rule->landmark ? camera.viewDistance : DistantEnd;
         if (near2 > double(fade) * fade) continue;
         if (!frustum.intersects(AABB{float(b.x0 + shift), float(b.y0),
-                                     float(b.z0), float(b.x1 + shift),
-                                     float(b.y1), float(b.z1)}))
+                                     float(b.z0 + shiftZ), float(b.x1 + shift),
+                                     float(b.y1), float(b.z1 + shiftZ)}))
             continue;
-        const double ax = x - ex, az = tree.anchor.z + 0.5 - ez;
+        const double ax = x - ex, az = z - ez;
         // Landmarks with distant voxel wood never miss wood: their structure
         // slabs hide only where the chunk is drawn, so they need not wait.
         const bool voxelWood = voxelLandmarks && rule && rule->landmark;
@@ -563,7 +586,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             drawKey = last->second;
         }
         groups[drawKey].push_back(
-            {&draw, x, double(tree.anchor.y + 1), tree.anchor.z + 0.5,
+            {&draw, x, double(tree.anchor.y + 1), z,
              tree.variant >= 0 ? float(tree.rotation) * QuarterTurn : 0.f,
              wither, fade});
     }

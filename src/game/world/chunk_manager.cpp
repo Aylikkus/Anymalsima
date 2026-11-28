@@ -159,7 +159,7 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                 tile.waterOrigin = WaterOrigin::Independent;
                 ++changed;
             }
-            if (snowBlock && target) {
+            if (snowBlock && target && column.snowDepth == 0) {
                 const int snowY = column.water.topTile() + 1;
                 const int ly = snowY - baseY;
                 if (ly >= 0 && ly < Chunk::SIZE_Y) {
@@ -184,7 +184,8 @@ uint8_t featureIceBlock(const Region& region,
     const int thickness =
         column.iceDepth < 0 ? permanentIceDepth(region) : column.iceDepth;
     if (!thickness) return 0;
-    if (y == column.water.topTile() + 1) return snowBlock;
+    if (y == column.water.topTile() + 1)
+        return column.snowDepth == 0 ? snowBlock : 0;
     return column.water.fills(y, column.surface_y) &&
                    y + 1 > column.water.height() - thickness
                ? iceBlock
@@ -477,9 +478,12 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                 const auto wrapX = wrap();
                 for (int dz = -1; dz <= 1; ++dz)
                     for (int dx = -1; dx <= 1; ++dx) {
-                        const int64_t z = int64_t(region->coord.y) + dz;
+                        int64_t z = int64_t(region->coord.y) + dz;
                         int64_t x = int64_t(region->coord.x) + dx;
-                        if (z < 0 || z >= terrainWorld.height) continue;
+                        if (wrapX.wrapsZ())
+                            z = wrapX.wrapRegionZ(z);
+                        else if (z < 0 || z >= terrainWorld.height)
+                            continue;
                         if (wrapX.enabled())
                             x = wrapX.wrapRegion(x);
                         else if (x < 0 || x >= terrainWorld.width)
@@ -746,7 +750,9 @@ std::shared_ptr<Chunk> ChunkManager::getChunkShared(const ChunkCoord& coord) {
                : nullptr;
 }
 const Tile* ChunkManager::tileAt(int x, int y, int z) {
-    x = int(wrap().wrapTile(x));
+    const auto w = wrap();
+    x = int(w.wrapTile(x));
+    z = canonicalTileZ(z);
     if (x < 0 || y < 0 || z < 0) return nullptr;
     std::lock_guard<std::mutex> lock(tileAtMutex);
     auto* chunk = getChunk({static_cast<unsigned>(x / Chunk::SIZE_X),
@@ -758,6 +764,7 @@ const Tile* ChunkManager::tileAt(int x, int y, int z) {
 }
 std::optional<ShapedTile> ChunkManager::cellAt(int x, int y, int z) {
     x = int(wrap().wrapTile(x));
+    z = canonicalTileZ(z);
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     std::lock_guard<std::mutex> lock(tileAtMutex);
     const auto* chunk =
@@ -769,7 +776,7 @@ std::optional<ShapedTile> ChunkManager::cellAt(int x, int y, int z) {
 }
 std::optional<VersionedSolidCell> ChunkManager::solidCellAt(TilePos pos) {
     const auto x = wrap().wrapTile(pos.x);
-    const int y = pos.y, z = pos.z;
+    const int y = pos.y, z = canonicalTileZ(pos.z);
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(y / Chunk::SIZE_Y),
@@ -791,7 +798,7 @@ std::optional<VersionedSolidCell> ChunkManager::solidCellAt(TilePos pos) {
 std::optional<tile_geometry::CellGeometry> ChunkManager::rawCellGeometryAt(
     TilePos pos) {
     const auto x = wrap().wrapTile(pos.x);
-    const int y = pos.y, z = pos.z;
+    const int y = pos.y, z = canonicalTileZ(pos.z);
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(y / Chunk::SIZE_Y),
@@ -809,6 +816,7 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
     int x, int z) {
     if (!reservoirs()) return std::nullopt;
     x = int(wrap().wrapTile(x));
+    z = canonicalTileZ(z);
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
@@ -924,7 +932,7 @@ CellPieceEdit ChunkManager::setCellPieces(
     std::span<const CellPiece> replacement, bool playerEdit) {
     const auto wrapping = wrap();
     const auto x = wrapping.wrapTile(pos.x);
-    const int y = pos.y, z = pos.z;
+    const int y = pos.y, z = canonicalTileZ(pos.z);
     if (x < 0 || y < 0 || z < 0) return CellPieceEdit::NotLoaded;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(y / Chunk::SIZE_Y),
@@ -1002,6 +1010,7 @@ CellPieceEdit ChunkManager::setCellPieces(
 
 const RootVoxel* ChunkManager::rootAt(int x, int y, int z) {
     x = int(wrap().wrapTile(x));
+    z = canonicalTileZ(z);
     if (x < 0 || y < 0 || z < 0) return nullptr;
     const auto* chunk =
         getChunk({unsigned(x / Chunk::SIZE_X), unsigned(y / Chunk::SIZE_Y),
@@ -1267,19 +1276,23 @@ void ChunkManager::refreshTreeColumns(
                      int64_t(std::floor(double(box->x0) / Chunk::SIZE_X));
                  cx <= int64_t(std::floor(double(box->x1 - 1) / Chunk::SIZE_X));
                  ++cx) {
-                if (cz < 0) continue;
+                int64_t wz = cz;
+                if (wrapX.wrapsZ())
+                    wz = wrapX.wrapChunkZ(wz);
+                else if (wz < 0)
+                    continue;
                 const int64_t wx = wrapX.enabled() ? wrapX.wrapChunk(cx) : cx;
                 if (wx < 0) continue;
-                const uint64_t key = (uint64_t(wx) << 32) | uint64_t(cz);
+                const uint64_t key = (uint64_t(wx) << 32) | uint64_t(wz);
                 const auto column = columnInputs.find(key);
                 if (column == columnInputs.end() || !column->second.trees)
                     continue;
                 column->second.trees.reset();
                 column->second.structures.reset();
                 const auto handle =
-                    chunks.find({unsigned(wx), 0, unsigned(cz)});
+                    chunks.find({unsigned(wx), 0, unsigned(wz)});
                 if (handle != chunks.end())
-                    prepareTrees({unsigned(wx), 0, unsigned(cz)},
+                    prepareTrees({unsigned(wx), 0, unsigned(wz)},
                                  handle->second.regionCoord);
                 columnStructuresChanged.emit(key);
             }
@@ -1451,7 +1464,8 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
         for (const auto& offset : offsets) {
             const int64_t x = wrapX.wrapChunk(int64_t{coord.x} + offset[0]);
             const int64_t y = int64_t{coord.y} + offset[1];
-            const int64_t z = int64_t{coord.z} + offset[2];
+            int64_t z = int64_t{coord.z} + offset[2];
+            if (wrapX.wrapsZ()) z = wrapX.wrapChunkZ(z);
             if (x < 0 || y < 0 || z < 0) continue;
             ChunkCoord neighbor{static_cast<unsigned>(x),
                                 static_cast<unsigned>(y),
@@ -1492,10 +1506,12 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                 *data.chunk, coord,
                 [&](int x, int y, int z) -> ChunkMesher::Neighbour {
                     static const Tile outside{};
-                    // X wraps; Z and Y end at the world edge.
+                    // X and wrapped Z repeat; Y ends at the world edge.
                     x = int(wrapX.wrapTile(x));
-                    if (wrapX.enabled() && (z < 0 || y < 0 || z >= depth ||
-                                            y >= Y_CHUNKS * Chunk::SIZE_Y))
+                    if (wrapX.wrapsZ()) z = int(wrapX.wrapTileZ(z));
+                    if (wrapX.enabled() &&
+                        (z < 0 || y < 0 || (!wrapX.wrapsZ() && z >= depth) ||
+                         y >= Y_CHUNKS * Chunk::SIZE_Y))
                         return &outside;
                     if (x < 0 || y < 0 || z < 0) return nullptr;
                     ChunkCoord c{static_cast<unsigned>(x / Chunk::SIZE_X),
@@ -2089,9 +2105,11 @@ void ChunkManager::withdrawOutside(ChunkCoord centre, int radius) {
     const auto inside = [&](ChunkCoord c) {
         const int64_t dx = wrapX.enabled() ? wrapX.deltaChunk(c.x, centre.x)
                                            : int64_t(c.x) - int64_t(centre.x);
+        const int64_t dz = wrapX.wrapsZ() ? wrapX.deltaChunkZ(c.z, centre.z)
+                                          : int64_t(c.z) - int64_t(centre.z);
         return std::abs(dx) <= radius &&
                std::abs(int64_t(c.y) - int64_t(centre.y)) <= radius &&
-               std::abs(int64_t(c.z) - int64_t(centre.z)) <= radius;
+               std::abs(dz) <= radius;
     };
     std::vector<ChunkCoord> stale;
     generationQueue.forEach([&](ChunkCoord c) {
@@ -2132,7 +2150,8 @@ bool ChunkManager::hasNoGeometry(ChunkCoord coord) const {
     for (const auto& o : offsets) {
         const int64_t x = wrapX.wrapChunk(int64_t{coord.x} + o[0]);
         const int64_t y = int64_t{coord.y} + o[1];
-        const int64_t z = int64_t{coord.z} + o[2];
+        int64_t z = int64_t{coord.z} + o[2];
+        if (wrapX.wrapsZ()) z = wrapX.wrapChunkZ(z);
         if (x < 0 || y < 0 || z < 0) return false;
         const auto n = chunks.find({unsigned(x), unsigned(y), unsigned(z)});
         if (n == chunks.end() || n->second.state != ChunkState::Ready ||
@@ -2405,7 +2424,11 @@ std::vector<TreeLandmark> ChunkManager::landmarksNear(Vec2u region) const {
     for (const auto& site : landmarks) {
         const int64_t dx = WorldWrap::delta(site.x / TerrainTuning::RegionX,
                                             region.x, terrainWorld.width);
-        const int64_t dz = site.z / TerrainTuning::RegionZ - int64_t(region.y);
+        const int64_t dz =
+            terrainWorld.wrap().wrapsZ()
+                ? WorldWrap::delta(site.z / TerrainTuning::RegionZ,
+                                   int64_t(region.y), terrainWorld.height)
+                : site.z / TerrainTuning::RegionZ - int64_t(region.y);
         if (std::abs(dx) <= landmarkRadius && std::abs(dz) <= landmarkRadius)
             near.push_back(site);
     }
@@ -2423,8 +2446,11 @@ std::vector<Vec2u> ChunkManager::treeRegionsAround(Vec2u region) const {
             WorldWrap::RegionSize);
     for (int dz = -landmarkRadius; dz <= landmarkRadius; ++dz)
         for (int dx = -landmarkRadius; dx <= landmarkRadius; ++dx) {
-            const int64_t z = int64_t(region.y) + dz;
-            if (z < 0 || z >= terrainWorld.height) continue;
+            int64_t z = int64_t(region.y) + dz;
+            if (wrapX.wrapsZ())
+                z = wrapX.wrapRegionZ(z);
+            else if (z < 0 || z >= terrainWorld.height)
+                continue;
             if (!wrapX.enabled() &&
                 (int64_t(region.x) + dx < 0 ||
                  int64_t(region.x) + dx >= terrainWorld.width))
@@ -2436,9 +2462,8 @@ std::vector<Vec2u> ChunkManager::treeRegionsAround(Vec2u region) const {
             const bool near = std::abs(dx) <= ordinaryRadius &&
                               std::abs(dz) <= ordinaryRadius;
             if (!near && !landmarkRegions.contains(q)) continue;
-            if (!wrapX.enabled() || wrapX.regions() > 2 * landmarkRadius ||
-                seen.insert(q).second)
-                out.push_back(q);
+            if (!seen.insert(q).second) continue;
+            out.push_back(q);
         }
     return out;
 }
@@ -2534,6 +2559,7 @@ WaterVolume ChunkManager::divertWater(uint32_t body, TilePos p,
                                       WaterVolume amount) {
     if (!terrainWorld.reservoirs) return 0;
     p.x = int(wrap().wrapTile(p.x));
+    p.z = canonicalTileZ(p.z);
     if (p.x < 0 || p.y < 0 || p.z < 0) return 0;
     const ChunkCoord coord{unsigned(p.x / Chunk::SIZE_X),
                            unsigned(p.y / Chunk::SIZE_Y),
@@ -2556,6 +2582,7 @@ WaterVolume ChunkManager::divertWater(uint32_t body, TilePos p,
 
 float ChunkManager::aquiferAt(int x, int y, int z) {
     x = int(wrap().wrapTile(x));
+    z = canonicalTileZ(z);
     if (x < 0 || y < 0 || z < 0) return 0;
     const auto coord =
         ChunkCoord{unsigned(x / Chunk::SIZE_X), unsigned(y / Chunk::SIZE_Y),
@@ -2586,8 +2613,11 @@ float ChunkManager::aquiferAt(int x, int y, int z) {
 
 Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
     using Access = Reservoirs::CellAccess;
+    p.x = int(wrap().wrapTile(p.x));
+    p.z = canonicalTileZ(p.z);
     if (p.x < 0 || p.y < 0 || p.y >= WORLD_HEIGHT_Y || p.z < 0 ||
-        (terrainWorld.height && p.z >= int(terrainWorld.height) * 128))
+        (terrainWorld.height && !wrap().wrapsZ() &&
+         p.z >= int(terrainWorld.height) * 128))
         return Access::Blocked;
     const ChunkCoord coord{unsigned(p.x / Chunk::SIZE_X),
                            unsigned(p.y / Chunk::SIZE_Y),
@@ -2689,6 +2719,7 @@ std::optional<Reservoirs::Sink> ChunkManager::waterSinkAt(TilePos p) {
 void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
     const auto canonical = [&](TilePos p) {
         p.x = int(wrap().wrapTile(p.x));
+        if (wrap().wrapsZ()) p.z = canonicalTileZ(p.z);
         return p;
     };
     const auto faces = [](TilePos p) {
@@ -2866,6 +2897,8 @@ void ChunkManager::surveyChannels(Reservoirs& water, size_t mouths) {
 }
 
 const ColumnGenerationInput* ChunkManager::waterColumnAt(TilePos p) const {
+    p.x = int(wrap().wrapTile(p.x));
+    p.z = canonicalTileZ(p.z);
     if (p.x < 0 || p.z < 0) return nullptr;
     const auto key =
         (uint64_t(p.x / Chunk::SIZE_X) << 32) | unsigned(p.z / Chunk::SIZE_Z);
@@ -2921,6 +2954,7 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
     const auto wrapX = wrap();
     const auto canonical = [&](TilePos p) {
         p.x = int(wrapX.wrapTile(p.x));
+        if (wrapX.wrapsZ()) p.z = canonicalTileZ(p.z);
         return p;
     };
     for (auto seed : {TilePos{outlet.x, outlet.y + 1, outlet.z},
@@ -3179,7 +3213,10 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
              {TilePos{p.x - 1, p.y, p.z}, TilePos{p.x + 1, p.y, p.z},
               TilePos{p.x, p.y, p.z - 1}, TilePos{p.x, p.y, p.z + 1}}) {
             q.x = int(wrap().wrapTile(q.x));
-            if (q.z < 0 || q.z >= depth) continue;
+            if (wrap().wrapsZ())
+                q.z = canonicalTileZ(q.z);
+            else if (q.z < 0 || q.z >= depth)
+                continue;
             const auto* inlet = waterColumnAt(q);
             const auto source = inlet
                                     ? std::pair{inlet->surface_y, inlet->water}
@@ -3786,6 +3823,16 @@ bool ChunkManager::reconcileWater(
                                                            {}, &poolGround);
             const auto stream =
                 snapshot->streams.find(ReservoirSnapshot::columnKey(wx, wz));
+            // A full-depth generated Ice Grave column has no water left for
+            // the reservoir to project. Snow changes above it must not walk
+            // every cell through a fluid profile each frame.
+            const bool frozenThrough =
+                c.iceDepth > 0 && c.water.wet() &&
+                c.iceDepth >= c.water.topTile() - c.surface_y;
+            if (frozenThrough && !refreshLocal &&
+                stream == snapshot->streams.end() && !pool.body &&
+                snapshot->localTop(wx, wz) <= y0)
+                continue;
             if (stream == snapshot->streams.end() && !hasReservoir &&
                 !refreshLocal && snapshot->localTop(wx, wz) <= y0 &&
                 pool.surfaceY <= y0)

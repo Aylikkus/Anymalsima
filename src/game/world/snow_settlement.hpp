@@ -83,6 +83,7 @@ class SnowTerrain {
     virtual ~SnowTerrain() = default;
     virtual std::optional<tile_geometry::CellGeometry> cell(TilePos) const = 0;
     virtual int wrapX(int x) const { return x; }
+    virtual int wrapZ(int z) const { return z; }
     virtual bool inBounds(int x, int z) const = 0;
     virtual int minY() const = 0;
     virtual int maxY() const = 0;

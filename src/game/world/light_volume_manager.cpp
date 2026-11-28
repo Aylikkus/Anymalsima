@@ -1,5 +1,7 @@
 #include "light_volume_manager.hpp"
 
+#include <iostream>
+
 #include <chrono>
 #include <cstring>
 #include <stdexcept>
@@ -22,7 +24,8 @@ bool offset(const WorldWrap& wrap, const ChunkCoord& coord, int dx, int dy,
             int dz, ChunkCoord& out) {
     const int64_t x = wrap.wrapChunk(int64_t{coord.x} + dx);
     const int64_t y = int64_t{coord.y} + dy;
-    const int64_t z = int64_t{coord.z} + dz;
+    int64_t z = int64_t{coord.z} + dz;
+    if (wrap.wrapsZ()) z = wrap.wrapChunkZ(z);
     if (x < 0 || y < 0 || z < 0 || x > UINT32_MAX || y > UINT32_MAX ||
         z > UINT32_MAX)
         return false;
@@ -65,6 +68,10 @@ LightVolumeManager::LightVolumeManager(ChunkManager& chunks,
         [this](const ChunkCoord& coord) { changed(coord); });
     removedConnection = chunks.removed.connect(
         [this](const ChunkCoord& coord) { forget(coord); });
+    // Reserve a small baseline before LOD textures can consume the bgfx
+    // texture handle space. More pages are added lazily while available.
+    addPage();
+    addPage();
 }
 
 LightVolumeManager::~LightVolumeManager() {
@@ -124,19 +131,27 @@ const LightVolumeManager::CachedCells* LightVolumeManager::cells(
     return &entry;
 }
 
-void LightVolumeManager::addPage() {
+bool LightVolumeManager::addPage() {
     auto page = std::make_unique<Page>();
     page->texture = bgfx::createTexture3D(
         PageX, PageY, PageZ, false, format,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
-    if (!bgfx::isValid(page->texture))
-        throw std::runtime_error("Cannot create light volume page");
+    if (!bgfx::isValid(page->texture)) {
+        std::cerr << "Light volume page unavailable; using existing pages\n";
+        pageUnavailable = true;
+        return false;
+    }
     page->sampler.initTexture("u_light_volume", VolumeStage, page->texture);
     page->coverTexture = bgfx::createTexture3D(
         PageX, PageY, PageZ, false, bgfx::TextureFormat::R8,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
-    if (!bgfx::isValid(page->coverTexture))
-        throw std::runtime_error("Cannot create ground cover volume page");
+    if (!bgfx::isValid(page->coverTexture)) {
+        std::cerr << "Ground cover volume page unavailable; using existing "
+                     "pages\n";
+        bgfx::destroy(page->texture);
+        pageUnavailable = true;
+        return false;
+    }
     page->coverSampler.initTexture("u_cover_volume", CoverStage,
                                    page->coverTexture);
     for (auto& binding : page->bindings) {
@@ -147,6 +162,7 @@ void LightVolumeManager::addPage() {
     for (int i = SlotsPerPage - 1; i >= 0; --i)
         page->free.push_back(static_cast<uint16_t>(i));
     pages.push_back(std::move(page));
+    return true;
 }
 
 bool LightVolumeManager::allocate(const ChunkCoord& coord) {
@@ -157,9 +173,8 @@ bool LightVolumeManager::allocate(const ChunkCoord& coord) {
         page.free.pop_back();
         return true;
     }
-    if (pages.size() < MaxPages) {
-        addPage();
-        return allocate(coord);
+    if (!pageUnavailable && pages.size() < MaxPages) {
+        if (addPage()) return allocate(coord);
     }
     // Reuse the least recently drawn slot. A slot drawn this frame is never
     // stolen: its queued draw still reads the binding's current values.
@@ -288,7 +303,8 @@ bool LightVolumeManager::prepare(const ChunkCoord& coord) {
 
 bool LightVolumeManager::bind(const ChunkCoord& coord,
                               std::vector<ShaderProperty*>& uniforms,
-                              std::optional<double> originX) {
+                              std::optional<double> originX,
+                              std::optional<double> originZ) {
     if (!prepare(coord)) return false;
     const auto it = slots.find(coord);
     auto& page = *pages[it->second.page];
@@ -303,7 +319,8 @@ bool LightVolumeManager::bind(const ChunkCoord& coord,
     binding.chunk.setVec4(
         {float(originX.value_or(double(coord.x) * Chunk::SIZE_X)) - 1.f,
          float(coord.y) * Chunk::SIZE_Y - 1.f,
-         float(coord.z) * Chunk::SIZE_Z - 1.f, estimated});
+         float(originZ.value_or(double(coord.z) * Chunk::SIZE_Z)) - 1.f,
+         estimated});
     uniforms.push_back(&binding.chunk);
     uniforms.push_back(&binding.slot);
     uniforms.push_back(&page.sampler);

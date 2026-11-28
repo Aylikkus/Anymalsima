@@ -109,12 +109,13 @@ class SoilGenerator {
         return result;
     }
 
-    // periodX: world width in tiles when X wraps (0: no wrapping).
+    // periodX/periodZ: world periods in tiles when an axis wraps (0: none).
     static SoilColumn sample(const SoilProfile& p, const Region& r, int64_t x,
-                             int64_t z, int periodX = 0) {
+                             int64_t z, int periodX = 0, int periodZ = 0) {
         SoilColumn out;
         if (!p.block_id) return out;
-        const double exposure = field(x, z, 16, p.seed ^ 0x93a70u, periodX);
+        const double exposure =
+            field(x, z, 16, p.seed ^ 0x93a70u, periodX, periodZ);
         double threshold = 0.04;
         if (r.land == LandType::MOUNTAINS) threshold = 0.55;
         if (r.land == LandType::PEAK) threshold = 0.75;
@@ -123,7 +124,8 @@ class SoilGenerator {
             threshold = 0.82;
         if (r.hasFeature(FeatureMask::DESERT_DUNES)) threshold = 0;
         if (exposure < threshold) return out;
-        const double variation = field(x, z, 48, p.seed ^ 0x471b9u, periodX);
+        const double variation =
+            field(x, z, 48, p.seed ^ 0x471b9u, periodX, periodZ);
         const auto interpolate = [](const std::array<int, 2>& range, double t) {
             return static_cast<int>(std::min<double>(
                 range[1],
@@ -178,11 +180,11 @@ class SoilGenerator {
     struct PeriodicAxis {
         double cell;
         int64_t cells;  // 0: not periodic
-        static PeriodicAxis of(int scale, int periodX) {
-            if (periodX <= 0) return {double(scale), 0};
+        static PeriodicAxis of(int scale, int period) {
+            if (period <= 0) return {double(scale), 0};
             const int64_t cells =
-                std::max<int64_t>(1, std::llround(double(periodX) / scale));
-            return {double(periodX) / double(cells), cells};
+                std::max<int64_t>(1, std::llround(double(period) / scale));
+            return {double(period) / double(cells), cells};
         }
         int64_t wrap(int64_t index) const {
             if (!cells || (index >= 0 && index < cells)) return index;
@@ -190,23 +192,28 @@ class SoilGenerator {
             return r < 0 ? r + cells : r;
         }
     };
-    // Smooth value noise in [0, 1]; periodic in X when periodX > 0.
+    // Smooth value noise in [0, 1]; periodic in X and Z when the periods are
+    // positive.
     static double field(double x, double z, int scale, uint32_t seed,
-                        int periodX = 0) {
-        return field(x, z, scale, seed, PeriodicAxis::of(scale, periodX));
+                        int periodX = 0, int periodZ = 0) {
+        return field(x, z, scale, seed, PeriodicAxis::of(scale, periodX),
+                     PeriodicAxis::of(scale, periodZ));
     }
     static double field(double x, double z, int scale, uint32_t seed,
-                        PeriodicAxis axis) {
-        const double ux = double(x) / axis.cell;
+                        PeriodicAxis axisX, PeriodicAxis axisZ = {0, 0}) {
+        const double ux = double(x) / axisX.cell;
         const auto gx = static_cast<int64_t>(std::floor(ux));
-        const auto gz = static_cast<int64_t>(std::floor(double(z) / scale));
+        const double zCell = axisZ.cell > 0 ? axisZ.cell : double(scale);
+        const double uz = double(z) / zCell;
+        const auto gz = static_cast<int64_t>(std::floor(uz));
         double tx = ux - gx;
-        double tz = double(z) / scale - gz;
+        double tz = uz - gz;
         tx = tx * tx * (3 - 2 * tx);
         tz = tz * tz * (3 - 2 * tz);
-        const int64_t x0 = axis.wrap(gx), x1 = axis.wrap(gx + 1);
-        return std::lerp(
-            std::lerp(unit(x0, gz, seed), unit(x1, gz, seed), tx),
-            std::lerp(unit(x0, gz + 1, seed), unit(x1, gz + 1, seed), tx), tz);
+        const int64_t x0 = axisX.wrap(gx), x1 = axisX.wrap(gx + 1);
+        const int64_t z0 = axisZ.wrap(gz), z1 = axisZ.wrap(gz + 1);
+        return std::lerp(std::lerp(unit(x0, z0, seed), unit(x1, z0, seed), tx),
+                         std::lerp(unit(x0, z1, seed), unit(x1, z1, seed), tx),
+                         tz);
     }
 };

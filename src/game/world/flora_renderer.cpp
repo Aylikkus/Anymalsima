@@ -216,15 +216,18 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     const int tallest = std::max(1, chunks.floraSpecies().maxHeight());
     const double reach = FadeEnd + Chunk::SIZE_X;
 
-    std::unordered_map<uint32_t, std::vector<std::pair<const Plant*, double>>>
-        groups;
+    using PlantDraw = std::pair<const Plant*, std::pair<double, double>>;
+    std::unordered_map<uint32_t, std::vector<PlantDraw>> groups;
     int rebuilds = ChunkRebuildsPerFrame;
     for (const auto& coord : withPlants) {
         // The chunk's copy nearest the eye (X wraps).
         const double ox =
             ex + wrap.deltaX(double(coord.x) * Chunk::SIZE_X + 8, ex) - 8;
         const double oy = double(coord.y) * Chunk::SIZE_Y;
-        const double oz = double(coord.z) * Chunk::SIZE_Z;
+        const double oz =
+            wrap.wrapsZ()
+                ? ez + wrap.deltaZ(double(coord.z) * Chunk::SIZE_Z + 8, ez) - 8
+                : double(coord.z) * Chunk::SIZE_Z;
         const double dx = std::max({ox - ex, 0.0, ex - ox - Chunk::SIZE_X});
         const double dz = std::max({oz - ez, 0.0, ez - oz - Chunk::SIZE_Z});
         const double dy =
@@ -241,11 +244,12 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             rebuild(coord, cache, today);
         }
         const double shift = ox - double(coord.x) * Chunk::SIZE_X;
+        const double shiftZ = oz - double(coord.z) * Chunk::SIZE_Z;
         for (const auto& plant : cache.plants) {
             const double px = plant.x + shift - ex, py = plant.y - ey,
-                         pz = plant.z - ez;
+                         pz = plant.z + shiftZ - ez;
             if (px * px + py * py + pz * pz > plant.fade * plant.fade) continue;
-            groups[plant.mesh].push_back({&plant, shift});
+            groups[plant.mesh].push_back({&plant, {shift, shiftZ}});
         }
     }
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
@@ -266,9 +270,9 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             const auto& [plant, shift] = plants[i];
             auto* v = reinterpret_cast<float*>(buffer.data +
                                                size_t(i) * InstanceStride);
-            v[0] = float(plant->x + shift - ex);
+            v[0] = float(plant->x + shift.first - ex);
             v[1] = float(plant->y - ey);
-            v[2] = float(plant->z - ez);
+            v[2] = float(plant->z + shift.second - ez);
             std::copy(plant->data, plant->data + 12, v + 3);
             v[15] = 0;
         }

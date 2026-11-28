@@ -206,7 +206,10 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                 channel(weather.visualDensity * (1.f - weather.snowFraction));
             const auto snow =
                 channel(weather.visualDensity * weather.snowFraction);
-            const auto& region = world.regions[size_t(z0 + z) * world.width +
+            const auto rz = wrap.wrapsZ()
+                                ? int(wrap.wrapRegionZ(z0 + z))
+                                : std::clamp(z0 + z, 0, world.height - 1);
+            const auto& region = world.regions[size_t(rz) * world.width +
                                                wrap.wrapRegion(x0 + x)];
             const float cloudBase = float(region.land_height_m) + 125.f;
             next[size_t(z) * Field::Side + x] = {
@@ -227,9 +230,12 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
         {float((double(eye.x) - double(x0) * RegionSize) * invWidth),
          float((double(eye.z) - double(z0) * RegionSize) * invWidth), invWidth,
          eye.y},
-        {-eye.z, world.height * float(RegionSize) - eye.z, range,
-         frame.fixture ? 1.f : 0.f},
-        {float(wrap.wrapX(eye.x)), eye.z, float(wrap.tiles), 0.f}};
+        {wrap.wrapsZ() ? -1e9f : -eye.z,
+         wrap.wrapsZ() ? 1e9f
+                       : world.height * float(RegionSize) - eye.z,
+         range, frame.fixture ? 1.f : 0.f},
+        {float(wrap.wrapX(eye.x)), eye.z, float(wrap.tiles),
+         float(wrap.wrapsZ() ? wrap.depth : 0)}};
 }
 
 Vec2 WeatherRenderer::particleDensity(const Camera& camera, float x,

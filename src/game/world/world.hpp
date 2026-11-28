@@ -92,10 +92,12 @@ class World {
     std::shared_ptr<const GeneratedHydrology> hydrology;
     std::shared_ptr<Reservoirs> reservoirs;
     void update();
-    // X wraps around the world map; disabled for map-less fixtures.
+    // New worlds wrap on both horizontal axes; saves recorded before the
+    // Z-wrap generator keep their bounded Z. Map-less fixtures disable both.
     WorldWrap wrap() const {
-        return width > 0 && height > 0 ? WorldWrap::fromRegions(width)
-                                       : WorldWrap{};
+        if (width <= 0 || height <= 0) return WorldWrap{};
+        const bool wrapZ = generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
+        return WorldWrap::fromRegions(width, wrapZ ? height : 0);
     }
 
     // Location& loadLocation(const RegionCoord& coord);
@@ -103,8 +105,8 @@ class World {
 
     int width = 0;
     int height = 0;
-    float min_temp_c;
-    float max_temp_c;
+    float min_temp_c = -40.0f;
+    float max_temp_c = 50.0f;
 
    private:
     int64_t makeKey(int x, int y);

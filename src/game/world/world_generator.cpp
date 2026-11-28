@@ -6,6 +6,7 @@
 #include "generated_hydrology.hpp"
 #include "generation/perlin_noise.hpp"
 #include "height_profile.hpp"
+#include "ice_grave.hpp"
 #include "layers_generator.hpp"
 #include "save/world_meta.hpp"
 #include "serialization/data_storage_api.hpp"
@@ -14,6 +15,12 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                                IAssets *assets,
                                std::function<bool()> shouldCancel) {
     World &world = tempWorld;
+    // The topology and generator version must be known before any pass runs:
+    // terrain sampling, hydrology and feature selection all read wrap().
+    world.width = settings.width;
+    world.height = settings.height;
+    world.genSettings = settings;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
 
@@ -146,9 +153,7 @@ void WorldGenerator::computeDistanceToWater(
 
         for (int i = 0; i < 4; ++i) {
             int nx = (cx + dx[i] + w) % w;  // wrap X
-            int ny = cy + dy[i];
-
-            if (ny < 0 || ny >= h) continue;
+            int ny = (cy + dy[i] + h) % h;  // wrap Z
 
             int ni = ny * w + nx;
 
@@ -178,6 +183,11 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
         x %= w;
         if (x < 0) x += w;
         return x;
+    };
+    auto wrapY = [h](int y) -> int {
+        y %= h;
+        if (y < 0) y += h;
+        return y;
     };
 
     auto heightToWaterMoisture = [](float height) -> float {
@@ -239,17 +249,17 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                 fx -= windDir.x;
                 fy -= windDir.y;
 
-                // wrap X
+                // wrap X and Z
+                fx = std::fmod(fx, static_cast<float>(w));
                 if (fx < 0.0f) fx += w;
-                if (fx >= static_cast<float>(w)) fx -= w;
+                fy = std::fmod(fy, static_cast<float>(h));
+                if (fy < 0.0f) fy += h;
 
                 int sx = static_cast<int>(std::round(fx));
                 int sy = static_cast<int>(std::round(fy));
 
                 sx = wrapX(sx);
-
-                // Y не зациклен
-                if (sy < 0 || sy >= h) break;
+                sy = wrapY(sy);
 
                 const Region &src = world.regions[sy * w + sx];
 
@@ -273,6 +283,8 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                 if (dx < -w * 0.5f) dx += w;
 
                 float dy = static_cast<float>(y) - fy;
+                if (dy > h * 0.5f) dy -= h;
+                if (dy < -h * 0.5f) dy += h;
 
                 float len = std::sqrt(dx * dx + dy * dy);
                 if (len > 0.0f) {
@@ -307,8 +319,8 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                 float weight = 0.0f;
 
                 auto add = [&](int xx, int yy, float wgt) {
-                    if (yy < 0 || yy >= h) return;
-                    sum += world.regions[yy * w + xx].humidity * wgt;
+                    sum +=
+                        world.regions[wrapY(yy) * w + wrapX(xx)].humidity * wgt;
                     weight += wgt;
                 };
 
@@ -336,23 +348,25 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
     {
         std::vector<float> temp(w * h, 0.0f);
 
-        parallelRows(1, h - 1, shouldCancel, [&](int y) {
+        parallelRows(0, h, shouldCancel, [&](int y) {
             for (int x = 0; x < w; ++x) {
                 const int xm1 = wrapX(x - 1);
                 const int xp1 = wrapX(x + 1);
+                const int ym1 = wrapY(y - 1);
+                const int yp1 = wrapY(y + 1);
 
                 const float sum = world.regions[y * w + x].humidity +
                                   world.regions[y * w + xm1].humidity +
                                   world.regions[y * w + xp1].humidity +
-                                  world.regions[(y - 1) * w + x].humidity +
-                                  world.regions[(y + 1) * w + x].humidity;
+                                  world.regions[ym1 * w + x].humidity +
+                                  world.regions[yp1 * w + x].humidity;
 
                 temp[y * w + x] = sum / 5.0f;
             }
         });
         if (shouldCancel()) return;
 
-        parallelRows(1, h - 1, shouldCancel, [&](int y) {
+        parallelRows(0, h, shouldCancel, [&](int y) {
             for (int x = 0; x < w; ++x) {
                 world.regions[y * w + x].humidity = temp[y * w + x];
             }
@@ -408,6 +422,11 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
         if (x < 0) x += w;
         return x;
     };
+    auto wrapY = [h](int y) {
+        y %= h;
+        if (y < 0) y += h;
+        return y;
+    };
 
     // ========================
     // 1. FLOW DIRECTION
@@ -425,9 +444,7 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                     if (dx == 0 && dy == 0) continue;
 
                     int nx = wrapX(x + dx);
-                    int ny = y + dy;
-
-                    if (ny < 0 || ny >= h) continue;
+                    int ny = wrapY(y + dy);
 
                     int ni = ny * w + nx;
 
@@ -594,8 +611,8 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                             int xi = (int)std::round(next.x);
                             int yi = (int)std::round(next.y);
 
-                            if (xi < 0 || yi < 0 || xi >= w || yi >= h)
-                                return -1e9f;
+                            xi = wrapX(xi);
+                            yi = wrapY(yi);
 
                             Region &rr = world.regions[yi * w + xi];
 
@@ -663,10 +680,9 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                             int xi = (int)std::round(curPos.x);
                             int yi = (int)std::round(curPos.y);
 
-                            if (xi < 0 || yi < 0 || xi >= w || yi >= h) {
-                                candidate_found = true;
-                                break;
-                            }
+                            xi = wrapX(xi);
+                            yi = wrapY(yi);
+                            curPos = {float(xi), float(yi)};
 
                             Region &rr = world.regions[yi * w + xi];
 
@@ -706,7 +722,8 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                 int x1 = next % w;
                 int y1 = next / w;
 
-                Vec2 dir{float(x1 - x0), float(y1 - y0)};
+                Vec2 dir{float(WorldWrap::delta(x1, x0, w)),
+                         float(WorldWrap::delta(y1, y0, h))};
 
                 float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
                 if (len > 1e-4f) {
@@ -741,11 +758,11 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                 Vec2 prev = unwrapped[i - 1].first;
                 Vec2 cur = path[i].first;
 
-                float dx = cur.x - prev.x;
-                if (dx > w * 0.5f) dx -= w;
-                if (dx < -w * 0.5f) dx += w;
+                float dx = WorldWrap::deltaf(cur.x, prev.x, w);
+                float dy = WorldWrap::deltaf(cur.y, prev.y, h);
 
-                unwrapped.push_back({{prev.x + dx, cur.y}, path[i].second});
+                unwrapped.push_back(
+                    {{prev.x + dx, prev.y + dy}, path[i].second});
             }
 
             // ── ONE continuous left/right edge — no segment splitting ──
@@ -904,8 +921,8 @@ void WorldGenerator::generateTemperature(const WorldGenSettings &settings,
         for (int x = 0; x < w; ++x) {
             Region &r = world.regions[y * w + x];
 
-            // --- 1. широта ---
-            float latitude = (float)y / h;
+            // --- 1. широта (periodic across the poles) ---
+            float latitude = (float(y) + 0.5f) / h;
             float lat = 1.0f - std::abs(latitude * 2.0f - 1.0f);
             lat = std::pow(lat, 1.2f);
 
@@ -989,6 +1006,16 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             Region &r = world.regions[idx(x, y)];
 
             // =========================
+            // 3. ICE GRAVE (baseline)
+            // =========================
+            // Eligibility is decided from the final baseline temperature,
+            // once per region, before any cooling is applied at sample time.
+            // The ordinary biome and features are preserved.
+            const bool iceGraveCandidate = ice_grave::candidateRow(y, h) &&
+                                           ice_grave::eligible(r.temperature_c);
+            if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
+
+            // =========================
             // 3. VEGETATION
             // =========================
 
@@ -1000,7 +1027,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             float hmd = r.humidity;
 
-            if (is_water(r) || r.temperature_c < -10.0f || hmd < 0.2f) {
+            if (iceGraveCandidate) {
+                r.vegetation = VegetationType::NONE;
+            } else if (is_water(r) || r.temperature_c < -10.0f || hmd < 0.2f) {
                 r.vegetation = VegetationType::NONE;
             } else if (hmd < 0.4f) {
                 r.vegetation = VegetationType::GRASS;
@@ -1018,7 +1047,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             float nx = (float)x / 80.0f;
             float ny = (float)y / 80.0f;
-            float n = noise.fbm(nx, ny, w, h);
+            float n = noise.fbmTileable(nx, ny, w / 80.0f, h / 80.0f);
 
             // --- ICE / COLD ---
             if (is_water(r) && r.temperature_c < -5)
@@ -1064,7 +1093,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 (r.land == LandType::PLAINS || r.land == LandType::HILLS)) {
                 const float sx = x + settings.feature_seed * 13.37f;
                 const float sy = y + settings.feature_seed * 7.91f;
-                if (noise.fbm(sx / 320.f, sy / 320.f, w, h) > .35f) {
+                if (noise.fbmTileable(sx / 320.f, sy / 320.f, w / 320.f,
+                                      h / 320.f) > .35f) {
                     r.addFeature(FeatureMask::DESERT_DUNES);
                     r.vegetation = VegetationType::NONE;
                 }
@@ -1094,8 +1124,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dx = -1; dx <= 1; ++dx) {
                         int nx = (x + dx + w) % w;
-                        int ny = y + dy;
-                        if (ny < 0 || ny >= h) continue;
+                        int ny = (y + dy + h) % h;
 
                         float h2 = world.regions[idx(nx, ny)].height;
                         minNeighbor = std::min(minNeighbor, h2);
@@ -1144,8 +1173,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 for (int dy = -1; dy <= 1; ++dy)
                     for (int dx = -1; dx <= 1; ++dx) {
                         int nx = (x + dx + w) % w;
-                        int ny = y + dy;
-                        if (ny < 0 || ny >= h) continue;
+                        int ny = (y + dy + h) % h;
 
                         float d = std::abs(r.height -
                                            world.regions[idx(nx, ny)].height);
@@ -1210,31 +1238,39 @@ float WorldGenerator::sampleHeight(const Vec2 &p) {
 
     x = ((x % tempWorld.width) + tempWorld.width) % tempWorld.width;
     int xp1 = (x + 1) % tempWorld.width;
-    y = std::clamp(y, 0, tempWorld.height - 2);
+    int y0 = y, y1 = y + 1;
+    if (tempWorld.height > 0) {
+        y0 = ((y % tempWorld.height) + tempWorld.height) % tempWorld.height;
+        y1 = (y0 + 1) % tempWorld.height;
+    } else {
+        y0 = std::clamp(y, 0, std::max(0, tempWorld.height - 2));
+        y1 = std::min(y0 + 1, std::max(0, tempWorld.height - 1));
+    }
 
     // ── THIS is what was missing ──────────────────────────────
     // Bring p into the same local cell space as the corners.
     // Without this, v2 = p - a is computed across the seam.
-    Vec2 pLocal = {float(x) + (p.x - std::floor(p.x)), p.y};
+    Vec2 pLocal = {float(x) + (p.x - std::floor(p.x)),
+                   float(y0) + (p.y - std::floor(p.y))};
     // ─────────────────────────────────────────────────────────
 
-    Vec2 p00 = {float(x), float(y)};
-    Vec2 p10 = {float(xp1), float(y)};
-    Vec2 p01 = {float(x), float(y + 1)};
-    Vec2 p11 = {float(xp1), float(y + 1)};
+    Vec2 p00 = {float(x), float(y0)};
+    Vec2 p10 = {float(x + 1), float(y0)};
+    Vec2 p01 = {float(x), float(y0 + 1)};
+    Vec2 p11 = {float(x + 1), float(y0 + 1)};
 
     auto getH = [&](int ix, int iy) {
         return tempWorld.regions[iy * tempWorld.width + ix].height;
     };
 
-    float h00 = getH(x, y);
-    float h10 = getH(xp1, y);
-    float h01 = getH(x, y + 1);
-    float h11 = getH(xp1, y + 1);
+    float h00 = getH(x, y0);
+    float h10 = getH(xp1, y0);
+    float h01 = getH(x, y1);
+    float h11 = getH(xp1, y1);
 
     // use pLocal instead of p for all vector arithmetic
     float fx = pLocal.x - float(x);  // fractional part, always in [0,1)
-    float fy = pLocal.y - float(y);
+    float fy = pLocal.y - float(y0);
 
     if (fx > fy) {
         // triangle: p00, p10, p11

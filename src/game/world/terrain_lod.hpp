@@ -41,7 +41,11 @@ inline constexpr size_t UploadBudget = Qualities[0].uploadBudget;
 // neighbour changes resolution. Edge order elsewhere: -X, +X, -Z, +Z.
 struct Patch {
     int x = 0, z = 0, spacing = 1;
+    // Non-zero when the polar seam clips the final Z root: the real depth in
+    // tiles (12 regions at height 300). Zero means the square size().
+    int sizeZ = 0;
     int size() const { return Cells * spacing; }
+    int zExtent() const { return sizeZ ? sizeZ : size(); }
     bool operator==(const Patch&) const = default;
     auto operator<=>(const Patch&) const = default;
 };
@@ -90,11 +94,14 @@ using ErrorFn = std::function<float(const Patch&)>;
 // periodX > 0: the world wraps on X with this period (tiles). Selection then
 // runs around the eye across the seam and returns canonical patches
 // (x in [0, periodX)). Requires wrapsExactly(periodX, viewDistance).
+// periodZ > 0 additionally wraps Z; an unaligned final root is clipped to
+// the real depth instead of requiring wrapsExactly.
 std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                           const ErrorFn& error, bool coarse = false,
                           float pixelError = 2, float exactRadius = 128,
                           std::optional<Vec3> detailFocus = std::nullopt,
-                          float viewDistance = ViewDistance, int periodX = 0);
+                          float viewDistance = ViewDistance, int periodX = 0,
+                          int periodZ = 0);
 // The root lattice tiles the period and no patch is selected twice.
 inline bool wrapsExactly(int periodX, float viewDistance) {
     constexpr int root = Cells * RootSpacing;
@@ -104,18 +111,18 @@ inline bool wrapsExactly(int periodX, float viewDistance) {
 // The four quadrants of a patch, and the patch that contains it.
 std::array<Patch, 4> children(const Patch& patch);
 Patch parent(const Patch& patch);
-bool shareEdge(const Patch& a, const Patch& b, int periodX);
+bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ = 0);
 // Smooth patches hang a skirt of this depth below every inner edge; stepped
 // patches extend their boundary side walls this far below the lower column.
 float skirtDepth(const Patch& patch, float error);
 inline constexpr int SteppedSkirt = 8;
 // materialMap: texels per side of a smooth patch's material map. Sampling it
 // is the largest part of a smooth patch's build cost.
-// wrapX: the world wraps on X, so X edges get skirts toward the patch
+// wrapX/wrapZ: that axis wraps, so its edges get skirts toward the patch
 // across the seam instead of walls down to the floor.
 Mesh build(const Patch& patch, SurfaceSampler& sampler,
            const std::atomic_bool& cancelled, int materialMap = Cells * 2,
-           bool wrapX = false, bool waterOnly = false);
+           bool wrapX = false, bool waterOnly = false, bool wrapZ = false);
 // Height of the actual triangulated LOD surface, for joining it to loaded
 // column boundaries independently of the current LOD resolution.
 float meshHeight(const Patch& patch, SurfaceSampler& sampler, float x, float z);
