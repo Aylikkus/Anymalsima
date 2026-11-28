@@ -46,12 +46,21 @@ bool Regional::update(double worldDays) {
             const auto i = size_t(rz) * width + rx;
             const auto& region = world.regions[i];
             if (first) {
-                feature[i] = uint8_t(
-                    coastalIceDepth(rx, rz, [&](int x, int z) -> const Region& {
-                        const auto ix = world.wrap().wrapRegion(x);
-                        const auto iz = std::clamp(z, 0, height - 1);
-                        return world.regions[size_t(iz) * width + ix];
-                    }));
+                const auto depth = permanentIceDepth(region);
+                if (depth) feature[i] = uint8_t(depth);
+                if (depth == 16) {
+                    // Spread the shelf from actual sheets. Most regions have
+                    // no sheet nearby, so they need no neighborhood scan.
+                    for (int z = std::max(0, rz - 1);
+                         z <= std::min(height - 1, rz + 1); ++z)
+                        for (int dx : {-1, 0, 1}) {
+                            const int x = (rx + dx + width) % width;
+                            const auto k = size_t(z) * width + x;
+                            if (!feature[k] &&
+                                world.regions[k].land_height_m >= SEA_LEVEL_Y)
+                                feature[k] = 1;
+                        }
+                }
             }
             const float temperature = region.temperature_c + seasonal;
             if (temperature < -.1f)

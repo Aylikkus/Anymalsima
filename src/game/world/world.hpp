@@ -13,34 +13,6 @@
 class GeneratedHydrology;
 class Reservoirs;
 
-struct MeshChunk {
-    std::vector<TerrainVertex> lod0;
-    std::vector<TerrainVertex> lod1;
-    std::vector<TerrainVertex> lod2;
-    std::vector<TerrainVertex> lod3;
-    std::vector<TerrainVertex> lod4;
-    std::vector<TerrainVertex> lod5;
-    std::vector<TerrainVertex> lod6;
-    std::vector<TerrainVertex> lod7;
-
-    Rect bounds;  // for culling
-};
-
-struct RegionMesh {
-    Vec2i chunk_size = {32, 32};
-
-    int chunks_x;
-    int chunks_y;
-
-    std::vector<MeshChunk> chunks;
-
-    MeshChunk& getChunk(int cx, int cy) { return chunks[cy * chunks_x + cx]; }
-
-    const MeshChunk& getChunk(int cx, int cy) const {
-        return chunks[cy * chunks_x + cx];
-    }
-};
-
 struct RiverChunk {
     std::vector<RiverVertex> vertices;
     Rect bounds;
@@ -70,8 +42,11 @@ struct RiverPolyline {
 struct WorldGenSettings {
     // Master seed identifying the world; the sub-seeds below derive from it.
     uint64_t seed = 0;
-    int width = 500;
-    int height = 300;
+    // Keep X aligned to the 16-region terrain LOD roots for seam wrapping.
+    static constexpr int DefaultWidth = 2048 / 4;
+    static constexpr int DefaultHeight = 1200 / 4;
+    int width = DefaultWidth;
+    int height = DefaultHeight;
 
     int height_seed;
     int humidity_seed;
@@ -106,7 +81,8 @@ struct WorldGenSettings {
 class World {
    public:
     std::vector<Region> regions;
-    std::vector<RegionMesh> regionMeshes;
+    // One byte of land/water classification per region for the map preview.
+    std::vector<uint8_t> previewWater;
     std::vector<RiverPolyline> rivers;
     RiverMesh riverMesh;
     WorldGenSettings genSettings;

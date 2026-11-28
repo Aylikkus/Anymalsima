@@ -19,7 +19,7 @@ The world wraps on X (the world map is generated tileable): tile `x` and `x + W`
 - Stored coordinates (`ChunkCoord`, regions, edit keys, saved camera) are canonical, in `[0, W)`. Wrap X before any lookup or neighbor step (`wrapTile`/`wrapChunk`/`wrapRegion`). Map-less fixtures (`width == 0`) disable wrapping.
 - Distances and draws use the copy nearest the camera (`deltaChunk`, `imageX`). Chunks are drawn at `camCX + deltaChunk(coord.x, camCX)`, and `LightVolumeManager::bind` gets that draw origin, so `block.vert` light lookups match. LOD patches stay canonical and are drawn shifted by 0 or ±W through `u_lod_shift` and `u_lod_patch`.
 - Terrain noise must repeat every `W` tiles: pass `TerrainNeighborhood::periodX()` to `SoilGenerator::field`/`sample` and to `gradientField`. A lattice that cannot be periodic (the rotated soil-choice field) blends across the seam.
-- Distant terrain wraps only when `TerrainLod::wrapsExactly(W, viewDistance)` holds: the width is a multiple of 16 regions (one LOD root), and the view distance plus two roots is at most half of `W`. New worlds are 512 regions wide. Other widths keep distant terrain bounded on X; their voxels still wrap.
+- Distant terrain wraps only when `TerrainLod::wrapsExactly(W, viewDistance)` holds: the width is a multiple of 16 regions (one LOD root), and the view distance plus two roots is at most half of `W`. New worlds are 2,048 regions wide. Other widths keep distant terrain bounded on X; their voxels still wrap.
 
 ### Terrain detail
 

@@ -14,6 +14,8 @@ namespace {
 
 constexpr const char* MetaFile = "world.json";
 constexpr const char* MapFile = "world_map.dat";
+constexpr const char* RiverProfilesFile = "river_profiles.dat";
+constexpr uint16_t RiverProfilesVersion = 2;
 constexpr const char* EditsFile = "terrain_edits.dat";
 constexpr const char* LightsFile = "light_sources.dat";
 constexpr const char* ThermalFile = "thermal_sources.dat";
@@ -21,6 +23,36 @@ constexpr const char* StructuresFile = "structures.dat";
 constexpr const char* TreesFile = "trees.dat";
 constexpr const char* SkyFile = "sky.dat";
 constexpr const char* SnowFile = "snow.dat";
+
+uint64_t mapFingerprint(ByteView bytes) {
+    uint64_t hash = 14695981039346656037ull;
+    for (const auto byte : bytes)
+        hash = (hash ^ std::to_integer<uint8_t>(byte)) * 1099511628211ull;
+    return hash;
+}
+
+Bytes readRiverProfiles(const SaveSlot& slot, ByteView map) {
+    const auto path = slot.directory / RiverProfilesFile;
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) return {};
+    try {
+        auto cached = SectionContainer::decode(FileIO::readBytes(path));
+        const auto* fingerprint = cached.find("MAPH");
+        if (!fingerprint || fingerprint->version != 2) return {};
+        BinaryReader index(fingerprint->data);
+        const auto mapHash = index.read<uint64_t>();
+        const auto profilesHash = index.read<uint64_t>();
+        if (mapHash != mapFingerprint(map) || !index.atEnd()) return {};
+        for (auto& section : cached.sections)
+            if (section.tag == "RCHS" &&
+                section.version == RiverProfilesVersion &&
+                mapFingerprint(section.data) == profilesHash)
+                return std::move(section.data);
+    } catch (const std::exception& e) {
+        std::cerr << "River profile cache unreadable: " << e.what() << '\n';
+    }
+    return {};
+}
 
 std::string folderName(uint64_t seed, const std::string& createdAt) {
     std::string stamp = createdAt;  // YYYY-MM-DDTHH:MM:SS
@@ -59,13 +91,15 @@ std::vector<SaveSlot> list(const std::filesystem::path& root) {
 SaveSlot create(const World& world, Vec2u startRegion,
                 const std::filesystem::path& root) {
     SaveSlot slot;
+    if (world.generatorVersion > 0)
+        slot.meta.generatorVersion = world.generatorVersion;
     slot.meta.seed = world.genSettings.seed;
     slot.meta.width = world.width;
     slot.meta.height = world.height;
     slot.meta.createdAt = WorldMeta::now();
     slot.meta.lastPlayed = slot.meta.createdAt;
     slot.meta.startRegion = startRegion;
-    slot.meta.worldDays = 8.0 / 24.0;  // Start new worlds at 08:00.
+    slot.meta.worldDays = NewWorldStartDay;
 
     const auto base = folderName(slot.meta.seed, slot.meta.createdAt);
     FileIO::ensureDirectory(root);
@@ -93,11 +127,35 @@ void writeWorldMap(const SaveSlot& slot, const World& world) {
                              world_map_codec::encode(world));
 }
 
+void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
+    if (slot.meta.generatorVersion < WorldMeta::RiverVersion) return;
+    try {
+        const auto mapHash =
+            mapFingerprint(FileIO::readBytes(slot.directory / MapFile));
+        auto profiles = hydro.encodeRiverProfiles(slot.meta.generatorVersion);
+        BinaryWriter fingerprint;
+        fingerprint.write(mapHash);
+        fingerprint.write(mapFingerprint(profiles));
+        SectionContainer cache;
+        cache.put("MAPH", 2, fingerprint.take());
+        cache.put("RCHS", RiverProfilesVersion, std::move(profiles));
+        FileIO::writeBytesAtomic(slot.directory / RiverProfilesFile,
+                                 cache.encode());
+    } catch (const std::exception& e) {
+        std::cerr << "River profile cache could not be saved: " << e.what()
+                  << '\n';
+    }
+}
+
 std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
     const auto bytes = FileIO::readBytes(slot.directory / MapFile);
     auto world = std::make_unique<World>(world_map_codec::decode(bytes));
     world->generatorVersion = slot.meta.generatorVersion;
-    if (slot.meta.generatorVersion >= WorldMeta::HydrologyVersion)
+    if (slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
+        const auto profiles =
+            slot.meta.generatorVersion >= WorldMeta::RiverVersion
+                ? readRiverProfiles(slot, bytes)
+                : Bytes{};
         world->hydrology = GeneratedHydrology::build(
             *world, {}, slot.meta.generatorVersion >= WorldMeta::RiverVersion,
             slot.meta.generatorVersion >= WorldMeta::NaturalRiverVersion,
@@ -105,7 +163,9 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
             slot.meta.generatorVersion >= WorldMeta::RiverSedimentVersion,
             slot.meta.generatorVersion >= WorldMeta::LakeOutletVersion,
             slot.meta.generatorVersion >= WorldMeta::CoastalBasinVersion,
-            slot.meta.generatorVersion >= WorldMeta::OceanShoreVersion);
+            slot.meta.generatorVersion >= WorldMeta::OceanShoreVersion, nullptr,
+            profiles);
+    }
     return world;
 }
 

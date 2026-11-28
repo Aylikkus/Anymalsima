@@ -161,7 +161,8 @@ struct ChunkColumnInputs {
 
 class TerrainSampler {
    public:
-    explicit TerrainSampler(const TerrainNeighborhood& data) : data(data) {}
+    explicit TerrainSampler(const TerrainNeighborhood& data,
+                            bool repeatedCenterSamples = false);
     // The pure-shape cache is owned per sampler; the field's callbacks point
     // back at it, so a sampler must stay in place.
     TerrainSampler(const TerrainSampler&) = delete;
@@ -190,7 +191,8 @@ class TerrainSampler {
         double ground;
         double original;
     };
-    Heights heightsAt(double x, double z) const;
+    Heights heightsAt(double x, double z,
+                      std::optional<double> coast = {}) const;
     bool shapeEligible(int64_t x, int64_t z) const;
     // Memoized column heights for the pure shape rule. A region-wide sampler
     // reuses them across every query, including the terrain halo primed by
@@ -199,6 +201,26 @@ class TerrainSampler {
     void rememberShapeHeight(int64_t x, int64_t z, Heights value) const;
 
     const TerrainNeighborhood& data;
+    struct CenterControls {
+        std::array<double, 9> height, relief;
+        SoilGenerator::PeriodicAxis broad, fine, jitter;
+        std::array<SoilGenerator::PeriodicAxis, TerrainTuning::CoastWarp.size()>
+            coast;
+        std::array<SoilGenerator::PeriodicAxis,
+                   TerrainTuning::RidgeOctaves.size()>
+            ridge;
+        unsigned landMask = 0;
+        bool cliffs = false;
+    };
+    struct GradientCell {
+        int64_t x = -1, z = -1;
+        std::array<std::pair<double, double>, 4> directions;
+    };
+    std::optional<CenterControls> centerControls;
+    mutable std::array<GradientCell, TerrainTuning::RidgeOctaves.size()>
+        gradients;
+    double gradientField(double x, double z, size_t octave,
+                         uint32_t seed) const;
     double control(int gx, int gz, bool amplitude) const;
     double cliffLift(int rx, int rz, double x, double z) const;
     double coastDistance(int rx, int rz, double x, double z) const;

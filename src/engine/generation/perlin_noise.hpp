@@ -57,7 +57,7 @@ public:
         return noise(c + v, s + u);
     }
 
-    float noiseTileable(float x, float y, float periodX, float periodY)
+    float noiseTileable(float x, float y, float periodX, float periodY) const
     {
         float nx = x / periodX;
         float ny = y / periodY;
@@ -81,12 +81,8 @@ public:
         return noise(x + qx * 2.0f, y + qy * 2.0f);
     }
 
-    float getHeight(float x, float y, float w, float h)
+    float getHeight(float x, float y, float w, float h) const
     {
-        // --- НОРМАЛИЗАЦИЯ
-        float nx = x / w - 0.5f;
-        float ny = y / h - 0.5f;
-
         // ========================
         // 1. CONTINENTS (очень плавно)
         // ========================
@@ -115,7 +111,7 @@ public:
         return std::clamp(height, 0.0f, 1.0f);
     }
 
-    float fbm(float x, float y, float w, float h)
+    float fbm(float x, float y, float w, float h) const
     {
         float total = 0.0f;
         float amplitude = 1.0f;
@@ -137,7 +133,7 @@ public:
         return total / maxValue;
     }
 
-    float fbmTileable(float x, float y, float periodX, float periodY)
+    float fbmTileable(float x, float y, float periodX, float periodY) const
     {
         float total = 0.0f;
         float amplitude = 1.0f;

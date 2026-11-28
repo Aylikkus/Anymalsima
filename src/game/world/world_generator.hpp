@@ -1,16 +1,11 @@
 #pragma once
 
+#include <BS_thread_pool.hpp>
 #include <queue>
 
 #include "core/assets_api.hpp"
 #include "items/rock.hpp"
 #include "world.hpp"
-
-struct FeatureEncoded {
-    uint8_t biome;        // R
-    uint8_t moisture;     // G
-    uint8_t temperature;  // B
-};
 
 class WorldGenerator {
    public:
@@ -28,14 +23,32 @@ class WorldGenerator {
                              std::function<bool()> shouldCancel);
     void generateFeatures(const WorldGenSettings& settings, IAssets* assets,
                           std::function<bool()> shouldCancel);
-    void computeDistanceToWater(World& world, std::queue<int>& waterQ);
+    void computeDistanceToWater(World& world, std::queue<int>& waterQ,
+                                const std::function<bool()>& shouldCancel);
 
-    void buildRegionMeshes(std::function<bool()> shouldCancel);
+    template <typename Row>
+    void parallelRows(int first, int end,
+                      const std::function<bool()>& shouldCancel, Row row) {
+        try {
+            auto jobs = workers->submit_blocks(
+                first, end,
+                [row, shouldCancel](int begin, int finish) {
+                    for (int y = begin; y < finish && !shouldCancel(); ++y)
+                        row(y);
+                },
+                workers->get_thread_count() * 4);
+            jobs.wait();
+            jobs.get();
+        } catch (...) {
+            // Even a partial submission must finish before the pass's input
+            // and output buffers go out of scope.
+            workers->wait();
+            throw;
+        }
+    }
+
     float sampleHeight(const Vec2& p);
 
-    FeatureEncoded encodeFeatures(const Region& r);
     World tempWorld;
-    // Refined lake tiles per region; the preview draws these, not the
-    // coarse basin candidates.
-    std::vector<uint16_t> lakeCoverage;
+    std::unique_ptr<BS::thread_pool<>> workers;
 };

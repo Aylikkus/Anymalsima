@@ -25,33 +25,6 @@ double relief(LandType land) {
             return TerrainTuning::WaterRelief;
     }
 }
-// Stateless gradient (Perlin) noise in [0, 1] with hashed lattice gradients.
-// Unlike SoilGenerator::field its iso-lines are not aligned to the lattice,
-// which keeps ridges from looking blocky.
-// periodX > 0 makes it repeat along X every periodX tiles (see
-// SoilGenerator::PeriodicAxis).
-double gradientField(double x, double z, int scale, uint32_t seed,
-                     int periodX) {
-    const auto axis = SoilGenerator::PeriodicAxis::of(scale, periodX);
-    x /= axis.cell;
-    z /= scale;
-    const auto gx = int64_t(std::floor(x)), gz = int64_t(std::floor(z));
-    const double fx = x - gx, fz = z - gz;
-    const auto dot = [&](int64_t cx, int64_t cz) {
-        const double angle =
-            SoilGenerator::unit(axis.wrap(cx), cz, seed) * 6.283185307179586;
-        return std::cos(angle) * (x - cx) + std::sin(angle) * (z - cz);
-    };
-    const auto fade = [](double t) {
-        return t * t * t * (t * (t * 6 - 15) + 10);
-    };
-    const double u = fade(fx), v = fade(fz);
-    const double value =
-        std::lerp(std::lerp(dot(gx, gz), dot(gx + 1, gz), u),
-                  std::lerp(dot(gx, gz + 1), dot(gx + 1, gz + 1), u), v);
-    // 2D Perlin stays within about ±0.71.
-    return std::clamp(.5 + value * .7071, 0.0, 1.0);
-}
 template <typename GroundHeight>
 double snowNeighbourhoodSlope(const GroundHeight& height) {
     constexpr std::array<Vec2i, 4> cardinal{{{-1, 0}, {0, -1}, {1, 0}, {0, 1}}};
@@ -123,6 +96,71 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
         }
     }
     return result;
+}
+
+TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
+                               bool repeatedCenterSamples)
+    : data(data) {
+    if (!repeatedCenterSamples) return;
+    const int rx = int(data.center.x), rz = int(data.center.y);
+    CenterControls controls;
+    for (int dz = 0; dz < 3; ++dz)
+        for (int dx = 0; dx < 3; ++dx) {
+            const int i = dz * 3 + dx;
+            controls.height[i] = control(2 * rx + dx, 2 * rz + dz, false);
+            controls.relief[i] = control(2 * rx + dx, 2 * rz + dz, true);
+            const auto& region = data.at(rx + dx - 1, rz + dz - 1).region;
+            if (region.land_height_m >= SEA_LEVEL_Y)
+                controls.landMask |= 1u << i;
+            controls.cliffs |= region.hasFeature(FeatureMask::CLIFF) ||
+                               region.hasFeature(FeatureMask::RAVINE);
+        }
+    const auto axis = [&](int scale) {
+        return SoilGenerator::PeriodicAxis::of(scale, data.periodX());
+    };
+    controls.broad = axis(TerrainTuning::BroadScale);
+    controls.fine = axis(TerrainTuning::FineScale);
+    controls.jitter = axis(TerrainTuning::CoastJitterScale);
+    for (size_t i = 0; i < controls.coast.size(); ++i)
+        controls.coast[i] = axis(TerrainTuning::CoastWarp[i].scale);
+    for (size_t i = 0; i < controls.ridge.size(); ++i)
+        controls.ridge[i] = axis(TerrainTuning::RidgeOctaves[i].scale);
+    centerControls = controls;
+}
+
+// Hashed Perlin gradients stay constant throughout each octave's lattice cell.
+double TerrainSampler::gradientField(double x, double z, size_t octave,
+                                     uint32_t seed) const {
+    const int scale = TerrainTuning::RidgeOctaves[octave].scale;
+    const auto axis =
+        centerControls ? centerControls->ridge[octave]
+                       : SoilGenerator::PeriodicAxis::of(scale, data.periodX());
+    x /= axis.cell;
+    z /= scale;
+    const auto gx = int64_t(std::floor(x)), gz = int64_t(std::floor(z));
+    GradientCell local;
+    auto& cell = centerControls ? gradients[octave] : local;
+    if (cell.x != gx || cell.z != gz) {
+        cell.x = gx;
+        cell.z = gz;
+        for (int i = 0; i < 4; ++i) {
+            const double angle =
+                SoilGenerator::unit(axis.wrap(gx + i % 2), gz + i / 2, seed) *
+                6.283185307179586;
+            cell.directions[i] = {std::cos(angle), std::sin(angle)};
+        }
+    }
+    const auto dot = [&](int i) {
+        const auto [dx, dz] = cell.directions[i];
+        return dx * (x - (gx + i % 2)) + dz * (z - (gz + i / 2));
+    };
+    const auto fade = [](double t) {
+        return t * t * t * (t * (t * 6 - 15) + 10);
+    };
+    const double u = fade(x - gx), v = fade(z - gz);
+    const double value = std::lerp(std::lerp(dot(0), dot(1), u),
+                                   std::lerp(dot(2), dot(3), u), v);
+    return std::clamp(.5 + value * .7071, 0.0, 1.0);
 }
 
 bool TerrainNeighborhood::naturalShapes() const {
@@ -213,20 +251,32 @@ double TerrainSampler::coastDistance(int rx, int rz, double x, double z) const {
                   TerrainTuning::BlendWidth}));
     const bool ownerLand = data.at(rx, rz).region.land_height_m >= SEA_LEVEL_Y;
     bool uniform = true;
-    for (int dz = -1; dz <= 1 && uniform; ++dz)
-        for (int dx = -1; dx <= 1 && uniform; ++dx)
-            uniform = (data.at(rx + dx, rz + dz).region.land_height_m >=
-                       SEA_LEVEL_Y) == ownerLand;
+    const bool centered =
+        centerControls && rx == int(data.center.x) && rz == int(data.center.y);
+    if (centered) {
+        const auto mask = centerControls->landMask;
+        uniform = mask == 0 || mask == 0x1ff;
+    } else {
+        for (int dz = -1; dz <= 1 && uniform; ++dz)
+            for (int dx = -1; dx <= 1 && uniform; ++dx)
+                uniform = (data.at(rx + dx, rz + dz).region.land_height_m >=
+                           SEA_LEVEL_Y) == ownerLand;
+    }
     if (uniform)
         return ownerLand ? TerrainTuning::CoastCap : -TerrainTuning::CoastCap;
 
     const uint32_t seed = data.height_seed;
     const auto warp = [&](uint32_t salt) {
         double offset = 0;
-        for (const auto& octave : TerrainTuning::CoastWarp) {
+        for (size_t i = 0; i < TerrainTuning::CoastWarp.size(); ++i) {
+            const auto& octave = TerrainTuning::CoastWarp[i];
+            const auto axis = centerControls
+                                  ? centerControls->coast[i]
+                                  : SoilGenerator::PeriodicAxis::of(
+                                        octave.scale, data.periodX());
             offset += octave.amplitude *
                       (2 * SoilGenerator::field(x, z, octave.scale, seed ^ salt,
-                                                data.periodX()) -
+                                                axis) -
                        1);
             salt = salt * 0x9e3779b1u + 0x7f4au;
         }
@@ -244,17 +294,24 @@ double TerrainSampler::coastDistance(int rx, int rz, double x, double z) const {
         for (int dx = -1; dx <= 1; ++dx) {
             const int nx = rx + dx, nz = rz + dz;
             if (nz < 0 || nz >= data.height) continue;
-            if ((data.at(nx, nz).region.land_height_m >= SEA_LEVEL_Y) == land)
-                continue;
+            const bool neighborLand =
+                centered ? (centerControls->landMask &
+                            (1u << ((dz + 1) * 3 + dx + 1))) != 0
+                         : data.at(nx, nz).region.land_height_m >= SEA_LEVEL_Y;
+            if (neighborLand == land) continue;
             const double ax = std::max({nx * sx - qx, 0.0, qx - (nx + 1) * sx});
             const double az = std::max({nz * sz - qz, 0.0, qz - (nz + 1) * sz});
             distance = std::min(distance, std::hypot(ax, az));
         }
     // Jitter the signed value: it stays continuous across the boundary.
+    const auto jitter =
+        centerControls ? centerControls->jitter
+                       : SoilGenerator::PeriodicAxis::of(
+                             TerrainTuning::CoastJitterScale, data.periodX());
     return (land ? distance : -distance) +
            TerrainTuning::CoastJitter *
                (2 * SoilGenerator::field(x, z, TerrainTuning::CoastJitterScale,
-                                         seed ^ 0x3ad7u, data.periodX()) -
+                                         seed ^ 0x3ad7u, jitter) -
                 1);
 }
 
@@ -266,7 +323,8 @@ int TerrainSampler::tileSurface(int64_t x, int64_t z) const {
     return int(std::floor(shapeHeights(x, z).ground));
 }
 
-TerrainSampler::Heights TerrainSampler::heightsAt(double x, double z) const {
+TerrainSampler::Heights TerrainSampler::heightsAt(
+    double x, double z, std::optional<double> knownCoast) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     // X wraps around the world; Z clamps to its edges.
     const int period = data.periodX();
@@ -280,7 +338,16 @@ TerrainSampler::Heights TerrainSampler::heightsAt(double x, double z) const {
     const int gx = int(x / (sx / 2)), gz = int(z / (sz / 2));
     const double tx = smooth(x / (sx / 2) - gx);
     const double tz = smooth(z / (sz / 2) - gz);
+    const bool centered =
+        centerControls && rx == int(data.center.x) && rz == int(data.center.y);
     const auto interpolate = [&](bool amplitude) {
+        if (centered) {
+            const auto& grid =
+                amplitude ? centerControls->relief : centerControls->height;
+            const int i = (gz % 2) * 3 + gx % 2;
+            return std::lerp(std::lerp(grid[i], grid[i + 1], tx),
+                             std::lerp(grid[i + 3], grid[i + 4], tx), tz);
+        }
         return std::lerp(std::lerp(control(gx, gz, amplitude),
                                    control(gx + 1, gz, amplitude), tx),
                          std::lerp(control(gx, gz + 1, amplitude),
@@ -291,25 +358,33 @@ TerrainSampler::Heights TerrainSampler::heightsAt(double x, double z) const {
     double base = interpolate(false);
     const double elevation =
         std::max(0.0, base - double(HeightProfile::PlainsTopY));
-    base =
-        std::lerp(base, double(owner.land_height_m), cliffLift(rx, rz, x, z));
+    if (!centered || centerControls->cliffs)
+        base = std::lerp(base, double(owner.land_height_m),
+                         cliffLift(rx, rz, x, z));
+    const auto broadAxis = centerControls
+                               ? centerControls->broad
+                               : SoilGenerator::PeriodicAxis::of(
+                                     TerrainTuning::BroadScale, period);
+    const auto fineAxis =
+        centerControls
+            ? centerControls->fine
+            : SoilGenerator::PeriodicAxis::of(TerrainTuning::FineScale, period);
     const double broad = SoilGenerator::field(
-        x, z, TerrainTuning::BroadScale, data.height_seed ^ 0x1459u, period);
+        x, z, TerrainTuning::BroadScale, data.height_seed ^ 0x1459u, broadAxis);
     const double fine = SoilGenerator::field(
-        x, z, TerrainTuning::FineScale, data.height_seed ^ 0x43a1u, period);
+        x, z, TerrainTuning::FineScale, data.height_seed ^ 0x43a1u, fineAxis);
     double valleys = broad;
     if (elevation > 0) {
         // Ridged fBm: sharp crests where each octave crosses 0.5, wide valleys
         // between them. 1 on a crest, 0 deep in a valley.
         double ridge = 0;
         uint32_t salt = 0x6c2fu;
-        for (const auto& octave : TerrainTuning::RidgeOctaves) {
+        for (size_t i = 0; i < TerrainTuning::RidgeOctaves.size(); ++i) {
             const double crest =
                 1 -
-                std::abs(2 * gradientField(x, z, octave.scale,
-                                           data.height_seed ^ salt, period) -
+                std::abs(2 * gradientField(x, z, i, data.height_seed ^ salt) -
                          1);
-            ridge += octave.amplitude * crest * crest;
+            ridge += TerrainTuning::RidgeOctaves[i].amplitude * crest * crest;
             salt = salt * 0x9e3779b1u + 0x51edu;
         }
         valleys = std::lerp(broad, 1 - ridge,
@@ -320,7 +395,7 @@ TerrainSampler::Heights TerrainSampler::heightsAt(double x, double z) const {
         TerrainTuning::ReliefPerMetre * elevation * valleys;
     const double terrain = base - reduction;
 
-    const double coast = coastDistance(rx, rz, x, z);
+    const double coast = knownCoast ? *knownCoast : coastDistance(rx, rz, x, z);
     const double land =
         std::max(terrain, SEA_LEVEL_Y + 1 +
                               TerrainTuning::BeachRise *
@@ -370,7 +445,7 @@ bool TerrainSampler::belowSea(int x, int z) const {
     // The seabed branch stays below it. Only the blend needs full relief.
     if (coast <= -TerrainTuning::BlendWidth) return true;
     if (coast >= TerrainTuning::BlendWidth) return false;
-    return surface(x, z) < SEA_LEVEL_Y;
+    return heightsAt(x, z, coast).ground < SEA_LEVEL_Y;
 }
 
 TerrainSample TerrainSampler::sample(int64_t x, int64_t z) const {

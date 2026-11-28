@@ -655,6 +655,7 @@ class ChunkManager {
     uint64_t nextIdentity = 0;
     std::unordered_map<Vec2u, std::vector<RegionLayer>> regionLayers;
     std::unordered_map<Vec2u, SoilProfile> regionSoils;
+    std::unordered_map<Vec2u, int> regionCeilings;
     std::unordered_map<Vec2u, std::shared_ptr<const TerrainNeighborhood>>
         regionTerrain;
     std::shared_ptr<const FloraSpeciesTable> floraTable;

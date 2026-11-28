@@ -33,6 +33,7 @@
 #include "world/snow_cover.hpp"
 #include "world/sunlight_propagator.hpp"
 #include "world/surface_ice.hpp"
+#include "world_entry.hpp"
 #include "world/terrain_edit_tracker.hpp"
 #include "world/terrain_lod_manager.hpp"
 #include "world/thermal_source_tracker.hpp"
@@ -57,7 +58,7 @@ class GameplayState : public IGameState {
     GameplayState(
         Game& game, UIContext& context, std::shared_ptr<World> world,
         SaveSlot slot,
-        std::optional<std::vector<TreeLandmark>> landmarks = std::nullopt);
+        std::optional<WorldEntry> entry = std::nullopt);
     // Saves every resident region and world.json before workers stop.
     ~GameplayState() override;
 

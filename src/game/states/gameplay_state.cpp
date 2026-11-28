@@ -307,9 +307,31 @@ std::string describeShape(TileShape shape) {
 
 }  // namespace
 
+WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
+                             const WorldMeta& meta) {
+    WorldEntry result;
+    const TreeSpeciesTable species(assets);
+    result.landmarks =
+        placeTreeLandmarks(species, world, treeGenerationSeed(world));
+    result.ice = std::make_unique<surface_ice::Regional>(world);
+    result.ice->update(meta.worldDays);
+    if (!meta.camera) {
+        const Vec2u start = meta.startRegion;
+        const auto terrain = TerrainNeighborhood::capture(world, start, assets);
+        const TerrainSampler sampler(terrain);
+        constexpr int size = WorldWrap::RegionSize;
+        const int x = int(start.x) * size + size / 2;
+        const int z = int(start.y) * size + size / 2;
+        const int ground = sampler.tileSurface(x, z);
+        result.startSurface =
+            std::max(ground, sampler.water(x, z, ground).surfaceY);
+    }
+    return result;
+}
+
 GameplayState::GameplayState(Game& game, UIContext& context,
                              std::shared_ptr<World> world, SaveSlot saveSlot,
-                             std::optional<std::vector<TreeLandmark>> landmarks)
+                             std::optional<WorldEntry> entry)
     : slot(std::move(saveSlot)) {
     // name, stage, texture_handle
     u_texture_array.initTexture("u_texture_array", 0,
@@ -552,7 +574,8 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     mesher = std::make_unique<ChunkMesher>(*context.assets);
     chunkManager = std::make_unique<ChunkManager>(
         *generator, context.threadPool, mesher.get(), *this->world.get(),
-        context.assets, std::move(landmarks));
+        context.assets,
+        entry ? std::optional(std::move(entry->landmarks)) : std::nullopt);
     setupConstructionFixture();
     setupSnowFixture();
     setupIceFixture();
@@ -837,7 +860,8 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                                                    iceFixtureSite);
     iceSimulation = std::make_unique<surface_ice::Simulation>();
     iceCover = std::make_unique<surface_ice::IceCover>();
-    iceRegional = std::make_unique<surface_ice::Regional>(*this->world);
+    iceRegional = entry ? std::move(entry->ice)
+                        : std::make_unique<surface_ice::Regional>(*this->world);
     snowTerrain->setIceQuery(
         [this](TilePos pos) {
             const auto cell =
@@ -1060,10 +1084,12 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         float centerX = (float(initial.x) * regionTiles + regionTiles * 0.5f);
         float centerZ = (float(initial.y) * regionTiles + regionTiles * 0.5f);
 
-        float centerY =
-            chunkManager->generatedSurfaceY(static_cast<unsigned>(centerX),
-                                            static_cast<unsigned>(centerZ)) +
-            10.0f;
+        const int surface =
+            entry && entry->startSurface
+                ? *entry->startSurface
+                : chunkManager->generatedSurfaceY(unsigned(centerX),
+                                                  unsigned(centerZ), true);
+        float centerY = surface + 10.f;
         if (snow::polar::supported(*this->world)) {
             const snow::polar::Baselines stock(*this->world);
             const double depth =

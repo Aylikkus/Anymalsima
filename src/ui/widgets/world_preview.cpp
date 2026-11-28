@@ -2,8 +2,8 @@
 
 #include <bx/math.h>
 
-#include <bitset>
-#include <iostream>
+#include <array>
+#include <span>
 
 void WorldPreview::setWorld(const World* w) {
     world = w;
@@ -15,6 +15,8 @@ void WorldPreview::setWorld(const World* w) {
     zoom = 1.0f;
     wrapOffset();
     cacheDirty = true;
+    terrain_verts.clear();
+    river_verts.clear();
     if (!world) return;
 
     u_min_temp_c.setFloat(world->min_temp_c);
@@ -64,8 +66,9 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
         transform[12] = tx;   // translate X
         transform[13] = ty;   // translate Y
 
-        target.drawVertexBuffer(terrainMesh.get(), &preview_shader,
-                                std::move(u1), false, std::move(transform));
+        if (!terrain_verts.empty())
+            target.drawVertexBuffer(terrainMesh.get(), &preview_shader,
+                                    std::move(u1), false, std::move(transform));
 
         std::vector<ShaderProperty*> u2{&u_time, &u_zoom};
 
@@ -76,8 +79,10 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
         transform_r[5] = zoom;  // scale Y
         transform_r[12] = tx;   // translate X
         transform_r[13] = ty;   // translate Y
-        target.drawVertexBuffer(riverMesh.get(), &river_shader, std::move(u2),
-                                false, std::move(transform_r));
+        if (!river_verts.empty())
+            target.drawVertexBuffer(riverMesh.get(), &river_shader,
+                                    std::move(u2), false,
+                                    std::move(transform_r));
     }
 
     if (debugHighlight && hoveredRegion) {
@@ -232,7 +237,7 @@ void WorldPreview::wrapOffset() {
 }
 
 void WorldPreview::buildCache(RenderTarget& target) {
-    if (!world) return;
+    if (!world || world->previewWater.size() != world->regions.size()) return;
 
     const float scale = zoom;
 
@@ -248,166 +253,128 @@ void WorldPreview::buildCache(RenderTarget& target) {
     int w = world->width;
     int h = world->height;
 
-    int lodLevel;
+    const int step = zoom > 15.f   ? 1
+                     : zoom > 10.f ? 2
+                     : zoom > 5.f  ? 3
+                     : zoom > 3.5f ? 4
+                     : zoom > 2.f  ? 5
+                     : zoom > 1.f  ? 6
+                                   : 7;
+    const int cols = (w + step - 1) / step;
+    const int rows = (h + step - 1) / step;
+    const auto regionAt = [&](int x, int z) -> const Region& {
+        return world
+            ->regions[std::clamp(z, 0, h - 1) * w + WorldWrap::mod(x, w)];
+    };
+    const auto isWater = [&](int x, int z) {
+        const int x0 = (x % cols) * step;
+        const int z0 = std::min(z, rows - 1) * step;
+        int wet = 0;
+        const int x1 = std::min(x0 + step, w), z1 = std::min(z0 + step, h);
+        for (int row = z0; row < z1; ++row)
+            for (int col = x0; col < x1; ++col)
+                wet += world->previewWater[row * w + col];
+        return wet * 2 >= (x1 - x0) * (z1 - z0);
+    };
+    const auto polygon = [&](std::span<const Vec2> points, float imageX,
+                             bool water) {
+        const auto base = uint32_t(terrain_verts.size());
+        for (const auto& point : points) {
+            const int x = int(std::floor(point.x)),
+                      z = int(std::floor(point.y));
+            const auto& region = regionAt(x, z);
+            const float fx = point.x - x, fz = point.y - z;
+            const float diagonal = regionAt(x + 1, z + 1).height;
+            const float height =
+                fx > fz
+                    ? (1 - fx) * region.height +
+                          (fx - fz) * regionAt(x + 1, z).height + fz * diagonal
+                    : (1 - fz) * region.height +
+                          (fz - fx) * regionAt(x, z + 1).height + fx * diagonal;
+            const int biome = region.hasFeature(FeatureMask::ICE_SHEET) ? 250
+                              : region.hasFeature(FeatureMask::SEA_ICE) ? 220
+                              : region.hasFeature(FeatureMask::DESERT_DUNES)
+                                  ? 100
+                                  : 0;
+            const float temperature =
+                std::clamp((region.temperature_c - world->min_temp_c) /
+                               (world->max_temp_c - world->min_temp_c),
+                           0.f, 1.f);
+            const float worldX = point.x + imageX;
+            terrain_verts.emplace_back(
+                worldX, point.y, 0, worldX, point.y, biome / 255.f,
+                uint8_t(region.humidity * 255.f) / 255.f,
+                uint8_t(temperature * 255.f) / 255.f,
+                water ? std::min(height, .499f) : std::max(height, .5f));
+        }
+        for (uint32_t i = 1; i + 1 < points.size(); ++i)
+            terrain_indices.insert(terrain_indices.end(),
+                                   {base, base + i, base + i + 1});
+    };
 
-    if (zoom > 20.0f)
-        lodLevel = 0;
-    else if (zoom > 15.0f)
-        lodLevel = 1;
-    else if (zoom > 10.0f)
-        lodLevel = 2;
-    else if (zoom > 5.0f)
-        lodLevel = 3;
-    else if (zoom > 3.5f)
-        lodLevel = 4;
-    else if (zoom > 2.0f)
-        lodLevel = 5;
-    else if (zoom > 1.0f)
-        lodLevel = 6;
-    else
-        lodLevel = 7;
+    // March only cells intersecting the viewport, independently for each
+    // visible image of the cylindrical map. Match vertices at the X seam
+    // even when the selected grid step doesn't divide the world width.
+    const int firstZ = std::max(0, int(std::floor(viewT / step)));
+    const int endZ = std::min(rows, int(std::ceil(viewB / step)));
+    for (int image = int(std::floor(viewL / w));
+         image <= int(std::floor(viewR / w)); ++image) {
+        const float imageX = float(image) * w;
+        const int firstX =
+            std::max(0, int(std::floor((viewL - imageX) / step)));
+        const int endX =
+            std::min(cols, int(std::ceil((viewR - imageX) / step)));
+        if (endX <= firstX || endZ <= firstZ) continue;
+        const int pitch = endX - firstX + 1;
+        std::vector<uint8_t> water((endZ - firstZ + 1) * pitch);
+        for (int z = firstZ; z <= endZ; ++z)
+            for (int x = firstX; x <= endX; ++x)
+                water[(z - firstZ) * pitch + x - firstX] = isWater(x, z);
 
-    for (size_t layer = 0; layer < world->regionMeshes.size(); ++layer) {
-        const RegionMesh& mesh = world->regionMeshes[layer];
-
-        const float worldW = float(world->width);
-
-        int minCX = int(std::floor(viewL / mesh.chunk_size.x)) - 1;
-        int maxCX = int(std::floor(viewR / mesh.chunk_size.x)) + 1;
-
-        int minCY = int(viewT) / mesh.chunk_size.y;
-        int maxCY = int(viewB) / mesh.chunk_size.y;
-
-        minCY = std::max(0, minCY);
-        maxCY = std::min(mesh.chunks_y - 1, maxCY);
-
-        auto wrapChunkX = [&](int cx) {
-            int m = cx % mesh.chunks_x;
-            if (m < 0) m += mesh.chunks_x;
-            return m;
-        };
-
-        auto wrapXCoord = [&](int x) {
-            x %= w;
-            if (x < 0) x += w;
-            return x;
-        };
-
-        size_t approxChunkCount = (maxCX - minCX + 1) * (maxCY - minCY + 1);
-        terrain_verts.reserve(approxChunkCount * 256);
-        terrain_indices.reserve(approxChunkCount * 384);
-
-        for (int cy = minCY; cy <= maxCY; ++cy) {
-            for (int cx = minCX; cx <= maxCX; ++cx) {
-                int wrappedCX = wrapChunkX(cx);
-
-                int tileIndex = cx / mesh.chunks_x;
-                if (cx < 0 && cx % mesh.chunks_x) --tileIndex;
-                float offsetXWorld = float(tileIndex) * worldW;
-
-                const MeshChunk& chunk = mesh.getChunk(wrappedCX, cy);
-                const std::vector<TerrainVertex>* tris = nullptr;
-
-                switch (lodLevel) {
-                    case 0:
-                        tris = &chunk.lod0;
-                        break;
-                    case 1:
-                        tris = &chunk.lod1;
-                        break;
-                    case 2:
-                        tris = &chunk.lod2;
-                        break;
-                    case 3:
-                        tris = &chunk.lod3;
-                        break;
-                    case 4:
-                        tris = &chunk.lod4;
-                        break;
-                    case 5:
-                        tris = &chunk.lod5;
-                        break;
-                    case 6:
-                        tris = &chunk.lod6;
-                        break;
-                    case 7:
-                        tris = &chunk.lod7;
-                        break;
-                }
-
-                for (size_t t = 0; t + 11 < tris->size(); t += 12) {
-                    uint32_t baseIndex = (uint32_t)terrain_verts.size();
-
-                    // process 4 triangles (12 verts)
-                    for (int k = 0; k < 12; k += 3) {
-                        const auto& v0 = (*tris)[t + k + 0];
-                        const auto& v1 = (*tris)[t + k + 1];
-                        const auto& v2 = (*tris)[t + k + 2];
-
-                        float x0 = v0.x + offsetXWorld;
-                        float x1 = v1.x + offsetXWorld;
-                        float x2 = v2.x + offsetXWorld;
-
-                        terrain_verts.push_back({x0, v0.y, v0.z, x0, v0.y,
-                                                 v0.biome, v0.moisture,
-                                                 v0.temperature, v0.height});
-
-                        terrain_verts.push_back({x1, v1.y, v1.z, x1, v1.y,
-                                                 v1.biome, v1.moisture,
-                                                 v1.temperature, v1.height});
-
-                        terrain_verts.push_back({x2, v2.y, v2.z, x2, v2.y,
-                                                 v2.biome, v2.moisture,
-                                                 v2.temperature, v2.height});
+        for (int z = firstZ; z < endZ; ++z)
+            for (int x = firstX; x < endX; ++x) {
+                const int i = (z - firstZ) * pitch + x - firstX;
+                const std::array<bool, 4> wet{
+                    bool(water[i]), bool(water[i + 1]),
+                    bool(water[i + pitch + 1]), bool(water[i + pitch])};
+                const float x0 = float(x * step), z0 = float(z * step);
+                const float x1 = float(std::min((x + 1) * step, w));
+                const float z1 = float(std::min((z + 1) * step, h));
+                const std::array<Vec2, 4> corners{
+                    {{x0, z0}, {x1, z0}, {x1, z1}, {x0, z1}}};
+                const std::array<Vec2, 4> mids{{{(x0 + x1) / 2, z0},
+                                                {x1, (z0 + z1) / 2},
+                                                {(x0 + x1) / 2, z1},
+                                                {x0, (z0 + z1) / 2}}};
+                for (const bool fillWater : {true, false}) {
+                    const bool saddle = wet[0] == wet[2] && wet[1] == wet[3] &&
+                                        wet[0] != wet[1];
+                    std::array<Vec2, 6> points;
+                    size_t count = 0;
+                    for (int k = 0; k < 4; ++k) {
+                        if (fillWater && saddle) {
+                            if (wet[k]) {
+                                const std::array triangle{corners[k], mids[k],
+                                                          mids[(k + 3) % 4]};
+                                polygon(triangle, imageX, true);
+                            }
+                        } else {
+                            if (wet[k] == fillWater)
+                                points[count++] = corners[k];
+                            if (wet[k] != wet[(k + 1) % 4])
+                                points[count++] = mids[k];
+                        }
                     }
-
-                    terrain_indices.insert(
-                        terrain_indices.end(),
-                        {baseIndex + 0, baseIndex + 1, baseIndex + 2,
-                         baseIndex + 3, baseIndex + 4, baseIndex + 5,
-                         baseIndex + 6, baseIndex + 7, baseIndex + 8,
-                         baseIndex + 9, baseIndex + 10, baseIndex + 11});
-                }
-
-                // tail (remaining triangles)
-                for (size_t t = (tris->size() / 12) * 12; t + 2 < tris->size();
-                     t += 3) {
-                    uint32_t baseIndex = (uint32_t)terrain_verts.size();
-
-                    const auto& v0 = (*tris)[t + 0];
-                    const auto& v1 = (*tris)[t + 1];
-                    const auto& v2 = (*tris)[t + 2];
-
-                    float x0 = v0.x + offsetXWorld;
-                    float x1 = v1.x + offsetXWorld;
-                    float x2 = v2.x + offsetXWorld;
-
-                    terrain_verts.push_back({x0, v0.y, v0.z, x0, v0.y, v0.biome,
-                                             v0.moisture, v0.temperature,
-                                             v0.height});
-                    terrain_verts.push_back({x1, v1.y, v1.z, x1, v1.y, v1.biome,
-                                             v1.moisture, v1.temperature,
-                                             v1.height});
-                    terrain_verts.push_back({x2, v2.y, v2.z, x2, v2.y, v2.biome,
-                                             v2.moisture, v2.temperature,
-                                             v2.height});
-
-                    terrain_indices.push_back(baseIndex + 0);
-                    terrain_indices.push_back(baseIndex + 1);
-                    terrain_indices.push_back(baseIndex + 2);
+                    if (count >= 3)
+                        polygon(std::span(points).first(count), imageX,
+                                fillWater);
                 }
             }
-        }
     }
 
-    // how many horizontal repeats are visible
-    int repeatMin = int(std::floor(viewL / w)) - 1;
-    int repeatMax = int(std::floor(viewR / w)) + 1;
-
-    if (zoom > 4.0f) {
-        river_verts.resize(0);
-        river_indices.resize(0);
-
+    river_verts.clear();
+    river_indices.clear();
+    if (zoom > 4.0f && !world->riverMesh.chunks.empty()) {
         const RiverMesh& rm = world->riverMesh;
 
         int minCX = int(std::floor(viewL / rm.chunk_size.x)) - 1;

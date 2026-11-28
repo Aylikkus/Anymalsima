@@ -54,13 +54,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         generating = true;
         std::random_device rd;
         std::mt19937_64 gen((uint64_t(rd()) << 32) ^ rd());
-        auto gen_settigs = WorldGenSettings::fromSeed(gen());
-        // X wraps: 512 regions (65536 tiles) is a whole number of distant
-        // width here can be changed freely, it doesn't incur any errors
-        // terrain roots (16 regions), so LOD wraps exactly too.
-        gen_settigs.width = 512;
-        gen_settigs.height = 300;
-        world_gen.start(gen_settigs, context.assets);
+        auto settings = WorldGenSettings::fromSeed(gen());
+        world_gen.start(settings, context.assets);
     });
 
     auto choose_btn = ui_manager->createWidget(
@@ -159,6 +154,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         generate_btn->setText(_("GENERATE"));
         world = world_gen.takeResult();
         preview->setWorld(world.get());
+        if (!world) status->setText(_("This world could not be loaded"));
     });
 
     choose_btn->onClick.connect([this, preview]() {
@@ -168,14 +164,15 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         status->setText("");
         try {
             entering =
-                std::async(std::launch::async, [source = world.get(),
+                std::async(std::launch::async, [source = world,
                                                 assets = this->context.assets,
                                                 start = r.value()->coord]() {
-                    const TreeSpeciesTable species(*assets);
-                    auto landmarks = placeTreeLandmarks(
-                        species, *source, treeGenerationSeed(*source));
+                    WorldMeta meta;
+                    meta.startRegion = start;
+                    meta.worldDays = save_catalog::NewWorldStartDay;
+                    auto entry = prepareWorldEntry(*source, *assets, meta);
                     auto slot = save_catalog::create(*source, start);
-                    return PreparedWorld{std::move(slot), std::move(landmarks)};
+                    return PreparedWorld{std::move(slot), std::move(entry)};
                 });
             chooseButton->setText(_("Loading..."));
         } catch (const std::exception &e) {
@@ -199,10 +196,24 @@ void CreateWorldState::update(Game &game, float dt) {
         return;
     try {
         auto ready = entering.get();
+        const auto slot = ready.slot;
         game.changeState<GameplayState>(game, context, world,
                                         std::move(ready.slot),
-                                        std::move(ready.landmarks));
+                                        std::move(ready.entry));
         worldPreview->setWorld(nullptr);
+        world->previewWater.clear();
+        world->riverMesh.chunks.clear();
+        if (world->hydrology) {
+            try {
+                context.threadPool.detach_task(
+                    [slot, hydro = world->hydrology] {
+                        save_catalog::writeRiverProfiles(slot, *hydro);
+                    });
+            } catch (const std::exception &e) {
+                std::cerr << "Could not queue river profile cache: " << e.what()
+                          << '\n';
+            }
+        }
     } catch (const std::exception &e) {
         chooseButton->setText(_("CHOOSE"));
         status->setText(_("This world could not be loaded"));

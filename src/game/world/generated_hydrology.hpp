@@ -11,6 +11,7 @@
 #include <vector>
 
 #include "reservoirs.hpp"
+#include "serialization/binary_stream.hpp"
 #include "world.hpp"
 
 struct TerrainNeighborhood;
@@ -87,7 +88,10 @@ class GeneratedHydrology {
         bool carveRivers = true, bool naturalRivers = false,
         bool boundRivers = false, bool riverSediment = false,
         bool connectLakeOutlets = false, bool connectCoastalBasins = false,
-        bool oceanAcrossBasins = false);
+        bool oceanAcrossBasins = false,
+        std::vector<uint16_t>* previewLakeCoverage = nullptr,
+        ByteView riverProfiles = {});
+    Bytes encodeRiverProfiles(int generatorVersion) const;
 
     uint32_t candidateBody(int region) const;
     // Wet tiles per region from the refined lake footprints, the same masks
@@ -105,6 +109,8 @@ class GeneratedHydrology {
     Lake lake(uint32_t id) const;
     int ceiling(int region) const;
     WaterSurface waterAt(int x, int z, int groundY = -1) const;
+    // Exact query for scattered points such as landmark candidates.
+    bool wetAtPoint(int x, int z) const;
     bool needsRefinement(int x0, int z0, int x1, int z1) const;
     int waterCeilingAt(int x, int z) const;
     WaterSurface certifiedSeaAt(int x, int z) const;
@@ -194,20 +200,38 @@ class GeneratedHydrology {
     bool buildBasins(const std::function<bool()>& cancelled);
     bool buildRiverBeds(const World& world,
                         const std::function<bool()>& cancelled);
+    bool restoreRiverProfiles(ByteView bytes, int generatorVersion);
     bool buildReaches(const std::function<bool()>& cancelled,
                       bool naturalRivers, bool connectLakeOutlets);
-    WaterSurface standingWaterAt(int x, int z, int groundY,
-                                 bool probeOutlet = false) const;
+    enum class OceanQuery { Footprint, Outlet, Point };
+    WaterSurface standingWaterAt(
+        int x, int z, int groundY,
+        OceanQuery query = OceanQuery::Footprint) const;
     bool oceanConnectedAt(int region, Vec2i tile) const;
     struct Span {
         Vec2i from, to;  // unwrapped shortest image for this span
-        int level0, level1;
-        int depth0, depth1;
-        float radius0, radius1;
         uint32_t reach;
+        int16_t level0, level1;
+        uint8_t depth0, depth1;
+        uint8_t radiusQ0, radiusQ1;  // quarter metres
+
+        Span() = default;
+        Span(Vec2i from, Vec2i to, int level0, int level1, int depth0,
+             int depth1, float radius0, float radius1, uint32_t reach)
+            : from(from),
+              to(to),
+              reach(reach),
+              level0(int16_t(level0)),
+              level1(int16_t(level1)),
+              depth0(uint8_t(depth0)),
+              depth1(uint8_t(depth1)),
+              radiusQ0(uint8_t(radius0 * 4)),
+              radiusQ1(uint8_t(radius1 * 4)) {}
+        float radius0() const { return .25f * radiusQ0; }
+        float radius1() const { return .25f * radiusQ1; }
     };
     int bankTop(int x, int z) const;
-    void indexSpan(Span span);
+    void indexSpan(uint32_t index);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
     std::vector<Reach> reaches;
     std::vector<Span> spans;
@@ -217,14 +241,20 @@ class GeneratedHydrology {
     static constexpr int RiverBucket = 16;
     std::unordered_map<uint64_t, std::vector<uint32_t>> riverIndex;
 
+    bool prepareLakes(const std::function<bool()>& cancelled,
+                      std::vector<uint16_t>* coverage, bool forRivers);
     void retainOutletLake(uint32_t body);
     void buildLakeInflow(const Reach& reach);
     std::vector<LakeInflow> lakeInflows;
     std::unordered_map<uint64_t, size_t> lakeInflowTiles;
-    Footprint refineCoastalBasin(const Basin& basin) const;
-    Footprint refineLake(uint32_t body) const;
+    Footprint refineCoastalBasin(const Basin& basin,
+                                 const std::function<bool()>& cancelled) const;
+    Footprint refineLake(uint32_t body,
+                         const std::function<bool()>& cancelled = {}) const;
     Footprint refineOcean(int region, int level) const;
-    Footprint surveyConnectedOcean(int region, int level) const;
+    Footprint surveyConnectedOcean(int region, int level,
+                                   std::optional<Vec2i> point = {}) const;
+    bool surveyedOceanAt(int region, Vec2i tile) const;
     uint64_t oceanKey(int region, int level) const;
     static constexpr uint64_t ConnectedOcean = uint64_t{1} << 63;
     struct OceanMembership {
@@ -233,6 +263,8 @@ class GeneratedHydrology {
     mutable std::mutex oceanSurveyMutex;
     mutable int oceanSurveyLevel = -1;
     mutable std::unordered_map<int, OceanMembership> oceanMembership;
+    enum class DeepOcean : uint8_t { Unknown, Wet, Dry };
+    mutable std::vector<DeepOcean> deepOceanMembership;
     const std::vector<int16_t>& seaThresholds() const;
     mutable std::once_flag seaThresholdsOnce;
     mutable std::vector<int16_t> oceanThreshold;
@@ -258,7 +290,13 @@ class GeneratedHydrology {
     };
     mutable std::unordered_map<uint32_t, ReachLakeMask> reachLakeMasks;
     mutable size_t reachLakeMaskBytes = 0;
-    static constexpr size_t ReachLakeMaskBudget = 32u << 20;
+    // Wet paths proven inside each river outlet's local survey window.
+    mutable std::unordered_map<int, Mask> reachOceanPaths;
+    // Temporary full footprints for bounded reuse while publishing reaches.
+    std::unordered_map<uint32_t, std::shared_ptr<const Footprint>>
+        preparedLakes;
+    static constexpr size_t ReachLakeMaskBudget = 96u << 20;
+    static constexpr size_t PreparedLakeBudget = 64u << 20;
 
     // Outlet lakes are surveyed at world creation. Retain their exact masks
     // within a fixed budget so a distant river and its receiver can arrive

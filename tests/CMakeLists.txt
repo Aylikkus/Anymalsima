@@ -696,6 +696,8 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_reservoir_river_budget
              hydrology_basin_outlets_and_wrap
              hydrology_saved_baseline_matches_new_chunk
+             hydrology_generated_river_profile_cache
+             hydrology_parallel_lake_preview_matches_lazy_footprints
              hydrology_lod_fallback_refines_visible_water
              hydrology_wrapped_river_profiles_and_meshes
              hydrology_natural_reach_profiles_and_coastal_preview

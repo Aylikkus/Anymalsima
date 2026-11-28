@@ -15,8 +15,8 @@
 #include "widgets/text.hpp"
 #include "widgets/text_box.hpp"
 #include "world/save/save_catalog.hpp"
-#include "world/tree_generator.hpp"
 #include "world/world_generation_task.hpp"
+#include "world_entry.hpp"
 
 class WorldPreview;
 
@@ -32,7 +32,7 @@ class CreateWorldState : public IGameState {
    private:
     struct PreparedWorld {
         SaveSlot slot;
-        std::vector<TreeLandmark> landmarks;
+        WorldEntry entry;
     };
     UIContext& context;
     TextButton* chooseButton = nullptr;

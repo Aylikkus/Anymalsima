@@ -1,9 +1,9 @@
 #include "world_generation_task.hpp"
 
-void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets)
-{
-    if (worker.joinable())
-    {
+#include <iostream>
+
+void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets) {
+    if (worker.joinable()) {
         cancel = true;
         worker.join();
     }
@@ -17,55 +17,43 @@ void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets)
     }
 
     worker = std::thread([this, settings, assets]() {
-        WorldGenerator gen;
+        try {
+            WorldGenerator gen;
+            auto localResult = gen.generate(settings, assets, [this]() {
+                return cancel.load(std::memory_order_relaxed);
+            });
+            if (cancel.load(std::memory_order_relaxed)) return;
 
-        auto localResult = gen.generate(settings, assets, [this]() {
-            return cancel.load(std::memory_order_relaxed);
-        });
-
-        if (cancel.load(std::memory_order_relaxed))
-            return;
-
-        {
-            std::lock_guard lock(mtx);
-            result = std::make_unique<World>(std::move(localResult));
+            if (!localResult.regions.empty()) {
+                std::lock_guard lock(mtx);
+                result = std::make_unique<World>(std::move(localResult));
+            }
+        } catch (const std::exception& error) {
+            std::cerr << "World generation failed: " << error.what() << '\n';
         }
 
         finished.store(true, std::memory_order_release);
     });
 }
 
-WorldGenTask::~WorldGenTask()
-{
+WorldGenTask::~WorldGenTask() {
     cancel = true;
     if (worker.joinable()) worker.join();
 }
 
-bool WorldGenTask::isFinished() const
-{
-    return finished;
-}
+bool WorldGenTask::isFinished() const { return finished; }
 
-float WorldGenTask::getProgress() const
-{
-    return progress;
-}
+float WorldGenTask::getProgress() const { return progress; }
 
-void WorldGenTask::update()
-{
-    if (finished.exchange(false))
-    {
+void WorldGenTask::update() {
+    if (finished.exchange(false)) {
         onFinished.emit();
     }
 }
 
-void WorldGenTask::cancelTask()
-{
-    cancel = true;
-}
+void WorldGenTask::cancelTask() { cancel = true; }
 
-std::unique_ptr<World> WorldGenTask::takeResult()
-{
+std::unique_ptr<World> WorldGenTask::takeResult() {
     std::lock_guard lock(mtx);
     return std::move(result);
 }

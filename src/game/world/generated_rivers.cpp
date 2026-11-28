@@ -50,7 +50,7 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     for (uint32_t i : *candidates) {
         const auto& span = spans[i];
         const auto p = project(x, z, span.from, span.to, width * Side);
-        const float radius = std::lerp(span.radius0, span.radius1, p.t);
+        const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
         if (p.distance > radius + BankWidth) continue;
         // Wet channel cores take precedence over another channel's bank.
         const float priority =
@@ -180,8 +180,8 @@ bool GeneratedHydrology::hasChannel(
                                     continue;
                                 if (project(cx, cz, s.from, s.to, width * Side)
                                         .distance <=
-                                    std::max(s.radius0, s.radius1) + BankWidth +
-                                        half)
+                                    std::max(s.radius0(), s.radius1()) +
+                                        BankWidth + half)
                                     return true;
                             }
             rx = ex;
@@ -205,30 +205,37 @@ int GeneratedHydrology::channelFloorLevel(int x, int z, int radius) const {
                     const auto& span = spans[id];
                     const auto p = project(x - .5, z - .5, span.from, span.to,
                                            width * Side);
-                    if (p.distance <= std::max(span.radius0, span.radius1) +
+                    if (p.distance <= std::max(span.radius0(), span.radius1()) +
                                           (radius - .5f) * 1.414214f)
-                        level = std::min(level, span.level1);
+                        level = std::min(level, int(span.level1));
                 }
     return level <= WORLD_HEIGHT_Y ? level : -1;
 }
 
-void GeneratedHydrology::indexSpan(Span span) {
+void GeneratedHydrology::indexSpan(uint32_t id) {
+    const auto& span = spans[id];
     const int pad =
-        int(std::ceil(std::max(span.radius0, span.radius1) + BankWidth));
+        int(std::ceil(std::max(span.radius0(), span.radius1()) + BankWidth));
     const int x0 = std::min(span.from.x, span.to.x) - pad;
     const int z0 = std::max(0, std::min(span.from.y, span.to.y) - pad);
     const int x1 = std::max(span.from.x, span.to.x) + pad;
     const int z1 =
         std::min(height * Side - 1, std::max(span.from.y, span.to.y) + pad);
-    const auto id = uint32_t(spans.size());
-    spans.push_back(span);
+    const int period = periodX();
+    const auto wrap = [period](int x) {
+        if (x < 0) return x + period;
+        if (x >= period) return x - period;
+        return x;
+    };
     for (int z = z0; z <= z1; z += RiverBucket - z % RiverBucket)
         for (int x = x0; x <= x1;
-             x += RiverBucket - WorldWrap::mod(x, RiverBucket)) {
-            const int wx = int(WorldWrap::mod(x, width * Side));
-            riverIndex[bucketKey(wx / RiverBucket, z / RiverBucket)].push_back(
-                id);
-            auto& top = riverCeilings[regionAt(wx, z)];
+             x += RiverBucket - WorldWrap::mod(x, RiverBucket))
+            riverIndex[bucketKey(wrap(x) / RiverBucket, z / RiverBucket)]
+                .push_back(id);
+
+    for (int z = z0; z <= z1; z += Side - z % Side)
+        for (int x = x0; x <= x1; x += Side - WorldWrap::mod(x, Side)) {
+            auto& top = riverCeilings[regionAt(wrap(x), z)];
             top = std::max(top, span.level0 - 1);
         }
 }
@@ -374,15 +381,10 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
             const auto& target = profile[end];
             const int tx =
                 a.tile.x + WorldWrap::delta(target.tile.x, a.tile.x, period);
-            indexSpan({a.tile,
-                       {tx, target.tile.y},
-                       a.level,
-                       target.level,
-                       a.depth,
-                       target.depth,
-                       a.radius,
-                       target.radius,
-                       reach.id});
+            spans.emplace_back(a.tile, Vec2i{tx, target.tile.y}, a.level,
+                               target.level, a.depth, target.depth, a.radius,
+                               target.radius, reach.id);
+            indexSpan(uint32_t(spans.size() - 1));
             if (a.level - target.level >= MinFallDrop)
                 reach.falls.push_back(
                     {a.tile, target.tile, a.level, target.level, 2 * b.radius});
@@ -392,7 +394,17 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         reaches.push_back(std::move(reach));
     };
 
-    TerrainNeighborhood data;
+    struct GroundSamples {
+        explicit GroundSamples(TerrainNeighborhood data)
+            : data(std::move(data)), sampler(this->data, true) {
+            heights.fill(-1);
+        }
+        TerrainNeighborhood data;
+        TerrainSampler sampler;
+        std::array<int16_t, Area> heights;
+    };
+    std::unordered_map<int, GroundSamples> terrainCache;
+    GroundSamples* active = nullptr;
     int lastRegion = -1;
     for (size_t route : order) {
         if (cancelled && cancelled()) return false;
@@ -477,14 +489,23 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 if (!profile.empty() && tile == profile.back().tile) continue;
                 const int region = regionAt(tile.x, tile.y);
                 if (lastRegion != region) {
-                    data = terrain(region);
+                    auto it = terrainCache.find(region);
+                    if (it == terrainCache.end()) {
+                        if (terrainCache.size() == 64) terrainCache.clear();
+                        it = terrainCache.try_emplace(region, terrain(region))
+                                 .first;
+                    }
+                    active = &it->second;
                     lastRegion = region;
                 }
-                const int ground = int(
-                    std::floor(TerrainSampler(data).surface(tile.x, tile.y)));
+                auto& ground =
+                    active->heights[tile.y % Side * Side + tile.x % Side];
+                if (ground < 0)
+                    ground = int16_t(
+                        std::floor(active->sampler.surface(tile.x, tile.y)));
                 const auto channel = riverAt(tile.x, tile.y);
                 const auto standing =
-                    standingWaterAt(tile.x, tile.y, ground, true);
+                    standingWaterAt(tile.x, tile.y, ground, OceanQuery::Outlet);
                 const bool lake = connectLakeOutlets && standing.body > Sea;
                 // At a lake shore the standing body owns the connection,
                 // including tiles shared with an already indexed inlet.
@@ -575,16 +596,20 @@ void GeneratedHydrology::buildLakeInflow(const Reach& reach) {
     const auto mouth = reach.outlet;
     const auto channel = riverAt(mouth.x, mouth.y);
     if (!channel || channel->water.reach != reach.id) return;
-    const auto wet = footprint((uint64_t(reach.receiver) << 1) | 1);
-    if (wet->ocean) return;
+    const auto compact = reachLakeMasks.find(reach.receiver);
+    const auto wet = compact == reachLakeMasks.end()
+                         ? footprint((uint64_t(reach.receiver) << 1) | 1)
+                         : nullptr;
+    if (wet ? wet->ocean : compact->second.ocean) return;
+    const auto& masks = wet ? wet->masks : compact->second.masks;
     constexpr size_t Budget = 256;
     std::unordered_map<int, TerrainNeighborhood> neighborhoods;
     std::unordered_map<uint64_t, int> floors;
     const auto floor = [&](Vec2i p) {
         const int region = regionAt(p.x, p.y);
         if (region < 0) return WORLD_HEIGHT_Y;
-        const auto mask = wet->masks.find(region);
-        if (mask == wet->masks.end() ||
+        const auto mask = masks.find(region);
+        if (mask == masks.end() ||
             !mask->second.test(p.y % Side * Side + p.x % Side))
             return WORLD_HEIGHT_Y;
         const auto key = bucketKey(p.x, p.y);
@@ -635,5 +660,248 @@ void GeneratedHydrology::buildLakeInflow(const Reach& reach) {
             }
         }
         if (!descended) break;
+    }
+}
+
+Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
+    BinaryWriter out;
+    out.write(int32_t(generatorVersion));
+    const auto point = [&](Vec2i tile) {
+        out.write(int32_t(tile.x));
+        out.write(int32_t(tile.y));
+    };
+    out.writeVarint(reaches.size());
+    for (const auto& reach : reaches) {
+        out.write(reach.id);
+        point(reach.spring.tile);
+        out.write(int32_t(reach.spring.rockY));
+        out.write(uint32_t(reach.spring.unitsPerStep));
+        out.write(uint8_t(reach.end));
+        point(reach.outlet);
+        out.write(reach.receiver);
+        out.write(bool(reach.lakeSource));
+        if (reach.lakeSource) {
+            out.write(reach.lakeSource->body);
+            point(reach.lakeSource->tile);
+        }
+        out.writeVarint(reach.falls.size());
+        for (const auto& fall : reach.falls) {
+            point(fall.lip);
+            point(fall.landing);
+            out.write(int32_t(fall.lipY));
+            out.write(int32_t(fall.landingY));
+            out.write(fall.width);
+        }
+    }
+    // Spans in one reach share their endpoints. Encode deltas and carry
+    // the previous endpoint's elevation, depth, and width forward.
+    constexpr uint8_t NewChain = 254, LongDelta = 255;
+    const auto profile = [&](int level, int depth, uint8_t radius) {
+        out.write(uint16_t(level | ((depth - 1) << 11)));
+        out.write(radius);
+    };
+    out.writeVarint(spans.size());
+    const Span* previous = nullptr;
+    for (const auto& span : spans) {
+        if (!previous || span.reach != previous->reach ||
+            span.from.y != previous->to.y ||
+            span.from.x != WorldWrap::mod(previous->to.x, periodX()) ||
+            span.level0 != previous->level1 ||
+            span.depth0 != previous->depth1 ||
+            span.radiusQ0 != previous->radiusQ1) {
+            out.write(NewChain);
+            point(span.from);
+            out.write(span.reach);
+            profile(span.level0, span.depth0, span.radiusQ0);
+        }
+        const int dx = span.to.x - span.from.x;
+        const int dz = span.to.y - span.from.y;
+        if (std::abs(dx) <= 7 && std::abs(dz) <= 7) {
+            out.write(uint8_t((dz + 7) * 15 + dx + 7));
+        } else {
+            out.write(LongDelta);
+            point({dx, dz});
+        }
+        profile(span.level1, span.depth1, span.radiusQ1);
+        previous = &span;
+    }
+    out.writeVarint(lakeInflows.size());
+    for (const auto& inlet : lakeInflows) {
+        out.write(inlet.body);
+        point(inlet.mouth);
+        const auto& channel = inlet.channel;
+        out.write(int16_t(channel.water.surfaceY));
+        out.write(channel.water.reach);
+        out.write(channel.water.flow.x);
+        out.write(channel.water.flow.y);
+        out.write(channel.water.topFill);
+        out.write(channel.water.riverDepth);
+        out.write(int16_t(channel.bedY));
+        out.write(channel.distance);
+        out.write(channel.radius);
+    }
+    std::vector<std::pair<uint64_t, size_t>> tiles(lakeInflowTiles.begin(),
+                                                   lakeInflowTiles.end());
+    std::sort(tiles.begin(), tiles.end());
+    out.writeVarint(tiles.size());
+    for (const auto& [tile, inlet] : tiles) {
+        out.write(tile);
+        out.writeVarint(inlet);
+    }
+    return out.take();
+}
+
+bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
+                                              int generatorVersion) {
+    try {
+        BinaryReader in(bytes);
+        if (in.read<int32_t>() != generatorVersion) return false;
+        const auto check = [](bool valid) {
+            if (!valid) throw SerializationError("invalid river profile cache");
+        };
+        const auto count = [&](size_t recordBytes) {
+            const auto size = in.readVarint();
+            check(size <= in.remaining() / recordBytes);
+            return size_t(size);
+        };
+        const auto inWorld = [&](Vec2i p) {
+            return p.x >= 0 && p.x < periodX() && p.y >= 0 &&
+                   p.y < height * Side;
+        };
+        const auto point = [&](bool canonical = true) {
+            const Vec2i p{in.read<int32_t>(), in.read<int32_t>()};
+            if (canonical) check(inWorld(p));
+            return p;
+        };
+        const auto validLevel = [](int level) {
+            return level > 0 && level <= WORLD_HEIGHT_Y;
+        };
+
+        std::unordered_set<uint32_t> ids;
+        std::vector<Reach> loadedReaches(count(35));
+        for (auto& reach : loadedReaches) {
+            reach.id = in.read<uint32_t>();
+            reach.spring.tile = point();
+            reach.spring.rockY = in.read<int32_t>();
+            reach.spring.unitsPerStep = in.read<uint32_t>();
+            reach.end = RiverEnd(in.read<uint8_t>());
+            reach.outlet = point();
+            reach.receiver = in.read<uint32_t>();
+            check(reach.id &&
+                  unsigned(reach.end) <= unsigned(RiverEnd::ClosedBasin));
+            check(reach.spring.rockY >= 0 &&
+                  reach.spring.rockY < WORLD_HEIGHT_Y &&
+                  reach.spring.unitsPerStep <= SpringUnits);
+            if (reach.end == RiverEnd::Lake)
+                check(basins.contains(reach.receiver));
+            if (reach.end == RiverEnd::Confluence)
+                check(ids.contains(reach.receiver));
+            check(ids.insert(reach.id).second);
+            if (in.read<bool>()) {
+                reach.lakeSource = LakeOutlet{in.read<uint32_t>(), point()};
+                check(basins.contains(reach.lakeSource->body));
+            }
+            reach.falls.resize(count(28));
+            for (auto& fall : reach.falls) {
+                fall = {point(), point(), in.read<int32_t>(),
+                        in.read<int32_t>(), in.read<float>()};
+                check(validLevel(fall.lipY) && validLevel(fall.landingY) &&
+                      fall.lipY > fall.landingY && fall.width > 0 &&
+                      fall.width <= 14.f);
+            }
+        }
+        constexpr uint8_t NewChain = 254, LongDelta = 255;
+        struct Profile {
+            int level, depth;
+            float radius;
+        };
+        const auto profile = [&] {
+            const auto packed = in.read<uint16_t>();
+            const auto radius = in.read<uint8_t>();
+            const int level = packed & 2047;
+            check(validLevel(level) && radius >= 5 && radius <= 28);
+            return Profile{level, (packed >> 11) + 1, radius * .25f};
+        };
+        std::vector<Span> loadedSpans;
+        const auto spanCount = count(4);
+        loadedSpans.reserve(spanCount);
+        Vec2i from{};
+        Profile start{};
+        uint32_t reach = 0;
+        for (size_t i = 0; i < spanCount; ++i) {
+            auto delta = in.read<uint8_t>();
+            if (delta == NewChain) {
+                from = point();
+                reach = in.read<uint32_t>();
+                check(ids.contains(reach));
+                start = profile();
+                delta = in.read<uint8_t>();
+            }
+            check(reach && (delta < 225 || delta == LongDelta));
+            const auto offset = delta == LongDelta ? point(false)
+                                                   : Vec2i{int(delta % 15) - 7,
+                                                           int(delta / 15) - 7};
+            check((offset.x || offset.y) &&
+                  std::abs(int64_t(offset.x)) <= RiverBucket &&
+                  std::abs(int64_t(offset.y)) <= RiverBucket);
+            const Vec2i to{from.x + offset.x, from.y + offset.y};
+            check(to.y >= 0 && to.y < height * Side);
+            const auto end = profile();
+            loadedSpans.emplace_back(from, to, start.level, end.level,
+                                     start.depth, end.depth, start.radius,
+                                     end.radius, reach);
+            from = {int(WorldWrap::mod(to.x, periodX())), to.y};
+            start = end;
+        }
+        std::vector<LakeInflow> loadedInflows(count(38));
+        for (auto& inlet : loadedInflows) {
+            inlet.body = in.read<uint32_t>();
+            inlet.mouth = point();
+            auto& channel = inlet.channel;
+            channel.water = {in.read<int16_t>(),
+                             0,
+                             in.read<uint32_t>(),
+                             {in.read<float>(), in.read<float>()}};
+            channel.water.topFill = in.read<uint8_t>();
+            channel.water.riverDepth = in.read<uint8_t>();
+            channel.bedY = in.read<int16_t>();
+            channel.distance = in.read<float>();
+            channel.radius = in.read<float>();
+            check(basins.contains(inlet.body) &&
+                  ids.contains(channel.water.reach) &&
+                  validLevel(channel.water.surfaceY) && channel.water.topFill &&
+                  channel.water.riverDepth <= MaxRiverDepth &&
+                  std::abs(channel.water.flow.x) <= 1 &&
+                  std::abs(channel.water.flow.y) <= 1 && channel.bedY >= 0 &&
+                  channel.bedY < channel.water.surfaceY &&
+                  channel.distance >= 0 && channel.distance <= 10.f &&
+                  channel.radius >= 1.25f && channel.radius <= 7.f);
+        }
+        std::unordered_map<uint64_t, size_t> loadedTiles;
+        const auto tiles = count(9);
+        loadedTiles.reserve(tiles);
+        for (size_t i = 0; i < tiles; ++i) {
+            const auto key = in.read<uint64_t>();
+            const auto id = in.readVarint();
+            check(uint32_t(key) < unsigned(periodX()) &&
+                  key >> 32 < unsigned(height * Side) &&
+                  id < loadedInflows.size());
+            check(loadedTiles.emplace(key, size_t(id)).second);
+        }
+        check(in.atEnd());
+        reaches = std::move(loadedReaches);
+        lakeInflows = std::move(loadedInflows);
+        lakeInflowTiles = std::move(loadedTiles);
+        spans = std::move(loadedSpans);
+        for (uint32_t i = 0; i < spans.size(); ++i) indexSpan(i);
+        for (const auto& reach : reaches)
+            if (!reach.lakeSource)
+                springRock.emplace(
+                    bucketKey(reach.spring.tile.x, reach.spring.tile.y),
+                    reach.spring.rockY);
+        return true;
+    } catch (const SerializationError&) {
+        // A missing or obsolete cache can always be reconstructed from RIVR.
+        return false;
     }
 }

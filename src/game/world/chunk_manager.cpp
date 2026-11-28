@@ -444,33 +444,41 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
         regionSoils[region->coord] =
             SoilGenerator::select(*region, *soilAssets, soilSeed);
     const uint64_t column = (uint64_t{coord.x} << 32) | coord.z;
-    // The surface ceiling blends across region borders
-    // (TerrainSampler::surface), so the top bound is the highest ceiling of
-    // the region and its neighbours.
-    int ceiling = TerrainTuning::surfaceCeiling(region->land_height_m);
-    if (!terrainWorld.regions.empty()) {
-        const auto wrapX = wrap();
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int64_t z = int64_t(region->coord.y) + dz;
-                int64_t x = int64_t(region->coord.x) + dx;
-                if (z < 0 || z >= terrainWorld.height) continue;
-                if (wrapX.enabled())
-                    x = wrapX.wrapRegion(x);
-                else if (x < 0 || x >= terrainWorld.width)
-                    continue;
-                ceiling = std::max(
-                    ceiling,
-                    TerrainTuning::surfaceCeiling(
-                        terrainWorld.regions[size_t(z) * terrainWorld.width + x]
-                            .land_height_m));
+    if (!columnTopY.contains(column)) {
+        auto [it, inserted] = regionCeilings.try_emplace(region->coord);
+        if (inserted) {
+            // The surface ceiling blends across region borders
+            // (TerrainSampler::surface), so the top bound is the highest
+            // ceiling of the region and its neighbours.
+            int ceiling = TerrainTuning::surfaceCeiling(region->land_height_m);
+            if (!terrainWorld.regions.empty()) {
+                const auto wrapX = wrap();
+                for (int dz = -1; dz <= 1; ++dz)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        const int64_t z = int64_t(region->coord.y) + dz;
+                        int64_t x = int64_t(region->coord.x) + dx;
+                        if (z < 0 || z >= terrainWorld.height) continue;
+                        if (wrapX.enabled())
+                            x = wrapX.wrapRegion(x);
+                        else if (x < 0 || x >= terrainWorld.width)
+                            continue;
+                        ceiling = std::max(
+                            ceiling,
+                            TerrainTuning::surfaceCeiling(
+                                terrainWorld
+                                    .regions[size_t(z) * terrainWorld.width + x]
+                                    .land_height_m));
+                    }
             }
+            if (terrainWorld.hydrology)
+                ceiling =
+                    std::max(ceiling, terrainWorld.hydrology->ceiling(
+                                          region->coord.y * terrainWorld.width +
+                                          region->coord.x));
+            it->second = ceiling;
+        }
+        columnTopY.emplace(column, it->second);
     }
-    if (terrainWorld.hydrology)
-        ceiling = std::max(ceiling, terrainWorld.hydrology->ceiling(
-                                        region->coord.y * terrainWorld.width +
-                                        region->coord.x));
-    columnTopY.try_emplace(column, ceiling);
     ++columnInputs[column].registrations;
     ++regionRegistrations[region->coord];
 }
@@ -1006,6 +1014,7 @@ void ChunkManager::unregister(const ChunkCoord& coord) {
             regionTerrain.erase(rc);
             regionLayers.erase(rc);
             regionSoils.erase(rc);
+            regionCeilings.erase(rc);
             releaseTreeSets();
         }
         const uint64_t column = (uint64_t{coord.x} << 32) | coord.z;

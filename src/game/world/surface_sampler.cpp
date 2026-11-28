@@ -38,7 +38,7 @@ TerrainSampler& SurfaceSampler::samplerFor(int x, int z) {
     const uint64_t key = regionKey(x, z);
     if (auto it = samplers.find(key); it != samplers.end()) return *it->second;
     const auto& data = input(x, z);
-    auto value = std::make_unique<TerrainSampler>(data.terrain);
+    auto value = std::make_unique<TerrainSampler>(data.terrain, true);
     return *samplers.emplace(key, std::move(value)).first->second;
 }
 
@@ -90,22 +90,27 @@ float SurfaceSampler::regionalIceTop(int x, int z) {
         const float target = feature ? 0.f
                                      : surface_ice::seasonalTargetAt(
                                            world, *snow->iceTargets, x, z);
-        if (feature || target >= .01) {
-            const int ground = feature ? height(x, z) : -1;
-            const auto water = feature ? generatedWater(x, z, ground)
-                                       : projectedWater(x, z, false);
-            const bool sea = !water.reach && water.body &&
-                             water.body <= GeneratedHydrology::Sea;
-            if (feature) {
-                const auto* edit = editAt(x, z);
-                if (water.wet() && water.topTile() > ground &&
+        if (feature) {
+            const auto* edit = editAt(x, z);
+            const auto* hydro = world.hydrology.get();
+            if (!edit && hydro && hydro->certifiedSeaAt(x, z).wet()) {
+                top = float(WaterSurface::SeaBoundary);
+            } else {
+                // A dry feature region has no surface ice to project.
+                const bool needsHeight = !hydro || hydro->riverAt(x, z);
+                const auto water =
+                    generatedWater(x, z, needsHeight ? height(x, z) : -1);
+                if (water.wet() && water.topTile() > height(x, z) &&
                     (!edit ||
                      !edit->suppresses(x % Chunk::SIZE_X, water.topTile(),
                                        z % Chunk::SIZE_Z)))
                     top = float(water.topTile() + 1);
-            } else if (water.wet() && (!sea || target >= .75)) {
-                top = water.height();
             }
+        } else if (target >= .01f) {
+            const auto water = projectedWater(x, z, false);
+            const bool sea = !water.reach && water.body &&
+                             water.body <= GeneratedHydrology::Sea;
+            if (water.wet() && (!sea || target >= .75f)) top = water.height();
         }
     }
     if (regionalIceTops.size() >= 65536) regionalIceTops.clear();

@@ -121,6 +121,11 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
             for (int rx = 0; rx < world.width; ++rx) {
                 const Region& region =
                     world.regions[size_t(rz) * world.width + rx];
+                const double density = r.site.density.sample(
+                    SoilGenerator::unit(rx, rz, s ^ 0x31u));
+                if (SoilGenerator::unit(rx, rz, s ^ 0x32u) >=
+                    density * regionArea)
+                    continue;
                 if (!world.hydrology && region.land_height_m < SEA_LEVEL_Y)
                     continue;
                 if (!r.site.vegetation.empty() &&
@@ -133,11 +138,6 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
                                      return SoilGenerator::allowed(rule,
                                                                    region);
                                  }))
-                    continue;
-                const double density = r.site.density.sample(
-                    SoilGenerator::unit(rx, rz, s ^ 0x31u));
-                if (SoilGenerator::unit(rx, rz, s ^ 0x32u) >=
-                    density * regionArea)
                     continue;
                 // Away from the region's edges, so its own terrain
                 // neighbourhood covers the whole tree.
@@ -152,9 +152,6 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
                     int64_t(rz) * RegionTiles +
                     int64_t(margin + SoilGenerator::unit(rx, rz, s ^ 0x34u) *
                                          (RegionTiles - 2 * margin));
-                if (world.hydrology &&
-                    world.hydrology->waterAt(site.x, site.z).wet())
-                    continue;
                 site.hash = hash32(SoilGenerator::unit(rx, rz, s ^ 0x35u));
                 site.spacing = r.species.spacing_m.sample(
                     SoilGenerator::unit(rx, rz, s ^ 0x36u));
@@ -166,17 +163,47 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
         return a.hash != b.hash ? a.hash < b.hash
                                 : std::tie(a.x, a.z) < std::tie(b.x, b.z);
     });
+    if (sites.empty()) return {};
+    double cellSize = 1.;
+    for (const auto& site : sites) cellSize = std::max(cellSize, site.spacing);
     const int64_t period = world.wrap().tiles;
+    // Give the cylindrical grid equal columns so that neighboring sites
+    // across the seam are still at most one bucket apart.
+    const int columns = std::max(1, int(period / cellSize));
+    const double columnWidth = double(period) / columns;
+    const auto key = [](int x, int z) {
+        return (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
+    };
+    std::unordered_map<uint64_t, std::vector<size_t>> buckets;
     std::vector<TreeLandmark> kept;
     for (const auto& site : sites) {
-        const bool crowded =
-            std::any_of(kept.begin(), kept.end(), [&](const TreeLandmark& k) {
-                const double dx = double(WorldWrap::delta(site.x, k.x, period));
-                const double dz = double(site.z - k.z);
-                const double gap = std::max(site.spacing, k.spacing);
-                return dx * dx + dz * dz < gap * gap;
-            });
-        if (!crowded) kept.push_back(site);
+        const int cx = std::min(columns - 1, int(site.x / columnWidth));
+        const int cz = int(site.z / cellSize);
+        bool crowded = false;
+        for (int dz = -1; dz <= 1 && !crowded; ++dz)
+            for (int dx = -1; dx <= 1 && !crowded; ++dx) {
+                const auto bucket = buckets.find(
+                    key(int(WorldWrap::mod(cx + dx, columns)), cz + dz));
+                if (bucket == buckets.end()) continue;
+                crowded = std::any_of(
+                    bucket->second.begin(), bucket->second.end(),
+                    [&](size_t i) {
+                        const auto& other = kept[i];
+                        const double x =
+                            double(WorldWrap::delta(site.x, other.x, period));
+                        const double z = double(site.z - other.z);
+                        const double gap =
+                            std::max(site.spacing, other.spacing);
+                        return x * x + z * z < gap * gap;
+                    });
+            }
+        if (crowded) continue;
+        // Only a candidate that wins its spacing check needs an exact water
+        // survey. A rejected landmark cannot affect any later candidate.
+        if (world.hydrology && world.hydrology->wetAtPoint(site.x, site.z))
+            continue;
+        buckets[key(cx, cz)].push_back(kept.size());
+        kept.push_back(site);
     }
     return kept;
 }

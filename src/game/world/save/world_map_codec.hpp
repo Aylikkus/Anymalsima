@@ -7,7 +7,7 @@
 //   "GENS" v1: WorldGenSettings
 //   "RGNS" v1: u32 width, u32 height, then every Region field in row order
 //   "RIVR" v1: river polylines (path, preview mesh, bounds)
-// regionMeshes/riverMesh are preview-only and are not stored; a decoded
+// previewWater/riverMesh are preview-only and are not stored; a decoded
 // world leaves them empty.
 namespace world_map_codec {
 

@@ -185,7 +185,7 @@ class SoilGenerator {
             return {double(periodX) / double(cells), cells};
         }
         int64_t wrap(int64_t index) const {
-            if (!cells) return index;
+            if (!cells || (index >= 0 && index < cells)) return index;
             const int64_t r = index % cells;
             return r < 0 ? r + cells : r;
         }
@@ -193,7 +193,10 @@ class SoilGenerator {
     // Smooth value noise in [0, 1]; periodic in X when periodX > 0.
     static double field(double x, double z, int scale, uint32_t seed,
                         int periodX = 0) {
-        const auto axis = PeriodicAxis::of(scale, periodX);
+        return field(x, z, scale, seed, PeriodicAxis::of(scale, periodX));
+    }
+    static double field(double x, double z, int scale, uint32_t seed,
+                        PeriodicAxis axis) {
         const double ux = double(x) / axis.cell;
         const auto gx = static_cast<int64_t>(std::floor(ux));
         const auto gz = static_cast<int64_t>(std::floor(double(z) / scale));

@@ -27,7 +27,10 @@ class SnowSettlement;
 //     world.json      WorldMeta
 //     world_map.dat   world_map_codec
 //     regions/        region_file per region
+//     river_profiles.dat   Optional cache derived from the world map.
 namespace save_catalog {
+
+inline constexpr double NewWorldStartDay = 8.0 / 24.0;
 
 inline const std::filesystem::path DefaultRoot = "saves";
 
@@ -42,6 +45,8 @@ void writeReservoirs(const SaveSlot& slot, const Reservoirs& reservoirs);
 void readSnow(const SaveSlot& slot, snow::SnowSettlement& snow);
 void writeSnow(const SaveSlot& slot, const snow::SnowSettlement& snow);
 void writeWorldMap(const SaveSlot& slot, const World& world);
+// The map must already be on disk and correspond to this hydrology.
+void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro);
 // Loads the world map. Throws on missing or corrupt data.
 std::unique_ptr<World> readWorldMap(const SaveSlot& slot);
 // terrain_edits.dat: empty when the file does not exist yet. Throws on

@@ -14,11 +14,17 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                                IAssets *assets,
                                std::function<bool()> shouldCancel) {
     World &world = tempWorld;
+    workers = std::make_unique<BS::thread_pool<>>(
+        std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
 
     generateHeight(settings, shouldCancel);
+    if (shouldCancel()) return {};
     generateHumidity(settings, shouldCancel);
+    if (shouldCancel()) return {};
     generateTemperature(settings, shouldCancel);
+    if (shouldCancel()) return {};
     generateRivers(settings, shouldCancel);
+    if (shouldCancel()) return {};
     generateFeatures(settings, assets, shouldCancel);
 
     if (shouldCancel()) return {};
@@ -26,21 +32,27 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // New worlds opt into the current surface rule through world.json. Loaded
     // worlds keep the generator recorded in their save.
     world.generatorVersion = WorldMeta::GeneratorVersion;
-    world.hydrology = GeneratedHydrology::build(world, shouldCancel, true, true,
-                                                true, true, true, true, true);
+    std::vector<uint16_t> lakeCoverage;
+    world.hydrology =
+        GeneratedHydrology::build(world, shouldCancel, true, true, true, true,
+                                  true, true, true, &lakeCoverage);
     if (!world.hydrology) return {};
-    lakeCoverage = world.hydrology->refinedLakeCoverage(shouldCancel);
     if (lakeCoverage.empty()) return {};
     // Candidate basins often refine to a smaller lake or none at all. Label
     // the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
-    for (int i = 0; i < int(world.regions.size()); ++i) {
-        if (lakeCoverage[i] >= RegionArea / 8 &&
-            world.hydrology->candidateBody(i) != GeneratedHydrology::Sea)
-            world.regions[i].addFeature(FeatureMask::LAKE);
-    }
-    buildRegionMeshes(shouldCancel);
-
+    world.previewWater.resize(world.regions.size());
+    parallelRows(0, world.height, shouldCancel, [&](int z) {
+        for (int x = 0; x < world.width; ++x) {
+            const int i = z * world.width + x;
+            const bool sea =
+                world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
+            if (!sea && lakeCoverage[i] >= RegionArea / 8)
+                world.regions[i].addFeature(FeatureMask::LAKE);
+            world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
+        }
+    });
+    if (shouldCancel()) return {};
     return std::move(world);
 }
 
@@ -52,27 +64,18 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
 
     world.regions.resize(settings.width * settings.height);
 
-    std::queue<int> waterQ;
+    const PerlinNoise noise(settings.height_seed);
 
-    PerlinNoise noise(settings.height_seed);
-
-    for (unsigned int y = 0; y < settings.height; ++y) {
-        for (unsigned int x = 0; x < settings.width; ++x) {
-            if (shouldCancel()) {
-                tempWorld = World();
-                return;
-            }
+    parallelRows(0, settings.height, shouldCancel, [&](int y) {
+        for (int x = 0; x < settings.width; ++x) {
             Region &r = world.regions[y * settings.width + x];
-            r.coord = {x, y};
+            r.coord = {unsigned(x), unsigned(y)};
 
             float h = noise.getHeight(x, y, settings.width, settings.height);
 
             r.height = h;
 
-            if (h < 0.5f) {
-                waterQ.push(y * settings.width + x);
-                r.water_distance = 0;
-            }
+            if (h < 0.5f) r.water_distance = 0;
 
             float waterLevel = 0.5f;
             float gap = 0.005f;
@@ -115,13 +118,18 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
 
             r.features = FeatureMask::None;
         }
-    }
+    });
+    if (shouldCancel()) return;
 
-    computeDistanceToWater(world, waterQ);
+    std::queue<int> waterQ;
+    for (int i = 0; i < int(world.regions.size()); ++i)
+        if (world.regions[i].water_distance == 0) waterQ.push(i);
+    computeDistanceToWater(world, waterQ, shouldCancel);
 }
 
-void WorldGenerator::computeDistanceToWater(World &world,
-                                            std::queue<int> &waterQ) {
+void WorldGenerator::computeDistanceToWater(
+    World &world, std::queue<int> &waterQ,
+    const std::function<bool()> &shouldCancel) {
     int w = world.width;
     int h = world.height;
 
@@ -129,7 +137,7 @@ void WorldGenerator::computeDistanceToWater(World &world,
     const int dx[4] = {1, -1, 0, 0};
     const int dy[4] = {0, 0, 1, -1};
 
-    while (!waterQ.empty()) {
+    while (!waterQ.empty() && !shouldCancel()) {
         int cur = waterQ.front();
         waterQ.pop();
 
@@ -164,7 +172,7 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
     if (w <= 0 || h <= 0 || world.regions.size() != static_cast<size_t>(w * h))
         return;
 
-    PerlinNoise noise(settings.humidity_seed);
+    const PerlinNoise noise(settings.humidity_seed);
 
     auto wrapX = [w](int x) -> int {
         x %= w;
@@ -190,13 +198,8 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
     const float maxDist = 256.0f;
 
     // 1) Базовая влажность: шум + близость к воде
-    for (int y = 0; y < h; ++y) {
+    parallelRows(0, h, shouldCancel, [&](int y) {
         for (int x = 0; x < w; ++x) {
-            if (shouldCancel()) {
-                tempWorld = World();
-                return;
-            }
-
             Region &r = world.regions[y * w + x];
 
             const float nx = static_cast<float>(x) / 120.0f;
@@ -217,19 +220,15 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
             // Если клетка сама вода — она всегда влажная.
             r.humidity = std::max(r.humidity, heightToWaterMoisture(r.height));
         }
-    }
+    });
+    if (shouldCancel()) return;
 
     // 2) Перенос влаги по ветру
     // Идём против ветра, ищем источник влаги, и постепенно ослабляем поток.
     const int MAX_STEPS = 128;
 
-    for (int y = 0; y < h; ++y) {
+    parallelRows(0, h, shouldCancel, [&](int y) {
         for (int x = 0; x < w; ++x) {
-            if (shouldCancel()) {
-                tempWorld = World();
-                return;
-            }
-
             float moisture = 0.0f;
             float shadow = 1.0f;
 
@@ -266,6 +265,8 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                 else
                     shadow *= 0.97f;
 
+                if (moisture == 0.0f) continue;
+
                 // dot product: насколько направление луча совпадает с ветром
                 float dx = static_cast<float>(x) - fx;
                 if (dx > w * 0.5f) dx -= w;
@@ -289,20 +290,16 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                     moisture * influence * 0.55f;
             }
         }
-    }
+    });
+    if (shouldCancel()) return;
 
     // 3) Диффузия от воды во все стороны
     // Это делает прибрежные зоны влажными даже если ветер туда не дует.
     for (int pass = 0; pass < 10; ++pass) {
         std::vector<float> temp(w * h, 0.0f);
 
-        for (int y = 0; y < h; ++y) {
+        parallelRows(0, h, shouldCancel, [&](int y) {
             for (int x = 0; x < w; ++x) {
-                if (shouldCancel()) {
-                    tempWorld = World();
-                    return;
-                }
-
                 const int xm1 = wrapX(x - 1);
                 const int xp1 = wrapX(x + 1);
 
@@ -325,22 +322,22 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                                       ? (sum / weight)
                                       : world.regions[y * w + x].humidity;
             }
-        }
+        });
+        if (shouldCancel()) return;
 
-        for (int i = 0; i < w * h; ++i) world.regions[i].humidity = temp[i];
+        parallelRows(0, h, shouldCancel, [&](int y) {
+            for (int i = y * w; i < (y + 1) * w; ++i)
+                world.regions[i].humidity = temp[i];
+        });
+        if (shouldCancel()) return;
     }
 
     // 4) Ещё немного сгладить, чтобы не было "пятен"
     {
         std::vector<float> temp(w * h, 0.0f);
 
-        for (int y = 1; y < h - 1; ++y) {
+        parallelRows(1, h - 1, shouldCancel, [&](int y) {
             for (int x = 0; x < w; ++x) {
-                if (shouldCancel()) {
-                    tempWorld = World();
-                    return;
-                }
-
                 const int xm1 = wrapX(x - 1);
                 const int xp1 = wrapX(x + 1);
 
@@ -352,18 +349,15 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
 
                 temp[y * w + x] = sum / 5.0f;
             }
-        }
+        });
+        if (shouldCancel()) return;
 
-        for (int y = 1; y < h - 1; ++y) {
+        parallelRows(1, h - 1, shouldCancel, [&](int y) {
             for (int x = 0; x < w; ++x) {
-                if (shouldCancel()) {
-                    tempWorld = World();
-                    return;
-                }
-
                 world.regions[y * w + x].humidity = temp[y * w + x];
             }
-        }
+        });
+        if (shouldCancel()) return;
     }
 
     // 5) Нормализация
@@ -418,7 +412,7 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
     // ========================
     // 1. FLOW DIRECTION
     // ========================
-    for (int y = 0; y < h; ++y) {
+    parallelRows(0, h, shouldCancel, [&](int y) {
         for (int x = 0; x < w; ++x) {
             int i = y * w + x;
             Region &r = world.regions[i];
@@ -454,7 +448,8 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
 
             order[i] = i;
         }
-    }
+    });
+    if (shouldCancel()) return;
 
     // ========================
     // 2. SORT (high → low)
@@ -866,7 +861,10 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             chunk.vertices.push_back(c);
         }
 
-        world.rivers.push_back(river);
+        // The visible copy is indexed by riverMesh. Only the path and bounds
+        // are inputs to saves and detailed hydrology.
+        std::vector<RiverVertex>().swap(river.mesh);
+        world.rivers.push_back(std::move(river));
     }
 
     for (auto &chunk : world.riverMesh.chunks) {
@@ -900,15 +898,10 @@ void WorldGenerator::generateTemperature(const WorldGenSettings &settings,
 
     if (w <= 0 || h <= 0) return;
 
-    PerlinNoise noise(settings.temperature_seed);
+    const PerlinNoise noise(settings.temperature_seed);
 
-    for (int y = 0; y < h; ++y) {
+    parallelRows(0, h, shouldCancel, [&](int y) {
         for (int x = 0; x < w; ++x) {
-            if (shouldCancel()) {
-                tempWorld = World();
-                return;
-            }
-
             Region &r = world.regions[y * w + x];
 
             // --- 1. широта ---
@@ -933,7 +926,8 @@ void WorldGenerator::generateTemperature(const WorldGenSettings &settings,
 
             r.temperature = temp;
         }
-    }
+    });
+    if (shouldCancel()) return;
 
     // --- нормализация ---
     float minT = std::numeric_limits<float>::max();
@@ -979,21 +973,19 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
     if (w <= 0 || h <= 0) return;
 
-    PerlinNoise noise(settings.feature_seed);
+    const PerlinNoise noise(settings.feature_seed);
     std::mt19937 gen(settings.feature_seed);
     std::uniform_real_distribution<float> dis(0.0f, 1.0f);
 
-    LayersGenerator lg(settings, assets);
+    // Keep the existing row-major random stream independent of scheduling.
+    std::vector<float> volcanoes(world.regions.size());
+    for (auto &volcano : volcanoes) volcano = dis(gen);
 
     auto idx = [&w](int x, int y) { return y * w + x; };
 
-    for (int y = 0; y < h; ++y) {
+    parallelRows(0, h, shouldCancel, [&](int y) {
+        LayersGenerator lg(settings, assets);
         for (int x = 0; x < w; ++x) {
-            if (shouldCancel()) {
-                tempWorld = World();
-                return;
-            }
-
             Region &r = world.regions[idx(x, y)];
 
             // =========================
@@ -1067,24 +1059,15 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.addFeature(FeatureMask::MANGROVE);
             }
 
-            // --- DESERT DUNES
-            float sx = x + settings.feature_seed * 13.37f;
-            float sy = y + settings.feature_seed * 7.91f;
-
-            // ── крупные пустынные регионы (мягче и крупнее) ──
-            float nx_big = sx / 320.0f;
-            float ny_big = sy / 320.0f;
-
-            float desertRegion = noise.fbm(nx_big, ny_big, w, h);
-            if (desertRegion < 0.0f) desertRegion = 0.0f;
-            if (desertRegion > 1.0f) desertRegion = 1.0f;
-
-            // ── финал (ослаблены все условия) ──
-            if (r.temperature_c >= 18.0f && r.humidity < 0.3f &&
-                (r.land == LandType::PLAINS || r.land == LandType::HILLS) &&
-                desertRegion > 0.35f) {
-                r.addFeature(FeatureMask::DESERT_DUNES);
-                r.vegetation = VegetationType::NONE;
+            // --- DESERT DUNES ---
+            if (r.temperature_c >= 18.f && r.humidity < .3f &&
+                (r.land == LandType::PLAINS || r.land == LandType::HILLS)) {
+                const float sx = x + settings.feature_seed * 13.37f;
+                const float sy = y + settings.feature_seed * 7.91f;
+                if (noise.fbm(sx / 320.f, sy / 320.f, w, h) > .35f) {
+                    r.addFeature(FeatureMask::DESERT_DUNES);
+                    r.vegetation = VegetationType::NONE;
+                }
             }
 
             // --- SALT FLATS ---
@@ -1124,7 +1107,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             // --- VOLCANO ---
 
-            float volcano = dis(gen);
+            float volcano = volcanoes[idx(x, y)];
 
             if (r.crust == CrustType::CONTINENTAL && volcano > 0.98f) {
                 r.addFeature(FeatureMask::VOLCANO);
@@ -1189,7 +1172,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 continue;
             }
 
-            std::vector<RegionLayer> layers = lg.get(r, 20);
+            constexpr int SurveyDepth = 20;
+            if (LayersGenerator::maxAquiferSaturation(r, SurveyDepth) <= .25f)
+                continue;
+            const auto layers = lg.get(r, SurveyDepth);
 
             bool shouldHaveOasis = false;
             bool shouldHaveSwamp = false;
@@ -1214,448 +1200,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.addFeature(FeatureMask::MARSH);
             }
         }
-    }
-}
-
-void WorldGenerator::buildRegionMeshes(std::function<bool()> shouldCancel) {
-    World &world = tempWorld;
-    const int w = world.width;
-    const int h = world.height;
-
-    world.regionMeshes.clear();
-    world.regionMeshes.resize(static_cast<int>(LayerType::COUNT));
-
-    // ─────────────────────────────────────────────
-    // Marching Squares lookup table
-    // Each cell corner: TL=8, TR=4, BR=2, BL=1
-    // 16 cases → list of edge pairs (each edge = two Vec2 endpoints)
-    // Edges are on the unit cell [0,1]x[0,1]
-    // ─────────────────────────────────────────────
-    //
-    //  TL---top---TR
-    //  |           |
-    // left       right
-    //  |           |
-    //  BL--bottom--BR
-    //
-    // midpoints: top=(0.5,0), right=(1,0.5), bottom=(0.5,1), left=(0,0.5)
-
-    struct Edge {
-        Vec2 a, b;
-    };
-
-    // msEdges[config] = list of edges (0, 2 or 4 endpoints)
-    // We store them as flat pairs: {a0,b0, a1,b1, ...}
-    const Vec2 TOP = {0.5f, 0.0f};
-    const Vec2 RIGHT = {1.0f, 0.5f};
-    const Vec2 BOTTOM = {0.5f, 1.0f};
-    const Vec2 LEFT = {0.0f, 0.5f};
-
-    // 16 marching-squares cases, each gives 0, 1, or 2 edges
-    // Winding: edges go so that "inside" (filled) is to the left
-    const std::array<std::vector<Edge>, 16> msEdges = {{
-        {},                              // 0000 – nothing
-        {{LEFT, BOTTOM}},                // 0001 – BL only
-        {{BOTTOM, RIGHT}},               // 0010 – BR only
-        {{LEFT, RIGHT}},                 // 0011 – bottom row
-        {{RIGHT, TOP}},                  // 0100 – TR only
-        {{LEFT, TOP}, {BOTTOM, RIGHT}},  // 0101 – saddle (alt)
-        {{BOTTOM, TOP}},                 // 0110 – right col
-        {{LEFT, TOP}},                   // 0111 – all except TL
-        {{TOP, LEFT}},                   // 1000 – TL only
-        {{TOP, BOTTOM}},                 // 1001 – left col
-        {{TOP, RIGHT}, {BOTTOM, LEFT}},  // 1010 – saddle (alt)
-        {{TOP, RIGHT}},                  // 1011 – all except TR
-        {{RIGHT, LEFT}},                 // 1100 – top row
-        {{RIGHT, BOTTOM}},               // 1101 – all except BR
-        {{BOTTOM, LEFT}},                // 1110 – all except BL
-        {},                              // 1111 – fully inside, no edge
-    }};
-
-    // ─────────────────────────────────────────────
-    // Helper: Douglas-Peucker polyline simplification
-    // Used to build LOD1 / LOD2 from LOD0 contours
-    // ─────────────────────────────────────────────
-    std::function<void(const std::vector<Vec2> &, float, std::vector<Vec2> &)>
-        douglasPeucker = [&](const std::vector<Vec2> &pts, float eps,
-                             std::vector<Vec2> &out) {
-            if (pts.size() < 2) {
-                out = pts;
-                return;
-            }
-
-            // Find point with max distance from line pts.front()–pts.back()
-            float maxDist = 0.0f;
-            size_t maxIdx = 0;
-
-            Vec2 p1 = pts.front(), p2 = pts.back();
-            float dx = p2.x - p1.x, dy = p2.y - p1.y;
-            float len = std::sqrt(dx * dx + dy * dy);
-
-            for (size_t i = 1; i + 1 < pts.size(); ++i) {
-                float d;
-                if (len < 1e-6f) {
-                    float ex = pts[i].x - p1.x, ey = pts[i].y - p1.y;
-                    d = std::sqrt(ex * ex + ey * ey);
-                } else {
-                    // Perpendicular distance
-                    d = std::abs((pts[i].x - p1.x) * dy -
-                                 (pts[i].y - p1.y) * dx) /
-                        len;
-                }
-                if (d > maxDist) {
-                    maxDist = d;
-                    maxIdx = i;
-                }
-            }
-
-            if (maxDist > eps) {
-                std::vector<Vec2> left(pts.begin(), pts.begin() + maxIdx + 1);
-                std::vector<Vec2> right(pts.begin() + maxIdx, pts.end());
-                std::vector<Vec2> l2, r2;
-                douglasPeucker(left, eps, l2);
-                douglasPeucker(right, eps, r2);
-                out = l2;
-                out.insert(out.end(), r2.begin() + 1, r2.end());
-            } else {
-                out = {pts.front(), pts.back()};
-            }
-        };
-
-    // ─────────────────────────────────────────────
-    // MAIN LOOP: one pass per layer
-    // ─────────────────────────────────────────────
-    for (int ly = 0; ly < static_cast<int>(LayerType::COUNT); ++ly) {
-        if (shouldCancel()) return;
-
-        LayerType layer = static_cast<LayerType>(ly);
-        RegionMesh mesh;
-
-        // ── Step 1: scalar field grid (padded) ──
-        // Instead of binary, store the actual height value per cell.
-        // The isosurface threshold is the boundary value for each layer.
-        const int gw = w + 2;
-        const int gh = h + 2;
-        std::vector<uint8_t> grid(gw * gh, 0);
-
-        auto sample = [&](int x, int y) -> uint8_t {
-            x = (x % w + w) % w;          // wrap X
-            y = std::clamp(y, 0, h - 1);  // no Y wrap
-            // The sea keeps its regional outline. Lakes follow the refined
-            // footprint, so a candidate that never fills stays dry.
-            const int i = y * w + x;
-            constexpr int Half =
-                WorldWrap::RegionSize * WorldWrap::RegionSize / 2;
-            const bool water =
-                world.hydrology->candidateBody(i) == GeneratedHydrology::Sea ||
-                (size_t(i) < lakeCoverage.size() && lakeCoverage[i] >= Half);
-            return layer == LayerType::WATER ? water : !water;
-        };
-
-        for (int gy = 0; gy < gh; ++gy) {
-            for (int gx = 0; gx < gw; ++gx) {
-                int wx = gx - 1;
-                int wy = gy - 1;
-
-                grid[gy * gw + gx] = sample(wx, wy);
-            }
-        }
-
-        mesh.chunks_x = (w + mesh.chunk_size.x - 1) / mesh.chunk_size.x;
-        mesh.chunks_y = (h + mesh.chunk_size.y - 1) / mesh.chunk_size.y;
-
-        mesh.chunks.resize(mesh.chunks_x * mesh.chunks_y);
-
-        for (int cy = 0; cy < mesh.chunks_y; ++cy) {
-            for (int cx = 0; cx < mesh.chunks_x; ++cx) {
-                MeshChunk &c = mesh.getChunk(cx, cy);
-
-                float x = cx * mesh.chunk_size.x;
-                float y = cy * mesh.chunk_size.y;
-                float w = mesh.chunk_size.x;
-                float h = mesh.chunk_size.y;
-
-                c.bounds = {x, y, w, h};
-            }
-        }
-
-        auto emitTri = [&](Vec2 a, Vec2 b, Vec2 c, int lod) {
-            Vec2 center{(a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f};
-
-            int cx = int(center.x) / mesh.chunk_size.x;
-            int cy = int(center.y) / mesh.chunk_size.y;
-
-            auto wrapCX = [&](int x) -> int {
-                x %= mesh.chunks_x;
-                if (x < 0) x += mesh.chunks_x;
-                return x;
-            };
-
-            cx = wrapCX(cx);
-
-            if (cx < 0 || cy < 0 || cx >= mesh.chunks_x || cy >= mesh.chunks_y)
-                return;
-
-            auto &chunk = mesh.getChunk(cx, cy);
-            std::vector<TerrainVertex> *buf;
-
-            if (lod == 0)
-                buf = &chunk.lod0;
-            else if (lod == 1)
-                buf = &chunk.lod1;
-            else if (lod == 2)
-                buf = &chunk.lod2;
-            else if (lod == 3)
-                buf = &chunk.lod3;
-            else if (lod == 4)
-                buf = &chunk.lod4;
-            else if (lod == 5)
-                buf = &chunk.lod5;
-            else if (lod == 6)
-                buf = &chunk.lod6;
-            else
-                buf = &chunk.lod7;
-
-            for (const auto p : {a, b, c}) {
-                const int sx = int(WorldWrap::mod(int(std::floor(p.x)), w));
-                const int sy = std::clamp(int(std::floor(p.y)), 0, h - 1);
-                const float height = sampleHeight(p);
-
-                const Region &r = world.regions[sy * w + sx];
-                auto f = encodeFeatures(r);
-
-                TerrainVertex v;
-                v.x = p.x;
-                v.y = p.y;
-                v.z = 0.0f;
-
-                v.biome = f.biome / 255.0f;
-                v.moisture = f.moisture / 255.0f;
-                v.temperature = f.temperature / 255.0f;
-                // The preview shader uses 0.5 to select its water palette.
-                v.height = layer == LayerType::WATER ? std::min(height, .499f)
-                                                     : std::max(height, .5f);
-
-                buf->push_back(v);
-            }
-        };
-
-        auto fanTriangulateEmit = [&](const std::vector<Vec2> &poly,
-                                      int lod = 0) {
-            if (poly.size() < 3) return;
-
-            for (size_t i = 1; i + 1 < poly.size(); ++i) {
-                emitTri(poly[0], poly[i], poly[i + 1], lod);
-            }
-        };
-
-        // ── Step 2: Marching Squares with interpolated midpoints ──
-        std::vector<Edge> rawEdges;
-        rawEdges.reserve(w * h / 4);
-
-        // Interpolate crossing point between two field values along a unit
-        // edge. Returns t in [0,1] where the zero crossing is.
-        auto lerpT = [](float va, float vb) -> float {
-            if (std::abs(vb - va) < 1e-6f) return 0.5f;
-            // crossing at va + t*(vb-va) = 0  →  t = -va / (vb-va)
-            float t = -va / (vb - va);
-            return std::clamp(t, 0.0f, 1.0f);
-        };
-
-        for (int gy = 0; gy < gh - 1; ++gy) {
-            for (int gx = 0; gx < gw - 1; ++gx) {
-                uint8_t tl = grid[(gy)*gw + (gx)];
-                uint8_t tr = grid[(gy)*gw + (gx + 1)];
-                uint8_t br = grid[(gy + 1) * gw + (gx + 1)];
-                uint8_t bl = grid[(gy + 1) * gw + (gx)];
-
-                int config = (tl << 3) | (tr << 2) | (br << 1) | bl;
-
-                float ox = static_cast<float>(gx - 1);
-                float oy = static_cast<float>(gy - 1);
-
-                if (config == 15) {
-                    Vec2 a{ox, oy};
-                    Vec2 b{ox + 1.f, oy};
-                    Vec2 c{ox + 1.f, oy + 1.f};
-                    Vec2 d{ox, oy + 1.f};
-                    emitTri(a, b, c, 0);
-                    emitTri(a, c, d, 0);
-                    continue;
-                }
-                if (config == 0) continue;
-                const auto &edgePairs = msEdges[config];
-                for (const Edge &e : edgePairs) {
-                    rawEdges.push_back(
-                        {{e.a.x + ox, e.a.y + oy}, {e.b.x + ox, e.b.y + oy}});
-                }
-
-                // Also fill the inside portion of partial cells
-                // Build the polygon of "inside" corners + edge midpoints
-                std::vector<Vec2> cellPoly;
-                cellPoly.reserve(6);
-
-                // Add inside corners in order (TL→TR→BR→BL)
-                struct Corner {
-                    Vec2 pos;
-                    bool inside;
-                };
-                Corner corners[4] = {
-                    {{ox, oy}, tl == 1},
-                    {{ox + 1.f, oy}, tr == 1},
-                    {{ox + 1.f, oy + 1.f}, br == 1},
-                    {{ox, oy + 1.f}, bl == 1},
-                };
-
-                // Walk corners; insert midpoint wherever inside/outside flips
-                Vec2 mids[4] = {
-                    {ox + 0.5f, oy},        // top
-                    {ox + 1.f, oy + 0.5f},  // right
-                    {ox + 0.5f, oy + 1.f},  // bottom
-                    {ox, oy + 0.5f},        // left
-                };
-
-                if (layer == LayerType::WATER &&
-                    (config == 5 || config == 10)) {
-                    for (int i = 0; i < 4; ++i)
-                        if (corners[i].inside)
-                            emitTri(corners[i].pos, mids[i], mids[(i + 3) % 4],
-                                    0);
-                    continue;
-                }
-
-                for (int ci = 0; ci < 4; ++ci) {
-                    int ni = (ci + 1) % 4;
-                    if (corners[ci].inside) cellPoly.push_back(corners[ci].pos);
-                    if (corners[ci].inside != corners[ni].inside)
-                        cellPoly.push_back(mids[ci]);
-                }
-
-                fanTriangulateEmit(cellPoly, 0);
-            }
-        }
-
-        // ── Step 4: build LOD1 / LOD2 via simplified contours ──
-        for (int lodLevel = 1; lodLevel <= 7; ++lodLevel) {
-            const int step = lodLevel;
-
-            // Build a downsampled grid by averaging blocks.
-            // A block is "in" if more than half its cells belong to the layer.
-            // We still pad by 1 so MS has full boundary cells.
-            const int dw = (w + step - 1) / step;  // downsampled dims
-            const int dh = (h + step - 1) / step;
-            const int dgw = dw + 2;  // padded
-            const int dgh = dh + 2;
-            std::vector<uint8_t> dgrid(dgw * dgh, 0);
-
-            for (int dy = 0; dy < dh; ++dy) {
-                for (int dx = 0; dx < dw; ++dx) {
-                    int count = 0, total = 0;
-                    for (int sy = 0; sy < step; ++sy) {
-                        for (int sx = 0; sx < step; ++sx) {
-                            int wx = dx * step + sx;
-                            int wy = dy * step + sy;
-
-                            // wrap X instead of skipping
-                            wx = wx % w;
-
-                            if (wy >= h) continue;
-
-                            ++total;
-                            if (sample(wx, wy)) ++count;
-                        }
-                    }
-                    dgrid[(dy + 1) * dgw + (dx + 1)] =
-                        (total > 0 && count * 2 >= total) ? 1 : 0;
-                }
-            }
-
-            // Fill left border (gx=0) from the rightmost interior column
-            // (gx=dgw-2) and right border (gx=dgw-1) from the leftmost interior
-            // column (gx=1)
-            for (int gy = 0; gy < dgh; ++gy) {
-                dgrid[gy * dgw + 0] =
-                    dgrid[gy * dgw + (dgw - 2)];  // left pad = right edge
-                dgrid[gy * dgw + (dgw - 1)] =
-                    dgrid[gy * dgw + 1];  // right pad = left edge
-            }
-
-            // Run the same MS pass on the downsampled grid.
-            // Coordinates are in downsampled space; scale back up by step
-            // so they align with the world-space LOD0 mesh.
-            std::vector<Vec2> lodTris;
-            lodTris.reserve(dw * dh * 2);
-
-            for (int gy = 0; gy < dgh - 1; ++gy) {
-                for (int gx = 0; gx < dgw - 1; ++gx) {
-                    uint8_t tl = dgrid[(gy)*dgw + (gx)];
-                    uint8_t tr = dgrid[(gy)*dgw + (gx + 1)];
-                    uint8_t br = dgrid[(gy + 1) * dgw + (gx + 1)];
-                    uint8_t bl = dgrid[(gy + 1) * dgw + (gx)];
-
-                    int config = (tl << 3) | (tr << 2) | (br << 1) | bl;
-                    if (config == 0) continue;
-
-                    float ox = static_cast<float>((gx - 1) * step);
-                    float oy = static_cast<float>((gy - 1) * step);
-                    float fs = static_cast<float>(step);
-
-                    if (config == 15) {
-                        Vec2 a{ox, oy};
-                        Vec2 b{ox + fs, oy};
-                        Vec2 c{ox + fs, oy + fs};
-                        Vec2 d{ox, oy + fs};
-
-                        emitTri(a, b, c, lodLevel);
-                        emitTri(a, c, d, lodLevel);
-                        continue;
-                    }
-
-                    struct Corner {
-                        Vec2 pos;
-                        bool inside;
-                    };
-                    Corner corners[4] = {
-                        {{ox, oy}, tl == 1},
-                        {{ox + fs, oy}, tr == 1},
-                        {{ox + fs, oy + fs}, br == 1},
-                        {{ox, oy + fs}, bl == 1},
-                    };
-
-                    // Midpoints scaled to world space
-                    Vec2 mids[4] = {
-                        {ox + fs * 0.5f, oy},       // top
-                        {ox + fs, oy + fs * 0.5f},  // right
-                        {ox + fs * 0.5f, oy + fs},  // bottom
-                        {ox, oy + fs * 0.5f},       // left
-                    };
-
-                    std::vector<Vec2> cellPoly;
-                    if (layer == LayerType::WATER &&
-                        (config == 5 || config == 10)) {
-                        for (int i = 0; i < 4; ++i)
-                            if (corners[i].inside)
-                                emitTri(corners[i].pos, mids[i],
-                                        mids[(i + 3) % 4], lodLevel);
-                        continue;
-                    }
-
-                    cellPoly.reserve(6);
-                    for (int ci = 0; ci < 4; ++ci) {
-                        int ni = (ci + 1) % 4;
-                        if (corners[ci].inside)
-                            cellPoly.push_back(corners[ci].pos);
-                        if (corners[ci].inside != corners[ni].inside)
-                            cellPoly.push_back(mids[ci]);
-                    }
-
-                    fanTriangulateEmit(cellPoly, lodLevel);
-                }
-            }
-        }
-
-        world.regionMeshes[ly] = std::move(mesh);
-    }
+    });
+    if (shouldCancel()) return;
 }
 
 float WorldGenerator::sampleHeight(const Vec2 &p) {
@@ -1733,40 +1279,4 @@ float WorldGenerator::sampleHeight(const Vec2 &p) {
 
         return u * ha + v * hb + w * hc;
     }
-}
-
-FeatureEncoded WorldGenerator::encodeFeatures(const Region &r) {
-    FeatureEncoded out{0, 0, 0};
-
-    // ─────────────────────────────
-    // BIOME (discrete primary class)
-    // ─────────────────────────────
-    if (r.hasFeature(FeatureMask::ICE_SHEET))
-        out.biome = 250;
-    else if (r.hasFeature(FeatureMask::SEA_ICE))
-        out.biome = 220;
-    else if (r.hasFeature(FeatureMask::DESERT_DUNES))
-        out.biome = 100;
-    else
-        out.biome = 0;
-
-    // ─────────────────────────────
-    // MOISTURE (water presence / humidity)
-    // ─────────────────────────────
-    float m = r.humidity;  // assume 0..1
-    out.moisture = uint8_t(m * 255.0f);
-
-    // ─────────────────────────────
-    // TEMPERATURE
-    // ─────────────────────────────
-    float t = r.temperature_c;
-
-    float norm = (t - tempWorld.min_temp_c) /
-                 (tempWorld.max_temp_c - tempWorld.min_temp_c);
-
-    norm = std::clamp(norm, 0.0f, 1.0f);
-
-    out.temperature = uint8_t(norm * 255.0f);
-
-    return out;
 }

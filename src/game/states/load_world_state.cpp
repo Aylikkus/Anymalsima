@@ -112,10 +112,8 @@ void LoadWorldState::startLoading() {
     loading = std::async(std::launch::async, [slot = slots[*selected],
                                               assets = context.assets]() {
         auto world = save_catalog::readWorldMap(slot);
-        const TreeSpeciesTable species(*assets);
-        auto landmarks =
-            placeTreeLandmarks(species, *world, treeGenerationSeed(*world));
-        return LoadedWorld{std::move(world), std::move(landmarks)};
+        auto entry = prepareWorldEntry(*world, *assets, slot.meta);
+        return LoadedWorld{std::move(world), std::move(entry)};
     });
 }
 
@@ -132,7 +130,7 @@ void LoadWorldState::update(Game& game, float dt) {
         auto ready = loading.get();
         game.changeState<GameplayState>(game, context, std::move(ready.world),
                                         slots[*selected],
-                                        std::move(ready.landmarks));
+                                        std::move(ready.entry));
     } catch (const std::exception& e) {
         std::cerr << "Loading world failed: " << e.what() << '\n';
         status->setText(_("This world could not be loaded"));

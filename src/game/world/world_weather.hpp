@@ -96,7 +96,7 @@ inline float fieldRank(uint64_t seed, int field, double x, double z,
             mix64(seed ^ (uint64_t(field) << 56 | uint64_t(i) << 48) ^
                   uint64_t(LegacyModelVersion) * 0x9e3779b97f4a7c15ull);
         // 20 to 119 cycles per world width: roughly 4 to 26 regions per wave
-        // in a new 512-region world.
+        // at the original 512-region reference width.
         const double kx = tau * double(20 + bits % 100) / periodX;
         bits >>= 8;
         const double kz = tau / (420.0 + double(bits % 2600));

@@ -15,6 +15,10 @@ class LayersGenerator {
           assets(assets),
           rockNoise(settings.feature_seed + 1337) {}
 
+    static float maxAquiferSaturation(const Region &region, int depth) {
+        return waterInfluence(region) * pressureFactor(float(depth));
+    }
+
     std::vector<RegionLayer> get(const Region &region, int y_limit = 0) {
         // Coordinate-local state: independent of streaming and worker order.
         std::seed_seq seed{uint32_t(settings.feature_seed), region.coord.x,
@@ -165,7 +169,7 @@ class LayersGenerator {
 
         /* AQUIFERS */
 
-        float waterInfluence = std::exp(-region.water_distance / 50.0f);
+        const float moisture = waterInfluence(region);
 
         for (auto &layer : result) {
             if (layer.type != RegionLayerType::Rock) continue;
@@ -178,18 +182,14 @@ class LayersGenerator {
 
             float depth = layer.depth_from_surface_m;
 
-            float depthFactor = std::clamp(depth / 500.0f, 0.0f, 1.0f);
-
             float porosityFactor = std::clamp(p.porosity / 0.3f, 0.0f, 1.0f);
             float permeabilityFactor =
                 std::clamp(p.permeability / 0.1f, 0.0f, 1.0f);
 
             float flowFactor = std::sqrt(permeabilityFactor);
             float storageFactor = porosityFactor;
-            float pressureFactor = 0.3f + 0.7f * depthFactor;
-
             float saturation =
-                waterInfluence * flowFactor * storageFactor * pressureFactor;
+                moisture * flowFactor * storageFactor * pressureFactor(depth);
 
             if (saturation < 0.1f) continue;
 
@@ -204,6 +204,14 @@ class LayersGenerator {
     const IAssets *assets;
     std::uniform_real_distribution<float> dist{0.0f, 1.0f};
     PerlinNoise rockNoise;
+
+    static float waterInfluence(const Region &region) {
+        return std::exp(-region.water_distance / 50.f);
+    }
+
+    static float pressureFactor(float depth) {
+        return .3f + .7f * std::clamp(depth / 500.f, 0.f, 1.f);
+    }
 
     bool isRockAllowed(const Rock &rock, const Region &r,
                        bool metamorphic = false) {

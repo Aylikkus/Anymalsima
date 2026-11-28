@@ -647,6 +647,64 @@ TEST(hydrology_river_banks_close_dry_faces) {
             .isSolid());
 }
 
+TEST(hydrology_generated_river_profile_cache) {
+    auto world = riverLodScene(32);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true, true,
+                                                true, true, true);
+    CHECK(!world.hydrology->riverReaches().empty());
+    const auto profiles =
+        world.hydrology->encodeRiverProfiles(world.generatorVersion);
+
+    // Restore with the original route inputs absent, so a silent fallback
+    // could not generate the expected channels.
+    auto routeLess = world;
+    routeLess.rivers.clear();
+    const auto restored = GeneratedHydrology::build(
+        routeLess, {}, true, true, true, true, true, true, true, nullptr,
+        profiles);
+    CHECK(restored->encodeRiverProfiles(world.generatorVersion) == profiles);
+    for (const auto& reach : world.hydrology->riverReaches()) {
+        const auto a = world.hydrology->riverAt(reach.outlet.x, reach.outlet.y);
+        const auto b = restored->riverAt(reach.outlet.x, reach.outlet.y);
+        CHECK(bool(a) == bool(b));
+        if (a) {
+            EQUAL(b->water.reach, a->water.reach, "restored channel identity");
+            EQUAL(b->water.surfaceY, a->water.surfaceY, "restored channel head");
+            EQUAL(b->bedY, a->bedY, "restored channel bed");
+        }
+    }
+
+    const auto root =
+        std::filesystem::path(TEST_SCRATCH_DIR) / "river_profile_cache";
+    std::filesystem::remove_all(root);
+    const auto slot = save_catalog::create(world, {1, 3}, root);
+    save_catalog::writeRiverProfiles(slot, *world.hydrology);
+    const auto cache = slot.directory / "river_profiles.dat";
+    CHECK(std::filesystem::is_regular_file(cache));
+    CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
+              world.generatorVersion) == profiles);
+    const std::array broken{std::byte{0}};
+    FileIO::writeBytesAtomic(cache, broken);
+    CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
+              world.generatorVersion) == profiles);
+    std::filesystem::remove_all(root);
+}
+
+TEST(hydrology_parallel_lake_preview_matches_lazy_footprints) {
+    const auto world = basinWorld();
+    std::vector<uint16_t> coverage;
+    const auto batched = GeneratedHydrology::build(
+        world, {}, true, true, true, true, true, true, true, &coverage);
+    const auto lazy =
+        GeneratedHydrology::build(world, {}, true, true, true, true,
+                                  true, true, true);
+    CHECK(!coverage.empty());
+    CHECK(coverage == lazy->refinedLakeCoverage());
+    CHECK(batched->encodeRiverProfiles(WorldMeta::GeneratorVersion) ==
+          lazy->encodeRiverProfiles(WorldMeta::GeneratorVersion));
+}
+
 TEST(hydrology_river_sediment_matches_local_soil) {
     const auto scene = riverLodScene(32);
     const auto root =
@@ -1129,6 +1187,8 @@ TEST(hydrology_ocean_crosses_the_coarse_shore_halo) {
     world.hydrology = GeneratedHydrology::build(world, {}, false, false, false,
                                                 false, false, true, true);
     const auto& hydro = *world.hydrology;
+    CHECK(hydro.wetAtPoint(-1, 3 * Side + Side / 2));
+    CHECK(!hydro.wetAtPoint(Side, 6 * Side + Side / 2));
     test::Assets assets;
     SurfaceSampler sampler(world, assets);
     const int sea = WaterSurface::SeaBoundary;

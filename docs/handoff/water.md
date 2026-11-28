@@ -21,15 +21,14 @@ a river, see water pool and spill, or expose a spring and create a new river.
 | Distant rendering | Stepped and smooth patches use the same water query, including terrain edit summaries. Smooth patches clip water to sampled wet coverage and the patch triangles. Water bounds and slab readiness drive the proxy handoff. Camera submersion uses a loaded tile when available and the shared surface otherwise. |
 | Save and edits | `RIVR` stores the candidate polylines. The saved generator version selects the terrain-edit baseline. `water.dat` stores runtime volumes, river holds and local credits. Chunk v5 reprojects water owned by that ledger when a slab loads. |
 
-The create-world UI currently generates 512 × 300 regions. A region is
-128 × 128 horizontal tiles and a voxel chunk is 16³. At the proposed
-2,000 × 1,200 regions, the world would be 256,000 × 153,600 tiles, about
-39.3 billion surface columns. Use region-scale preprocessing and refine
-shorelines, routes, and sills on demand. Water coordinates follow
-`WorldWrap`, with canonical X and bounded Z. Current distant LOD wraps only
-for widths aligned to its 16-region roots and within its view-distance
-constraint. The proposed 2,000-region width meets the alignment rule. Water
-must use the same patch wrapping policy as terrain.
+New worlds cover 2,048 × 1,200 regions. Each region contains 128 × 128
+horizontal tiles, for 262,144 × 153,600 tiles across the world. Voxel chunks
+are 16³ and stream around the character. Regional generation batches
+independent rows across workers. The map preview stores regional water
+coverage and builds geometry for the visible area at the current zoom.
+Water coordinates follow `WorldWrap`, with canonical X and bounded Z.
+The width aligns with the 16-region distant terrain roots, so water and
+terrain can wrap together within the LOD view-distance constraint.
 
 ## How water behaves in play
 
@@ -211,7 +210,10 @@ generated chunk. Include a lake whose top is above the old air-chunk cutoff.
 
 Generator version 14 derives the standing-water baseline from the saved
 region heights, terrain features, seeds, and river paths in `world_map.dat`.
-Earlier saves continue to use the original sea fill for new chunks and edit
+New saves also write `river_profiles.dat` with the derived reaches, channel
+spans, and inlet tiles. Load checks its map fingerprint, generator version,
+and records before rebuilding the spatial index. Saves with an absent or
+invalid cache derive those profiles from their world map. Earlier saves continue to use the original sea fill for new chunks and edit
 comparisons. Lake IDs come from the canonical seed region. The map preview
 colors regions at least half covered by refined lake tiles; one-eighth
 coverage is enough for the LAKE label. This gives a regional outline
@@ -224,6 +226,10 @@ reachable tiles up to the regional spill height. A verified lower exit
 lowers that cap. A search that reaches its 24-region budget keeps the lower
 levels it fully checked. Shared shore regions are partitioned by proximity to
 the candidate basins, and wet masks are held in a bounded shared cache.
+Independent lake surveys run in parallel, with results reused by river
+derivation and the preview. Ocean connectivity can traverse a region with
+fully submerged ground through its perimeter, including below-sea terrain
+that was classified as inland on the regional map.
 Distant roots first draw terrain and certified open sea. The manager later
 refines any root still on screen in a single background slot while smaller
 patches load. Smooth meshes use up to eight water subdivisions per terrain

@@ -1,5 +1,6 @@
 #include "generated_hydrology.hpp"
 
+#include <BS_thread_pool.hpp>
 #include <algorithm>
 #include <atomic>
 #include <bit>
@@ -21,6 +22,20 @@ int groundAt(const TerrainNeighborhood& terrain, Vec2i tile) {
     return int(std::floor(TerrainSampler(terrain).surface(tile.x, tile.y)));
 }
 
+// Each flood evaluates many columns in the same region. Node-based maps keep
+// the neighborhood at a stable address for its sampler.
+struct SurveyTerrain {
+    explicit SurveyTerrain(TerrainNeighborhood terrain)
+        : data(std::move(terrain)), sampler(data, true) {}
+    int ground(Vec2i tile) const {
+        return int(std::floor(sampler.surface(tile.x, tile.y)));
+    }
+    bool belowSea(Vec2i tile) const { return sampler.belowSea(tile.x, tile.y); }
+
+    TerrainNeighborhood data;
+    TerrainSampler sampler;
+};
+
 bool waterLand(LandType land) {
     return land == LandType::DEEP_WATER || land == LandType::WATER ||
            land == LandType::SHORE;
@@ -34,8 +49,8 @@ bool stopped(const std::function<bool()>& cancelled) {
 std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     const World& world, const std::function<bool()>& cancelled,
     bool carveRivers, bool naturalRivers, bool boundRivers, bool riverSediment,
-    bool connectLakeOutlets, bool connectCoastalBasins,
-    bool oceanAcrossBasins) {
+    bool connectLakeOutlets, bool connectCoastalBasins, bool oceanAcrossBasins,
+    std::vector<uint16_t>* previewLakeCoverage, ByteView riverProfiles) {
     if (world.width <= 0 || world.height <= 0 ||
         world.regions.size() != size_t(world.width) * world.height)
         throw std::invalid_argument("Invalid hydrology world");
@@ -57,10 +72,22 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
             {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1),
              region.land, region.features});
     if (!result->buildOcean(cancelled) || !result->buildBasins(cancelled) ||
-        !result->buildRiverBeds(world, cancelled) ||
-        (carveRivers &&
+        !result->buildRiverBeds(world, cancelled))
+        return {};
+    const bool restored =
+        carveRivers && !riverProfiles.empty() &&
+        result->restoreRiverProfiles(riverProfiles, world.generatorVersion);
+    const bool buildRivers = carveRivers && !restored;
+    if (((previewLakeCoverage || (buildRivers && !result->beds.empty() &&
+                                  world.regions.size() >= 4096)) &&
+         !result->prepareLakes(cancelled, previewLakeCoverage, buildRivers)) ||
+        (buildRivers &&
          !result->buildReaches(cancelled, naturalRivers, connectLakeOutlets)))
         return {};
+    result->preparedLakes.clear();
+    result->preparedLakes.rehash(0);
+    result->reachOceanPaths.clear();
+    result->reachOceanPaths.rehash(0);
     result->reachLakeMasks.clear();
     result->reachLakeMasks.rehash(0);
     result->reachLakeMaskBytes = 0;
@@ -69,7 +96,9 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
 
 int GeneratedHydrology::regionAt(int x, int z) const {
     if (z < 0 || z >= height * Side) return -1;
-    return z / Side * width + int(WorldWrap::mod(x, width * Side)) / Side;
+    const int period = width * Side;
+    if (x < 0 || x >= period) x = int(WorldWrap::mod(x, period));
+    return z / Side * width + x / Side;
 }
 
 Vec2i GeneratedHydrology::center(int region) const {
@@ -77,12 +106,22 @@ Vec2i GeneratedHydrology::center(int region) const {
 }
 
 std::array<int, 9> GeneratedHydrology::shoreNeighborhood(int region) const {
-    const auto c = center(region);
+    const int x = region % width;
+    const int row = region - x;
+    const int left = x > 0 ? x - 1 : width - 1;
+    const int right = x + 1 < width ? x + 1 : 0;
     std::array<int, 9> result;
-    for (int dz = -1; dz <= 1; ++dz)
-        for (int dx = -1; dx <= 1; ++dx)
-            result[(dz + 1) * 3 + dx + 1] =
-                regionAt(c.x + dx * Side, c.y + dz * Side);
+    for (int dz = -1; dz <= 1; ++dz) {
+        const int base = row + dz * width;
+        const int i = (dz + 1) * 3;
+        if (base < 0 || base >= int(regions.size())) {
+            result[i] = result[i + 1] = result[i + 2] = -1;
+        } else {
+            result[i] = base + left;
+            result[i + 1] = base + x;
+            result[i + 2] = base + right;
+        }
+    }
     return result;
 }
 
@@ -109,9 +148,9 @@ int GeneratedHydrology::lakeSeedAt(int region, Vec2i tile) const {
 
 std::array<int, 4> GeneratedHydrology::neighbors(int region) const {
     const int x = region % width, row = region / width * width;
-    return {row + (x + width - 1) % width, row + (x + 1) % width,
-            row > 0 ? region - width : -1,
-            row < (height - 1) * width ? region + width : -1};
+    return {row + (x > 0 ? x - 1 : width - 1),
+            row + (x + 1 < width ? x + 1 : 0), row > 0 ? region - width : -1,
+            region + width < int(regions.size()) ? region + width : -1};
 }
 
 TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
@@ -163,24 +202,18 @@ bool GeneratedHydrology::buildOcean(const std::function<bool()>& cancelled) {
     // sampler's bounded coast warp. Every other center link needs an actual
     // face-connected path. Check the centerline as a conservative witness.
     for (int i = 0; i < int(regions.size()); ++i) {
-        if (!regions[i].ocean) continue;
-        const auto c = center(i);
-        bool deep = true;
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int j =
-                    regionAt(c.x + dx * Side,
-                             std::clamp(c.y + dz * Side, 0, height * Side - 1));
-                deep &= ground[j].y < SEA_LEVEL_Y;
-            }
-        regions[i].deep = deep;
+        if (ground[i].y >= SEA_LEVEL_Y) continue;
+        if (!oceanAcrossBasins && !regions[i].ocean) continue;
+        const auto adjacent = shoreNeighborhood(i);
+        regions[i].deep = std::all_of(
+            adjacent.begin(), adjacent.end(),
+            [&](int j) { return j < 0 || ground[j].y < SEA_LEVEL_Y; });
     }
     const auto line = [&](int i, Vec2i a, Vec2i dir, int steps) {
         if (regions[i].deep) return true;
-        const auto data = terrain(i);
+        const SurveyTerrain sample(terrain(i));
         for (int n = 0; n <= steps; ++n) {
-            if (groundAt(data, {a.x + n * dir.x, a.y + n * dir.y}) >=
-                SEA_LEVEL_Y)
+            if (!sample.belowSea({a.x + n * dir.x, a.y + n * dir.y}))
                 return false;
         }
         return true;
@@ -217,12 +250,8 @@ bool GeneratedHydrology::buildOcean(const std::function<bool()>& cancelled) {
     }
     for (int i = 0; i < int(regions.size()); ++i) {
         if (!regions[i].ocean) continue;
-        const auto c = center(i);
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int j = regionAt(c.x + dx * Side, c.y + dz * Side);
-                if (j >= 0) regions[j].nearOcean = true;
-            }
+        for (const int j : shoreNeighborhood(i))
+            if (j >= 0) regions[j].nearOcean = true;
     }
     if (oceanAcrossBasins) {
         // A wholly above-sea 3x3 height neighborhood is dry under the
@@ -258,11 +287,15 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
     std::vector<int> order;
     order.reserve(count);
     using Node = std::pair<int, int>;
-    std::priority_queue<Node, std::vector<Node>, std::greater<Node>> frontier;
+    // Spill heights are bounded whole metres. Keep a min-heap of indices at
+    // each height so tied outlets retain the same ordering.
+    using HeightQueue =
+        std::priority_queue<int, std::vector<int>, std::greater<>>;
+    std::vector<HeightQueue> frontier(WORLD_HEIGHT_Y + 1);
     const auto insert = [&](int i, int y, int from) {
         spill[i] = int16_t(y);
         parent[i] = from;
-        frontier.emplace(y, i);
+        frontier[y].push(i);
     };
     for (int i = 0; i < count; ++i) {
         if (regions[i].oceanSource) {
@@ -272,14 +305,17 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
             insert(i, ground[i].y + 1, -1);
         }
     }
-    while (!frontier.empty()) {
-        if (stopped(cancelled)) return false;
-        const auto [y, i] = frontier.top();
-        frontier.pop();
-        order.push_back(i);
-        for (int next : neighbors(i))
-            if (next >= 0 && spill[next] < 0)
-                insert(next, std::max(y, ground[next].y + 1), i);
+    for (int y = 0; y <= WORLD_HEIGHT_Y; ++y) {
+        auto& queue = frontier[y];
+        while (!queue.empty()) {
+            if (stopped(cancelled)) return false;
+            const int i = queue.top();
+            queue.pop();
+            order.push_back(i);
+            for (int next : neighbors(i))
+                if (next >= 0 && spill[next] < 0)
+                    insert(next, std::max(y, ground[next].y + 1), i);
+        }
     }
 
     std::vector<bool> seen(count);
@@ -371,6 +407,9 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
 bool GeneratedHydrology::buildRiverBeds(
     const World& world, const std::function<bool()>& cancelled) {
     beds.reserve(world.rivers.size());
+    // Coarse paths often share a downstream route. Cache their integer
+    // region-center elevations while leaving fractional mouth points exact.
+    std::vector<int16_t> centerGround(regions.size(), -1);
     int last = -1;
     TerrainNeighborhood data;
     for (const auto& river : world.rivers) {
@@ -385,44 +424,55 @@ bool GeneratedHydrology::buildRiverBeds(
             const int z = int(std::clamp((double(point.y) + .5) * Side, 0.,
                                          double(height * Side - 1)));
             const int i = regionAt(x, z);
-            if (i != last) {
-                data = terrain(i);
-                last = i;
+            const bool centered = x % Side == Side / 2 && z % Side == Side / 2;
+            int y = centered ? centerGround[i] : -1;
+            if (y < 0) {
+                if (i != last) {
+                    data = terrain(i);
+                    last = i;
+                }
+                y = groundAt(data, {x, z});
+                if (centered) centerGround[i] = int16_t(y);
             }
-            bed.push_back(
-                {{x, z}, groundAt(data, {x, z}), catchment(i), strength});
+            bed.push_back({{x, z}, y, catchment(i), strength});
         }
     }
     return true;
 }
 
 GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
-    uint32_t body) const {
+    uint32_t body, const std::function<bool()>& cancelled) const {
     const auto& basin = basins.at(body);
     if (basin.coastal) {
-        auto coast = refineCoastalBasin(basin);
+        auto coast = refineCoastalBasin(basin, cancelled);
+        if (stopped(cancelled)) return {};
         if (coast.ocean) return coast;
     }
     Footprint result;
     result.lake.sillY = basin.sillY;
     struct SearchRegion {
-        explicit SearchRegion(TerrainNeighborhood data)
-            : data(std::move(data)) {
+        SearchRegion(int region, TerrainNeighborhood data)
+            : region(region), terrain(std::move(data)) {
             levels.fill(-1);
         }
-        TerrainNeighborhood data;
+        int region;
+        SurveyTerrain terrain;
         std::array<int16_t, Area> levels;
         std::array<int16_t, Area> floors;
     };
+    struct Visit {
+        SearchRegion* cells;
+        Vec2i tile;
+    };
     std::unordered_map<int, SearchRegion> search;
-    std::unordered_map<int, TerrainNeighborhood> exterior;
+    std::unordered_map<int, SurveyTerrain> exterior;
     const auto outsideGround = [&](int region, Vec2i tile) {
         auto it = exterior.find(region);
         if (it == exterior.end())
-            it = exterior.emplace(region, terrain(region)).first;
-        return groundAt(it->second, tile);
+            it = exterior.try_emplace(region, terrain(region)).first;
+        return it->second.ground(tile);
     };
-    std::array<std::vector<Vec2i>, WORLD_HEIGHT_Y + 1> frontier;
+    std::array<std::vector<Visit>, WORLD_HEIGHT_Y + 1> frontier;
     const auto index = [](Vec2i p) { return p.y % Side * Side + p.x % Side; };
     std::unordered_map<int, std::shared_ptr<const Footprint>> ocean;
     const auto reachesSea = [&](int region, Vec2i tile) {
@@ -434,33 +484,42 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
     };
     const auto seed = center(basin.seed);
     auto& start =
-        search.try_emplace(basin.seed, terrain(basin.seed)).first->second;
-    const int minimum = groundAt(start.data, seed) + 2;
+        search.try_emplace(basin.seed, basin.seed, terrain(basin.seed))
+            .first->second;
+    const int minimum = start.terrain.ground(seed) + 2;
     if (minimum > basin.sillY ||
         (minimum <= SeaY && reachesSea(basin.seed, seed)))
         return {};
     start.levels[index(seed)] = int16_t(minimum);
     start.floors[index(seed)] = int16_t(minimum - 1);
-    frontier[minimum].push_back(seed);
+    frontier[minimum].push_back({&start, seed});
     const int period = width * Side;
     int searchLimit = basin.sillY;
+    unsigned visitedTiles = 0;
     for (int level = minimum; level <= searchLimit; ++level) {
         auto& bucket = frontier[level];
         while (!bucket.empty() && level <= searchLimit) {
-            const auto tile = bucket.back();
+            if ((++visitedTiles % 512 == 0) && stopped(cancelled)) return {};
+            const auto [cells, tile] = bucket.back();
             bucket.pop_back();
             for (const auto dir : Directions) {
-                const Vec2i next{int(WorldWrap::mod(tile.x + dir.x, period)),
-                                 tile.y + dir.y};
-                const int i = regionAt(next.x, next.y);
+                Vec2i next{tile.x + dir.x, tile.y + dir.y};
+                if (next.x < 0) next.x += period;
+                if (next.x == period) next.x = 0;
+                const bool sameRegion = tile.x / Side == next.x / Side &&
+                                        tile.y / Side == next.y / Side &&
+                                        next.y >= 0;
+                const int i =
+                    sameRegion ? cells->region : regionAt(next.x, next.y);
                 if (i < 0) {
                     searchLimit = level - 1;
                     result.lake.sillY = searchLimit;
                     result.lake.outlet = tile;
                     break;
                 }
-                if (lakeSeedAt(i, next) != basin.seed ||
-                    regions[i].oceanSource) {
+                if ((!sameRegion || regions[i].shore == SharedShore) &&
+                    (lakeSeedAt(i, next) != basin.seed ||
+                     regions[i].oceanSource)) {
                     // A cell can spill only through a face with an occupied
                     // tile on both sides. Cap at the boundary below that tile.
                     const int escape =
@@ -472,24 +531,29 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                     }
                     continue;
                 }
-                auto it = search.find(i);
-                if (it == search.end()) {
-                    if (search.size() >= MaxLakeRegions) {
-                        // The work limit leaves this connection unknown.
-                        // Keep only the fully surveyed lower levels.
-                        const int threshold =
-                            std::max(level, outsideGround(i, next) + 2);
-                        searchLimit = std::min(searchLimit, threshold - 1);
-                        continue;
+                auto* target = cells;
+                if (!sameRegion) {
+                    auto it = search.find(i);
+                    if (it == search.end()) {
+                        if (search.size() >= MaxLakeRegions) {
+                            // The work limit leaves this connection unknown.
+                            // Keep only the fully surveyed lower levels.
+                            const int threshold =
+                                std::max(level, outsideGround(i, next) + 2);
+                            searchLimit = std::min(searchLimit, threshold - 1);
+                            continue;
+                        }
+                        it = search.try_emplace(i, i, terrain(i)).first;
                     }
-                    it = search.try_emplace(i, terrain(i)).first;
+                    target = &it->second;
                 }
-                auto& visited = it->second.levels[index(next)];
+                const auto cell = index(next);
+                auto& visited = target->levels[cell];
                 if (visited >= 0) continue;
-                const int bottom = groundAt(it->second.data, next) + 2;
+                const int bottom = target->terrain.ground(next) + 2;
                 const int threshold = std::max(level, bottom);
                 visited = int16_t(threshold);
-                it->second.floors[index(next)] = int16_t(bottom - 1);
+                target->floors[cell] = int16_t(bottom - 1);
                 if (threshold > searchLimit) continue;
                 // One coarse region can hold both a lake and a separate
                 // piece of coast. The surveyed sea is also an open spill.
@@ -498,23 +562,28 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                     result.lake.sillY = searchLimit;
                     result.lake.outlet = next;
                 } else {
-                    frontier[threshold].push_back(next);
+                    frontier[threshold].push_back({target, next});
                 }
             }
         }
     }
     StorageCurve::Levels area{}, initial{};
     for (const auto& [i, cells] : search) {
+        Mask mask;
+        std::vector<int16_t> thresholds;
         for (int j = 0; j < Area; ++j) {
             const int level = cells.levels[j];
             if (level < minimum || level > searchLimit) continue;
-            result.masks[i].set(j);
-            auto& thresholds = result.thresholds[i];
+            mask.set(j);
             if (thresholds.empty()) thresholds.resize(Area, -1);
             thresholds[j] = int16_t(level);
             const int floor = cells.floors[j];
             ++area[level];
             initial[level] += level - floor - 1;
+        }
+        if (!thresholds.empty()) {
+            result.masks.emplace(i, mask);
+            result.thresholds.emplace(i, std::move(thresholds));
         }
     }
     WaterVolume wetArea = 0;
@@ -529,7 +598,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
 }
 
 GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
-    const Basin& basin) const {
+    const Basin& basin, const std::function<bool()>& cancelled) const {
     // Follow the basin's original submerged terrain to a surveyed ocean
     // tile. Using uncarved ground keeps nearby river cuts from flooding it.
     struct Cells {
@@ -585,6 +654,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
     };
     admit(center(basin.seed));
     for (size_t k = 0; k < wet.size() && !exceededBudget; ++k) {
+        if (k % 512 == 0 && stopped(cancelled)) return {};
         const auto tile = wet[k];
         for (const auto dir : Directions)
             admit(
@@ -599,7 +669,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
                                                               int level) const {
     const auto c = center(region);
     const int period = width * Side;
-    std::unordered_map<int, TerrainNeighborhood> neighborhoods;
+    std::unordered_map<int, SurveyTerrain> neighborhoods;
     std::unordered_map<int, std::bitset<Area>> seen;
     std::vector<Vec2i> wet;
     Footprint result;
@@ -616,9 +686,9 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
         if (lowered ? (*thresholds)[i] > level : !regions[i].deep) {
             auto it = neighborhoods.find(i);
             if (it == neighborhoods.end())
-                it = neighborhoods.emplace(i, terrain(i)).first;
-            if (lowered ? groundAt(it->second, tile) + 2 > level
-                        : !TerrainSampler(it->second).belowSea(tile.x, tile.y))
+                it = neighborhoods.try_emplace(i, terrain(i)).first;
+            if (lowered ? it->second.ground(tile) + 2 > level
+                        : !it->second.belowSea(tile))
                 return;
         }
         wet.push_back(tile);
@@ -663,81 +733,154 @@ uint64_t GeneratedHydrology::oceanKey(int region, int level) const {
 }
 
 GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
-    int region, int level) const {
+    int region, int level, std::optional<Vec2i> point) const {
     Footprint result;
     auto& mask = result.masks[region];
     if (!regions[region].possibleOcean) return result;
     const bool lowered = level < SeaY;
     const auto* thresholds = lowered ? &seaThresholds() : nullptr;
-    const auto source = [&](int i, Vec2i tile) {
-        const auto& r = regions[i];
-        return tile.y == 0 || tile.y == height * Side - 1 ||
-               (lowered ? (*thresholds)[i] <= level
-                        : r.oceanSource && (r.deep || tile == center(i)));
-    };
     const auto index = [](Vec2i p) { return p.y % Side * Side + p.x % Side; };
     const int period = width * Side;
     std::lock_guard lock(oceanSurveyMutex);
-    if (oceanSurveyLevel != level || oceanMembership.size() > CacheSize * 2) {
+    if (oceanSurveyLevel != level) {
         oceanMembership.clear();
+        deepOceanMembership.assign(regions.size(), DeepOcean::Unknown);
         oceanSurveyLevel = level;
+    } else if (oceanMembership.size() > CacheSize * 2) {
+        oceanMembership.clear();
     }
-    std::unordered_map<int, TerrainNeighborhood> neighborhoods;
-    std::vector<Vec2i> pending;
+    std::unordered_map<int, SurveyTerrain> neighborhoods;
+    struct Visit {
+        Vec2i tile;
+        int region;
+        bool deep;
+    };
+    std::vector<Visit> pending;
     std::unordered_map<int, Mask> discovered;
+    std::unordered_set<int> discoveredDeep;
     const auto enqueue = [&](Vec2i tile, int i) {
         if (i < 0 || !regions[i].possibleOcean) return false;
+        const auto& r = regions[i];
+        const bool edge = tile.y == 0 || tile.y == height * Side - 1;
+        if (!lowered && r.deep) {
+            // All columns of a fully submerged region touch each other.
+            // Traverse its perimeter once, even for a large inland basin.
+            if (r.oceanSource || edge) return true;
+            const auto known = deepOceanMembership[i];
+            if (known != DeepOcean::Unknown) return known == DeepOcean::Wet;
+            if (discoveredDeep.insert(i).second)
+                pending.push_back({tile, i, true});
+            return false;
+        }
         auto& known = oceanMembership[i];
         const auto cell = index(tile);
         if (known.wet.test(cell)) return true;
         if (known.dry.test(cell)) return false;
         auto& seen = discovered[i];
         if (seen.test(cell)) return false;
-        const auto& r = regions[i];
-        if (lowered ? (*thresholds)[i] > level : !r.deep) {
+        if (!lowered || (*thresholds)[i] > level) {
             auto it = neighborhoods.find(i);
             if (it == neighborhoods.end())
-                it = neighborhoods.emplace(i, terrain(i)).first;
-            if (lowered
-                    ? groundAt(it->second, tile) + 2 > level
-                    : !TerrainSampler(it->second).belowSea(tile.x, tile.y)) {
+                it = neighborhoods.try_emplace(i, terrain(i)).first;
+            if (lowered ? it->second.ground(tile) + 2 > level
+                        : !it->second.belowSea(tile)) {
                 known.dry.set(cell);
                 return false;
             }
         }
+        pending.push_back({tile, i, false});
         seen.set(cell);
-        pending.push_back(tile);
-        return source(i, tile);
+        return edge || (lowered ? (*thresholds)[i] <= level
+                                : r.oceanSource && tile == center(i));
     };
-    const int x0 = region % width * Side, z0 = region / width * Side;
-    for (int z = z0; z < z0 + Side; ++z)
-        for (int x = x0; x < x0 + Side; ++x) {
-            pending.clear();
-            bool connected = enqueue({x, z}, region);
-            for (size_t k = 0; !connected && k < pending.size(); ++k) {
-                const auto tile = pending[k];
-                for (const auto dir : Directions) {
-                    const Vec2i next{
-                        int(WorldWrap::mod(tile.x + dir.x, period)),
-                        tile.y + dir.y};
-                    if (enqueue(next, regionAt(next.x, next.y))) {
-                        connected = true;
-                        break;
+    const auto visit = [&](Vec2i start) {
+        pending.clear();
+        discoveredDeep.clear();
+        bool connected = enqueue(start, region);
+        for (size_t k = 0; !connected && k < pending.size(); ++k) {
+            const auto [tile, i, deep] = pending[k];
+            const auto adjacent = [&](Vec2i p) {
+                if (p.x < 0) p.x += period;
+                if (p.x == period) p.x = 0;
+                return enqueue(p, regionAt(p.x, p.y));
+            };
+            if (deep) {
+                // Uniform neighbors share a wet face. Visit the neighboring
+                // region once and sample individual columns only at a shore.
+                const int x = i % width * Side, z = i / width * Side;
+                connected = z == 0 || z == (height - 1) * Side;
+                const auto next = neighbors(i);
+                for (size_t side = 0; !connected && side < next.size();
+                     ++side) {
+                    const int across = next[side];
+                    if (across < 0 || !regions[across].possibleOcean) continue;
+                    if (regions[across].deep) {
+                        connected = enqueue(center(across), across);
+                        continue;
+                    }
+                    const auto edge = Directions[side];
+                    for (int d = 0; !connected && d < Side; ++d) {
+                        Vec2i p{x + (edge.x < 0   ? -1
+                                     : edge.x > 0 ? Side
+                                                  : d),
+                                z + (edge.y < 0   ? -1
+                                     : edge.y > 0 ? Side
+                                                  : d)};
+                        if (p.x < 0) p.x += period;
+                        if (p.x == period) p.x = 0;
+                        connected = enqueue(p, across);
                     }
                 }
+            } else {
+                for (const auto dir : Directions) {
+                    if ((connected =
+                             adjacent({tile.x + dir.x, tile.y + dir.y})))
+                        break;
+                }
             }
-            // Every queued tile connects to the start, so a single witness
-            // proves them all wet. Only an exhausted search proves isolation.
-            for (const auto tile : pending) {
-                const int i = regionAt(tile.x, tile.y);
+        }
+        // Every queued node connects to the start. Only an exhausted search
+        // certifies isolation.
+        for (const auto& [tile, i, deep] : pending) {
+            if (deep) {
+                deepOceanMembership[i] =
+                    connected ? DeepOcean::Wet : DeepOcean::Dry;
+            } else {
                 const auto cell = index(tile);
                 auto& known = oceanMembership.at(i);
                 (connected ? known.wet : known.dry).set(cell);
                 discovered.at(i).reset(cell);
             }
-            if (connected) mask.set(index({x, z}));
         }
+        return connected;
+    };
+
+    const int x0 = region % width * Side, z0 = region / width * Side;
+    if (point) {
+        if (visit(*point)) mask.set(index(*point));
+    } else if (!lowered && regions[region].deep) {
+        if (visit({x0, z0})) mask.bits.fill(UINT64_MAX);
+    } else {
+        for (int z = z0; z < z0 + Side; ++z)
+            for (int x = x0; x < x0 + Side; ++x)
+                if (visit({x, z})) mask.set(index({x, z}));
+    }
     return result;
+}
+
+bool GeneratedHydrology::surveyedOceanAt(int region, Vec2i tile) const {
+    const auto key = oceanKey(region, SeaY);
+    const int index = tile.y % Side * Side + tile.x % Side;
+    Cached ready;
+    {
+        std::lock_guard lock(cacheMutex);
+        if (const auto it = cache.find(key); it != cache.end())
+            ready = it->second.value;
+    }
+    if (ready.valid()) return ready.get()->masks.at(region).test(index);
+    return surveyConnectedOcean(region, SeaY, tile)
+        .masks.at(region)
+        .test(index);
 }
 
 bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
@@ -749,6 +892,18 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
         return footprint(key)->masks.at(region).test(index);
     };
     if (cache.contains(key)) return surveyed();
+    if (reachOceanPaths.size() > CacheSize) reachOceanPaths.clear();
+    auto& certified = reachOceanPaths[region];
+    if (certified.test(index)) return true;
+    const int localX = tile.x % Side, localZ = tile.y % Side;
+    if ((localX > 0 && certified.test(index - 1)) ||
+        (localX < Side - 1 && certified.test(index + 1)) ||
+        (localZ > 0 && certified.test(index - Side)) ||
+        (localZ < Side - 1 && certified.test(index + Side))) {
+        certified.set(index);
+        return true;
+    }
+    std::vector<uint16_t> visitedWet;
 
     // Search from the mouth toward the same sources used by refineOcean.
     // A matching path proves membership without filling the whole window.
@@ -773,7 +928,7 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
     if (sources.empty()) return false;
 
     std::array<std::bitset<Area>, 9> seen;
-    std::unordered_map<int, TerrainNeighborhood> neighborhoods;
+    std::unordered_map<int, SurveyTerrain> neighborhoods;
     struct Visit {
         int distance;
         Vec2i tile;
@@ -785,7 +940,9 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
     const auto enqueue = [&](Vec2i p) {
         const int i = regionAt(p.x, p.y);
         if (i < 0 || !canCrossOcean(regions[i])) return;
-        const int dx = int(WorldWrap::delta(i % width, rx, width));
+        int dx = i % width - rx;
+        if (dx < -width / 2) dx += width;
+        if (dx >= width - width / 2) dx -= width;
         const int dz = i / width - rz;
         if (std::abs(dx) > 1 || std::abs(dz) > 1) return;
         auto& checked = seen[(dz + 1) * 3 + dx + 1];
@@ -794,8 +951,8 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
         checked.set(local);
         int distance = INT_MAX;
         for (const auto& source : sources) {
-            const int x =
-                int(std::abs(WorldWrap::delta(p.x, source.center.x, period)));
+            const int distanceX = std::abs(p.x - source.center.x);
+            const int x = std::min(distanceX, period - distanceX);
             if (source.certified)
                 distance =
                     std::min(distance, x + std::abs(p.y - source.center.y));
@@ -815,17 +972,27 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
         if (!r.deep && p != tile) {
             auto it = neighborhoods.find(i);
             if (it == neighborhoods.end())
-                it = neighborhoods.emplace(i, terrain(i)).first;
-            if (!TerrainSampler(it->second).belowSea(p.x, p.y)) continue;
+                it = neighborhoods.try_emplace(i, terrain(i)).first;
+            if (!it->second.belowSea(p)) continue;
         }
+        const auto local = p.y % Side * Side + p.x % Side;
         const int row = i / width;
-        if ((r.oceanSource && (r.deep || p == center(i))) ||
+        if ((i == region && certified.test(local)) ||
+            (r.oceanSource && (r.deep || p == center(i))) ||
             (r.ocean &&
              (row == 0 ? p.y == 0
-                       : row == height - 1 && p.y == height * Side - 1)))
+                       : row == height - 1 && p.y == height * Side - 1))) {
+            certified.set(index);
+            for (const auto cell : visitedWet) certified.set(cell);
             return true;
-        for (const auto dir : Directions)
-            enqueue({int(WorldWrap::mod(p.x + dir.x, period)), p.y + dir.y});
+        }
+        if (i == region) visitedWet.push_back(uint16_t(local));
+        for (const auto dir : Directions) {
+            Vec2i next{p.x + dir.x, p.y + dir.y};
+            if (next.x < 0) next.x += period;
+            if (next.x == period) next.x = 0;
+            enqueue(next);
+        }
     }
     return !pending.empty() && surveyed();
 }
@@ -833,7 +1000,11 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
 void GeneratedHydrology::retainOutletLake(uint32_t body) {
     if (outletLakes.contains(body) || outletLakeBytes >= OutletLakeBudget)
         return;
-    const auto lake = footprint((uint64_t(body) << 1) | 1);
+    // Compact masks already handle build-time probes and inlet tracing.
+    // Defer the full storage curve when it did not fit the batch budget.
+    const auto key = (uint64_t(body) << 1) | 1;
+    if (reachLakeMasks.contains(body) && !cache.contains(key)) return;
+    const auto lake = footprint(key);
     const size_t cost = sizeof(Footprint) + 128 +
                         lake->masks.size() * (sizeof(Mask) + 128) +
                         lake->thresholds.size() * Area * sizeof(int16_t);
@@ -844,10 +1015,13 @@ void GeneratedHydrology::retainOutletLake(uint32_t body) {
 
 std::shared_ptr<const GeneratedHydrology::Footprint>
 GeneratedHydrology::footprint(uint64_t key) const {
-    if (key & 1)
-        if (const auto it = outletLakes.find(uint32_t(key >> 1));
-            it != outletLakes.end())
+    if (key & 1) {
+        const auto body = uint32_t(key >> 1);
+        if (const auto it = outletLakes.find(body); it != outletLakes.end())
             return it->second;
+        if (const auto it = preparedLakes.find(body); it != preparedLakes.end())
+            return it->second;
+    }
     std::optional<std::promise<std::shared_ptr<const Footprint>>> producer;
     Cached value;
     {
@@ -888,6 +1062,109 @@ GeneratedHydrology::footprint(uint64_t key) const {
         }
     }
     return value.get();
+}
+
+bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
+                                      std::vector<uint16_t>* coverage,
+                                      bool forRivers) {
+    // A route's detailed spline stays close to its coarse segments. Prefetch
+    // their nearby lakes, and keep the on-demand path for any others.
+    std::unordered_set<uint32_t> nearRoutes;
+    if (forRivers) {
+        for (const auto& bed : beds) {
+            if (stopped(cancelled)) return false;
+            for (const auto& point : bed) {
+                const int owner = regionAt(point.tile.x, point.tile.y);
+                for (const int i : shoreNeighborhood(owner)) {
+                    if (i < 0) continue;
+                    const int shore = regions[i].shore;
+                    if (shore >= 0) {
+                        nearRoutes.insert(uint32_t(shore) + 2);
+                    } else if (shore == SharedShore) {
+                        for (const int neighbor : shoreNeighborhood(i))
+                            if (neighbor >= 0 && regions[neighbor].body > Sea)
+                                nearRoutes.insert(regions[neighbor].body);
+                    }
+                }
+            }
+        }
+    }
+    std::vector<uint32_t> ids;
+    ids.reserve(coverage ? basins.size() : nearRoutes.size());
+    if (coverage) {
+        for (const auto& [id, basin] : basins) ids.push_back(id);
+    } else {
+        ids.assign(nearRoutes.begin(), nearRoutes.end());
+    }
+    // Process neighboring lakes near each other to reuse shoreline surveys.
+    std::sort(ids.begin(), ids.end());
+    if (coverage) coverage->assign(regions.size(), 0);
+    if (ids.empty()) return true;
+
+    struct Survey {
+        std::shared_ptr<const Footprint> full;
+        std::optional<ReachLakeMask> compact;
+        std::vector<std::pair<int, uint16_t>> counts;
+    };
+    std::vector<Survey> surveys(ids.size());
+    std::atomic<size_t> fullBytes = 0;
+    std::atomic<size_t> maskBytes = 0;
+    auto count = std::min<size_t>(
+        ids.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
+    BS::thread_pool workers(count);
+    auto jobs = workers.submit_loop(
+        size_t{0}, ids.size(),
+        [&](size_t k) {
+            if (stopped(cancelled)) return;
+            const auto id = ids[k];
+            auto lake = refineLake(id, cancelled);
+            auto& survey = surveys[k];
+            if (coverage) {
+                for (const auto& [region, mask] : lake.masks) {
+                    uint16_t wet = 0;
+                    for (const auto word : mask.bits)
+                        wet += std::popcount(word);
+                    survey.counts.emplace_back(region, wet);
+                }
+            }
+            if (!nearRoutes.contains(id)) return;
+            const size_t masks = lake.masks.size() * (sizeof(Mask) + 64);
+            const size_t full = sizeof(Footprint) + masks +
+                                lake.thresholds.size() * Area * sizeof(int16_t);
+            if (fullBytes.fetch_add(full, std::memory_order_relaxed) + full <=
+                PreparedLakeBudget) {
+                survey.full =
+                    std::make_shared<const Footprint>(std::move(lake));
+            } else {
+                const size_t bytes = sizeof(ReachLakeMask) + masks;
+                if (maskBytes.fetch_add(bytes, std::memory_order_relaxed) +
+                        bytes <=
+                    ReachLakeMaskBudget)
+                    survey.compact.emplace(lake.lake.surfaceY, lake.ocean,
+                                           std::move(lake.masks));
+            }
+        },
+        count * 16);
+    jobs.wait();
+    jobs.get();
+    if (stopped(cancelled)) return false;
+    for (size_t k = 0; k < ids.size(); ++k) {
+        auto& survey = surveys[k];
+        if (survey.full) {
+            preparedLakes.emplace(ids[k], std::move(survey.full));
+        } else if (survey.compact) {
+            reachLakeMaskBytes +=
+                sizeof(ReachLakeMask) +
+                survey.compact->masks.size() * (sizeof(Mask) + 64);
+            reachLakeMasks.emplace(ids[k], std::move(*survey.compact));
+        }
+        if (coverage)
+            for (const auto& [region, wet] : survey.counts) {
+                auto& total = (*coverage)[region];
+                total = uint16_t(std::min<int>(total + wet, Area));
+            }
+    }
+    return true;
 }
 
 uint32_t GeneratedHydrology::candidateBody(int region) const {
@@ -1053,17 +1330,33 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
     return standing;
 }
 
+bool GeneratedHydrology::wetAtPoint(int x, int z) const {
+    const int region = regionAt(x, z);
+    if (region < 0) return false;
+    x = int(WorldWrap::mod(x, periodX()));
+    if (riverAt(x, z)) return sampleRiverColumn(x, z).second.wet();
+    const auto& water = regions[region];
+    if (water.deep && water.oceanSource) return true;
+    if (water.shore == -1 && !canProjectOcean(water)) return false;
+    const auto data = terrain(region);
+    return standingWaterAt(x, z, groundAt(data, {x, z}), OceanQuery::Point)
+        .wet();
+}
+
 WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
-                                                 bool probeOutlet) const {
+                                                 OceanQuery query) const {
     const int i = regionAt(x, z);
     if (i < 0) return {};
     const auto& r = regions[i];
     if (r.deep && r.oceanSource) return {SeaY, Sea};
+    const bool probeOutlet = query == OceanQuery::Outlet;
     const int index = z % Side * Side + int(WorldWrap::mod(x, Side));
     if ((probeOutlet ? canSurveyOcean(r) : canProjectOcean(r)) &&
         groundY < SEA_LEVEL_Y &&
         (probeOutlet ? oceanConnectedAt(i, {x, z})
-                     : footprint(oceanKey(i, SeaY))->masks.at(i).test(index)))
+         : query == OceanQuery::Point && oceanAcrossBasins
+             ? surveyedOceanAt(i, {x, z})
+             : footprint(oceanKey(i, SeaY))->masks.at(i).test(index)))
         return {SeaY, Sea};
     if (const int seed = lakeSeedAt(i, {x, z}); seed >= 0) {
         const uint32_t id = uint32_t(seed) + 2;
