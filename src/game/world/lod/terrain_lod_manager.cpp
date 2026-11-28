@@ -180,11 +180,14 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     const bool terrainIdle =
         std::none_of(jobs.begin(), jobs.end(),
                      [](const Job& job) { return !job.refiningWater; });
-    const bool refine = errorsChanged && terrainIdle && terrainBacklog() == 0;
+    const bool settled = terrainIdle &&
+                         (errorsChanged || (moved && roomToRefine)) &&
+                         terrainBacklog() == 0;
+    const bool refine = errorsChanged && settled;
     const bool sameSelection =
         errorScale == selectedScale && rangeLimit == selectedRangeLimit;
     if (!moved && !refine && sameSelection) return;
-    if ((moved || refine) && roomToRefine && sameSelection) {
+    if (settled && roomToRefine && sameSelection) {
         if (rangeLimit < quality.viewDistance)
             rangeLimit = std::min(quality.viewDistance, rangeLimit / .8f);
         else
@@ -192,7 +195,6 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     }
     lastFocus = focus;
     errorsChanged = false;
-    selectedScale = errorScale;
     selectionRange = rangeLimit;
     selectionEye = eye;
     const auto estimate = [&](const TerrainLod::Patch& p) {
@@ -203,12 +205,14 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
                                      : std::max(.5f, it->second.error);
     };
     float threshold = quality.pixelError * errorScale;
+    const auto* previousSplits =
+        errorScale <= selectedScale ? &splitSet : nullptr;
     std::vector<TerrainLod::Patch> layout;
     for (;;) {
-        layout = TerrainLod::select(world.width * 128, world.height * 128, eye,
-                                    viewport.y, estimate, false, threshold,
-                                    quality.exactRadius, camera.position,
-                                    selectionRange, periodX, periodZ);
+        layout = TerrainLod::select(
+            world.width * 128, world.height * 128, eye, viewport.y, estimate,
+            false, threshold, quality.exactRadius, camera.position,
+            selectionRange, periodX, periodZ, previousSplits);
         const auto bytes = [&](const TerrainLod::Patch& p) -> size_t {
             if (const auto it = entries.find(p); it != entries.end()) {
                 if (it->second->drawable) return it->second->bytes;
@@ -233,6 +237,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         for (const auto& root : fallbackRoots)
             if (!fallbackSatisfied(root)) expected += bytes(root);
         if (expected <= budget() * 7 / 8) break;
+        previousSplits = nullptr;
         if (threshold < 512) {
             threshold *= 2;
         } else {
@@ -244,6 +249,9 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
                          selectionRange * .8f);
         }
     }
+    // Keep the threshold that fit. Repeating the full-quality attempt on
+    // travel can switch the whole view between two layouts at the budget.
+    selectedScale = errorScale = threshold / quality.pixelError;
     rangeLimit = selectionRange;
     selectedRangeLimit = rangeLimit;
     selectionDirty = true;
@@ -264,20 +272,15 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
             }
     }
     const auto near = [&](const auto& a, const auto& b) {
-        const float ax = a.x + patchShift(a, eye.x, periodX),
-                    bx = b.x + patchShift(b, eye.x, periodX);
-        return std::hypot(ax + a.size() * .5f - eye.x,
-                          a.z + a.size() * .5f - eye.z) <
-               std::hypot(bx + b.size() * .5f - eye.x,
-                          b.z + b.size() * .5f - eye.z);
+        return horizontalDistance(a, eye, periodX, periodZ) <
+               horizontalDistance(b, eye, periodX, periodZ);
     };
     queue.assign(roots.begin(), roots.end());
     for (const auto& p : desired)
         if (!roots.contains(p)) queue.push_back(p);
     for (const auto& p : splitSet)
         if (p.spacing < TerrainLod::RootSpacing) queue.push_back(p);
-    // Finish the camera's fallback subtrees before the horizon consumes the
-    // budget. Within each group build coarser owners before their detail.
+    // Cover the whole view before refining the camera's subtree.
     constexpr int rootSize = TerrainLod::RootSpacing * TerrainLod::Cells;
     const auto priority = [&](const TerrainLod::Patch& p) {
         const TerrainLod::Patch root{p.x / rootSize * rootSize,
@@ -286,9 +289,9 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         const bool foreground =
             horizontalDistance(root, camera.position, periodX, periodZ) <
             quality.exactRadius;
-        return std::pair{foreground                             ? 0
-                         : p.spacing == TerrainLod::RootSpacing ? 1
-                                                                : 2,
+        return std::pair{p.spacing == TerrainLod::RootSpacing ? 0
+                         : foreground                         ? 1
+                                                              : 2,
                          foreground ? -p.spacing : 0};
     };
     std::stable_sort(queue.begin(), queue.end(),
@@ -493,7 +496,10 @@ void TerrainLodManager::request() {
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
                                          waterOnly, wrapZ);
             },
-            refiningWater ? BS::pr::low : BS::pr::normal);
+            refiningWater ? BS::pr::low
+            : p.spacing == TerrainLod::RootSpacing && !entries.contains(p)
+                ? BS::pr::high
+                : BS::pr::normal);
         jobs.push_back({p, surfaceRevision, refiningWater, waterOnly,
                         std::move(cancel), std::move(future)});
     };
@@ -506,6 +512,9 @@ void TerrainLodManager::request() {
                       [](const auto& item) { return bool(item.second->cpu); });
     if (terrainJobs < maxJobs && staged < maxJobs) {
         std::vector<TerrainLod::Patch> order;
+        for (const auto& p : queue)
+            if (p.spacing == TerrainLod::RootSpacing && !entries.contains(p))
+                order.push_back(p);
         for (const auto& p : drawn)
             if (entries.contains(p) && entries.at(p)->needsBuild())
                 order.push_back(p);
@@ -823,11 +832,14 @@ void TerrainLodManager::setSnow(
                 return int(
                     std::floor(double(pos + size + halo) / regionSize + .5));
             };
-            for (int rz = std::max(0, first(z));
-                 rz <= std::min(int(world.height) - 1, last(z)); ++rz)
+            const auto wrap = world.wrap();
+            const int firstZ = periodZ > 0 ? first(z) : std::max(0, first(z));
+            const int lastZ =
+                periodZ > 0 ? last(z) : std::min(world.height - 1, last(z));
+            for (int rz = firstZ; rz <= lastZ; ++rz)
                 for (int rx = first(x); rx <= last(x); ++rx) {
-                    const auto i =
-                        size_t(rz) * world.width + world.wrap().wrapRegion(rx);
+                    const auto i = size_t(wrap.wrapRegionZ(rz)) * world.width +
+                                   wrap.wrapRegion(rx);
                     if ((*previousIce)[i] != (*nextIce)[i]) return true;
                 }
             return false;
@@ -856,15 +868,21 @@ void TerrainLodManager::surfaceChanged(const snow::ChunkColumns& columns) {
         return std::ranges::any_of(columns, [&](const auto& column) {
             const int x = int(column.first) * Chunk::SIZE_X;
             const int z = int(column.second) * Chunk::SIZE_Z;
-            const auto touches = [&](int shift) {
-                return patch.x - patch.spacing <
-                           x + Chunk::SIZE_X + 1 + shift &&
-                       patch.x + patch.size() + patch.spacing > x - 1 + shift &&
-                       patch.z - patch.spacing < z + Chunk::SIZE_Z + 1 &&
-                       patch.z + patch.size() + patch.spacing > z - 1;
+            const auto intersects = [](int start, int end, int tile,
+                                       int period) {
+                const auto touches = [&](int shift) {
+                    return start < tile + Chunk::SIZE_X + 1 + shift &&
+                           end > tile - 1 + shift;
+                };
+                return touches(0) ||
+                       (period > 0 && (touches(period) || touches(-period)));
             };
-            return touches(0) ||
-                   (periodX > 0 && (touches(periodX) || touches(-periodX)));
+            return intersects(patch.x - patch.spacing,
+                              patch.x + patch.size() + patch.spacing, x,
+                              periodX) &&
+                   intersects(patch.z - patch.spacing,
+                              patch.z + patch.zExtent() + patch.spacing, z,
+                              periodZ);
         });
     });
     for (const auto& column : columns) {
@@ -873,12 +891,13 @@ void TerrainLodManager::surfaceChanged(const snow::ChunkColumns& columns) {
         const WorldWrap wrap{periodX, periodZ};
         for (auto& job : bandJobs)
             if (std::abs(wrap.deltaChunk(job.chunk.x, key.first)) <= 1 &&
-                std::abs(int(job.chunk.z) - key.second) <= 1)
+                std::abs(wrap.deltaChunkZ(job.chunk.z, key.second)) <= 1)
                 job.stale = true;
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx) {
                 const TerrainLod::DetailCoverage::Key nearby{
-                    int(wrap.wrapChunk(key.first + dx)), key.second + dz};
+                    int(wrap.wrapChunk(key.first + dx)),
+                    int(wrap.wrapChunkZ(key.second + dz))};
                 if (nearby.first < 0 || nearby.second < 0) continue;
                 // Above-ground chunks still use the previous ground band for
                 // drawing until its replacement arrives.
@@ -999,22 +1018,28 @@ bool TerrainLodManager::drawsChunk(const ChunkCoord& c) const {
     if (std::abs(world.wrap().deltaChunk(c.x, detailCentre.x)) >
             quality.chunkRadius ||
         std::abs(int(c.y) - int(detailCentre.y)) > quality.chunkRadius ||
-        std::abs(int(c.z) - int(detailCentre.z)) > quality.chunkRadius)
+        std::abs(world.wrap().deltaChunkZ(c.z, detailCentre.z)) >
+            quality.chunkRadius)
         return false;
     if (detailCoverage.contains(int(c.x), int(c.z))) return true;
-    // Above the column's whole surface band distant terrain draws nothing
-    // (structure voxels hand over per chunk), so the chunk can be drawn
-    // while its ground is out of the detail range: the wood of a massive
-    // tree seen from high above.
+    // The handoff only owns the exterior surface band. Underground edits
+    // and structures above the band are visible independently of it.
     const auto band = surfaceBands.find({int(c.x), int(c.z)});
     return band != surfaceBands.end() &&
-           int(c.y) > band->second.bands.ground.maxY;
+           !band->second.bands.ground.containsSlab(int(c.y));
 }
 
 bool TerrainLodManager::drawsWater(const ChunkCoord& c) const {
     const auto it = waterCoverage.columns().find({int(c.x), int(c.z)});
-    return it != waterCoverage.columns().end() && int(c.y) >= it->second.minY &&
-           int(c.y) <= it->second.maxY;
+    if (it != waterCoverage.columns().end() &&
+        it->second.containsSlab(int(c.y)))
+        return true;
+    const auto band = surfaceBands.find({int(c.x), int(c.z)});
+    return band != surfaceBands.end() &&
+           int(c.y) < band->second.bands.ground.minY &&
+           (!band->second.bands.water ||
+            int(c.y) < band->second.bands.water->minY) &&
+           drawsChunk(c);
 }
 void TerrainLodManager::updateCoverage(ChunkManager& chunks,
                                        const Camera& camera,
@@ -1071,23 +1096,34 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
                 cached->second = CachedBands{bands};
         }
     }
-    int newBands = 0;
-    chunks.forEachMeshed([&](const ChunkCoord& coord) {
-        const int x = int(coord.x), z = int(coord.z);
-        const auto cached = surfaceBands.find({x, z});
-        const int radius = cached == surfaceBands.end()
-                               ? detailCoverage.enterRadius()
-                               : keep + 1;
-        if (newBands >= 4 || bandJobs.size() >= 4 || distX(x) > radius ||
-            distZ(z) > radius ||
-            (cached != surfaceBands.end() && !cached->second.stale) ||
-            !chunks.isMeshUploaded(coord))
-            return;
-        if (std::any_of(bandJobs.begin(), bandJobs.end(),
-                        [&](const BandJob& j) {
-                            return j.chunk.x == coord.x && j.chunk.z == coord.z;
-                        }))
-            return;
+    std::map<TerrainLod::DetailCoverage::Key, ChunkCoord> pendingBands;
+    if (bandJobs.size() < 4)
+        chunks.forEachMeshed([&](const ChunkCoord& coord) {
+            const int x = int(coord.x), z = int(coord.z);
+            const auto cached = surfaceBands.find({x, z});
+            const int radius = cached == surfaceBands.end()
+                                   ? detailCoverage.enterRadius()
+                                   : keep + 1;
+            if (distX(x) > radius || distZ(z) > radius ||
+                (cached != surfaceBands.end() && !cached->second.stale) ||
+                !chunks.isMeshUploaded(coord))
+                return;
+            if (std::ranges::any_of(bandJobs, [&](const BandJob& job) {
+                    return job.chunk.x == coord.x && job.chunk.z == coord.z;
+                }))
+                return;
+            pendingBands.try_emplace(std::pair{x, z}, coord);
+        });
+    const auto distance = [&](const auto& column) {
+        const auto [x, z] = column.first;
+        const int dx = distX(x), dz = distZ(z);
+        return dx * dx + dz * dz;
+    };
+    while (bandJobs.size() < 4 && !pendingBands.empty()) {
+        const auto next = std::ranges::min_element(pendingBands, {}, distance);
+        const auto [x, z] = next->first;
+        const auto coord = next->second;
+        pendingBands.erase(next);
         auto changes = edits ? edits->snapshot() : nullptr;
         auto water = world.reservoirs ? world.reservoirs->snapshot() : nullptr;
         auto future = pool.submit_task(
@@ -1101,8 +1137,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
             },
             BS::pr::normal);
         bandJobs.push_back({coord, false, std::move(future)});
-        ++newBands;
-    });
+    }
     std::vector<TerrainLod::SurfaceBand> candidates, waterCandidates;
     TerrainLod::DetailCoverage::Columns waterBands;
     for (const auto& [key, cached] : surfaceBands) {

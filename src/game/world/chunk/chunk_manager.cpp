@@ -513,14 +513,9 @@ Chunk* ChunkManager::request(const ChunkCoord& coord) {
     auto it = chunks.find(coord);
     if (it == chunks.end()) return nullptr;
     if (it->second.state == ChunkState::Ready) return it->second.data.get();
+    if (it->second.state == ChunkState::Queued) return nullptr;
     it->second.state = ChunkState::Queued;
-    // A submitted job is already represented by this handle's identity.
-    if (std::none_of(generationJobs.begin(), generationJobs.end(),
-                     [&](const auto& job) {
-                         return job.coord == coord &&
-                                job.identity == it->second.identity;
-                     }))
-        generationQueue.insert(coord);
+    generationQueue.insert(coord);
     return nullptr;
 }
 

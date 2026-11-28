@@ -59,8 +59,8 @@ class TerrainLodManager {
                              ChunkManager& chunks);
     bool drawsColumn(unsigned x, unsigned z) const;
     // Inside this frame's chunk radius, whether blocks draw instead of distant
-    // terrain and structure voxels: a detailed column, or any chunk above the
-    // column's surface band (distant terrain has nothing there).
+    // terrain and structure voxels: a detailed column or a slab outside the
+    // column's exterior surface band.
     bool drawsChunk(const ChunkCoord& c) const;
     bool drawsWater(const ChunkCoord& c) const;
     // Generated structures drawn as voxels at distance (massive trees today;

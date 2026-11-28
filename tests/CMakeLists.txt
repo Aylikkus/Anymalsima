@@ -184,6 +184,7 @@ set(world_cases
     snow_cover_refreshes_only_changed_resident_columns
     snow_settlement_serialization
     surface_ice_stage_progression_and_balance
+    surface_ice_sliced_sweep_matches_full_update
     surface_ice_shallow_bank_freezes_through_first
     surface_ice_thaw_restores_liquid_and_substage_progress
     surface_ice_flowing_reach_forms_ice_slower
@@ -587,7 +588,8 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_feature_ice_cap_matches_region_and_wrap
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
-             lod_selection_coverage_balance lod_cover_fallback lod_edits_lower_ground
+             lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary
+             lod_cover_fallback lod_edits_lower_ground
              lod_loaded_water_mesh lod_detail_survives_refresh
              lod_local_water_keeps_drawable_detail_during_remesh
              lod_detail_hysteresis lod_detail_low_handoff_wraps

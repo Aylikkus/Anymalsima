@@ -304,7 +304,8 @@ bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ) {
 std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                           const ErrorFn& error, bool coarse, float pixelError,
                           float exactRadius, std::optional<Vec3> detailFocus,
-                          float viewDistance, int periodX, int periodZ) {
+                          float viewDistance, int periodX, int periodZ,
+                          const std::set<Patch>* previousSplits) {
     std::vector<Patch> result;
     // A wrapping world is selected in the eye's frame, where patches may lie
     // past either end; they are made canonical at the end.
@@ -340,16 +341,23 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     };
     std::function<void(Patch)> visit = [&](Patch p) {
         if (!visible(p)) return;
+        bool wasSplit = false;
+        if (previousSplits && p.spacing > 1 && !p.sizeZ) {
+            auto canonical = p;
+            if (wrapX) canonical.x = int(WorldWrap::mod(p.x, periodX));
+            wasSplit = previousSplits->contains(canonical);
+        }
         const float range = std::max(32.f, nearestDistance(p, eye));
         const bool exact =
-            nearestDistance(p, detailFocus.value_or(eye)) < exactRadius;
+            nearestDistance(p, detailFocus.value_or(eye)) <
+            exactRadius + (wasSplit && exactRadius > 0 ? Cells : 0);
         const float projected =
             (error ? error(p) : 0.f) * viewportHeight * .8660254f /
             std::hypot(range, std::max(0.f, eye.y - HeightProfile::PlainsTopY));
         // A clipped polar root keeps its coarse spacing: its real depth is
         // not a multiple of the root lattice, so it has no square children.
         if (!coarse && !p.sizeZ && p.spacing > 1 &&
-            (exact || projected > pixelError))
+            (exact || projected > (wasSplit ? pixelError * .8f : pixelError)))
             children(p, visit);
         else
             result.push_back(p);
@@ -646,7 +654,7 @@ float shapeTopAt(SurfaceSampler& sampler, float x, float z) {
 // clipped against the neighbour's actual profile, so matching ramp edges
 // disappear while a cube/ramp or ramp/ramp mismatch still closes the seam.
 void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
-                  const SurfaceColumn& column, bool wrapX) {
+                  const SurfaceColumn& column, const Patch& patch, bool wrapX) {
     const auto shape = column.groundShape;
     if (!shape.code()) return;
     const float base = float(column.surfaceY);
@@ -751,12 +759,13 @@ void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
                         {x0, bottom0, z0}}},
                       {*top0, *top1, *top1, *top0}, normal, column.material);
         }
-        // A same-level cube neighbour emits no wall of its own (the stepped
-        // path assumes the shaped cell covers the shared face up to the cube
-        // top). Above a sloped top it does not, so draw the exposed part of
-        // the cube's face here. A taller cube is already closed by its own
-        // substrate walls.
-        if (!outside && columnAt && !columnAt->groundShape.code() &&
+        // Interior equal-height cubes rely on their shaped neighbour to
+        // emit the exposed face. Across a patch edge the cube already has
+        // a boundary wall. Face the cube's wall toward the shaped tile so
+        // detail coverage masks it using the cube's column.
+        const bool samePatch = nx >= patch.x && nx < patch.x + patch.size() &&
+                               nz >= patch.z && nz < patch.z + patch.zExtent();
+        if (samePatch && columnAt && !columnAt->groundShape.code() &&
             columnAt->surfaceY == column.surfaceY &&
             (*neighbour0 > *top0 + .0001f || *neighbour1 > *top1 + .0001f)) {
             shadeQuad(mesh,
@@ -764,8 +773,8 @@ void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
                         {x1, *neighbour1, z1},
                         {x1, *top1, z1},
                         {x0, *top0, z0}}},
-                      {*neighbour0, *neighbour1, *top1, *top0}, normal,
-                      columnAt->material);
+                      {*neighbour0, *neighbour1, *top1, *top0},
+                      {-normal.x, -normal.y, -normal.z}, columnAt->material);
         }
         // Below the shaped cell the substrate is a cube. Close the exposed
         // cliff down to the lower neighbour, as the stepped cube path does.
@@ -845,7 +854,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             }
             const auto column = sampler.column(x, z);
             if (!column.snowTop && column.groundShape.code()) {
-                shapedColumn(mesh, sampler, x, z, column, wrapX);
+                shapedColumn(mesh, sampler, x, z, column, p, wrapX);
                 waterTile(mesh, sampler, x, z, column.water, wrapX);
                 continue;
             }

@@ -44,8 +44,8 @@ class Cover {
             out.push_back(p);
             return;
         }
-        if (p.spacing > 1 && (splitHere || below(p))) {
-            if (coveredByDescendants(p)) {
+        if (p.spacing > 1 && below(p)) {
+            if (!drawable(p) || coveredByDescendants(p)) {
                 for (const auto& child : children(p)) select(child, out);
                 return;
             }

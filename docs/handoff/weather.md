@@ -2761,8 +2761,12 @@ Unedited saved ice and cap blocks migrate when their slab loads.
 
 Regional lids skip local water credits. The detailed phase pass filters
 the transient films that the water solver normally drains or evaporates,
-and checks the raw cell at the predicted waterline. Snowmelt routing
-processes the pending queue in bounded batches. The snow ledger reader
+and checks the raw cell at the predicted waterline. The local phase pass
+processes up to 128 footprints per frame with a fixed centre and elapsed
+game time for the sweep. Dirty ice geometry streams one chunk column at a
+time. Publishing the same snow and ice heights again leaves existing LOD
+work valid. Snowmelt routing processes the pending queue in bounded batches.
+The snow ledger reader
 accepts saves whose cumulative melt includes transfers already sent to
 the water ledger. The SNOW and RSVR formats are unchanged.
 

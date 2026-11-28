@@ -50,6 +50,7 @@ void SnowCover::rebuild(const SnowSettlement& settlement,
         packedCube_ = std::make_shared<const tile_geometry::CellGeometry>(
             std::move(cube));
         packedBlock_ = snowBlock;
+        packedCaps_.clear();
     }
     // Snap the rendered top to 1 cm. The ledger keeps the exact height, but
     // sub-centimetre differences between neighbouring footprints otherwise
@@ -88,10 +89,25 @@ void SnowCover::rebuild(const SnowSettlement& settlement,
                 const uint16_t index = Chunk::cell(
                     x % Chunk::SIZE_X, y % Chunk::SIZE_Y, z % Chunk::SIZE_Z);
                 const Volume base = y * UnitsPerCubicMetre;
-                if (substrate->empty() && run.bottom <= base &&
-                    run.top >= base + UnitsPerCubicMetre) {
-                    cells[coord].emplace(index, packedCube_);
-                    continue;
+                if (substrate->empty() && run.bottom <= base) {
+                    const Volume depth =
+                        std::min(UnitsPerCubicMetre, run.top - base);
+                    if (depth == UnitsPerCubicMetre) {
+                        cells[coord].emplace(index, packedCube_);
+                        continue;
+                    }
+                    if (depth % RenderStep == 0) {
+                        // Flat, quantized caps repeat across a snowfield.
+                        auto [cap, inserted] = packedCaps_.try_emplace(depth);
+                        if (inserted)
+                            cap->second = std::make_shared<
+                                const tile_geometry::CellGeometry>(
+                                substrate->freeSpaceBetween(
+                                    0.f, float(depth) / UnitsPerCubicMetre,
+                                    snowBlock, SnowSettlement::PackPieceBase));
+                        cells[coord].emplace(index, cap->second);
+                        continue;
+                    }
                 }
                 if (!substrate->empty()) {
                     const float depth =

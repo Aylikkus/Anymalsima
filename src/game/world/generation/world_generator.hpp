@@ -47,8 +47,6 @@ class WorldGenerator {
         }
     }
 
-    float sampleHeight(const Vec2& p);
-
     World tempWorld;
     std::unique_ptr<BS::thread_pool<>> workers;
 };

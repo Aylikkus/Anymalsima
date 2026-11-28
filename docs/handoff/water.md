@@ -15,7 +15,7 @@ a river, see water pool and spill, or expose a spring and create a new river.
 
 | Area | Current behavior and consequence |
 | --- | --- |
-| World map | A regional priority flood records candidate basins, catchments and outlet elevations. The preview uses refined lake coverage. River polylines supply candidate routes and sampled bed elevations. |
+| World map | A regional priority flood records candidate basins, catchments and outlet elevations. The preview uses refined lake coverage. River polylines start at eligible headwaters and supply candidate routes and sampled bed elevations. |
 | Chunk generation | `TerrainSampler` supplies ground, soils and a generated water surface to `LocationGenerator`. The sea surface is Y=385. Inland lakes have their own spill-capped levels and face-connected footprints. Earlier generator versions retain the original sea fill. |
 | Detailed rendering | Water tops follow voxel fill when the tile above is known and empty. The higher neighbor draws the exposed strip between unequal levels. River drops can extend over the rock below the lip. |
 | Distant rendering | Stepped and smooth patches use the same water query, including terrain edit summaries. Smooth patches clip water to sampled wet coverage and the patch triangles. Water bounds and slab readiness drive the proxy handoff. Camera submersion uses a loaded tile when available and the shared surface otherwise. |

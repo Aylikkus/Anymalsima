@@ -118,13 +118,14 @@ class Simulation {
 
     // Advances loaded water columns in a square around (centreX, centreZ).
     // `dtDays` is game time since the previous call. A zero or negative
-    // temperature range does nothing.
+    // time step does nothing. Start and budget index row-major footprints,
+    // including out-of-bounds positions, so a sweep can span several frames.
     using ManagedFn = std::function<bool(int x, int z, WaterSurface water)>;
     UpdateStats update(Reservoirs& water, const Terrain& terrain,
                        const TemperatureFn& temperature, double day,
                        double dtDays, int centreX, int centreZ, int radius,
                        size_t budget = 4096,
-                       const ManagedFn& featureManaged = {});
+                       const ManagedFn& featureManaged = {}, size_t start = 0);
     bool breakPatch(Reservoirs& water, const Terrain& terrain, TilePos contact,
                     double day);
     void resetProgress(const SurfaceKey& key) { pendingProgress.erase(key); }

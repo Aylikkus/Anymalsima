@@ -1114,10 +1114,13 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
     // their nearby lakes, and keep the on-demand path for any others.
     std::unordered_set<uint32_t> nearRoutes;
     if (forRivers) {
+        std::vector<bool> surveyed(regions.size());
         for (const auto& bed : beds) {
             if (stopped(cancelled)) return false;
             for (const auto& point : bed) {
                 const int owner = regionAt(point.tile.x, point.tile.y);
+                if (surveyed[owner]) continue;
+                surveyed[owner] = true;
                 for (const int i : shoreNeighborhood(owner)) {
                     if (i < 0) continue;
                     const int shore = regions[i].shore;

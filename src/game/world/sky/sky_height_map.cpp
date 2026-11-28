@@ -502,7 +502,8 @@ void SkyHeightMap::setSnowSurface(
         return std::ranges::any_of(columns, [&](const auto& key) {
             const auto next = nextMap.find(key);
             const auto prior = priorMap.find(key);
-            if (next == nextMap.end() || prior == priorMap.end()) return true;
+            if (next == nextMap.end()) return prior != priorMap.end();
+            if (prior == priorMap.end()) return true;
             return !std::ranges::equal(*next->second, *prior->second,
                                        [&](const auto& a, const auto& b) {
                                            return a.first == b.first &&

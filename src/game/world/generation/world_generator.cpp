@@ -486,11 +486,41 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
         }
     }
 
-    // ========================
-    // PARAMETERS
-    // ========================
-    const float SOURCE_THRESHOLD = 3.0f;  // для истоков
-    const int MAX_STEPS = 2048;
+    constexpr float sourceThreshold = 3.f;
+    constexpr int maxSteps = 2048;
+
+    // Trace the drainage graph backwards from water once. Land can flow
+    // uphill into local cycles, so a height-ordered distance pass is unsafe.
+    std::vector<int> upstream(w * h, -1), sibling(w * h, -1);
+    std::vector<int> distanceToWater(w * h, maxSteps);
+    std::vector<int> connected;
+    connected.reserve(w * h);
+    for (int i = 0; i < w * h; ++i) {
+        if (is_water(world.regions[i])) {
+            distanceToWater[i] = 0;
+            connected.push_back(i);
+        } else if (const int next = flowTo[i]; next >= 0) {
+            sibling[i] = upstream[next];
+            upstream[next] = i;
+        }
+    }
+    for (size_t i = 0; i < connected.size(); ++i) {
+        if (i % 4096 == 0 && shouldCancel()) return;
+        const int downstream = connected[i];
+        const int distance = distanceToWater[downstream] + 1;
+        if (distance >= maxSteps) continue;
+        for (int source = upstream[downstream]; source >= 0;
+             source = sibling[source]) {
+            distanceToWater[source] = distance;
+            connected.push_back(source);
+        }
+    }
+
+    const auto isSource = [&](int i) {
+        return distanceToWater[i] > 0 && distanceToWater[i] < maxSteps &&
+               flow[i] >= sourceThreshold &&
+               world.regions[i].temperature_c >= -15.f;
+    };
 
     world.riverMesh.chunks_x =
         (w + world.riverMesh.chunk_size.x - 1) / world.riverMesh.chunk_size.x;
@@ -514,39 +544,21 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             return;
         }
 
-        Region &src = world.regions[i];
-
-        if (src.temperature_c < -15.0f) continue;
-
-        if (flow[i] < SOURCE_THRESHOLD) continue;
-
-        if (is_water(src)) continue;
+        if (!isSource(i)) continue;
+        // Keep independent tributaries and their mouths. Starting another
+        // polyline at every eligible downstream cell duplicates the main
+        // channel, its preview mesh, and its detailed profile input.
+        bool hasUpstream = false;
+        for (int source = upstream[i]; source >= 0; source = sibling[source])
+            hasUpstream |= isSource(source);
+        if (hasUpstream) continue;
 
         int cur = i;
-        int steps = 0;
-
-        bool valid = false;
-
-        // --- проверка: доходит ли до воды
-        int test = i;
-        int tsteps = 0;
-
-        while (test != -1 && tsteps < MAX_STEPS) {
-            if (is_water(world.regions[test])) {
-                valid = true;
-                break;
-            }
-
-            test = flowTo[test];
-            tsteps++;
-        }
-
-        if (!valid) continue;
-
         RiverPolyline river;
+        river.path.reserve(distanceToWater[i] + 1);
 
         // --- трассировка
-        while (cur != -1 && steps < MAX_STEPS) {
+        while (cur != -1) {
             auto toFlowDir = [](const Vec2 &d) -> RiverFlowDirection {
                 int dx = (int)std::round(d.x);
                 int dy = (int)std::round(d.y);
@@ -575,7 +587,9 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
 
                     // direction from previous segment
                     Vec2 prev = river.path[river.path.size() - 2].first;
-                    Vec2 dir{pos.x - prev.x, pos.y - prev.y};
+                    Vec2 dir{
+                        float(WorldWrap::delta(int(pos.x), int(prev.x), w)),
+                        float(WorldWrap::delta(int(pos.y), int(prev.y), h))};
 
                     float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
                     if (len < 1e-4f) break;
@@ -741,7 +755,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             if (r.water_distance == 1 && flow[cur] > 20.0f)
                 r.addFeature(FeatureMask::DELTA);
             cur = flowTo[cur];
-            steps++;
         }
 
         // --- Build river mesh once (world space) ---
@@ -813,12 +826,16 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                                    isLeft ? 0.0f : 1.0f, ht);
             };
 
+            const auto heightAt = [&](const Vec2 &p) {
+                return world.regions[int(p.y) * w + int(p.x)].height;
+            };
+            river.mesh.reserve((leftPts.size() - 1) * 6);
             for (size_t i = 1; i < leftPts.size(); ++i) {
                 float fA = unwrapped[i - 1].second;
                 float fB = unwrapped[i].second;
 
-                float hA = sampleHeight(unwrapped[i - 1].first);
-                float hB = sampleHeight(unwrapped[i].first);
+                float hA = heightAt(path[i - 1].first);
+                float hB = heightAt(path[i].first);
 
                 RiverVertex vL0 = makeVert(leftPts[i - 1], fA, true, hA);
                 RiverVertex vR0 = makeVert(rightPts[i - 1], fA, false, hA);
@@ -1230,89 +1247,4 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         }
     });
     if (shouldCancel()) return;
-}
-
-float WorldGenerator::sampleHeight(const Vec2 &p) {
-    int x = (int)std::floor(p.x);
-    int y = (int)std::floor(p.y);
-
-    x = ((x % tempWorld.width) + tempWorld.width) % tempWorld.width;
-    int xp1 = (x + 1) % tempWorld.width;
-    int y0 = y, y1 = y + 1;
-    if (tempWorld.height > 0) {
-        y0 = ((y % tempWorld.height) + tempWorld.height) % tempWorld.height;
-        y1 = (y0 + 1) % tempWorld.height;
-    } else {
-        y0 = std::clamp(y, 0, std::max(0, tempWorld.height - 2));
-        y1 = std::min(y0 + 1, std::max(0, tempWorld.height - 1));
-    }
-
-    // ── THIS is what was missing ──────────────────────────────
-    // Bring p into the same local cell space as the corners.
-    // Without this, v2 = p - a is computed across the seam.
-    Vec2 pLocal = {float(x) + (p.x - std::floor(p.x)),
-                   float(y0) + (p.y - std::floor(p.y))};
-    // ─────────────────────────────────────────────────────────
-
-    Vec2 p00 = {float(x), float(y0)};
-    Vec2 p10 = {float(x + 1), float(y0)};
-    Vec2 p01 = {float(x), float(y0 + 1)};
-    Vec2 p11 = {float(x + 1), float(y0 + 1)};
-
-    auto getH = [&](int ix, int iy) {
-        return tempWorld.regions[iy * tempWorld.width + ix].height;
-    };
-
-    float h00 = getH(x, y0);
-    float h10 = getH(xp1, y0);
-    float h01 = getH(x, y1);
-    float h11 = getH(xp1, y1);
-
-    // use pLocal instead of p for all vector arithmetic
-    float fx = pLocal.x - float(x);  // fractional part, always in [0,1)
-    float fy = pLocal.y - float(y0);
-
-    if (fx > fy) {
-        // triangle: p00, p10, p11
-        Vec2 a = p00, b = p10, c = p11;
-        float ha = h00, hb = h10, hc = h11;
-
-        Vec2 v0 = b - a;
-        Vec2 v1 = c - a;
-        Vec2 v2 = pLocal - a;  // ← pLocal, not p
-
-        float d00 = v0.x * v0.x + v0.y * v0.y;
-        float d01 = v0.x * v1.x + v0.y * v1.y;
-        float d11 = v1.x * v1.x + v1.y * v1.y;
-        float d20 = v2.x * v0.x + v2.y * v0.y;
-        float d21 = v2.x * v1.x + v2.y * v1.y;
-
-        float denom = d00 * d11 - d01 * d01;
-        float v = (d11 * d20 - d01 * d21) / denom;
-        float w = (d00 * d21 - d01 * d20) / denom;
-        float u = 1.0f - v - w;
-
-        return u * ha + v * hb + w * hc;
-    } else {
-        // triangle: p00, p11, p01
-        Vec2 a = p00, b = p11, c = p01;
-        float ha = h00, hb = h11, hc = h01;
-
-        Vec2 v0 = b - a;
-        Vec2 v1 = c - a;
-        Vec2 v2 = pLocal - a;  // ← pLocal, not p
-
-        float d00 = v0.x * v0.x + v0.y * v0.y;
-        float d01 = v0.x * v1.x + v0.y * v1.y;
-        float d11 = v1.x * v1.x + v1.y * v1.y;
-        float d20 = v2.x * v0.x + v2.y * v0.y;
-        float d21 = v2.x * v1.x + v2.y * v1.y;
-
-        float denom = d00 * d11 - d01 * d01;
-        float v = (d11 * d20 - d01 * d21) / denom;
-        float w = (d00 * d21 - d01 * d20) / denom;
-        float u = 1.0f - v - w;
-
-        return u * ha + v * hb + w * hc;
-    }
 }

@@ -55,6 +55,7 @@ class SnowCover {
     std::vector<ChunkCoord> changed_;
     uint8_t packedBlock_ = 0;
     EnvironmentCell packedCube_;
+    std::map<Volume, EnvironmentCell> packedCaps_;
     struct LooseExterior {
         std::map<SnowKey, PackRun> intervals;
         structure_voxels::SourcePtr source;

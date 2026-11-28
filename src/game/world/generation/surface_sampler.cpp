@@ -61,8 +61,6 @@ void SurfaceSampler::setSnow(
     std::shared_ptr<const snow::polar::SurfaceSnapshot> value) {
     snow = std::move(value);
     packHeights.clear();
-    waterSamples.clear();
-    columns.clear();
     regionalIceTops.clear();
 }
 
@@ -217,33 +215,29 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     if (const auto cached = packHeights.find(key); cached != packHeights.end())
         return cached->second;
     const float grave = ice_grave::weightAt(world, x, z);
-    const double depth = polar.stock(x, z, snow->day);
-    const auto water =
-        generatedWater(x, z, samplerFor(x, z).sample(x, z).surface_y);
-    if ((depth <= 0 && grave <= 0.f) || (water.wet() && grave <= 0.f)) {
-        if (packHeights.size() >= 65536) packHeights.clear();
-        return packHeights.emplace(key, 0.f).first->second;
-    }
-    auto& sampler = samplerFor(x, z);
-    const auto ground = sampler.sample(x, z);
-    const auto shape = sampler.surfaceShape(x, z);
+    const double ordinary = grave == 1.f ? 0. : polar.depth(x, z, snow->day);
+    const double depth = ordinary + (ice_grave::SnowDepth - ordinary) * grave;
     std::optional<snow::PackRun> pack;
-    // The chunk stores its starting pack from the *generated* water. The
-    // rendered lake/reservoir projection may temporarily cover a shore cell;
-    // using it here made the LOD bare where a loaded chunk had snow.
-    if (water.wet()) {
-        if (grave > 0.f)
-            pack = snow::polar::Baselines::runAbove(
-                water.topTile() + 1, double(ice_grave::SnowDepth) * grave);
-    } else if (shape.code() || ground.slope < 1 || grave > 0.f) {
-        ColumnGenerationInput stock;
-        stock.surface_y = ground.surface_y;
-        stock.slope = ground.slope;
-        stock.snowSlope = sampler.snowSlope(x, z);
-        stock.groundShape = shape;
-        stock.water = water;
-        stock.generatedWet = water.wet();
-        pack = snow::polar::Baselines::run(stock, depth, grave);
+    if (depth > 0) {
+        auto& sampler = samplerFor(x, z);
+        const auto ground = sampler.sample(x, z);
+        // Use generated water before local reservoir and ice projection.
+        const auto water = generatedWater(x, z, ground.surface_y);
+        if (water.wet()) {
+            if (grave > 0.f)
+                pack = snow::polar::Baselines::runAbove(
+                    water.topTile() + 1, double(ice_grave::SnowDepth) * grave);
+        } else {
+            const auto shape = sampler.surfaceShape(x, z);
+            if (shape.code() || ground.slope < 1 || grave > 0.f) {
+                ColumnGenerationInput stock;
+                stock.surface_y = ground.surface_y;
+                stock.slope = ground.slope;
+                stock.snowSlope = sampler.snowSlope(x, z);
+                stock.groundShape = shape;
+                pack = snow::polar::Baselines::run(stock, depth, grave);
+            }
+        }
     }
     if (packHeights.size() >= 65536) packHeights.clear();
     return packHeights
@@ -371,18 +365,14 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     const float top = packTop(x, z);
     const float lid = iceTop(x, z);
     const bool iceSurface = lid > 0 && lid >= top - .001f;
-    if (top > result.surfaceY + 1) {
-        result.snowTop = top;
+    if (top > result.surfaceY + 1) result.snowTop = top;
+    if (top > result.surfaceY + .005f) {
+        // Both material channels describe the exposed surface of the smooth
+        // patch. Stepped walls sample the actual substrate layers by height.
         const auto block = iceSurface ? snow->iceBlock : snow->block;
         result.material = assets.getMaterialAlbedoLayer(
             assets.getStorage<Block>().get(block).material);
-    } else if (top > result.surfaceY + .005f) {
-        // A layer thinner than one block stays at the terrain height but must
-        // still read as snow or ice. Otherwise sparse packs look white nearby
-        // and bare in the LOD.
-        const auto block = iceSurface ? snow->iceBlock : snow->block;
-        result.material = assets.getMaterialAlbedoLayer(
-            assets.getStorage<Block>().get(block).material);
+        result.rockMaterial = result.material;
     }
     return result;
 }

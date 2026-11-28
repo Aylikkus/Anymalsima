@@ -87,6 +87,30 @@ TEST(surface_ice_stage_progression_and_balance) {
           "later stages keep the balance sheet closed");
 }
 
+TEST(surface_ice_sliced_sweep_matches_full_update) {
+    FakeTerrain terrain;
+    constexpr uint32_t body = 42;
+    for (int z = 0; z <= 3; ++z)
+        for (int x = 0; x <= 3; ++x)
+            terrain.columns[{x, z}] = {400, surface(body, 410)};
+    Reservoirs full(nullptr), sliced(nullptr);
+    full.define(body, StorageCurve::constantArea(16, 400, 410));
+    sliced.define(body, StorageCurve::constantArea(16, 400, 410));
+    surface_ice::Simulation fullSweep, slicedSweep;
+    const auto temperature = [](int, int, double, double) { return -10.f; };
+    const auto expected =
+        fullSweep.update(full, terrain, temperature, 10., .25, 1, 1, 2);
+    size_t visited = 0;
+    for (size_t start = 0; start < 25; start += 7)
+        visited += slicedSweep
+                       .update(sliced, terrain, temperature, 10., .25, 1, 1, 2,
+                               7, {}, start)
+                       .visited;
+    EQUAL(visited, expected.visited, "each valid edge footprint is visited");
+    CHECK(full.frozenTotal() > 0);
+    CHECK(full.encode() == sliced.encode());
+}
+
 TEST(surface_ice_shallow_bank_freezes_through_first) {
     Reservoirs water(nullptr);
     const TilePos shallowCell{2, 400, 2};

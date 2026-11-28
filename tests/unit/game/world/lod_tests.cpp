@@ -197,15 +197,22 @@ TEST(lod_shape_cube_gap_closed) {
     const auto mesh = TerrainLod::build(patch, sampler, running);
     // The ramp's +X edge rises from y=400.5 to 401; the cube beside it is at
     // y=401. A vertical quad on x=281 must close the upper half.
-    bool foundTop = false;
-    for (const auto& vertex : mesh.vertices)
-        if (vertex.nx > .99f &&
-            std::abs(vertex.x - (17 * 16 + RampX + 1)) < .001f &&
-            vertex.z >= float(17 * 16 + RampZ) - .001f &&
-            vertex.z <= float(17 * 16 + RampZ + 1) + .001f &&
-            vertex.y > 400.99f)
-            foundTop = true;
-    CHECK(foundTop);
+    constexpr int edge = 17 * 16 + RampX + 1;
+    const auto cubeWall = [](const BlockVertex& vertex) {
+        return vertex.nx < -.99f && std::abs(vertex.x - edge) < .001f &&
+               vertex.z >= float(17 * 16 + RampZ) - .001f &&
+               vertex.z <= float(17 * 16 + RampZ + 1) + .001f &&
+               vertex.y > 400.99f;
+    };
+    CHECK(std::ranges::any_of(mesh.vertices, cubeWall));
+
+    // At a patch boundary the cube owns its wall. The ramp's patch must
+    // leave that wall to the cube's patch or both will cover the same plane.
+    const auto ramp = TerrainLod::build({edge - TerrainLod::Cells, patch.z, 1},
+                                        sampler, running);
+    const auto cube = TerrainLod::build({edge, patch.z, 1}, sampler, running);
+    CHECK(!std::ranges::any_of(ramp.vertices, cubeWall));
+    CHECK(std::ranges::any_of(cube.vertices, cubeWall));
 }
 
 TEST(lod_geology_order_independent) {
@@ -287,6 +294,10 @@ TEST(lod_polar_snow_surface) {
           "stepped cap includes fractional surface");
     const auto mesh = TerrainLod::build({0, 0, 1}, sampler, running);
     const auto material = sampler.column(x, z).material;
+    EQUAL(sampler.column(x, z).rockMaterial, material,
+          "steep smooth LOD faces retain the snow material");
+    const auto bare = sampler.column(x + 1, z);
+    CHECK(bare.rockMaterial != material);
     CHECK(std::ranges::any_of(mesh.vertices, [&](const auto& vertex) {
         return vertex.x == x && vertex.z == z && vertex.y == top &&
                vertex.ny == 1 && vertex.layer == material;
@@ -789,13 +800,39 @@ TEST(lod_selection_coverage_balance) {
     CHECK(!corner.empty());
     for (const auto& p : corner) CHECK(p.x >= 0 && p.z >= 0);
 }
+TEST(lod_selection_retains_detail_near_the_boundary) {
+    using namespace TerrainLod;
+    const auto layout = [](float x, const std::set<Patch>* history = nullptr) {
+        return select(4096, 4096, {x, 450, 1024}, 720, {}, false, 2.f, 128.f,
+                      std::nullopt, ViewDistance, 0, 0, history);
+    };
+    const auto spacingAt = [](const auto& patches) {
+        for (const auto& p : patches)
+            if (p.x <= 1184 && 1184 < p.x + p.size() && p.z <= 1040 &&
+                1040 < p.z + p.zExtent())
+                return p.spacing;
+        return 0;
+    };
+    const auto original = layout(1025);
+    std::set<Patch> split;
+    for (auto p : original)
+        while (p.spacing < RootSpacing) {
+            p = parent(p);
+            split.insert(p);
+        }
+    EQUAL(spacingAt(original), 1, "enter exact detail");
+    EQUAL(spacingAt(layout(1023)), 2, "outside the admission radius");
+    EQUAL(spacingAt(layout(1023, &split)), 1, "keep detail during a reversal");
+    EQUAL(spacingAt(layout(987, &split)), 2, "coarsen beyond the exit band");
+}
 TEST(lod_cover_fallback) {
     using TerrainLod::Patch;
     const Patch root{0, 0, 4};
     const auto parts = TerrainLod::children(root);
     std::set<Patch> drawable;
     int width = 128;
-    const auto choose = [&](const std::set<Patch>& split) {
+    const auto choose = [&](const std::set<Patch>& split,
+                            bool expectFullCoverage = true) {
         const auto inView = [&](const Patch& p) { return p.x < width; };
         const auto isDrawable = [&](const Patch& p) {
             return drawable.contains(p);
@@ -816,7 +853,9 @@ TEST(lod_cover_fallback) {
                 for (const auto& p : out)
                     owners += x >= p.x && x < p.x + p.size() && z >= p.z &&
                               z < p.z + p.size();
-                if (!out.empty()) EQUAL(owners, 1, "single coverage");
+                CHECK(owners <= 1);
+                if (expectFullCoverage && !out.empty())
+                    EQUAL(owners, 1, "single coverage");
             }
         return out;
     };
@@ -840,6 +879,9 @@ TEST(lod_cover_fallback) {
     EQUAL(choose({}).size(), size_t(4), "leftovers cover a loading root");
     drawable.insert(root);
     CHECK(choose({}) == std::vector{root});
+    // Travel can bring a partially cached root back into view.
+    drawable = {parts[0], parts[3]};
+    CHECK(choose(splitRoot, false) == std::vector({parts[0], parts[3]}));
     // Nothing cached yet: nothing drawn (startup).
     drawable.clear();
     CHECK(choose(splitRoot).empty());

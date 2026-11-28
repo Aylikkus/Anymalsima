@@ -5,11 +5,12 @@
 #include <functional>
 #include <iterator>
 #include <optional>
+#include <set>
 #include <span>
 #include <vector>
 
-#include "world/chunk/chunk_coord.hpp"
 #include "render/frustrum.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "world/generation/surface_sampler.hpp"
 
 namespace TerrainLod {
@@ -51,6 +52,7 @@ struct Patch {
 };
 struct SurfaceBand {
     int x, z, minY, maxY;
+    bool containsSlab(int y) const { return y >= minY && y <= maxY; }
     bool operator==(const SurfaceBand&) const = default;
 };
 struct Geometry {
@@ -96,12 +98,14 @@ using ErrorFn = std::function<float(const Patch&)>;
 // (x in [0, periodX)). Requires wrapsExactly(periodX, viewDistance).
 // periodZ > 0 additionally wraps Z; an unaligned final root is clipped to
 // the real depth instead of requiring wrapsExactly.
+// Previously split patches keep their detail through a small exit band.
 std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                           const ErrorFn& error, bool coarse = false,
                           float pixelError = 2, float exactRadius = 128,
                           std::optional<Vec3> detailFocus = std::nullopt,
                           float viewDistance = ViewDistance, int periodX = 0,
-                          int periodZ = 0);
+                          int periodZ = 0,
+                          const std::set<Patch>* previousSplits = nullptr);
 // The root lattice tiles the period and no patch is selected twice.
 inline bool wrapsExactly(int periodX, float viewDistance) {
     constexpr int root = Cells * RootSpacing;

@@ -148,12 +148,19 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
                                const TemperatureFn& temperature, double day,
                                double dtDays, int centreX, int centreZ,
                                int radius, size_t budget,
-                               const ManagedFn& featureManaged) {
+                               const ManagedFn& featureManaged, size_t start) {
     UpdateStats stats;
-    if (dtDays <= 0 || radius < 0) return stats;
-    for (int dz = -radius; dz <= radius; ++dz)
-        for (int dx = -radius; dx <= radius; ++dx) {
-            if (stats.visited >= budget) return stats;
+    if (dtDays <= 0 || radius < 0 || budget == 0) return stats;
+    const size_t side = size_t(radius) * 2 + 1;
+    const size_t count = side * side;
+    if (start >= count) return stats;
+    const size_t end = start + std::min(budget, count - start);
+    for (size_t row = start / side; row * side < end; ++row) {
+        const size_t rowStart = row * side;
+        const size_t rowEnd = std::min(rowStart + side, end);
+        const int dz = int(row) - radius;
+        for (size_t i = std::max(start, rowStart); i < rowEnd; ++i) {
+            const int dx = int(i - rowStart) - radius;
             const int x = terrain.wrapX(centreX + dx);
             const int z = terrain.wrapZ(centreZ + dz);
             if (x < 0 || z < 0 || !terrain.inBounds(x, z)) continue;
@@ -360,6 +367,7 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             input.stranded = stranded;
             if (water.setSurfaceIce(key, input, day)) ++stats.changed;
         }
+    }
     return stats;
 }
 

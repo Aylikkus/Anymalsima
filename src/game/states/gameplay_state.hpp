@@ -149,6 +149,12 @@ class GameplayState : public IGameState {
     float iceProbeLoadKg = 0.f;
     double iceUpdateSeconds = 0;
     double lastIceDay = 0;
+    struct IceSweep {
+        int x, z;
+        double day, dt;
+        size_t next = 0;
+    };
+    std::optional<IceSweep> iceSweep;
     std::set<snow::ChunkColumn> iceDirtyColumns;
     bool iceSurfaceAll = false;
     std::optional<TilePos> iceFixtureSite;
@@ -285,6 +291,7 @@ class GameplayState : public IGameState {
     // Camera chunk of the last request pass (withdraws stale requests when
     // it changes).
     std::optional<ChunkCoord> requestCentre;
+    uint64_t requestedRegistrationVersion = 0;
     std::chrono::steady_clock::time_point started =
         std::chrono::steady_clock::now();
     // Shadow caster passes of the far lights due this frame.

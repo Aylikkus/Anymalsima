@@ -28,6 +28,7 @@ void LocationManager::loadRegion(const Vec2u& regionCoord, int radius) {
 
             if (!store) {
                 registerRegionChunks(rc, nullptr);
+                ++registrations;
                 loadedRegions.insert(rc);
                 continue;
             }
@@ -81,6 +82,7 @@ void LocationManager::update() {
             continue;
         }
         registerRegionChunks(*it, data.get());
+        ++registrations;
         loadedRegions.insert(*it);
         it = opening.erase(it);
     }

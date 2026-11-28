@@ -56,6 +56,7 @@ class LocationManager {
     bool isLoaded(const Vec2u& rc) const { return loadedRegions.contains(rc); }
     bool isLoading(const Vec2u& rc) const { return opening.contains(rc); }
     bool hasPendingLoads() const { return !opening.empty(); }
+    uint64_t registrationVersion() const { return registrations; }
     std::vector<Vec2u> loaded() const {
         return {loadedRegions.begin(), loadedRegions.end()};
     }
@@ -64,6 +65,7 @@ class LocationManager {
     ChunkManager& chunks;
     const World& world;
     RegionStore* store;
+    uint64_t registrations = 0;
 
     std::unordered_set<Vec2u> loadedRegions;
     std::unordered_set<Vec2u> opening;
