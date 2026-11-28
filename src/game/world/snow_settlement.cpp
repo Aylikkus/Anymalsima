@@ -39,8 +39,17 @@ struct ColumnInfo {
     int z = 0;
     int baseY = 0;
     float baseLocal = 0;
+    double ceiling = std::numeric_limits<double>::infinity();
 
     double baseWorld() const { return double(baseY) + baseLocal; }
+    double weatherTop(int worldTop) const {
+        return std::min(
+            {ceiling, double(worldTop), baseWorld() + MaximumDepth});
+    }
+    Volume openCapacity(int worldTop) const {
+        return std::llround(std::max(0., weatherTop(worldTop) - baseWorld()) *
+                            UnitsPerCubicMetre);
+    }
 };
 
 struct WorkBudget {
@@ -57,11 +66,22 @@ struct WorkBudget {
 class TerrainCache {
    public:
     TerrainCache(const SnowTerrain& terrain, WorkBudget& budget,
-                 const SnowSettlement& snow, bool limitDepth = true)
+                 const SnowSettlement& snow, bool limitDepth = true,
+                 bool weather = false)
         : terrain(terrain),
           budget(budget),
           snow(snow),
-          limitDepth(limitDepth) {}
+          limitDepth(limitDepth),
+          weather(weather) {}
+
+    ColumnInfo support(int x, int z, int y, float local) const {
+        ColumnInfo info{x, z, y, local};
+        if (weather)
+            if (const auto ceiling =
+                    snow.weatherCeiling(x, z, info.baseWorld()))
+                info.ceiling = *ceiling;
+        return info;
+    }
 
     int top(int x, int z) {
         const auto pack = surfacePack(x, z);
@@ -88,6 +108,7 @@ class TerrainCache {
         budget.spend();
         if (budget.exhausted()) return missing;
         auto cell = terrain.cell(pos);
+        if (!cell) unknown = true;
         if (cell && surfacePack(pos.x, pos.z))
             cell->append(snow.packGeometry(pos, *cell, 1));
         const auto [entry, inserted] = cells.emplace(pos, std::move(cell));
@@ -99,6 +120,8 @@ class TerrainCache {
     WorkBudget& budget;
     const SnowSettlement& snow;
     const bool limitDepth;
+    const bool weather;
+    bool unknown = false;
 
    private:
     std::map<TilePos, std::optional<CellGeometry>, TilePosLess> cells;
@@ -130,13 +153,13 @@ std::optional<ColumnInfo> findBase(int x, int z, int fromY,
         if (cell->isFull()) {
             const int above = y + 1;
             if (above <= fromY && above < terrain.maxY())
-                return ColumnInfo{x, z, above, 0};
+                return cache.support(x, z, above, 0);
             return std::nullopt;
         }
         if (const auto ice = terrain.iceSupport({x, y, z}))
-            return ColumnInfo{x, z, y, *ice};
+            return cache.support(x, z, y, *ice);
         if (const auto support = cell->lowestUpwardSupport())
-            return ColumnInfo{x, z, y, std::clamp(*support, 0.f, 1.f)};
+            return cache.support(x, z, y, std::clamp(*support, 0.f, 1.f));
     }
     return std::nullopt;
 }
@@ -163,6 +186,7 @@ std::optional<float> sillBetween(const ColumnInfo& a, const ColumnInfo& b,
 }
 
 double capacity(const ColumnInfo& column, double level, TerrainCache& cache) {
+    level = std::min(level, column.ceiling);
     if (cache.limitDepth)
         level = std::min(level, column.baseWorld() + MaximumDepth);
     if (!(level > column.baseWorld() + 1e-9)) return 0;
@@ -216,7 +240,9 @@ double levelForVolume(std::span<const int> columns,
     if (cache.limitDepth) {
         double deepest = low;
         for (int index : columns)
-            deepest = std::max(deepest, info[index].baseWorld() + MaximumDepth);
+            deepest = std::max(
+                deepest, std::min(info[index].ceiling,
+                                  info[index].baseWorld() + MaximumDepth));
         ceiling = std::min(ceiling, deepest);
     }
     const double flat = low + volume / (UnitsPerCubicMetre * columns.size());
@@ -313,7 +339,8 @@ bool discover(const ColumnInfo& seed, TerrainCache& cache, WorkBudget& budget,
             const auto sill =
                 sillBetween(here, otherInfo, step.face, step.opposite, cache);
             if (budget.exhausted()) return false;
-            if (sill) out.edges.push_back(Edge{lo, hi, *sill});
+            if (sill && *sill <= std::min(here.ceiling, otherInfo.ceiling))
+                out.edges.push_back(Edge{lo, hi, *sill});
         }
     }
     return !budget.exhausted();
@@ -764,7 +791,101 @@ Volume SnowSettlement::packHeadroom(int x, int z, PackRun surface) const {
             ? found->second.ceiling
             : std::min(surface.bottom + terrain_.initialPackCapacity(x, z),
                        terrain_.maxY() * UnitsPerCubicMetre);
-    return ceiling - surface.top;
+    const auto target =
+        initialPacksEnabled_ ? terrain_.snowfallTarget(x, z) : std::nullopt;
+    return std::max<Volume>(
+        0, (target ? std::min(ceiling, Volume(target->top)) : ceiling) -
+               surface.top);
+}
+
+std::optional<double> SnowSettlement::weatherCeiling(int x, int z,
+                                                     double base) const {
+    if (!initialPacksEnabled_) return std::nullopt;
+    const auto target = terrain_.snowfallTarget(x, z);
+    if (!target) return std::nullopt;
+    const double ceiling = double(target->top) / UnitsPerCubicMetre;
+    if (base > ceiling) {
+        // Meltwater can freeze in a cut at or above the regional top.
+        // Unlike a built roof, it must inherit the cut's ceiling.
+        if (!packEdits_.contains({x, z})) return std::nullopt;
+        const int y = int(std::ceil(base)) - 1;
+        const auto ice = terrain_.iceSupport({x, y, z});
+        if (!ice || std::abs(double(y) + *ice - base) > 1e-6)
+            return std::nullopt;
+    }
+    if (target->bottom == target->top && base == ceiling &&
+        !packEdits_.contains({x, z}))
+        return std::nullopt;
+    return ceiling;
+}
+
+void SnowSettlement::trimWeatherSnow(int x, int z) {
+    if (!initialPacksEnabled_) return;
+    const auto found = packEdits_.find({x, z});
+    auto loose = columns_.lower_bound({x, z, terrain_.minY()});
+    const auto end = columns_.upper_bound({x, z, terrain_.maxY()});
+    if (found == packEdits_.end() && loose == end) return;
+    const auto target = terrain_.snowfallTarget(x, z);
+    if (!target) return;
+    if (found != packEdits_.end()) {
+        auto& runs = found->second.runs;
+        if (!runs.empty() && runs.back().top > target->top) {
+            while (!runs.empty() && runs.back().bottom >= target->top)
+                runs.pop_back();
+            if (!runs.empty())
+                runs.back().top = std::min(runs.back().top, target->top);
+            invalidateProjection(x, z);
+            ++revision_;
+        }
+    }
+
+    for (auto it = loose; it != end;) {
+        auto& column = it->second;
+        const double base = double(column.baseY) + column.baseLocal;
+        const auto ceiling = weatherCeiling(x, z, base);
+        std::optional<Volume> capacity;
+        if (ceiling &&
+            column.volume > (*ceiling - base - 1.) * UnitsPerCubicMetre) {
+            capacity = weatherCapacity(column);
+        } else if (!ceiling && found != packEdits_.end() &&
+                   column.baseLocal > 0 && column.baseLocal < 1 &&
+                   base * UnitsPerCubicMetre > target->top) {
+            // A retired ice film can leave a saved deposit anchored in
+            // mid-air. A known empty support cell proves it is gone.
+            const auto cell = terrain_.cell({x, column.baseY, z});
+            if (cell && cell->empty() && !surfacePack(x, z)) capacity = 0;
+        }
+        if (!capacity || column.volume <= *capacity) {
+            ++it;
+            continue;
+        }
+        sink_ += column.volume - *capacity;
+        column.volume = *capacity;
+        invalidateProjection(x, z);
+        ++revision_;
+        if (*capacity)
+            ++it;
+        else
+            it = columns_.erase(it);
+    }
+}
+
+void SnowSettlement::trimWeatherSnow(ChunkColumn column) {
+    if (!initialPacksEnabled_) return;
+    const int x0 = int(column.first) * Chunk::SIZE_X;
+    const int z0 = int(column.second) * Chunk::SIZE_Z;
+    Footprints footprints;
+    for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
+        const int z1 = z0 + Chunk::SIZE_Z;
+        const auto packEnd = packEdits_.lower_bound({x, z1});
+        for (auto it = packEdits_.lower_bound({x, z0}); it != packEnd; ++it)
+            footprints.insert(it->first);
+        const auto looseEnd = columns_.lower_bound({x, z1, terrain_.minY()});
+        for (auto it = columns_.lower_bound({x, z0, terrain_.minY()});
+             it != looseEnd; ++it)
+            footprints.emplace(x, it->second.z);
+    }
+    for (const auto& [x, z] : footprints) trimWeatherSnow(x, z);
 }
 
 void SnowSettlement::applyPackWeather(int x, int z, PackRun surface,
@@ -775,13 +896,12 @@ void SnowSettlement::applyPackWeather(int x, int z, PackRun surface,
     if (fresh != melted) {
         auto& pack = editPack(x, z);
         auto& runs = pack.runs;
-        if (runs.empty()) runs.push_back({surface.bottom, surface.bottom});
-        // The ceiling bounds the run interval and must stay within one
-        // maximum depth of the support, including a pack that weather
-        // starts on a surface with no earlier stock.
-        pack.ceiling = int32_t(
-            std::min(surface.bottom + terrain_.initialPackCapacity(x, z),
-                     terrain_.maxY() * UnitsPerCubicMetre));
+        if (runs.empty()) {
+            runs.push_back({surface.bottom, surface.bottom});
+            pack.ceiling = int32_t(
+                std::min(surface.bottom + terrain_.initialPackCapacity(x, z),
+                         terrain_.maxY() * UnitsPerCubicMetre));
+        }
         auto& run = runs.back();
         const auto before = projectedPackTop(run);
         run.top = int32_t(run.top - melted + fresh);
@@ -842,6 +962,10 @@ std::optional<double> SnowSettlement::level(const SnowColumn& column) const {
     if (!base || base->baseY != column.baseY ||
         base->baseLocal != column.baseLocal)
         return std::nullopt;
+    if (cache.top(column.x, column.z) < column.baseY)
+        return std::min(
+            double(terrain_.maxY()),
+            base->baseWorld() + double(column.volume) / UnitsPerCubicMetre);
     const std::vector<ColumnInfo> info{
         {column.x, column.z, column.baseY, column.baseLocal}};
     const std::array<int, 1> single{0};
@@ -917,28 +1041,37 @@ void SnowSettlement::updatePackTops(PackTops& pack, PackTops& loose,
         return int32_t(std::max<Volume>(
             0, units / PackProjectionStep * PackProjectionStep));
     };
+    const int z1 = z0 + Chunk::SIZE_Z;
     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
-        pack.erase(pack.lower_bound({x, z0}),
-                   pack.lower_bound({x, z0 + Chunk::SIZE_Z}));
-        loose.erase(loose.lower_bound({x, z0}),
-                    loose.lower_bound({x, z0 + Chunk::SIZE_Z}));
-        for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z) {
+        pack.erase(pack.lower_bound({x, z0}), pack.lower_bound({x, z1}));
+        loose.erase(loose.lower_bound({x, z0}), loose.lower_bound({x, z1}));
+        const auto packEnd = packEdits_.lower_bound({x, z1});
+        for (auto it = packEdits_.lower_bound({x, z0}); it != packEnd; ++it) {
+            const auto& runs = it->second.runs;
+            pack[it->first] = runs.empty() ? 0 : projectedPackTop(runs.back());
+        }
+        const auto looseEnd = columns_.lower_bound({x, z1, terrain_.minY()});
+        for (auto it = columns_.lower_bound({x, z0, terrain_.minY()});
+             it != looseEnd; ++it) {
+            const auto& column = it->second;
+            const int z = column.z;
             PackRun baseline;
             const auto runs = packRuns(x, z, baseline);
-            const auto edited = packEdits_.find({x, z});
-            if (edited != packEdits_.end())
-                pack[{x, z}] = runs.empty() ? 0 : projectedPackTop(runs.back());
-            if (runs.empty()) continue;
-            const int base = int(runs.front().bottom / UnitsPerCubicMetre);
-            const auto end = columns_.upper_bound({x, z, terrain_.maxY()});
-            int32_t top = 0;
-            for (auto it = columns_.lower_bound({x, z, terrain_.minY()});
-                 it != end; ++it) {
-                if (it->second.baseY != base) continue;
-                if (const auto level = this->level(it->second))
-                    top = std::max(top, step(*level));
+            const double base = double(column.baseY) + column.baseLocal;
+            const bool onGround =
+                !runs.empty() &&
+                column.baseY == runs.front().bottom / UnitsPerCubicMetre;
+            const bool openCut = runs.empty() &&
+                                 terrain_.top(x, z) < column.baseY &&
+                                 weatherCeiling(x, z, base);
+            if (!onGround && !openCut) continue;
+            if (const auto level = this->level(column)) {
+                const auto top = step(*level);
+                if (top) {
+                    auto& height = loose[{x, z}];
+                    height = std::max(height, top);
+                }
             }
-            if (top) loose[{x, z}] = top;
         }
     }
 }
@@ -964,9 +1097,9 @@ SnowSettlement::ApplyResult SnowSettlement::tryApply(
         if (used) *used = work.used;
         return result;
     };
-    TerrainCache cache(terrain_, work, *this);
     const int x = terrain_.wrapX(deposit.x);
     if (!terrain_.inBounds(x, deposit.z)) return finish(ApplyResult::Blocked);
+    TerrainCache cache(terrain_, work, *this, true, deposit.radius != 0);
 
     const auto seed = findBase(x, deposit.z, deposit.fromY, cache);
     if (work.exhausted()) return finish(ApplyResult::Retry);
@@ -974,6 +1107,28 @@ SnowSettlement::ApplyResult SnowSettlement::tryApply(
         return finish(deposit.radius ? ApplyResult::Retry
                                      : ApplyResult::Blocked);
     if (cache.supportedByPack(*seed)) return finish(ApplyResult::Blocked);
+
+    // With open air above a flat support, filling a cut to its regional
+    // ceiling is just volume per square metre.
+    if (std::isfinite(seed->ceiling) && cache.top(x, seed->z) < seed->baseY) {
+        const auto capacity = seed->openCapacity(terrain_.maxY());
+        const SnowKey key{x, seed->z, seed->baseY};
+        const auto existing = columns_.find(key);
+        const Volume before =
+            existing == columns_.end() ? 0 : existing->second.volume;
+        const Volume kept = std::min(before + deposit.volume, capacity);
+        if (kept != before) {
+            if (kept)
+                columns_.insert_or_assign(
+                    key, SnowColumn{x, seed->z, seed->baseY, 0, kept});
+            else
+                columns_.erase(key);
+            invalidateProjection(x, seed->z);
+        }
+        sink_ += before + deposit.volume - kept;
+        ++revision_;
+        return finish(ApplyResult::Applied);
+    }
 
     Component component;
     if (!discover(*seed, cache, work, component, deposit.radius))
@@ -1240,13 +1395,20 @@ void SnowSettlement::recordWeatherOverflow(Volume amount) {
     ++revision_;
 }
 
-Volume SnowSettlement::weatherCapacity(const SnowColumn& support) const {
+std::optional<Volume> SnowSettlement::weatherCapacity(
+    const SnowColumn& support) const {
     WorkBudget work{DefaultWorkBudget};
-    TerrainCache cache(terrain_, work, *this);
-    const ColumnInfo base{support.x, support.z, support.baseY,
-                          support.baseLocal};
-    return std::llround(
-        capacityUnits(base, base.baseWorld() + MaximumDepth, cache));
+    TerrainCache cache(terrain_, work, *this, true, true);
+    const auto base = findBase(support.x, support.z, support.baseY, cache);
+    if (!base || base->baseY != support.baseY ||
+        base->baseLocal != support.baseLocal)
+        return std::nullopt;
+    if (cache.top(base->x, base->z) < base->baseY)
+        return base->openCapacity(terrain_.maxY());
+    const auto volume = std::llround(
+        capacityUnits(*base, base->weatherTop(terrain_.maxY()), cache));
+    if (cache.unknown || work.exhausted()) return std::nullopt;
+    return volume;
 }
 
 Bytes SnowSettlement::encode() const {
@@ -1509,7 +1671,9 @@ bool SnowSettlement::restore(ByteView bytes) {
                     return false;
             }
         }
-        if (!reader.atEnd() || remainingMelt != 0) return false;
+        // The running total includes meltwater already transferred to
+        // Reservoirs. Only pending transfers are stored in this file.
+        if (!reader.atEnd()) return false;
 
         for (const auto& [key, column] : columns_) {
             (void)key;

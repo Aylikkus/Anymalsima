@@ -146,7 +146,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
         const auto other = sampler.waterAt(x + dx, z + dz);
         if (other.height() >= water.height()) continue;
         float bottom =
-            std::max(other.height(), float(sampler.height(x + dx, z + dz) + 1));
+            std::max(other.height(), sampler.exteriorHeight(x + dx, z + dz));
         if (water.reach && !water.fallsToward(other, dx, dz))
             bottom = std::max(bottom, float(sampler.height(x, z) + 1));
         if (bottom >= y) continue;
@@ -207,16 +207,27 @@ struct TerrainCells {
     std::vector<Cell> leaves;
     std::unordered_map<int, std::vector<int>> xs, zs;
 
-    void add(SurfaceSampler& sampler, int x, int z, int x1, int z1, int step) {
-        const bool channel = sampler.hasChannel(x - 1, z - 1, x1 + 1, z1 + 1);
-        if (channel && (x1 - x > step || z1 - z > step)) {
+    void add(SurfaceSampler& sampler, int x, int z, int x1, int z1, int step,
+             bool rivers, bool ice) {
+        const bool channel =
+            rivers && sampler.hasChannel(x - 1, z - 1, x1 + 1, z1 + 1);
+        if (x1 - x > step || z1 - z > step) {
             const int mx = std::max(x + 1, (x + x1) / 2);
             const int mz = std::max(z + 1, (z + z1) / 2);
-            add(sampler, x, z, mx, mz, step);
-            if (mx < x1) add(sampler, mx, z, x1, mz, step);
-            if (mz < z1) add(sampler, x, mz, mx, z1, step);
-            if (mx < x1 && mz < z1) add(sampler, mx, mz, x1, z1, step);
-            return;
+            const bool frozen = ice && sampler.iceTop(mx, mz) > 0;
+            bool iceEdge = false;
+            if (ice && !channel)
+                for (int sx : {x, mx, x1})
+                    for (int sz : {z, mz, z1})
+                        iceEdge |= (sampler.iceTop(sx, sz) > 0) != frozen;
+            if (channel || iceEdge) {
+                add(sampler, x, z, mx, mz, step, rivers, ice);
+                if (mx < x1) add(sampler, mx, z, x1, mz, step, rivers, ice);
+                if (mz < z1) add(sampler, x, mz, mx, z1, step, rivers, ice);
+                if (mx < x1 && mz < z1)
+                    add(sampler, mx, mz, x1, z1, step, rivers, ice);
+                return;
+            }
         }
         leaves.push_back({x, z, x1, z1, channel});
         for (int u : {x, x1}) xs[u].insert(xs[u].end(), {z, z1});
@@ -721,6 +732,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     const int endZ = std::min(p.z + p.size(), sampler.depth());
     if (endX <= p.x || endZ <= p.z) return mesh;
     mesh.provisionalWater = sampler.hasUnrefinedWater(p.x, p.z, endX, endZ);
+    mesh.weatherAffectsWater = sampler.weatherAffectsWater(
+        p.x - p.spacing, p.z - p.spacing, endX + p.spacing, endZ + p.spacing);
     mesh.bounds = {float(p.x), float(Y_CHUNKS * Chunk::SIZE_Y),
                    float(p.z), float(endX),
                    0,          float(endZ)};
@@ -733,6 +746,10 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     const bool riverPatch =
         !stepped &&
         sampler.hasChannel(p.x - step, p.z - step, endX + step, endZ + step);
+    const bool icePatch = !stepped && sampler.weatherAffectsWater(
+                                          p.x - step, p.z - step, endX + step,
+                                          endZ + step, false);
+    const bool adaptive = riverPatch || icePatch;
     std::unordered_map<uint64_t, float> corrected;
     const auto point = [&](float x, float z) {
         if (!riverPatch) return terrainPoint(p, sampler, x, z);
@@ -747,13 +764,13 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         for (int x = p.x; x < endX; x += p.spacing) {
             const int x1 = std::min(x + p.spacing, endX),
                       z1 = std::min(z + p.spacing, endZ);
-            if (riverPatch)
-                cells.add(sampler, x, z, x1, z1, step);
+            if (adaptive)
+                cells.add(sampler, x, z, x1, z1, step, riverPatch, icePatch);
             else
                 cells.leaves.push_back({x, z, x1, z1, false});
         }
     }
-    if (riverPatch) cells.sortEdges();
+    if (adaptive) cells.sortEdges();
     std::vector<Point> ring;
     for (const auto cell : cells.leaves) {
         if (cancelled.load(std::memory_order_relaxed)) return {};
@@ -835,7 +852,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             continue;
         }
         const auto center = point((x + x1) * .5f, (z + z1) * .5f);
-        if (riverPatch)
+        if (adaptive)
             cells.ring(cell, point, ring);
         else {
             const auto corners = terrainRing(p, sampler, x, z, x1, z1);
@@ -846,12 +863,16 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         if (!channel) mesh.error = std::max(mesh.error, error);
         const bool flat = ring.size() == 4 && error <= 1.f;
         if (!waterOnly) {
+            const int mx = int(center.x), mz = int(center.z);
+            const float layer = icePatch && sampler.iceTop(mx, mz) > 0
+                                    ? float(sampler.column(mx, mz).material)
+                                    : -1.f;
             if (flat)
-                quad(mesh, ring[0], ring[1], ring[2], ring[3], -1);
+                quad(mesh, ring[0], ring[1], ring[2], ring[3], layer);
             else
                 for (size_t i = 0; i < ring.size(); ++i)
                     triangle(mesh, center, ring[i], ring[(i + 1) % ring.size()],
-                             -1);
+                             layer);
         }
         if (channel) {
             channelWater(mesh, sampler, x, z, endCellX, endCellZ, wrapX);
@@ -944,7 +965,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             const float skirt = skirtDepth(p, mesh.error);
             const int length = edge < 2 ? endZ - p.z : endX - p.x;
             std::vector<int> offsets;
-            if (riverPatch) {
+            if (adaptive) {
                 const auto& edgeVertices =
                     edge < 2 ? cells.xs.at(edge == 0 ? p.x : endX)
                              : cells.zs.at(edge == 2 ? p.z : endZ);

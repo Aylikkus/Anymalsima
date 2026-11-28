@@ -33,7 +33,6 @@
 #include "world/snow_cover.hpp"
 #include "world/sunlight_propagator.hpp"
 #include "world/surface_ice.hpp"
-#include "world_entry.hpp"
 #include "world/terrain_edit_tracker.hpp"
 #include "world/terrain_lod_manager.hpp"
 #include "world/thermal_source_tracker.hpp"
@@ -47,6 +46,7 @@
 #include "world/world_editor.hpp"
 #include "world/world_generation_task.hpp"
 #include "world/world_weather.hpp"
+#include "world_entry.hpp"
 
 class ChunkSnowTerrain;
 class ChunkIceTerrain;
@@ -55,10 +55,9 @@ class GameplayState : public IGameState {
    public:
     // The camera starts from slot.meta.camera, or above slot.meta.startRegion
     // for a world that has never been played.
-    GameplayState(
-        Game& game, UIContext& context, std::shared_ptr<World> world,
-        SaveSlot slot,
-        std::optional<WorldEntry> entry = std::nullopt);
+    GameplayState(Game& game, UIContext& context, std::shared_ptr<World> world,
+                  SaveSlot slot,
+                  std::optional<WorldEntry> entry = std::nullopt);
     // Saves every resident region and world.json before workers stop.
     ~GameplayState() override;
 
@@ -113,7 +112,7 @@ class GameplayState : public IGameState {
     std::shared_ptr<const snow::polar::SurfaceSnapshot> snowSurface;
     snow::ChunkColumns snowPackChanges;
     void collectSnowChanges();
-    void publishSnowSurface(bool all = false);
+    void publishSnowSurface(bool all = false, bool advanceSeason = false);
     void updateSnowSeason();
     void trackSnowEdit(TilePos pos);
     void refreshSnowEnvironment();
@@ -140,6 +139,7 @@ class GameplayState : public IGameState {
     std::unique_ptr<surface_ice::Regional> iceRegional;
     uint64_t iceRegionalRevision = UINT64_MAX;
     uint8_t iceId = 0;
+    double seasonUpdateSeconds = 5;
     std::optional<IceStrength> iceStrength;
     float iceProbeLoadKg = 0.f;
     double iceUpdateSeconds = 0;
@@ -163,8 +163,7 @@ class GameplayState : public IGameState {
     void projectStreamingIce();
     void refreshEnvironment(const std::vector<ChunkCoord>& changed);
     std::shared_ptr<const EnvironmentMap> mergedEnvironment;
-    struct EnvironmentMergeCache;
-    std::unique_ptr<EnvironmentMergeCache> environmentCache;
+    std::optional<snow::SnowKey> meltwaterCursor;
     // cm3: the step 06 fixture amount for a 5 cm landing plus a 5 cm toe.
     int64_t snowAddVolume = 51250;
     void rebuildSnow(size_t maxColumns = 1, bool streamingOnly = false);

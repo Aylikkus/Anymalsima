@@ -11,6 +11,7 @@
 #include "world/detail_coverage.hpp"
 #include "world/location_generator.hpp"
 #include "world/lod_cover.hpp"
+#include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/surface_ice.hpp"
 #include "world/world_calendar.hpp"
@@ -407,7 +408,7 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
     auto& coast = world.regions[1];
     coast.land_height_m = SEA_LEVEL_Y;
     SurfaceSampler sampler(world, assets);
-    const auto water = sampler.waterAt(0, 0);
+    const auto water = sampler.waterAt(64, 32);
     CHECK(water.wet());
     int shoreX = -1, shoreZ = -1;
     for (int z = 0; z < 128 && shoreX < 0; ++z)
@@ -432,10 +433,10 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
     surface->iceTargetHeight = regional.height;
     sampler.setSnow(surface);
     const float sheetTop = float(water.topTile() + 2);
-    for (int x : {0, 64, 103, sampler.width()})
+    for (int x : {32, 64, 103, sampler.width() + 64})
         EQUAL(sampler.exteriorHeight(x, 0), sheetTop, "generated sheet cap");
-    CHECK(sampler.waterAt(-1, 0).wet());
-    const auto solidSheet = TerrainLod::build({32, 32, 2}, sampler, running);
+    CHECK(sampler.waterAt(-64, 0).wet());
+    const auto solidSheet = TerrainLod::build({32, 0, 2}, sampler, running);
     CHECK(!solidSheet.vertices.empty());
     CHECK(solidSheet.water.indices.empty());
     CHECK(std::ranges::any_of(solidSheet.vertices, [&](const auto& vertex) {
@@ -487,6 +488,112 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
     opened->emplace(editKey(4, 0), opening);
     sampler.setEdits(opened);
     CHECK(sampler.waterAt(64, 0).wet());
+}
+
+TEST(lod_feature_ice_margin_curves_and_matches_generation) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    for (auto& region : world.regions) region.temperature_c = 25;
+    world.regions[0].addFeature(FeatureMask::SEA_ICE);
+    surface_ice::Regional ice(world);
+    CHECK(ice.update(0));
+    auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+    snow->block = 3;
+    snow->initialPacks = false;
+    snow->iceBlock = 1;
+    snow->iceTargetWidth = ice.width;
+    snow->iceTargetHeight = ice.height;
+    snow->iceTargets =
+        std::make_shared<const std::vector<float>>(ice.targets());
+    snow->iceFeature =
+        std::make_shared<const std::vector<uint8_t>>(ice.features());
+    SurfaceSampler sampler(world, assets);
+    sampler.setSnow(snow);
+
+    std::set<int> margins;
+    for (int z = 16; z < 112; z += 4) {
+        int first = 24;
+        for (int x = -24; x < 24; ++x) {
+            const int wx = sampler.wrapX(x);
+            const auto terrain = TerrainNeighborhood::capture(
+                world, {unsigned(wx / 128), unsigned(z / 128)}, assets);
+            const bool covered =
+                TerrainSampler(terrain).featureIceDepth(wx, z) > 0;
+            EQUAL(sampler.iceTop(x, z) > 0, covered, "LOD and chunk footprint");
+            EQUAL(ice.featureAt(x, z), covered, "runtime footprint matches");
+            if (covered) first = std::min(first, x);
+        }
+        margins.insert(first);
+    }
+    CHECK(margins.size() > 3);
+}
+
+TEST(lod_legacy_shelf_migrates_without_overwriting_edits) {
+    test::Assets assets;
+    std::vector<Block> blocks = assets.getStorage<Block>().items;
+    blocks[1].name = "blocks.ice";
+    blocks[2].name = "blocks.snow";
+    assets.setData(std::move(blocks));
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    world.generatorVersion = WorldMeta::FeatureIceVersion;
+    auto& region = world.regions.front();
+    region.addFeature(FeatureMask::SEA_ICE);
+    LocationGenerator generator;
+    ThreadPool pool(1);
+    ChunkManager chunks(generator, pool, nullptr, world, &assets);
+    const auto terrain = TerrainNeighborhood::capture(world, {0, 0}, assets);
+    TerrainSampler sampler(terrain);
+
+    unsigned cx = 0, cz = 0;
+    std::vector<Vec2i> exposed;
+    ChunkColumnInputs legacy;
+    for (unsigned z = 0; z < 8 && exposed.size() < 2; ++z)
+        for (unsigned x : {0u, 7u}) {
+            auto columns = sampler.columns(x, z);
+            exposed.clear();
+            for (int i = 0; i < int(columns.columns.size()); ++i) {
+                auto& column = columns.columns[i];
+                if (column.water.wet() && column.legacyIceDepth &&
+                    !column.iceDepth)
+                    exposed.emplace_back(i % Chunk::SIZE_X, i / Chunk::SIZE_X);
+                column.iceDepth = column.legacyIceDepth;
+            }
+            if (exposed.size() >= 2) {
+                cx = x;
+                cz = z;
+                legacy = std::move(columns);
+                break;
+            }
+        }
+    CHECK(exposed.size() >= 2);
+    const unsigned cy = SEA_LEVEL_Y / Chunk::SIZE_Y;
+    const int iceY = SEA_LEVEL_Y % Chunk::SIZE_Y;
+    const int snowY = (SEA_LEVEL_Y + 1) % Chunk::SIZE_Y;
+    CHECK(snowY > iceY);
+    const ChunkCoord coord{cx, cy, cz};
+    Chunk stored;
+    generator.generateChunk(
+        stored, coord, {}, region,
+        LayersGenerator(world.genSettings, &assets).get(region), {}, &legacy, 2,
+        3);
+    const auto bare = exposed.front(), edited = exposed.back();
+    CHECK(stored.tiles[bare.y][iceY][bare.x].block_id == 2);
+    CHECK(stored.tiles[bare.y][snowY][bare.x].block_id == 3);
+    stored.markRootEdited(Chunk::cell(edited.x, iceY, edited.y));
+    chunks.registerChunk(
+        coord, {}, &region,
+        std::make_shared<const Bytes>(chunk_codec::encode(stored)));
+    chunks.request(coord);
+    for (int pass = 0; !chunks.isReady(coord); ++pass) {
+        CHECK(pass < 16);
+        chunks.update();
+        CHECK(pool.wait_for(std::chrono::seconds(3)));
+    }
+    const auto& loaded = *chunks.getChunk(coord);
+    CHECK(loaded.tiles[bare.y][iceY][bare.x].isLiquid());
+    CHECK(loaded.tiles[bare.y][snowY][bare.x].isAir());
+    EQUAL(loaded.tiles[edited.y][iceY][edited.x].block_id, 2,
+          "explicitly edited ice persists");
 }
 
 TEST(lod_smooth_skirts_cover_edges) {

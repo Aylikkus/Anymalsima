@@ -68,6 +68,7 @@ struct Mesh : Geometry {
     Geometry water;
     LakeMeshSurface lakeSurface;
     bool provisionalWater = false;
+    bool weatherAffectsWater = false;
     // RG: surface material layer, BA: bare rock layer, little endian.
     std::vector<uint8_t> materials;
     int mapSize = 1;

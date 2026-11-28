@@ -1,6 +1,6 @@
 # Weather, temperature, snow and ice
 
-**Steps 01–20 complete · Step 21 awaiting maintainer Playcheck J.**
+**Steps 01–21 complete.**
 
 The first playable target is a snow-covered landing at the foot of a stone ramp. A light snowfall slides down the 45° face. When the standing depth on the landing reaches 5 cm, snow fills the bottom 5 cm of open space at the toe and the upper rock stays bare. The same tile can hold stone and snow. Later a builder can use that capability for stone and timber, and a lake can have a walkable ice lid with liquid below it.
 
@@ -32,7 +32,7 @@ Take the first pending step in order. Mark it **In progress**. Implement its del
 | 18 | Water–ice transfers, persistence and meltwater | Complete | |
 | 19 | Surface ice in still and flowing water | Complete | H · Frozen shore |
 | 20 | Load-bearing ice and local break-through | Complete | I · Thin ice |
-| 21 | Migration, extended travel and performance | Awaiting maintainer | J · End-to-end |
+| 21 | Migration, extended travel and performance | Complete | J · End-to-end |
 
 ## Starting points and ownership
 
@@ -2743,5 +2743,80 @@ shape, moving-river, snowfall, compound village, polar and frozen-river
 scenes completed. See [the capture commands](../../tests/README.md#weather-comparison)
 and the logs in `build/weather-step21/`.
 
-Maintainer sign-off for the full rain-to-polar travel, excavation and
-season-away reload sequence in Playcheck J is pending.
+#### Step 21 maintainer playcheck follow-up
+
+Snow and regional ice publish the same dated seasonal snapshot. At 720×
+and 7200× the snapshot refreshes every five real seconds, with a refresh
+as soon as play returns to 1×. Existing LOD patches adopt replacements
+as they finish, and a weather-sensitive patch refines the ice, snow and
+water meshes together. The finer terrain mesh follows curved ice margins
+and uses the ice or cap material directly.
+
+Permanent sheets and seasonal lids share the sampled water footprint
+between chunks and LOD. The permanent margin varies across region
+boundaries and wraps on X. Thin coastal shelves can follow sea water
+into adjacent land regions. A cold season extends ordinary ice across
+lake and river water and into seawater below its lower freezing point.
+Unedited saved ice and cap blocks migrate when their slab loads.
+
+Regional lids skip local water credits. The detailed phase pass filters
+the transient films that the water solver normally drains or evaporates,
+and checks the raw cell at the predicted waterline. Snowmelt routing
+processes the pending queue in bounded batches. The snow ledger reader
+accepts saves whose cumulative melt includes transfers already sent to
+the water ledger. The SNOW and RSVR formats are unchanged.
+
+The Vulkan replay used copies of seed `5694115809217509500`. It covered
+the shoreline at `4327, 31641`, the river at `3585, 31518` on winter day
+180 and the saved polar excavation through a 7200× run. The original snow
+ledger loaded successfully. The timing comparison used Low terrain detail.
+The original executable needed the already-routed melt total adjusted in
+its disposable save to get past the old reader.
+
+| Polar replay | Before p95 / worst (ms) | After p95 / worst (ms) |
+|---|---:|---:|
+| Baseline at 1× | 13.43 / 17.55 | 12.43 / 15.35 |
+| At 7200× | 25.19 / 36.07 | 28.92 / 36.21 |
+| First 15 seconds back at 1× | 14.53 / 59.66 | 19.85 / 40.21 |
+| Following 15 seconds at 1× | 12.17 / 14.43 | 13.53 / 15.88 |
+
+All 534 Release CTest cases passed. The 99 focused ASan/UBSan cases passed,
+including the full-year weather replay, which ran directly after reaching
+CTest's 15-second limit.
+
+[Shoreline capture](../../build/weather-step21-playcheck/shoreline.png) ·
+[Winter river capture](../../build/weather-step21-playcheck/winter-river.png) ·
+[Polar timing log](../../build/weather-step21-playcheck/polar-after.log)
+
+#### Snow refill after excavation
+
+Snowfall on a cut uses the undisturbed column's seasonal snow top as its
+ceiling. That top uses the same interpolated regional climate, terrain
+retention and seeded snowline variation as the surrounding pack. The
+ceiling stays at the original terrain elevation when the floor is dug
+deeper. Snow falls onto the highest exposed surface, so an intact tunnel
+roof shelters the floor until an opening reaches it. Roofs above the
+regional snow surface and ice on lakes and rivers use their local supports.
+Ice formed from meltwater in an excavated dry column shares the refill
+ceiling. Thin runoff films can drain past a fractured lid without freezing
+into a new lid. A saved film frozen by the earlier rule is omitted from
+projection and its water credit is restored when the local simulation
+visits it.
+
+An exposed flat cut fills by direct volume addition. Compound and sloped
+supports use geometry-aware settlement with the same ceiling. On streaming
+or weather replay, saved deposits that exceed the ceiling are trimmed and
+excess loose snow is recorded in the overflow ledger. The save format is
+unchanged.
+
+The Vulkan replay of seed `5694115809217509500` ran the saved excavation
+through 7200× and back to 1×. At `3384, 32684` the old replay left a snow
+top at 441.53 m above a 4 mm ice lid. The fixed replay left a snow top at
+436.95 m and the saved water ledger contained no frozen credits.
+[Before and after capture](../../build/weather-step21-playcheck/excavation-refill.png) ·
+[Replay log](../../build/weather-step21-playcheck/excavation-refill.log)
+
+#### Maintainer sign-off · 2026-11-28
+
+The maintainer accepted the snow refill and runoff ice fixes and approved
+closing Step 21. Playcheck J is signed off.

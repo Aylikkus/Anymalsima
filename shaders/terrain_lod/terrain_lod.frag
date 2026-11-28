@@ -75,7 +75,7 @@ void main()
 {
     vec2 owner = v_position.xz;
     // One centimeter remains representable at the far edge of a 64 km world.
-    if (u_lod_patch.w < 1.5 || abs(v_normal.y) < 0.01)
+    if (abs(v_normal.y) < 0.01)
         owner -= v_normal.xz * 0.01;
     vec2 detailUv = (owner - u_detail_origin.xy) / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))

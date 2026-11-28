@@ -102,7 +102,7 @@ StructureSlab decodeStructureBaseline(ByteView blob) {
 size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                        const Region& region, const ChunkColumnInputs& columns,
                        uint8_t iceBlock, uint8_t snowBlock) {
-    if (!iceBlock || columns.columns.front().iceDepth == 0) return 0;
+    if (!iceBlock) return 0;
     const int baseY = int(coord.y) * Chunk::SIZE_Y;
     size_t changed = 0;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
@@ -110,9 +110,11 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
             const auto& column = columns.columns[z * Chunk::SIZE_X + x];
             const int target = column.iceDepth < 0 ? permanentIceDepth(region)
                                                    : column.iceDepth;
-            if (!target || !column.water.wet()) continue;
+            const int previous = column.legacyIceDepth;
+            if ((!target && !previous) || !column.water.wet()) continue;
             const double waterline = column.water.height();
-            const double bottom = std::max(0., waterline - target);
+            const double bottom =
+                std::max(0., waterline - std::max(target, previous));
             const int first = std::max(
                 {baseY, column.surface_y + 1, int(std::floor(bottom))});
             const int end =
@@ -123,9 +125,27 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                 if (chunk.rootEdited(index) || chunk.hasPieceEntry(index))
                     continue;
                 auto& tile = chunk.tiles[z][ly][x];
-                if (!column.water.fills(y, column.surface_y) ||
-                    y + 1 <= bottom || y >= waterline)
+                const bool inWater = column.water.fills(y, column.surface_y);
+                const bool cap = y == column.water.topTile() + 1;
+                const bool wasIce =
+                    inWater && previous && y + 1 > waterline - previous;
+                const bool wantIce =
+                    inWater && target && y + 1 > waterline - target;
+                if (!wantIce && ((wasIce && tile.block_id == iceBlock) ||
+                                 (cap && previous && !target && snowBlock &&
+                                  tile.block_id == snowBlock))) {
+                    tile = Tile{};
+                    if (inWater &&
+                        (!chunk.projectsWater ||
+                         (!column.water.body && !column.water.reach))) {
+                        tile.liquid = LiquidType::Water;
+                        tile.liquidLevel =
+                            column.water.fillAt(y, column.surface_y);
+                    }
+                    ++changed;
                     continue;
+                }
+                if (!wantIce) continue;
                 const bool omittedWater =
                     chunk.projectsWater && tile.isAir() &&
                     (column.water.body || column.water.reach);
@@ -139,13 +159,15 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                 tile.waterOrigin = WaterOrigin::Independent;
                 ++changed;
             }
-            if (snowBlock) {
+            if (snowBlock && target) {
                 const int snowY = column.water.topTile() + 1;
                 const int ly = snowY - baseY;
                 if (ly >= 0 && ly < Chunk::SIZE_Y) {
                     auto& tile = chunk.tiles[z][ly][x];
-                    if (!chunk.rootEdited(Chunk::cell(x, ly, z)) &&
-                        !tile.isSolid() && tile.liquid == LiquidType::None) {
+                    const auto index = Chunk::cell(x, ly, z);
+                    if (!chunk.rootEdited(index) &&
+                        !chunk.hasPieceEntry(index) && !tile.isSolid() &&
+                        tile.liquid == LiquidType::None) {
                         tile.block_id = snowBlock;
                         ++changed;
                     }
@@ -790,8 +812,24 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
-    const auto surface = reservoirs()->snapshot()->project(
-        terrainWorld.hydrology.get(), x, z, column->surface_y, column->water);
+    const auto snapshot = reservoirs()->snapshot();
+    auto surface = snapshot->project(terrainWorld.hydrology.get(), x, z,
+                                     column->surface_y, column->water);
+    if (!surface.wet()) return std::pair{column->surface_y, surface};
+    const TilePos cell{x, surface.topTile(), z};
+    const auto geometry = rawCellGeometryAt(cell);
+    if (!geometry) return std::nullopt;
+    // Use the raw cell so an existing projected lid does not hide its own
+    // source. Generated solid ice and edits that block the water do.
+    if (geometry->isFull()) return std::pair{column->surface_y, WaterSurface{}};
+    if (!geometry->empty()) {
+        const auto profile = fluid::Profile::make(*geometry);
+        float head = std::min(surface.topFill / 255.f, profile.ceiling);
+        if (surface.edited && !surface.body && !surface.reach)
+            head = profile.levelForUnits(snapshot->cells.fill(cell));
+        surface.topFill = uint8_t(std::lround(head * 255));
+        if (profile.unitsAt(head) == 0) surface = {};
+    }
     return std::pair{column->surface_y, surface};
 }
 

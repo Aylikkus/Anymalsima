@@ -6,6 +6,7 @@
 #include "items/ice_strength.hpp"
 #include "serialization/section_container.hpp"
 #include "test.hpp"
+#include "world/generated_hydrology.hpp"
 #include "world/grounded_probe.hpp"
 #include "world/reservoirs.hpp"
 #include "world/snow_settlement.hpp"
@@ -307,15 +308,17 @@ TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
     CHECK(regional.targetAt(64, 64) > 15.f);
     CHECK(
         (regional.targetAt(64, 192) > .5f && regional.targetAt(64, 192) < 2.f));
-    EQUAL(regional.targetAt(64, 127), 16.f, "sheet edge");
-    EQUAL(regional.targetAt(64, 128), 1.f, "sea ice edge");
-    CHECK(regional.targetAt(64, 256) < .75f);
+    EQUAL(regional.targetAt(64, 96), 16.f, "sheet interior");
+    EQUAL(regional.targetAt(64, 160), 1.f, "sea ice interior");
+    CHECK(regional.targetAt(64, 300) < .75f);
 }
 
 TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {
     Reservoirs water(nullptr);
     FakeTerrain terrain;
-    terrain.columns[{1, 1}] = {399, surface(0, 401, 255)};
+    // A published standing-water surface, with local volume for the
+    // fracture/refreeze part of the fixture.
+    terrain.columns[{1, 1}] = {399, WaterSurface{401}};
     water.creditLocal({1, 400, 1}, 255, ReservoirExchange::Input);
     surface_ice::IceCover cover;
     const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
@@ -337,7 +340,7 @@ TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {
     CHECK(loaded.surfaceIceAt(1, 1)->fractured);
     EQUAL(loaded.surfaceIceAt(1, 1)->progress, 0, "the hole starts from zero");
     const auto cold = [](int, int, double, double) { return -10.f; };
-    const auto managed = [](int, int) { return true; };
+    const auto managed = [](int, int, WaterSurface) { return true; };
     simulation.update(loaded, terrain, cold, 10.05, .5, 1, 1, 0, 1, managed);
     EQUAL(loaded.surfaceIceAt(1, 1)->frozen, 0,
           "elapsed time before the break supplies no growth");
@@ -350,6 +353,62 @@ TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {
           "local freezing restores the first stage");
     EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 255,
           "refreeze debits the real liquid exactly once");
+}
+
+TEST(surface_ice_seasonal_cover_uses_water_source) {
+    const auto sea = surface(GeneratedHydrology::Sea, 401);
+    const auto river = surface(0, 401, 128, 1);
+    CHECK(surface_ice::regionalThickness(sea, .1f) > 0);
+    EQUAL(surface_ice::regionalThickness(sea, .04f), 0.f, "sea stays open");
+    CHECK(surface_ice::regionalThickness(river, .04f) > 0);
+
+    Reservoirs water(nullptr);
+    FakeTerrain terrain;
+    terrain.columns[{1, 1}] = {399, surface(0, 401, 1), true};
+    water.creditLocal({1, 400, 1}, 1, ReservoirExchange::Input);
+    surface_ice::IceCover cover;
+    const snow::ChunkColumns dirty{{0, 0}};
+    const std::function<float(int, int)> target = [](int, int) { return .5f; };
+    cover.rebuild(water, terrain, 7, &dirty, &target);
+    CHECK(!cover.lidAt(1, 1));
+    surface_ice::Simulation simulation;
+    freezeStep(water, simulation, terrain, 1, -20);
+    CHECK(!water.surfaceIceAt(1, 1));
+    EQUAL(water.liquidTotal(), 1, "transient meltwater remains liquid");
+}
+
+TEST(surface_ice_fractures_do_not_freeze_runoff_films) {
+    Reservoirs water(nullptr);
+    FakeTerrain terrain;
+    const TilePos cell{1, 400, 1};
+    const SurfaceKey key{cell.x, cell.z};
+    terrain.columns[{cell.x, cell.z}] = {399, surface(0, 401, 1), true};
+    water.creditLocal(cell, 1, ReservoirExchange::Input);
+    CHECK(water.breakSurface(key, cell.y, 255, 9.));
+
+    surface_ice::Simulation simulation;
+    freezeStep(water, simulation, terrain, 1, -20);
+    CHECK(water.surfaceIceAt(key.x, key.z)->fractured);
+    EQUAL(water.frozenTotal(), 0, "open fracture does not freeze a film");
+    EQUAL(water.liquidTotal(), 1, "runoff is still available to drain");
+
+    // Recreate a legacy frozen film resting above the lower liquid.
+    SurfaceIceInput legacy;
+    legacy.cellY = cell.y;
+    legacy.waterline = terrain.columns.at({cell.x, cell.z}).water.height();
+    legacy.thickness = 1.f / 255;
+    legacy.stage = surface_ice::ThroughStage;
+    legacy.through = true;
+    EQUAL(water.freezeSurface(key, 1, legacy, 10.), 1, "legacy credit");
+    terrain.columns[{cell.x, cell.z}] = {399, {}};
+    surface_ice::IceCover cover;
+    cover.rebuild(water, terrain, 7);
+    CHECK(!cover.lidAt(key.x, key.z));
+
+    freezeStep(water, simulation, terrain, .1, -20, 11.);
+    EQUAL(water.frozenTotal(), 0, "retired film has no ice credit");
+    EQUAL(water.liquidTotal(), 1, "film returned to liquid");
+    CHECK(water.surfaceIceAt(key.x, key.z)->fractured);
 }
 
 TEST(surface_ice_loads_under_one_metre) {

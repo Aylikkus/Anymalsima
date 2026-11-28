@@ -153,6 +153,8 @@ set(world_cases
     snow_settlement_ramp_wedge
     polar_pack_generation_excavation_and_reload
     polar_pack_exposure_saturation_and_thaw
+    polar_pack_refill_stops_at_the_local_seasonal_surface
+    polar_snow_flat_excavation_uses_direct_capped_refill
     polar_pack_starting_climate_and_legacy_world
     polar_pack_direct_baseline_work
     polar_pack_shelf_near_a_steep_slope
@@ -188,6 +190,8 @@ set(world_cases
     surface_ice_fractional_lid_supports_weather_snow
     surface_ice_regional_features_supply_deep_and_sea_ice
     surface_ice_feature_cover_projects_without_a_ledger_record
+    surface_ice_seasonal_cover_uses_water_source
+    surface_ice_fractures_do_not_freeze_runoff_films
     surface_ice_loads_under_one_metre
     surface_ice_break_restores_only_the_contacted_patch
     surface_ice_v12_records_restore_without_fractures
@@ -577,6 +581,8 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_polar_snow_surface
              lod_stepped_surface_and_bands lod_smooth_skirts_cover_edges
              lod_seasonal_ice_hides_water_and_retains_snow
+             lod_feature_ice_margin_curves_and_matches_generation
+             lod_legacy_shelf_migrates_without_overwriting_edits
              lod_feature_ice_cap_matches_region_and_wrap
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds

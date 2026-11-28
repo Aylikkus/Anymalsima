@@ -165,7 +165,121 @@ struct PolarFixture : Fixture {
     }
 };
 
+struct RefillFixture : PolarFixture {
+    bool regionalLimit = true;
+    bool groundRemoved = false;
+    std::optional<TilePos> ice;
+    mutable int cellQueries = 0;
+
+    std::optional<snow::PackRun> snowfallTarget(int x, int z) const override {
+        return regionalLimit ? initialPack(x, z) : std::nullopt;
+    }
+
+    std::optional<CellGeometry> cell(TilePos pos) const override {
+        ++cellQueries;
+        if (ice == pos) return CellGeometry{}.freeSpaceBetween(0, .05f, 7, 1);
+        return groundRemoved ? Fixture::cell(pos) : PolarFixture::cell(pos);
+    }
+
+    std::optional<float> iceSupport(TilePos pos) const override {
+        return ice == pos ? std::optional(.05f) : std::nullopt;
+    }
+
+    int top(int x, int z) const override {
+        int y = groundRemoved ? -1 : ground.surface_y;
+        if (ice && ice->x == x && ice->z == z) y = std::max(y, ice->y);
+        for (const auto& [pos, geometry] : cells)
+            if (pos.x == x && pos.z == z && !geometry.empty())
+                y = std::max(y, pos.y);
+        return y;
+    }
+};
+
 }  // namespace
+
+TEST(polar_pack_refill_stops_at_the_local_seasonal_surface) {
+    RefillFixture terrain;
+    // Leave headroom below the terrain's old maximum storage capacity.
+    for (auto& region : terrain.world.regions) region.temperature_c = -30;
+    const auto natural = terrain.initialPack(127, 0);
+    CHECK(natural && natural->volume() > 3 * snow::UnitsPerCubicMetre);
+    CHECK(natural->volume() < snow::MaximumVolume);
+    const int topCell = int((natural->top - 1) / snow::UnitsPerCubicMetre);
+    constexpr auto piece = snow::SnowSettlement::PackPieceBase;
+    snow::SnowSettlement snow(terrain);
+    CHECK(snow.excavatePack({127, 13, 0}, piece));
+    CHECK(snow.excavatePack({127, topCell, 0}, piece));
+    weather(snow, terrain, 127, 0, 24, 1000, -5);
+    EQUAL(snow.surfacePack(127, 0)->top, natural->top, "regional cap");
+    snow::PackRun baseline;
+    const auto runs = snow.packRuns(127, 0, baseline);
+    EQUAL(runs.size(), size_t(2), "sheltered cut survives");
+    EQUAL(runs.front().top, 13 * snow::UnitsPerCubicMetre, "tunnel floor");
+    CHECK(snow.sinkVolume() > 0);
+    conserved(snow);
+    snow::SnowSettlement restored(terrain);
+    CHECK(restored.restore(snow.encode()));
+    EQUAL(restored.surfacePack(127, 0)->top, natural->top, "saved cap");
+    terrain.regionalLimit = false;
+    weather(restored, terrain, 127, 0, 24, 1000, -5);
+    CHECK(restored.surfacePack(127, 0)->top > natural->top);
+    terrain.regionalLimit = true;
+    snow::SnowSettlement legacy(terrain);
+    CHECK(legacy.restore(restored.encode()));
+    legacy.trimWeatherSnow(snow::ChunkColumn{7, 0});
+    EQUAL(legacy.surfacePack(127, 0)->top, natural->top,
+          "old overheight pack is trimmed on projection");
+}
+
+TEST(polar_snow_flat_excavation_uses_direct_capped_refill) {
+    RefillFixture terrain;
+    for (auto& region : terrain.world.regions) region.temperature_c = -22;
+    const auto natural = terrain.initialPack(127, 0);
+    CHECK(natural && natural->volume() > 0);
+    const double ceiling = double(natural->top) / snow::UnitsPerCubicMetre;
+    constexpr auto piece = snow::SnowSettlement::PackPieceBase;
+    snow::SnowSettlement snow(terrain);
+    for (int y = 12; y * snow::UnitsPerCubicMetre < natural->top; ++y)
+        CHECK(snow.excavatePack({127, y, 0}, piece));
+    terrain.groundRemoved = true;
+    solid(terrain, 127, 9, 0);
+    const auto emptyCut = snow.encode();
+
+    // Uncapped weather in the old implementation could leave a taller
+    // loose column here. Load that ledger with the limit enabled.
+    terrain.regionalLimit = false;
+    CHECK(snow.deposit(127, 0, 10, snow::MaximumVolume) ==
+          snow::DepositOutcome::Settled);
+    CHECK(*snow.levelAt(127, 0) > ceiling);
+    const auto saved = snow.encode();
+    terrain.regionalLimit = true;
+    snow::SnowSettlement restored(terrain);
+    CHECK(restored.restore(saved));
+    restored.trimWeatherSnow(snow::ChunkColumn{7, 0});
+    nearLevel(restored, 127, 0, ceiling);
+    CHECK(restored.sinkVolume() > 0);
+    conserved(restored);
+
+    snow::SnowSettlement fresh(terrain);
+    CHECK(fresh.restore(emptyCut));
+    terrain.cellQueries = 0;
+    weather(fresh, terrain, 127, 0, 24, 1000, -5);
+    CHECK(terrain.cellQueries < 12);
+    EQUAL(fresh.pendingCount(), size_t(0), "flat refill commits in one batch");
+    nearLevel(fresh, 127, 0, ceiling);
+    CHECK(fresh.sinkVolume() > 0);
+    snow::PackTops pack, loose;
+    restored.updatePackTops(pack, loose, {7, 0});
+    CHECK(loose.contains({127, 0}));
+    CHECK(loose.at({127, 0}) <= natural->top);
+    conserved(fresh);
+
+    terrain.ice = TilePos{127, int(std::ceil(ceiling)), 0};
+    weather(fresh, terrain, 127, 0, 24, 1000, -5);
+    CHECK(fresh.columnAt(127, 0, terrain.maxY())->baseY < terrain.ice->y);
+    nearLevel(fresh, 127, 0, ceiling);
+    conserved(fresh);
+}
 
 TEST(polar_pack_generation_excavation_and_reload) {
     PolarFixture terrain;
@@ -1150,6 +1264,12 @@ TEST(weather_snowmelt_converts_into_the_water_ledger) {
         double(water.volume(body) - initial) +
         double(water.inputRemainder()) / Reservoirs::InputRemainderDenominator;
     CHECK(std::abs(units - 5.1) < 1e-9);
+
+    snow.eraseMeltwater(key);
+    snow::SnowSettlement restored(terrain);
+    CHECK(restored.restore(snow.encode()));
+    CHECK(restored.meltwater().empty());
+    EQUAL(restored.meltwaterCm3(), 20'000., "routed melt remains accounted");
 }
 
 TEST(weather_rain_on_liquid_reaches_the_water_boundary) {

@@ -97,6 +97,9 @@ class SurfaceSampler {
     float seasonalTop(int x, int z);
     float exteriorHeight(int x, int z);
     float packTop(int x, int z);
+    float iceTop(int x, int z);
+    bool weatherAffectsWater(int x0, int z0, int x1, int z1,
+                             bool includeSnow = true) const;
     void setSnow(std::shared_ptr<const snow::polar::SurfaceSnapshot> value);
     // Ground height after edits.
     int height(int x, int z);
@@ -138,8 +141,12 @@ class SurfaceSampler {
     WaterSurface sampleWater(int x, int z, bool preview);
     // Broad cold-water lid for unloaded terrain, derived from the dated
     // regional weather. Explicit ledger ice always wins.
-    float regionalIceTop(int x, int z);
-    bool iceFeatureAt(int x, int z) const;
+    struct RegionalIce {
+        float top = 0;
+        bool feature = false;
+    };
+    RegionalIce regionalIceAt(int x, int z);
+    bool iceFeatureAt(int x, int z, bool sea) const;
     WaterSurface projectedWater(int x, int z, bool preview);
     WaterSurface generatedWater(int x, int z, int groundY) const;
     SurfaceColumn generatedColumn(int x, int z);
@@ -160,7 +167,7 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, int> heights;
     std::unordered_map<uint64_t, WaterSurface> waterSamples;
     std::unordered_map<uint64_t, SurfaceColumn> columns;
-    std::unordered_map<uint64_t, float> regionalIceTops;
+    std::unordered_map<uint64_t, RegionalIce> regionalIceTops;
     std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,
                       int y) const;

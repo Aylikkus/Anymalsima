@@ -48,10 +48,14 @@ inline constexpr int64_t ProgressPerMetre =
 float stageThickness(uint8_t stage);
 // Water equivalent of an ice layer over one square metre.
 WaterVolume waterUnitsForMetres(double metres);
+// Minimum seasonal thickness for a visible cover, including the colder
+// freezing point of seawater. Small local films freeze through simulation.
+float regionalThickness(WaterSurface water, float target);
 
 struct Column {
     int ground = -1;
     WaterSurface water;
+    bool transientFilm = false;
 };
 
 // Samples the dated climate field between region centres. Permanent ice
@@ -65,6 +69,7 @@ class Regional {
 
     // Recompute at most once per five game days. Returns true on a change.
     bool update(double worldDays);
+    int featureDepthAt(int tileX, int tileZ, bool sea = true) const;
     float targetAt(int tileX, int tileZ) const;
     bool featureAt(int tileX, int tileZ) const;
     bool deepAt(int tileX, int tileZ) const {
@@ -113,7 +118,7 @@ class Simulation {
     // Advances loaded water columns in a square around (centreX, centreZ).
     // `dtDays` is game time since the previous call. A zero or negative
     // temperature range does nothing.
-    using ManagedFn = std::function<bool(int x, int z)>;
+    using ManagedFn = std::function<bool(int x, int z, WaterSurface water)>;
     UpdateStats update(Reservoirs& water, const Terrain& terrain,
                        const TemperatureFn& temperature, double day,
                        double dtDays, int centreX, int centreZ, int radius,

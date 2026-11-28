@@ -421,8 +421,17 @@ void TerrainLodManager::collect() {
                 const auto it = entries.find(job.patch);
                 if (!mesh.waterLevels.empty() && it != entries.end() &&
                     it->second->drawable && it->second->provisionalWater &&
-                    !it->second->stale)
-                    it->second->waterReplacement = std::move(mesh);
+                    !it->second->stale) {
+                    auto& entry = *it->second;
+                    if (job.waterOnly) {
+                        entry.waterReplacement = std::move(mesh);
+                    } else {
+                        entry.replacement = std::move(mesh);
+                        entry.replacementRevision = job.editRevision;
+                        entry.stale = true;
+                        entry.staleRevision = job.editRevision;
+                    }
+                }
                 continue;
             }
             if (mesh.vertices.empty()) continue;
@@ -457,12 +466,12 @@ void TerrainLodManager::collect() {
 }
 void TerrainLodManager::request() {
     const auto submit = [&](const TerrainLod::Patch& p, bool provisional,
-                            bool refiningWater) {
+                            bool refiningWater, bool waterOnly = false) {
         auto cancel = std::make_shared<std::atomic_bool>(false);
         auto future = pool.submit_task(
             [source = &world, definitions = &assets, shared = inputs, cancel, p,
              map = quality.materialMap, wrapX = periodX > 0, provisional,
-             refiningWater, changes = edits ? edits->snapshot() : nullptr,
+             waterOnly, changes = edits ? edits->snapshot() : nullptr,
              snow = snowSurface,
              reservoirs =
                  world.reservoirs ? world.reservoirs->snapshot() : nullptr] {
@@ -473,11 +482,11 @@ void TerrainLodManager::request() {
                                        water, reservoirs);
                 sampler.setSnow(snow);
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
-                                         refiningWater);
+                                         waterOnly);
             },
             refiningWater ? BS::pr::low : BS::pr::normal);
-        jobs.push_back({p, surfaceRevision, refiningWater, std::move(cancel),
-                        std::move(future)});
+        jobs.push_back({p, surfaceRevision, refiningWater, waterOnly,
+                        std::move(cancel), std::move(future)});
     };
     auto terrainJobs =
         size_t(std::count_if(jobs.begin(), jobs.end(), [](const Job& job) {
@@ -506,9 +515,7 @@ void TerrainLodManager::request() {
                 }))
                 continue;
             if (!rebuild && fallbackSatisfied(p)) continue;
-            const bool provisional =
-                p.spacing > 1 &&
-                (!rebuild || existing->second->provisionalWater);
+            const bool provisional = p.spacing > 1 && !rebuild;
             submit(p, provisional, false);
             ++terrainJobs;
         }
@@ -537,7 +544,8 @@ void TerrainLodManager::request() {
             next = &p;
         }
     }
-    if (next) submit(*next, false, true);
+    if (next)
+        submit(*next, false, true, !entries.at(*next)->weatherAffectsWater);
 }
 
 void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
@@ -594,6 +602,7 @@ void TerrainLodManager::upload(IRenderer& renderer) {
         fresh->bytes = bytes;
         fresh->drawable = true;
         fresh->provisionalWater = cpu.provisionalWater;
+        fresh->weatherAffectsWater = cpu.weatherAffectsWater;
         it->second = std::move(fresh);
         markDrawable(p, 1);
         uploaded += bytes;
@@ -696,10 +705,6 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
     for (const auto& p : drawn)
         if (entries.at(p)->stale) visible.insert(p);
     const auto publish = [&](const std::vector<Patch>& group) {
-        uint64_t revision = 0;
-        for (const auto& p : group)
-            revision = std::max(revision, entries.at(p)->staleRevision);
-        for (const auto& p : group) entries.at(p)->staleRevision = revision;
         size_t bytes = 0, previousBytes = 0;
         for (const auto& p : group) {
             const auto& entry = *entries.at(p);
@@ -728,6 +733,7 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
             fresh->bytes = cpu.bytes();
             fresh->drawable = true;
             fresh->provisionalWater = cpu.provisionalWater;
+            fresh->weatherAffectsWater = cpu.weatherAffectsWater;
             fresh->lastDrawn = old.lastDrawn;
             ready.push_back(std::move(fresh));
         }
@@ -737,13 +743,18 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
             entries.at(group[i]) = std::move(ready[i]);
         uploaded += bytes;
         resident = resident - previousBytes + bytes;
+        joinedCoverageVersion = UINT64_MAX;
     };
     while (!visible.empty() && uploaded < quality.uploadBudget) {
         std::vector<Patch> group{*visible.begin()};
         visible.erase(visible.begin());
         for (size_t i = 0; i < group.size(); ++i)
             for (auto it = visible.begin(); it != visible.end();) {
-                if (TerrainLod::shareEdge(group[i], *it, periodX)) {
+                const auto& a = *entries.at(group[i]);
+                const auto& b = *entries.at(*it);
+                if (a.replaceWithNeighbors && b.replaceWithNeighbors &&
+                    a.staleRevision == b.staleRevision &&
+                    TerrainLod::shareEdge(group[i], *it, periodX)) {
                     group.push_back(*it);
                     it = visible.erase(it);
                 } else {
@@ -812,9 +823,11 @@ void TerrainLodManager::setSnow(
                 }
             return false;
         };
-        invalidatePatches([&](const TerrainLod::Patch& p) {
-            return affects(p.x, p.z, p.size(), p.spacing);
-        });
+        invalidatePatches(
+            [&](const TerrainLod::Patch& p) {
+                return affects(p.x, p.z, p.size(), p.spacing);
+            },
+            false);
         const auto affectsColumn = [&](int cx, int cz) {
             return affects(cx * Chunk::SIZE_X, cz * Chunk::SIZE_Z,
                            Chunk::SIZE_X, 1);
@@ -869,7 +882,8 @@ void TerrainLodManager::surfaceChanged(const snow::ChunkColumns& columns) {
 }
 
 void TerrainLodManager::invalidatePatches(
-    const std::function<bool(const TerrainLod::Patch&)>& touches) {
+    const std::function<bool(const TerrainLod::Patch&)>& touches,
+    bool replaceWithNeighbors) {
     const auto revision = ++surfaceRevision;
     for (auto& job : jobs)
         if (touches(job.patch))
@@ -885,6 +899,7 @@ void TerrainLodManager::invalidatePatches(
             continue;
         }
         it->second->stale = true;
+        it->second->replaceWithNeighbors = replaceWithNeighbors;
         it->second->waterReplacement.reset();
         it->second->replacement.reset();
         it->second->staleRevision = revision;

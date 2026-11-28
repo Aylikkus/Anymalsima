@@ -55,13 +55,21 @@ inline std::optional<Surface> firstSurface(
 inline auto footprint(const snow::SnowTerrain& terrain, int x, int z,
                       std::optional<snow::PackRun> pack = std::nullopt) {
     x = terrain.wrapX(x);
-    if (pack && terrain.inBounds(x, z) &&
-        double(pack->top) / snow::UnitsPerCubicMetre > terrain.top(x, z) + 1.) {
-        const Surface hit{double(pack->top) / snow::UnitsPerCubicMetre,
-                          int((pack->top - 1) / snow::UnitsPerCubicMetre),
-                          true};
-        const std::optional<Surface> packed = hit;
-        return std::array{packed, packed, packed, packed};
+    if (terrain.inBounds(x, z)) {
+        const int y = terrain.top(x, z);
+        if (pack && double(pack->top) / snow::UnitsPerCubicMetre > y + 1.) {
+            const std::optional<Surface> hit =
+                Surface{double(pack->top) / snow::UnitsPerCubicMetre,
+                        int((pack->top - 1) / snow::UnitsPerCubicMetre), true};
+            return std::array{hit, hit, hit, hit};
+        }
+        if (y >= terrain.minY()) {
+            const auto cell = terrain.cell({x, y, z});
+            if (cell && cell->isFull()) {
+                const std::optional<Surface> hit = Surface{double(y + 1), y};
+                return std::array{hit, hit, hit, hit};
+            }
+        }
     }
     return std::array{
         firstSurface(terrain, x + .25, z + .25, pack),
@@ -112,6 +120,7 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
     if (target <= start) return start;
     const double limit =
         std::min(target, intervalStart(intervalAt(start) + batchIntervals));
+    snow.trimWeatherSnow(x, z);
     const auto pack = snow.surfacePack(x, z);
     const auto hits = footprint(terrain, x, z, pack);
     if (std::ranges::any_of(hits, [](const auto& hit) { return !hit; }))
@@ -129,6 +138,8 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
         snow::Volume freshMelt = 0;
         snow::Volume rejected = 0;
         std::optional<snow::Volume> capacity;
+        std::optional<snow::SnowColumn> support;
+        double headroom = 0;
         bool packed = false;
     };
     constexpr double QuarterArea = .25;
@@ -150,6 +161,8 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
     }
     std::array<double, 4> wetHeights{};
     size_t wetRays = 0;
+    int lastFromY = terrain.minY();
+    std::optional<snow::SnowColumn> support;
     for (const auto& hit : hits) {
         if (!hit->height) continue;
         if (hit->packed) {
@@ -163,7 +176,10 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
             continue;
         }
         const int fromY = hit->cellY + 1;
-        const auto support = snow.weatherSupport(x, z, fromY);
+        if (fromY != lastFromY) {
+            support = snow.weatherSupport(x, z, fromY);
+            lastFromY = fromY;
+        }
         // A full solid at the world ceiling routes directly to the sink.
         if (!support && fromY != terrain.maxY()) return start;
         const int baseY = support ? support->baseY : terrain.maxY();
@@ -171,6 +187,13 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
         receiver.height =
             support ? double(baseY) + support->baseLocal : double(baseY);
         if (!support) receiver.capacity = 0;
+        if (support && !receiver.support) {
+            receiver.support = support;
+            const double ceiling = snow.weatherCeiling(x, z, receiver.height)
+                                       .value_or(terrain.maxY());
+            receiver.headroom =
+                std::min<double>(snow::MaximumDepth, ceiling - receiver.height);
+        }
         receiver.fromY = fromY;
         receiver.snowfallHeights[receiver.rays++] = *hit->height;
     }
@@ -253,13 +276,9 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
             // saturation in date order so a subsequent thaw cannot
             // recover precipitation that already overflowed.
             const auto total = receiver.remaining + receiver.fresh;
-            const double headroom = std::min<double>(
-                snow::MaximumDepth, terrain.maxY() - receiver.height);
-            if (!receiver.capacity &&
-                total > (headroom - 1) * snow::UnitsPerCubicMetre)
-                receiver.capacity = snow.weatherCapacity(
-                    {x, z, int(receiver.height),
-                     float(receiver.height - int(receiver.height)), 0});
+            if (!receiver.capacity && receiver.support && total > 0 &&
+                total > (receiver.headroom - 1) * snow::UnitsPerCubicMetre)
+                receiver.capacity = snow.weatherCapacity(*receiver.support);
             if (receiver.capacity) {
                 const auto excess = std::clamp<snow::Volume>(
                     total - *receiver.capacity, 0, receiver.fresh);

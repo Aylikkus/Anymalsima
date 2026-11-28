@@ -97,6 +97,11 @@ class SnowTerrain {
     }
     virtual Volume initialPackCapacity(int, int) const { return MaximumVolume; }
     virtual bool mayHaveInitialPack(int, int) const { return false; }
+    // The natural snow surface before edits. A zero-length run gives the
+    // original ground datum in seasons with no pack.
+    virtual std::optional<PackRun> snowfallTarget(int, int) const {
+        return std::nullopt;
+    }
 };
 
 enum class DepositOutcome {
@@ -135,6 +140,8 @@ class SnowSettlement {
     static constexpr tile_geometry::PieceId LoosePieceBase = 0x40000000u;
     static tile_geometry::PieceId loosePieceId(int baseY, uint16_t cell);
     Volume packHeadroom(int x, int z, PackRun surface) const;
+    void trimWeatherSnow(int x, int z);
+    void trimWeatherSnow(ChunkColumn column);
     void applyPackWeather(int x, int z, PackRun surface, Volume melted,
                           Volume fresh, Volume rejected);
     // Removes every deposit and pending transfer. Debug and fixture use;
@@ -214,7 +221,8 @@ class SnowSettlement {
     // Snow that fell and melted within one catch-up batch never needs a mesh.
     void recordWeatherMelt(SnowKey key, Volume amount);
     void recordWeatherOverflow(Volume amount);
-    Volume weatherCapacity(const SnowColumn& support) const;
+    std::optional<Volume> weatherCapacity(const SnowColumn& support) const;
+    std::optional<double> weatherCeiling(int x, int z, double base) const;
 
     // State includes resting columns, pending transfers, accepted input and
     // accounted sink volume. The version is independent of chunk saves.

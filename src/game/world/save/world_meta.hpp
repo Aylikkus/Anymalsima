@@ -48,7 +48,9 @@ struct WorldMeta : ISerializable {
     // columns. Existing worlds migrate those columns as their chunks load.
     static constexpr int PolarPackVersion = 28;
     static constexpr int FeatureIceVersion = 29;
-    static constexpr int GeneratorVersion = FeatureIceVersion;
+    // 30 curves the generated ice margin between adjacent region features.
+    static constexpr int ShapedIceMarginVersion = 30;
+    static constexpr int GeneratorVersion = ShapedIceMarginVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

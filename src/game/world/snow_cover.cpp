@@ -122,8 +122,12 @@ void SnowCover::rebuild(const SnowSettlement& settlement,
         const double base = double(column.baseY) + column.baseLocal;
         double level = *measured;
         if (!(level > base + 1e-9)) return;
-        if (level - base < DustingDepth)
+        if (level - base < DustingDepth) {
             level = base + std::max(level - base, double(MinimumVisibleDepth));
+            if (const auto cap =
+                    settlement.weatherCeiling(column.x, column.z, base))
+                level = std::min(level, *cap);
+        }
 
         const int last =
             std::min(terrain.maxY() - 1, int(std::floor(level + 1e-9)));
@@ -391,11 +395,17 @@ void SnowCover::updateLooseExterior(
                 if (top <= bottom ||
                     bottom >= WORLD_HEIGHT_Y * UnitsPerCubicMetre)
                     continue;
-                const auto quantized =
+                auto quantized =
                     std::clamp((top + Step / 2) / Step * Step,
                                std::min(bottom + Volume(2'000),
                                         WORLD_HEIGHT_Y * UnitsPerCubicMetre),
                                WORLD_HEIGHT_Y * UnitsPerCubicMetre);
+                if (resident.contains(column) && quantized > top)
+                    if (const auto cap = settlement.weatherCeiling(wx, z, base))
+                        quantized = std::min(
+                            quantized,
+                            Volume(std::llround(*cap * UnitsPerCubicMetre)));
+                if (quantized <= bottom) continue;
                 intervals.emplace(it->first,
                                   PackRun{int32_t(bottom), int32_t(quantized)});
             }

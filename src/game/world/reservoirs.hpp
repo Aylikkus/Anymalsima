@@ -26,6 +26,7 @@ class GeneratedHydrology;
 
 using WaterVolume = int64_t;
 inline constexpr WaterVolume WaterUnitsPerBlock = 255;
+inline constexpr int WaterFilmUnits = 20;
 // V1 keeps phase volume as water equivalent. Ice only needs the expansion
 // factor when step 19 turns a frozen equivalent into a visible thickness.
 inline constexpr double IceSpecificGravity = 0.917;

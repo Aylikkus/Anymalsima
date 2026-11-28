@@ -181,8 +181,11 @@ persists phases, the removed-ice total, the exact cm³ conversion remainder and
 dated input cursors; older ledgers restore with no ice.
 
 Feature `ICE_SHEET`, `GLACIER` and `SEA_ICE` columns are written by
-`LocationGenerator` as ordinary ice blocks with a snow cap (generator 29).
-Older chunks are migrated on publish. `world/surface_ice.hpp` adds the
+`LocationGenerator` as ordinary ice blocks with a snow cap. Generator 30
+uses the same curved margin as terrain LOD and extends thin sea ice across
+ocean water inside adjacent land regions. Stored chunks reconcile the
+previous shelf as they load and preserve explicit voxel edits.
+`world/surface_ice.hpp` adds the
 remaining seasonal/target surface ice. `SurfaceIceState` names
 its liquid owner (body, reach or local cell), the top water cell, frozen water
 equivalent, signed sub-stage progress, the captured mean waterline, visible

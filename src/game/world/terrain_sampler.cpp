@@ -708,7 +708,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             heights[index] = heightsAt(originX + x, originZ + z);
             rememberShapeHeight(originX + x, originZ + z, heights[index]);
         }
-    const auto iceDepth =
+    const auto legacyIceDepth =
         int8_t(coastalIceDepth(int(originX / TerrainTuning::RegionX),
                                int(originZ / TerrainTuning::RegionZ),
                                [&](int rx, int rz) -> const Region& {
@@ -738,13 +738,41 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.naturalShapes() ? surfaceShape(originX + x, originZ + z)
                                      : TileShape{},
                 surfaceWater.wet(),
-                iceDepth,
+                int8_t(surfaceWater.wet()
+                           ? featureIceDepth(originX + x, originZ + z,
+                                             !surfaceWater.reach &&
+                                                 surfaceWater.body <=
+                                                     GeneratedHydrology::Sea)
+                           : 0),
                 !surfaceWater.wet() && terrain.slope < 1 &&
                         data.generatorVersion >= WorldMeta::PolarPackVersion
                     ? snowNeighbourhoodSlope([&](int dx, int dz) {
                           return heights[index + dx + dz * pitch].ground;
                       })
-                    : terrain.slope};
+                    : terrain.slope,
+                legacyIceDepth};
         }
     return out;
+}
+
+int TerrainSampler::featureIceDepth(int x, int z, bool sea) const {
+    const int cx = int(data.center.x), cz = int(data.center.y);
+    if (!iceFeatures) {
+        iceFeatures.emplace();
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+                (*iceFeatures)[(dz + 1) * 3 + dx + 1] = iceFeatureDepth(
+                    cx + dx, std::clamp(cz + dz, 0, data.height - 1),
+                    [&](int rx, int rz) -> const Region& {
+                        return data.at(rx, rz).region;
+                    });
+    }
+    return featureIceDepthAt(
+        x, z, data.periodX(), data.feature_seed, [&](int rx, int rz) {
+            const int dx = rx - cx, dz = rz - cz;
+            const int depth = std::abs(dx) <= 1 && std::abs(dz) <= 1
+                                  ? (*iceFeatures)[(dz + 1) * 3 + dx + 1]
+                                  : permanentIceDepth(data.at(rx, rz).region);
+            return iceFeatureForWater(depth, sea);
+        });
 }

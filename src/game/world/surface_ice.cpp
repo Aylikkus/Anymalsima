@@ -17,6 +17,12 @@ namespace {
 
 constexpr tile_geometry::PieceId PieceBase = 0x60000000u;
 
+bool frozenFilm(const SurfaceIceState& state) {
+    return state.fractured && !state.body && !state.reach && state.through &&
+           state.frozen > 0 && state.frozen < WaterFilmUnits &&
+           state.thickness < WaterFilmUnits / float(WaterUnitsPerBlock);
+}
+
 }  // namespace
 
 float stageThickness(uint8_t stage) {
@@ -26,6 +32,13 @@ float stageThickness(uint8_t stage) {
 WaterVolume waterUnitsForMetres(double metres) {
     return WaterVolume(std::llround(std::max(0.0, metres) * IceSpecificGravity *
                                     WaterUnitsPerBlock));
+}
+
+float regionalThickness(WaterSurface water, float target) {
+    if (!water.wet() || (water.edited && !water.body && !water.reach)) return 0;
+    if (water.body == GeneratedHydrology::Sea && !water.reach)
+        target -= .04f;  // Approximately 2 °C below freshwater.
+    return target + 1e-6f >= .01f ? target : 0.f;
 }
 
 bool Regional::update(double worldDays) {
@@ -41,24 +54,25 @@ bool Regional::update(double worldDays) {
     if (first) feature.resize(next.size());
     for (int rz = 0; rz < height; ++rz) {
         const float seasonal =
-            world_climate::seasonalOffsetC(rz, height, worldDays);
+            world_climate::seasonalOffsetC(rz, height, double(step) * 5.);
         for (int rx = 0; rx < width; ++rx) {
             const auto i = size_t(rz) * width + rx;
             const auto& region = world.regions[i];
             if (first) {
                 const auto depth = permanentIceDepth(region);
                 if (depth) feature[i] = uint8_t(depth);
-                if (depth == 16) {
-                    // Spread the shelf from actual sheets. Most regions have
-                    // no sheet nearby, so they need no neighborhood scan.
+                if (depth == 16 ||
+                    (depth && region.land_height_m < SEA_LEVEL_Y)) {
+                    const uint8_t shelf = depth == 16 ? 1 : SeaIceShelf;
                     for (int z = std::max(0, rz - 1);
                          z <= std::min(height - 1, rz + 1); ++z)
                         for (int dx : {-1, 0, 1}) {
                             const int x = (rx + dx + width) % width;
                             const auto k = size_t(z) * width + x;
-                            if (!feature[k] &&
+                            if ((!feature[k] ||
+                                 (feature[k] == SeaIceShelf && shelf == 1)) &&
                                 world.regions[k].land_height_m >= SEA_LEVEL_Y)
-                                feature[k] = 1;
+                                feature[k] = shelf;
                         }
                 }
             }
@@ -73,22 +87,26 @@ bool Regional::update(double worldDays) {
     return true;
 }
 
+int Regional::featureDepthAt(int tileX, int tileZ, bool sea) const {
+    if (feature.empty()) return 0;
+    const auto wrap = world.wrap();
+    return featureIceDepthAt(
+        wrap.wrapTile(tileX),
+        std::clamp(tileZ, 0, height * WorldWrap::RegionSize - 1), wrap.tiles,
+        world.genSettings.feature_seed, [&](int rx, int rz) {
+            return iceFeatureForWater(
+                feature[size_t(std::clamp(rz, 0, height - 1)) * width +
+                        wrap.wrapRegion(rx)],
+                sea);
+        });
+}
+
 bool Regional::featureAt(int tileX, int tileZ) const {
-    if (feature.empty() || width <= 0 || height <= 0) return false;
-    constexpr double size = WorldWrap::RegionSize;
-    const int rx = int(world.wrap().wrapRegion(
-        int64_t(std::floor(world.wrap().wrapX(tileX) / size))));
-    const int rz = std::clamp(int(std::floor(tileZ / size)), 0, height - 1);
-    return feature[size_t(rz) * width + rx] != 0;
+    return featureDepthAt(tileX, tileZ) > 0;
 }
 
 float Regional::targetAt(int tileX, int tileZ) const {
-    if (featureAt(tileX, tileZ)) {
-        constexpr int size = WorldWrap::RegionSize;
-        const auto rx = world.wrap().wrapTile(tileX) / size;
-        const int rz = std::clamp(tileZ, 0, height * size - 1) / size;
-        return float(feature[size_t(rz) * width + rx]);
-    }
+    if (const auto depth = featureDepthAt(tileX, tileZ)) return float(depth);
     return seasonalTargetAt(world, values, tileX, tileZ);
 }
 
@@ -134,12 +152,35 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             if (!sample) continue;
             const auto current = water.snapshot();
             const auto* prior = current->surfaceIceAt(x, z);
-            if (featureManaged && featureManaged(x, z) && !prior) continue;
+            const SurfaceKey key{x, z};
             const bool wet = sample->water.wet();
-            if (!wet && (!prior || prior->frozen <= 0)) continue;
+            // Old fracture records could turn a one-unit runoff film into a
+            // floating lid. Release its credit using the raw cell capacity.
+            if (prior && frozenFilm(*prior)) {
+                const auto frozen = prior->frozen;
+                if (breakPatch(water, terrain, {x, prior->cellY, z}, day)) {
+                    stats.thawed += frozen;
+                    stats.changedColumns.push_back(key);
+                    ++stats.changed;
+                }
+                continue;
+            }
+            if ((!wet || sample->transientFilm) &&
+                (!prior || prior->frozen <= 0)) {
+                pendingProgress.erase(key);
+                if (prior && prior->progress != 0)
+                    water.setSurfaceIce(key, {.cellY = prior->cellY}, day);
+                continue;
+            }
+            if (featureManaged && !prior && featureManaged(x, z, sample->water))
+                continue;
             const double surface =
                 wet ? sample->water.height() : double(prior->waterline);
-            double depth = std::max(0.0, surface - (sample->ground + 1));
+            const int bed = wet && sample->water.edited &&
+                                    !sample->water.body && !sample->water.reach
+                                ? sample->water.topTile()
+                                : sample->ground + 1;
+            double depth = std::max(0.0, surface - bed);
             if (!wet) depth = std::max(depth, double(prior->thickness));
             if (depth <= 1e-6) continue;
             const int cellY =
@@ -157,7 +198,6 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
                                     ? FreezeMetresPerHourPerC * -temp * hours *
                                           (flowing ? FlowFreezeFactor : 1.)
                                     : -ThawMetresPerHourPerC * temp * hours;
-            const SurfaceKey key{x, z};
             int64_t progress = prior ? prior->progress : 0;
             if (const auto pending = pendingProgress.find(key);
                 pending != pendingProgress.end())
@@ -346,7 +386,8 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
             std::unordered_map<ChunkCoord, ChunkEnvironment>& out,
             bool regional = false) {
             if (cutColumns_.contains({key.x, key.z})) return;
-            if (state.frozen <= 0 || state.thickness <= 0) return;
+            if (state.frozen <= 0 || state.thickness <= 0 || frozenFilm(state))
+                return;
             const double top = state.waterline;
             const double bottom = std::max(0., top - state.thickness);
             lids_[{key.x, key.z}] = {int32_t(std::llround(top * 1'000'000.0)),
@@ -445,14 +486,11 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                         if (const auto* state = current->surfaceIceAt(x, z);
                             state && (state->frozen > 0 || state->fractured))
                             continue;
-                        const float target = (*regionalTarget)(x, z);
-                        if (target < .01f) continue;
                         const auto sample = terrain.column(x, z);
-                        if (!sample || !sample->water.wet()) continue;
-                        if (!sample->water.reach && sample->water.body &&
-                            sample->water.body <= GeneratedHydrology::Sea &&
-                            target < .75f)
-                            continue;
+                        if (!sample) continue;
+                        const float target = regionalThickness(
+                            sample->water, (*regionalTarget)(x, z));
+                        if (target <= 0) continue;
                         const double waterline = sample->water.height();
                         const double depth =
                             std::max(0.0, waterline - (sample->ground + 1));

@@ -36,12 +36,12 @@ void main()
         vec3 owner = vec3(x, y, z) + 1.5;
         v_owner = vec4(owner, a_tangent.y);
 
-        // An inset surface opens into its own cell. Both facets of a
-        // junction use the same light texel along their shared edge.
-        // Boundary faces use the lit cell outside the solid.
+        // Upward inset faces see the cell above. The owning cell can be
+        // opaque to the sky sweep even when a thin snow or ice top leaves
+        // almost the entire space above the face exposed.
         vec3 axis = sign(a_normal);
         v_light = a_tangent.z > 0.5
-            ? owner
+            ? owner + vec3(0.0, a_normal.y > 0.01 ? 1.0 : 0.0, 0.0)
             : mix(a_position + 1.0, owner + axis, abs(axis));
     }
     // Ground cover (ChunkMesher::build): x = overlay layer or -1, y = side

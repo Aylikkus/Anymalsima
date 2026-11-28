@@ -128,12 +128,14 @@ class TerrainLodManager {
         size_t bytes = 0, waterBytes = 0;
         bool drawable = false;
         bool provisionalWater = false;
+        bool weatherAffectsWater = false;
         // Frame in which the patch was last selected for drawing.
         uint64_t lastDrawn = 0;
         // Terrain edits changed under a drawable patch: it stays drawn until
         // a rebuilt mesh (built from edits revision >= staleRevision)
         // replaces it.
         bool stale = false;
+        bool replaceWithNeighbors = false;
         uint64_t staleRevision = 0;
         std::optional<TerrainLod::Mesh> replacement, waterReplacement;
         uint64_t replacementRevision = 0;
@@ -148,6 +150,7 @@ class TerrainLodManager {
         TerrainLod::Patch patch;
         uint64_t editRevision = 0;
         bool refiningWater = false;
+        bool waterOnly = false;
         std::shared_ptr<std::atomic_bool> cancel;
         std::future<TerrainLod::Mesh> future;
         bool waterChanged = false;
@@ -172,7 +175,8 @@ class TerrainLodManager {
     void reservoirsChanged(const ReservoirChange& change);
     void surfaceChanged(const snow::ChunkColumns& columns);
     void invalidatePatches(
-        const std::function<bool(const TerrainLod::Patch&)>& touches);
+        const std::function<bool(const TerrainLod::Patch&)>& touches,
+        bool replaceWithNeighbors = true);
     Signal<const ReservoirChange&>::Connection waterConnection;
     void selectDrawn();
     bool wanted(const TerrainLod::Patch& patch) const;

@@ -2539,9 +2539,9 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         transfer({source.x, source.y - 1, source.z}, true);
         const int film = fillAt(source);
         const TilePos above{source.x, source.y + 1, source.z};
-        if (film > 0 && film < 20 &&
-            profiles.levelOf(source, film) < 20.f / 255 && open(above) &&
-            !fillAt(above) && profiles.opening(source, above) &&
+        if (film > 0 && film < WaterFilmUnits &&
+            profiles.levelOf(source, film) < WaterFilmUnits / 255.f &&
+            open(above) && !fillAt(above) && profiles.opening(source, above) &&
             !current->portals.contains(source)) {
             activeCells.insert(source);
             const auto since = filmSince.try_emplace(source, budgetStep).first;

@@ -138,6 +138,56 @@ int coastalIceDepth(int x, int z, RegionAt regionAt) {
     return 0;
 }
 
+inline constexpr int SeaIceShelf = 0x20;
+
+template <typename RegionAt>
+int iceFeatureDepth(int x, int z, RegionAt regionAt) {
+    if (const int depth = coastalIceDepth(x, z, regionAt)) return depth;
+    if (regionAt(x, z).land_height_m < SEA_LEVEL_Y) return 0;
+    // The detailed coast can carry ocean water into a macro land region.
+    // Extend thin sea ice over that water, including bays and river mouths.
+    for (int dz : {-1, 0, 1})
+        for (int dx : {-1, 0, 1}) {
+            const auto& neighbor = regionAt(x + dx, z + dz);
+            if (neighbor.land_height_m < SEA_LEVEL_Y &&
+                permanentIceDepth(neighbor))
+                return SeaIceShelf;
+        }
+    return 0;
+}
+
+inline int iceFeatureForWater(int depth, bool sea) {
+    return depth == SeaIceShelf ? int(sea) : depth;
+}
+
+template <typename DepthAt>
+int featureIceDepthAt(int x, int z, int period, uint32_t seed,
+                      DepthAt depthAt) {
+    constexpr double size = WorldWrap::RegionSize;
+    const double fx = (x + .5) / size - .5;
+    const double fz = (z + .5) / size - .5;
+    const int rx = int(std::floor(fx)), rz = int(std::floor(fz));
+    const std::array depth{depthAt(rx, rz), depthAt(rx + 1, rz),
+                           depthAt(rx, rz + 1), depthAt(rx + 1, rz + 1)};
+    if (depth[0] == depth[1] && depth[0] == depth[2] && depth[0] == depth[3])
+        return depth[0];
+    const auto blend = [&](int minimum) {
+        return std::lerp(std::lerp(double(depth[0] >= minimum),
+                                   double(depth[1] >= minimum), fx - rx),
+                         std::lerp(double(depth[2] >= minimum),
+                                   double(depth[3] >= minimum), fx - rx),
+                         fz - rz);
+    };
+    // Vary the ice margin independently of the coast without altering the
+    // interior of a sheet or introducing a seam at wrapped X.
+    const double edge =
+        .5 +
+        .32 * (SoilGenerator::field(x, z, 64, seed ^ 0x5a353u, period) - .5) +
+        .12 * (SoilGenerator::field(x, z, 21, seed ^ 0x7861bu, period) - .5);
+    if (blend(1) < edge) return 0;
+    return blend(16) >= edge ? 16 : 1;
+}
+
 struct ColumnGenerationInput {
     int surface_y = 0;
     SoilColumn soil;
@@ -153,6 +203,8 @@ struct ColumnGenerationInput {
     int8_t iceDepth = -1;
     // Largest local grade in the one-tile neighbourhood of a polar footprint.
     double snowSlope = 0;
+    // Previous region-aligned baseline for decoding persisted ice and caps.
+    int8_t legacyIceDepth = 0;
 };
 
 struct ChunkColumnInputs {
@@ -181,6 +233,7 @@ class TerrainSampler {
     // shapes or the column is not eligible.
     TileShape surfaceShape(int64_t x, int64_t z) const;
     WaterSurface water(int64_t x, int64_t z, int groundY) const;
+    int featureIceDepth(int x, int z, bool sea = true) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
                     WaterSurface water) const;
@@ -201,6 +254,7 @@ class TerrainSampler {
     void rememberShapeHeight(int64_t x, int64_t z, Heights value) const;
 
     const TerrainNeighborhood& data;
+    mutable std::optional<std::array<int, 9>> iceFeatures;
     struct CenterControls {
         std::array<double, 9> height, relief;
         SoilGenerator::PeriodicAxis broad, fine, jitter;
