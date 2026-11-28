@@ -7,25 +7,21 @@
 #include <cstdlib>
 #include <iostream>
 
-#include "gettext_wrapper.hpp"
 #include "main_menu_state.hpp"
 #include "render/frustrum.hpp"
-#include "world/sky/day_night.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
+#ifdef ANYM_DEV_BUILD
+#include "states/dev_panel.hpp"
+#endif
 #include "world/generation/ice_grave.hpp"
-#include "world/weather/polar_snow.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
-#include "world/climate/world_calendar.hpp"
-#include "world/climate/world_climate.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/weather/polar_snow.hpp"
 #include "world/weather/world_weather.hpp"
 
 namespace {
 
 using Profile = TileShapeProfile;
-constexpr int WallThickness[] = {10, 25, 50, 75};
-constexpr const char* FacingNames[] = {"+Z", "+X", "−Z", "−X"};
-constexpr const char* RampForms[] = {__("Straight"), __("Outer corner"),
-                                     __("Inner corner")};
 // Each row lists run 1, both pieces of run 2, and all three of run 3.
 constexpr Profile RampProfiles[][6] = {
     {Profile::Ramp, Profile::RampHalfLow, Profile::RampHalfHigh,
@@ -37,9 +33,6 @@ constexpr Profile RampProfiles[][6] = {
      Profile::InnerThirdLow, Profile::InnerThirdMiddle,
      Profile::InnerThirdHigh},
 };
-constexpr const char* ShapeNames[] = {__("Cube"),  __("Slab"),
-                                      __("Ramp"),  __("Wall"),
-                                      __("Layer"), __("Ramp infill")};
 constexpr auto LayerSizes = std::array{
     tile_geometry::LayerThickness::Cm5,  tile_geometry::LayerThickness::Cm10,
     tile_geometry::LayerThickness::Cm25, tile_geometry::LayerThickness::Cm50,
@@ -48,19 +41,19 @@ constexpr auto LayerSizes = std::array{
 std::string pieceEditLabel(CellPieceEdit status) {
     switch (status) {
         case CellPieceEdit::Applied:
-            return _("Ready");
+            return "Ready";
         case CellPieceEdit::Overlap:
-            return _("Pieces overlap");
+            return "Pieces overlap";
         case CellPieceEdit::Blocked:
-            return _("Blocked by a plant");
+            return "Blocked by a plant";
         case CellPieceEdit::NotLoaded:
-            return _("Tile unavailable");
+            return "Tile unavailable";
         case CellPieceEdit::Stale:
-            return _("Tile changed");
+            return "Tile changed";
         case CellPieceEdit::TooMany:
-            return _("Piece limit reached");
+            return "Piece limit reached";
         case CellPieceEdit::Invalid:
-            return _("Invalid piece or tile");
+            return "Invalid piece or tile";
     }
     return "";
 }
@@ -134,8 +127,7 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
     bool mayHaveInitialPack(int x, int z) const override {
         // Chunk projection tests both edge rows. The fixture is positioned
         // on a chunk's first row in Z.
-        return inFixture(x, z) ||
-               ice_grave::weightAt(world, x, z) > 0.f ||
+        return inFixture(x, z) || ice_grave::weightAt(world, x, z) > 0.f ||
                polar.depth(x, z, season) > 0.;
     }
     std::optional<snow::PackRun> initialPack(int x, int z) const override {
@@ -295,35 +287,6 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
     std::optional<TilePos> fixture;
 };
 
-namespace {
-
-std::string describeShape(TileShape shape) {
-    const auto profile = shape.profile();
-    const auto facing = FacingNames[unsigned(shape.facing())];
-    if (profile == Profile::Cube) return _(ShapeNames[0]);
-    if (profile == Profile::Slab) return _(ShapeNames[1]);
-    if (profile >= Profile::Wall10 && profile <= Profile::Wall75) {
-        const auto thickness =
-            WallThickness[int(profile) - int(Profile::Wall10)];
-        return fmt::format(fmt::runtime(_("Wall, {0} cm, {1}")), thickness,
-                           facing);
-    }
-    if (profile == Profile::DiagonalRamp)
-        return fmt::format(fmt::runtime(_("Corner ramp, {0}")), facing);
-    for (unsigned form = 0; form < std::size(RampProfiles); ++form) {
-        unsigned index = 0;
-        for (unsigned run = 1; run <= 3; ++run)
-            for (unsigned segment = 1; segment <= run; ++segment, ++index)
-                if (RampProfiles[form][index] == profile)
-                    return fmt::format(
-                        fmt::runtime(_("{0} ramp, {1} m, piece {2}, {3}")),
-                        _(RampForms[form]), run, segment, facing);
-    }
-    return {};
-}
-
-}  // namespace
-
 WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
                              const WorldMeta& meta) {
     WorldEntry result;
@@ -413,47 +376,6 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         }
         loadThermalSources(items);
     }
-    ui_manager = std::make_unique<UIManager>(context);
-
-    auto root = std::make_unique<Panel>();
-    auto* root_ptr = root.get();
-    root->setBackgroundColor({0, 0, 0, 0});
-    root->setAnchor({0, 0, 1, 1});
-    root->setGrid({24, 16});
-    root->setGridHighlight(false);
-
-    ui_manager->setRoot(std::move(root));
-
-    auto tile_debug_panel =
-        ui_manager->createWidget(std::make_unique<Panel>(), root_ptr);
-    tile_debug_panel->setGrid({32, 32});
-    tile_debug_panel->setAnchor({0, 0, 1, 1});
-
-    tileDebugText =
-        ui_manager->createWidget(std::make_unique<Text>(), tile_debug_panel);
-    tileDebugText->setGridPlacement({0, 0, 13, 26});
-    tileDebugText->setBackgroundColor({255, 255, 255, 0});
-    tileDebugText->setText(_("No tile"));
-
-    auto makeToolButton = [&](const std::string& label, int column,
-                              EditTool value) {
-        auto* button = ui_manager->createWidget(
-            std::make_unique<TextButton>(context, "ui.black.9slice",
-                                         "mouse_click"),
-            root_ptr);
-        button->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
-        button->setText(label);
-        button->setFontRole(FontRole::Bold);
-        button->setGridPlacement({float(column), 15, 3, 1});
-        // Clicking the armed tool again disarms it.
-        button->onClick.connect([this, value]() {
-            setTool(tool == value ? EditTool::None : value);
-        });
-        return button;
-    };
-    placeButton = makeToolButton(_("PLACE PIECE"), 0, EditTool::Place);
-    removeButton = makeToolButton(_("REMOVE PIECE"), 3, EditTool::Remove);
-    lightButton = makeToolButton(_("PLACE LIGHT"), 6, EditTool::PlaceLight);
     {
         const auto& blocks = context.assets->getStorage<Block>();
         const auto id = [&](const char* name, uint8_t fallback) {
@@ -484,107 +406,9 @@ GameplayState::GameplayState(Game& game, UIContext& context,
             testLightId = blocks.items[it->second].id;
         else
             std::cerr << TestLightBlock
-                      << " is not defined; PLACE LIGHT is disabled\n";
+                      << " is not defined; light placement is disabled\n";
+        buildBlockId = stoneId;
     }
-
-    harvestButton = makeToolButton(_("HARVEST"), 9, EditTool::Harvest);
-    // Debug: plant a tree sapling; clicking again while armed picks the
-    // next species.
-    plantButton = ui_manager->createWidget(
-        std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
-        root_ptr);
-    plantButton->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
-    plantButton->setFontRole(FontRole::Bold);
-    plantButton->setGridPlacement({12, 15, 7, 1});
-    plantButton->onClick.connect([this]() {
-        if (tool == EditTool::PlantTree) {
-            const size_t count = chunkManager->treeSpecies().species().size();
-            if (count) plantSpecies = (plantSpecies + 1) % count;
-            updatePlantLabel();
-        } else {
-            setTool(EditTool::PlantTree);
-        }
-    });
-    // Debug game speed: normal (a day per 72 minutes), then a day every
-    // 72 s, 6 s and 0.6 s, and finally paused time.
-    timeButton = ui_manager->createWidget(
-        std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
-        root_ptr);
-    timeButton->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
-    timeButton->setFontRole(FontRole::Bold);
-    timeButton->setGridPlacement({20, 15, 4, 1});
-    timeButton->onClick.connect([this]() {
-        static constexpr double Speeds[] = {0, 1, 60, 720, 7200};
-        size_t next = 0;
-        for (size_t i = 0; i < std::size(Speeds); ++i)
-            if (clock.speed() == Speeds[i]) next = (i + 1) % std::size(Speeds);
-        clock.setSpeed(Speeds[next]);
-    });
-
-    auto makeDebugButton = [&](GridPlacement placement, auto action) {
-        auto* button = ui_manager->createWidget(
-            std::make_unique<TextButton>(context, "ui.black.9slice",
-                                         "mouse_click"),
-            root_ptr);
-        button->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
-        button->setFontRole(FontRole::Bold);
-        button->setGridPlacement(placement);
-        button->onClick.connect([this, action]() {
-            action();
-            updateShapeControls();
-        });
-        return button;
-    };
-    snow5Button = makeDebugButton({0, 11, 6, 1}, [this] {
-        snowAddVolume = 51250;
-        setTool(EditTool::SnowAdd);
-    });
-    snow5Button->setText(_("SNOW 5 cm fixture"));
-    snow50Button = makeDebugButton({6, 11, 6, 1}, [this] {
-        snowAddVolume = 512500;
-        setTool(EditTool::SnowAdd);
-    });
-    snow50Button->setText(_("SNOW +50 cm"));
-    snow5mButton = makeDebugButton({12, 11, 6, 1}, [this] {
-        snowAddVolume = 5125000;
-        setTool(EditTool::SnowAdd);
-    });
-    snow5mButton->setText(_("SNOW +5 m"));
-    snowClearButton = makeDebugButton({18, 11, 6, 1}, [this] { clearSnow(); });
-    snowClearButton->setText(_("CLEAR SNOW"));
-    shapeButton = makeDebugButton({0, 14, 6, 1}, [this] {
-        shapeKind =
-            ShapeKind((unsigned(shapeKind) + 1) % std::size(ShapeNames));
-    });
-    facingButton = makeDebugButton({6, 14, 6, 1}, [this] {
-        facing = (facing + 1) % std::size(FacingNames);
-    });
-    thicknessButton = makeDebugButton({12, 14, 6, 1}, [this] {
-        if (shapeKind == ShapeKind::Layer)
-            layerThickness = (layerThickness + 1) % LayerSizes.size();
-        else if (shapeKind == ShapeKind::RampInfill)
-            infillHeight = infillHeight % 20 + 1;
-        else
-            thickness = (thickness + 1) % std::size(WallThickness);
-    });
-    formButton = makeDebugButton({0, 13, 6, 1}, [this] {
-        rampForm = (rampForm + 1) % std::size(RampForms);
-    });
-    runButton = makeDebugButton({6, 13, 6, 1}, [this] {
-        rampRun = rampRun % 3 + 1;
-        rampSegment = std::min(rampSegment, rampRun);
-    });
-    segmentButton = makeDebugButton(
-        {12, 13, 6, 1}, [this] { rampSegment = rampSegment % rampRun + 1; });
-    walkButton = makeDebugButton({18, 14, 6, 1}, [this] { toggleWalk(); });
-    walkButton->setText(_("Walk mode"));
-    materialButton = makeDebugButton({0, 12, 6, 1},
-                                     [this] { timber = timberId && !timber; });
-    targetButton =
-        makeDebugButton({6, 12, 6, 1}, [this] { sameTile = !sameTile; });
-    elevationButton = makeDebugButton(
-        {12, 12, 6, 1}, [this] { elevation = (elevation + 1) % 20; });
-    updateShapeControls();
     previewColor.initVec4("u_color", {0, 0, 0, 1});
 
     generator = std::make_unique<LocationGenerator>();
@@ -599,248 +423,11 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     setupThermalFixture();
     setupWeatherTravelFixture();
     setupPolarPackFixture();
-    if (polarPackSite)
-        makeDebugButton({6, 7, 6, 1}, [this] {
-            if (probe) toggleWalk();
-            const auto [x, y, z] = *polarPackSite;
-            camera.position = {x + .5f, y + 6.f, z + 2.5f};
-            camera.yaw = 0;
-            camera.pitch = -.25f;
-            camera.distance = 15.f;
-        })->setText(_("Polar pack"));
-    if (const char* fixture = std::getenv("ANYM_WEATHER_DISTANCE_FIXTURE");
-        fixture && std::string_view(fixture) == "1" && this->world->width > 1 &&
-        this->world->height > 1) {
-        distantWeatherFixture = weather_presentation::Fixture{
-            std::max(1, int(slot.meta.startRegion.x)),
-            std::min(this->world->height - 2, int(slot.meta.startRegion.y))};
-        makeDebugButton({0, 7, 6, 1}, [this] {
-            visitDistantWeatherSite(false, false);
-        })->setText(_("Weather ridge"));
-        makeDebugButton({6, 7, 6, 1}, [this] {
-            visitDistantWeatherSite(false, true);
-        })->setText(_("Weather boundary"));
-        makeDebugButton({12, 7, 6, 1}, [this] {
-            visitDistantWeatherSite(true, false);
-        })->setText(_("Weather seam"));
-        makeDebugButton({18, 7, 6, 1}, [this] {
-            visitDistantWeatherSite(true, true);
-        })->setText(_("Weather seam edge"));
-    }
-    if (constructionSite) {
-        auto* button = makeDebugButton({18, 13, 6, 1}, [this] {
-            advanceSnow();
-            if (probe) toggleWalk();
-            const auto [x, y, z] = *constructionSite;
-            camera.position = {x + .5f, y + 1.f, z + .5f};
-            camera.yaw = 0;
-            camera.pitch = -.48f;
-            camera.distance = 12.f;
-        });
-        button->setText(_("Construction site"));
-    }
-    if (snowFixtureSite) {
-        auto* button = makeDebugButton({18, 10, 6, 1}, [this] {
-            advanceSnow();
-            if (probe) toggleWalk();
-            const auto [x, y, z] = *snowFixtureSite;
-            camera.position = {x + .5f, y + 3.f, z - 3.5f};
-            camera.yaw = 0;
-            camera.pitch = -.35f;
-            camera.distance = 10.f;
-        });
-        button->setText(_("Snow site"));
-    }
-    if (snowDropSite) {
-        auto* button = makeDebugButton({12, 10, 6, 1}, [this] {
-            advanceSnow();
-            if (probe) toggleWalk();
-            const auto [x, y, z] = *snowDropSite;
-            camera.position = {x + .5f, y + 3.f, z + 2.5f};
-            camera.yaw = bx::kPi;
-            camera.pitch = -.35f;
-            camera.distance = 9.f;
-        });
-        button->setText(_("Snow drop"));
-    }
-    if (iceFixtureSite) {
-        makeDebugButton({0, 5, 6, 1}, [this] {
-            visitIceSite();
-        })->setText(_("ICE SITE"));
-        makeDebugButton({6, 5, 6, 1}, [this] {
-            iceFixtureCold = !iceFixtureCold;
-            lastBuildAction = iceFixtureCold ? _("Ice cold spell")
-                                             : _("Ice temperature held");
-        })->setText(_("ICE COLD"));
-        makeDebugButton({12, 5, 6, 1}, [this] {
-            clearIceFixture();
-        })->setText(_("ICE CLEAR"));
-        makeDebugButton({18, 5, 6, 1}, [this] {
-            visitIceSite();
-            iceFixtureFillPending = true;
-        })->setText(_("ICE FILL"));
-        makeDebugButton({0, 4, 6, 1}, [this] {
-            aimAtIcePatch(0, 1);
-        })->setText(_("THIN SHORE"));
-        makeDebugButton({6, 4, 6, 1}, [this] {
-            aimAtIcePatch(1, 2);
-        })->setText(_("THIN EDGE"));
-        makeDebugButton({12, 4, 6, 1}, [this] {
-            aimAtIcePatch(1, 4);
-        })->setText(_("THICK ICE"));
-    }
-    if (iceStrength) {
-        auto* load = makeDebugButton({18, 4, 6, 1}, [this] {
-            iceProbeLoadKg = iceProbeLoadKg == 0.f ? iceStrength->lightProbeKg
-                             : iceProbeLoadKg == iceStrength->lightProbeKg
-                                 ? iceStrength->heavyProbeKg
-                                 : 0.f;
-        });
-        load->setText(_("Cycle ice load"));
-    }
     if (const char* fixture = std::getenv("ANYM_WEATHER_DEPOSITION_FIXTURE"))
         depositionFixture = std::string_view(fixture) == "1";
     depositionFixture |=
         weatherTravelSites.has_value() || polarPackSite.has_value();
 
-    // The original inspection controls remain presentation-only. The
-    // separate deposition fixture also drives the active physical sample.
-    if (const char* weatherFixture = std::getenv("ANYM_WEATHER_FIXTURE");
-        depositionFixture || distantWeatherFixture || iceFixtureSite ||
-        (weatherFixture && std::string_view(weatherFixture) == "1")) {
-        auto* sixHours = makeDebugButton(
-            {0, 9, 6, 1}, [this] { skipWeatherTime(6.0 / 24.0); });
-        sixHours->setText(_("WEATHER +6H"));
-        auto* oneDay =
-            makeDebugButton({6, 9, 6, 1}, [this] { skipWeatherTime(1.0); });
-        oneDay->setText(_("WEATHER +1D"));
-        auto* thirtyDays =
-            makeDebugButton({12, 9, 6, 1}, [this] { skipWeatherTime(30.0); });
-        thirtyDays->setText(_("WEATHER +30D"));
-        auto* halfYear =
-            makeDebugButton({12, 8, 6, 1}, [this] { skipWeatherTime(180.0); });
-        halfYear->setText(_("WEATHER +180D"));
-        if (!distantWeatherFixture) {
-            weatherForceButton = makeDebugButton({18, 9, 6, 1}, [this] {
-                weatherForce = (weatherForce + 1) % 5;
-                if (depositionFixture)
-                    snowSettlement->setWeatherForce(clock.days(), weatherForce);
-                updateWeatherControls();
-            });
-            weatherSiteButton =
-                makeDebugButton({18, 8, 6, 1}, [this] { cycleWeatherSite(); });
-        }
-        if (depositionFixture) {
-            auto* halfHour = makeDebugButton(
-                {0, 8, 6, 1}, [this] { skipWeatherTime(.5 / 24); });
-            halfHour->setText(_("WEATHER APPLY 30M"));
-        }
-        updateWeatherControls();
-    }
-    if (weatherTravelSites) {
-        makeDebugButton({0, 10, 6, 1}, [this] {
-            visitWeatherTravelSite(0);
-        })->setText(_("Travel site A"));
-        makeDebugButton({6, 10, 6, 1}, [this] {
-            visitWeatherTravelSite(1);
-        })->setText(_("Travel site B"));
-        makeDebugButton({12, 10, 6, 1}, [this] {
-            weatherTravelHold = !weatherTravelHold;
-            snowCatchingUp = !weatherTravelHold;
-        })->setText(_("Toggle catch-up hold"));
-        makeDebugButton({18, 10, 6, 1}, [this] {
-            if (weatherTravelHold) advanceSnow(true, 1. / 24);
-        })->setText(_("Catch up 1h"));
-    }
-    if (const char* fixture = std::getenv("ANYM_THERMAL_FIXTURE");
-        fixture && std::string_view(fixture) == "1") {
-        if (heaterItemId)
-            makeDebugButton({0, 6, 6, 1}, [this] {
-                spawnThermalItem(heaterItemId);
-            })->setText(_("HEATER ITEM"));
-        if (coolerItemId)
-            makeDebugButton({6, 6, 6, 1}, [this] {
-                spawnThermalItem(coolerItemId);
-            })->setText(_("COOLER ITEM"));
-        makeDebugButton({12, 6, 6, 1}, [this] {
-            dropThermalItem();
-        })->setText(_("THERMAL DROP"));
-        makeDebugButton({18, 6, 6, 1}, [this] {
-            if (carriedThermalItem) thermalItemCarried = true;
-        })->setText(_("THERMAL TAKE"));
-        makeDebugButton({18, 7, 6, 1}, [this] {
-            clearThermalItems();
-        })->setText(_("CLEAR HEAT ITEMS"));
-        if (thermalFixtureSite) {
-            makeDebugButton({0, 7, 6, 1}, [this] {
-                if (probe) toggleWalk();
-                const auto [x, y, z] = *thermalFixtureSite;
-                camera.position = {x + .5f, y + 3.f, z - 4.f};
-                camera.yaw = 0;
-                camera.pitch = -.28f;
-                camera.distance = 12.f;
-            })->setText(_("Heat site"));
-            if (thermalDoorSite) {
-                makeDebugButton({0, 5, 6, 1}, [this] {
-                    if (!editor || !stoneId) return;
-                    thermalDoorOpen = !thermalDoorOpen;
-                    const uint8_t block = thermalDoorOpen ? 0 : stoneId;
-                    editor->setBlock(*thermalDoorSite, block);
-                    editor->setBlock(
-                        {thermalDoorSite->x, thermalDoorSite->y + 1,
-                         thermalDoorSite->z},
-                        block);
-                    lastBuildAction =
-                        thermalDoorOpen ? _("Door opened") : _("Door closed");
-                })->setText(_("ROOM DOOR"));
-            }
-            if (thermalRoofSite) {
-                makeDebugButton({6, 5, 6, 1}, [this] {
-                    if (!editor || !stoneId) return;
-                    thermalRoofOpen = !thermalRoofOpen;
-                    editor->setBlock(*thermalRoofSite,
-                                     thermalRoofOpen ? 0 : stoneId);
-                    lastBuildAction =
-                        thermalRoofOpen ? _("Roof opened") : _("Roof closed");
-                })->setText(_("ROOM ROOF"));
-            }
-            if (thermalHeaterSite) {
-                makeDebugButton({12, 5, 6, 1}, [this] {
-                    if (!editor || !heaterBlockId) return;
-                    thermalHeaterOn = !thermalHeaterOn;
-                    editor->setBlock(*thermalHeaterSite,
-                                     thermalHeaterOn ? heaterBlockId : 0);
-                    lastBuildAction =
-                        thermalHeaterOn ? _("Heater on") : _("Heater off");
-                })->setText(_("FIXED HEAT"));
-            }
-            if (thermostatBlockId) {
-                makeDebugButton({18, 5, 6, 1}, [this] {
-                    if (!editor || !stoneId) return;
-                    thermalThermostatOn = !thermalThermostatOn;
-                    const TilePos site{thermalFixtureSite->x + 2,
-                                       thermalFixtureSite->y,
-                                       thermalFixtureSite->z};
-                    editor->setBlock(site, thermalThermostatOn
-                                               ? thermostatBlockId
-                                               : stoneId);
-                    lastBuildAction = thermalThermostatOn
-                                          ? _("Thermostat on (21 C)")
-                                          : _("Thermostat off");
-                })->setText(_("TARGET HEAT"));
-            }
-            makeDebugButton({0, 4, 6, 1}, [this] {
-                if (!editor || !coolerBlockId) return;
-                thermalCoolerOn = !thermalCoolerOn;
-                const TilePos site{thermalFixtureSite->x, thermalFixtureSite->y,
-                                   thermalFixtureSite->z + 2};
-                editor->setBlock(site,
-                                 thermalCoolerOn ? coolerBlockId : stoneId);
-                lastBuildAction =
-                    thermalCoolerOn ? _("Cooler on") : _("Cooler off");
-            })->setText(_("COOLER"));
-        }
-    }
     // World-wide sources must be installed before any chunk is requested.
     try {
         auto file = save_catalog::readStructures(slot);
@@ -997,7 +584,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         if (!snowSettlement->excavatePack(pos, id) &&
             !snowSettlement->excavateLoose(pos, id)) {
             if (!breakIcePatch(pos)) return false;
-            lastBuildAction = _("Ice cut");
+            lastBuildAction = "Ice cut";
             return true;
         }
         const snow::ChunkColumn column{unsigned(pos.x / Chunk::SIZE_X),
@@ -1069,7 +656,6 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                                                  *this->world, *skyMap);
     floraSim->watch(*editor);
     treeSim = std::make_unique<TreeSimulation>(*chunkManager, *editor);
-    updatePlantLabel();
     // Comparing saved chunks with generated terrain is only meaningful when
     // the save's generator produced the same surface heights. readWorldMap
     // selects the saved generation's water baseline for both the tracker
@@ -1155,6 +741,43 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     focusRegion = startRegion;
 
     requestChunksAroundCamera();
+#ifdef ANYM_DEV_BUILD
+    if (context.nativeWindow)
+        devTools = std::make_unique<DevPanel>(
+            *this, static_cast<SDL_Window*>(context.nativeWindow));
+#endif
+}
+
+IDevPanel* GameplayState::devPanel() {
+#ifdef ANYM_DEV_BUILD
+    return devTools.get();
+#else
+    return nullptr;
+#endif
+}
+
+void GameplayState::onDevPanelOpen() {
+    devPanelOpen = true;
+    devPanelPinned = false;
+    rotating = false;
+    walkInput = {};
+    walkFast = false;
+}
+
+void GameplayState::onDevPanelClose() {
+    devPanelOpen = false;
+    devPanelPinned = false;
+}
+
+void GameplayState::onDevPanelPin(bool pinned) {
+    devPanelPinned = pinned;
+    clearHeldInput();
+}
+
+void GameplayState::clearHeldInput() {
+    rotating = false;
+    walkInput = {};
+    walkFast = false;
 }
 
 void GameplayState::setupConstructionFixture() {
@@ -1411,7 +1034,7 @@ void GameplayState::applyIceFixtureWater() {
                                 surface_ice::waterUnitsForMetres(lid.thickness),
                                 lid, clock.days());
         }
-    lastBuildAction = _("Ice test lids ready");
+    lastBuildAction = "Ice test lids ready";
 }
 
 void GameplayState::clearIceFixture() {
@@ -1436,7 +1059,7 @@ void GameplayState::clearIceFixture() {
         iceDirtyColumns.insert(column);
         snowPackChanges.insert(column);
     }
-    lastBuildAction = _("Ice cleared");
+    lastBuildAction = "Ice cleared";
 }
 
 void GameplayState::visitIceSite() {
@@ -1447,7 +1070,7 @@ void GameplayState::visitIceSite() {
     camera.yaw = 0;
     camera.pitch = -.5f;
     camera.distance = 16.f;
-    lastBuildAction = _("Ice site");
+    lastBuildAction = "Ice site";
 }
 
 void GameplayState::aimAtIcePatch(int dx, int dz) {
@@ -1554,7 +1177,7 @@ void GameplayState::spawnThermalItem(uint8_t itemId) {
     source.position = position;
     carriedThermalItem = thermalSources->add(std::move(source));
     thermalItemCarried = true;
-    lastBuildAction = fmt::format(fmt::runtime(_("Carried {}")), item.name);
+    lastBuildAction = fmt::format(fmt::runtime("Carried {}"), item.name);
 }
 
 void GameplayState::updateThermalItem() {
@@ -1588,7 +1211,7 @@ void GameplayState::dropThermalItem() {
         thermalSources->place(*carriedThermalItem, position);
     }
     thermalItemCarried = false;
-    lastBuildAction = _("Dropped the thermal item");
+    lastBuildAction = "Dropped the thermal item";
 }
 
 void GameplayState::clearThermalItems() {
@@ -1601,7 +1224,7 @@ void GameplayState::clearThermalItems() {
     for (const auto id : ids) thermalSources->remove(id);
     carriedThermalItem.reset();
     thermalItemCarried = false;
-    lastBuildAction = _("Cleared thermal items");
+    lastBuildAction = "Cleared thermal items";
 }
 
 void GameplayState::loadThermalSources(const DataStorage<ThermalItem>& items) {
@@ -1833,21 +1456,6 @@ void GameplayState::visitDistantWeatherSite(bool seam, bool boundary) {
     camera.position = eye + camera.direction() * camera.distance;
 }
 
-void GameplayState::updateWeatherControls() {
-    static constexpr const char* ForceNames[] = {"AUTO", "CLEAR", "CLOUDY",
-                                                 "RAIN", "SNOW"};
-    static constexpr const char* SiteNames[] = {
-        "START", "NORTH POLE", "EQUATOR", "SOUTH POLE", "X SEAM"};
-    if (weatherForceButton)
-        weatherForceButton->setText(
-            std::string(_("WEATHER FORCE: ")) +
-            _(ForceNames[weatherForce % std::size(ForceNames)]));
-    if (weatherSiteButton)
-        weatherSiteButton->setText(
-            std::string(_("WEATHER SITE: ")) +
-            _(SiteNames[weatherSiteIndex % std::size(SiteNames)]));
-}
-
 void GameplayState::cycleWeatherSite() {
     advanceSnow();
     static constexpr const char* SiteNames[] = {
@@ -1882,9 +1490,8 @@ void GameplayState::cycleWeatherSite() {
     camera.pitch = -.12f;
     camera.distance = 12.f;
     lastBuildAction =
-        fmt::format(fmt::runtime(_("Weather site: {} [{}, {}]")),
-                    _(SiteNames[weatherSiteIndex]), region.x, region.y);
-    updateWeatherControls();
+        fmt::format(fmt::runtime("Weather site: {} [{}, {}]"),
+                    SiteNames[weatherSiteIndex], region.x, region.y);
 }
 
 void GameplayState::startWeatherClockMeasurement(double speed) {
@@ -2355,7 +1962,7 @@ void GameplayState::clearSnow() {
     publishSnowSurface(true);
     snowCover->clear();
     refreshSnowEnvironment();
-    lastBuildAction = _("Snow cleared");
+    lastBuildAction = "Snow cleared";
 }
 
 bool GameplayState::reconcileSnowAt(int x, int z, double target) {
@@ -2429,7 +2036,7 @@ bool GameplayState::prepareSnowEdit(TilePos pos) {
     if (reconcileSnowAt(pos.x, pos.z, clock.days())) return true;
     snowEditPending = pos;
     snowCatchingUp = true;
-    lastBuildAction = _("Weather catch-up pending at this tile");
+    lastBuildAction = "Weather catch-up pending at this tile";
     return false;
 }
 
@@ -2568,26 +2175,6 @@ void GameplayState::routeSnowMeltwater() {
     for (const auto& key : routed) snowSettlement->eraseMeltwater(key);
 }
 
-void GameplayState::addSnow(const TileRaycastHit& hit) {
-    snowTerrain->resetQueries();
-    auto outcome =
-        snowSettlement->deposit(hit.tx, hit.tz, hit.ty + 1, snowAddVolume);
-    if (outcome == snow::DepositOutcome::Pending) {
-        snowSettlement->settle();
-        outcome = snowSettlement->pendingCount()
-                      ? snow::DepositOutcome::Pending
-                      : snow::DepositOutcome::Settled;
-    }
-    trackSnowEdit({hit.tx, hit.ty, hit.tz});
-    rebuildSnow(4);
-    lastBuildAction = fmt::format(
-        fmt::runtime(_("Snow +{} cm3 at [{}, {}, {}]: {}")), snowAddVolume,
-        hit.tx, hit.ty, hit.tz,
-        outcome == snow::DepositOutcome::Settled ? _("settled")
-        : outcome == snow::DepositOutcome::Sink  ? _("accounted sink")
-                                                 : _("pending"));
-}
-
 GameplayState::~GameplayState() {
     // The previous camera borrows the weather texture from this state.
     uiContext->renderer->setCamera(Camera{});
@@ -2649,17 +2236,6 @@ void GameplayState::saveStructures(bool force) {
         nextStructureSave = now + std::chrono::seconds(1);
         std::cerr << "Saving structures.dat failed: " << e.what() << '\n';
     }
-}
-
-void GameplayState::updatePlantLabel() {
-    if (!plantButton) return;
-    const auto& species = chunkManager->treeSpecies().species();
-    std::string name = "-";
-    if (!species.empty()) {
-        name = species[plantSpecies % species.size()].species.name;
-        if (name.starts_with("trees.")) name = name.substr(6);
-    }
-    plantButton->setText("PLANT TREE: " + name);
 }
 
 void GameplayState::writeMeta() {
@@ -2834,110 +2410,81 @@ void GameplayState::handleInput(Game& game, const InputEvent& e,
     if (e.type == InputEvent::MouseClick &&
         e.button == InputEvent::RIGHT_BUTTON && !e.pressed)
         rotating = false;
-    if (!ui_manager->handleInput(e, context)) {
-        switch (e.type) {
-            case InputEvent::KeyPress:
-                // Leaving the state saves the world in the destructor.
-                if (e.pressed && e.key == SDL_SCANCODE_ESCAPE)
-                    game.changeState<MainMenuState>(game, context);
-                break;
+    if (devPanelOpen && !devPanelPinned) return;
 
-            case InputEvent::MouseClick:
-                if (e.button == InputEvent::LEFT_BUTTON && e.pressed &&
-                    tool != EditTool::None)
-                    useTool(e.x, e.y);
-                if (e.button == InputEvent::RIGHT_BUTTON) {
-                    rotating = e.pressed;
-                    lastMouseX = e.x;
-                    lastMouseY = e.y;
-                }
-                break;
+    switch (e.type) {
+        case InputEvent::KeyPress:
+            // Leaving the state saves the world in the destructor.
+            if (e.pressed && e.key == SDL_SCANCODE_ESCAPE)
+                game.changeState<MainMenuState>(game, context);
+            break;
 
-            case InputEvent::MouseMove:
-                if (rotating) {
-                    int dx = e.x - lastMouseX;
-                    int dy = e.y - lastMouseY;
-
-                    lastMouseX = e.x;
-                    lastMouseY = e.y;
-
-                    const float sensitivity = 0.005f;
-
-                    camera.yaw += dx * sensitivity;
-                    camera.pitch -= dy * sensitivity;
-
-                    // clamp pitch to avoid flipping
-                    const float limit = bx::kPiHalf - 0.01f;
-                    camera.pitch = bx::clamp(camera.pitch, -limit, limit);
-                }
-                break;
-
-            case InputEvent::MouseWheel:
-                if (probe) break;
-                if (e.direction == InputEvent::Vertical && e.ctrl) {
-                    camera.position.y += e.delta;
-                } else if (e.direction == InputEvent::Vertical) {
-                    camera.distance -= e.delta;
-                    camera.distance = bx::clamp(camera.distance, 10, 150);
-                }
-                break;
-            case InputEvent::KeyHold: {
-                Vec2 input{};
-                if (e.key == SDL_SCANCODE_W) input.y = 1;
-                if (e.key == SDL_SCANCODE_S) input.y = -1;
-                if (e.key == SDL_SCANCODE_A) input.x = -1;
-                if (e.key == SDL_SCANCODE_D) input.x = 1;
-                if (probe) {
-                    walkInput = walkInput + input;
-                    walkFast = e.shift;
-                } else {
-                    const float speed = (e.shift ? 60.f : 20.f) * dt;
-                    const float sin = std::sin(camera.yaw);
-                    const float cos = std::cos(camera.yaw);
-                    camera.position.x +=
-                        (input.y * sin + input.x * cos) * speed;
-                    camera.position.z +=
-                        (input.y * cos - input.x * sin) * speed;
-                }
-                break;
+        case InputEvent::MouseClick:
+            if (e.button == InputEvent::LEFT_BUTTON && e.pressed &&
+                tool != EditTool::None)
+                useTool(e.x, e.y);
+            if (e.button == InputEvent::RIGHT_BUTTON) {
+                rotating = e.pressed;
+                lastMouseX = e.x;
+                lastMouseY = e.y;
             }
+            break;
 
-            default:
-                break;
+        case InputEvent::MouseMove:
+            if (rotating) {
+                int dx = e.x - lastMouseX;
+                int dy = e.y - lastMouseY;
+
+                lastMouseX = e.x;
+                lastMouseY = e.y;
+
+                const float sensitivity = 0.005f;
+
+                camera.yaw += dx * sensitivity;
+                camera.pitch -= dy * sensitivity;
+
+                // clamp pitch to avoid flipping
+                const float limit = bx::kPiHalf - 0.01f;
+                camera.pitch = bx::clamp(camera.pitch, -limit, limit);
+            }
+            break;
+
+        case InputEvent::MouseWheel:
+            if (probe) break;
+            if (e.direction == InputEvent::Vertical && e.ctrl) {
+                camera.position.y += e.delta;
+            } else if (e.direction == InputEvent::Vertical) {
+                camera.distance -= e.delta;
+                camera.distance = bx::clamp(camera.distance, 10, 150);
+            }
+            break;
+        case InputEvent::KeyHold: {
+            Vec2 input{};
+            if (e.key == SDL_SCANCODE_W) input.y = 1;
+            if (e.key == SDL_SCANCODE_S) input.y = -1;
+            if (e.key == SDL_SCANCODE_A) input.x = -1;
+            if (e.key == SDL_SCANCODE_D) input.x = 1;
+            if (probe) {
+                walkInput = walkInput + input;
+                walkFast = e.shift;
+            } else {
+                const float speed = (e.shift ? 60.f : 20.f) * dt;
+                const float sin = std::sin(camera.yaw);
+                const float cos = std::cos(camera.yaw);
+                camera.position.x += (input.y * sin + input.x * cos) * speed;
+                camera.position.z += (input.y * cos - input.x * sin) * speed;
+            }
+            break;
         }
+
+        default:
+            break;
     }
 }
 
 void GameplayState::setTool(EditTool value) {
     tool = value;
     lastBuildAction.clear();
-    const Color armed{120, 200, 120, 255};
-    const Color idle{232, 232, 232, 255};
-    placeButton->getButton()->setNormalColor(tool == EditTool::Place ? armed
-                                                                     : idle);
-    removeButton->getButton()->setNormalColor(tool == EditTool::Remove ? armed
-                                                                       : idle);
-    lightButton->getButton()->setNormalColor(
-        tool == EditTool::PlaceLight ? armed : idle);
-    harvestButton->getButton()->setNormalColor(
-        tool == EditTool::Harvest ? armed : idle);
-    plantButton->getButton()->setNormalColor(
-        tool == EditTool::PlantTree ? armed : idle);
-    if (snow5Button) {
-        const auto snowArmed = [&](int64_t volume) {
-            return tool == EditTool::SnowAdd && snowAddVolume == volume;
-        };
-        snow5Button->getButton()->setNormalColor(snowArmed(51250) ? armed
-                                                                  : idle);
-        snow50Button->getButton()->setNormalColor(snowArmed(512500) ? armed
-                                                                    : idle);
-        snow5mButton->getButton()->setNormalColor(snowArmed(5125000) ? armed
-                                                                     : idle);
-        snowClearButton->getButton()->setNormalColor(
-            tool == EditTool::SnowClear ? armed : idle);
-    }
-    updatePlantLabel();
-    updateShapeControls();
 }
 
 TileShape GameplayState::placementShape() const {
@@ -2960,45 +2507,6 @@ TileShape GameplayState::placementShape() const {
     return {};
 }
 
-void GameplayState::updateShapeControls() {
-    const bool placing = tool == EditTool::Place;
-    const bool infill = placing && shapeKind == ShapeKind::RampInfill;
-    const bool ramp = infill || (placing && shapeKind == ShapeKind::Ramp);
-    const bool layer = placing && shapeKind == ShapeKind::Layer;
-    const bool wall = placing && shapeKind == ShapeKind::Wall;
-    shapeButton->setVisible(placing);
-    facingButton->setVisible(ramp || wall);
-    thicknessButton->setVisible(wall || layer || infill);
-    materialButton->setVisible(placing);
-    targetButton->setVisible(placing);
-    elevationButton->setVisible(placing);
-    materialButton->setText(timber ? _("Material: Oak timber")
-                                   : _("Material: Stone"));
-    targetButton->setText(sameTile ? _("Target: This tile")
-                                   : _("Target: Next tile"));
-    elevationButton->setText(
-        fmt::format(fmt::runtime(_("Height: {} cm")), elevation * 5));
-    formButton->setVisible(ramp);
-    runButton->setVisible(ramp);
-    segmentButton->setVisible(ramp);
-    if (!placing) return;
-
-    shapeButton->setText(fmt::format(fmt::runtime(_("Shape: {}")),
-                                     _(ShapeNames[unsigned(shapeKind)])));
-    facingButton->setText(
-        fmt::format(fmt::runtime(_("Rotate: {}")), FacingNames[facing]));
-    thicknessButton->setText(fmt::format(
-        fmt::runtime(infill ? _("Fill to: {} cm") : _("Thickness: {} cm")),
-        infill  ? int(infillHeight * 5)
-        : layer ? int(LayerSizes[layerThickness])
-                : WallThickness[thickness]));
-    formButton->setText(
-        fmt::format(fmt::runtime(_("Form: {}")), _(RampForms[rampForm])));
-    runButton->setText(fmt::format(fmt::runtime(_("Run: {} m")), rampRun));
-    segmentButton->setText(
-        fmt::format(fmt::runtime(_("Piece: {0}/{1}")), rampSegment, rampRun));
-}
-
 void GameplayState::toggleWalk() {
     walkInput = {};
     walkFast = false;
@@ -3007,14 +2515,12 @@ void GameplayState::toggleWalk() {
         probe.reset();
         camera.distance = orbitDistance;
         camera.nearPlane = 1.f;
-        walkButton->setText(_("Walk mode"));
     } else {
         // Look below the orbit target. Allow for the footprint extending
         // uphill beyond the center of a ramp.
         probe = GroundedProbe::spawn(*chunkManager,
                                      camera.position + Vec3{0, .35f, 0});
         if (!probe) {
-            walkButton->setText(_("No walkable ground"));
             return;
         }
         orbitDistance = camera.distance;
@@ -3022,7 +2528,6 @@ void GameplayState::toggleWalk() {
         camera.nearPlane = .08f;
         camera.pitch = std::clamp(camera.pitch, -.45f, .45f);
         camera.position = probe->feet() + Vec3{0, GroundedProbe::EyeHeight, 0};
-        walkButton->setText(_("Orbit camera"));
     }
 }
 
@@ -3057,7 +2562,7 @@ void GameplayState::checkIceLoad() {
     const auto contact =
         iceCover->contactAt(canonicalX, z, {feet.x - x, feet.z - z}, feet.y);
     if (contact && breakIcePatch(*contact))
-        lastBuildAction = _("Ice broke under the probe");
+        lastBuildAction = "Ice broke under the probe";
 }
 
 std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
@@ -3101,7 +2606,7 @@ std::optional<GameplayState::PiecePlacement> GameplayState::placementAt(
         }
         return candidate;
     }();
-    const auto material = timber ? timberId : stoneId;
+    const auto material = buildBlockId ? buildBlockId : stoneId;
     const Vec3 offset{0, float(elevation * 5) / 100, 0};
     const bool infill = shapeKind == ShapeKind::RampInfill;
     const auto fill = infill ? tile_geometry::PieceFill::AboveProfile
@@ -3165,7 +2670,7 @@ void GameplayState::renderPlacementPreview(RenderTarget& target,
 void GameplayState::useTool(int mouseX, int mouseY) {
     auto hit = pickTile(mouseX, mouseY);
     if (!hit) {
-        lastBuildAction = _("No loaded piece in reach");
+        lastBuildAction = "No loaded piece in reach";
         return;
     }
     const snow::ChunkColumn column{unsigned(hit->tx / Chunk::SIZE_X),
@@ -3181,18 +2686,10 @@ void GameplayState::useTool(int mouseX, int mouseY) {
         const auto current = pickTile(mouseX, mouseY);
         if (!current || current->tx != hit->tx || current->ty != hit->ty ||
             current->tz != hit->tz || current->pieceId != hit->pieceId) {
-            lastBuildAction = _("Snow cover changed. Select the piece again.");
+            lastBuildAction = "Snow cover changed. Select the piece again.";
             return;
         }
         hit = current;
-    }
-    if (tool == EditTool::SnowAdd) {
-        if (prepareSnowEdit({hit->tx, hit->ty, hit->tz})) addSnow(*hit);
-        return;
-    }
-    if (tool == EditTool::SnowClear) {
-        clearSnow();
-        return;
     }
     if (tool == EditTool::Harvest) {
         // Plants standing on (or growing into) the tile under the cursor.
@@ -3212,7 +2709,7 @@ void GameplayState::useTool(int mouseX, int mouseY) {
         if (result == CellPieceEdit::Applied)
             trackSnowEdit({hit->tx, hit->ty, hit->tz});
         lastBuildAction = result == CellPieceEdit::Applied
-                              ? _("Piece removed")
+                              ? "Piece removed"
                               : pieceEditLabel(result);
         return;
     }
@@ -3239,7 +2736,7 @@ void GameplayState::useTool(int mouseX, int mouseY) {
                     : placement->status;
             if (result == CellPieceEdit::Applied) trackSnowEdit(placement->pos);
             lastBuildAction = result == CellPieceEdit::Applied
-                                  ? _("Piece placed")
+                                  ? "Piece placed"
                                   : pieceEditLabel(result);
         }
         return;
@@ -3402,460 +2899,17 @@ void GameplayState::update(Game& game, float dt) {
     treeSim->update(clock.days());
     if (measureSnow) account(snowWork.treeMs);
     saveStructures();
-    if (timeButton) {
-        const auto date = world_calendar::fromDays(clock.days());
-        const double t = clock.timeOfDay() * 24;
-        char label[80];
-        std::snprintf(label, sizeof(label), "D%d/M%d/Y%lld %02d:%02d x%g",
-                      date.day, date.month, static_cast<long long>(date.year),
-                      int(t), int((t - int(t)) * 60), clock.speed());
-        timeButton->setText(label);
-    }
 
-    // --- Tile debug raycast -------------------------------------------------
-    if (tileDebugText) {
-        const auto hit =
+    // Keep the last world target while an interactive panel owns the pointer,
+    // and keep the placement preview independent of any widget lifetime.
+    if (!devPanelOpen || devPanelPinned) {
+        inspectTarget =
             cursor ? pickTile(cursor->x, cursor->y, tool == EditTool::None)
                    : std::nullopt;
-        std::string controls;
-        if (probe)
-            controls += probe->grounded() ? _("Walking: WASD, Shift to run")
-                                          : _("Falling");
-        if (!controls.empty()) controls += '\n';
-        if (iceStrength && (probe || iceFixtureSite))
-            controls += fmt::format(fmt::runtime(_("Probe load: {} kg\n")),
-                                    iceProbeLoadKg);
-        if (iceFixtureSite) {
-            const auto [x, y, z] = *iceFixtureSite;
-            controls += fmt::format("Ice basin [{}, {}, {}]\n", x, y, z);
-        }
-        if (constructionSite) {
-            const auto [x, y, z] = *constructionSite;
-            controls +=
-                fmt::format("Construction deck [{}, {}, {}]\n", x, y, z);
-        }
-        if (snowFixtureSite) {
-            const auto [x, y, z] = *snowFixtureSite;
-            controls +=
-                fmt::format("Snow fixture landing [{}, {}, {}]\n", x, y, z);
-        }
-        if (snowDropSite) {
-            const auto [x, y, z] = *snowDropSite;
-            controls += fmt::format("Snow drop ramp [{}, {}, {}]\n", x, y, z);
-        }
-        if (polarPackSite) {
-            const auto [x, y, z] = *polarPackSite;
-            controls += fmt::format("Polar pack border [{}, {}, {}] to Y {}\n",
-                                    x, y, z, y + snow::MaximumDepth);
-        }
-        if (thermalFixtureSite) {
-            const auto [x, y, z] = *thermalFixtureSite;
-            controls += fmt::format("Thermal site [{}, {}, {}]\n", x, y, z);
-        }
-        if (weatherTravelSites) {
-            controls += fmt::format("Travel fixture {} · target day {:.4f}\n",
-                                    weatherTravelHold ? "held" : "automatic",
-                                    clock.days());
-            for (size_t i = 0; i < weatherTravelSites->size(); ++i) {
-                const auto [x, floor, z] = (*weatherTravelSites)[i];
-                const auto padVolume = [&](int px) {
-                    const auto* column =
-                        snowSettlement->columnAt(px, z, floor + 1);
-                    return column && column->baseY == floor + 1 ? column->volume
-                                                                : 0;
-                };
-                controls += fmt::format(
-                    "{} [{}, {}, {}] open {} / covered {} cm3\n"
-                    "  through days {:.4f} / {:.4f}\n",
-                    'A' + char(i), x, floor, z, padVolume(x - 2),
-                    padVolume(x + 2), snowSettlement->weatherDay(x - 2, z),
-                    snowSettlement->weatherDay(x + 2, z));
-            }
-        }
-        if (distantWeatherFixture) {
-            const auto eye = camera.eye();
-            const auto regions = weatherRenderer->regionCount();
-            controls += fmt::format(
-                "Weather eye [{:.1f}, {:.1f}, {:.1f}] day {:.5f}\n"
-                "Curtains {} regions / {} draws · {} summary rebuilds\n"
-                "Near {} particles · weather CPU {:.3f} ms · frame {:.2f} ms\n",
-                eye.x, eye.y, eye.z, clock.days(), regions, int(regions != 0),
-                weatherRenderer->summaryRebuilds(),
-                weatherRenderer->particleCount(), weatherFrameMs, dt * 1000.);
-        }
-        if (constructionSite || snowFixtureSite || snowDropSite ||
-            thermalFixtureSite) {
-            const auto& at = camera.position;
-            controls += fmt::format("Camera [{:.1f}, {:.1f}, {:.1f}]\n", at.x,
-                                    at.y, at.z);
-        }
-        placementPreview =
-            tool == EditTool::Place && hit ? placementAt(*hit) : std::nullopt;
-        if (placementPreview) {
-            const auto [x, y, z] = placementPreview->pos;
-            controls += fmt::format("[{}, {}, {}] {}\n", x, y, z,
-                                    pieceEditLabel(placementPreview->status));
-        }
-        if (!lastBuildAction.empty()) controls += lastBuildAction + "\n";
-        // Voxel streaming counters: a stuck queue shows here first.
-        const std::string streaming =
-            "Chunks: " + std::to_string(chunkManager->pendingGeneration()) +
-            " queued, " + std::to_string(chunkManager->generationInFlight()) +
-            " generating, " + std::to_string(chunkManager->meshInFlight()) +
-            " meshing\nTree sets: " +
-            std::to_string(chunkManager->treeJobsInFlight()) + " building, " +
-            std::to_string(chunkManager->pendingTreeSets()) + " waiting\n";
-        if (!hit) {
-            const auto date = world_calendar::fromDays(clock.days());
-            const auto climate =
-                world_climate::at(*world, camera.position.x, camera.position.z,
-                                  clock.days(), camera.position.y);
-            const auto weather = weatherAt(camera.position);
-            const std::string climateLine = fmt::format(
-                "D{}/M{}/Y{} climate {:.1f} C (baseline {:.1f}, weather "
-                "{:+.1f})\n",
-                date.day, date.month, date.year, weather.temperatureC,
-                climate.temperatureC, weather.temperatureOffsetC);
-            const std::string weatherLine = fmt::format(
-                "weather {} cloud {:.0f}% precip {:.1f} mm/h visual {:.2f}, "
-                "wind {:.1f} m/s, offset {:+.1f} C{}\n",
-                _(world_weather::conditionName(weather.condition)),
-                weather.cloudCover * 100.f, weather.precipitationRate,
-                weather.visualDensity, weather.windSpeed,
-                weather.temperatureOffsetC, weatherForce ? _(" (forced)") : "");
-            std::string localLine;
-            if (thermalQuery) {
-                const auto local = thermalQuery->at(
-                    {double(camera.position.x), double(camera.position.y),
-                     double(camera.position.z)},
-                    clock.days());
-                localLine = fmt::format(
-                    "local temperature {:.1f} C (ambient {:.1f}, sources "
-                    "{:+.1f}, regional {:+.1f}, {} nearby)\n",
-                    local.temperatureC, local.ambientC, local.detailedC,
-                    local.regionalC, local.detailedSources);
-                if (local.indoors) {
-                    localLine += fmt::format(
-                        "room air {:.1f} C, wall {:.1f} C, {} m3, leak {} "
-                        "faces{}, {} sources, command {:+.1f} C{}\n",
-                        local.roomC, local.wallC, local.roomVolume,
-                        local.roomLeakFaces,
-                        local.roomApproximate ? _(" (bounded)") : "",
-                        local.roomSources, local.roomCommandC,
-                        local.roomSaturated ? _(" saturated") : "");
-                } else if (roomAir) {
-                    const auto near = roomAir->nearest(
-                        {double(camera.position.x), double(camera.position.y),
-                         double(camera.position.z)},
-                        24.);
-                    if (near.valid)
-                        localLine += fmt::format(
-                            "nearby room air {:.1f} C, wall {:.1f} C, {} m3, "
-                            "leak {} faces{}, command {:+.1f} C{}\n",
-                            near.airC, near.wallC, near.volume, near.leakFaces,
-                            near.approximateFaces ? _(" (bounded)") : "",
-                            near.commandC,
-                            near.saturated ? _(" saturated") : "");
-                }
-            }
-            tileDebugText->setText(
-                controls + climateLine + weatherLine + localLine +
-                _("No tile") + "\n" + streaming + "LOD: " +
-                std::to_string(terrainLod->patchCount()) + " patches, " +
-                std::to_string(terrainLod->residentBytes() / 1024) + " KiB\n" +
-                std::to_string(terrainLod->jobCount()) + " LOD jobs, " +
-                std::to_string(terrainLod->terrainBacklog()) +
-                " terrain pending, " +
-                std::to_string(terrainLod->structureBacklog()) +
-                " structure pending\n" + std::to_string(edits->size()) +
-                " edited columns, " +
-                std::to_string(terrainLod->structureCount()) +
-                " structure slabs");
-        } else {
-            const Tile& t = hit->tile;
-            std::stringstream ss;
-
-            ss << controls << "Tile [" << hit->tx << ", " << hit->ty << ", "
-               << hit->tz << "]\n";
-            ss << streaming;
-
-            ss << "\n--- Block ---\n";
-            ss << "block_id:  " << (int)t.block_id << "\n";
-            if (t.isSolid()) {
-                const auto& block =
-                    uiContext->assets->getStorage<Block>().get(t.block_id);
-                ss << block.name << " · " << hit->pieceId << "\n";
-                ss << fmt::format(fmt::runtime(_("Picked shape: {}\n")),
-                                  describeShape(hit->shape));
-            }
-
-            ss << "\n--- Snow ---\n";
-            {
-                const auto pack = snowSettlement->surfacePack(hit->tx, hit->tz);
-                const auto surface = precipitation::firstSurface(
-                    *snowTerrain, hit->position.x, hit->position.z, pack);
-                ss << "Precipitation: ";
-                if (!surface)
-                    ss << "geometry pending";
-                else if (surface->height &&
-                         *surface->height > hit->position.y + .001)
-                    ss << fmt::format("covered at {:.2f} m", *surface->height);
-                else
-                    ss << "exposed";
-                ss << "\n";
-                const auto* column =
-                    snowSettlement->columnAt(hit->tx, hit->tz, hit->ty + 1);
-                const auto volume = column ? column->volume : 0;
-                ss << fmt::format("volume: {} cm3, SWE {:.3f} mm", volume,
-                                  volume / snow::SnowPerWater /
-                                      precipitation::Cm3PerMillimetre);
-                if (column) {
-                    if (const auto level = snowSettlement->level(*column)) {
-                        const double base = column->baseY + column->baseLocal;
-                        ss << fmt::format(", level {:.3f} m, depth {:.3f} m",
-                                          *level, *level - base);
-                    }
-                }
-                if (pack)
-                    ss << fmt::format(
-                        "\nPack: {:.3f} m top, {:.3f} m upper run",
-                        double(pack->top) / snow::UnitsPerCubicMetre,
-                        double(pack->volume()) / snow::UnitsPerCubicMetre);
-                ss << fmt::format(
-                    "\nWeather through day {:.4f}, world day {:.4f}\n"
-                    "Meltwater produced {:.1f} cm3\n",
-                    snowSettlement->weatherDay(hit->tx, hit->tz), clock.days(),
-                    snowSettlement->meltwaterCm3());
-            }
-
-            ss << "\n--- Ice ---\n";
-            {
-                const auto* ice =
-                    world->reservoirs
-                        ? world->reservoirs->surfaceIceAt(hit->tx, hit->tz)
-                        : nullptr;
-                if (ice && ice->fractured && ice->frozen <= 0) {
-                    ss << "open water after ice break\n";
-                } else if ((!ice || ice->frozen <= 0) && iceId &&
-                           hit->tile.block_id == iceId) {
-                    if (const auto* lid = iceCover->lidAt(hit->tx, hit->tz))
-                        ss << fmt::format("seasonal lid: {:.3f} m thick\n",
-                                          lid->thickness);
-                    else
-                        ss << "solid ice block\n";
-                } else if (!ice || ice->frozen <= 0) {
-                    ss << "no surface ice\n";
-                } else {
-                    double liquid = 0;
-                    if (const auto sample =
-                            chunkManager->projectedWaterAt(hit->tx, hit->tz)) {
-                        const double bottom = sample->first + 1;
-                        const double waterline = sample->second.wet()
-                                                     ? sample->second.height()
-                                                     : double(ice->waterline);
-                        const double iceBottom =
-                            double(ice->waterline) - ice->thickness;
-                        liquid = std::max(
-                            0., std::min(waterline, iceBottom) - bottom);
-                    }
-                    ss << fmt::format(
-                        "thickness: {:.3f} m (stage {}), waterline {:.3f} m\n"
-                        "liquid below: {:.3f} m, frozen {:.0f} water units\n",
-                        ice->thickness, unsigned(ice->stage), ice->waterline,
-                        liquid, double(ice->frozen));
-                    if (ice->through) ss << "frozen through to the bed\n";
-                    if (ice->stranded) ss << "stranded above the liquid\n";
-                }
-            }
-
-            ss << "\n--- Climate ---\n";
-            {
-                const auto date = world_calendar::fromDays(clock.days());
-                const auto climate = world_climate::at(
-                    *world, double(hit->tx) + .5, double(hit->tz) + .5,
-                    clock.days(), double(hit->ty) + .5);
-                auto weather = world_weather::at(
-                    *world, double(hit->tx) + .5, double(hit->tz) + .5,
-                    clock.days(), double(hit->ty) + .5,
-                    snowSettlement->modelForWeatherInterval(
-                        weather_history::intervalAt(clock.days())));
-                if (depositionFixture) applyWeatherOverride(weather);
-                ss << fmt::format("date: D{} M{} Y{}\n", date.day, date.month,
-                                  date.year);
-                ss << fmt::format(
-                    "baseline {:.1f} C (mean {:.1f}, seasonal {:+.1f}, "
-                    "daily {:+.1f}, elevation {:+.1f})\n",
-                    climate.temperatureC, climate.meanC, climate.seasonalC,
-                    climate.dailyC, climate.elevationC);
-                if (weatherForce && depositionFixture)
-                    ss << _("physical weather forced by fixture\n");
-                else if (weatherForce)
-                    ss << _("presentation forced (sample unchanged)\n");
-                ss << fmt::format("weather offset {:+.1f} C\n",
-                                  weather.temperatureOffsetC);
-                ss << fmt::format("local {:.1f} C\n", weather.temperatureC);
-            }
-
-            ss << "\n--- Weather ---\n";
-            {
-                auto weather =
-                    weatherAt({float(hit->tx) + .5f, float(hit->ty) + .5f,
-                               float(hit->tz) + .5f});
-                ss << fmt::format(
-                    "{} cloud {:.0f}% precip {:.1f} mm/h visual {:.2f}{}\n",
-                    _(world_weather::conditionName(weather.condition)),
-                    weather.cloudCover * 100.f, weather.precipitationRate,
-                    weather.visualDensity, weatherForce ? _(" (forced)") : "");
-                ss << fmt::format(
-                    "wind {:.1f} m/s, snow fraction {:.2f}, sample v{}\n",
-                    weather.windSpeed, weather.snowFraction,
-                    world_weather::ModelVersion);
-            }
-
-            ss << "\n--- Temperature ---\n";
-            if (thermalQuery) {
-                const auto& [ox, oy, oz] = hit->placementOffset;
-                auto local = thermalQuery->at(
-                    {double(hit->tx) + .5 + ox, double(hit->ty) + .5 + oy,
-                     double(hit->tz) + .5 + oz},
-                    clock.days());
-                // A picked solid tile is not itself room air. Prefer a
-                // connected room in any of its six neighbours, so hovering a
-                // wall, floor, roof or heater shows the room it bounds.
-                if (!local.indoors) {
-                    static constexpr int Neighbours[6][3] = {
-                        {1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
-                        {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-                    for (const auto& d : Neighbours) {
-                        const auto candidate =
-                            thermalQuery->at({double(hit->tx) + .5 + d[0],
-                                              double(hit->ty) + .5 + d[1],
-                                              double(hit->tz) + .5 + d[2]},
-                                             clock.days());
-                        if (candidate.indoors) {
-                            local = candidate;
-                            break;
-                        }
-                    }
-                }
-                ss << fmt::format(
-                    "ambient {:.1f} C\nsources {:+.1f} C ({} nearby)\n"
-                    "regional {:+.1f} C ({} dated)\nlocal {:.1f} C\n",
-                    local.ambientC, local.detailedC, local.detailedSources,
-                    local.regionalC, local.regionalSources, local.temperatureC);
-                if (local.indoors)
-                    ss << fmt::format(
-                        "room air {:.1f} C (wall {:.1f} C, ground {:.1f} C)\n"
-                        "volume {} m3, wall {} faces, leak {} faces{}\n"
-                        "thermostat command {:+.1f} C{}, {} sources\n",
-                        local.roomC, local.wallC, local.roomGroundC,
-                        local.roomVolume, local.roomWallFaces,
-                        local.roomLeakFaces,
-                        local.roomApproximate ? _(" (bounded)") : "",
-                        local.roomCommandC,
-                        local.roomSaturated ? _(" saturated") : "",
-                        local.roomSources);
-                else if (roomAir) {
-                    const auto near = roomAir->nearest(
-                        {double(hit->tx) + .5, double(hit->ty) + .5,
-                         double(hit->tz) + .5},
-                        16.);
-                    if (near.valid)
-                        ss << fmt::format(
-                            "nearby room air {:.1f} C (wall {:.1f} C, ground "
-                            "{:.1f} C)\nvolume {} m3, wall {} faces, leak {} "
-                            "faces{}, command {:+.1f} C{}, {} sources\n",
-                            near.airC, near.wallC, near.groundC, near.volume,
-                            near.wallFaces, near.leakFaces,
-                            near.approximateFaces ? _(" (bounded)") : "",
-                            near.commandC,
-                            near.saturated ? _(" saturated") : "",
-                            near.sources);
-                }
-            }
-            if (const auto* source =
-                    thermalSources->blockThermal({hit->tx, hit->ty, hit->tz})) {
-                ss << fmt::format(
-                    "source {} command {:+.1f} C, target {}, deadband {}, "
-                    "radius {:.1f} m{}\n",
-                    source->emission.thermostat() ? _("target") : _("fixed"),
-                    source->commandDeltaC, source->emission.targetC,
-                    source->emission.deadbandC, source->emission.radius,
-                    source->thermostatSaturated ? _(" saturated") : "");
-            }
-            if (carriedThermalItem) {
-                if (const auto* source =
-                        thermalSources->find(*carriedThermalItem))
-                    ss << fmt::format(
-                        "{} item at [{:.2f}, {:.2f}, {:.2f}]\n",
-                        thermalItemCarried ? _("Carried") : _("Dropped"),
-                        source->position[0], source->position[1],
-                        source->position[2]);
-            }
-
-            ss << "\n--- Liquid ---\n";
-            ss << "liquid:      " << (int)t.liquid << "\n";
-            ss << "liquidLevel: "
-               << int(terrainLod->surfaceFill({hit->tx, hit->ty, hit->tz}, t))
-               << "\n";
-
-            ss << "\n--- Light ---\n";
-            ss << "sun_exposure:     " << (int)t.lightLevel.sun_exposure
-               << "\n";
-            ss << "artificial_light: " << (int)t.lightLevel.artificial_light
-               << "\n";
-            // Sky heightmap at the air tile in front of the face.
-            {
-                const auto [dx, dy, dz] = hit->placementOffset;
-                const int64_t ax = hit->tx + dx, az = hit->tz + dz;
-                const int ay = hit->ty + dy;
-                const auto top = skyMap->top(ax, az);
-                const auto direct = skyMap->directSky(ax, ay, az);
-                ss << "sky top: "
-                   << (top ? (*top == sky::None ? std::string("none")
-                                                : std::to_string(*top))
-                           : std::string("-"))
-                   << ", direct: "
-                   << (direct ? std::to_string(int(*direct)) : std::string("-"))
-                   << "\n";
-            }
-            if (const auto* e = blockLight->emission(t.block_id))
-                ss << "emits: radius " << e->radius << ", falloff "
-                   << e->falloff << "\n";
-            ss << "far lights: " << lightRenderer->lightCount() << " lit, "
-               << lightRenderer->shadowedCount() << " shadowed\n";
-            ss << "glare: " << lightRenderer->glareCount()
-               << ", distant glow: " << lightRenderer->glowLights() << "\n";
-
-            if (t.cover)
-                ss << "cover: " << int(t.cover) << " density "
-                   << int(t.coverDensity()) << "\n";
-            static constexpr const char* StageNames[] = {
-                "seedling",  "young",    "mature",
-                "flowering", "fruiting", "withering"};
-            for (const auto& info : floraSim->plantsAt(
-                     {hit->tx, hit->ty, hit->tz}, clock.days())) {
-                ss << "\n" << info.species->name << ": ";
-                if (!info.state.alive)
-                    ss << "seed";
-                else
-                    ss << StageNames[int(info.state.stage)] << " "
-                       << int(info.state.progress * 100) << "%";
-                ss << ", age " << int(clock.days() - info.plant.birthDay)
-                   << " d";
-                if (info.plant.flags & FloraInstance::Harvested)
-                    ss << ", harvested";
-            }
-            if (!lastHarvest.empty()) ss << "\n\nHarvest:\n" << lastHarvest;
-            if (const auto tree = treeSim->describe({hit->tx, hit->ty, hit->tz},
-                                                    clock.days());
-                !tree.empty())
-                ss << "\n\nTree: " << tree;
-            if (!lastTreeAction.empty()) ss << "\n" << lastTreeAction;
-
-            tileDebugText->setText(ss.str());
-        }
     }
+    placementPreview = tool == EditTool::Place && inspectTarget
+                           ? placementAt(*inspectTarget)
+                           : std::nullopt;
 }
 
 void GameplayState::render(RenderTarget& target, UIContext& context) {
@@ -3993,8 +3047,6 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                          clock.days(), water);
     lightRenderer->drawGlare(target, displayedCamera, viewport);
     renderPlacementPreview(target, *context.renderer);
-
-    ui_manager->render(target, context);
 }
 
 void GameplayState::renderShadowCasters(RenderTarget& target, double now) {

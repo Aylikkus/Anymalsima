@@ -1,55 +1,49 @@
 #pragma once
 #include <optional>
 
-#include "composite/dropdown.hpp"
-#include "composite/text_button.hpp"
 #include "game.hpp"
 #include "game_state.hpp"
 #include "items/thermal_item.hpp"
 #include "main_menu_state.hpp"
 #include "render/renderer_api.hpp"
-#include "ui_manager.hpp"
-#include "widgets/base_widget.hpp"
-#include "widgets/button.hpp"
-#include "widgets/scroll_bar.hpp"
-#include "widgets/scroll_container.hpp"
-#include "widgets/text.hpp"
-#include "widgets/text_box.hpp"
-#include "world/lighting/block_light_propagator.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/chunk/location_manager.hpp"
+#include "world/climate/local_temperature.hpp"
+#include "world/climate/room_air.hpp"
+#include "world/climate/thermal_source_tracker.hpp"
+#include "world/climate/thermal_sources.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/flora/flora_renderer.hpp"
 #include "world/flora/flora_simulation.hpp"
+#include "world/generation/location_generator.hpp"
+#include "world/generation/world_generation_task.hpp"
 #include "world/grounded_probe.hpp"
+#include "world/hydrology/surface_ice.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
 #include "world/lighting/light_sources.hpp"
 #include "world/lighting/light_volume_manager.hpp"
-#include "world/climate/local_temperature.hpp"
-#include "world/generation/location_generator.hpp"
-#include "world/chunk/location_manager.hpp"
-#include "world/climate/room_air.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
+#include "world/lod/terrain_lod_manager.hpp"
 #include "world/save/region_store.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/sky/sky_height_map.hpp"
-#include "world/weather/snow_cover.hpp"
-#include "world/lighting/sunlight_propagator.hpp"
-#include "world/hydrology/surface_ice.hpp"
-#include "world/editing/terrain_edit_tracker.hpp"
-#include "world/lod/terrain_lod_manager.hpp"
-#include "world/climate/thermal_source_tracker.hpp"
-#include "world/climate/thermal_sources.hpp"
-#include "world/voxels/tile_raycast.hpp"
 #include "world/trees/tree_renderer.hpp"
 #include "world/trees/tree_simulation.hpp"
+#include "world/voxels/tile_raycast.hpp"
+#include "world/weather/snow_cover.hpp"
 #include "world/weather/weather_history.hpp"
 #include "world/weather/weather_renderer.hpp"
-#include "world/climate/world_clock.hpp"
-#include "world/editing/world_editor.hpp"
-#include "world/generation/world_generation_task.hpp"
 #include "world/weather/world_weather.hpp"
 #include "world_entry.hpp"
 
 class ChunkSnowTerrain;
 class ChunkIceTerrain;
+#ifdef ANYM_DEV_BUILD
+class DevPanel;
+#endif
 
 class GameplayState : public IGameState {
    public:
@@ -65,6 +59,14 @@ class GameplayState : public IGameState {
                              UIContext& context, float dt) override;
     virtual void update(Game& game, float dt) override;
     virtual void render(RenderTarget& target, UIContext& context) override;
+    IDevPanel* devPanel() override;
+    void clearHeldInput() override;
+
+    // DEV_BUILD: the panel pauses camera and edit input but not the world.
+    void onDevPanelOpen();
+    void onDevPanelClose();
+    // Pinned panels stay visible while the world owns input again.
+    void onDevPanelPin(bool pinned);
 
     void requestChunksAroundCamera();
 
@@ -84,7 +86,10 @@ class GameplayState : public IGameState {
     SnowWork measuredSnowWork() const { return snowWork; }
 
    private:
-    std::unique_ptr<UIManager> ui_manager;
+    friend class DevPanel;
+#ifdef ANYM_DEV_BUILD
+    std::unique_ptr<DevPanel> devTools;
+#endif
     std::shared_ptr<World> world;
     SaveSlot slot;
     // Declared before chunk users so it outlives them during destruction.
@@ -164,8 +169,6 @@ class GameplayState : public IGameState {
     void refreshEnvironment(const std::vector<ChunkCoord>& changed);
     std::shared_ptr<const EnvironmentMap> mergedEnvironment;
     std::optional<snow::SnowKey> meltwaterCursor;
-    // cm3: the step 06 fixture amount for a 5 cm landing plus a 5 cm toe.
-    int64_t snowAddVolume = 51250;
     void rebuildSnow(size_t maxColumns = 1, bool streamingOnly = false);
     void publishSnow(const snow::ChunkColumns& selected);
     void advanceSnow(bool throughNow = false, double maxDays = 7);
@@ -174,7 +177,6 @@ class GameplayState : public IGameState {
     bool prepareSnowEdit(TilePos pos);
     void clearSnow();
     void skipWeatherTime(double days);
-    void addSnow(const TileRaycastHit& hit);
     std::unique_ptr<LocationManager> locationMgr;
     std::unique_ptr<ChunkMesher> mesher;
     // Edits shown at distance (terrain_edits.dat). Declared before the LOD
@@ -258,11 +260,16 @@ class GameplayState : public IGameState {
     void saveReservoirs();
     uint64_t savedWaterRevision = 0;
     void saveStructures(bool force = false);
-    TextButton* plantButton = nullptr;
     size_t plantSpecies = 0;  // index into treeSpecies().species()
     std::string lastTreeAction;
-    void updatePlantLabel();
-    // Game time (saved in world.json); the TIME button cycles debug speeds.
+    // Panel selection and the last world target, retained while the pointer
+    // is over the panel.
+    uint8_t buildBlockId = 0;
+    std::optional<TileRaycastHit> inspectTarget;
+    bool devPanelOpen = false;
+    // Visible but transparent to input: the world stays playable.
+    bool devPanelPinned = false;
+    // Game time (saved in world.json); the panel edits speed and jumps it.
     WorldClock clock;
     // Presentation time for clouds and particles: follows the clock but caps
     // accelerated speeds so weather does not spin during debug time jumps.
@@ -271,8 +278,6 @@ class GameplayState : public IGameState {
     // a fresh wind direction is never multiplied by all elapsed time.
     double cloudDriftX = 0, cloudDriftZ = 0;
     double windTravelX = 0, windTravelZ = 0;
-    TextButton* timeButton = nullptr;
-    TextButton* harvestButton = nullptr;
     std::string lastHarvest;
     Signal<const ChunkCoord&>::Connection meshConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
@@ -298,28 +303,11 @@ class GameplayState : public IGameState {
 
     std::string blockShader = "block";
 
-    Text* tileDebugText = nullptr;
-
-    // HUD block editing: a tool is armed by its button and applied with LMB.
-    enum class EditTool {
-        None,
-        Place,
-        Remove,
-        PlaceLight,
-        Harvest,
-        PlantTree,
-        SnowAdd,
-        SnowClear
-    };
+    // HUD block editing: a tool is armed from the developer panel and applied
+    // with LMB through the existing validated editor.
+    enum class EditTool { None, Place, Remove, PlaceLight, Harvest, PlantTree };
     EditTool tool = EditTool::None;
-    TextButton* placeButton = nullptr;
-    TextButton* removeButton = nullptr;
-    TextButton* snow5Button = nullptr;
-    TextButton* snow50Button = nullptr;
-    TextButton* snow5mButton = nullptr;
-    TextButton* snowClearButton = nullptr;
     // Debug light source (assets/data/blocks/test_light.json).
-    TextButton* lightButton = nullptr;
     static constexpr const char* TestLightBlock = "blocks.test_light";
     std::optional<uint8_t> testLightId;
     void setTool(EditTool value);
@@ -331,13 +319,8 @@ class GameplayState : public IGameState {
     ShapeKind shapeKind = ShapeKind::Cube;
     unsigned facing = 0, thickness = 0, rampForm = 0;
     unsigned rampRun = 1, rampSegment = 1;
-    TextButton *shapeButton = nullptr, *facingButton = nullptr,
-               *thicknessButton = nullptr, *formButton = nullptr,
-               *runButton = nullptr, *segmentButton = nullptr;
-    TextButton *materialButton = nullptr, *targetButton = nullptr,
-               *elevationButton = nullptr;
     unsigned layerThickness = 0, elevation = 0, infillHeight = 20;
-    bool timber = false, sameTile = false;
+    bool sameTile = false;
     uint8_t stoneId = 0, timberId = 0;
     TileShape placementShape() const;
     struct PiecePlacement {
@@ -368,23 +351,18 @@ class GameplayState : public IGameState {
     std::optional<weather_presentation::Fixture> distantWeatherFixture;
     double weatherFrameMs = 0;
     void visitDistantWeatherSite(bool seam, bool boundary);
-    void updateShapeControls();
     // Weather presentation and the session-scoped test controls (step 09).
     // weatherForce is 0 for the sampled field, then Clear/Cloudy/Rain/Snow.
     int weatherForce = 0;
     size_t weatherSiteIndex = 0;
-    TextButton* weatherForceButton = nullptr;
-    TextButton* weatherSiteButton = nullptr;
     world_weather::Sample weatherAt(const Vec3& position) const;
     void applyWeatherOverride(world_weather::Sample& weather) const;
-    void updateWeatherControls();
     void cycleWeatherSite();
 
     std::optional<GroundedProbe> probe;
     Vec2 walkInput{};
     bool walkFast = false;
     float orbitDistance = 10;
-    TextButton* walkButton = nullptr;
     void toggleWalk();
     void updateWalk(float dt);
     std::optional<Vec2i> cursor;

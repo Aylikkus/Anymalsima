@@ -117,6 +117,16 @@ The script installs the pinned versions below into `external/`. It can also be
 invoked from another working directory using the path to the script. Internet
 access to GitHub is required for downloads; subsequent builds use local sources.
 
+For the optional in-world developer panel, install its pinned Dear ImGui
+dependency as well:
+
+```bash
+python3 download_dependencies.py --dev
+```
+
+This adds `ocornut/imgui` tag `v1.93.1` at `external/imgui-1.93.1/`. Without
+`--dev` the downloader leaves it absent, and a normal build never needs it.
+
 Existing dependency directories are checked for required files and skipped,
 without verifying their versions or overwriting local changes. To download a
 dependency again, remove its directory explicitly and rerun the script. Failed
@@ -139,6 +149,8 @@ external/
 └── zstd-1.5.7
 ```
 
+`imgui-1.93.1` appears only after `python3 download_dependencies.py --dev`.
+
 The exact versions used by the project are listed above.
 
 Downloaded dependencies are kept out of version control to limit repository
@@ -159,6 +171,17 @@ cmake --build build --parallel
 ```
 
 Run `./build/src/app/app` from the repository root so relative asset paths resolve.
+
+The developer panel is an optional build, independent of the CMake build type.
+With the `--dev` dependency installed, configure a separate tree:
+
+```bash
+cmake -S . -B build-dev -DCMAKE_BUILD_TYPE=Debug -DDEV_BUILD=ON
+cmake --build build-dev --target app --parallel
+```
+
+`DEV_BUILD=OFF` (the default) configures without the ImGui download, excludes
+the panel from compile and link inputs, and packages no panel assets.
 
 The project is currently developed and built using Visual Studio Code with the CMake Tools extension.
 
@@ -185,6 +208,7 @@ The current gameplay camera uses:
 * `Right mouse button` — rotate camera
 * `Mouse wheel` — zoom
 * `Ctrl` + `mouse wheel` — adjust camera height
+* `F3` — open or close the in-world developer panel (`DEV_BUILD` only)
 
 # Development Status
 

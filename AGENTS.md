@@ -77,6 +77,7 @@ No formal convention is established. Use concise, imperative subjects describing
 Use the relevant skill under `.agents/skills/` for library-specific game development. Local paths in these skills are relative to the repository root. Check vendored headers for installed API behavior; online documentation may describe newer versions.
 
 - [bgfx](.agents/skills/bgfx-game-rendering/SKILL.md): GPU resources, mesh uploads, draw state, and shaders.
+- [Dear ImGui](.agents/skills/imgui-game-tools/SKILL.md): development-only in-world panels, input ownership, and bgfx submission.
 - [EnTT](.agents/skills/entt-game-ecs/SKILL.md): gameplay components, entity lifetimes, iteration, and synchronization.
 - [fmt](.agents/skills/fmt-game-text/SKILL.md): UI text, localization, format checking, and argument lifetimes.
 - [JSON](.agents/skills/json-game-data/SKILL.md): game definitions, schema validation, settings, and saves.

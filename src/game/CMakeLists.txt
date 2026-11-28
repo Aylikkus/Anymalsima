@@ -101,3 +101,8 @@ target_include_directories(game
 
 target_link_libraries(game PUBLIC EnTT::EnTT)
 target_link_libraries(game PUBLIC engine ui)
+
+if(DEV_BUILD)
+    target_sources(game PRIVATE states/dev_panel.cpp)
+    target_link_libraries(game PUBLIC imgui_dev)
+endif()

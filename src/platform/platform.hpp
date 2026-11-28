@@ -12,13 +12,15 @@
 #include "core/platform_api.hpp"
 #include "core/signal.hpp"
 
+class IDevPanel;
+
 class Platform : public IPlatform {
    public:
     Platform(int w = 1280, int h = 720);
     ~Platform();
 
     bool isRunning() const;
-    void pollEvents(InputSystem& input);
+    void pollEvents(InputSystem& input, IDevPanel* devPanel = nullptr);
 
     void setFpsLimit(int fps);
 
@@ -33,6 +35,7 @@ class Platform : public IPlatform {
 
     Signal<Vec2> onResize;
     Signal<> onClose;
+    Signal<> onFocusLost;
 
     SDL_Window* getWindow();
 

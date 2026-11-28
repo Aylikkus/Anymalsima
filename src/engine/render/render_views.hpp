@@ -13,6 +13,8 @@ inline constexpr bgfx::ViewId Glow = 3;  // additive light glare
 // Near rain/snow: drawn after the world, before glow, without depth writes.
 inline constexpr bgfx::ViewId Weather = 4;
 inline constexpr bgfx::ViewId DistantWeather = 5;
+// DEV_BUILD in-world panel, after the game UI.
+inline constexpr bgfx::ViewId Dev = 6;
 // Shadow caster passes (one cube face each) use ids from here on.
 inline constexpr bgfx::ViewId ShadowBase = 16;
 // Shadow views reserved every frame (LightShadows budgets stay below).
@@ -30,10 +32,9 @@ inline void applyOrder(uint16_t shadowViews) {
     uint16_t n = 0;
     for (uint16_t i = 0; i < shadowViews; ++i)
         order[n++] = bgfx::ViewId(ShadowBase + i);
-    for (bgfx::ViewId id : {Sky, World, DistantWeather, Weather, Glow, Ui})
+    for (bgfx::ViewId id : {Sky, World, DistantWeather, Weather, Glow, Ui, Dev})
         order[n++] = id;
-    for (bgfx::ViewId id = DistantWeather + 1; id < ShadowBase; ++id)
-        order[n++] = id;
+    for (bgfx::ViewId id = Dev + 1; id < ShadowBase; ++id) order[n++] = id;
     bgfx::setViewOrder(0, n, order);
 }
 }  // namespace RenderViews

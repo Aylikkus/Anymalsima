@@ -23,6 +23,9 @@ struct UIContext {
     IAudioSystem* audioSystem = nullptr;
     IPlatform* platform = nullptr;
     IAssets* assets = nullptr;
+    // Native SDL_Window* for optional developer tooling; never used by game
+    // systems. Kept as void* so this shared header stays SDL-agnostic.
+    void* nativeWindow = nullptr;
     ThreadPool threadPool = ThreadPool();
 
     Signal<Vec2> onResize;

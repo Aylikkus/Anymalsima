@@ -46,6 +46,15 @@ DEPENDENCIES = (
      ("build/cmake/CMakeLists.txt", "lib/zstd.h")),
 )
 
+# Only needed by DEV_BUILD. Kept separate so ordinary builds do not download
+# the developer panel's sources.
+DEV_DEPENDENCIES = (
+    ("imgui-1.93.1", github_archive("ocornut/imgui", "v1.93.1"),
+     ("imgui.cpp", "imgui.h", "imgui_draw.cpp", "imgui_tables.cpp",
+      "imgui_widgets.cpp", "backends/imgui_impl_sdl3.cpp",
+      "backends/imgui_impl_sdl3.h")),
+)
+
 
 def validate(directory, required):
     missing = [name for name in required if not (directory / name).is_file()]
@@ -97,15 +106,19 @@ def install_dependency(external, name, url, required):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.parse_args()
+    parser.add_argument(
+        "--dev", action="store_true",
+        help="also install Dear ImGui v1.93.1 for DEV_BUILD")
+    args = parser.parse_args()
     if sys.version_info < (3, 12):
         parser.error("Python 3.12 or newer is required")
 
+    dependencies = DEPENDENCIES + (DEV_DEPENDENCIES if args.dev else ())
     external = Path(__file__).resolve().parent / "external"
     name = "external directory"
     try:
         external.mkdir(exist_ok=True)
-        for name, url, required in DEPENDENCIES:
+        for name, url, required in dependencies:
             install_dependency(external, name, url, required)
     except (OSError, EOFError, ValueError, tarfile.TarError,
             http.client.HTTPException, urllib.error.URLError) as error:

@@ -5,6 +5,8 @@ set(CMAKE_CXX_STANDARD 20)
 
 include(CTest)
 
+option(DEV_BUILD "Build the in-world Dear ImGui developer panel" OFF)
+
 find_package(Intl REQUIRED)
 find_package(Gettext REQUIRED)
 
@@ -52,6 +54,11 @@ set(ZSTD_LEGACY_SUPPORT OFF CACHE BOOL "" FORCE)
 set(ZSTD_MULTITHREAD_SUPPORT OFF CACHE BOOL "" FORCE)
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/zstd-1.5.7/build/cmake
     ${CMAKE_BINARY_DIR}/external/zstd EXCLUDE_FROM_ALL)
+
+if(DEV_BUILD)
+    add_compile_definitions(ANYM_DEV_BUILD)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/src/dev)
+endif()
 
 add_subdirectory(src)
 

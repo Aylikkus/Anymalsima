@@ -5,6 +5,8 @@
 #include <iostream>
 #include <optional>
 
+#include "render/idev_panel.hpp"
+
 Platform::Platform(int w, int h) : width(w), height(h) {
     SDL_Init(SDL_INIT_VIDEO);
 
@@ -28,11 +30,28 @@ void Platform::applyModifiers(InputEvent& ev, SDL_Keymod& mod) {
     ev.alt = (mod & SDL_KMOD_ALT) != 0;
 }
 
-void Platform::pollEvents(InputSystem& input) {
+void Platform::pollEvents(InputSystem& input, IDevPanel* devPanel) {
     SDL_Event e;
     SDL_Keymod mod = SDL_GetModState();
+    bool devOwnsInput = devPanel && devPanel->isOpen() && !devPanel->isPinned();
 
     while (SDL_PollEvent(&e)) {
+        if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+            pressed_keys.clear();
+            onFocusLost.emit();
+        }
+
+        if (devPanel) {
+            const bool wasOwned = devPanel->isOpen() && !devPanel->isPinned();
+            const bool consumed = devPanel->processEvent(e);
+            const bool owns = devPanel->isOpen() && !devPanel->isPinned();
+            // Do not synthesize holds across an ownership change: keys held
+            // while the panel was in charge must be pressed again.
+            if (owns != wasOwned) pressed_keys.clear();
+            devOwnsInput = owns;
+            if (consumed) continue;
+        }
+
         switch (e.type) {
             case SDL_EVENT_QUIT:
                 running = false;
@@ -60,8 +79,7 @@ void Platform::pollEvents(InputSystem& input) {
                 if (e.type == SDL_EVENT_KEY_DOWN) {
                     ev.pressed = true;
                     pressed_keys.insert(static_cast<uint8_t>(ev.key));
-                }
-                else {
+                } else {
                     ev.pressed = false;
                     pressed_keys.erase(static_cast<uint8_t>(ev.key));
                 }
@@ -113,8 +131,7 @@ void Platform::pollEvents(InputSystem& input) {
                 if (e.wheel.x != 0) {
                     ev.delta = e.wheel.x;
                     ev.direction = InputEvent::ScrollDirection::Horizontal;
-                }
-                else {
+                } else {
                     ev.delta = e.wheel.y;
                     ev.direction = InputEvent::ScrollDirection::Vertical;
                 }
@@ -140,23 +157,28 @@ void Platform::pollEvents(InputSystem& input) {
         }
     }
 
-    for (uint8_t k : pressed_keys) {
-        InputEvent ev{};
-        ev.type = InputEvent::KeyHold;
-        ev.key = static_cast<Key>(k);
-        applyModifiers(ev, mod);
+    // The panel owns movement while it is interactive; do not synthesize
+    // holds from keys pressed before it opened or while it was pinned.
+    if (!devOwnsInput) {
+        for (uint8_t k : pressed_keys) {
+            InputEvent ev{};
+            ev.type = InputEvent::KeyHold;
+            ev.key = static_cast<Key>(k);
+            applyModifiers(ev, mod);
 
-        input.add(ev);
+            input.add(ev);
+        }
     }
 }
 
-double Platform::getFps() { 
+double Platform::getFps() {
     // 1. Get the stats from the last frame
     const bgfx::Stats* stats = bgfx::getStats();
 
     // 2. Calculate the frame time (in milliseconds)
     // stats->cpuTimerFreq is the frequency of the timer
-    double frameTimeMs = (double)stats->cpuTimeFrame / (double)stats->cpuTimerFreq * 1000.0;
+    double frameTimeMs =
+        (double)stats->cpuTimeFrame / (double)stats->cpuTimerFreq * 1000.0;
 
     // 3. Calculate FPS
     return (double)stats->cpuTimerFreq / (double)stats->cpuTimeFrame;
@@ -166,8 +188,7 @@ float Platform::deltaTime() {
     Uint32 curTick = SDL_GetTicks();
     if (frameMinMs > 0) {
         Uint32 elapsed = curTick - lastTick;
-        if (elapsed < frameMinMs)
-            SDL_Delay(frameMinMs - elapsed);
+        if (elapsed < frameMinMs) SDL_Delay(frameMinMs - elapsed);
         curTick = SDL_GetTicks();
     }
     float dt = (curTick - lastTick) / 1000.0f;

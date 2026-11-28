@@ -53,6 +53,7 @@ int main() {
                       &renderer.getAudioSystem(), &platform,
                       &renderer.getResources());
     context.playerSettings = &settings;
+    context.nativeWindow = platform.getWindow();
 
     context.globalScale = settings.getUiScale();
     renderer.getAudioSystem().setMasterVolume(settings.getMasterVolume());
@@ -86,7 +87,8 @@ int main() {
     settings.loadIfExists("settings.json", true);
 
     Game game(context);
-    
+    platform.onFocusLost.connect([&game]() { game.clearHeldInput(); });
+
 #ifdef TRACK_MEM_USAGE
     float mem_usage_timer = 0.0f;
 #endif
@@ -96,7 +98,17 @@ int main() {
     while (platform.isRunning()) {
         float deltaTime = platform.deltaTime();
 
-        platform.pollEvents(input);
+        IDevPanel* devPanel = game.devPanel();
+        platform.pollEvents(input, devPanel);
+
+        // One ImGui frame starts after polling; its draw data is submitted
+        // after the game's render commands, before endFrame(). The frame may
+        // close the panel from inside its own UI, so finish it either way.
+        bool devFrame = false;
+        if (devPanel && devPanel->isOpen()) {
+            devPanel->newFrame();
+            devFrame = true;
+        }
 
         for (const InputEvent& e : input.getEvents()) {
             game.handleInput(e, context, deltaTime);
@@ -107,6 +119,7 @@ int main() {
 
         renderer.beginFrame();
         renderer.draw(renderTarget);
+        if (devPanel && devFrame) devPanel->render();
         renderer.endFrame();
 
         renderer.getAudioSystem().update();
