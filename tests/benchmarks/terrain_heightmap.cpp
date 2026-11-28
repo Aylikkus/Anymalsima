@@ -11,8 +11,8 @@
 
 #include "generation/perlin_noise.hpp"
 #include "test_assets.hpp"
-#include "world/height_profile.hpp"
-#include "world/terrain_sampler.hpp"
+#include "world/generation/height_profile.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 namespace {
 // Mirrors WorldGenerator::generateHeight without the asset-dependent stages.

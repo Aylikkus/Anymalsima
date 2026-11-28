@@ -8,7 +8,7 @@
 #include <vector>
 
 #include "items/ground_cover.hpp"
-#include "soil_generator.hpp"
+#include "world/generation/soil_generator.hpp"
 
 // Immutable, resolved ground cover of one region (like SoilProfile): safe to
 // copy into generation jobs.

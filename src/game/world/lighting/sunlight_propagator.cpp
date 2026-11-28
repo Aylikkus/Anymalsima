@@ -1,12 +1,12 @@
-#include "sunlight_propagator.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
 
 #include <algorithm>
 #include <limits>
 #include <utility>
 
-#include "light_volume.hpp"
+#include "world/lighting/light_volume.hpp"
 #include "render/ui_context.hpp"
-#include "sky_height_map.hpp"
+#include "world/sky/sky_height_map.hpp"
 
 SunLightPropagator::SunLightPropagator(ChunkManager& chunks,
                                        const DataStorage<Block>& blocks,

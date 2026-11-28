@@ -1,8 +1,8 @@
 #pragma once
 
 #include "render/ui_context.hpp"
-#include "world/chunk.hpp"
-#include "world/region.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/generation/region.hpp"
 
 namespace test {
 class Assets final : public IAssets {

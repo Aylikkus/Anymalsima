@@ -2,16 +2,16 @@
 #include <set>
 
 #include "flora_assets.hpp"
-#include "world/day_night.hpp"
-#include "world/flora_generator.hpp"
-#include "world/flora_mesh_builder.hpp"
-#include "world/flora_simulation.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/flora/flora_generator.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
+#include "world/flora/flora_simulation.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/sky_height_map.hpp"
-#include "world/world_clock.hpp"
-#include "world/world_editor.hpp"
+#include "world/sky/sky_height_map.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 // Plants (docs/handoff/flora.md, step 5): deterministic per-chunk

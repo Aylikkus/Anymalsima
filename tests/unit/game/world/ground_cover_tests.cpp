@@ -2,12 +2,12 @@
 
 #include "flora_assets.hpp"
 #include "serialization/binary_stream.hpp"
-#include "world/ground_cover_climate.hpp"
-#include "world/light_volume.hpp"
+#include "world/generation/ground_cover_climate.hpp"
+#include "world/lighting/light_volume.hpp"
 #include "world/save/chunk_codec.hpp"
-#include "world/terrain_lod.hpp"
-#include "world/terrain_sampler.hpp"
-#include "world/world_editor.hpp"
+#include "world/lod/terrain_lod.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 // Ground cover (docs/handoff/flora.md, step 2): per-tile overlay data that

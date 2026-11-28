@@ -15,7 +15,7 @@
 #include "widgets/text.hpp"
 #include "widgets/text_box.hpp"
 #include "world/save/save_catalog.hpp"
-#include "world/world_generation_task.hpp"
+#include "world/generation/world_generation_task.hpp"
 #include "world_entry.hpp"
 
 class WorldPreview;

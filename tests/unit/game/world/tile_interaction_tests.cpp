@@ -1,6 +1,6 @@
 #include "world/grounded_probe.hpp"
-#include "world/snow_cover.hpp"
-#include "world/world_editor.hpp"
+#include "world/weather/snow_cover.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 namespace {

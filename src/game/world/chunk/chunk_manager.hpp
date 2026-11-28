@@ -12,17 +12,17 @@
 #include <unordered_set>
 #include <vector>
 
-#include "camera_work_queue.hpp"
-#include "chunk_mesher.hpp"
-#include "consts.hpp"
-#include "flora_generator.hpp"
-#include "layers_generator.hpp"
-#include "location_generator.hpp"
+#include "world/chunk/camera_work_queue.hpp"
+#include "world/chunk/chunk_mesher.hpp"
+#include "world/consts.hpp"
+#include "world/flora/flora_generator.hpp"
+#include "world/generation/layers_generator.hpp"
+#include "world/generation/location_generator.hpp"
 #include "render/ui_context.hpp"
-#include "reservoirs.hpp"
-#include "save/region_file.hpp"
-#include "structure_overrides.hpp"
-#include "tree_wood_lod.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/save/region_file.hpp"
+#include "world/structures/structure_overrides.hpp"
+#include "world/trees/tree_wood_lod.hpp"
 
 class WorldEditor;
 class TerrainEdits;

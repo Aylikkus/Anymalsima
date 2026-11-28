@@ -63,7 +63,7 @@ struct RiverVertex {
     }
 };
 
-// Plant meshes (game/world/flora_mesh_builder.hpp), drawn instanced by the
+// Plant meshes (game/world/flora/flora_mesh_builder.hpp), drawn instanced by the
 // foliage program. Positions are plant-local (base at the origin, +Y up).
 struct FoliageVertex {
     float x, y, z;

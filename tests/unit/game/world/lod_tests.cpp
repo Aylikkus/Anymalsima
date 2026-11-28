@@ -6,15 +6,15 @@
 
 #include "test.hpp"
 #include "test_assets.hpp"
-#include "world/chunk_manager.hpp"
-#include "world/chunk_mesher.hpp"
-#include "world/detail_coverage.hpp"
-#include "world/location_generator.hpp"
-#include "world/lod_cover.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/chunk/chunk_mesher.hpp"
+#include "world/lod/detail_coverage.hpp"
+#include "world/generation/location_generator.hpp"
+#include "world/lod/lod_cover.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/surface_ice.hpp"
-#include "world/world_calendar.hpp"
+#include "world/hydrology/surface_ice.hpp"
+#include "world/climate/world_calendar.hpp"
 
 namespace {
 World worldForLod(int width = 6, int depth = 6, int height = 430) {

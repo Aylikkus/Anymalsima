@@ -6,10 +6,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "core/geometry.hpp"
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 // Pending work stays outside the worker pool so a new focus changes its order
 // immediately. Sequence numbers survive duplicate requests and

@@ -4,8 +4,8 @@
 
 #include "generation/perlin_noise.hpp"
 #include "items/block.hpp"
-#include "region.hpp"
-#include "world.hpp"
+#include "world/generation/region.hpp"
+#include "world/world.hpp"
 
 class LayersGenerator {
    public:

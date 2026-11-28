@@ -5,11 +5,11 @@
 #include <cstdint>
 #include <optional>
 
-#include "ice_grave.hpp"
-#include "region.hpp"
-#include "world.hpp"
-#include "world_climate.hpp"
-#include "world_wrap.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/generation/region.hpp"
+#include "world/world.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/world_wrap.hpp"
 
 // Regional weather for presentation and later exposure
 // (docs/handoff/weather.md, step 09). The field is deterministic from the world

@@ -100,7 +100,7 @@ Blocks and materials:
 
 ### Skeleton (pure, deterministic)
 
-`world/tree_skeleton.{hpp,cpp}`: `buildTreeSkeleton(species, treeSeed,
+`world/trees/tree_skeleton.{hpp,cpp}`: `buildTreeSkeleton(species, treeSeed,
 anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 
 - **Contents:** segments (capsule start/end, full-age radius, parent, birth
@@ -129,7 +129,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 - **`TreeSkeletonCache`:** a mutex LRU of `shared_ptr<const TreeSkeleton>`
   keyed by (tree key, override revision), used by workers.
 
-`world/tree_rasterizer.{hpp,cpp}`:
+`world/trees/tree_rasterizer.{hpp,cpp}`:
 
 - Wood goes on tiles inside segments with radius ≥ 0.5. The 1-block
   small-trunk case is the column containing the axis.
@@ -138,7 +138,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 
 ### Placement and generation
 
-`world/tree_generator.{hpp,cpp}` follows `generateFlora`:
+`world/trees/tree_generator.{hpp,cpp}` follows `generateFlora`:
 
 - **Candidates:** a jittered world grid per species, X-periodic
   (`SoilGenerator::PeriodicAxis`).
@@ -356,7 +356,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 
 ### Step 2: skeleton and rasterizer (done)
 
-- `world/tree_skeleton.{hpp,cpp}`: `buildTreeSkeleton(species, input)`
+- `world/trees/tree_skeleton.{hpp,cpp}`: `buildTreeSkeleton(species, input)`
   with `TreeSkeletonInput{seed, headroom, ground, cuts}` returns an
   immutable `TreeSkeleton` (segments, foliage sites, root flare, sampled
   height/trunk/crown, maturity, lifespan, bounds, `dead`). Randomness is a
@@ -400,7 +400,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
     end also takes the axis continuing from it.
   - `TreeSkeletonCache`: mutex LRU of shared skeletons (build outside the
     lock; keys must include the cut revision).
-- `world/tree_rasterizer.{hpp,cpp}`: `markTreeWood` (mask over a
+- `world/trees/tree_rasterizer.{hpp,cpp}`: `markTreeWood` (mask over a
   `TreeTileBox`), `forEachTreeWood`, `forEachTreeGrowth` (tiles added
   between two ages), `treeWoodBounds`. A tile is wood when, at one of the
   segment's fixed sample points (a quarter radius apart, at least 0.5 m)
@@ -423,7 +423,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 
 ### Step 3: generation (done)
 
-- `world/tree_generator.{hpp,cpp}`:
+- `world/trees/tree_generator.{hpp,cpp}`:
   - `TreeSpeciesTable` resolves species (placement through
     `floraPlacementRule`, shared with flora; soils through its own
     `FloraSpeciesTable`, which now builds soil tables even without plant
@@ -497,7 +497,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   float; ordinary trees keep the level root-disc rule.
 - The crown fit scales every branch point (drooping branches below the
   crown base too) and may shrink a crown to 5%.
-- `world/tree_foliage_builder.{hpp,cpp}` (`tree_foliage::build`): a
+- `world/trees/tree_foliage_builder.{hpp,cpp}` (`tree_foliage::build`): a
   `FloraMesh` in tree-local space, 16-bit indices (at most 65535
   vertices): bark tubes (two crossed strips) for branch parts thinner than
   a block, needle/leaf clumps (3-5 cards, spherical normals, centre-to-edge
@@ -510,7 +510,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   blocks (`bucket`, `bucketAge`, `tubeSpan`); dead trees (age past their
   lifespan) keep only twigs. Decurrent crowns now carry a larger clump at
   every twig tip and leaves along the last two fork levels.
-- `world/tree_renderer.{hpp,cpp}` (`TreeRenderer`, in `GameplayState` and
+- `world/trees/tree_renderer.{hpp,cpp}` (`TreeRenderer`, in `GameplayState` and
   the smoke harness): gathers trees from `ChunkManager::treeColumn` of the
   columns within `FadeEnd` (128 m) of the eye every 120 frames or when the
   eye changes column; groups them by mesh key (species, variant, bucket,
@@ -558,7 +558,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 
 ### Steps 5 and 6: growth, overrides, cutting (done)
 
-- `world/tree_overrides.hpp`: `TreeRecord` (planted trees: species,
+- `world/trees/tree_overrides.hpp`: `TreeRecord` (planted trees: species,
   seed, anchor, birth day, headroom; any tree: its cuts; generated trees:
   a persistent removal marker) in a
   `TreeOverrideMap`, the truth for trees that differ from generation.
@@ -589,7 +589,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   Earlier geometry versions stay frozen.
 - `TreeInstance::growthAge`: growth stops at the end of the lifespan, or at
   a root cut of a species that does not resprout (`skeleton->dead`).
-- `world/tree_simulation.{hpp,cpp}` (`TreeSimulation`, in `GameplayState`):
+- `world/trees/tree_simulation.{hpp,cpp}` (`TreeSimulation`, in `GameplayState`):
   - Growth sweep: chunks of the built tree columns in turn (4 per frame);
     a chunk whose stamp is older than today gets `treeWoodChanges` through
     `WorldEditor` (Replace requests: remesh, sunlight, plants in the way)

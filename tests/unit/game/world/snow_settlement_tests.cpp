@@ -7,12 +7,12 @@
 #include <tuple>
 
 #include "test.hpp"
-#include "world/polar_snow.hpp"
-#include "world/precipitation.hpp"
-#include "world/reservoirs.hpp"
-#include "world/snow_cover.hpp"
-#include "world/snow_settlement.hpp"
-#include "world/tile_piece.hpp"
+#include "world/weather/polar_snow.hpp"
+#include "world/hydrology/precipitation.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/weather/snow_cover.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/voxels/tile_piece.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {

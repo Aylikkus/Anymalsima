@@ -6,7 +6,7 @@
 #include <optional>
 #include <tuple>
 
-#include "world_weather.hpp"
+#include "world/weather/world_weather.hpp"
 
 namespace weather_history {
 

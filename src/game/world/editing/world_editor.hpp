@@ -5,9 +5,9 @@
 #include <span>
 #include <vector>
 
-#include "chunk_manager.hpp"
-#include "sunlight_propagator.hpp"
-#include "tile_pos.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
+#include "world/tile_pos.hpp"
 
 enum class EditStatus : uint8_t {
     Applied,       // the tile changed

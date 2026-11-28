@@ -1,8 +1,8 @@
-#include "terrain_edits_codec.hpp"
+#include "world/save/terrain_edits_codec.hpp"
 
 #include <algorithm>
 
-#include "chunk_codec.hpp"
+#include "world/save/chunk_codec.hpp"
 #include "world/consts.hpp"
 
 namespace terrain_edits_codec {

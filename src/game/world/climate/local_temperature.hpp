@@ -7,7 +7,7 @@
 #include <limits>
 #include <vector>
 
-#include "thermal_sources.hpp"
+#include "world/climate/thermal_sources.hpp"
 
 class World;
 class ChunkManager;
@@ -48,7 +48,7 @@ struct RegionalHeat {
 };
 
 // Simulated connected room air at a point. The room owner fills this from its
-// lumped air/wall model (world/room_air.hpp). `airC` already includes heat
+// lumped air/wall model (world/climate/room_air.hpp). `airC` already includes heat
 // from registered sources and wall exchange, so a query must not add the
 // detailed source offsets a second time.
 struct RoomSample {

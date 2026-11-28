@@ -4,9 +4,9 @@
 #include <cmath>
 #include <cstdint>
 
-#include "consts.hpp"
+#include "world/consts.hpp"
 #include "core/geometry.hpp"
-#include "tile.hpp"
+#include "world/tile.hpp"
 
 // Integer boundary above the last occupied tile. Body IDs identify generated
 // water and are absent for legacy water and local edit summaries.

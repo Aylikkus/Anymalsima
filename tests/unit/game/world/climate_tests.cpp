@@ -3,9 +3,9 @@
 #include "test.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/world.hpp"
-#include "world/world_calendar.hpp"
-#include "world/world_climate.hpp"
-#include "world/world_clock.hpp"
+#include "world/climate/world_calendar.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/climate/world_clock.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {

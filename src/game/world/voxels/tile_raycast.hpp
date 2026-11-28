@@ -5,7 +5,7 @@
 #include <limits>
 #include <optional>
 
-#include "chunk_manager.hpp"
+#include "world/chunk/chunk_manager.hpp"
 
 struct TileRaycastHit {
     int tx, ty, tz;  // canonical tile coordinates, Y up

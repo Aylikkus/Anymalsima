@@ -1,8 +1,8 @@
 #pragma once
 
 #include "world/save/world_meta.hpp"
-#include "world/surface_ice.hpp"
-#include "world/tree_generator.hpp"
+#include "world/hydrology/surface_ice.hpp"
+#include "world/trees/tree_generator.hpp"
 
 // CPU-only work shared by new and saved worlds. The ice field refers to the
 // same World instance that gameplay takes ownership of.

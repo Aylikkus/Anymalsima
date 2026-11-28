@@ -1,4 +1,4 @@
-#include "light_renderer.hpp"
+#include "world/lighting/light_renderer.hpp"
 
 #include <bx/math.h>
 

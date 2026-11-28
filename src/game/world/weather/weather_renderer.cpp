@@ -1,10 +1,10 @@
-#include "weather_renderer.hpp"
+#include "world/weather/weather_renderer.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <iterator>
 
-#include "precipitation.hpp"
+#include "world/hydrology/precipitation.hpp"
 #include "render/vertex.hpp"
 
 namespace {

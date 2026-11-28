@@ -7,11 +7,11 @@
 #include <utility>
 #include <vector>
 
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 #include "core/signal.hpp"
-#include "save/region_file.hpp"
-#include "structure_voxels.hpp"
-#include "water_surface.hpp"
+#include "world/save/region_file.hpp"
+#include "world/structures/structure_voxels.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 // Differences of one chunk column (16x16 tiles) from generated terrain and
 // structure sources.

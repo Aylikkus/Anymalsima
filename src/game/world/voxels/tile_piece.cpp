@@ -1,4 +1,4 @@
-#include "tile_piece.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 #include <algorithm>
 #include <cmath>

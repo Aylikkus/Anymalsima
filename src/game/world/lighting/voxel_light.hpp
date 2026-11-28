@@ -2,7 +2,7 @@
 
 #include <vector>
 
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 
 namespace voxel_light {
 

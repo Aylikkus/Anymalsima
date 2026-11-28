@@ -71,7 +71,7 @@ work.
 
 ## Quality and budgets
 
-Presets are `TerrainLod::Qualities` in `src/game/world/terrain_lod.hpp`,
+Presets are `TerrainLod::Qualities` in `src/game/world/lod/terrain_lod.hpp`,
 selected by the `terrainDetail` setting (main menu, applied on world load):
 
 | Preset | GPU budget | Upload/frame | View distance | Exact radius | Pixel error | Material map | Chunk radius |

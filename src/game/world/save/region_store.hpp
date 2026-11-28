@@ -5,7 +5,7 @@
 #include <optional>
 #include <unordered_map>
 
-#include "region_file.hpp"
+#include "world/save/region_file.hpp"
 #include "render/ui_context.hpp"
 
 // Asynchronous, ordered disk access for region files.

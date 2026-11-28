@@ -5,7 +5,7 @@
 //
 // Including programs declare SAMPLER2D(u_shadow_atlas, stage) first.
 // Keep the face bases, tile layout and texel convention in sync with
-// world/light_shadow_math.hpp.
+// world/lighting/light_shadow_math.hpp.
 
 // x = tile size in texels, y = 1 / atlas width, z = 1 / atlas height,
 // w = 1 when texture rows start at the bottom (OpenGL).

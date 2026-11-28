@@ -4,10 +4,10 @@
 #include <utility>
 
 #include "core/assets_api.hpp"
-#include "flora_mesh_builder.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
 #include "items/foliage_material.hpp"
 #include "items/tree.hpp"
-#include "tree_skeleton.hpp"
+#include "world/trees/tree_skeleton.hpp"
 
 // Crown meshes of trees (docs/handoff/trees.md, "Rendering"): everything of
 // a tree that is not wood blocks. Built in tree-local space (anchor point at

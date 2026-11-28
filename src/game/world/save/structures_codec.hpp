@@ -1,8 +1,8 @@
 #pragma once
 
 #include "serialization/section_container.hpp"
-#include "world/structure_overrides.hpp"
-#include "world/tree_overrides.hpp"
+#include "world/structures/structure_overrides.hpp"
+#include "world/trees/tree_overrides.hpp"
 
 namespace structures_codec {
 

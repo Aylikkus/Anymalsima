@@ -7,10 +7,10 @@
 #include <unordered_set>
 #include <vector>
 
-#include "block_light_propagator.hpp"
-#include "chunk_manager.hpp"
-#include "flora_mesh_builder.hpp"
-#include "light_renderer.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
+#include "world/lighting/light_renderer.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
 

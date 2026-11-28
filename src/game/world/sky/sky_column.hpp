@@ -6,10 +6,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "chunk.hpp"
-#include "terrain_edits.hpp"
-#include "voxel_light.hpp"
-#include "water_surface.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/lighting/voxel_light.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 // Sky heightmap data (docs/handoff/sky-light.md): how each tile column looks
 // from straight above. Sky light is overhead only, so a column's direct

@@ -1,4 +1,4 @@
-#include "location_manager.hpp"
+#include "world/chunk/location_manager.hpp"
 
 LocationManager::LocationManager(ChunkManager& chunks, const World& world,
                                  RegionStore* store)

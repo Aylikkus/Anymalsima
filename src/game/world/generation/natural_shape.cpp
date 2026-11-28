@@ -1,4 +1,4 @@
-#include "natural_shape.hpp"
+#include "world/generation/natural_shape.hpp"
 
 #include <array>
 #include <cmath>

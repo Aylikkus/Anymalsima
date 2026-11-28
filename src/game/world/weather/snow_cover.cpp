@@ -1,4 +1,4 @@
-#include "snow_cover.hpp"
+#include "world/weather/snow_cover.hpp"
 
 #include <algorithm>
 #include <cmath>

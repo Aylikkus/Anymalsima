@@ -1,8 +1,8 @@
-#include "thermal_source_tracker.hpp"
+#include "world/climate/thermal_source_tracker.hpp"
 
 #include <algorithm>
 
-#include "world_editor.hpp"
+#include "world/editing/world_editor.hpp"
 
 ThermalSourceTracker::ThermalSourceTracker(ChunkManager& chunks,
                                            const DataStorage<Block>& blocks,

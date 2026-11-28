@@ -5,8 +5,8 @@
 // Production ChunkManager uses the pool alias declared by UIContext.
 #include "render/ui_context.hpp"
 #include "test_assets.hpp"
-#include "world/sunlight_propagator.hpp"
-#include "world/tile_raycast.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
+#include "world/voxels/tile_raycast.hpp"
 
 namespace test {
 struct WorldFixture {

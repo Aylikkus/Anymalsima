@@ -8,10 +8,10 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_manager.hpp"
-#include "light_sources.hpp"
-#include "voxel_light.hpp"
-#include "world_editor.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/light_sources.hpp"
+#include "world/lighting/voxel_light.hpp"
+#include "world/editing/world_editor.hpp"
 
 // Near-field artificial light: flood-fills light from emissive tiles (and
 // entity lights) through the voxels, so walls, caves and translucent tiles

@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "core/signal.hpp"
-#include "fluid_cell.hpp"
-#include "local_water_cells.hpp"
+#include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/local_water_cells.hpp"
 #include "serialization/binary_stream.hpp"
-#include "tile_pos.hpp"
-#include "water_surface.hpp"
+#include "world/tile_pos.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 class GeneratedHydrology;
 

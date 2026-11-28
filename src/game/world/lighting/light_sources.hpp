@@ -10,7 +10,7 @@
 
 #include "core/signal.hpp"
 #include "items/light_emission.hpp"
-#include "tile_pos.hpp"
+#include "world/tile_pos.hpp"
 
 // A placed or carried light: an emission definition at a world position.
 //

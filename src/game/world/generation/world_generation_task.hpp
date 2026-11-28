@@ -4,7 +4,7 @@
 #include <thread>
 
 #include "core/signal.hpp"
-#include "world_generator.hpp"
+#include "world/generation/world_generator.hpp"
 
 class WorldGenTask {
    public:

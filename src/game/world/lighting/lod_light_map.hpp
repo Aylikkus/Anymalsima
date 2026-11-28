@@ -5,7 +5,7 @@
 #include <cstdint>
 #include <vector>
 
-#include "light_sources.hpp"
+#include "world/lighting/light_sources.hpp"
 
 // Distant glow of small lights (radius <= LightEmission::NearRange) for
 // terrain drawn without voxel light: a coarse top-down light map around the

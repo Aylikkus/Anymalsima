@@ -1,12 +1,12 @@
-#include "tree_renderer.hpp"
+#include "world/trees/tree_renderer.hpp"
 
 #include <chrono>
 #include <cmath>
 
-#include "foliage_light.hpp"
-#include "ground_cover_climate.hpp"
+#include "world/flora/foliage_light.hpp"
+#include "world/generation/ground_cover_climate.hpp"
 #include "items/ground_cover.hpp"
-#include "tree_wood_lod.hpp"
+#include "world/trees/tree_wood_lod.hpp"
 
 namespace {
 // Crown mesh jobs started per frame, and running at once (a forest needs

@@ -1,4 +1,4 @@
-#include "terrain_lod_manager.hpp"
+#include "world/lod/terrain_lod_manager.hpp"
 
 #include <bx/math.h>
 
@@ -8,7 +8,7 @@
 #include <ranges>
 #include <string_view>
 
-#include "light_volume_manager.hpp"
+#include "world/lighting/light_volume_manager.hpp"
 
 namespace {
 std::array<int, 3> errorKey(const TerrainLod::Patch& p) {

@@ -10,9 +10,9 @@
 #include <unordered_map>
 #include <vector>
 
-#include "reservoirs.hpp"
+#include "world/hydrology/reservoirs.hpp"
 #include "serialization/binary_stream.hpp"
-#include "world.hpp"
+#include "world/world.hpp"
 
 struct TerrainNeighborhood;
 

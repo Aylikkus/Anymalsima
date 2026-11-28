@@ -1,7 +1,7 @@
 #pragma once
 
 #include "serialization/binary_stream.hpp"
-#include "world/chunk.hpp"
+#include "world/chunk/chunk.hpp"
 
 namespace piece_codec {
 

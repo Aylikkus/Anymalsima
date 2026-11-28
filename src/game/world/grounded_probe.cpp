@@ -1,9 +1,9 @@
-#include "grounded_probe.hpp"
+#include "world/grounded_probe.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "chunk_manager.hpp"
+#include "world/chunk/chunk_manager.hpp"
 
 namespace {
 

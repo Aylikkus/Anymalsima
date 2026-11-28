@@ -1,6 +1,6 @@
 #include <cmath>
 
-#include "world/tile_shape.hpp"
+#include "world/voxels/tile_shape.hpp"
 #include "world_fixture.hpp"
 
 using namespace tile_geometry;

@@ -7,7 +7,7 @@
 #include <memory>
 #include <stdexcept>
 
-#include "tile_pos.hpp"
+#include "world/tile_pos.hpp"
 
 // Workers keep immutable snapshots while the world thread moves water. A
 // copied ledger shares untouched X rows. Within a row (Z, Y) ordering keeps

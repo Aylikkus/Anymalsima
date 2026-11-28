@@ -5,10 +5,10 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_manager.hpp"
-#include "flora_generator.hpp"
-#include "tile_pos.hpp"
-#include "world_editor.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/flora/flora_generator.hpp"
+#include "world/tile_pos.hpp"
+#include "world/editing/world_editor.hpp"
 
 class SkyHeightMap;
 

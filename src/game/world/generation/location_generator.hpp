@@ -1,11 +1,11 @@
 #pragma once
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
-#include "consts.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/consts.hpp"
 #include "core/assets_api.hpp"
-#include "soil_generator.hpp"
-#include "terrain_sampler.hpp"
-#include "world/region.hpp"
+#include "world/generation/soil_generator.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/generation/region.hpp"
 
 // Pure stateless generator — no ownership, no side effects.
 // Takes a region and a chunk coord, fills a Chunk.

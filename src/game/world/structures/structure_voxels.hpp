@@ -15,12 +15,12 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
-#include "consts.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/consts.hpp"
 #include "core/geometry.hpp"
-#include "tile_box.hpp"
-#include "world_wrap.hpp"
+#include "world/voxels/tile_box.hpp"
+#include "world/world_wrap.hpp"
 
 struct ColumnEdit;
 

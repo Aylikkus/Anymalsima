@@ -1,17 +1,17 @@
-#include "room_air.hpp"
+#include "world/climate/room_air.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 #include <utility>
 
-#include "chunk.hpp"
-#include "consts.hpp"
-#include "world.hpp"
-#include "world_climate.hpp"
-#include "world_editor.hpp"
-#include "world_weather.hpp"
-#include "world_wrap.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/consts.hpp"
+#include "world/world.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/editing/world_editor.hpp"
+#include "world/weather/world_weather.hpp"
+#include "world/world_wrap.hpp"
 
 namespace room {
 namespace {

@@ -8,13 +8,13 @@
 #include <unordered_map>
 #include <vector>
 
-#include "block_light_propagator.hpp"
-#include "chunk_manager.hpp"
-#include "light_renderer.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/light_renderer.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
-#include "structure_lod.hpp"
-#include "tree_foliage_builder.hpp"
+#include "world/lod/structure_lod.hpp"
+#include "world/trees/tree_foliage_builder.hpp"
 
 class SkyHeightMap;
 

@@ -1,4 +1,4 @@
-#include "generated_hydrology.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 
 #include <BS_thread_pool.hpp>
 #include <algorithm>
@@ -12,7 +12,7 @@
 #include <stdexcept>
 #include <thread>
 
-#include "terrain_sampler.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 namespace {
 constexpr int SeaY = WaterSurface::SeaBoundary;

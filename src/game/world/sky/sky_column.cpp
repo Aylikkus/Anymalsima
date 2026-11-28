@@ -1,11 +1,11 @@
-#include "sky_column.hpp"
+#include "world/sky/sky_column.hpp"
 
 #include <algorithm>
 #include <climits>
 
-#include "consts.hpp"
-#include "save/chunk_codec.hpp"
-#include "structure_voxels.hpp"
+#include "world/consts.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 namespace sky {
 

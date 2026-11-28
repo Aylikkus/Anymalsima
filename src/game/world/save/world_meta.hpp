@@ -4,7 +4,7 @@
 #include <optional>
 #include <string>
 
-#include "../world_wrap.hpp"
+#include "world/world_wrap.hpp"
 #include "core/geometry.hpp"
 #include "serialization/serializable_api.hpp"
 

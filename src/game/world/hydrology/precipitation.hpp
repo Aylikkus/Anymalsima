@@ -8,8 +8,8 @@
 #include <optional>
 #include <type_traits>
 
-#include "snow_settlement.hpp"
-#include "weather_history.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/weather/weather_history.hpp"
 
 namespace precipitation {
 

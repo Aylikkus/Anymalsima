@@ -1,4 +1,4 @@
-#include "reservoirs.hpp"
+#include "world/hydrology/reservoirs.hpp"
 
 #include <limits>
 #include <queue>
@@ -6,8 +6,8 @@
 #include <stdexcept>
 #include <tuple>
 
-#include "chunk.hpp"
-#include "generated_hydrology.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "serialization/section_container.hpp"
 
 namespace {

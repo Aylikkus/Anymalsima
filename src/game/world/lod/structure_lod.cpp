@@ -1,4 +1,4 @@
-#include "structure_lod.hpp"
+#include "world/lod/structure_lod.hpp"
 
 #include <bx/math.h>
 
@@ -6,7 +6,7 @@
 #include <iostream>
 #include <unordered_set>
 
-#include "save/chunk_codec.hpp"
+#include "world/save/chunk_codec.hpp"
 
 StructureLod::StructureLod(const World& world, IAssets& assets,
                            ThreadPool& pool,

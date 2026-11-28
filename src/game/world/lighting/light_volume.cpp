@@ -1,4 +1,4 @@
-#include "light_volume.hpp"
+#include "world/lighting/light_volume.hpp"
 
 #include <algorithm>
 #include <stdexcept>

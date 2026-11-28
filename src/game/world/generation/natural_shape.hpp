@@ -4,7 +4,7 @@
 #include <functional>
 #include <unordered_map>
 
-#include "tile_shape.hpp"
+#include "world/voxels/tile_shape.hpp"
 
 // Deterministic surface profiles over a cube-only height field. A column's
 // top is surfaceY + 1; a candidate high cell is cut into a one-metre ramp

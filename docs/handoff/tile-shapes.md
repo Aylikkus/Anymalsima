@@ -18,7 +18,7 @@ future work.
 | 6 | Natural ramps, distant terrain and structure handoff | 1–5 | Complete |
 | 7 | End-to-end validation, performance and documentation | 1–6 | Complete (automated + device; manual save travel listed) |
 
-Step 1 adds the shared geometry in `src/game/world/tile_shape.*` and the
+Step 1 adds the shared geometry in `src/game/world/voxels/tile_shape.*` and the
 paired tile/shape API in `tile.hpp`, `chunk.hpp`, and `chunk_manager.*`.
 `LocationGenerator` clears old shapes once when reusing a slab. Mesh jobs
 capture center and border chunks under the tile lock. Region snapshots copy

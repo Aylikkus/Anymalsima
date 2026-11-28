@@ -4,9 +4,9 @@
 
 #include "test.hpp"
 #include "world/save/chunk_codec.hpp"
-#include "world/sky_height_map.hpp"
-#include "world/sky_occlusion_map.hpp"
-#include "world/structure_voxels.hpp"
+#include "world/sky/sky_height_map.hpp"
+#include "world/sky/sky_occlusion_map.hpp"
+#include "world/structures/structure_voxels.hpp"
 #include "world_fixture.hpp"
 
 // Distant structure voxels (docs/handoff/structures.md): per-slab level

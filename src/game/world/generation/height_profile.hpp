@@ -3,7 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
-#include "consts.hpp"
+#include "world/consts.hpp"
 
 // Maps the normalized world-map height (0..1, sea at 0.5) to a world Y.
 // Plains stay close to the sea; above MountainStart the profile rises

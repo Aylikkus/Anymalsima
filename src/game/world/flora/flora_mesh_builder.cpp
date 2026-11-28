@@ -1,4 +1,4 @@
-#include "flora_mesh_builder.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
 
 #include <algorithm>
 #include <cmath>

@@ -54,15 +54,15 @@ with the ground around them.
 - **Placement rules to reuse:** `SoilPlacement` and the `soil_json::range` /
   `soil_json::enums` validators (`src/game/items/soil.hpp`);
   `SoilGenerator::allowed` / `select`, the hash `SoilGenerator::unit` and the
-  X-periodic noise `SoilGenerator::field` (`src/game/world/soil_generator.hpp`).
-- **Climate is per region** (128×128 tiles, `src/game/world/region.hpp`):
+  X-periodic noise `SoilGenerator::field` (`src/game/world/generation/soil_generator.hpp`).
+- **Climate is per region** (128×128 tiles, `src/game/world/generation/region.hpp`):
   biome, land type, features, humidity, temperature, `VegetationType`.
   `VegetationType` (GRASS / SHRUB / FOREST / RAINFOREST) is computed in
   `world_generator.cpp` but today only decides whether topsoil exists.
   Columns get `surface_y`, slope and a `SoilColumn` from
   `TerrainSampler::columns`, with soils blended across region borders.
 - **Generation hook:** `LocationGenerator::generateColumn` / `generateChunk`
-  (`src/game/world/location_generator.{hpp,cpp}`), run on worker jobs from
+  (`src/game/world/generation/location_generator.{hpp,cpp}`), run on worker jobs from
   immutable neighbourhood captures. Output must not depend on job order.
   `isAirChunk` skips chunks above the max surface (plants need headroom).
 - **Saves:** saved chunks are decoded, never regenerated
@@ -429,7 +429,7 @@ Each step builds, runs and is testable on its own.
 - `Tile` is 6 bytes: `cover`, `coverState` (low nibble density).
   `chunk_codec` v2 stores both in each palette entry; v1 decodes with no
   cover.
-- Generation: `GroundCoverGenerator` (`world/ground_cover_generator.hpp`)
+- Generation: `GroundCoverGenerator` (`world/generation/ground_cover_generator.hpp`)
   picks one cover per region in `TerrainNeighborhood::capture` (soil,
   vegetation, climate rules; priority then weight). `TerrainSampler::soil`
   gives a column the cover of the region its soil came from (so covers blend
@@ -501,12 +501,12 @@ Each step builds, runs and is testable on its own.
 
 ### Step 5: plant storage and generation (done)
 
-- `world/flora.hpp`: `FloraInstance` (12 bytes: species, flags, seed, x/z in
+- `world/flora/flora.hpp`: `FloraInstance` (12 bytes: species, flags, seed, x/z in
   1/16 tile, anchor y, rotation, birthDay) and `FloraLayer`; analytic stages
   in `flora_growth::at` (annuals pass each stage once; perennials grow up,
   then cycle mature/flowering/fruiting and wither at the end of their
   lifespan).
-- `world/flora_generator.{hpp,cpp}`: `FloraSpeciesTable` resolves species
+- `world/flora/flora_generator.{hpp,cpp}`: `FloraSpeciesTable` resolves species
   rules from data (cell size from density, cover/soil bitsets, climate,
   companions, footprint, height from the recipe). `generateFlora` places
   plants for one chunk:
@@ -539,11 +539,11 @@ Each step builds, runs and is testable on its own.
 
 ### Step 6: meshes and the foliage program (done)
 
-- `world/flora_mesh_builder.{hpp,cpp}`: CPU builder, deterministic per
+- `world/flora/flora_mesh_builder.{hpp,cpp}`: CPU builder, deterministic per
   (species, variant 0-7, stage); `FoliageVertex` in `engine/render/
   vertex.hpp`. Meshes are built on the main thread on demand (48 per frame
   at most), not on workers: each takes well under a millisecond.
-- `world/flora_renderer.{hpp,cpp}`: per-chunk instance caches (rebuilt on
+- `world/flora/flora_renderer.{hpp,cpp}`: per-chunk instance caches (rebuilt on
   `becameReady`, `floraChanged`, `lightChanged`), grouped by mesh into one
   instanced draw per mesh, 64-byte instances (position relative to the eye,
   yaw, scale, seed, ground colour, withering, sky/block light, fade
@@ -595,7 +595,7 @@ Each step builds, runs and is testable on its own.
 
 ### Step 8: world clock and growth (done)
 
-- `world/world_clock.hpp`: `WorldClock`, fractional game days since the
+- `world/climate/world_clock.hpp`: `WorldClock`, fractional game days since the
   world began (72 real minutes per day at speed 1, the author's choice: 5% of
   a real day; see IDEA.md, "World time"), saved as `worldDays` in
   `world.json` (`WorldMeta`). The TIME button in gameplay cycles debug
@@ -604,7 +604,7 @@ Each step builds, runs and is testable on its own.
 - Stages stay analytic (`flora_growth::at`); a negative age is a seed that
   has not germinated (not drawn). `FloraRenderer` evaluates stages at the
   clock's day and refreshes its chunk caches once per game day.
-- `world/flora_simulation.{hpp,cpp}`, `advanceFlora`: plants past their
+- `world/flora/flora_simulation.{hpp,cpp}`, `advanceFlora`: plants past their
   death age are removed; nothing regrows in place (populations continue
   through seeds, step 9). A chunk is advanced when it loads and by a slow
   sweep over loaded chunks (`FloraSimulation::update`, a few chunks per
@@ -682,7 +682,7 @@ Tables, beds, torches: data-defined objects placed by the player.
   instanced like `FloraRenderer` for static objects.
 - Stateful objects (a bed's owner, a chest's contents) get EnTT entities
   that reference their placeable; light-emitting placeables register a
-  `LightSource` (`world/light_sources.hpp`) with `LightEmission` from data.
+  `LightSource` (`world/lighting/light_sources.hpp`) with `LightEmission` from data.
 - Occupancy should become one per-chunk index shared by plants and
   placeables once lookups become frequent (today it is recomputed from
   neighbouring layers).

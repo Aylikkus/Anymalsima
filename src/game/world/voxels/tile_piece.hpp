@@ -3,7 +3,7 @@
 #include <span>
 #include <vector>
 
-#include "tile_shape.hpp"
+#include "world/voxels/tile_shape.hpp"
 
 namespace tile_geometry {
 

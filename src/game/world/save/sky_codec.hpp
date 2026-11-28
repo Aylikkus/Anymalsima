@@ -1,7 +1,7 @@
 #pragma once
 
 #include "serialization/section_container.hpp"
-#include "world/sky_column.hpp"
+#include "world/sky/sky_column.hpp"
 
 // Sky heightmap overrides (sky.dat, docs/handoff/sky-light.md), a
 // SectionContainer:

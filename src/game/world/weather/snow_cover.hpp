@@ -4,9 +4,9 @@
 #include <memory>
 #include <vector>
 
-#include "chunk.hpp"
-#include "snow_settlement.hpp"
-#include "structure_voxels.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 // Projects settled snow onto the actual free space of each cell. The result
 // is an environmental solid layer shared with ChunkManager: it is combined

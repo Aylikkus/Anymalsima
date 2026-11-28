@@ -8,7 +8,7 @@
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/save_catalog.hpp"
-#include "world/tree_simulation.hpp"
+#include "world/trees/tree_simulation.hpp"
 
 struct WeatherScene {
     struct Cell {

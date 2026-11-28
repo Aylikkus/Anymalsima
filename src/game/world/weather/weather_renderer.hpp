@@ -5,7 +5,7 @@
 
 #include "render/render_target.hpp"
 #include "render/renderer_api.hpp"
-#include "weather_presentation.hpp"
+#include "world/weather/weather_presentation.hpp"
 
 namespace snow {
 class SnowSettlement;

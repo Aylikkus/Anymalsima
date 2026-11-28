@@ -40,11 +40,11 @@ Read the [game module guide](../../src/game/AGENTS.md), the [world vision](../..
 
 | Concern | Existing implementation | Ownership after this work |
 |---|---|---|
-| Solid occupancy | Six-byte [Tile](../../src/game/world/tile.hpp), optional shape storage in chunks, shared [tile geometry](../../src/game/world/tile_shape.hpp). The [shape handoff](tile-shapes.md) documents partial solid cells acting as full fluid barriers. | Chunk solids and generated structure sources own construction. A read of one cell revision combines those pieces with any environmental deposits. Geometry serves queries and rendering. |
-| Editing and distant detail | [WorldEditor](../../src/game/world/world_editor.hpp), [terrain edit tracker](../../src/game/world/terrain_edit_tracker.cpp), [structure sources](../../src/game/world/structure_voxels.hpp). Trees have their own overrides and displaced substrate. | Preserve provenance per piece. Removing wood from a shared tile can reveal generated rock or snow. A weather update invalidates affected views without turning natural terrain into a player edit. |
-| Climate and time | Regions already store humidity and °C. [Ground cover climate](../../src/game/world/ground_cover_climate.hpp) blends region centres. [WorldClock](../../src/game/world/world_clock.hpp) persists fractional days at 72 real minutes per game day. | Region generation owns the climate baseline. Weather is sampled from seed, location, model version and world time. Measured local temperature combines that sample with shelter and local thermal state. |
+| Solid occupancy | Six-byte [Tile](../../src/game/world/tile.hpp), optional shape storage in chunks, shared [tile geometry](../../src/game/world/voxels/tile_shape.hpp). The [shape handoff](tile-shapes.md) documents partial solid cells acting as full fluid barriers. | Chunk solids and generated structure sources own construction. A read of one cell revision combines those pieces with any environmental deposits. Geometry serves queries and rendering. |
+| Editing and distant detail | [WorldEditor](../../src/game/world/editing/world_editor.hpp), [terrain edit tracker](../../src/game/world/editing/terrain_edit_tracker.cpp), [structure sources](../../src/game/world/structures/structure_voxels.hpp). Trees have their own overrides and displaced substrate. | Preserve provenance per piece. Removing wood from a shared tile can reveal generated rock or snow. A weather update invalidates affected views without turning natural terrain into a player edit. |
+| Climate and time | Regions already store humidity and °C. [Ground cover climate](../../src/game/world/generation/ground_cover_climate.hpp) blends region centres. [WorldClock](../../src/game/world/climate/world_clock.hpp) persists fractional days at 72 real minutes per game day. | Region generation owns the climate baseline. Weather is sampled from seed, location, model version and world time. Measured local temperature combines that sample with shelter and local thermal state. |
 | Snow | Ground cover currently paints a solid and has reserved state bits. | Environmental records own deposited snow, excavations and pending downhill transfers. Dusting, solid snow, sky heights, collision and distant surfaces are projections of those records. Grass survives being buried. |
-| Water and ice | [Reservoirs](../../src/game/world/reservoirs.hpp), [local water cells](../../src/game/world/local_water_cells.hpp) and [WaterSurface](../../src/game/world/water_surface.hpp). Projected water is omitted from ordinary chunk saves. See the [water handoff](water.md). | The water owner commits water–ice transfers. A frozen record carries volume and origin and projects a distinct ice block. Shared geometry describes the ice; visible ice and liquid never become independent claims on the same volume. |
+| Water and ice | [Reservoirs](../../src/game/world/hydrology/reservoirs.hpp), [local water cells](../../src/game/world/hydrology/local_water_cells.hpp) and [WaterSurface](../../src/game/world/hydrology/water_surface.hpp). Projected water is omitted from ordinary chunk saves. See the [water handoff](water.md). | The water owner commits water–ice transfers. A frozen record carries volume and origin and projects a distinct ice block. Shared geometry describes the ice; visible ice and liquid never become independent claims on the same volume. |
 | Active and remote work | Chunk jobs capture inputs. Region unload and autosave can overlap later edits. X wraps and Z ends at the map edges. | Canonical keys, immutable snapshots, revision checks and bounded owner-thread publication apply to environment jobs too. Distant weather, snow and ice summaries must be queryable without requesting voxel chunks. |
 
 ## Steps and acceptance
@@ -321,7 +321,7 @@ Opening the save through the interactive app was outside this verification.
 
 ### Step 02 · 2026-11-25
 
-The shared [cell geometry API](../../src/game/world/tile_piece.hpp) uses
+The shared [cell geometry API](../../src/game/world/voxels/tile_piece.hpp) uses
 the existing profile planes and quarter-turn facings. A piece carries its
 cell-local translation, cell-scoped ID and block ID for material lookup.
 The 50 cm layer uses the slab profile. Other thicknesses use a horizontal
@@ -354,7 +354,7 @@ mkdir -p build/weather-geometry
 clang++ -std=c++20 -Wall -Wextra -Wpedantic -g -O1 \
   -fsanitize=address,undefined -fno-sanitize-recover=all \
   -Isrc/game -Isrc/engine -Itests/support \
-  src/game/world/tile_shape.cpp src/game/world/tile_piece.cpp \
+  src/game/world/voxels/tile_shape.cpp src/game/world/voxels/tile_piece.cpp \
   tests/support/test_main.cpp tests/unit/game/world/tile_piece_tests.cpp \
   -o build/weather-geometry/tile_piece_sanitized
 (
@@ -372,7 +372,7 @@ scheduled after step 05.
 
 ### Step 03 · 2026-11-25
 
-[Chunks](../../src/game/world/chunk.hpp) keep the six-byte tile and existing
+[Chunks](../../src/game/world/chunk/chunk.hpp) keep the six-byte tile and existing
 shape table. The optional piece table stores cells with several pieces or
 positioned geometry. A single piece that fits an existing profile goes back
 to that profile. If it has an explicit ID or provenance that the old tile
@@ -618,11 +618,11 @@ snow level sets this cap automatically.
 
 ### Step 06 · 2026-11-26
 
-[SnowSettlement](../../src/game/world/snow_settlement.hpp) owns volume in
+[SnowSettlement](../../src/game/world/weather/snow_settlement.hpp) owns volume in
 cubic centimetres per one-square-metre footprint column. A column fills the
 surface-connected free space above its support; the capacity curve comes from
 the actual convex facets through the new
-[CellGeometry](../../src/game/world/tile_piece.hpp) queries
+[CellGeometry](../../src/game/world/voxels/tile_piece.hpp) queries
 (`freeVolumeBelow`, `lowestUpwardSupport`, `lowestOpening`). Deposited volume
 enters the column under its lowest upward support. Adjacent columns exchange
 volume over the lowest shared boundary opening: when the combined volume
@@ -680,7 +680,7 @@ weather input and unloaded history.
 
 ### Step 07 · 2026-11-26
 
-[SnowCover](../../src/game/world/snow_cover.hpp) projects the settled
+[SnowCover](../../src/game/world/weather/snow_cover.hpp) projects the settled
 columns onto the actual free space of each cell. It subtracts the cell's
 convex solids from the horizontal interval between the column's support and
 its measured level, producing one environmental solid with disjoint convex
@@ -781,13 +781,13 @@ chalk material with the dedicated snow albedo and normal textures.
 
 ### Step 08 · 2026-11-26
 
-[WorldCalendar](../../src/game/world/world_calendar.hpp) derives the display
+[WorldCalendar](../../src/game/world/climate/world_calendar.hpp) derives the display
 date from the saved fractional `worldDays`. Elapsed day zero is day 1 of month
 1 of year 1; months have 30 days and years 12 months. Day 29 is D30/M1, day 30
 rolls to D1/M2, day 359 is D30/M12 and day 360 starts D1/M1/Y2. The annual
 curve uses the fractional day, so month and year boundaries have no step.
 
-[WorldClimate](../../src/game/world/world_climate.hpp) treats the generated
+[WorldClimate](../../src/game/world/climate/world_climate.hpp) treats the generated
 `Region::temperature_c` as the region's annual mean at its own surface height;
 it already includes the generator's altitude cooling. The seasonal curve is a
 cosine over the 360-day year with a maximum amplitude of 18 °C at the poles
@@ -836,7 +836,7 @@ seasonal climate does not remesh terrain.
 
 ### Step 09 · 2026-11-26
 
-[WorldWeather](../../src/game/world/world_weather.hpp) samples cloud cover,
+[WorldWeather](../../src/game/world/weather/world_weather.hpp) samples cloud cover,
 precipitation, the weather temperature offset and surface wind from the master
 seed, a model version, world position and `WorldClock` days. The field is a sum
 of long plane waves whose X frequencies are multiples of the world's wrap
@@ -1012,7 +1012,7 @@ accepted Playcheck C on 2026-11-26.
 
 ### Step 10 · 2026-11-26
 
-[Precipitation](../../src/game/world/precipitation.hpp) traces downward to
+[Precipitation](../../src/game/world/hydrology/precipitation.hpp) traces downward to
 the first intercepting solid. The sky heightmap skips the known overhead
 air. Ready slabs also contribute any solids above that bound, including
 zero-opacity pieces and fresh edits. Saved edit slabs can conservatively
@@ -1102,7 +1102,7 @@ step, and the handoff schedules no maintainer playcheck until step 11.
 
 ### Step 11 · 2026-11-26
 
-[Dated weather summaries](../../src/game/world/weather_history.hpp) sample
+[Dated weather summaries](../../src/game/world/weather/weather_history.hpp) sample
 the seeded regional field at the centre of each 16 × 16 m cell and each
 30-game-minute interval. The results carry the weather model and simulation
 versions, physical rate, temperature and presentation fields. A bounded
@@ -1868,10 +1868,10 @@ saved numeric block IDs. `assets/data/items/thermal.json` defines the movable
 debug heater and cooler. The schema, units and ranges are documented in
 [`docs/modding/temperature.md`](../../docs/modding/temperature.md).
 
-`world/thermal_sources.hpp` indexes block and item sources in 32-tile
-buckets with X wrapping. `world/thermal_source_tracker.hpp` scans chunks when
+`world/climate/thermal_sources.hpp` indexes block and item sources in 32-tile
+buckets with X wrapping. `world/climate/thermal_source_tracker.hpp` scans chunks when
 they become ready, reconciles one tile on `WorldEditor::blockChanged`, and
-removes a chunk's sources on unload. `world/local_temperature.hpp` combines
+removes a chunk's sources on unload. `world/climate/local_temperature.hpp` combines
 the dated outdoor weather sample with nearby sources, adds overlapping
 sources linearly, and attenuates each path by the length of solid material it
 crosses. The V1 barrier is an exponential e-folding length of 5 cm, so a wall
@@ -1939,7 +1939,7 @@ anti-windup limit. Fixed sources keep their step 15 open-loop offset. The
 schema and effective constants are documented in
 [`docs/modding/temperature.md`](../../docs/modding/temperature.md).
 
-`world/room_air.hpp` detects connected indoor air in a bounded window around
+`world/climate/room_air.hpp` detects connected indoor air in a bounded window around
 the camera. A cell belongs to a room when it is non-solid and has a solid
 ceiling within twelve metres. Outdoor, liquid and unloaded faces become
 leakage; solid faces exchange heat with one finite wall store. A flood fill
@@ -1953,7 +1953,7 @@ insulated ground baseline. Thermostat commands are recalculated at every
 substep, so an accelerated clock cannot leave a step wide enough to make the
 controller oscillate.
 
-`world/local_temperature.hpp` gained a room provider. Inside a connected room
+`world/climate/local_temperature.hpp` gained a room provider. Inside a connected room
 the query returns the simulated room air instead of outdoor plus detailed
 sources, so a source is not counted twice. The tile panel shows room air,
 wall and ground temperature, air volume, wall and leak faces, the bounded
@@ -2126,7 +2126,7 @@ off. Step 17 follows below.
 
 ### Step 17 · 2026-11-27
 
-[FluidCell](../../src/game/world/fluid_cell.hpp) derives sub-cell water
+[FluidCell](../../src/game/world/hydrology/fluid_cell.hpp) derives sub-cell water
 capacity from the same `CellGeometry` used by meshing, collision and picking.
 A profile stores cumulative free volume in 64 height samples, the lowest
 full-width horizontal solid (the sealed ceiling of the bottom free run), and
@@ -2208,7 +2208,7 @@ cases remain green, including the unchanged full-cube river barrier.
 
 ### Step 18 · 2026-11-27
 
-[Reservoirs](../../src/game/world/reservoirs.hpp) now owns the water phase
+[Reservoirs](../../src/game/world/hydrology/reservoirs.hpp) now owns the water phase
 ledger beside the liquid it changes. A `PhaseKey` identifies a standing body
 or one local cell. Each `PhaseState` stores frozen water equivalent in the
 same 255-per-cubic-metre units as liquid, signed residual phase progress and
@@ -2298,7 +2298,7 @@ sandbox. Acceptance ran headlessly; step 18 schedules no maintainer playcheck.
 
 ### Step 19 · 2026-11-27
 
-[Surface ice](../../src/game/world/surface_ice.hpp) is a per-water-column
+[Surface ice](../../src/game/world/hydrology/surface_ice.hpp) is a per-water-column
 phase layer. `Reservoirs` gained `SurfaceIceState`: the liquid owner (body,
 reach or local cell), the top water cell, frozen water equivalent, signed
 sub-stage progress, the captured mean waterline, visible thickness, stage,

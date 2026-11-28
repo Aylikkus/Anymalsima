@@ -6,10 +6,10 @@
 #include <memory>
 #include <vector>
 
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "items/flora.hpp"
-#include "soil_generator.hpp"
+#include "world/generation/soil_generator.hpp"
 
 // One plant (docs/handoff/flora.md, section 4). Plants are not blocks: they
 // live in a per-chunk FloraLayer owned by ChunkManager, in the chunk of

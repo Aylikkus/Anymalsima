@@ -6,11 +6,11 @@
 #include <cstdint>
 #include <limits>
 
-#include "consts.hpp"
+#include "world/consts.hpp"
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
 #include "items/soil.hpp"
-#include "region.hpp"
+#include "world/generation/region.hpp"
 
 // An immutable, resolved profile. Safe to copy into generation jobs; no asset
 // pointers or mutable random engines are accessed by column workers.

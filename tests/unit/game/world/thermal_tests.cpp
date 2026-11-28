@@ -3,13 +3,13 @@
 
 #include "items/thermal_item.hpp"
 #include "test.hpp"
-#include "world/local_temperature.hpp"
+#include "world/climate/local_temperature.hpp"
 #include "world/save/save_catalog.hpp"
-#include "world/thermal_source_tracker.hpp"
-#include "world/thermal_sources.hpp"
+#include "world/climate/thermal_source_tracker.hpp"
+#include "world/climate/thermal_sources.hpp"
 #include "world/world.hpp"
-#include "world/world_editor.hpp"
-#include "world/world_weather.hpp"
+#include "world/editing/world_editor.hpp"
+#include "world/weather/world_weather.hpp"
 #include "world_fixture.hpp"
 
 namespace {

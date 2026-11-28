@@ -1,8 +1,8 @@
 #include <array>
 
 #include "test.hpp"
-#include "world/chunk_mesher.hpp"
-#include "world/structure_voxels.hpp"
+#include "world/chunk/chunk_mesher.hpp"
+#include "world/structures/structure_voxels.hpp"
 #include "world_fixture.hpp"
 
 namespace {

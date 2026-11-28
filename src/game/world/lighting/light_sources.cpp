@@ -1,9 +1,9 @@
-#include "light_sources.hpp"
+#include "world/lighting/light_sources.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 uint8_t LightSource::frontFaces(const LightEmission& emission,
                                 const std::array<float, 3>& d) {

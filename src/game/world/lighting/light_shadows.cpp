@@ -1,4 +1,4 @@
-#include "light_shadows.hpp"
+#include "world/lighting/light_shadows.hpp"
 
 #include <bx/math.h>
 
@@ -7,9 +7,9 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 #include "render/render_views.hpp"
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 static_assert(std::all_of(std::begin(LightShadows::Budgets),
                           std::end(LightShadows::Budgets),

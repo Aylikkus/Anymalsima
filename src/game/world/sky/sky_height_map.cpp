@@ -1,13 +1,13 @@
-#include "sky_height_map.hpp"
+#include "world/sky/sky_height_map.hpp"
 
 #include <algorithm>
 #include <climits>
 #include <iostream>
 
-#include "light_volume.hpp"
-#include "sunlight_propagator.hpp"
-#include "surface_sampler.hpp"
-#include "world_editor.hpp"
+#include "world/lighting/light_volume.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
+#include "world/generation/surface_sampler.hpp"
+#include "world/editing/world_editor.hpp"
 
 namespace {
 // Builds in flight; each is a few milliseconds (an elder's column: one

@@ -1,4 +1,4 @@
-#include "location_generator.hpp"
+#include "world/generation/location_generator.hpp"
 
 const RegionLayer* LocationGenerator::layerAtDepth(
     const std::vector<RegionLayer>& layers, int depth_m) {

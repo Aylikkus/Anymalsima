@@ -1,4 +1,4 @@
-#include "snow_settlement.hpp"
+#include "world/weather/snow_settlement.hpp"
 
 #include <algorithm>
 #include <array>
@@ -10,8 +10,8 @@
 #include <tuple>
 #include <vector>
 
-#include "chunk.hpp"
-#include "weather_history.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/weather/weather_history.hpp"
 
 namespace snow {
 namespace {

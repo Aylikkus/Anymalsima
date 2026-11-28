@@ -1,10 +1,10 @@
-#include "terrain_edit_tracker.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
 
 #include <algorithm>
 #include <bitset>
 
-#include "generated_hydrology.hpp"
-#include "save/chunk_codec.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/chunk_codec.hpp"
 
 namespace {
 bool hasTileEdits(const Chunk& chunk) {

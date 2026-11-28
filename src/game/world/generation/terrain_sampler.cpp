@@ -1,12 +1,12 @@
-#include "terrain_sampler.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 #include <limits>
 
-#include "generated_hydrology.hpp"
-#include "ice_grave.hpp"
-#include "natural_shape.hpp"
-#include "polar_snow.hpp"
-#include "save/world_meta.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/generation/natural_shape.hpp"
+#include "world/weather/polar_snow.hpp"
+#include "world/save/world_meta.hpp"
 
 namespace {
 double smooth(double value) {

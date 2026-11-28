@@ -13,10 +13,10 @@
 #include <utility>
 #include <vector>
 
-#include "consts.hpp"
+#include "world/consts.hpp"
 #include "serialization/binary_stream.hpp"
-#include "tile_piece.hpp"
-#include "tile_pos.hpp"
+#include "world/voxels/tile_piece.hpp"
+#include "world/tile_pos.hpp"
 
 // Gravity settlement for deposited snow. Volumes are tracked per one-square-
 // metre footprint column and fill the surface-connected free space above the

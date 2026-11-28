@@ -1,4 +1,4 @@
-#include "world_editor.hpp"
+#include "world/editing/world_editor.hpp"
 
 #include <algorithm>
 #include <unordered_map>

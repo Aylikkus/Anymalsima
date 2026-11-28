@@ -2,7 +2,7 @@
 
 #include "items/block.hpp"
 #include "test.hpp"
-#include "world/block_light_propagator.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 
 namespace {
 bool near(float a, float b) { return std::abs(a - b) < 1e-4f; }

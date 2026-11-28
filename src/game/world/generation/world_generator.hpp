@@ -5,7 +5,7 @@
 
 #include "core/assets_api.hpp"
 #include "items/rock.hpp"
-#include "world.hpp"
+#include "world/world.hpp"
 
 class WorldGenerator {
    public:

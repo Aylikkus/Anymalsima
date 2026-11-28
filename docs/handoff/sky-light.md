@@ -89,7 +89,7 @@ through generated slabs; it is read from the heightmap.
 
 ## The sky heightmap
 
-Per tile column (`sky::Column`, `world/sky_column.hpp`):
+Per tile column (`sky::Column`, `world/sky/sky_column.hpp`):
 
 - `opaque` is the highest tile that blocks overhead light across the
   full footprint. It retains the profile when that tile is shaped.
@@ -168,7 +168,7 @@ sky light is 0. Code must not assume one Y range starting at 0.
 | Plant growth (`flora_simulation`) | `directSky(x, y, z)`: attenuated overhead light | Germination and catch-up need at least 10. Cover regrowth needs 15. |
 | `LightQuery` sky part | Published voxel light or heightmap estimate, scaled by daylight | The sky API is available for the planned `LightQuery` |
 
-`SkyHeightMap` (`world/sky_height_map.hpp`) owns the maps and exposes
+`SkyHeightMap` (`world/sky/sky_height_map.hpp`) owns the maps and exposes
 `top(x, z)`, `directSky(x, y, z)` and `skyAt(x, y, z)`. Gameplay reads
 sky light through this service.
 
@@ -195,7 +195,7 @@ everywhere.
 
 ### Step 1: heightmap service (done 2026-11-19)
 
-- `world/sky_column.{hpp,cpp}` (pure, headless test library): `sky::Column`,
+- `world/sky/sky_column.{hpp,cpp}` (pure, headless test library): `sky::Column`,
   `sky::scanColumn`, `sky::Tile`, `sky::build`, `sky::Overrides`.
 - `treeWoodTops` (`tree_rasterizer.{hpp,cpp}`) and
   `structure_voxels::Source::skyTops` (default plus the tree override in
@@ -204,7 +204,7 @@ everywhere.
   registered column, prepared on demand), `woodDay()`, and the signals
   `columnStructuresChanged` (a column's structure sources changed) and
   `columnReleased` (its last chunk was unregistered).
-- `SkyHeightMap` (`world/sky_height_map.{hpp,cpp}`), main thread:
+- `SkyHeightMap` (`world/sky/sky_height_map.{hpp,cpp}`), main thread:
   - `request(cx, cz)` keeps a chunk column built while it is registered.
     `GameplayState` requests every column with a ready chunk.
   - Builds run on the pool, nearest first, at most 4 at once. A column waits

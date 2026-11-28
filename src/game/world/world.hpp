@@ -5,10 +5,10 @@
 
 #include "core/assets_api.hpp"
 #include "core/geometry.hpp"
-#include "enums.hpp"
-#include "region.hpp"
+#include "world/enums.hpp"
+#include "world/generation/region.hpp"
 #include "render/vertex.hpp"
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 class GeneratedHydrology;
 class Reservoirs;

@@ -3,14 +3,14 @@
 
 #include "test.hpp"
 #include "test_assets.hpp"
-#include "world/location_manager.hpp"
+#include "world/chunk/location_manager.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/structures_codec.hpp"
 #include "world/save/terrain_edits_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/sky_height_map.hpp"
-#include "world/surface_sampler.hpp"
-#include "world/terrain_edit_tracker.hpp"
+#include "world/sky/sky_height_map.hpp"
+#include "world/generation/surface_sampler.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
 
 namespace {
 using Tile3 = std::tuple<int, int, int>;

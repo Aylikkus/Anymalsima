@@ -3,7 +3,7 @@
 #include <array>
 #include <cstdint>
 
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 #include "core/assets_api.hpp"
 
 // Material and liquid opacity on the 0-15 scale. Profile-aware crossings

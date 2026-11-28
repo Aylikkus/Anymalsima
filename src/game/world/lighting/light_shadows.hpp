@@ -6,12 +6,12 @@
 #include <string>
 #include <vector>
 
-#include "light_shadow_math.hpp"
-#include "light_sources.hpp"
+#include "world/lighting/light_shadow_math.hpp"
+#include "world/lighting/light_sources.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
 #include "render/renderer_api.hpp"
-#include "tile_box.hpp"
+#include "world/voxels/tile_box.hpp"
 
 // Cube shadow maps of the most important far lights (LightEmission::isFar),
 // so walls, boxes and mountains stop their light. Main thread only.

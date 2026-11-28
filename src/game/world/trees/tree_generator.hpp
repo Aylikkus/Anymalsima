@@ -4,15 +4,15 @@
 #include <memory>
 #include <vector>
 
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
-#include "flora_generator.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/flora/flora_generator.hpp"
 #include "items/block.hpp"
 #include "items/tree.hpp"
-#include "terrain_sampler.hpp"
-#include "tree_overrides.hpp"
-#include "tree_rasterizer.hpp"
-#include "tree_skeleton.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/trees/tree_overrides.hpp"
+#include "world/trees/tree_rasterizer.hpp"
+#include "world/trees/tree_skeleton.hpp"
 
 // Where trees grow (docs/handoff/trees.md, "Placement and generation").
 // Every tree is placed and built by the job of the region holding its

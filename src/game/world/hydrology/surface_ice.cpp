@@ -1,16 +1,16 @@
-#include "surface_ice.hpp"
+#include "world/hydrology/surface_ice.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <tuple>
 #include <unordered_map>
 
-#include "fluid_cell.hpp"
-#include "generated_hydrology.hpp"
-#include "terrain_sampler.hpp"
-#include "world.hpp"
-#include "world_calendar.hpp"
-#include "world_climate.hpp"
+#include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/world.hpp"
+#include "world/climate/world_calendar.hpp"
+#include "world/climate/world_climate.hpp"
 
 namespace surface_ice {
 namespace {

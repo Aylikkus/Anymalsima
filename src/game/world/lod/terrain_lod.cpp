@@ -1,4 +1,4 @@
-#include "terrain_lod.hpp"
+#include "world/lod/terrain_lod.hpp"
 
 #include <algorithm>
 #include <bit>

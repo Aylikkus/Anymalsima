@@ -3,7 +3,7 @@
 #include <cmath>
 #include <cstdint>
 
-#include "consts.hpp"
+#include "world/consts.hpp"
 
 // The world wraps on both horizontal axes. Tile (x, z) and
 // (x + periodX, z + periodZ) are the same column. Stored coordinates

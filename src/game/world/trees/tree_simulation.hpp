@@ -5,8 +5,8 @@
 #include <string>
 #include <unordered_map>
 
-#include "chunk_manager.hpp"
-#include "world_editor.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/editing/world_editor.hpp"
 
 // Trees during play (docs/handoff/trees.md, steps 5 and 6). Main thread.
 //

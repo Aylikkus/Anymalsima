@@ -8,9 +8,9 @@
 #include <span>
 #include <vector>
 
-#include "chunk_coord.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "render/frustrum.hpp"
-#include "surface_sampler.hpp"
+#include "world/generation/surface_sampler.hpp"
 
 namespace TerrainLod {
 inline constexpr int Cells = 32;

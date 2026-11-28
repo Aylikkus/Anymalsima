@@ -4,8 +4,8 @@
 #include "world/consts.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/sky_codec.hpp"
-#include "world/sky_column.hpp"
-#include "world/structure_overrides.hpp"
+#include "world/sky/sky_column.hpp"
+#include "world/structures/structure_overrides.hpp"
 
 // Sky heightmap columns (docs/handoff/sky-light.md).
 

@@ -1,4 +1,4 @@
-#include "chunk_mesher.hpp"
+#include "world/chunk/chunk_mesher.hpp"
 
 #include <cmath>
 #include <span>
@@ -6,7 +6,7 @@
 
 #include "items/block.hpp"
 #include "items/material.hpp"
-#include "structure_voxels.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 PieceProvenance ChunkMeshSnapshot::legacyOrigin(
     uint16_t index, ShapedTile cell, const structure_voxels::Slab* structures,

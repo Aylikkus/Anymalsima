@@ -1,7 +1,7 @@
 #pragma once
 
 #include "serialization/section_container.hpp"
-#include "world/tree_overrides.hpp"
+#include "world/trees/tree_overrides.hpp"
 
 // World-level tree overrides (trees.dat), a SectionContainer:
 //   "TREE" v1: u32 count, then per record (sorted by key):

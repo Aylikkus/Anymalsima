@@ -1,14 +1,14 @@
-#include "world_generator.hpp"
+#include "world/generation/world_generator.hpp"
 
 #include <iostream>
 
 #include "core/geometry.hpp"
-#include "generated_hydrology.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "generation/perlin_noise.hpp"
-#include "height_profile.hpp"
-#include "ice_grave.hpp"
-#include "layers_generator.hpp"
-#include "save/world_meta.hpp"
+#include "world/generation/height_profile.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/generation/layers_generator.hpp"
+#include "world/save/world_meta.hpp"
 #include "serialization/data_storage_api.hpp"
 
 World WorldGenerator::generate(const WorldGenSettings &settings,

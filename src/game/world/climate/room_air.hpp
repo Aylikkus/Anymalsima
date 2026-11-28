@@ -7,10 +7,10 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_manager.hpp"
+#include "world/chunk/chunk_manager.hpp"
 #include "core/signal.hpp"
-#include "local_temperature.hpp"
-#include "tile_pos.hpp"
+#include "world/climate/local_temperature.hpp"
+#include "world/tile_pos.hpp"
 
 class World;
 class ChunkManager;

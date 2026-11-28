@@ -2,7 +2,7 @@
 
 #include "flora_assets.hpp"
 #include "items/flora_validation.hpp"
-#include "world/ground_cover_generator.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 
 namespace {
 Json coverJson(const std::string& name = "ground_covers.meadow") {

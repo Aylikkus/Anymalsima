@@ -17,14 +17,14 @@
 
 #include "flora_assets.hpp"
 #include "test_assets.hpp"
-#include "world/chunk_manager.hpp"
-#include "world/sky_occlusion_map.hpp"
-#include "world/structure_voxels.hpp"
-#include "world/sunlight_propagator.hpp"
-#include "world/tree_foliage_builder.hpp"
-#include "world/tree_simulation.hpp"
-#include "world/tree_wood_lod.hpp"
-#include "world/world_editor.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/sky/sky_occlusion_map.hpp"
+#include "world/structures/structure_voxels.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
+#include "world/trees/tree_foliage_builder.hpp"
+#include "world/trees/tree_simulation.hpp"
+#include "world/trees/tree_wood_lod.hpp"
+#include "world/editing/world_editor.hpp"
 
 namespace {
 using Clock = std::chrono::steady_clock;

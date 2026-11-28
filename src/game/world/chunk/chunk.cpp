@@ -1,4 +1,4 @@
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 
 const Chunk::PieceEntry* Chunk::pieceEntry(uint16_t index) const {
     if (!pieces) return nullptr;

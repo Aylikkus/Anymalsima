@@ -1,15 +1,15 @@
-#include "chunk_manager.hpp"
+#include "world/chunk/chunk_manager.hpp"
 
 #include <climits>
 #include <iostream>
 
-#include "generated_hydrology.hpp"
-#include "ground_cover_climate.hpp"
-#include "save/chunk_codec.hpp"
-#include "save/flora_codec.hpp"
-#include "terrain_edits.hpp"
-#include "world_clock.hpp"
-#include "world_editor.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/ground_cover_climate.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/save/flora_codec.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/world_editor.hpp"
 
 namespace {
 constexpr int DamSpillRadius = 40;

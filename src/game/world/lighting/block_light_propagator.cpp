@@ -1,11 +1,11 @@
-#include "block_light_propagator.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
 #include <limits>
 
-#include "light_volume.hpp"
+#include "world/lighting/light_volume.hpp"
 
 namespace {
 constexpr int R = BlockLightPropagator::Range;

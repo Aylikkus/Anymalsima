@@ -6,10 +6,10 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_manager.hpp"
-#include "consts.hpp"
-#include "save/region_store.hpp"
-#include "world.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/consts.hpp"
+#include "world/save/region_store.hpp"
+#include "world/world.hpp"
 
 // Decides which regions are resident and where their chunks come from.
 // With a RegionStore, regions saved on disk are decoded from their files and

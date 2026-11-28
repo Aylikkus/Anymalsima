@@ -4,9 +4,9 @@
 
 #include "lod_scene.hpp"
 #include "test_assets.hpp"
-#include "world/generated_hydrology.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/terrain_lod.hpp"
+#include "world/lod/terrain_lod.hpp"
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--river") {

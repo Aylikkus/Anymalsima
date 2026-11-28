@@ -6,9 +6,9 @@
 #include <vector>
 
 #include "core/geometry.hpp"
-#include "enums.hpp"
+#include "world/enums.hpp"
 #include "items/rock.hpp"
-#include "world_entity.hpp"
+#include "world/world_entity.hpp"
 
 struct RiverInfo {
     RiverFlowDirection flow = RiverFlowDirection::NO;

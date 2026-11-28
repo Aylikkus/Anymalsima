@@ -4,11 +4,11 @@
 #include <mutex>
 #include <unordered_map>
 
-#include "layers_generator.hpp"
-#include "polar_snow.hpp"
-#include "reservoirs.hpp"
-#include "terrain_edits.hpp"
-#include "terrain_sampler.hpp"
+#include "world/generation/layers_generator.hpp"
+#include "world/weather/polar_snow.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 // Ground cover of a distant column, as stored in TerrainLod::Mesh::covers:
 // overlay layer + 1 (0 = none), density 0-255, tint RGB565 little endian.

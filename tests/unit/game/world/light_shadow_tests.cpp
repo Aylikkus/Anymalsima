@@ -2,8 +2,8 @@
 #include <random>
 
 #include "test.hpp"
-#include "world/light_shadow_math.hpp"
-#include "world/lod_light_map.hpp"
+#include "world/lighting/light_shadow_math.hpp"
+#include "world/lighting/lod_light_map.hpp"
 
 TEST(shadow_face_mapping) {
     std::mt19937 rng(7);

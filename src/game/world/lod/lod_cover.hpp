@@ -4,7 +4,7 @@
 #include <set>
 #include <vector>
 
-#include "terrain_lod.hpp"
+#include "world/lod/terrain_lod.hpp"
 
 namespace TerrainLod {
 // Chooses which cached patches to draw so that every in-view part of a root

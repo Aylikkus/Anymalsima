@@ -5,10 +5,10 @@
 #include <memory>
 #include <vector>
 
-#include "chunk.hpp"
+#include "world/chunk/chunk.hpp"
 #include "core/assets_api.hpp"
-#include "flora.hpp"
-#include "terrain_sampler.hpp"
+#include "world/flora/flora.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 // Resolved species rules (docs/handoff/flora.md, sections 3 and 4).
 // Immutable and free of asset pointers, so generation jobs share it.

@@ -7,8 +7,8 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_manager.hpp"
-#include "sky_column.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/sky/sky_column.hpp"
 
 class SkyHeightMap;
 

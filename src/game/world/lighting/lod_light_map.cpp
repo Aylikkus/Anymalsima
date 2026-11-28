@@ -1,9 +1,9 @@
-#include "lod_light_map.hpp"
+#include "world/lighting/lod_light_map.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 bool LodLightMap::stale(double eyeX, double eyeZ,
                         uint64_t registryVersion) const {

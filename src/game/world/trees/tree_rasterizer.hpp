@@ -3,8 +3,8 @@
 #include <cstdint>
 #include <vector>
 
-#include "tile_box.hpp"
-#include "tree_skeleton.hpp"
+#include "world/voxels/tile_box.hpp"
+#include "world/trees/tree_skeleton.hpp"
 
 // Turns a tree skeleton into wood tiles (docs/handoff/trees.md). A tile is
 // wood when its centre lies within a segment part at least TreeVoxelRadius

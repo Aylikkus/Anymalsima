@@ -1,15 +1,15 @@
-#include "tree_generator.hpp"
+#include "world/trees/tree_generator.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_map>
 
-#include "generated_hydrology.hpp"
-#include "ground_cover_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 #include "items/rock.hpp"
 #include "items/soil.hpp"
-#include "tree_wood_lod.hpp"
+#include "world/trees/tree_wood_lod.hpp"
 
 namespace {
 constexpr double Area = 100.0;  // m² of density_per_100m2

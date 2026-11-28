@@ -8,14 +8,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "camera_work_queue.hpp"
-#include "chunk_manager.hpp"
+#include "world/chunk/camera_work_queue.hpp"
+#include "world/chunk/chunk_manager.hpp"
 #include "core/signal.hpp"
-#include "polar_snow.hpp"
-#include "sky_column.hpp"
-#include "sky_occlusion_map.hpp"
-#include "structure_voxels.hpp"
-#include "terrain_edits.hpp"
+#include "world/weather/polar_snow.hpp"
+#include "world/sky/sky_column.hpp"
+#include "world/sky/sky_occlusion_map.hpp"
+#include "world/structures/structure_voxels.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 class WorldEditor;
 class SunLightPropagator;

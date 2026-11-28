@@ -5,8 +5,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "tree_rasterizer.hpp"
-#include "tree_skeleton.hpp"
+#include "world/trees/tree_rasterizer.hpp"
+#include "world/trees/tree_skeleton.hpp"
 
 // Trees that differ from generation (docs/handoff/trees.md, "Tree state and
 // persistence"): cuts made to generated trees, generated trees that died

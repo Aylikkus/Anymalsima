@@ -5,10 +5,10 @@
 #include <unordered_map>
 #include <vector>
 
-#include "block_light_propagator.hpp"
-#include "camera_work_queue.hpp"
-#include "chunk_manager.hpp"
-#include "light_volume.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/chunk/camera_work_queue.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/light_volume.hpp"
 
 class SunLightPropagator;
 

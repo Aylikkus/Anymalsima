@@ -1,7 +1,7 @@
 #pragma once
 
 #include "serialization/binary_stream.hpp"
-#include "world/flora.hpp"
+#include "world/flora/flora.hpp"
 
 // Per-chunk plant list, stored in the region file section "FLOR"
 // (region_file.hpp) under the chunk's local index.

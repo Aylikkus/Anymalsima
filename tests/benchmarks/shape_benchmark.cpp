@@ -21,11 +21,11 @@
 
 #include "lod_scene.hpp"
 #include "test_assets.hpp"
-#include "world/chunk_mesher.hpp"
-#include "world/location_generator.hpp"
+#include "world/chunk/chunk_mesher.hpp"
+#include "world/generation/location_generator.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/terrain_sampler.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 namespace {
 

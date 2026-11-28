@@ -1,4 +1,4 @@
-#include "light_volume_manager.hpp"
+#include "world/lighting/light_volume_manager.hpp"
 
 #include <iostream>
 
@@ -6,7 +6,7 @@
 #include <cstring>
 #include <stdexcept>
 
-#include "sunlight_propagator.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
 
 namespace {
 // Generous idle windows: re-acquiring a slot rebuilds it synchronously, so

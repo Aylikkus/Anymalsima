@@ -1,11 +1,11 @@
 #include <cmath>
 
 #include "test.hpp"
-#include "world/weather_history.hpp"
-#include "world/weather_presentation.hpp"
+#include "world/weather/weather_history.hpp"
+#include "world/weather/weather_presentation.hpp"
 #include "world/world.hpp"
-#include "world/world_climate.hpp"
-#include "world/world_weather.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/weather/world_weather.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {

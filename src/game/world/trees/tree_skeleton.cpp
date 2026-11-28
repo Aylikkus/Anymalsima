@@ -1,4 +1,4 @@
-#include "tree_skeleton.hpp"
+#include "world/trees/tree_skeleton.hpp"
 
 #include <algorithm>
 #include <numbers>

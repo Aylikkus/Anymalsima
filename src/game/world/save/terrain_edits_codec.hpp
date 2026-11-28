@@ -1,7 +1,7 @@
 #pragma once
 
 #include "serialization/section_container.hpp"
-#include "world/terrain_edits.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 // World-level terrain edit index (terrain_edits.dat), a SectionContainer:
 //   "EDIT" v1: u32 count, then per edited chunk column

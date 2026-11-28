@@ -1,12 +1,12 @@
-#include "region_file.hpp"
+#include "world/save/region_file.hpp"
 
 #include <algorithm>
 #include <string>
 #include <unordered_map>
 
-#include "chunk_codec.hpp"
-#include "flora_codec.hpp"
-#include "world/structure_voxels.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/save/flora_codec.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 uint16_t RegionData::localIndex(const ChunkCoord& coord) {
     return uint16_t(coord.y * Columns +

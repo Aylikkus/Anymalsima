@@ -1,4 +1,4 @@
-#include "sky_occlusion_map.hpp"
+#include "world/sky/sky_occlusion_map.hpp"
 
 #include <algorithm>
 #include <bit>

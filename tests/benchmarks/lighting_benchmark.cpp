@@ -4,8 +4,8 @@
 #include <string>
 
 #include "test_assets.hpp"
-#include "world/block_light_propagator.hpp"
-#include "world/sunlight_propagator.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
 
 int main(int argc, char** argv) {
     try {

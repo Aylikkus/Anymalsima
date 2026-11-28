@@ -11,9 +11,9 @@
 #include <utility>
 #include <vector>
 
-#include "chunk_coord.hpp"
-#include "tile.hpp"
-#include "tile_piece.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/tile.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 struct RootVoxel {
     uint64_t owner;

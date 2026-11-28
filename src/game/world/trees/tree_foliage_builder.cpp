@@ -1,4 +1,4 @@
-#include "tree_foliage_builder.hpp"
+#include "world/trees/tree_foliage_builder.hpp"
 
 #include <algorithm>
 #include <cmath>

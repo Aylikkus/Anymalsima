@@ -5,11 +5,11 @@
 #include <cstdint>
 #include <optional>
 
-#include "ice_grave.hpp"
-#include "region.hpp"
-#include "world.hpp"
-#include "world_calendar.hpp"
-#include "world_wrap.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/generation/region.hpp"
+#include "world/world.hpp"
+#include "world/climate/world_calendar.hpp"
+#include "world/world_wrap.hpp"
 
 // Regional climate for weather, snow and ice (docs/handoff/weather.md, step
 // 08). The generated Region::temperature_c is treated as the annual mean at

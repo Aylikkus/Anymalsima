@@ -1,12 +1,12 @@
-#include "local_temperature.hpp"
+#include "world/climate/local_temperature.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "chunk.hpp"
-#include "chunk_manager.hpp"
-#include "world_weather.hpp"
-#include "world_wrap.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/weather/world_weather.hpp"
+#include "world/world_wrap.hpp"
 
 namespace thermal {
 namespace {

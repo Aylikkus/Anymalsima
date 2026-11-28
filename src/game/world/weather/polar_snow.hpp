@@ -2,13 +2,13 @@
 
 #include <vector>
 
-#include "chunk.hpp"
-#include "ice_grave.hpp"
-#include "save/world_meta.hpp"
-#include "snow_settlement.hpp"
-#include "soil_generator.hpp"
-#include "terrain_sampler.hpp"
-#include "world_climate.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/save/world_meta.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/generation/soil_generator.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/climate/world_climate.hpp"
 
 namespace snow::polar {
 

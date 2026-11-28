@@ -2,7 +2,7 @@
 #include <cstdint>
 
 #include "items/block.hpp"
-#include "tile_shape.hpp"
+#include "world/voxels/tile_shape.hpp"
 
 enum class LiquidType : uint8_t {
     None = 0,

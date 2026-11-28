@@ -1,4 +1,4 @@
-#include "structure_overrides.hpp"
+#include "world/structures/structure_overrides.hpp"
 
 #include <algorithm>
 #include <stdexcept>

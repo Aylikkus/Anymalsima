@@ -3,9 +3,9 @@
 #include <array>
 #include <unordered_set>
 
-#include "chunk_manager.hpp"
+#include "world/chunk/chunk_manager.hpp"
 #include "items/block.hpp"
-#include "thermal_sources.hpp"
+#include "world/climate/thermal_sources.hpp"
 
 struct BlockChange;
 

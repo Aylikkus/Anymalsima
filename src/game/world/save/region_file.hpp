@@ -9,10 +9,10 @@
 
 #include "core/geometry.hpp"
 #include "serialization/section_container.hpp"
-#include "world/chunk.hpp"
-#include "world/chunk_coord.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "world/consts.hpp"
-#include "world/flora.hpp"
+#include "world/flora/flora.hpp"
 
 namespace structure_voxels {
 struct Slab;

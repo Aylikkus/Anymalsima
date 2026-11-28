@@ -11,10 +11,10 @@
 #include <utility>
 #include <vector>
 
-#include "chunk.hpp"
-#include "reservoirs.hpp"
-#include "tile_piece.hpp"
-#include "water_surface.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/voxels/tile_piece.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 class World;
 

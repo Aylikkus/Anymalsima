@@ -3,9 +3,9 @@
 #include <array>
 #include <cstdint>
 
-#include "block_light_propagator.hpp"
-#include "chunk_manager.hpp"
-#include "sky_height_map.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/sky/sky_height_map.hpp"
 
 // Near-field block light of foliage instances (FloraRenderer, TreeRenderer):
 // the 4-bit levels and the chroma of the voxel field, packed into one

@@ -1,10 +1,10 @@
-#include "flora_generator.hpp"
+#include "world/flora/flora_generator.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <unordered_map>
 
-#include "ground_cover_generator.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 #include "items/block.hpp"
 #include "items/ground_cover.hpp"
 

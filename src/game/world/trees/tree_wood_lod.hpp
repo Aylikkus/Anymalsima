@@ -3,8 +3,8 @@
 #include <functional>
 #include <memory>
 
-#include "structure_voxels.hpp"
-#include "tree_generator.hpp"
+#include "world/structures/structure_voxels.hpp"
+#include "world/trees/tree_generator.hpp"
 
 // Voxel wood of massive trees at distance (docs/handoff/trees.md, "Distant
 // trees"): a tree's living wood as a structure_voxels::Source, so

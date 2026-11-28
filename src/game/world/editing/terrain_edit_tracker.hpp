@@ -2,9 +2,9 @@
 
 #include <unordered_set>
 
-#include "chunk_manager.hpp"
-#include "terrain_edits.hpp"
-#include "world_editor.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/editing/world_editor.hpp"
 
 // Keeps TerrainEdits in sync with the voxel world, one chunk column at a
 // time. Sources:

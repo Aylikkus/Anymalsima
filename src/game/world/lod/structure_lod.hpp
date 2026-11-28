@@ -14,14 +14,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "chunk_mesher.hpp"
-#include "light_shadow_math.hpp"
+#include "world/chunk/chunk_mesher.hpp"
+#include "world/lighting/light_shadow_math.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
 #include "render/ui_context.hpp"
-#include "structure_voxels.hpp"
-#include "surface_sampler.hpp"
-#include "terrain_edits.hpp"
+#include "world/structures/structure_voxels.hpp"
+#include "world/generation/surface_sampler.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 // Voxel proxies for built structures at distance: one mesh per structure
 // slab (16x16x16) of every ColumnEdit in view. A structure is just its

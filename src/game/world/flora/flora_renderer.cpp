@@ -1,11 +1,11 @@
-#include "flora_renderer.hpp"
+#include "world/flora/flora_renderer.hpp"
 
 #include <chrono>
 #include <cmath>
 
-#include "flora_generator.hpp"
-#include "foliage_light.hpp"
-#include "ground_cover_climate.hpp"
+#include "world/flora/flora_generator.hpp"
+#include "world/flora/foliage_light.hpp"
+#include "world/generation/ground_cover_climate.hpp"
 #include "items/ground_cover.hpp"
 
 namespace {

@@ -1,4 +1,4 @@
-#include "tree_rasterizer.hpp"
+#include "world/trees/tree_rasterizer.hpp"
 
 #include <algorithm>
 #include <climits>

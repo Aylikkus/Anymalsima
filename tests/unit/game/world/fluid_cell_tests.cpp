@@ -1,7 +1,7 @@
 #include <cmath>
 
 #include "test.hpp"
-#include "world/fluid_cell.hpp"
+#include "world/hydrology/fluid_cell.hpp"
 
 namespace {
 using tile_geometry::CellGeometry;

@@ -3,11 +3,11 @@
 #include <map>
 #include <vector>
 
-#include "world/location_manager.hpp"
-#include "world/natural_shape.hpp"
+#include "world/chunk/location_manager.hpp"
+#include "world/generation/natural_shape.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/terrain_sampler.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world_fixture.hpp"
 
 namespace {

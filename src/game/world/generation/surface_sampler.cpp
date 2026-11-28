@@ -1,12 +1,12 @@
-#include "surface_sampler.hpp"
+#include "world/generation/surface_sampler.hpp"
 
-#include "fluid_cell.hpp"
-#include "generated_hydrology.hpp"
-#include "ground_cover_climate.hpp"
-#include "ice_grave.hpp"
+#include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/ground_cover_climate.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "items/ground_cover.hpp"
-#include "save/chunk_codec.hpp"
-#include "surface_ice.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/hydrology/surface_ice.hpp"
 
 const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const uint64_t key = regionKey(x, z);

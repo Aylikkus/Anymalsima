@@ -1,11 +1,11 @@
-#include "structure_voxels.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 #include <algorithm>
 #include <climits>
 #include <cmath>
 #include <stdexcept>
 
-#include "terrain_edits.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 namespace structure_voxels {
 

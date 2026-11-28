@@ -1,7 +1,7 @@
 #include <fstream>
 
 #include "items/soil_validation.hpp"
-#include "world/soil_generator.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world_fixture.hpp"
 
 namespace {

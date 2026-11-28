@@ -1,9 +1,9 @@
-#include "flora_simulation.hpp"
+#include "world/flora/flora_simulation.hpp"
 
 #include <algorithm>
 #include <cmath>
 
-#include "sky_height_map.hpp"
+#include "world/sky/sky_height_map.hpp"
 
 namespace {
 

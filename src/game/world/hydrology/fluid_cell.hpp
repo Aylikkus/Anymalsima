@@ -4,8 +4,8 @@
 #include <cstdint>
 #include <optional>
 
-#include "tile_piece.hpp"
-#include "tile_shape.hpp"
+#include "world/voxels/tile_piece.hpp"
+#include "world/voxels/tile_shape.hpp"
 
 // Water occupying a cell that also contains a partial solid. A cell profile
 // describes the free volume below a horizontal head, the sealed ceiling of the

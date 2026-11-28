@@ -10,7 +10,7 @@
 
 #include "core/signal.hpp"
 #include "items/thermal_emission.hpp"
-#include "tile_pos.hpp"
+#include "world/tile_pos.hpp"
 
 // A placed block or carried/dropped item that warms or cools nearby space.
 //

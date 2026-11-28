@@ -5,13 +5,13 @@
 #include <memory>
 #include <unordered_map>
 
-#include "chunk.hpp"
-#include "ground_cover_generator.hpp"
-#include "height_profile.hpp"
-#include "natural_shape.hpp"
-#include "soil_generator.hpp"
-#include "water_surface.hpp"
-#include "world.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/generation/ground_cover_generator.hpp"
+#include "world/generation/height_profile.hpp"
+#include "world/generation/natural_shape.hpp"
+#include "world/generation/soil_generator.hpp"
+#include "world/hydrology/water_surface.hpp"
+#include "world/world.hpp"
 
 namespace TerrainTuning {
 inline constexpr int RegionX = CHUNKS_PER_REGION * Chunk::SIZE_X;
@@ -111,7 +111,7 @@ struct TerrainNeighborhood {
     bool wrapsZ() const {
         return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
     }
-    // Continuous Ice Grave weight at a tile (see world/ice_grave.hpp). The
+    // Continuous Ice Grave weight at a tile (see world/generation/ice_grave.hpp). The
     // captured flags are enough; no live World is needed on workers.
     float iceGraveWeight(double x, double z) const;
     // X wraps around the world; Z wraps for new worlds and clamps to its edge

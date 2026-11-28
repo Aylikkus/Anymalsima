@@ -1,9 +1,9 @@
-#include "terrain_edits.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 #include <algorithm>
 
-#include "save/chunk_codec.hpp"
-#include "structure_voxels.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 namespace {
 using namespace structure_voxels;

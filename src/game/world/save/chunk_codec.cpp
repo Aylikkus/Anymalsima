@@ -1,8 +1,8 @@
-#include "chunk_codec.hpp"
+#include "world/save/chunk_codec.hpp"
 
 #include <unordered_map>
 
-#include "piece_codec.hpp"
+#include "world/save/piece_codec.hpp"
 #include "serialization/compression.hpp"
 
 namespace chunk_codec {

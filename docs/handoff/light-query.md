@@ -28,7 +28,7 @@ position?" for any place on the map, loaded or not. Examples:
   frame-delayed: gameplay must not depend on them.
 - Light is derived and only computed for **loaded** chunks. Unloaded areas
   have no light values at all.
-- `LightSourceRegistry` (`src/game/world/light_sources.hpp`) indexes **every**
+- `LightSourceRegistry` (`src/game/world/lighting/light_sources.hpp`) indexes **every**
   emissive tile, small and far, in 128-tile buckets: position, block id,
   `LightEmission` (radius, falloff, intensity, color, cone), direction and
   `openFaces` (`sealed()`). It is persisted in `light_sources.dat` and

@@ -1,13 +1,13 @@
-#include "save_catalog.hpp"
+#include "world/save/save_catalog.hpp"
 
 #include <algorithm>
 #include <iostream>
 
 #include "serialization/file_io.hpp"
-#include "trees_codec.hpp"
-#include "world/generated_hydrology.hpp"
-#include "world/snow_settlement.hpp"
-#include "world_map_codec.hpp"
+#include "world/save/trees_codec.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/save/world_map_codec.hpp"
 
 namespace save_catalog {
 namespace {

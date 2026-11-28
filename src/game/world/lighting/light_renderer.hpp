@@ -5,13 +5,13 @@
 #include <string>
 #include <vector>
 
-#include "light_shadows.hpp"
-#include "light_sources.hpp"
-#include "lod_light_map.hpp"
+#include "world/lighting/light_shadows.hpp"
+#include "world/lighting/light_sources.hpp"
+#include "world/lighting/lod_light_map.hpp"
 #include "render/render_target.hpp"
 #include "render/renderer_api.hpp"
-#include "sky_occlusion_map.hpp"
-#include "world_wrap.hpp"
+#include "world/sky/sky_occlusion_map.hpp"
+#include "world/world_wrap.hpp"
 
 // Main-thread GPU side of lights beyond the voxel near field:
 //   - far lights (LightEmission::isFar): the u_lights / u_light_info

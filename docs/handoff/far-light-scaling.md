@@ -15,7 +15,7 @@ within 512 tiles of each other, but the world holds a lot of them (around
 
 Far light = `LightEmission::isFar()` (radius > 15). Each frame:
 
-1. `visibleFarLights` (`src/game/world/light_sources.cpp`) scans **the whole
+1. `visibleFarLights` (`src/game/world/lighting/light_sources.cpp`) scans **the whole
    registry**, keeps unsealed far lights within the **view distance**
    (`camera.viewDistance`: 4096 / 6144 / 8192 for Low / Medium / High), and
    ranks them by `max(0, distance - radius)`: lights whose radius covers the
@@ -84,7 +84,7 @@ Far light = `LightEmission::isFar()` (radius > 15). Each frame:
 ## Related
 
 - Lighting overview: `src/game/AGENTS.md` (Lighting).
-- Shadow budgets and atlas: `src/game/world/light_shadows.hpp`.
+- Shadow budgets and atlas: `src/game/world/lighting/light_shadows.hpp`.
 - Gameplay light queries (separate, planned after day/night):
   `docs/handoff/light-query.md`.
 - Lore limits on great lights: `IDEA.md` ("Light, night, and great beacons").

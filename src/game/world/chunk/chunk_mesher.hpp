@@ -3,12 +3,12 @@
 #include <functional>
 #include <vector>
 
-#include "chunk.hpp"
-#include "chunk_coord.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "core/assets_api.hpp"
 #include "items/ground_cover.hpp"
 #include "render/vertex.hpp"
-#include "water_surface.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 namespace structure_voxels {
 struct Slab;

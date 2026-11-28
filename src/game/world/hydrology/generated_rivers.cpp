@@ -5,8 +5,8 @@
 #include <numeric>
 #include <unordered_set>
 
-#include "generated_hydrology.hpp"
-#include "terrain_sampler.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/terrain_sampler.hpp"
 
 namespace {
 constexpr float BankWidth = 3;

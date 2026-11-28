@@ -1,4 +1,4 @@
-#include "tree_wood_lod.hpp"
+#include "world/trees/tree_wood_lod.hpp"
 
 #include <algorithm>
 #include <bit>
@@ -7,7 +7,7 @@
 #include <cstring>
 #include <mutex>
 
-#include "tree_rasterizer.hpp"
+#include "world/trees/tree_rasterizer.hpp"
 
 namespace tree_wood_lod {
 

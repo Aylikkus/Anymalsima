@@ -1,7 +1,7 @@
-#include "structures_codec.hpp"
+#include "world/save/structures_codec.hpp"
 
-#include "piece_codec.hpp"
-#include "trees_codec.hpp"
+#include "world/save/piece_codec.hpp"
+#include "world/save/trees_codec.hpp"
 
 namespace structures_codec {
 namespace {

@@ -4,13 +4,13 @@
 #include <memory>
 #include <vector>
 
-#include "light_sources_codec.hpp"
-#include "sky_codec.hpp"
-#include "structures_codec.hpp"
-#include "terrain_edits_codec.hpp"
-#include "thermal_sources_codec.hpp"
+#include "world/save/light_sources_codec.hpp"
+#include "world/save/sky_codec.hpp"
+#include "world/save/structures_codec.hpp"
+#include "world/save/terrain_edits_codec.hpp"
+#include "world/save/thermal_sources_codec.hpp"
 #include "world/world.hpp"
-#include "world_meta.hpp"
+#include "world/save/world_meta.hpp"
 
 // One world folder on disk.
 struct SaveSlot {

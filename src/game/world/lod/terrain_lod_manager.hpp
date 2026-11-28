@@ -7,13 +7,13 @@
 #include <set>
 #include <span>
 
-#include "chunk_manager.hpp"
-#include "detail_coverage.hpp"
-#include "light_shadows.hpp"
-#include "lod_cover.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lod/detail_coverage.hpp"
+#include "world/lighting/light_shadows.hpp"
+#include "world/lod/lod_cover.hpp"
 #include "render/render_target.hpp"
-#include "structure_lod.hpp"
-#include "terrain_edits.hpp"
+#include "world/lod/structure_lod.hpp"
+#include "world/editing/terrain_edits.hpp"
 
 class LightVolumeManager;
 

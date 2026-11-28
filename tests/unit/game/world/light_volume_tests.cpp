@@ -1,7 +1,7 @@
 #include <set>
 
-#include "world/light_volume.hpp"
-#include "world/voxel_light.hpp"
+#include "world/lighting/light_volume.hpp"
+#include "world/lighting/voxel_light.hpp"
 #include "world_fixture.hpp"
 
 namespace {

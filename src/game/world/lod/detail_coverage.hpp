@@ -4,9 +4,9 @@
 #include <map>
 #include <span>
 
-#include "chunk_coord.hpp"
-#include "terrain_lod.hpp"
-#include "world_wrap.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/lod/terrain_lod.hpp"
+#include "world/world_wrap.hpp"
 
 namespace TerrainLod {
 // Detailed chunks own their visibility after handover. Neither a new LOD

@@ -1,4 +1,4 @@
-#include "voxel_light.hpp"
+#include "world/lighting/voxel_light.hpp"
 
 #include <algorithm>
 #include <cmath>

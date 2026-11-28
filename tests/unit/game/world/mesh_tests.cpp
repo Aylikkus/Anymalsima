@@ -1,4 +1,4 @@
-#include "world/world_editor.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 namespace {

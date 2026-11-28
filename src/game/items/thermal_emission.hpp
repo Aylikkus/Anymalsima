@@ -10,7 +10,7 @@
 
 // Heat or cold emitted by a definition: blocks today, items and entities
 // later. The definition is data only; a placed or carried emitter becomes a
-// ThermalSource (world/thermal_sources.hpp) with a world position.
+// ThermalSource (world/climate/thermal_sources.hpp) with a world position.
 //
 // JSON (every field optional; a missing "thermal" object means no source):
 //   "thermal": {

@@ -4,7 +4,7 @@
 #include <map>
 #include <string>
 
-#include "structure_voxels.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 namespace structure_voxels {
 

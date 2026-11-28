@@ -10,14 +10,14 @@
 #include "gettext_wrapper.hpp"
 #include "main_menu_state.hpp"
 #include "render/frustrum.hpp"
-#include "world/day_night.hpp"
-#include "world/generated_hydrology.hpp"
-#include "world/ice_grave.hpp"
-#include "world/polar_snow.hpp"
-#include "world/precipitation.hpp"
-#include "world/world_calendar.hpp"
-#include "world/world_climate.hpp"
-#include "world/world_weather.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/weather/polar_snow.hpp"
+#include "world/hydrology/precipitation.hpp"
+#include "world/climate/world_calendar.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/weather/world_weather.hpp"
 
 namespace {
 

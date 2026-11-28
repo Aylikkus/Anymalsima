@@ -1,10 +1,10 @@
-#include "thermal_sources.hpp"
+#include "world/climate/thermal_sources.hpp"
 
 #include <algorithm>
 #include <cmath>
 #include <limits>
 
-#include "world_wrap.hpp"
+#include "world/world_wrap.hpp"
 
 namespace {
 uint64_t mix64(uint64_t value) {

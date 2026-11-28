@@ -4,11 +4,11 @@
 #include <cmath>
 #include <cstdint>
 
-#include "consts.hpp"
-#include "enums.hpp"
-#include "region.hpp"
-#include "world.hpp"
-#include "world_wrap.hpp"
+#include "world/consts.hpp"
+#include "world/enums.hpp"
+#include "world/generation/region.hpp"
+#include "world/world.hpp"
+#include "world/world_wrap.hpp"
 
 // The Ice Grave is the frozen regional feature of a wrapped world's poles.
 // A region qualifies from its own annual mean temperature, after

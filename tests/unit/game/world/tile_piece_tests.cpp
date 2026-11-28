@@ -4,7 +4,7 @@
 #include <span>
 
 #include "test.hpp"
-#include "world/tile_piece.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 using namespace tile_geometry;
 

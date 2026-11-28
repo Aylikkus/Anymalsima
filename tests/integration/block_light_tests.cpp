@@ -2,9 +2,9 @@
 #include <array>
 #include <cmath>
 
-#include "world/block_light_propagator.hpp"
-#include "world/light_sources.hpp"
-#include "world/world_editor.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/lighting/light_sources.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 namespace {

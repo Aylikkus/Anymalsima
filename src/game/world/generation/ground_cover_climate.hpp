@@ -5,10 +5,10 @@
 #include <cstdint>
 #include <utility>
 
-#include "chunk.hpp"
-#include "consts.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/consts.hpp"
 #include "items/flora_json.hpp"
-#include "world.hpp"
+#include "world/world.hpp"
 
 // Climate behind the ground-cover tint, shared by detailed chunks
 // (ChunkManager -> ChunkMesher) and distant terrain (SurfaceSampler), so

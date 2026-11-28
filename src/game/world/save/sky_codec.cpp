@@ -1,8 +1,8 @@
-#include "sky_codec.hpp"
+#include "world/save/sky_codec.hpp"
 
 #include <algorithm>
 
-#include "piece_codec.hpp"
+#include "world/save/piece_codec.hpp"
 #include "world/consts.hpp"
 
 namespace sky_codec {
