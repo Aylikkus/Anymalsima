@@ -29,6 +29,11 @@ class IAssets {
     virtual bgfx::TextureHandle getFoliageNormalArray() const {
         return BGFX_INVALID_HANDLE;
     }
+    // Optional shader program lookup that returns an invalid handle instead
+    // of throwing when a program is absent (feature-detected passes).
+    virtual bgfx::ProgramHandle findProgram(const std::string&) const {
+        return BGFX_INVALID_HANDLE;
+    }
 
     template <typename T>
     void registerDataType();

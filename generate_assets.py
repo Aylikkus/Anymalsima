@@ -18,8 +18,23 @@ AUDIO_EXT = {".flac", ".ogg", ".wav", ".mp3"}
 JSON_EXT = {".json"}
 VERT_SHADER_EXT = ".vert"
 FRAG_SHADER_EXT = ".frag"
+# Compute sources use .comp (VS Code treats .cs as C#); the binary suffix
+# stays .cs.bin for bgfx.
+COMPUTE_SHADER_EXT = ".comp"
 BIN_VERT_SHADER_EXT = ".vs.bin"
 BIN_FRAG_SHADER_EXT = ".fs.bin"
+BIN_COMPUTE_SHADER_EXT = ".cs.bin"
+
+def run_shaderc(args, file):
+    process = subprocess.run(args, capture_output=True)
+    if process.stdout:
+        print(process.stdout.decode())
+    if process.returncode != 0:
+        raise RuntimeError(
+            "shaderc failed for " + file + ":\n" + process.stderr.decode())
+    # The compiler can warn on stderr even when it succeeds.
+    if process.stderr:
+        print(process.stderr.decode())
 
 def compile_shaders():
     for root, _, files in os.walk(SHADERS_DIR):
@@ -28,34 +43,30 @@ def compile_shaders():
             rel = os.path.relpath(file, SHADERS_DIR) 
             basename = os.path.splitext(os.path.basename(rel))[0]
             ext = os.path.splitext(file)[1].lower()
-            if ext == VERT_SHADER_EXT:
-                process = subprocess.run(
-                    [
-                        SHADERC_PATH,
-                        "-f", file,
-                        "-o", os.path.join(ASSETS_DIR, "shaders", basename+BIN_VERT_SHADER_EXT),
-                        "--type", "v",
-                        "-p", "spirv",
-                        "--varyingdef", os.path.join(root, "varying.def.sc"),
-                        "-i", os.path.join("external", "bgfx.cmake-1.143-9241-532", "bgfx", "src"),
-                    ],
-                    capture_output=True,
-                )
-                print(process.stdout.decode())
-            if ext == FRAG_SHADER_EXT:
-                process = subprocess.run(
-                    [
-                        SHADERC_PATH,
-                        "-f", file,
-                        "-o", os.path.join(ASSETS_DIR, "shaders", basename+BIN_FRAG_SHADER_EXT),
-                        "--type", "f",
-                        "-p", "spirv",
-                        "--varyingdef", os.path.join(root, "varying.def.sc"),
-                        "-i", os.path.join("external", "bgfx.cmake-1.143-9241-532", "bgfx", "src"),
-                    ],
-                    capture_output=True,
-                )
-                print(process.stdout.decode())
+            include = os.path.join("external", "bgfx.cmake-1.143-9241-532",
+                                   "bgfx", "src")
+            stage = {
+                VERT_SHADER_EXT: ("v", BIN_VERT_SHADER_EXT),
+                FRAG_SHADER_EXT: ("f", BIN_FRAG_SHADER_EXT),
+                COMPUTE_SHADER_EXT: ("c", BIN_COMPUTE_SHADER_EXT),
+            }.get(ext)
+            if not stage:
+                continue
+            type_flag, binary_ext = stage
+            args = [
+                SHADERC_PATH,
+                "-f", file,
+                "-o", os.path.join(ASSETS_DIR, "shaders",
+                                   basename + binary_ext),
+                "--type", type_flag,
+                "-p", "spirv",
+                "-i", include,
+            ]
+            # Compute stages have no vertex/fragment interface.
+            if ext != COMPUTE_SHADER_EXT:
+                args += ["--varyingdef",
+                         os.path.join(root, "varying.def.sc")]
+            run_shaderc(args, file)
 
 
 def load_definitions():
@@ -79,6 +90,7 @@ def scan_assets():
     music = {}
     sounds = {}
     shaders = {}
+    compute = {}
     materials = {}
 
     for root, dirs, files in os.walk(ASSETS_DIR):
@@ -111,8 +123,11 @@ def scan_assets():
             elif sh_ext == BIN_VERT_SHADER_EXT or sh_ext == BIN_FRAG_SHADER_EXT:
                 sh_key = rel_path.replace(sh_ext, "").replace("/", ".")
                 shaders[sh_key.replace("shaders.", "")] = f"assets/{rel_path.replace(sh_ext, "")}"
+            elif sh_ext == BIN_COMPUTE_SHADER_EXT:
+                sh_key = rel_path.replace(sh_ext, "").replace("/", ".")
+                compute[sh_key.replace("shaders.", "")] = f"assets/{rel_path.replace(sh_ext, "")}"
 
-    return textures, music, sounds, shaders, materials
+    return textures, music, sounds, shaders, compute, materials
 
 
 def scan_data_assets(previous):
@@ -159,7 +174,7 @@ def main():
     compile_shaders()
     old_def = load_definitions()
 
-    textures, music, sounds, shaders, materials = scan_assets()
+    textures, music, sounds, shaders, compute, materials = scan_assets()
     data = scan_data_assets(old_def.get("data", []))
 
     new_def = {}
@@ -173,6 +188,7 @@ def main():
     new_def["music"] = dict(sorted(music.items()))
     new_def["sounds"] = dict(sorted(sounds.items()))
     new_def["shaders"] = dict(sorted(shaders.items()))
+    new_def["compute_shaders"] = dict(sorted(compute.items()))
     new_def["data"] = data
 
     save_definitions(new_def)

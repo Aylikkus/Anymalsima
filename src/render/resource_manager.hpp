@@ -79,6 +79,7 @@ class ResourceManager : public IAssets {
     const SoundData& getSoundData(const std::string& key) const;
     const std::string& getMusicPath(const std::string& key) const;
     bgfx::ProgramHandle getProgram(const std::string& key) const;
+    bgfx::ProgramHandle findProgram(const std::string& key) const override;
     bgfx::TextureHandle getTexture(const std::string& key) const;
     FontAtlas& createNewAtlas(FontRole role, uint32_t size);
     FontAtlas& getCurrentAtlas(FontRole role, uint32_t size);
@@ -110,6 +111,7 @@ class ResourceManager : public IAssets {
     void loadSound(const std::string& key, const std::string& path);
     void loadMusic(const std::string& key, const std::string& path);
     void loadShader(const std::string& key, const std::string& path);
+    void loadComputeShader(const std::string& key, const std::string& path);
     void buildMaterialTextureArrays();
 
     Vec2u getTextureSize(const std::string& key);

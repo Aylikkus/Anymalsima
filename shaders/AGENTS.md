@@ -33,7 +33,7 @@ cmake --build build --target app --parallel
 ./build/src/app/app
 ```
 
-Verify `SHADERC_PATH` in `generate_assets.py` matches the built executable. The script compiles both stages with the `spirv` profile and local varying definitions, producing `my_effect.vs.bin` and `my_effect.fs.bin`. It also regenerates asset definitions; confirm the shaders entry is `"my_effect": "assets/shaders/my_effect"`. The loader appends both binary suffixes. CMake copies assets but does not compile shader sources automatically.
+Verify `SHADERC_PATH` in `generate_assets.py` matches the built executable. The script compiles both stages with the `spirv` profile and local varying definitions, producing `my_effect.vs.bin` and `my_effect.fs.bin`. Compute sources use the `.comp` extension (not `.cs`, which editors treat as C#); they compile with `--type c` to `.cs.bin`, need no varying definition, and are listed under `compute_shaders` instead of `shaders`. The loader creates them with `ResourceManager::loadComputeShader`. It also regenerates asset definitions; confirm the shaders entry is `"my_effect": "assets/shaders/my_effect"`. The loader appends both binary suffixes. CMake copies assets but does not compile shader sources automatically.
 
 ## Validation
 

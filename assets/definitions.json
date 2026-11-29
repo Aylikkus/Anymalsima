@@ -201,6 +201,7 @@
     "weather_curtains": "assets/shaders/weather_curtains",
     "weather_particles": "assets/shaders/weather_particles"
   },
+  "compute_shaders": {},
   "data": [
     {
       "type": "materials",

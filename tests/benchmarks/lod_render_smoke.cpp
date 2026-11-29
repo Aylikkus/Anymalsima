@@ -9,6 +9,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <deque>
 #include <fstream>
 #include <iostream>
 #include <map>
@@ -28,21 +29,21 @@
 #include "sky_renderer.hpp"
 #include "states/gameplay_state.hpp"
 #include "weather_scene.hpp"
-#include "world/lighting/block_light_propagator.hpp"
-#include "world/sky/day_night.hpp"
+#include "world/chunk/location_manager.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
 #include "world/flora/flora_renderer.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
 #include "world/lighting/light_volume_manager.hpp"
-#include "world/chunk/location_manager.hpp"
-#include "world/save/save_catalog.hpp"
-#include "world/sky/sky_height_map.hpp"
-#include "world/weather/snow_settlement.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
-#include "world/editing/terrain_edit_tracker.hpp"
 #include "world/lod/terrain_lod_manager.hpp"
+#include "world/save/save_catalog.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/sky/sky_height_map.hpp"
 #include "world/trees/tree_renderer.hpp"
 #include "world/trees/tree_simulation.hpp"
+#include "world/weather/snow_settlement.hpp"
 #include "world/weather/weather_renderer.hpp"
 
 namespace {
@@ -931,6 +932,8 @@ int main(int argc, char** argv) {
             int finishedSpacing = 0;
             const auto perfStart = std::chrono::steady_clock::now();
             std::vector<double> cpuFrames, gpuFrames, lodFrames;
+            // Last 120 fully submitted frames for the perf report.
+            std::deque<double> recentFrameMs, recentGpuMs;
             std::vector<double> distanceFrames, distanceWeatherMs;
             unsigned weatherRebuilds = 0, weatherDraws = 0;
             unsigned peakRegions = 0, peakParticles = 0;
@@ -1177,9 +1180,12 @@ int main(int argc, char** argv) {
                 sections[2] = since(mark);
                 auto& water = lod.waterUniform();
                 // The boxed and open lamp checks compare whole frames.
-                // Freeze scenery animation for those comparisons.
+                // Freeze scenery animation for those comparisons, and for
+                // A/B captures (SMOKE_FREEZE_ANIM=1).
                 const bool compareLamp = lights && phase >= 4;
-                if (compareLamp)
+                const bool freezeAnimation =
+                    compareLamp || std::getenv("SMOKE_FREEZE_ANIM");
+                if (freezeAnimation)
                     water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
                 if (lights || shapeLighting) {
                     static uint64_t lodVersion = 0;
@@ -1310,7 +1316,8 @@ int main(int argc, char** argv) {
                     });
                 }
                 if (forestLighting) {
-                    const double windTime = compareLamp ? 0.0 : frame / 60.0;
+                    const double windTime =
+                        freezeAnimation ? 0.0 : frame / 60.0;
                     float worldView[16], worldProj[16], viewProj[16];
                     bx::mtxLookAt(worldView, {eye.x, eye.y, eye.z},
                                   {camera.position.x, camera.position.y,
@@ -1403,8 +1410,13 @@ int main(int argc, char** argv) {
                         bgfx::setIndexBuffer(mesh.ibh, 0, mesh.activeIndices);
                     }
                     for (auto* uniform : draw.uniforms) uniform->bind();
-                    if (draw.instances)
+                    if (draw.instances) {
                         bgfx::setInstanceDataBuffer(draw.instances);
+                    } else if (bgfx::isValid(draw.instanceBuffer)) {
+                        bgfx::setInstanceDataBuffer(draw.instanceBuffer,
+                                                    draw.instanceStart,
+                                                    draw.instanceCount);
+                    }
                     const bool glow = draw.layer == DrawLayer::GAME_GLOW;
                     const bool shadow = draw.layer == DrawLayer::SHADOW;
                     const bool far =
@@ -1423,12 +1435,19 @@ int main(int argc, char** argv) {
                                  : BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
                                        BGFX_STATE_WRITE_Z |
                                        BGFX_STATE_DEPTH_TEST_LESS);
-                    bgfx::submit(glow     ? 1
-                                 : shadow ? draw.view
-                                 : far    ? RenderViews::DistantWeather
-                                 : precip ? RenderViews::Weather
-                                          : 0,
-                                 assets.getProgram(*draw.shader));
+                    const bgfx::ViewId view = glow     ? bgfx::ViewId(1)
+                                              : shadow ? draw.view
+                                              : far
+                                                  ? RenderViews::DistantWeather
+                                              : precip ? RenderViews::Weather
+                                                       : bgfx::ViewId(0);
+                    const auto program = assets.getProgram(*draw.shader);
+                    if (bgfx::isValid(draw.indirect)) {
+                        bgfx::submit(view, program, draw.indirect,
+                                     draw.indirectStart, draw.indirectCount);
+                    } else {
+                        bgfx::submit(view, program);
+                    }
                     ++draws;
                 }
                 // Keep frames bounded, while allowing background generators to
@@ -1656,6 +1675,23 @@ int main(int argc, char** argv) {
                                             pixels.data() + (y * 1280 + x) * 4),
                                         3);
                     if (!image) result = 1;
+                    std::vector<double> recent(recentFrameMs.begin(),
+                                               recentFrameMs.end());
+                    std::sort(recent.begin(), recent.end());
+                    const auto recentPercentile = [&](double q) {
+                        return recent.empty()
+                                   ? 0.0
+                                   : recent[size_t(q * (recent.size() - 1))];
+                    };
+                    std::vector<double> recentGpu(recentGpuMs.begin(),
+                                                  recentGpuMs.end());
+                    std::sort(recentGpu.begin(), recentGpu.end());
+                    const auto recentGpuPercentile = [&](double q) {
+                        return recentGpu.empty()
+                                   ? 0.0
+                                   : recentGpu[size_t(q *
+                                                      (recentGpu.size() - 1))];
+                    };
                     std::cout
                         << "phase=" << phase << " frame=" << frame
                         << " detail_draws=" << detailed
@@ -1669,6 +1705,10 @@ int main(int argc, char** argv) {
                                std::chrono::steady_clock::now() - begin)
                                .count()
                         << " max_cpu_frame_ms=" << maxFrame
+                        << " recent_frame_p50_ms=" << recentPercentile(.50)
+                        << " recent_frame_p95_ms=" << recentPercentile(.95)
+                        << " recent_gpu_p50_ms=" << recentGpuPercentile(.50)
+                        << " recent_gpu_p95_ms=" << recentGpuPercentile(.95)
                         << " preserved_detail_checks=" << preservedChecks
                         << " detail_regressions=" << detailRegressions
                         << " edited_columns=" << edits.size()
@@ -1689,6 +1729,12 @@ int main(int argc, char** argv) {
                         << " plant_max_cpu_ms=" << floraMaxMs
                         << " trees=" << trees.drawnTrees()
                         << " billboards=" << trees.drawnBillboards()
+                        << " billboard_candidates="
+                        << trees.billboardCandidates()
+                        << " billboard_upload_bytes="
+                        << trees.billboardUploadedBytes()
+                        << " billboard_pack_ms="
+                        << trees.billboardPackMilliseconds()
                         << " tree_draws=" << trees.drawCalls()
                         << " tree_meshes=" << trees.meshCount()
                         << " tree_cpu_ms=" << trees.cpuMilliseconds()
@@ -1715,6 +1761,16 @@ int main(int argc, char** argv) {
                 renderer.flush();
                 sections[5] = since(mark);
                 sections[4] = since(frameStart);
+                recentFrameMs.push_back(sections[4] + sections[5]);
+                if (recentFrameMs.size() > 120) recentFrameMs.pop_front();
+                if (const auto* stats = bgfx::getStats();
+                    stats && stats->gpuTimerFreq > 0 &&
+                    stats->gpuTimeEnd > stats->gpuTimeBegin) {
+                    recentGpuMs.push_back(
+                        double(stats->gpuTimeEnd - stats->gpuTimeBegin) *
+                        1000.0 / double(stats->gpuTimerFreq));
+                    if (recentGpuMs.size() > 120) recentGpuMs.pop_front();
+                }
                 if (distantWeather) {
                     const bool measure =
                         phase == 1 || (phase == 0 && settled > 10);

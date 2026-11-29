@@ -126,6 +126,13 @@ void ResourceManager::loadFromJson(const Json& j) {
         }
     }
 
+    // Compute programs (sources use .comp, binaries end in .cs.bin).
+    if (j.contains("compute_shaders")) {
+        for (auto& [key, value] : j["compute_shaders"].items()) {
+            loadComputeShader(key, value.get<std::string>());
+        }
+    }
+
     if (j.contains("data")) {
         for (const auto& entry : j["data"]) {
             std::string type = entry["type"];
@@ -313,11 +320,26 @@ Vec2u ResourceManager::getTextureSize(const std::string& key) {
     return {it->second.width, it->second.height};
 }
 
+void ResourceManager::loadComputeShader(const std::string& key,
+                                        const std::string& path) {
+    bgfx::ShaderHandle csh = loadShaderBin(path + ".cs.bin");
+    bgfx::ProgramHandle program = bgfx::createProgram(csh, true);
+    if (!bgfx::isValid(program))
+        throw std::runtime_error("Failed to create compute program: " + key);
+    programs[key] = program;
+}
+
 bgfx::ProgramHandle ResourceManager::getProgram(const std::string& key) const {
     auto it = programs.find(key);
     if (it == programs.end())
         throw std::runtime_error("Program not found: " + key);
 
+    return it->second;
+}
+
+bgfx::ProgramHandle ResourceManager::findProgram(const std::string& key) const {
+    const auto it = programs.find(key);
+    if (it == programs.end()) return BGFX_INVALID_HANDLE;
     return it->second;
 }
 

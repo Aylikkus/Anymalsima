@@ -359,12 +359,24 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             for (auto *uniform : cmd.uniforms) {
                 uniform->bind();
             }
-            if (cmd.instances) bgfx::setInstanceDataBuffer(cmd.instances);
+            if (cmd.instances) {
+                bgfx::setInstanceDataBuffer(cmd.instances);
+            } else if (bgfx::isValid(cmd.instanceBuffer)) {
+                bgfx::setInstanceDataBuffer(
+                    cmd.instanceBuffer, cmd.instanceStart, cmd.instanceCount);
+            }
 
             bgfx::setState(state);
 
             if (need_clip) applyClip();
-            bgfx::submit(view, program);
+            // A compute-written instance buffer plus an indirect command
+            // list: one indexed draw per batch.
+            if (bgfx::isValid(cmd.indirect)) {
+                bgfx::submit(view, program, cmd.indirect, cmd.indirectStart,
+                             cmd.indirectCount);
+            } else {
+                bgfx::submit(view, program);
+            }
         }
     } else {
         // Handle dynamic mesh

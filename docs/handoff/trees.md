@@ -658,6 +658,11 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   trees are skipped; landmarks stay meshes.
 - Measured (smoke harness, taiga from 250 m up): 6665 billboards, 0.4 ms
   tree CPU per frame.
+- Occlusion culling for billboards was implemented, including distant
+  `terrain_lod` occluders, then removed: it hid 15-55% of candidates but did
+  not improve frame time (see
+  [occlusion-culling.md](occlusion-culling.md)). The reusable compute-shader
+  and indirect-draw infrastructure remains.
 - Known limits: billboards end at 2 km; one shape per species (variants
   differ only in size); no per-tree light or ground tint at that distance.
 

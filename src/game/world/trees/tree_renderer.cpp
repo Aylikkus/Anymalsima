@@ -3,9 +3,9 @@
 #include <chrono>
 #include <cmath>
 
+#include "items/ground_cover.hpp"
 #include "world/flora/foliage_light.hpp"
 #include "world/generation/ground_cover_climate.hpp"
-#include "items/ground_cover.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 namespace {
@@ -299,6 +299,9 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
                                   double ex, double ey, double ez,
                                   double today) {
     billboardsDrawn = 0;
+    billboardCandidatesCount = 0;
+    billboardBytes = 0;
+    const auto packStart = std::chrono::steady_clock::now();
     const auto wrap = chunks.wrap();
     const double end = std::min<double>(BillboardEnd, camera.viewDistance);
     const double tiles = TerrainTuning::RegionX;
@@ -361,6 +364,11 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             out.insert(out.end(), std::begin(data), std::end(data));
         }
     }
+    for (const auto& [species, data] : groups)
+        billboardCandidatesCount += data.size() / 16;
+    billboardPackMs = std::chrono::duration<double, std::milli>(
+                          std::chrono::steady_clock::now() - packStart)
+                          .count();
     for (const auto& [species, data] : groups) {
         const auto* entry = billboardMesh(species);
         if (!entry) continue;
@@ -376,6 +384,7 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
                              relativeTransform(camera, ex, ey, ez),
                              DrawLayer::GAME, &buffer);
         billboardsDrawn += count;
+        billboardBytes += size_t(count) * InstanceStride;
         ++calls;
     }
 }

@@ -76,6 +76,15 @@ struct DrawVertexBufferCmd {
     uint16_t view = 0;
     // Optional per-instance data; must stay valid until the frame is drawn.
     const bgfx::InstanceDataBuffer* instances = nullptr;
+    // GPU-written instance data (a compute shader fills it this frame). Used
+    // instead of `instances` by indirect draws.
+    bgfx::DynamicVertexBufferHandle instanceBuffer = BGFX_INVALID_HANDLE;
+    uint32_t instanceStart = 0;
+    uint32_t instanceCount = 0;
+    // Optional indexed indirect draw (bgfx::submit with a draw list).
+    bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
+    uint32_t indirectStart = 0;
+    uint32_t indirectCount = 1;
 };
 
 struct SetCameraCmd {

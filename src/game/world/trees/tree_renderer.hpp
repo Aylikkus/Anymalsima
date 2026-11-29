@@ -8,11 +8,11 @@
 #include <unordered_map>
 #include <vector>
 
-#include "world/lighting/block_light_propagator.hpp"
-#include "world/chunk/chunk_manager.hpp"
-#include "world/lighting/light_renderer.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/lighting/light_renderer.hpp"
 #include "world/lod/structure_lod.hpp"
 #include "world/trees/tree_foliage_builder.hpp"
 
@@ -67,6 +67,11 @@ class TreeRenderer {
     size_t meshCount() const { return meshes.size(); }
     size_t knownTrees() const { return trees.size(); }
     size_t drawnBillboards() const { return billboardsDrawn; }
+    // Billboard A/B diagnostics: candidates after the existing filters,
+    // uploaded instance bytes and CPU packing time.
+    size_t billboardCandidates() const { return billboardCandidatesCount; }
+    size_t billboardUploadedBytes() const { return billboardBytes; }
+    double billboardPackMilliseconds() const { return billboardPackMs; }
     // Landmarks whose block wood is drawn as distant voxels
     // (TerrainLodManager::setStructures): they get crowns without bark
     // prisms. landmarkVoxels lists their wood as structure voxels, its age
@@ -166,6 +171,8 @@ class TreeRenderer {
     };
     std::vector<BillboardRegion> billboardRegions;
     size_t billboardsDrawn = 0;
+    size_t billboardCandidatesCount = 0, billboardBytes = 0;
+    double billboardPackMs = 0;
     uint64_t billboardsGathered = 0, billboardsRevision = 0;
     std::deque<bgfx::InstanceDataBuffer> instances;  // stable addresses
     ShaderProperty albedo, normals, eyeUniform, params;
