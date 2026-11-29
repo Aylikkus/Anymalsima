@@ -10,13 +10,12 @@ The software components are either bundled in this repository
 Git, so the upstream license files are not part of a source checkout until the
 downloader has been run. Bundled assets with their own licenses are covered in
 [Bundled assets](#bundled-assets). Keep this file with every source or binary
-distribution of the game together with `LICENSE`, `LICENSE-MODDING` and
+distribution of the game together with `LICENSE` and
 `LICENSE-ASSETS`.
 
 Nothing in this file changes the terms of any third-party license. If this
 summary conflicts with an upstream license, the upstream license controls.
-Third-party code is not covered by the project's GPLv3 licensing or its
-Modding Linking Exception.
+Third-party code is not covered by the project's GPLv3 licensing.
 
 ## Summary
 
@@ -66,8 +65,8 @@ above are covered in [Transitive and bundled components](#transitive-and-bundled
 - **Local sources:** `external/bgfx.cmake-1.143-9241-532/CMakeLists.txt`
   and `external/bgfx.cmake-1.143-9241-532/cmake/`
 
-CC0 applies only to the CMake build scripts. The bgfx, bx and bimg sources
-they build remain under BSD-2-Clause.
+CC0 applies only to the CMake build scripts. The bgfx, bx and bimg
+builds remain under BSD-2-Clause.
 
 ### EnTT
 
