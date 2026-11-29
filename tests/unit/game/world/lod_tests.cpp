@@ -8,13 +8,13 @@
 #include "test_assets.hpp"
 #include "world/chunk/chunk_manager.hpp"
 #include "world/chunk/chunk_mesher.hpp"
-#include "world/lod/detail_coverage.hpp"
+#include "world/climate/world_calendar.hpp"
 #include "world/generation/location_generator.hpp"
+#include "world/hydrology/surface_ice.hpp"
+#include "world/lod/detail_coverage.hpp"
 #include "world/lod/lod_cover.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/hydrology/surface_ice.hpp"
-#include "world/climate/world_calendar.hpp"
 
 namespace {
 World worldForLod(int width = 6, int depth = 6, int height = 430) {
@@ -335,6 +335,61 @@ TEST(lod_polar_snow_surface) {
     const auto bands = TerrainLod::sampleBands(0, 1, sampler);
     CHECK(bands.ground.minY <= ground / Chunk::SIZE_Y);
     CHECK(bands.ground.maxY >= int(top) / Chunk::SIZE_Y);
+}
+
+TEST(lod_ice_grave_refines_clipped_polar_root) {
+    using namespace TerrainLod;
+    test::Assets assets;
+    auto world = worldForLod(16, 17, 690);
+    world.generatorVersion = WorldMeta::IceGraveVersion;
+    for (int x = 0; x < world.width; ++x) {
+        world.regions[x].addFeature(FeatureMask::ICE_GRAVE);
+        auto& southern = world.regions[(world.height - 1) * world.width + x];
+        southern.addFeature(FeatureMask::ICE_GRAVE);
+        southern.land_height_m += 20 * (x % 3);
+    }
+    SurfaceSampler sampler(world, assets);
+    auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+    snow->block = 3;
+    sampler.setSnow(snow);
+    const int depth = sampler.depth();
+    const auto selected =
+        select(sampler.width(), depth, {288.f, 710.f, float(depth - 8)}, 720,
+               {}, false, 2.f, 128.f, std::nullopt, 256.f, 0, depth);
+    const auto contains = [](const Patch& p, int x, int z) {
+        return p.x <= x && x < p.x + p.size() && p.z <= z &&
+               z < p.z + p.zExtent();
+    };
+    for (const auto& p : selected) CHECK(p.z + p.zExtent() <= depth);
+    const auto near = std::ranges::find_if(
+        selected, [&](const Patch& p) { return contains(p, 288, depth - 1); });
+    CHECK(near != selected.end());
+    EQUAL(near->spacing, 1, "southern snow uses tile-resolution detail");
+    CHECK(std::ranges::any_of(selected, [&](const Patch& p) {
+        return contains(p, 288, 0) && p.spacing == 1;
+    }));
+    const Patch root{0, depth - 128, RootSpacing, 128};
+    for (auto p = *near; p.spacing < RootSpacing;) {
+        const auto ancestor = parent(p, depth);
+        const auto parts = children(ancestor);
+        CHECK(std::ranges::find(parts, p) != parts.end());
+        p = ancestor;
+        if (p.spacing == RootSpacing) CHECK(p == root);
+    }
+
+    const int x = near->x, z = near->z;
+    const auto mesh = build(*near, sampler, running, 16, false, false, true);
+    CHECK(!mesh.vertices.empty());
+    for (int dz : {4, 12, 24}) {
+        const float top =
+            sampler.height(x + 4, z + dz) + 1 + ice_grave::SnowDepth;
+        EQUAL(sampler.packTop(x + 4, z + dz), top, "fixed depth above relief");
+        CHECK(std::ranges::any_of(mesh.vertices, [&](const auto& vertex) {
+            return vertex.x == x + 4 && vertex.z == z + dz && vertex.y == top &&
+                   vertex.ny == 1;
+        }));
+    }
+    CHECK(!snow::polar::seasonChanges(world, x, z, x + 31, z + 31, 0, 180));
 }
 
 TEST(lod_seasonal_ice_hides_water_and_retains_snow) {

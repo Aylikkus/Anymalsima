@@ -3,12 +3,12 @@
 #include <vector>
 
 #include "world/chunk/chunk.hpp"
+#include "world/climate/world_climate.hpp"
 #include "world/generation/ice_grave.hpp"
-#include "world/save/world_meta.hpp"
-#include "world/weather/snow_settlement.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
-#include "world/climate/world_climate.hpp"
+#include "world/save/world_meta.hpp"
+#include "world/weather/snow_settlement.hpp"
 
 namespace snow::polar {
 
@@ -41,6 +41,23 @@ inline bool seasonChanges(const World& world, int x0, int z0, int x1, int z1,
         return int(std::floor(double(tile) / size - .5));
     };
     const auto wrap = world.wrap();
+    const auto regionAt = [](int tile) {
+        return int(std::floor(double(tile) / size));
+    };
+    bool fixed = true;
+    for (int rz = regionAt(z0); fixed && rz <= regionAt(z1); ++rz) {
+        const int z = wrap.wrapsZ() ? int(wrap.wrapRegionZ(rz))
+                                    : std::clamp(rz, 0, world.height - 1);
+        for (int rx = regionAt(x0); rx <= regionAt(x1); ++rx) {
+            const auto i = size_t(z) * world.width + wrap.wrapRegion(rx);
+            if (!ice_grave::flagged(world.regions[i])) {
+                fixed = false;
+                break;
+            }
+        }
+    }
+    if (fixed) return false;
+    if (before == PermanentOnly || after == PermanentOnly) return true;
     const int startZ = wrap.wrapsZ() ? first(z0) : std::max(0, first(z0));
     const int endZ = wrap.wrapsZ()
                          ? first(z1) + 1
@@ -49,10 +66,10 @@ inline bool seasonChanges(const World& world, int x0, int z0, int x1, int z1,
     for (int row = startZ; row <= endZ; ++row) {
         const int z = wrap.wrapsZ() ? int(wrap.wrapRegionZ(row))
                                     : std::clamp(row, 0, world.height - 1);
-        const float oldOffset = world_climate::seasonalOffsetWrappedC(
-            z, world.height, before, wrap.wrapsZ());
-        const float newOffset = world_climate::seasonalOffsetWrappedC(
-            z, world.height, after, wrap.wrapsZ());
+        const float oldOffset =
+            world_climate::seasonalOffsetC(z, world.height, before);
+        const float newOffset =
+            world_climate::seasonalOffsetC(z, world.height, after);
         for (int x = first(x0); x <= first(x1) + 1; ++x) {
             const auto rx = world.wrap().wrapRegion(x);
             const float mean =
@@ -158,8 +175,7 @@ inline Volume capacity(const ColumnGenerationInput& ground) {
     // The Ice Grave keeps its full stock even on sloping or shaped ground.
     if (ground.snowDepth > 0)
         return std::min<Volume>(MaximumVolume,
-                                Volume(ground.snowDepth) *
-                                    UnitsPerCubicMetre);
+                                Volume(ground.snowDepth) * UnitsPerCubicMetre);
     // A ramp holds at most one cell of draped snow.
     if (ground.groundShape.code()) return UnitsPerCubicMetre;
     return std::llround(MaximumVolume * retention(ground));
@@ -238,14 +254,19 @@ class Baselines {
     // Snow stock including the Ice Grave contribution, for callers that need
     // the blended depth rather than a pack run.
     double stock(int x, int z, int day) const {
-        const double ordinary = depth(x, z, day);
         const float grave = ice_grave::weightAt(world, x, z);
+        if (grave == 1.f) return ice_grave::SnowDepth;
+        const double ordinary = depth(x, z, day);
         return ordinary + (double(ice_grave::SnowDepth) - ordinary) * grave;
     }
 
     std::optional<PackRun> at(int x, int z, const ColumnGenerationInput& ground,
                               int day = 0) const {
         const float grave = ice_grave::weightAt(world, x, z);
+        if (grave == 1.f)
+            return runAbove(ground.generatedWet ? ground.water.topTile() + 1
+                                                : ground.surface_y + 1,
+                            ice_grave::SnowDepth);
         if (ground.generatedWet) {
             if (grave <= 0.f || !ground.water.wet()) return std::nullopt;
             return runAbove(ground.water.topTile() + 1,
@@ -253,8 +274,9 @@ class Baselines {
         }
         if (!ground.groundShape.code() && ground.slope >= 1 && grave <= 0.f)
             return std::nullopt;
-        const double stock = this->stock(x, z, day);
-        return run(ground, stock, grave);
+        const double ordinary = depth(x, z, day);
+        return run(ground, ordinary + (ice_grave::SnowDepth - ordinary) * grave,
+                   grave);
     }
 
     // Deep snow fills the space above a ramp up to the ramp's own cell top.

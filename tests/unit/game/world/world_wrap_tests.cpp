@@ -3,16 +3,16 @@
 
 #include "test.hpp"
 #include "test_assets.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
-#include "world/grounded_probe.hpp"
-#include "world/generation/ice_grave.hpp"
-#include "world/generation/location_generator.hpp"
-#include "world/save/chunk_codec.hpp"
-#include "world/save/save_catalog.hpp"
-#include "world/lod/terrain_lod.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/generation/ice_grave.hpp"
+#include "world/generation/location_generator.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/grounded_probe.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/lod/terrain_lod.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/save/save_catalog.hpp"
 #include "world/weather/world_weather.hpp"
 #include "world_fixture.hpp"
 
@@ -392,15 +392,16 @@ TEST(wrap_z_lod_partial_root) {
     };
     for (const int z : {depth - 1000, depth - 1, 0, 1000})
         for (const int x : {300, 500, 1200}) CHECK(owner(x, z) >= 0);
-    // The final root holds the 12 real regions and never the full 16.
-    bool partial = false;
-    for (const auto& p : layout)
-        if (p.z == 18 * 2048 && p.zExtent() == 12 * 128) partial = true;
-    CHECK(partial);
-    // Both sides of the pole are visible from the seam.
-    const auto west = owner(500, depth - 2);
-    const auto east = owner(500, 2);
-    CHECK(west >= 0 && east >= 0);
+    // Both sides refine across the seam. The southern tiles still belong
+    // to a root covering the 12 real regions, including during fallback.
+    auto south = layout[owner(500, depth - 2)];
+    const auto north = layout[owner(500, 2)];
+    EQUAL(south.spacing, 1, "southern detail");
+    EQUAL(north.spacing, 1, "northern detail");
+    while (south.spacing < TerrainLod::RootSpacing)
+        south = TerrainLod::parent(south, depth);
+    EQUAL(south.z, 18 * 2048, "final root start");
+    EQUAL(south.zExtent(), 12 * 128, "final root extent");
 }
 
 TEST(wrap_z_surface_and_climate_continuous) {

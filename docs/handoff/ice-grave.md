@@ -17,3 +17,11 @@ Crossing either pole in gameplay continues at the opposite pole, at the same X, 
 6. **Handle the partial distant-terrain root.** In `terrain_lod.*`, `terrain_lod_manager.*` and the terrain LOD shader, select and draw canonical patches at the nearest X/Z image. The existing `wrapsExactly` fast path needs 16-region alignment. At height 300, clip the final Z root to its 12 real regions and select the first root across the seam. Carry both offsets through detail coverage, water, skirts and shadow draws. Verify from both sides at the default height.
 
 **Acceptance.** Extend `tests/unit/game/world/world_wrap_tests.cpp` with a rectangular world, negative and multi-period coordinates, both Z crossing directions and a diagonal X/Z corner. Test a ray, edit, light and save/reload across the seam. Generate the same seed with default temperatures and with +10 to +30 °C. For the warm case assert zero Ice Grave flags, ordinary feature and surface rules, and identical terrain, water and vegetation samples at Z and Z + world depth. Check the last-to-first neighbour step for continuity and cross the seam in gameplay in both worlds. Include a mixed boundary with adjacent regions on opposite sides of the cutoff and verify a continuous margin across the seam. In qualifying regions, sample both transition strips and their endpoints, both seasons, dry sloping ground, and a water column deeper than 127 m. Compare generated solids, collision, liquid occupancy and distant surface heights. Run the affected CTest suites and build `app`. In a seeded 300-row world, walk across both poles, look back at distant terrain, edit a seam tile, leave and reload. Check an existing save against its prior terrain and update the X-only topology notes in `src/game/AGENTS.md` when implementation lands.
+
+
+The clipped polar root refines through the ordinary terrain LOD hierarchy.
+At close range, each stepped snow surface follows the height of its own
+column. Coarser patches use the same exterior height samples. In the Ice
+Grave core, the sampler adds the fixed stock above generated ground or the
+frozen waterline without calculating a slope. Seasonal snow changes skip
+patches whose full sampling area stays inside the core.

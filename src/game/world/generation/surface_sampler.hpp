@@ -4,11 +4,11 @@
 #include <mutex>
 #include <unordered_map>
 
-#include "world/generation/layers_generator.hpp"
-#include "world/weather/polar_snow.hpp"
-#include "world/hydrology/reservoirs.hpp"
 #include "world/editing/terrain_edits.hpp"
+#include "world/generation/layers_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/weather/polar_snow.hpp"
 
 // Ground cover of a distant column, as stored in TerrainLod::Mesh::covers:
 // overlay layer + 1 (0 = none), density 0-255, tint RGB565 little endian.
@@ -89,6 +89,7 @@ class SurfaceSampler {
     }
     // Surface after edits: the ground height, its block's material and water.
     SurfaceColumn column(int x, int z);
+    std::pair<uint16_t, uint16_t> surfaceMaterials(int x, int z);
     // Generated strata at height y. Edits keep the original layers, so a dug
     // pit shows them on its walls.
     uint16_t materialAt(int x, int y, int z);
@@ -154,6 +155,7 @@ class SurfaceSampler {
     WaterSurface projectedWater(int x, int z, bool preview);
     WaterSurface generatedWater(int x, int z, int groundY) const;
     SurfaceColumn generatedColumn(int x, int z);
+    uint16_t frozenMaterial(int x, int z, float top);
     const World& world;
     const IAssets& assets;
     LayersGenerator layers;

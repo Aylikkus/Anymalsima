@@ -1,12 +1,12 @@
 #include "world/generation/surface_sampler.hpp"
 
-#include "world/hydrology/fluid_cell.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
+#include "items/ground_cover.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/ice_grave.hpp"
-#include "items/ground_cover.hpp"
-#include "world/save/chunk_codec.hpp"
+#include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/surface_ice.hpp"
+#include "world/save/chunk_codec.hpp"
 
 const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const uint64_t key = regionKey(x, z);
@@ -162,9 +162,12 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
     const auto first = [](int tile) {
         return int(std::floor(tile / double(size) - .5));
     };
-    for (int rz = std::clamp(first(z0), 0, int(world.height) - 1);
-         rz <= std::clamp(first(z1) + 1, 0, int(world.height) - 1); ++rz)
+    const int firstZ = wrap.wrapsZ() ? first(z0) : std::max(0, first(z0));
+    const int lastZ = wrap.wrapsZ() ? first(z1) + 1
+                                    : std::min(world.height - 1, first(z1) + 1);
+    for (int z = firstZ; z <= lastZ; ++z)
         for (int rx = first(x0); rx <= first(x1) + 1; ++rx) {
+            const int rz = wrap.wrapRegionZ(z);
             const auto i = size_t(rz) * world.width + wrap.wrapRegion(rx);
             if (snow->iceBlock &&
                 ((snow->iceFeature && i < snow->iceFeature->size() &&
@@ -173,8 +176,9 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
                   (*snow->iceTargets)[i] >= .01f)))
                 return true;
             if (includeSnow && snow->initialPacks &&
-                polar.depth(rx * size + size / 2, rz * size + size / 2,
-                            snow->day) > 0)
+                (ice_grave::regionWeight(world, rx, rz) > 0 ||
+                 polar.depth(rx * size + size / 2, rz * size + size / 2,
+                             snow->day) > 0))
                 return true;
         }
     return false;
@@ -218,7 +222,14 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     const double ordinary = grave == 1.f ? 0. : polar.depth(x, z, snow->day);
     const double depth = ordinary + (ice_grave::SnowDepth - ordinary) * grave;
     std::optional<snow::PackRun> pack;
-    if (depth > 0) {
+    if (grave == 1.f) {
+        // The core adds a fixed depth to the generated land or waterline.
+        // Height-only LOD vertices need no slope, shape or soil sampling.
+        const int ground = samplerFor(x, z).tileSurface(x, z);
+        const auto water = generatedWater(x, z, ground);
+        pack = snow::polar::Baselines::runAbove(
+            (water.wet() ? water.topTile() : ground) + 1, depth);
+    } else if (depth > 0) {
         auto& sampler = samplerFor(x, z);
         const auto ground = sampler.sample(x, z);
         // Use generated water before local reservoir and ice projection.
@@ -233,7 +244,7 @@ float SurfaceSampler::seasonalTop(int x, int z) {
                 ColumnGenerationInput stock;
                 stock.surface_y = ground.surface_y;
                 stock.slope = ground.slope;
-                stock.snowSlope = sampler.snowSlope(x, z);
+                if (ground.slope < 1) stock.snowSlope = sampler.snowSlope(x, z);
                 stock.groundShape = shape;
                 pack = snow::polar::Baselines::run(stock, depth, grave);
             }
@@ -363,18 +374,34 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
         }
     }
     const float top = packTop(x, z);
-    const float lid = iceTop(x, z);
-    const bool iceSurface = lid > 0 && lid >= top - .001f;
     if (top > result.surfaceY + 1) result.snowTop = top;
     if (top > result.surfaceY + .005f) {
         // Both material channels describe the exposed surface of the smooth
         // patch. Stepped walls sample the actual substrate layers by height.
-        const auto block = iceSurface ? snow->iceBlock : snow->block;
-        result.material = assets.getMaterialAlbedoLayer(
-            assets.getStorage<Block>().get(block).material);
+        result.material = frozenMaterial(x, z, top);
         result.rockMaterial = result.material;
     }
     return result;
+}
+
+uint16_t SurfaceSampler::frozenMaterial(int x, int z, float top) {
+    const float lid = iceTop(x, z);
+    const auto block =
+        lid > 0 && lid >= top - .001f ? snow->iceBlock : snow->block;
+    return assets.getMaterialAlbedoLayer(
+        assets.getStorage<Block>().get(block).material);
+}
+
+std::pair<uint16_t, uint16_t> SurfaceSampler::surfaceMaterials(int x, int z) {
+    // Both smooth-patch layers use the exposed pack. Skip substrate soil and
+    // shape sampling when those layers would be overwritten.
+    const float top = packTop(x, z);
+    if (top > height(x, z) + .005f) {
+        const auto material = frozenMaterial(x, z, top);
+        return {material, material};
+    }
+    const auto surface = column(x, z);
+    return {surface.material, surface.rockMaterial};
 }
 
 SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {

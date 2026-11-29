@@ -180,6 +180,7 @@ set(world_cases
     snow_settlement_closed_map_edge
     snow_settlement_top_sink
     snow_settlement_gentle_slope_pocket
+    polar_pack_excavates_projected_pieces
     snow_cover_projects_settlement
     snow_cover_refreshes_only_changed_resident_columns
     snow_settlement_serialization
@@ -580,7 +581,7 @@ foreach(case terrain_caps_repeatability terrain_shared_edges_corners
 endforeach()
 
 foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_geology_order_independent
-             lod_polar_snow_surface
+             lod_polar_snow_surface lod_ice_grave_refines_clipped_polar_root
              lod_stepped_surface_and_bands lod_smooth_skirts_cover_edges
              lod_seasonal_ice_hides_water_and_retains_snow
              lod_feature_ice_margin_curves_and_matches_generation

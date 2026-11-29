@@ -13,10 +13,10 @@
 #include <utility>
 #include <vector>
 
-#include "world/consts.hpp"
 #include "serialization/binary_stream.hpp"
-#include "world/voxels/tile_piece.hpp"
+#include "world/consts.hpp"
 #include "world/tile_pos.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 // Gravity settlement for deposited snow. Volumes are tracked per one-square-
 // metre footprint column and fill the surface-connected free space above the
@@ -131,6 +131,7 @@ class SnowSettlement {
     // The undisturbed interval is reproducible. A footprint is materialized
     // only when its pack changes. Its ceiling is anchored at original ground.
     static constexpr tile_geometry::PieceId PackPieceBase = 0x50000000u;
+    static constexpr tile_geometry::PieceId DrapedPackPieceBase = 0x5f000000u;
     std::span<const PackRun> packRuns(int x, int z, PackRun& baseline) const;
     std::optional<PackRun> surfacePack(int x, int z) const;
     tile_geometry::CellGeometry packGeometry(

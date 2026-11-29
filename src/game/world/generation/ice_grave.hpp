@@ -25,9 +25,7 @@ inline constexpr int SnowDepth = 16;
 
 inline bool eligible(float baselineC) { return baselineC < ThresholdC; }
 
-inline int coreRegions(int height) {
-    return std::max(1, height / 100);
-}
+inline int coreRegions(int height) { return std::max(1, height / 100); }
 
 inline bool candidateRow(int regionZ, int height) {
     if (height <= 0) return false;
@@ -48,6 +46,7 @@ struct Rect {
 inline float weightFrom(const World& world, double rx, double rz) {
     const WorldWrap wrap = world.wrap();
     const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
+    if (flagged(world.regions[size_t(cz) * world.width + cx])) return 1.f;
     double best = 2.0;
     for (int dz = -1; dz <= 1; ++dz) {
         int nz = cz + dz;

@@ -7,12 +7,12 @@
 #include <tuple>
 
 #include "test.hpp"
-#include "world/weather/polar_snow.hpp"
 #include "world/hydrology/precipitation.hpp"
 #include "world/hydrology/reservoirs.hpp"
+#include "world/voxels/tile_piece.hpp"
+#include "world/weather/polar_snow.hpp"
 #include "world/weather/snow_cover.hpp"
 #include "world/weather/snow_settlement.hpp"
-#include "world/voxels/tile_piece.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {
@@ -405,6 +405,46 @@ TEST(polar_pack_exterior_and_partial_projection) {
         if (y != 15) CHECK(settlement.excavatePack({127, y, 0}, piece));
     settlement.updatePackTops(exterior, looseTop, {7, 0});
     EQUAL(exterior.at({127, 0}), 0, "empty override suppresses baseline");
+}
+
+TEST(polar_pack_excavates_projected_pieces) {
+    struct Terrain : PolarFixture {
+        std::optional<snow::PackRun> initialPack(int, int) const override {
+            return snow::PackRun{11'000'000, 13'001'000};
+        }
+
+        std::optional<CellGeometry> cell(TilePos pos) const override {
+            if (pos.y == ground.surface_y) return ramp();
+            return Fixture::cell(pos);
+        }
+    } terrain;
+    snow::SnowSettlement settlement(terrain);
+    const snow::ChunkColumns resident{{0, 0}};
+    snow::SnowCover cover;
+    cover.rebuild(settlement, terrain, 42, &resident);
+    const TilePos draped{0, 11, 0};
+    const auto geometry = cover.cellAt(draped);
+    CHECK(geometry);
+    const auto hit = geometry->intersectRay({.5f, 1.f, .5f}, {0, -1, 0}, 0, 1);
+    CHECK(hit);
+    CHECK(settlement.excavatePack(draped, hit->id));
+
+    const TilePos cubePos{0, 12, 0};
+    const auto packed = cover.cellAt(cubePos);
+    CHECK(packed && packed->isFull());
+    const auto cubeHit =
+        packed->intersectRay({.5f, 1.f, .5f}, {0, -1, 0}, 0, 1);
+    CHECK(cubeHit);
+    CHECK(settlement.excavatePack(cubePos, cubeHit->id));
+    cover.rebuild(settlement, terrain, 42, &resident);
+    CHECK(!cover.cellAt(draped));
+    CHECK(!cover.cellAt(cubePos));
+
+    snow::SnowSettlement restored(terrain);
+    CHECK(restored.restore(settlement.encode()));
+    cover.rebuild(restored, terrain, 42, &resident);
+    CHECK(!cover.cellAt(draped));
+    CHECK(!cover.cellAt(cubePos));
 }
 
 TEST(snow_roof_proxy_survives_unload) {

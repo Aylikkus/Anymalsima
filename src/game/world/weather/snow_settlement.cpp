@@ -682,7 +682,8 @@ SnowSettlement::PackEdit& SnowSettlement::editPack(int x, int z) {
 }
 
 bool SnowSettlement::excavatePack(TilePos pos, tile_geometry::PieceId id) {
-    if (id != PackPieceBase || pos.y < terrain_.minY() ||
+    const bool draped = (id & 0xff000000u) == DrapedPackPieceBase;
+    if ((!draped && id != PackPieceBase) || pos.y < terrain_.minY() ||
         pos.y >= terrain_.maxY())
         return false;
     pos.x = terrain_.wrapX(pos.x);

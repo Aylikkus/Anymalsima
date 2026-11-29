@@ -100,7 +100,7 @@ void shadeQuad(Geometry& mesh, std::array<Point, 4> p,
     }
 }
 void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
-               WaterSurface water, bool wrapX, bool top = true) {
+               WaterSurface water, bool wrapX, bool wrapZ, bool top = true) {
     if (!water.wet()) return;
     patch.lakeSurface.include(water, x, z);
     auto& mesh = patch.water;
@@ -140,7 +140,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
     // standing bodies at different levels. A natural shore is higher ground.
     for (const auto& [dx, dz] :
          std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
-        if (z + dz < 0 || z + dz >= sampler.depth() ||
+        if ((!wrapZ && (z + dz < 0 || z + dz >= sampler.depth())) ||
             (!wrapX && (x + dx < 0 || x + dx >= sampler.width())))
             continue;
         const auto other = sampler.waterAt(x + dx, z + dz);
@@ -159,7 +159,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
 }
 
 void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
-                  int z1, bool wrapX) {
+                  int z1, bool wrapX, bool wrapZ) {
     constexpr int Side = 8;
     std::array<WaterSurface, Side * Side> samples;
     const auto at = [&](int xx, int zz) -> WaterSurface& {
@@ -169,7 +169,7 @@ void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
         for (int xx = x; xx < x1; ++xx) {
             auto& sample = at(xx, zz);
             sample = sampler.waterAt(xx, zz);
-            waterTile(patch, sampler, xx, zz, sample, wrapX, false);
+            waterTile(patch, sampler, xx, zz, sample, wrapX, wrapZ, false);
         }
     const auto same = [](WaterSurface a, WaterSurface b) {
         return a.height() == b.height() && a.reach == b.reach &&
@@ -272,13 +272,20 @@ struct TerrainCells {
 
 std::array<Patch, 4> children(const Patch& p) {
     const int half = p.size() / 2, spacing = p.spacing / 2;
-    return {Patch{p.x, p.z, spacing}, Patch{p.x + half, p.z, spacing},
-            Patch{p.x, p.z + half, spacing},
-            Patch{p.x + half, p.z + half, spacing}};
+    const auto child = [&](int x, int z) {
+        const int extent = p.z + p.zExtent() - z;
+        // Children wholly beyond the polar seam are filtered by visibility.
+        return Patch{x, z, spacing, extent > 0 && extent < half ? extent : 0};
+    };
+    return {child(p.x, p.z), child(p.x + half, p.z), child(p.x, p.z + half),
+            child(p.x + half, p.z + half)};
 }
-Patch parent(const Patch& p) {
+Patch parent(const Patch& p, int depth) {
     const int size = p.size() * 2;
-    return {p.x / size * size, p.z / size * size, p.spacing * 2};
+    const int z = p.z / size * size;
+    const int extent = depth - z;
+    return {p.x / size * size, z, p.spacing * 2,
+            extent > 0 && extent < size ? extent : 0};
 }
 
 bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ) {
@@ -336,13 +343,13 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     };
     const auto visible = [&](const Patch& p) {
         return (wrapX || (p.x < width && p.x + p.size() > 0)) &&
-               (wrapZ || (p.z < depth && p.z + p.zExtent() > 0)) &&
+               (p.z < depth && p.z + p.zExtent() > 0) &&
                nearestDistance(p, eye) < viewDistance;
     };
     std::function<void(Patch)> visit = [&](Patch p) {
         if (!visible(p)) return;
         bool wasSplit = false;
-        if (previousSplits && p.spacing > 1 && !p.sizeZ) {
+        if (previousSplits && p.spacing > 1) {
             auto canonical = p;
             if (wrapX) canonical.x = int(WorldWrap::mod(p.x, periodX));
             wasSplit = previousSplits->contains(canonical);
@@ -354,9 +361,7 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
         const float projected =
             (error ? error(p) : 0.f) * viewportHeight * .8660254f /
             std::hypot(range, std::max(0.f, eye.y - HeightProfile::PlainsTopY));
-        // A clipped polar root keeps its coarse spacing: its real depth is
-        // not a multiple of the root lattice, so it has no square children.
-        if (!coarse && !p.sizeZ && p.spacing > 1 &&
+        if (!coarse && p.spacing > 1 &&
             (exact || projected > (wasSplit ? pixelError * .8f : pixelError)))
             children(p, visit);
         else
@@ -437,23 +442,24 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
                                   const auto& fn) {
         const int x = p.x / Cells, z = p.z / Cells, n = p.spacing;
         const int nz = (p.zExtent() + Cells - 1) / Cells;
-        for (int t = 0; t < n; ++t) {
+        for (int t = 0; t < nz; ++t) {
             fn(0, grid.at(x - 1, z + t));
             fn(1, grid.at(x + n, z + t));
         }
-        for (int t = 0; t < nz; ++t) {
-            fn(2, grid.at(x + t, z - 1));
-            fn(3, grid.at(x + t, z + nz));
+        const int north = wrapZ && p.z == 0 ? (depth - 1) / Cells : z - 1;
+        const int south = wrapZ && p.z + p.zExtent() == depth ? 0 : z + nz;
+        for (int t = 0; t < n; ++t) {
+            fn(2, grid.at(x + t, north));
+            fn(3, grid.at(x + t, south));
         }
     };
     // Enforce 2:1 balance in batches, at most one pass per tree level. A
-    // clipped root keeps its spacing.
+    // clipped patch uses its actual Z extent.
     for (;;) {
         const auto grid = gridFor();
         std::vector<bool> split(result.size(), false);
         bool changed = false;
         for (size_t i = 0; i < result.size(); ++i) {
-            if (result[i].sizeZ) continue;
             eachNeighbor(grid, result[i], [&](int, int neighbor) {
                 if (neighbor >= 0 &&
                     result[i].spacing > result[neighbor].spacing * 2)
@@ -654,7 +660,8 @@ float shapeTopAt(SurfaceSampler& sampler, float x, float z) {
 // clipped against the neighbour's actual profile, so matching ramp edges
 // disappear while a cube/ramp or ramp/ramp mismatch still closes the seam.
 void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
-                  const SurfaceColumn& column, const Patch& patch, bool wrapX) {
+                  const SurfaceColumn& column, const Patch& patch, bool wrapX,
+                  bool wrapZ) {
     const auto shape = column.groundShape;
     if (!shape.code()) return;
     const float base = float(column.surfaceY);
@@ -711,7 +718,7 @@ void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
         if (face == Face::NegX) --nx;
         if (face == Face::PosZ) ++nz;
         if (face == Face::NegZ) --nz;
-        const bool outside = nz < 0 || nz >= sampler.depth() ||
+        const bool outside = (!wrapZ && (nz < 0 || nz >= sampler.depth())) ||
                              (!wrapX && (nx < 0 || nx >= sampler.width()));
         std::optional<float> neighbour0, neighbour1;
         std::optional<SurfaceColumn> columnAt;
@@ -849,13 +856,14 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         const float x1 = endCellX, z1 = endCellZ;
         if (stepped) {
             if (waterOnly) {
-                waterTile(mesh, sampler, x, z, sampler.waterAt(x, z), wrapX);
+                waterTile(mesh, sampler, x, z, sampler.waterAt(x, z), wrapX,
+                          wrapZ);
                 continue;
             }
             const auto column = sampler.column(x, z);
             if (!column.snowTop && column.groundShape.code()) {
-                shapedColumn(mesh, sampler, x, z, column, p, wrapX);
-                waterTile(mesh, sampler, x, z, column.water, wrapX);
+                shapedColumn(mesh, sampler, x, z, column, p, wrapX, wrapZ);
+                waterTile(mesh, sampler, x, z, column.water, wrapX, wrapZ);
                 continue;
             }
             const float y =
@@ -870,7 +878,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                                                   : z1 == endZ;
                 const int nx = x + dx[edge], nz = z + dz[edge];
                 const bool outside =
-                    nz < 0 || nz >= sampler.depth() ||
+                    (!wrapZ && (nz < 0 || nz >= sampler.depth())) ||
                     (!wrapX && (nx < 0 || nx >= sampler.width()));
                 // Boundary walls reach below the lower column so they
                 // overlap any neighbour patch's surface or skirt.
@@ -915,11 +923,11 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                              boundary ? 2.f : 0.f);
                 }
             }
-            waterTile(mesh, sampler, x, z, column.water, wrapX);
+            waterTile(mesh, sampler, x, z, column.water, wrapX, wrapZ);
             continue;
         }
         if (channel && waterOnly) {
-            channelWater(mesh, sampler, x, z, endCellX, endCellZ, wrapX);
+            channelWater(mesh, sampler, x, z, endCellX, endCellZ, wrapX, wrapZ);
             continue;
         }
         const auto center = point((x + x1) * .5f, (z + z1) * .5f);
@@ -946,7 +954,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                              layer);
         }
         if (channel) {
-            channelWater(mesh, sampler, x, z, endCellX, endCellZ, wrapX);
+            channelWater(mesh, sampler, x, z, endCellX, endCellZ, wrapX, wrapZ);
             continue;
         }
         const auto water = [&](auto&& self, int ax, int az, int bx,
@@ -1097,14 +1105,14 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         for (int z = 0; z < mesh.mapSize; ++z) {
             if (cancelled.load(std::memory_order_relaxed)) return {};
             for (int x = 0; x < mesh.mapSize; ++x) {
-                const auto c =
-                    sampler.column(p.x + (x + .5) * p.size() / mesh.mapSize,
-                                   p.z + (z + .5) * p.zExtent() / mesh.mapSize);
+                const auto [surface, rock] = sampler.surfaceMaterials(
+                    p.x + (x + .5) * p.size() / mesh.mapSize,
+                    p.z + (z + .5) * p.zExtent() / mesh.mapSize);
                 const int i = (z * mesh.mapSize + x) * 4;
-                mesh.materials[i] = c.material & 255;
-                mesh.materials[i + 1] = c.material >> 8;
-                mesh.materials[i + 2] = c.rockMaterial & 255;
-                mesh.materials[i + 3] = c.rockMaterial >> 8;
+                mesh.materials[i] = surface & 255;
+                mesh.materials[i + 1] = surface >> 8;
+                mesh.materials[i + 2] = rock & 255;
+                mesh.materials[i + 3] = rock >> 8;
             }
         }
     }

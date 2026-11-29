@@ -42,8 +42,8 @@ inline constexpr size_t UploadBudget = Qualities[0].uploadBudget;
 // neighbour changes resolution. Edge order elsewhere: -X, +X, -Z, +Z.
 struct Patch {
     int x = 0, z = 0, spacing = 1;
-    // Non-zero when the polar seam clips the final Z root: the real depth in
-    // tiles (12 regions at height 300). Zero means the square size().
+    // Non-zero when the world edge clips this patch in Z.
+    // Zero means the square size().
     int sizeZ = 0;
     int size() const { return Cells * spacing; }
     int zExtent() const { return sizeZ ? sizeZ : size(); }
@@ -114,7 +114,7 @@ inline bool wrapsExactly(int periodX, float viewDistance) {
 }
 // The four quadrants of a patch, and the patch that contains it.
 std::array<Patch, 4> children(const Patch& patch);
-Patch parent(const Patch& patch);
+Patch parent(const Patch& patch, int depth = 0);
 bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ = 0);
 // Smooth patches hang a skirt of this depth below every inner edge; stepped
 // patches extend their boundary side walls this far below the lower column.

@@ -227,9 +227,11 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         for (const auto& p : layout) {
             expected += bytes(p);
             if (p.spacing == TerrainLod::RootSpacing) continue;
-            auto root = TerrainLod::parent(p);
+            auto root =
+                TerrainLod::parent(p, world.height * WorldWrap::RegionSize);
             while (root.spacing < TerrainLod::RootSpacing)
-                root = TerrainLod::parent(root);
+                root = TerrainLod::parent(root,
+                                          world.height * WorldWrap::RegionSize);
             fallbackRoots.insert(root);
         }
         // Roots must coexist with their replacements until coverage is
@@ -264,8 +266,10 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
             roots.insert(p);
             continue;
         }
-        for (auto a = TerrainLod::parent(p); splitSet.insert(a).second;
-             a = TerrainLod::parent(a))
+        for (auto a =
+                 TerrainLod::parent(p, world.height * WorldWrap::RegionSize);
+             splitSet.insert(a).second;
+             a = TerrainLod::parent(a, world.height * WorldWrap::RegionSize))
             if (a.spacing >= TerrainLod::RootSpacing) {
                 roots.insert(a);
                 break;
@@ -316,7 +320,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
 
 void TerrainLodManager::markDrawable(const TerrainLod::Patch& p, int delta) {
     for (auto a = p; a.spacing < TerrainLod::RootSpacing;) {
-        a = TerrainLod::parent(a);
+        a = TerrainLod::parent(a, world.height * WorldWrap::RegionSize);
         auto& count = drawableBelow[a];
         count += delta;
         if (count <= 0) drawableBelow.erase(a);
@@ -811,11 +815,11 @@ void TerrainLodManager::setSnow(
     snowSurface = std::move(value);
     detailSampler.setSnow(snowSurface);
     if (all || seasonal || iceChanged) {
-        const auto affects = [&](int x, int z, int size, int halo) {
+        const auto affects = [&](int x, int z, int width, int depth, int halo) {
             if (all) return true;
             if (seasonal && snow::polar::seasonChanges(
-                                world, x - halo, z - halo, x + size + halo,
-                                z + size + halo, before, after))
+                                world, x - halo, z - halo, x + width + halo,
+                                z + depth + halo, before, after))
                 return true;
             if (!iceChanged) return false;
             if (!previousIce || !nextIce ||
@@ -828,16 +832,17 @@ void TerrainLodManager::setSnow(
             const auto first = [&](int pos) {
                 return int(std::floor(double(pos - halo) / regionSize - .5));
             };
-            const auto last = [&](int pos) {
+            const auto last = [&](int pos, int size) {
                 return int(
                     std::floor(double(pos + size + halo) / regionSize + .5));
             };
             const auto wrap = world.wrap();
             const int firstZ = periodZ > 0 ? first(z) : std::max(0, first(z));
-            const int lastZ =
-                periodZ > 0 ? last(z) : std::min(world.height - 1, last(z));
+            const int lastZ = periodZ > 0
+                                  ? last(z, depth)
+                                  : std::min(world.height - 1, last(z, depth));
             for (int rz = firstZ; rz <= lastZ; ++rz)
-                for (int rx = first(x); rx <= last(x); ++rx) {
+                for (int rx = first(x); rx <= last(x, width); ++rx) {
                     const auto i = size_t(wrap.wrapRegionZ(rz)) * world.width +
                                    wrap.wrapRegion(rx);
                     if ((*previousIce)[i] != (*nextIce)[i]) return true;
@@ -846,12 +851,12 @@ void TerrainLodManager::setSnow(
         };
         invalidatePatches(
             [&](const TerrainLod::Patch& p) {
-                return affects(p.x, p.z, p.size(), p.spacing);
+                return affects(p.x, p.z, p.size(), p.zExtent(), p.spacing);
             },
             false);
         const auto affectsColumn = [&](int cx, int cz) {
             return affects(cx * Chunk::SIZE_X, cz * Chunk::SIZE_Z,
-                           Chunk::SIZE_X, 1);
+                           Chunk::SIZE_X, Chunk::SIZE_Z, 1);
         };
         for (auto& job : bandJobs)
             job.stale |= affectsColumn(job.chunk.x, job.chunk.z);

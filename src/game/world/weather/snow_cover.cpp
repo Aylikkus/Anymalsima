@@ -28,7 +28,8 @@ std::shared_ptr<const tile_geometry::CellGeometry> drapedSnow(
             tile_geometry::Plane{{0, 1, 0}, 1},
             tile_geometry::Plane{{0, 0, -1}, 0},
             tile_geometry::Plane{{0, 0, 1}, 1}};
-        if (result->tryAddConvex(0x5f000000u + id, block, planes) ==
+        if (result->tryAddConvex(SnowSettlement::DrapedPackPieceBase + id,
+                                 block, planes) ==
             tile_geometry::PiecePlacement::Added)
             ++id;
     }
@@ -66,14 +67,19 @@ void SnowCover::rebuild(const SnowSettlement& settlement,
         if (runs.empty()) return;
         const int highestSolid = terrain.top(x, z);
         for (auto run : runs) {
+            // Picking must only expose cells that the ledger can excavate.
+            const Volume cellCeiling =
+                ((Volume(run.top) - 1) / UnitsPerCubicMetre + 1) *
+                UnitsPerCubicMetre;
             if (run.volume() < MinimumVisibleDepth * UnitsPerCubicMetre)
                 run.top =
                     int32_t(std::min(run.bottom + Volume(MinimumVisibleDepth *
                                                          UnitsPerCubicMetre),
                                      terrain.maxY() * UnitsPerCubicMetre));
-            run.top =
-                int32_t(std::min(quantized(run.top, run.bottom),
-                                 Volume(terrain.maxY()) * UnitsPerCubicMetre));
+            run.top = int32_t(
+                std::min(quantized(run.top, run.bottom),
+                         std::min(Volume(terrain.maxY()) * UnitsPerCubicMetre,
+                                  cellCeiling)));
             const int first = int(run.bottom / UnitsPerCubicMetre);
             const int last = int((run.top - 1) / UnitsPerCubicMetre);
             for (int y = first; y <= last; ++y) {
