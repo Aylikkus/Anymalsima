@@ -226,5 +226,5 @@ Major areas currently implemented include rendering, procedural world generation
 ## License
 
 * **Source Code (`src/`):** Licensed under the [GNU GPL v3.0](LICENSE). You may fork, modify, and redistribute the code under GPLv3, and you may create and distribute open-source mods/plugins.
-* **Assets (`assets/`):** All artwork, sprites, audio, music are licensed under [CC BY-NC-SA 4.0](LICENSE-ASSETS).
+* **Assets (`assets/`):** All artwork, sprites, audio, music are licensed under [CC BY-NC-SA 4.0](LICENSE-CC-BY-NC-SA).
 * **Third-party components (`external/`):** Licenses and attribution for all bundled dependencies are listed in [THIRD_PARTY_NOTICES.md](THIRD-PARTY-NOTICES.md).

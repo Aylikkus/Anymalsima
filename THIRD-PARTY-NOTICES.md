@@ -11,7 +11,7 @@ Git, so the upstream license files are not part of a source checkout until the
 downloader has been run. Bundled assets with their own licenses are covered in
 [Bundled assets](#bundled-assets). Keep this file with every source or binary
 distribution of the game together with `LICENSE` and
-`LICENSE-ASSETS`.
+`LICENSE-CC-BY-NC-SA`.
 
 Nothing in this file changes the terms of any third-party license. If this
 summary conflicts with an upstream license, the upstream license controls.
