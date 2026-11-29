@@ -95,8 +95,7 @@ Blocks and materials:
   be **different ids**.
 - Wood textures for voxel faces are terrain `Material`s (128² entries in
   `materials/*.json`), because the terrain array only takes those. Foliage
-  bark materials texture only the twig tubes. Placeholder textures come from
-  `tools/generate_foliage_textures.py`.
+  bark materials texture only the twig tubes.
 
 ### Skeleton (pure, deterministic)
 
@@ -344,7 +343,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   and covers exist.
 - Data: `blocks/trees.json` (six living woods), `materials/wood.json`,
   barks in `assets/materials/blocks/wood/` and cards `foliage.needles`,
-  `foliage.palm_frond` (`tools/generate_foliage_textures.py`), twelve
+  `foliage.palm_frond`, twelve
   foliage materials appended, `trees/trees.json`: spruce (small), mountain
   pine, oak and palm (thin), redwood (large), elder (massive).
 - Fixed: `WorldEditor::commit` rebuilt the flora layer and lost
@@ -643,7 +642,7 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   wish list and `update` keeps `MaxBillboardJobs` (2) low-priority jobs
   busy; `billboardRevision` tells the renderer new sets arrived.
 - Textures: `foliage.billboard_conifer|broadleaf|palm|pine` (crown
-  silhouettes, `tools/generate_foliage_textures.py`) and foliage materials
+  silhouettes) and foliage materials
   of the same names, chosen by form (giant and decurrent use broadleaf).
   `tree_foliage::buildBillboard`: one normalized mesh per species (three
   crossed crown cards coloured from the species' leaf palette, two bark

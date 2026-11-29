@@ -342,21 +342,7 @@ a debug speed control). It is shared groundwork with day/night and with
   - Palettes lean toward the local ground-cover tint.
 - **Shadows:** plants receive far-light shadows but do not cast them at first.
 
-## 6. Placeholder art
-
-A script (`tools/generate_foliage_textures.py`, or a step in
-`generate_assets.py`) writes:
-
-- grass overlay albedo with alpha noise edges, and normals, under
-  `assets/materials/blocks/cover/`;
-- leaf, blade, petal and frond cards with alpha under
-  `assets/materials/foliage/`.
-
-Keys follow the asset naming rules. `definitions.json` gets `ground_covers`,
-`foliage_materials` and `flora` data sections, registered after the existing
-types.
-
-## 7. Implementation steps
+## 6. Implementation steps
 
 Each step builds, runs and is testable on its own.
 
@@ -376,24 +362,19 @@ Each step builds, runs and is testable on its own.
    deterministic 3×3 candidate placement, `FLOR` section, occupancy index,
    `WorldEditor` removal and placement blocking. Tests: determinism across job
    order and chunk borders, X-wrap seam, save round trip.
-6. **Procedural meshes and the `foliage` program.** `FloraMeshBuilder`
-   (crossed cards and tufts first, then clumps with spherical normals),
-   instanced draw, light volume sampling, cutout, distance fade. Profile with
-   Tracy against a budget (target: under 2 ms for flora at the default radius
-   on low-end hardware).
-7. **Richer recipes.** Full part system (stems, flower heads, fruit), palettes
+6. **Richer recipes.** Full part system (stems, flower heads, fruit), palettes
    and gradients, wind, translucency, per-instance shader variation, tint
    matching with ground cover.
-8. **World clock and analytic growth.** Stages over time, withering and death,
+7. **World clock and analytic growth.** Stages over time, withering and death,
    lazy evaluation on load, slow sweep for loaded chunks, cover regrowth on
    exposed topsoil.
-9. **Spread and reproduction.** Offspring, death replacement, harvest flags
+8. **Spread and reproduction.** Offspring, death replacement, harvest flags
    and forage hooks for the future items system.
-10. **Later, with other plans.** Placeables on the shared anchor / footprint /
+9. **Later, with other plans.** Placeables on the shared anchor / footprint /
     occupancy / section core; trees and distant impostors; seasons; hanging
     and underside flora for caves and the underworld (never assume Y 0–1024).
 
-## 8. Open questions
+## 7. Open questions
 
 - Growth speed: game-day length relative to real time; seasons or not.
 - Does traffic (walking) lower cover density, so RO-style dirt paths emerge?
@@ -403,7 +384,7 @@ Each step builds, runs and is testable on its own.
 - Underwater cover: seagrass, algae?
 - Plant count limits per chunk and density quality presets.
 
-## 9. Progress
+## 8. Progress
 
 ### Step 1: data types (done)
 
@@ -450,7 +431,7 @@ Each step builds, runs and is testable on its own.
   `surfaceCover*`): top faces show a texel once `density > 1 - overlay
   alpha`; side faces get a fringe whose length is hashed per tile in
   `side_fringe_m` (up to the whole side) and scaled by alpha and density;
-  broad value noise on the tint (by XZ only). Placeholder overlays come from `tools/generate_foliage_textures.py`
+  broad value noise on the tint (by XZ only).
   (alpha is rank-equalized so coverage grows linearly with density).
 - Edits: `WorldEditor` clears the cover of a tile whose block changes and of
   the tile below a placed block (also across chunk borders). Cover-only
@@ -485,21 +466,7 @@ Each step builds, runs and is testable on its own.
 - Tests: `cover_lod_matches_detail` (stepped texels equal the detailed
   columns, wall tops, smooth grid size, edits), `cover_tint_packing`.
 
-### Step 4: placeholder textures (done)
-
-- `tools/generate_foliage_textures.py` also writes 256x256 plant cards to
-  `assets/materials/foliage/` (keys `foliage.<card>`): `leaf_broad` (leaf
-  cluster for bush clumps), `blade` (grass tuft), `frond`, `petal`, `berry`,
-  each with a `_normal`. RGB is light grey detail (palettes colour it), A is
-  the cutout, and cards are authored root down (bottom centre = attachment).
-  They load as CPU material textures but stay out of the 128x128 terrain
-  array, which only takes `Material` textures.
-- `validateFoliageTextures` (called by `ResourceManager`) requires every
-  foliage material texture key to be loaded.
-- Data: `foliage.meadow_petal` and a `flora.meadow_flower` species (stem,
-  leaves on the stem, petal ring at the tip).
-
-### Step 5: plant storage and generation (done)
+### Step 4: plant storage and generation (done)
 
 - `world/flora/flora.hpp`: `FloraInstance` (12 bytes: species, flags, seed, x/z in
   1/16 tile, anchor y, rotation, birthDay) and `FloraLayer`; analytic stages
@@ -537,7 +504,7 @@ Each step builds, runs and is testable on its own.
   seam, identical results from either side, streaming with saved, edited and
   regrown plants, edits).
 
-### Step 6: meshes and the foliage program (done)
+### Step 5: meshes and the foliage program (done)
 
 - `world/flora/flora_mesh_builder.{hpp,cpp}`: CPU builder, deterministic per
   (species, variant 0-7, stage); `FoliageVertex` in `engine/render/
@@ -566,7 +533,7 @@ Each step builds, runs and is testable on its own.
   spot; `SMOKE_FLORA_GALLERY=1` plants every species by growth stage in
   rows around it.
 
-### Step 7: richer recipes (done)
+### Step 6: richer recipes (done)
 
 - Part types: `stem` (untextured, cylindrical normals), `blade`,
   `leaf_card` (along stems by phyllotaxis or at the base), `leaf_clump`
@@ -593,7 +560,7 @@ Each step builds, runs and is testable on its own.
   plus 0.3 m at the largest instance scale. Live tiles (saved or re-sampled
   chunks) also need air up to the plant's height over the footprint.
 
-### Step 8: world clock and growth (done)
+### Step 7: world clock and growth (done)
 
 - `world/climate/world_clock.hpp`: `WorldClock`, fractional game days since the
   world began (72 real minutes per day at speed 1, the author's choice: 5% of
@@ -617,7 +584,7 @@ Each step builds, runs and is testable on its own.
   the column's generated cover back after a day, thickening by two density
   levels per day to the generated density. It runs while loaded only.
 
-### Step 9: spreading, death replacement and harvest (done)
+### Step 8: spreading, death replacement and harvest (done)
 
 - Germination and long-unloaded population catch-up need direct overhead
   light of at least 10 out of 15 from `SkyHeightMap`. Ground cover regrowth
@@ -666,7 +633,7 @@ Each step builds, runs and is testable on its own.
   `flora_simulation_spread_harvest_regrow` (population stability, long
   absence, harvest, cover regrowth) in `flora_tests.cpp`.
 
-## Step 10: future work (plans)
+## Step 9: future work (plans)
 
 Not implemented; each item is a separate plan and should get its own
 handoff when started.

@@ -76,8 +76,7 @@ as a building at a distance. Logs or planks that players place must be
 references must have the flag (checked at load).
 
 Wood blocks use the terrain material array: their textures are coloured
-128x128 images like soil and stone (no palette). The placeholder barks come
-from `tools/generate_foliage_textures.py` (`assets/materials/blocks/wood/`).
+128x128 images like soil and stone (no palette).
 
 ## A tree definition
 

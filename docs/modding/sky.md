@@ -14,8 +14,6 @@ centered disc, and fully transparent edges. In the supplied sprites, the
 sun disc covers 30% of the image width and the moon disc covers 24.5%.
 The rest of the canvas gives any glow room to fade.
 
-Run `python3 tools/generate_sky_textures.py` to regenerate both sprites
-with NumPy and Pillow. The script replaces the supplied PNGs. Use
-`--output-dir` to write them elsewhere. Run `python3 generate_assets.py`
+Run `python3 generate_assets.py`
 to refresh the asset manifest and compiled shaders, then rebuild `app`
 to refresh its copied assets.

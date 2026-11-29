@@ -24,7 +24,6 @@ you give.
 After adding or renaming any file, run from the repository root:
 
 ```bash
-python3 tools/generate_foliage_textures.py   # only if you use the placeholder art
 python3 generate_assets.py                   # rebuilds assets/definitions.json
 cmake --build build --parallel               # copies assets next to the game
 ```
@@ -179,9 +178,7 @@ shape, and a **palette** for the colour, so one card serves many species.
 
 Shipped cards: `leaf_broad` (a cluster of leaves, for bushes), `blade` (a
 grass tuft), `frond` (a fern frond), `petal` (one petal, also usable as a
-single leaf), `berry` (a few berries). The placeholder generator
-`tools/generate_foliage_textures.py` draws them; replace any file with real
-art under the same name.
+single leaf), `berry` (a few berries).
 
 Stems are never textured; they take the material's palette.
 
