@@ -15,6 +15,7 @@
 #include <limits>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 #include "gameplay_state.hpp"
@@ -132,6 +133,36 @@ bool envEnabled(const char* name) {
     return value && std::string_view(value) == "1";
 }
 
+bool isPointerEvent(const SDL_Event& event) {
+    return event.type == SDL_EVENT_MOUSE_MOTION ||
+           event.type == SDL_EVENT_MOUSE_BUTTON_DOWN ||
+           event.type == SDL_EVENT_MOUSE_BUTTON_UP ||
+           event.type == SDL_EVENT_MOUSE_WHEEL;
+}
+
+bool isKeyboardEvent(const SDL_Event& event) {
+    return event.type == SDL_EVENT_KEY_DOWN || event.type == SDL_EVENT_KEY_UP ||
+           event.type == SDL_EVENT_TEXT_INPUT;
+}
+
+uint32_t buttonBit(uint8_t button) {
+    return button >= 1 && button <= 32 ? uint32_t(1) << (button - 1) : 0;
+}
+
+std::pair<float, float> pointerPosition(const SDL_Event& event) {
+    switch (event.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            return {event.motion.x, event.motion.y};
+        case SDL_EVENT_MOUSE_BUTTON_DOWN:
+        case SDL_EVENT_MOUSE_BUTTON_UP:
+            return {event.button.x, event.button.y};
+        case SDL_EVENT_MOUSE_WHEEL:
+            return {event.wheel.mouse_x, event.wheel.mouse_y};
+        default:
+            return {0.f, 0.f};
+    }
+}
+
 const char* toolLabel(int tool) {
     switch (tool) {
         case 0:
@@ -159,6 +190,23 @@ struct DevPanel::Impl {
     int jumpUnit = 0;  // 0 = game hours, 1 = game days
     double speed = 1.0;
     std::string feedback;
+
+    // Rectangle of the last built window, in ImGui/window pixels. Pointer
+    // events over it belong to a pinned panel.
+    ImVec2 panelPos{};
+    ImVec2 panelSize{};
+    bool panelRectValid = false;
+    // Mouse buttons whose press went to the panel and whose release must also
+    // stay there, even outside the window while dragging.
+    uint32_t panelButtons = 0;
+    // Mouse buttons the game is currently holding. Motion keeps flowing to the
+    // game so camera drags that started in the world survive crossing the
+    // panel.
+    uint32_t gameButtons = 0;
+    // Mouse buttons the SDL backend currently believes are down. Ownership
+    // changes release these so ImGui cannot keep an OS mouse capture or a
+    // stale drag.
+    uint32_t imguiButtons = 0;
 };
 
 DevPanel::DevPanel(GameplayState& owner, SDL_Window* window)
@@ -192,11 +240,31 @@ bool DevPanel::processEvent(const SDL_Event& event) {
                              event.type == SDL_EVENT_WINDOW_RESIZED ||
                              event.type == SDL_EVENT_WINDOW_FOCUS_LOST;
 
-    // A pinned panel is a read-only overlay: the game owns input, so ImGui
-    // must not react to clicks, scrolling or typing either.
-    if (!pinned) ImGui_ImplSDL3_ProcessEvent(&event);
+    const bool pointerEvent = isPointerEvent(event);
+    const bool keyboardEvent = isKeyboardEvent(event);
+    bool consumed = false;
+
+    if (!open) {
+        // Only F3, handled below, can reopen the panel.
+    } else if (!pinned) {
+        // Unpinned, the panel owns the whole session, including events outside
+        // its window.
+        feedImGuiEvent(event);
+    } else if (!pointerEvent && !keyboardEvent) {
+        // Focus and mouse enter/leave keep ImGui's own state coherent even
+        // while the game owns the pointer.
+        feedImGuiEvent(event);
+    } else if (pointerEvent) {
+        consumed = processPinnedPointer(event);
+    } else if (ownsKeyboard()) {
+        // A pinned panel only takes keys while one of its text fields is
+        // active, so gameplay hotkeys stay with the game otherwise.
+        feedImGuiEvent(event);
+        consumed = true;
+    }
 
     if (event.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
+        resetPointerOwnership();
         owner.clearHeldInput();
         return false;
     }
@@ -210,14 +278,128 @@ bool DevPanel::processEvent(const SDL_Event& event) {
             return true;
         }
     }
-    if (!open || pinned) return false;
+    if (!open) return false;
+    if (pinned) return consumed;
     return !windowEvent;
+}
+
+bool DevPanel::ownsKeyboard() const {
+    if (!open) return false;
+    if (!pinned) return true;
+    return ImGui::GetIO().WantTextInput;
+}
+
+bool DevPanel::pointOverPanel(float x, float y) const {
+    if (!impl->panelRectValid) return false;
+    return x >= impl->panelPos.x && x <= impl->panelPos.x + impl->panelSize.x &&
+           y >= impl->panelPos.y && y <= impl->panelPos.y + impl->panelSize.y;
+}
+
+bool DevPanel::pinnedOwnsClickAt(float x, float y) const {
+    // An open combo popup or an active widget (a slider drag, a focused text
+    // field) owns the click that dismisses it, even outside the window.
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return true;
+    if (ImGui::IsAnyItemActive()) return true;
+    return pointOverPanel(x, y);
+}
+
+bool DevPanel::pinnedOwnsWheelAt(float x, float y) const {
+    if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) return true;
+    return pointOverPanel(x, y);
+}
+
+bool DevPanel::processPinnedPointer(const SDL_Event& event) {
+    const auto [x, y] = pointerPosition(event);
+    switch (event.type) {
+        case SDL_EVENT_MOUSE_MOTION:
+            // Hover tracking must stay current even while the game owns the
+            // pointer, or the first click after pinning can miss the panel.
+            feedImGuiEvent(event);
+            if (impl->panelButtons != 0) return true;
+            return impl->gameButtons == 0 && pointOverPanel(x, y);
+
+        case SDL_EVENT_MOUSE_BUTTON_DOWN: {
+            const uint32_t bit = buttonBit(event.button.button);
+            if (impl->panelButtons != 0 || pinnedOwnsClickAt(x, y)) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                feedImGuiEvent(event);
+                impl->panelButtons |= bit;
+                return true;
+            }
+            impl->gameButtons |= bit;
+            return false;
+        }
+
+        case SDL_EVENT_MOUSE_BUTTON_UP: {
+            const uint32_t bit = buttonBit(event.button.button);
+            if (impl->panelButtons & bit) {
+                impl->panelButtons &= ~bit;
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                feedImGuiEvent(event);
+                return true;
+            }
+            impl->gameButtons &= ~bit;
+            return false;
+        }
+
+        case SDL_EVENT_MOUSE_WHEEL:
+            if (impl->panelButtons != 0 || pinnedOwnsWheelAt(x, y)) {
+                ImGui::GetIO().AddMousePosEvent(x, y);
+                feedImGuiEvent(event);
+                return true;
+            }
+            return false;
+
+        default:
+            return false;
+    }
+}
+
+void DevPanel::feedImGuiEvent(const SDL_Event& event) {
+    if (event.type == SDL_EVENT_MOUSE_BUTTON_DOWN)
+        impl->imguiButtons |= buttonBit(event.button.button);
+    else if (event.type == SDL_EVENT_MOUSE_BUTTON_UP)
+        impl->imguiButtons &= ~buttonBit(event.button.button);
+    ImGui_ImplSDL3_ProcessEvent(&event);
+}
+
+void DevPanel::releaseImGuiButtons() {
+    if (!window || impl->imguiButtons == 0) return;
+    const SDL_WindowID windowID = SDL_GetWindowID(window);
+    for (uint8_t button = 1; button <= 32; ++button) {
+        if (!(impl->imguiButtons & buttonBit(button))) continue;
+        SDL_Event release{};
+        release.type = SDL_EVENT_MOUSE_BUTTON_UP;
+        release.button.windowID = windowID;
+        release.button.button = button;
+        ImGui_ImplSDL3_ProcessEvent(&release);
+    }
+    impl->imguiButtons = 0;
+}
+
+void DevPanel::clearImGuiInput() {
+    ImGuiIO& io = ImGui::GetIO();
+    io.ClearEventsQueue();
+    io.ClearInputKeys();
+    io.ClearInputMouse();
+    // Cancel an open combo popup, slider drag or focused text field. The
+    // events are processed at the next ImGui frame.
+    io.AddKeyEvent(ImGuiKey_Escape, true);
+    io.AddKeyEvent(ImGuiKey_Escape, false);
+}
+
+void DevPanel::resetPointerOwnership() {
+    releaseImGuiButtons();
+    impl->panelButtons = 0;
+    impl->gameButtons = 0;
 }
 
 void DevPanel::setOpen(bool value) {
     if (open == value) return;
     if (!value) setPinned(false);
     open = value;
+    resetPointerOwnership();
+    impl->panelRectValid = false;
     if (open) {
         previousRelativeMouse =
             window && SDL_GetWindowRelativeMouseMode(window);
@@ -227,6 +409,7 @@ void DevPanel::setOpen(bool value) {
     } else {
         if (window)
             SDL_SetWindowRelativeMouseMode(window, previousRelativeMouse);
+        clearImGuiInput();
         owner.onDevPanelClose();
     }
 }
@@ -234,18 +417,20 @@ void DevPanel::setOpen(bool value) {
 void DevPanel::setPinned(bool value) {
     if (pinned == value) return;
     pinned = value;
+    resetPointerOwnership();
     if (pinned) {
-        // Drop any held mouse button or key so ImGui does not resume with a
-        // stale interaction when the panel becomes interactive again.
-        ImGuiIO& io = ImGui::GetIO();
-        io.ClearInputKeys();
-        io.ClearInputMouse();
+        // Hand the panel's remaining interaction state back: no held button
+        // or key, popup or text field may survive into play.
+        clearImGuiInput();
     }
     // Never carry a camera drag or walk input across the ownership change.
     owner.onDevPanelPin(pinned);
 }
 
-void DevPanel::focusLost() { owner.clearHeldInput(); }
+void DevPanel::focusLost() {
+    resetPointerOwnership();
+    owner.clearHeldInput();
+}
 
 void DevPanel::newFrame() {
     ImGui_ImplSDL3_NewFrame();
@@ -262,7 +447,10 @@ void DevPanel::render() {
 }
 
 void DevPanel::build() {
-    if (!open) return;
+    if (!open) {
+        impl->panelRectValid = false;
+        return;
+    }
     ImGuiIO& io = ImGui::GetIO();
     impl->frameTimes[impl->frameCursor] = io.DeltaTime * 1000.0f;
     impl->frameCursor = (impl->frameCursor + 1) % impl->frameTimes.size();
@@ -271,13 +459,18 @@ void DevPanel::build() {
     ImGui::SetNextWindowSize(ImVec2(640, 700), ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints(ImVec2(460, 360),
                                         ImVec2(FLT_MAX, FLT_MAX));
-    if (!ImGui::Begin("Developer panel")) {
+    const bool visible = ImGui::Begin("Developer panel");
+    impl->panelPos = ImGui::GetWindowPos();
+    impl->panelSize = ImGui::GetWindowSize();
+    impl->panelRectValid = true;
+    if (!visible) {
         ImGui::End();
         return;
     }
     if (pinned) {
+        ImGui::TextDisabled("Pinned: game input stays active.");
         ImGui::TextDisabled(
-            "Pinned: the game has input. F4 unpins, F3 closes.");
+            "Point here to use the panel. F4 unpins, F3 closes.");
     } else {
         if (ImGui::Button("Pin panel (F4)")) setPinned(true);
         ImGui::SameLine();
@@ -285,7 +478,8 @@ void DevPanel::build() {
     }
     ImGui::Separator();
 
-    // Pinned panels receive no events, so the controls are display-only.
+    // While pinned, only pointer input that lands on the panel reaches these
+    // controls; keys reach them while a text field is active.
     if (ImGui::BeginTabBar("##dev-tabs")) {
         if (ImGui::BeginTabItem("Performance")) {
             buildPerformance();
@@ -397,9 +591,10 @@ void DevPanel::buildInspect() {
                     owner.orbitDistance);
     else
         ImGui::Text("Mode: orbit  distance %.1f", camera.distance);
-    if (owner.devPanelOpen && !owner.devPanelPinned)
+    if (owner.devPanelOpen)
         ImGui::TextDisabled(
-            "The last world target is retained while the pointer is here.");
+            "The world target is retained while the pointer is over the "
+            "panel.");
 
     ImGui::SeparatorText("Pointed-at world target");
     if (!owner.inspectTarget) {
@@ -493,7 +688,8 @@ void DevPanel::buildInspect() {
 void DevPanel::buildBuild() {
     const auto& blocks = owner.uiContext->assets->getStorage<Block>();
     ImGui::TextDisabled(
-        "Arm a tool, close the panel with F3, then click the world.");
+        "Arm a tool, then click the world. Pin with F4 to keep this panel "
+        "visible.");
     ImGui::Text("Current tool: %s", toolLabel(int(owner.tool)));
 
     const std::string current =

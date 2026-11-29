@@ -26,11 +26,18 @@ panel behavior. Check the current implementation before extending it.
   its window. Account for the platform's synthesized holds and gameplay's
   cached drag state. Preserve quit, window events and the previous mouse mode.
 - Pinning (F4 while open) hands input back to the game while keeping the panel
-  visible. A pinned panel consumes no SDL events and must not receive them in
-  ImGui either, so it is a read-only overlay: the game gets keys, mouse motion,
-  wheel and clicks as usual. Gate gameplay through `devPanelPinned`, keep the
-  held-key synthesis active, and clear cached drag/walk state whenever input
-  ownership changes. The panel header must say how to unpin.
+  visible. A pinned panel only takes pointer input that lands on it: hovering,
+  clicking, dragging and scrolling over the panel go to ImGui and are consumed,
+  while the game keeps keys and pointer events elsewhere. Once a panel button
+  is pressed, keep consuming that drag until release even outside the window,
+  and treat an open popup or active widget as owning the next click so it can
+  be dismissed. Track the last built window rectangle in ImGui/window pixels.
+  Keyboard stays with the game except while a panel text field is active
+  (`io.WantTextInput`); then feed keys and text input to ImGui, consume them,
+  and stop synthesizing held keys for the game. Gate gameplay separately
+  through `devPanelPinned`, and clear cached drag/walk state whenever keyboard
+  or pointer ownership changes. The panel header must say how to use and
+  unpin it.
 - Keep the app's single bgfx frame boundary. Submit indexed ImGui commands
   to a sequential view ordered after the game UI, honoring texture IDs,
   draw offsets and callbacks. Convert clip rectangles with `DisplayPos` and

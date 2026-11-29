@@ -50,6 +50,7 @@ class Platform : public IPlatform {
 
     Uint32 lastTick = SDL_GetTicks();
     std::unordered_set<uint16_t> pressed_keys;
+    bool devOwnsKeyboard = false;
 
     void applyModifiers(InputEvent& ev, SDL_Keymod& mod);
 };

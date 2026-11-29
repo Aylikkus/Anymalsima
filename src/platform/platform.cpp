@@ -33,7 +33,14 @@ void Platform::applyModifiers(InputEvent& ev, SDL_Keymod& mod) {
 void Platform::pollEvents(InputSystem& input, IDevPanel* devPanel) {
     SDL_Event e;
     SDL_Keymod mod = SDL_GetModState();
-    bool devOwnsInput = devPanel && devPanel->isOpen() && !devPanel->isPinned();
+    // A pinned panel only takes the keyboard while one of its text fields is
+    // active, so keyboard ownership can change between polls as well as
+    // inside the event loop.
+    bool devOwnsInput = devPanel && devPanel->ownsKeyboard();
+    if (devOwnsInput != devOwnsKeyboard) {
+        pressed_keys.clear();
+        devOwnsKeyboard = devOwnsInput;
+    }
 
     while (SDL_PollEvent(&e)) {
         if (e.type == SDL_EVENT_WINDOW_FOCUS_LOST) {
@@ -42,13 +49,14 @@ void Platform::pollEvents(InputSystem& input, IDevPanel* devPanel) {
         }
 
         if (devPanel) {
-            const bool wasOwned = devPanel->isOpen() && !devPanel->isPinned();
+            const bool wasOwned = devPanel->ownsKeyboard();
             const bool consumed = devPanel->processEvent(e);
-            const bool owns = devPanel->isOpen() && !devPanel->isPinned();
+            const bool owns = devPanel->ownsKeyboard();
             // Do not synthesize holds across an ownership change: keys held
             // while the panel was in charge must be pressed again.
             if (owns != wasOwned) pressed_keys.clear();
             devOwnsInput = owns;
+            devOwnsKeyboard = owns;
             if (consumed) continue;
         }
 

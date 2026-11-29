@@ -273,7 +273,8 @@ class GameplayState : public IGameState {
     uint8_t buildBlockId = 0;
     std::optional<TileRaycastHit> inspectTarget;
     bool devPanelOpen = false;
-    // Visible but transparent to input: the world stays playable.
+    // Visible while the world stays playable. Pointer events over the panel,
+    // and typing in its text fields, still go to the panel.
     bool devPanelPinned = false;
     // Game time (saved in world.json); the panel edits speed and jumps it.
     WorldClock clock;

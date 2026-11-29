@@ -17,6 +17,7 @@ class DevPanel final : public IDevPanel {
     bool processEvent(const SDL_Event& event) override;
     bool isOpen() const override { return open; }
     bool isPinned() const override { return pinned; }
+    bool ownsKeyboard() const override;
     void setOpen(bool value) override;
     void newFrame() override;
     void build() override;
@@ -25,6 +26,26 @@ class DevPanel final : public IDevPanel {
 
    private:
     void setPinned(bool value);
+    // True while the pointer is over the last built panel rectangle.
+    bool pointOverPanel(float x, float y) const;
+    // True when a pinned panel should take a click at (x, y): the event
+    // landed on the panel, or a popup or active widget is waiting for the
+    // click to finish.
+    bool pinnedOwnsClickAt(float x, float y) const;
+    // True when a pinned panel should take a wheel event at (x, y). An active
+    // text field does not take wheel input away from the game.
+    bool pinnedOwnsWheelAt(float x, float y) const;
+    // Feeds a pinned panel's pointer event to ImGui and returns whether the
+    // game must not see it. Updates the per-button ownership masks.
+    bool processPinnedPointer(const SDL_Event& event);
+    // Forwards an event to the backend while tracking the buttons it sees.
+    void feedImGuiEvent(const SDL_Event& event);
+    // Sends button-up events for everything ImGui still holds down.
+    void releaseImGuiButtons();
+    // Drops queued input and cancels popups and text fields, so a panel that
+    // is closed or pinned starts from a clean interaction state.
+    void clearImGuiInput();
+    void resetPointerOwnership();
     void buildPerformance();
     void buildInspect();
     void buildBuild();

@@ -3,12 +3,15 @@
 Enter a world with a clean HUD. In a development build, F3 opens a tabbed
 Dear ImGui panel and F3 closes it. While open it owns the pointer and keyboard:
 movement, camera and world edits are suspended. F4 (or the Pin button) pins the
-panel instead: it stays visible and the game owns input again, so you can walk,
+panel instead: it stays visible and the game keeps control again, so you can walk,
 travel, rotate and use armed tools while watching the frame-time plot. A pinned
-panel is read-only; press F4 to unpin and use its controls. World simulation
-continues at the selected speed. Write all panel labels, units, tooltips and
-diagnostic messages in English, independent of the game locale. Keep these
-strings outside gettext and translation catalogs.
+panel still takes input that lands on it: move the pointer over it to click
+tabs and controls, drag its sliders or title bar, scroll it, or click a text
+field and type. Pointer input elsewhere and gameplay hotkeys stay with the
+game. Press F4 to unpin and use its controls with the whole window. World
+simulation continues at the selected speed. Write all panel labels, units,
+tooltips and diagnostic messages in English, independent of the game locale.
+Keep these strings outside gettext and translation catalogs.
 
 ## Implementation order
 
@@ -31,13 +34,15 @@ strings outside gettext and translation catalogs.
    suspends movement, camera and world edits, including synthesized key holds.
    Clear pending drags and held input on focus changes. Closing restores the
    previous pointer mode. Continue handling resize and quit. A pinned panel
-   consumes nothing: forward the events to the game, skip feeding ImGui so the
-   overlay stays read-only, keep simulating the game's held keys and clear
-   cached drags on either ownership change. In the app loop, start the ImGui
-   frame after polling and submit draw data after `renderer.draw()`, before
-   `endFrame()`. Reserve a sequential bgfx view after `RenderViews::Ui`.
-   Close the panel on world exit and release backend resources before SDL
-   and bgfx shut down.
+   takes only the pointer that lands on its last built window rectangle (plus
+   open popups and active widgets); feed those events to ImGui, consume them,
+   and let the game keep everything else. Keep feeding mouse motion for hover,
+   keep a game drag that crosses the panel alive, and keep the held-key
+   synthesis off while a panel text field owns the keyboard. Clear cached drags
+   on either ownership change. In the app loop, start the ImGui frame after
+   polling and submit draw data after `renderer.draw()`, before `endFrame()`.
+   Reserve a sequential bgfx view after `RenderViews::Ui`. Close the panel on
+   world exit and release backend resources before SDL and bgfx shut down.
 4. **Migrate the tools.** Remove the button grid and tile text from
    `GameplayState` and the FPS widget and update from `Game`. Extract actions
    from button callbacks before deleting the widgets. Keep block lookup,
@@ -59,7 +64,8 @@ strings outside gettext and translation catalogs.
    With ON, create and reload a world, check the clean HUD, toggle while
    moving, type a fractional time jump, pause/resume, and verify the resulting
    day after save/reload. Pin the panel, walk and rotate with it visible, arm a
-   tool and click the world, then unpin with F4 and confirm the controls work
-   again. Select a block and shaped piece, close the panel, place and remove
-   it. Check a fixture tab, resize, leave and re-enter the world, and confirm
-   that panel clicks never edit terrain.
+   tool and click the world, then move the pointer onto the panel, switch tabs,
+   drag a slider and type into a field without unpinning. Then unpin with F4
+   and confirm the controls work again. Select a block and shaped piece, close
+   the panel, place and remove it. Check a fixture tab, resize, leave and
+   re-enter the world, and confirm that panel clicks never edit terrain.
