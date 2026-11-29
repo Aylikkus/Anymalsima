@@ -1,5 +1,5 @@
 $input a_position, a_normal, a_tangent, a_texcoord0, a_texcoord1, a_color0
-$output v_position, v_normal, v_layer, v_light, v_color0, v_cover, v_owner
+$output v_position, v_normal, v_layer, v_light, v_color0, v_cover, v_owner, v_tex_position
 
 #include <bgfx_shader.sh>
 #include "../river_wave.sh"
@@ -20,7 +20,9 @@ void main()
         vertex.y += riverRise(world.xz);
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_position = world;
-    v_normal = a_normal;
+    bool loose = a_tangent.z > 1.5 && a_tangent.x < 2.0;
+    v_normal = loose ? mul(u_model[0], vec4(a_normal, 0.0)).xyz : a_normal;
+    v_tex_position = loose ? a_position : world;
     v_layer = a_texcoord1;
     // Slot-local light texel coordinates, half a block in front of the face
     // (the air cell that lights it). Affine, so interpolation is exact.

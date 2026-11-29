@@ -1,4 +1,4 @@
-$input v_position, v_normal, v_layer, v_light, v_color0, v_cover, v_owner
+$input v_position, v_normal, v_layer, v_light, v_color0, v_cover, v_owner, v_tex_position
 
 #include <bgfx_shader.sh>
 SAMPLER2DARRAY(u_texture_array, 0);
@@ -101,8 +101,8 @@ void main()
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
         float layer = floor(v_layer + 0.5);
-        color = surfaceTexture(v_position, geometric, layer).rgb;
-        normal = surfaceNormal(v_position, geometric, layer);
+        color = surfaceTexture(v_tex_position, geometric, layer).rgb;
+        normal = surfaceNormal(v_tex_position, geometric, layer);
         // Without cover the vertex colour is a plain multiplier; with
         // cover it is the cover tint.
         if (v_cover.x > -0.5)

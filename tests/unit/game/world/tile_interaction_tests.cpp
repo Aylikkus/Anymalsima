@@ -536,3 +536,22 @@ TEST(compound_build_pick_walk) {
     near(probe.feet().x, 7.5f, .06f);
     near(probe.feet().y, 5.f, .06f);
 }
+
+TEST(probe_stays_on_thin_floor_during_collider_changes) {
+    ShapeFixture f;
+    f.load({0, 0, 0});
+    f.load({1, 0, 0});
+    const auto floor = TileShape::make(Profile::Slab);
+    f.set(8, 4, 8, floor);
+    auto probe = f.spawn(8.5f, 6.f, 8.5f);
+    const auto start = probe.feet();
+
+    // Alternate solid revisions in a neighbouring streaming slab while the
+    // controller receives both tiny frames and unusually long frames.
+    for (int frame = 0; frame < 2200; ++frame) {
+        f.set(17, 4, 8, {}, frame % 2 ? 1 : 0);
+        probe.update(f.chunks, {}, frame % 3 ? .00001f : .22f);
+        CHECK(probe.grounded());
+        near(probe.feet().y, start.y, .03f);
+    }
+}

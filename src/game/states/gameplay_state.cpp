@@ -15,6 +15,7 @@
 #include "world/generation/ice_grave.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
+#include "world/save/falling_codec.hpp"
 #include "world/sky/day_night.hpp"
 #include "world/weather/polar_snow.hpp"
 #include "world/weather/world_weather.hpp"
@@ -681,9 +682,36 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     treeSim = std::make_unique<TreeSimulation>(*chunkManager, *editor);
     falling = std::make_unique<falling::Simulation>(
         *chunkManager, *editor, context.assets->getStorage<Block>());
+    auto checkpoint = falling_codec::read(structuresExtra);
+    playerHealth = checkpoint.playerHealth;
+    falling->restore(std::move(checkpoint.records));
+    structuresExtra.remove("FALL");
+    falling->requestSlab = [this](const ChunkCoord& coord) {
+        const Vec2u region{coord.x / CHUNKS_PER_REGION,
+                           coord.z / CHUNKS_PER_REGION};
+        if (region.x >= this->world->width || region.y >= this->world->height)
+            return false;
+        if (!locationMgr->isLoaded(region) && !locationMgr->isLoading(region))
+            locationMgr->loadRegion(region, 0);
+        return true;
+    };
+    treeSim->trunkFalling = [this](uint64_t source) {
+        return falling->hasTreeFall(source, 0, true) ||
+               std::ranges::any_of(pendingFalls, [&](const auto& queued) {
+                   return queued.tree->key == source && queued.trunk;
+               });
+    };
     treeSim->onFell = [this](const TreeSimulation::FallenTree& fallen) {
         // Keep the payload until the standing wood is gone: the source cells
         // must not collide with or render over the moving copy.
+        const auto source = fallen.tree->key;
+        if (falling->hasTreeFall(source, fallen.cut, fallen.trunk) ||
+            std::ranges::any_of(pendingFalls, [&](const auto& queued) {
+                return queued.tree->key == source &&
+                       ((fallen.cut && queued.cut == fallen.cut) ||
+                        (queued.trunk && fallen.trunk));
+            }))
+            return;
         pendingFalls.push_back(fallen);
     };
     // Comparing saved chunks with generated terrain is only meaningful when
@@ -2226,6 +2254,8 @@ GameplayState::~GameplayState() {
     editor->blockChanged.disconnect(snowEditConnection);
     try {
         // Capture pending edits while their chunks are still loaded.
+        treeSim->finishClears();
+        startPendingFalls();
         editTracker->update();
         chunkManager->commitWaterEdits();
         saveStructures(true);
@@ -2255,17 +2285,35 @@ void GameplayState::saveReservoirs() {
 }
 
 void GameplayState::saveStructures(bool force) {
-    if (!treeSim) return;
+    if (!treeSim || !pendingFalls.empty()) return;
     const auto revision = chunkManager->structureOverrideRevision();
     if (!importLegacyStructures && !treeSim->dirty() &&
-        revision == savedStructureOverrideRevision)
+        revision == savedStructureOverrideRevision && !fallingDirty &&
+        !(force && falling->active()))
         return;
     const auto now = std::chrono::steady_clock::now();
     if (!force && now < nextStructureSave) return;
     try {
+        // Commit terrain touched by impacts or settlement before retiring
+        // the active record that produced it.
+        if (!falling->terrainChanges().empty()) {
+            std::unordered_set<Vec2u> regions;
+            for (const auto& tile : falling->terrainChanges())
+                regions.insert(
+                    {unsigned(tile.x) / 128, unsigned(tile.z) / 128});
+            for (const auto& region : regions) locationMgr->saveRegion(region);
+            regionStore->flush();
+            for (const auto& region : regions)
+                if (regionStore->hasUnsavedWrite(region))
+                    throw std::runtime_error("fall terrain is still unsaved");
+        }
+        auto sections = structuresExtra;
+        falling_codec::write(sections, {falling->checkpoint(), playerHealth});
         save_catalog::writeStructures(slot, *chunkManager->treeOverrides(),
                                       chunkManager->structureOverrides(),
-                                      structuresExtra);
+                                      sections);
+        falling->clearTerrainChanges();
+        fallingDirty = false;
         treeSim->clearDirty();
         savedStructureOverrideRevision = revision;
         importLegacyStructures = false;
@@ -2419,6 +2467,7 @@ void GameplayState::updateAutosave(float dt) {
         autosaveQueue.pop_back();
         if (autosaveQueue.empty()) {
             saveReservoirs();
+            saveStructures(true);
             saveTerrainEdits(false);
             saveLightSources(false);
             saveThermalSources(false);
@@ -2433,6 +2482,7 @@ void GameplayState::updateAutosave(float dt) {
     autosaveQueue = locationMgr->loaded();
     if (autosaveQueue.empty()) {
         saveReservoirs();
+        saveStructures(true);
         saveTerrainEdits(false);
         saveLightSources(false);
         saveThermalSources(false);
@@ -2545,11 +2595,31 @@ TileShape GameplayState::placementShape() const {
     return {};
 }
 
+void GameplayState::startPendingFalls() {
+    if (pendingFalls.empty() || treeSim->pendingClears() != 0) return;
+    for (const auto& fallen : pendingFalls) spawnFallenTree(fallen);
+    pendingFalls.clear();
+}
+
 void GameplayState::spawnFallenTree(const TreeSimulation::FallenTree& fallen) {
-    if (!falling || fallen.mask.empty()) return;
+    if (!falling || !fallen.detached) return;
     falling::Payload payload;
-    payload.density = 600;
-    payload.source = fallen.tree ? fallen.tree->key : 0;
+    payload.source = fallen.tree->key;
+    payload.cut = fallen.cut;
+    payload.trunk = fallen.trunk;
+    if (const auto* rule =
+            chunkManager->treeSpecies().find(fallen.tree->species))
+        payload.species = rule->species.name;
+    auto crown = std::make_shared<TreeSkeleton>(*fallen.detached);
+    const TreeVec offset{.5f, 0, .5f};
+    for (auto& branch : crown->segments) {
+        branch.a = branch.a + offset;
+        branch.b = branch.b + offset;
+    }
+    for (auto& leaf : crown->foliage) leaf.position = leaf.position + offset;
+    payload.crown = std::move(crown);
+
+    const auto& a = fallen.anchor;
     const auto& box = fallen.box;
     const auto occupied = [&](int x, int y, int z) {
         if (x < box.x0 || x >= box.x1 || y < box.y0 || y >= box.y1 ||
@@ -2557,30 +2627,51 @@ void GameplayState::spawnFallenTree(const TreeSimulation::FallenTree& fallen) {
             return false;
         return fallen.mask[box.index(x, y, z)] != 0;
     };
-    for (int y = box.y0; y < box.y1; ++y)
-        for (int z = box.z0; z < box.z1; ++z)
-            for (int x = box.x0; x < box.x1; ++x) {
-                if (!occupied(x, y, z)) continue;
-                const bool core =
-                    fallen.coreBlock && occupied(x - 1, y, z) &&
-                    occupied(x + 1, y, z) && occupied(x, y - 1, z) &&
-                    occupied(x, y + 1, z) && occupied(x, y, z - 1) &&
-                    occupied(x, y, z + 1);
-                payload.cells.push_back(
-                    {x - box.x0, y - box.y0, z - box.z0,
-                     core ? fallen.coreBlock : fallen.barkBlock});
-            }
-    if (payload.cells.empty()) return;
+    if (fallen.voxelImpact && !fallen.mask.empty())
+        for (int y = box.y0; y < box.y1; ++y)
+            for (int z = box.z0; z < box.z1; ++z)
+                for (int x = box.x0; x < box.x1; ++x) {
+                    if (!occupied(x, y, z)) continue;
+                    const bool core =
+                        fallen.coreBlock && occupied(x - 1, y, z) &&
+                        occupied(x + 1, y, z) && occupied(x, y - 1, z) &&
+                        occupied(x, y + 1, z) && occupied(x, y, z - 1) &&
+                        occupied(x, y, z + 1);
+                    payload.cells.push_back(
+                        {x - a.x, y - a.y - 1, z - a.z,
+                         core ? fallen.coreBlock : fallen.barkBlock});
+                }
+
+    payload.depositsWood = !payload.cells.empty();
+
     falling::Spawn spawn;
-    spawn.position = {double(box.x0), double(box.y0), double(box.z0)};
-    spawn.rotation = {};
-    // Tip an upright trunk toward the cut side; a limb starts unsupported
-    // and gains the same small reproducible rotation.
-    const double cx = (box.x0 + box.x1) * .5 - box.x0;
-    const double cz = (box.z0 + box.z1) * .5 - box.z0;
-    const double length = std::max(1.0, double(box.y1 - box.y0));
-    spawn.angularVelocity = {cz / length * .25, 0, -cx / length * .25};
-    falling->spawn(std::move(payload), spawn);
+    spawn.position = {double(a.x), double(a.y + 1), double(a.z)};
+    physics::Vec3 direction{fallen.direction.x, 0, fallen.direction.z};
+    double angularSpeed = .5, drift = .85;
+    if (direction.length() < .01) {
+        const auto wind = weatherAt({float(a.x), float(a.y + 1), float(a.z)});
+        direction = {wind.windX, 0, wind.windZ};
+        const double speed = direction.length();
+        angularSpeed = std::clamp(.16 + speed * .035, .16, .65);
+        drift = std::clamp(speed * .14, .15, 1.2);
+        if (speed < .01) direction = {1, 0, 0};
+    }
+    direction = direction.normalized();
+    if (payload.trunk) spawn.tipDirection = direction;
+    spawn.angularVelocity =
+        physics::Vec3{0, 1, 0}.cross(direction) *
+        (payload.cells.empty() ? angularSpeed : angularSpeed * .55);
+    const physics::Vec3 pivot{fallen.pivot.x + .5, fallen.pivot.y,
+                              fallen.pivot.z + .5};
+    double lever = 0;
+    for (const auto& branch : payload.crown->segments)
+        lever = std::max(lever, double(branch.b.y) - pivot.y);
+    // Kick the crown toward the struck face around the cut point. Limit the
+    // initial translation on very tall trunks so gravity drives the descent.
+    spawn.linearVelocity =
+        direction *
+        std::clamp(lever * spawn.angularVelocity.length() * .35, drift, 2.0);
+    if (falling->spawn(std::move(payload), spawn)) fallingDirty = true;
 }
 
 void GameplayState::toggleWalk() {
@@ -2780,8 +2871,9 @@ void GameplayState::useTool(int mouseX, int mouseY) {
     }
     if (tool == EditTool::Remove) {
         if (!prepareSnowEdit({hit->tx, hit->ty, hit->tz})) return;
-        const auto result = editor->removePiece({hit->tx, hit->ty, hit->tz},
-                                                hit->revision, hit->pieceId);
+        const auto result =
+            editor->removePiece({hit->tx, hit->ty, hit->tz}, hit->revision,
+                                hit->pieceId, hit->normal);
         if (result == CellPieceEdit::Applied)
             trackSnowEdit({hit->tx, hit->ty, hit->tz});
         lastBuildAction = result == CellPieceEdit::Applied
@@ -2874,6 +2966,11 @@ void GameplayState::update(Game& game, float dt) {
     chunkManager->appendStructureLandmarks(generatedLandmarks, camera.eye(),
                                            camera.viewDistance);
     auto landmarks = treeRenderer->landmarkVoxels(clock.days());
+    // A distant proxy can still contain the old trunk while its replacement
+    // is building. The moving body owns that silhouette during the fall.
+    std::erase_if(landmarks, [&](const auto& source) {
+        return treeSim->trunkFalling(source->key);
+    });
     for (auto& source : landmarks)
         source = edits->maskStructure(source, chunkManager->wrap(), true);
     for (auto& source : generatedLandmarks)
@@ -2970,11 +3067,29 @@ void GameplayState::update(Game& game, float dt) {
     floraSim->update(clock.days());
     if (measureSnow) account(snowWork.floraMs);
     treeSim->update(clock.days());
-    if (!pendingFalls.empty() && treeSim->pendingClears() == 0) {
-        for (const auto& fallen : pendingFalls) spawnFallenTree(fallen);
-        pendingFalls.clear();
+    startPendingFalls();
+    if (falling->active()) {
+        constexpr uint64_t PlayerActor = 1;
+        std::vector<falling::Actor> actors;
+        if (probe) {
+            const auto feet = probe->feet();
+            actors.push_back({PlayerActor,
+                              {feet.x, feet.y, feet.z},
+                              GroundedProbe::Radius,
+                              GroundedProbe::Height});
+        }
+        const auto settled = falling->counters().settled;
+        falling->update(dt, actors);
+        for (const auto& hit : falling->takeActorHits()) {
+            if (hit.actor != PlayerActor) continue;
+            playerHealth -= std::min(playerHealth, hit.damage);
+            fallingDirty = true;
+        }
+        if (falling->counters().settled != settled) {
+            falling->discardSettled();
+            fallingDirty = true;
+        }
     }
-    if (falling) falling->update(dt);
     if (measureSnow) account(snowWork.treeMs);
     saveStructures();
 
@@ -3123,6 +3238,14 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                           clock.days(), water);
     treeRenderer->render(target, displayedCamera, frustum, *lightRenderer, now,
                          clock.days(), water);
+    {
+        std::vector<ShaderProperty*> uniforms{&u_texture_array, &u_normal_array,
+                                              &worldEye, &water, &snowSoft};
+        lightRenderer->appendUniforms(uniforms, LightRenderer::Program::Block);
+        terrainLod->appendUnpagedBlockUniforms(uniforms);
+        treeRenderer->renderFalling(target, displayedCamera, *lightRenderer,
+                                    water, *falling, uniforms);
+    }
     lightRenderer->drawGlare(target, displayedCamera, viewport);
     renderPlacementPreview(target, *context.renderer);
 }

@@ -14,6 +14,7 @@ struct GroundedProbe::Impl {
     std::unique_ptr<VoxelCollision> colliders;
     ChunkManager* chunks = nullptr;
     Vec3 position;
+    double accumulator = 0;
 };
 
 namespace {
@@ -53,19 +54,14 @@ GroundedProbe& GroundedProbe::operator=(const GroundedProbe& other) {
         return *this;
     impl->chunks = other.impl->chunks;
     impl->position = other.feet();
+    const auto feet = other.impl->character->feet();
     impl->world = std::make_unique<physics::World>();
     impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
     impl->colliders = std::make_unique<VoxelCollision>(*impl->chunks);
     impl->colliders->refresh(
-        *impl->world,
-        {double(impl->position.x),
-         double(impl->position.y) + GroundedProbe::Height * .5,
-         double(impl->position.z)},
-        3);
-    impl->character = impl->world->createCharacter(
-        characterSettings(),
-        {double(impl->position.x), double(impl->position.y),
-         double(impl->position.z)});
+        *impl->world, {feet.x, feet.y + GroundedProbe::Height * .5, feet.z}, 3);
+    impl->character = impl->world->createCharacter(characterSettings(), feet);
+    impl->world->refreshCharacter(*impl->character);
     return *this;
 }
 
@@ -82,7 +78,6 @@ std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
     probe.impl->colliders->refresh(
         *probe.impl->world, {double(from.x), double(from.y), double(from.z)},
         4);
-    if (!probe.impl->colliders->built()) return std::nullopt;
 
     const auto shape = boxShape();
     const physics::Pose start{
@@ -93,9 +88,8 @@ std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
         probe.impl->world->castShape(shape, start, {0, -1, 0}, 128);
     if (!hit || !hit->hit) return std::nullopt;
     const double floor = hit->point.y;
-    const auto wrap = chunks.wrap();
-    const double x = wrap.wrapX(double(from.x));
-    const double z = wrap.wrapsZ() ? wrap.wrapZ(double(from.z)) : from.z;
+    const double x = from.x;
+    const double z = from.z;
     probe.impl->position = {float(x), float(floor), float(z)};
     probe.impl->character =
         probe.impl->world->createCharacter(characterSettings(), {x, floor, z});
@@ -110,54 +104,45 @@ std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
 Vec3 GroundedProbe::feet() const {
     if (!impl->character) return impl->position;
     const auto value = impl->character->feet();
-    return {float(value.x), float(value.y), float(value.z)};
+    const auto wrap = impl->chunks->wrap();
+    return {float(wrap.wrapX(value.x)), float(value.y),
+            float(wrap.wrapZ(value.z))};
 }
 
 bool GroundedProbe::grounded() const {
     return impl->character && impl->character->supported();
 }
 
-void GroundedProbe::update(ChunkManager& chunks, Vec2 velocity, float dt) {
+void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
     if (!impl->character || dt <= 0) return;
-    dt = std::clamp(dt, 0.f, .25f);
-    auto feet = impl->character->feet();
-    const auto before = feet;
-    const bool wasSupported = impl->character->supported();
+    constexpr double step = 1.0 / 60.0;
+    impl->accumulator = std::min(.25, impl->accumulator + dt);
+    const auto feet = impl->character->feet();
+    const auto revision = impl->colliders->revision();
     impl->colliders->refresh(*impl->world,
-                             {feet.x, feet.y + Height * .5, feet.z}, 3);
+                             {feet.x, feet.y + Height * .5, feet.z}, 2);
+    if (revision != impl->colliders->revision())
+        impl->world->refreshCharacter(*impl->character);
     const physics::Vec3 horizontal{double(velocity.x), 0, double(velocity.y)};
-    impl->world->updateCharacter(*impl->character, horizontal, dt,
-                                 GroundedProbe::Gravity,
-                                 GroundedProbe::TerminalSpeed);
-    auto next = impl->character->feet();
-    const auto wrap = chunks.wrap();
-    const double wrappedX = wrap.wrapX(next.x);
-    const double wrappedZ = wrap.wrapsZ() ? wrap.wrapZ(next.z) : next.z;
-    if (std::abs(wrappedX - next.x) > 1e-9 ||
-        std::abs(wrappedZ - next.z) > 1e-9) {
-        next.x = wrappedX;
-        next.z = wrappedZ;
-        impl->character->setFeet(next);
-        impl->world->updateCharacter(*impl->character, {}, 1.0 / 60.0,
-                                     GroundedProbe::Gravity,
-                                     GroundedProbe::TerminalSpeed);
-        next = impl->character->feet();
-    }
-    // A collider can be missing for a slab that is still loading or being
-    // rebuilt. Never let that turn into a fall through the world: hold the
-    // last supported pose until the slab arrives. A real fall into a loaded
-    // (or empty) slab is still allowed.
-    if (wasSupported && !impl->character->supported()) {
-        const auto wrapCheck = chunks.wrap();
-        const TilePos below{
-            int(std::floor(next.x)), int(std::floor(next.y)) - 1,
-            wrapCheck.wrapsZ() ? int(wrapCheck.wrapZ(std::floor(next.z)))
-                               : int(std::floor(next.z))};
-        if (!impl->colliders->hasBodyFor(below)) {
-            next = before;
-            impl->character->setFeet(next);
-            impl->world->refreshCharacter(*impl->character);
+    while (impl->accumulator + 1e-9 >= step) {
+        const auto current = impl->character->feet();
+        auto next = current + horizontal * step;
+        next.y -= step * std::min(double(TerminalSpeed),
+                                  std::max(0., -impl->character->velocity().y) +
+                                      Gravity * step);
+        bool ready = true;
+        for (double x : {-double(Radius), double(Radius)})
+            for (double z : {-double(Radius), double(Radius)})
+                for (double y : {-.02, double(Height) - .02})
+                    ready &=
+                        impl->colliders->readyAt(next + physics::Vec3{x, y, z});
+        if (!ready) {
+            impl->accumulator = 0;
+            break;
         }
+        impl->world->updateCharacter(*impl->character, horizontal, step,
+                                     Gravity, TerminalSpeed);
+        impl->accumulator -= step;
     }
-    impl->position = {float(next.x), float(next.y), float(next.z)};
+    impl->position = this->feet();
 }

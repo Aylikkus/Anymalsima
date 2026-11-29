@@ -22,8 +22,9 @@ EditStatus WorldEditor::placeBlock(TilePos pos, uint8_t block,
     return apply(EditRequest{
         .pos = pos, .mode = EditMode::Place, .block = block, .shape = shape});
 }
-EditStatus WorldEditor::removeBlock(TilePos pos) {
-    return apply(EditRequest{pos, EditMode::Remove, 0});
+EditStatus WorldEditor::removeBlock(TilePos pos, Vec3 struckFace) {
+    return apply(EditRequest{
+        .pos = pos, .mode = EditMode::Remove, .struckFace = struckFace});
 }
 EditStatus WorldEditor::setBlock(TilePos pos, uint8_t block, TileShape shape) {
     return apply(EditRequest{
@@ -117,13 +118,15 @@ CellPieceEdit WorldEditor::placePiece(TilePos pos, SolidCellRevision expected,
 }
 
 CellPieceEdit WorldEditor::removePiece(TilePos pos, SolidCellRevision expected,
-                                       tile_geometry::PieceId id) {
-    return editPiece(pos, expected, id, nullptr);
+                                       tile_geometry::PieceId id,
+                                       Vec3 struckFace) {
+    return editPiece(pos, expected, id, nullptr, struckFace);
 }
 
-CellPieceEdit WorldEditor::editPiece(
-    TilePos pos, SolidCellRevision expected, tile_geometry::PieceId id,
-    const tile_geometry::TilePiece* placement) {
+CellPieceEdit WorldEditor::editPiece(TilePos pos, SolidCellRevision expected,
+                                     tile_geometry::PieceId id,
+                                     const tile_geometry::TilePiece* placement,
+                                     Vec3 struckFace) {
     pos.x = int(chunks.wrap().wrapTile(pos.x));
     pos.z = chunks.canonicalTileZ(pos.z);
     const auto before = chunks.solidCellAt(pos);
@@ -150,7 +153,7 @@ CellPieceEdit WorldEditor::editPiece(
     const auto after = chunks.cellAt(pos.x, pos.y, pos.z).value();
     Pending pending;
     recordChange({pos, before->cell.base.tile, after.tile, wasRoot,
-                  before->cell.base.shape, after.shape, true},
+                  before->cell.base.shape, after.shape, true, struckFace},
                  pending);
     commit(pending);
     return result;
@@ -196,7 +199,9 @@ EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
     const int lx = x % Chunk::SIZE_X, ly = y % Chunk::SIZE_Y,
               lz = z % Chunk::SIZE_Z;
     auto status = EditStatus::NotLoaded;
-    BlockChange change{pos, {}, {}};
+    BlockChange change{.pos = pos,
+                       .struckFace = request.struckFace,
+                       .fallingImpact = request.fallingImpact};
     chunks.withChunkLocked(coord, [&](Chunk& chunk) {
         Tile tile = chunk.tiles[lz][ly][lx];
         const auto cell = Chunk::cell(lx, ly, lz);

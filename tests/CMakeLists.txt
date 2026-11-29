@@ -63,6 +63,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/trees_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/structures_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/save/falling_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/sky_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
@@ -277,6 +278,7 @@ set(world_cases
     ray_shape_volume
     ray_shape_placement
     ray_shape_junction_facets
+    probe_stays_on_thin_floor_during_collider_changes
     probe_ramp_runs
     probe_corner_approaches
     probe_obstacles_and_gap
@@ -327,7 +329,17 @@ list(APPEND world_cases
     structure_revision_rebases_saved_and_ready_chunks
 )
 foreach(case physics_box_drop_restart physics_contact_records_and_layers
-             falling_one_block_settles falling_block_damages_only_soft_targets)
+             physics_releases_collider_slots falling_one_block_settles
+             falling_block_damages_only_soft_targets falling_checkpoint_resumes_and_retires
+             falling_mesh_wood_hits_actor_once_without_voxel_damage
+             falling_waits_for_unloaded_impact_slab
+             falling_trunk_accepts_one_body_per_source
+             falling_trunk_spends_fracture_on_first_impact
+             falling_gentle_contact_preserves_the_terrain_strike
+             falling_supported_trunk_retires_while_sliding
+             falling_wide_trunk_tips_off_a_horizontal_cut
+             falling_trunk_does_not_settle_when_it_tips_on_a_stump
+             falling_mesh_tree_remains_visible_after_coming_to_rest)
     add_test(NAME game.physics.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.physics.${case} PROPERTIES
         LABELS "unit;gameplay;physics" TIMEOUT 30)
@@ -512,7 +524,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              trees_codec_roundtrip tree_cuts_incremental tree_repeated_branch_cuts
              tree_cut_delta_local tree_cut_angled_branch tree_cut_slanted_slit
              tree_cut_relights_below
-             tree_cut_and_regrowth
+             tree_cut_and_regrowth tree_second_redwood_cut_only_detaches_remaining_wood
              tree_reload_catches_up tree_reload_same_day_cut
              tree_planted_indoors tree_billboards
              tree_wood_lod_slabs tree_wood_lod_occupancy

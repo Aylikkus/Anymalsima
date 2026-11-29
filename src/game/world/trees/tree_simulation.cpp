@@ -667,15 +667,58 @@ bool TreeSimulation::severedByConnectivity(Owner& o, TilePos removed) const {
     return true;
 }
 
-void TreeSimulation::blockChanged(const BlockChange& change) {
-    if (applying || !change.before.isSolid()) return;
-    if (!change.wasRoot && change.before.block_id != change.after.block_id)
-        woodRemoved(change);
-    if (!change.after.isSolid() || change.beforeShape != change.afterShape)
-        checkBases(change.pos);
+namespace {
+
+// Freeze the detached geometry at the instant of the cut. The snapshot
+// also works after the source tree is removed or starts growing again.
+TreeSkeletonPtr detachedCrown(const TreeSkeleton& before,
+                              const TreeSkeleton& after, uint16_t cut,
+                              float age) {
+    auto result = std::make_shared<TreeSkeleton>();
+    result->height = before.height;
+    result->crownRadius = before.crownRadius;
+    result->clumpSize = before.clumpSize;
+    for (const auto& segment : after.segments) {
+        if (cut ? segment.live() || segment.cut != cut : !segment.live())
+            continue;
+        if (segment.flags & (TreeSegment::RootPlate | TreeSegment::RootCollar))
+            continue;
+        const float visible = after.visible(segment, age);
+        if (visible <= 0) continue;
+        TreeSegment wood;
+        wood.a = segment.a;
+        wood.b = lerp(segment.a, segment.b, visible);
+        wood.r0 = after.radius(segment, 0, age);
+        wood.r1 = after.radius(segment, visible, age);
+        wood.order = segment.order;
+        result->segments.push_back(wood);
+    }
+    for (size_t i = 0; i < before.foliage.size(); ++i) {
+        const auto& site = before.foliage[i];
+        if (site.pruned || site.birth > age || site.death <= age) continue;
+        if (cut && !after.foliage[i].pruned) continue;
+        auto leaf = site;
+        leaf.birth = 0;
+        leaf.death = INFINITY;
+        leaf.segment = -1;
+        result->foliage.push_back(leaf);
+    }
+    return result;
 }
 
-void TreeSimulation::checkBases(TilePos pos) {
+}  // namespace
+
+void TreeSimulation::blockChanged(const BlockChange& change) {
+    if (applying || !change.before.isSolid()) return;
+    if (!change.fallingImpact && !change.wasRoot &&
+        change.before.block_id != change.after.block_id)
+        woodRemoved(change);
+    if (!change.after.isSolid() || change.beforeShape != change.afterShape)
+        checkBases(change);
+}
+
+void TreeSimulation::checkBases(const BlockChange& change) {
+    auto pos = change.pos;
     const auto wrap = chunks.wrap();
     pos.x = int(wrap.wrapTile(pos.x));
     const auto column = chunks.treeColumn(unsigned(pos.x / Chunk::SIZE_X),
@@ -694,7 +737,7 @@ void TreeSimulation::checkBases(TilePos pos) {
         if (dx * dx + dz * dz > reach * reach) continue;
         if (baseLost(entry)) dying.push_back(entry);
     }
-    for (const auto& entry : dying) kill(entry);
+    for (const auto& entry : dying) kill(entry, change);
 }
 
 bool TreeSimulation::baseLost(const TreeColumn::Entry& entry) {
@@ -751,7 +794,8 @@ bool TreeSimulation::baseLost(const TreeColumn::Entry& entry) {
     return expected;
 }
 
-void TreeSimulation::kill(const TreeColumn::Entry& entry) {
+void TreeSimulation::kill(const TreeColumn::Entry& entry,
+                          const BlockChange& change) {
     const auto tree = entry.tree;
     auto map = std::make_shared<TreeOverrideMap>(*chunks.treeOverrides());
     if (TreeRecord::isPlantedKey(tree->key)) {
@@ -773,6 +817,35 @@ void TreeSimulation::kill(const TreeColumn::Entry& entry) {
                               tree->wood.y1,         tree->wood.z1};
         queueClears(box, {entry.anchor.x, entry.anchor.y, entry.anchor.z},
                     {{}, 0, tree, entry.anchor, nullptr, 0});
+    }
+    // Removing the supporting ground fells the whole tree. Removal of a
+    // base wood block has already emitted its severed top through cut().
+    if (onFell && !change.fallingImpact && change.pos.y == entry.anchor.y &&
+        !(trunkFalling && trunkFalling(tree->key))) {
+        const auto* rule = chunks.treeSpecies().find(tree->species);
+        FallenTree fallen;
+        fallen.tree = tree;
+        fallen.anchor = entry.anchor;
+        fallen.trunk = true;
+        fallen.detached = detachedCrown(*tree->skeleton, *tree->skeleton, 0,
+                                        tree->growthAge(today));
+        if (!tree->wood.empty())
+            fallen.direction = {change.struckFace.x, 0, change.struckFace.z};
+        fallen.barkBlock = rule->woodBlock;
+        fallen.coreBlock = rule->innerWoodBlock;
+        fallen.voxelImpact =
+            treeSizeClass(tree->skeleton->trunkRadius) >= TreeSizeClass::Medium;
+        if (fallen.voxelImpact && !tree->wood.empty()) {
+            fallen.box = tree->wood;
+            fallen.box.y0 = std::max(fallen.box.y0, entry.anchor.y + 1);
+            fallen.box.x0 += entry.anchor.x - tree->anchor.x;
+            fallen.box.x1 += entry.anchor.x - tree->anchor.x;
+            fallen.box.z0 += entry.anchor.z - tree->anchor.z;
+            fallen.box.z1 += entry.anchor.z - tree->anchor.z;
+            markTreeWood(*tree->skeleton, entry.anchor, fallen.box,
+                         tree->growthAge(today), fallen.mask);
+        }
+        if (!fallen.detached->segments.empty()) onFell(fallen);
     }
     chunks.removeTree(tree);
     changed = true;
@@ -798,7 +871,9 @@ void TreeSimulation::woodRemoved(const BlockChange& change) {
         // there can be excavated without sawing a row through the trunk.
         if (segment.order == 0 && change.pos.y <= c.entry.anchor.y) continue;
         // A settling trunk is not cut again before its ring has closed.
-        if (segment.order == 0 && settling.contains(c.entry.tree->key))
+        if (segment.order == 0 &&
+            (settling.contains(c.entry.tree->key) ||
+             (trunkFalling && trunkFalling(c.entry.tree->key))))
             continue;
         const float r = k.radius(segment, c.t, c.entry.tree->growthAge(today));
         if (r > thickest && severed(c, change.pos, i == 0)) {
@@ -807,7 +882,7 @@ void TreeSimulation::woodRemoved(const BlockChange& change) {
         }
     }
     times.severed = lap(start);
-    if (through) cut(*through);
+    if (through) cut(*through, change);
 }
 
 void TreeSimulation::commitTree(TreeRecord record, const TreeInstancePtr& tree,
@@ -938,7 +1013,7 @@ void TreeSimulation::finishClears() {
     }
 }
 
-void TreeSimulation::cut(const Owner& o) {
+void TreeSimulation::cut(const Owner& o, const BlockChange& change) {
     const auto& old = *o.entry.tree;
     const auto* rule = chunks.treeSpecies().find(old.species);
     if (!rule) return;
@@ -973,17 +1048,71 @@ void TreeSimulation::cut(const Owner& o) {
         treeCutWoodBounds(*tree->skeleton, a, uint16_t(tree->cuts.size()));
     const bool settles =
         rule->species.cut.fell == TreeFell::Settle && s.order == 0;
-    if (!settles && onFell && !box.empty()) {
+    if (!settles && onFell) {
         FallenTree fallen;
         fallen.tree = tree;
         fallen.anchor = a;
         fallen.box = box;
         fallen.cut = uint16_t(tree->cuts.size());
+        fallen.trunk = s.order == 0;
         fallen.barkBlock = rule->woodBlock;
         fallen.coreBlock = rule->innerWoodBlock;
-        markTreeWood(*tree->skeleton, a, box, float(tree->cuts.back().age),
-                     fallen.mask, {fallen.cut});
-        onFell(fallen);
+        fallen.pivot = at;
+        const auto wrap = chunks.wrap();
+        const TreeVec fromCenter{float(wrap.deltaX(change.pos.x, a.x) - at.x),
+                                 0,
+                                 float(wrap.deltaZ(change.pos.z, a.z) - at.z)};
+        fallen.direction = {change.struckFace.x, 0, change.struckFace.z};
+        fallen.voxelImpact =
+            treeSizeClass(old.skeleton->trunkRadius) >= TreeSizeClass::Medium &&
+            std::max(old.skeleton->radius(s, o.t, old.growthAge(today)),
+                     old.skeleton->radius(s, 1, old.growthAge(today))) >=
+                TreeVoxelRadius;
+        if (fallen.voxelImpact && fromCenter.length() > .2f) {
+            auto radial = fromCenter.normalized();
+            if (fallen.direction.length() > .01f) {
+                const auto face = fallen.direction.normalized();
+                // The struck face sets the side of the fall. The point
+                // within that face can pull it toward either end of the cut.
+                radial = radial - face * std::min(0.f, radial.dot(face));
+            }
+            fallen.direction = fallen.direction + radial;
+        }
+        fallen.detached = detachedCrown(*old.skeleton, *tree->skeleton,
+                                        fallen.cut, old.growthAge(today));
+        if (!box.empty()) {
+            const float age = tree->growthAge(cutDay);
+            // The cleanup mask is intentionally generous. A moving piece
+            // can only carry wood that was present before this cut.
+            markTreeWood(*old.skeleton, a, box, age, fallen.mask);
+            // The removal jobs keep cells shared with surviving segments.
+            // The falling body must leave those same cells on the stump.
+            const auto shared =
+                box.intersect(treeWoodBounds(*tree->skeleton, a));
+            if (!shared.empty()) {
+                std::vector<uint8_t> standing;
+                markTreeWood(*tree->skeleton, a, shared, age, standing);
+                for (int y = shared.y0; y < shared.y1; ++y)
+                    for (int z = shared.z0; z < shared.z1; ++z)
+                        for (int x = shared.x0; x < shared.x1; ++x)
+                            if (standing[shared.index(x, y, z)])
+                                fallen.mask[box.index(x, y, z)] = 0;
+            }
+            for (int y = box.y0; y < box.y1; ++y)
+                for (int z = box.z0; z < box.z1; ++z)
+                    for (int x = box.x0; x < box.x1; ++x) {
+                        auto& wood = fallen.mask[box.index(x, y, z)];
+                        if (!wood) continue;
+                        const auto* tile = chunks.tileAt(x, y, z);
+                        if (tile && !rule->ownsWood(tile->block_id)) wood = 0;
+                    }
+        }
+        // A severed mesh-only branch has no voxel face to direct its fall.
+        if (fallen.mask.empty() ||
+            std::ranges::none_of(fallen.mask,
+                                 [](uint8_t wood) { return wood; }))
+            fallen.direction = {};
+        if (!fallen.detached->segments.empty()) onFell(fallen);
     }
     // Settling moves wood one tile along the axis as well as removing it.
     if (settles && !box.empty()) {

@@ -104,6 +104,11 @@ class TerrainLodManager {
     // Sampler stage of u_cover_map in terrain_lod.frag.
     static constexpr uint8_t CoverStage = 6;
 
+    void appendUnpagedBlockUniforms(std::vector<ShaderProperty*>& uniforms) {
+        uniforms.insert(uniforms.end(), {&joinLightChunk, &joinLightSlot,
+                                         &joinLightVolume, &joinCoverVolume});
+    }
+
    private:
     struct Entry {
         MeshHandle mesh, waterMesh;

@@ -69,25 +69,14 @@ std::vector<physics::Vec3> hullPoints(const std::vector<Plane>& planes) {
     return points;
 }
 
-uint64_t mix(uint64_t hash, uint64_t value) {
-    hash ^= value + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
-    return hash;
-}
-
-uint64_t packCoord(const ChunkCoord& coord) {
-    return (uint64_t(coord.x) << 40) | (uint64_t(coord.y) << 20) | coord.z;
-}
-
 struct ChunkBuild {
-    ChunkCoord coord;
-    uint64_t originX, originY, originZ;
     std::vector<physics::SubShape> shapes;
     std::vector<std::pair<TilePos, tile_geometry::PieceId>> cells;
 };
 
 // Adds the convex parts of one non-full cell. Coordinates stay chunk-local.
-void appendCell(const Chunk& chunk, const SolidCellSnapshot& cell, int x, int y,
-                int z, ChunkBuild& out) {
+void appendCell(const SolidCellSnapshot& cell, int x, int y, int z,
+                ChunkBuild& out) {
     const auto geometry = cell.geometry();
     const auto solids = geometry.convexSolids();
     for (const auto& solid : solids) {
@@ -106,7 +95,6 @@ void appendCell(const Chunk& chunk, const SolidCellSnapshot& cell, int x, int y,
             }
         }
     }
-    (void)chunk;
 }
 
 }  // namespace
@@ -115,39 +103,21 @@ VoxelCollision::VoxelCollision(ChunkManager& chunks) : chunks(chunks) {}
 
 VoxelCollision::~VoxelCollision() { clear(); }
 
-const ChunkCoord* VoxelCollision::chunkFor(uint64_t userData) const {
-    const auto it = bodyCoords.find(userData);
-    return it == bodyCoords.end() ? nullptr : &it->second;
-}
-
-bool VoxelCollision::hasBodyFor(TilePos pos) const {
-    const auto wrap = chunks.wrap();
-    const int x = int(wrap.wrapTile(pos.x));
-    const int z = chunks.canonicalTileZ(pos.z);
-    if (pos.y < 0 || x < 0 || z < 0) return false;
-    const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
-                           unsigned(pos.y / Chunk::SIZE_Y),
-                           unsigned(z / Chunk::SIZE_Z)};
-    return bodyChunkSet.contains(coord);
-}
-
 VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
                                                physics::Vec3 point) const {
     const auto chunk = bodyCoords.find(userData);
-    const auto cells = bodyCells.find(userData);
-    if (chunk == bodyCoords.end() || cells == bodyCells.end()) return {};
-    const physics::Vec3 local{
-        point.x - double(chunk->second.x) * Chunk::SIZE_X,
-        point.y - double(chunk->second.y) * Chunk::SIZE_Y,
-        point.z - double(chunk->second.z) * Chunk::SIZE_Z};
+    if (chunk == bodyCoords.end()) return {};
+    const auto& slab = slabs.at(chunk->second);
+    const auto coord = slab.coord;
+    const auto local = point - slab.origin;
     const int cx = std::clamp(int(std::floor(local.x)), 0, Chunk::SIZE_X - 1);
     const int cy = std::clamp(int(std::floor(local.y)), 0, Chunk::SIZE_Y - 1);
     const int cz = std::clamp(int(std::floor(local.z)), 0, Chunk::SIZE_Z - 1);
-    for (const auto& cell : cells->second)
+    for (const auto& cell : slab.cells)
         if (cell.first.x == cx && cell.first.y == cy && cell.first.z == cz)
-            return {{cell.first.x + int(chunk->second.x) * Chunk::SIZE_X,
-                     cell.first.y + int(chunk->second.y) * Chunk::SIZE_Y,
-                     cell.first.z + int(chunk->second.z) * Chunk::SIZE_Z},
+            return {{cell.first.x + int(coord.x) * Chunk::SIZE_X,
+                     cell.first.y + int(coord.y) * Chunk::SIZE_Y,
+                     cell.first.z + int(coord.z) * Chunk::SIZE_Z},
                     cell.second,
                     true};
     // A merged box face can round into the neighbouring cell; check the one
@@ -160,70 +130,85 @@ VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
                                      axis == 0   ? Chunk::SIZE_X - 1
                                      : axis == 1 ? Chunk::SIZE_Y - 1
                                                  : Chunk::SIZE_Z - 1);
-            for (const auto& cell : cells->second)
+            for (const auto& cell : slab.cells)
                 if (cell.first.x == probe[0] && cell.first.y == probe[1] &&
                     cell.first.z == probe[2])
-                    return {
-                        {cell.first.x + int(chunk->second.x) * Chunk::SIZE_X,
-                         cell.first.y + int(chunk->second.y) * Chunk::SIZE_Y,
-                         cell.first.z + int(chunk->second.z) * Chunk::SIZE_Z},
-                        cell.second,
-                        true};
+                    return {{cell.first.x + int(coord.x) * Chunk::SIZE_X,
+                             cell.first.y + int(coord.y) * Chunk::SIZE_Y,
+                             cell.first.z + int(coord.z) * Chunk::SIZE_Z},
+                            cell.second,
+                            true};
         }
     return {};
 }
 
+bool VoxelCollision::readyAt(physics::Vec3 point) const {
+    if (point.y >= WORLD_HEIGHT_Y) return true;
+    const auto slab = slabs.find({int(std::floor(point.x / Chunk::SIZE_X)),
+                                  int(std::floor(point.y / Chunk::SIZE_Y)),
+                                  int(std::floor(point.z / Chunk::SIZE_Z))});
+    return slab != slabs.end() && slab->second.complete;
+}
+
 void VoxelCollision::clear() {
     if (world_)
-        for (const auto& body : bodies) world_->removeBody(body.id);
-    bodies.clear();
-    bodyCells.clear();
+        for (const auto& [coord, slab] : slabs)
+            for (const auto& [id, key] : slab.bodies) world_->removeBody(id);
+    slabs.clear();
     bodyCoords.clear();
-    bodyChunkSet.clear();
-    built_ = false;
-    revision_ = 0;
     world_ = nullptr;
 }
 
 void VoxelCollision::refresh(physics::World& world, physics::Vec3 center,
                              int radiusChunks) {
+    refresh(world, std::span{&center, size_t(1)}, radiusChunks);
+}
+
+void VoxelCollision::refresh(physics::World& world,
+                             std::span<const physics::Vec3> centers,
+                             int radiusChunks) {
     if (world_ && world_ != &world) clear();
     world_ = &world;
-    const int centreX = int(std::floor(center.x / Chunk::SIZE_X));
-    const int centreY = int(std::floor(center.y / Chunk::SIZE_Y));
-    const int centreZ = int(std::floor(center.z / Chunk::SIZE_Z));
     const auto wrap = chunks.wrap();
-
-    uint64_t revision = 1469598103934665603ull;
-    revision = mix(revision, chunks.environmentRevision());
-    std::vector<ChunkCoord> window;
-    chunks.forEachReady([&](const ChunkCoord& coord, Chunk&) {
-        const int64_t dx = wrap.deltaChunk(coord.x, centreX);
-        const int64_t dy = int64_t(coord.y) - centreY;
-        const int64_t dz = wrap.deltaChunkZ(coord.z, centreZ);
-        if (std::abs(dx) > radiusChunks || std::abs(dy) > radiusChunks ||
-            std::abs(dz) > radiusChunks)
-            return;
-        window.push_back(coord);
-        revision = mix(revision, chunks.collisionRevision(coord));
-        const auto environment = chunks.environmentFor(coord);
-        revision =
-            mix(revision, reinterpret_cast<uintptr_t>(environment.get()));
-        revision = mix(revision, packCoord(coord));
-    });
-    if (built_ && revision == revision_ && world_ == &world) return;
-
-    clear();
-    world_ = &world;
-    revision_ = revision;
-    for (const auto& coord : window) {
-        Chunk* chunk = chunks.getChunk(coord);
-        if (!chunk) continue;
+    std::unordered_map<TilePos, ChunkCoord> window;
+    for (const auto& center : centers) {
+        const int cx = int(std::floor(center.x / Chunk::SIZE_X));
+        const int cy = int(std::floor(center.y / Chunk::SIZE_Y));
+        const int cz = int(std::floor(center.z / Chunk::SIZE_Z));
+        for (int dy = -radiusChunks; dy <= radiusChunks; ++dy)
+            for (int dz = -radiusChunks; dz <= radiusChunks; ++dz)
+                for (int dx = -radiusChunks; dx <= radiusChunks; ++dx) {
+                    const int x = cx + dx, y = cy + dy, z = cz + dz;
+                    const auto xx = wrap.wrapChunk(x), zz = wrap.wrapChunkZ(z);
+                    if (xx < 0 || y < 0 || zz < 0) continue;
+                    const ChunkCoord coord{unsigned(xx), unsigned(y),
+                                           unsigned(zz)};
+                    if (chunks.isReady(coord))
+                        window.try_emplace(TilePos{x, y, z}, coord);
+                }
+    }
+    for (auto it = slabs.begin(); it != slabs.end();) {
+        const auto& [image, slab] = *it;
+        const auto next = window.find(image);
+        if (next != window.end() && slab.complete &&
+            slab.revision == chunks.collisionRevision(slab.coord) &&
+            slab.environment == chunks.environmentFor(slab.coord)) {
+            window.erase(next);
+            ++it;
+            continue;
+        }
+        for (const auto& [id, key] : slab.bodies) {
+            world.removeBody(id);
+            bodyCoords.erase(key);
+        }
+        it = slabs.erase(it);
+        ++revision_;
+    }
+    for (const auto& [image, coord] : window) {
+        const physics::Vec3 origin{double(image.x) * Chunk::SIZE_X,
+                                   double(image.y) * Chunk::SIZE_Y,
+                                   double(image.z) * Chunk::SIZE_Z};
         ChunkBuild build;
-        build.coord = coord;
-        build.originX = uint64_t(coord.x) * Chunk::SIZE_X;
-        build.originY = uint64_t(coord.y) * Chunk::SIZE_Y;
-        build.originZ = uint64_t(coord.z) * Chunk::SIZE_Z;
         for (int y = 0; y < Chunk::SIZE_Y; ++y)
             for (int z = 0; z < Chunk::SIZE_Z; ++z) {
                 int x = 0;
@@ -257,11 +242,16 @@ void VoxelCollision::refresh(physics::World& world, physics::Vec3 center,
                         x = end;
                         continue;
                     }
-                    appendCell(*chunk, cell, x, y, z, build);
+                    appendCell(cell, x, y, z, build);
                     ++x;
                 }
             }
-        if (build.shapes.empty()) continue;
+        Slab slab{coord,
+                  chunks.collisionRevision(coord),
+                  chunks.environmentFor(coord),
+                  origin,
+                  {},
+                  std::move(build.cells)};
         // Keep each compound bounded. A fully shaped slab can exceed what a
         // single static compound should carry; splitting also means one bad
         // group cannot remove the whole chunk's floor.
@@ -275,20 +265,18 @@ void VoxelCollision::refresh(physics::World& world, physics::Vec3 center,
             body.shapes.assign(
                 build.shapes.begin() + ptrdiff_t(offset),
                 build.shapes.begin() + ptrdiff_t(offset + count));
-            body.pose.position = {double(build.originX), double(build.originY),
-                                  double(build.originZ)};
+            body.pose.position = origin;
             const uint64_t key = nextBodyKey++;
             body.userData = key;
-            Body created;
-            created.id = world.addBody(body);
-            if (created.id == 0) continue;
-            created.coord = coord;
-            created.key = key;
-            bodies.push_back(created);
-            bodyCoords[key] = coord;
-            bodyChunkSet.insert(coord);
-            bodyCells[key] = build.cells;
+            const auto id = world.addBody(body);
+            if (!id) {
+                slab.complete = false;
+                break;
+            }
+            slab.bodies.emplace_back(id, key);
+            bodyCoords[key] = image;
         }
+        slabs.emplace(image, std::move(slab));
+        ++revision_;
     }
-    built_ = true;
 }

@@ -83,3 +83,14 @@ TEST(physics_contact_records_and_layers) {
     CHECK(strongest > .1);
     CHECK(world.takeContacts().empty());
 }
+
+TEST(physics_releases_collider_slots) {
+    physics::World world;
+    const auto settings = staticBox({1, .02, 1}, {0, 0, 0});
+    for (int i = 0; i < 3000; ++i) {
+        const auto body = world.addBody(settings);
+        CHECK(body != 0);
+        world.removeBody(body);
+    }
+    EQUAL(world.bodyCount(), 0u, "removed colliders release the Jolt bodies");
+}

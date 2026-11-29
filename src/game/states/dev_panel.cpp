@@ -951,6 +951,7 @@ void DevPanel::buildWorldTools() {
             ImGui::Text("Probe: %s, eye %.2f m",
                         owner.probe->grounded() ? "grounded" : "falling",
                         owner.probe->feet().y + GroundedProbe::EyeHeight);
+        ImGui::Text("Player health %u / 100", owner.playerHealth);
         if (owner.iceStrength && (owner.probe || owner.iceFixtureSite)) {
             float load = owner.iceProbeLoadKg;
             if (ImGui::InputFloat("Probe load (kg)", &load, 10.f, 100.f,

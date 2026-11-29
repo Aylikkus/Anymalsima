@@ -2032,17 +2032,20 @@ TEST(tree_cut_and_regrowth) {
         for (int x = a.x - 6; x <= a.x + 6; ++x)
             if (const Tile* t = f.chunks->tileAt(x, cutY, z);
                 t && t->block_id == wood)
-                editor.removeBlock({x, cutY, z});
+                editor.removeBlock({x, cutY, z}, {0, 0, 1});
     EQUAL(sim.cutCount(), size_t(1), "one cut");
     EQUAL(fell.size(), size_t(1), "one falling payload");
     CHECK(!fell.front().mask.empty());
     CHECK(fell.front().barkBlock != 0);
+    CHECK(fell.front().voxelImpact);
+    CHECK(fell.front().detached && !fell.front().detached->foliage.empty());
+    CHECK(fell.front().direction.z > 0);
     CHECK(sim.dirty());
     const auto record = f.chunks->treeOverrides()->find(tree.key);
     CHECK(record != f.chunks->treeOverrides()->end());
     EQUAL(record->second.cuts.size(), size_t(1), "recorded");
     // The trunk above the cut goes chunk by chunk over the next updates
-    // (no physics: it disappears), the sawn blocks at once.
+    // and leaves the standing tree, with the sawn blocks gone at once.
     CHECK(sim.pendingClears() > 0);
     sim.update(0);
     sim.finishClears();
@@ -2348,6 +2351,8 @@ TEST(tree_dies_without_ground) {
     CHECK(found.has_value());
     WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
     TreeSimulation sim(*f.chunks, editor);
+    std::vector<TreeSimulation::FallenTree> falls;
+    sim.onFell = [&](const auto& fall) { falls.push_back(fall); };
     sim.update(0);
     const auto key = found->tree->key;
     const auto a = found->anchor;
@@ -2355,7 +2360,12 @@ TEST(tree_dies_without_ground) {
     // Digging beside it does nothing.
     editor.removeBlock({a.x + 3, a.y, a.z});
     EQUAL(sim.removedCount(), size_t(0), "still standing");
-    editor.removeBlock({a.x, a.y, a.z});
+    editor.removeBlock({a.x, a.y, a.z}, {1, 0, 0});
+    EQUAL(falls.size(), size_t(1), "one falling mesh tree");
+    CHECK(falls[0].mask.empty());
+    CHECK(!falls[0].voxelImpact);
+    CHECK(falls[0].detached && !falls[0].detached->segments.empty());
+    CHECK(falls[0].direction == TreeVec{});
     EQUAL(sim.removedCount(), size_t(1), "died");
     CHECK(sim.dirty());
     CHECK(!inColumn(f, cx, cz, key));
@@ -3778,4 +3788,66 @@ TEST(tree_live_roots_respect_edits_and_support) {
     EQUAL(sim.cutCount(), cuts, "root mining is separate from a crown cut");
     EQUAL(sim.removedCount(), size_t(1), "lost its last support");
     CHECK(!f.chunks->rootAt(x, y, z));
+}
+
+TEST(tree_second_redwood_cut_only_detaches_remaining_wood) {
+    constexpr unsigned cx = 18, cz = 18;
+    const auto redwood = species("trees.redwood").id;
+    const TreeAnchor anchor{int(cx * 16 + 8), 590, int(cz * 16 + 8)};
+    TreeStream f;
+    TreeRecord record;
+    record.anchor = anchor;
+    record.key = plantedTreeKey(anchor);
+    record.seed = 7;
+    record.species = redwood;
+    record.headroom = 40;
+    record.birthDay = -30000;
+    f.chunks->setTreeOverrides(std::make_shared<const TreeOverrideMap>(
+        TreeOverrideMap{{record.key, record}}));
+    for (unsigned z = cz - 1; z <= cz + 1; ++z)
+        for (unsigned x = cx - 1; x <= cx + 1; ++x) f.load(x, z);
+
+    const auto& rule = *f.chunks->treeSpecies().find(redwood);
+    WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
+    TreeSimulation sim(*f.chunks, editor);
+    std::vector<std::unordered_set<TilePos>> pieces;
+    bool trunkInFlight = false;
+    sim.trunkFalling = [&](uint64_t source) {
+        return source == record.key && trunkInFlight;
+    };
+    sim.onFell = [&](const auto& fall) {
+        if (fall.tree->key != record.key || !fall.trunk) return;
+        trunkInFlight = true;
+        auto& cells = pieces.emplace_back();
+        const auto& box = fall.box;
+        for (int y = box.y0; y < box.y1; ++y)
+            for (int z = box.z0; z < box.z1; ++z)
+                for (int x = box.x0; x < box.x1; ++x)
+                    if (fall.mask[box.index(x, y, z)]) cells.insert({x, y, z});
+    };
+    sim.update(0);
+    CHECK(inColumn(f, cx, cz, record.key));
+    for (const int height : {17, 7}) {
+        const int y = anchor.y + height;
+        const auto* centre = f.chunks->tileAt(anchor.x, y, anchor.z);
+        CHECK(centre && rule.ownsWood(centre->block_id));
+        for (int z = anchor.z - 14; z <= anchor.z + 14; ++z)
+            for (int x = anchor.x - 14; x <= anchor.x + 14; ++x)
+                if (x != anchor.x || z != anchor.z)
+                    if (const auto* tile = f.chunks->tileAt(x, y, z);
+                        tile && rule.ownsWood(tile->block_id))
+                        editor.removeBlock({x, y, z}, {0, 0, 1});
+        editor.removeBlock({anchor.x, y, anchor.z}, {0, 0, 1});
+        sim.finishClears();
+        CHECK(trunkInFlight);
+        trunkInFlight = false;
+    }
+
+    EQUAL(pieces.size(), size_t(2), "two severed redwood pieces");
+    CHECK(!pieces[0].empty());
+    CHECK(!pieces[1].empty());
+    for (const auto cell : pieces[1]) {
+        CHECK(!pieces[0].contains(cell));
+        CHECK(cell.y < anchor.y + 17);
+    }
 }

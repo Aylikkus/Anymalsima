@@ -3,9 +3,11 @@
 #include <cmath>
 #include <span>
 #include <unordered_map>
+#include <unordered_set>
 
 #include "items/block.hpp"
 #include "items/material.hpp"
+#include "world/physics/falling_payload.hpp"
 #include "world/structures/structure_voxels.hpp"
 
 PieceProvenance ChunkMeshSnapshot::legacyOrigin(
@@ -298,6 +300,37 @@ void ChunkMesher::emitPolygon(ChunkGeometry& mesh,
         }
         mesh.vertices.push_back(vertex);
     }
+}
+
+ChunkGeometry ChunkMesher::buildLoose(
+    std::span<const falling::Cell> cells) const {
+    ChunkGeometry mesh;
+    std::unordered_set<TilePos> occupied;
+    occupied.reserve(cells.size());
+    for (const auto& cell : cells) occupied.insert({cell.x, cell.y, cell.z});
+    for (const auto& cell : cells) {
+        if (!cell.block || cell.block > blocks.items.size()) continue;
+        const auto& block = blocks.get(cell.block);
+        const FaceKey key{&block, assets.getMaterialAlbedoLayer(block.material),
+                          NeutralTint};
+        for (size_t i = 0; i < FACES.size(); ++i) {
+            const auto& face = FACES[i];
+            if (occupied.contains({cell.x + int(face.nx), cell.y + int(face.ny),
+                                   cell.z + int(face.nz)}))
+                continue;
+            const auto& a = face.corners[0];
+            const auto& b = face.corners[1];
+            const auto& d = face.corners[3];
+            const auto begin = mesh.vertices.size();
+            emitQuad(mesh, float(cell.x) + a[0], float(cell.y) + a[1],
+                     float(cell.z) + a[2], b[0] - a[0], b[1] - a[1],
+                     b[2] - a[2], d[0] - a[0], d[1] - a[1], d[2] - a[2],
+                     Face(i), key, {});
+            for (size_t n = begin; n < mesh.vertices.size(); ++n)
+                mesh.vertices[n].tz = 2;  // Moving wood tag in block.vert.
+        }
+    }
+    return mesh;
 }
 
 // ---------------------------------------------------------------------------

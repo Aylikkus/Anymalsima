@@ -29,7 +29,7 @@ namespace tree_foliage {
 // bark prisms (slightly thinner than the blocks, so near voxels win).
 // DistantCrown is Distant without the prisms, for trees whose block wood is
 // drawn as voxels at distance (landmarks, StructureLod).
-enum class Detail : uint8_t { Near, Far, Distant, DistantCrown };
+enum class Detail : uint8_t { Near, Far, Distant, DistantCrown, Falling };
 
 // Growth is drawn in steps of 1/Buckets of the current growth phase: from
 // `start` (0, or the latest regrowth's start: TreeSkeleton::

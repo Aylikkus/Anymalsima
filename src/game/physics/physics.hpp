@@ -104,13 +104,15 @@ struct ContactEvent {
     uint64_t bodyB = 0;
     Pose poseA;
     Pose poseB;
-    Vec3 point;
+    Vec3 pointA, pointB;
     Vec3 normal;  // from body B toward body A
     // Velocity of A relative to B at the contact point, including angular
     // motion. `closingSpeed` is the component along -normal (positive when
     // the bodies approach).
     Vec3 relativeVelocity;
     double closingSpeed = 0;
+    double effectiveMass = 0;  // inverse normal response at the contact point
+    double separation = 0;     // positive when the contact points are apart
     bool persisted = false;
 };
 
@@ -157,6 +159,7 @@ class World {
 
     uint32_t addBody(const BodySettings& settings);
     void removeBody(uint32_t id);
+    void setBodyEnabled(uint32_t id, bool enabled);
     bool hasBody(uint32_t id) const;
     void clearBodies();
 
@@ -170,6 +173,7 @@ class World {
     bool isActive(uint32_t id) const;
     bool isSleeping(uint32_t id) const;
     void wake(uint32_t id);
+    void sleep(uint32_t id);
 
     // Adds `steps` fixed substeps of at most maxSubstep seconds. Contacts
     // are copied on the calling thread and drained with takeContacts().

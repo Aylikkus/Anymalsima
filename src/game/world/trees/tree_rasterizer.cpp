@@ -133,8 +133,8 @@ void rasterTreeWood(const TreeSkeleton& skeleton, TreeAnchor anchor,
     // else tiles before all of them.
     const auto raster = [&](const TreeSegment& s,
                             const std::vector<CutPlane>& clip, bool beyond) {
-        // Pruned pieces are rasterized whole (as they were when cut).
-        const float visible = selection.cut ? 1 : skeleton.visible(s, age);
+        // Cleanup can pad a grown segment but cannot take a future sprout.
+        const float visible = skeleton.visible(s, age);
         if (visible < 0) return;
         const float rMax = maxRadius(skeleton, s);
         if (rMax < TreeVoxelRadius) return;
@@ -250,7 +250,7 @@ void rasterTreeWood(const TreeSkeleton& skeleton, TreeAnchor anchor,
     };
     for (size_t si = 0; si < skeleton.segments.size(); ++si) {
         const auto& s = skeleton.segments[si];
-        if (!selected(s, selection)) continue;
+        if (!selected(s, selection) || skeleton.visible(s, age) < 0) continue;
         if (extendCutEnds && (planes.empty() || planes[si].empty())) continue;
         raster(s, planes.empty() || extendCutEnds ? noPlanes : planes[si],
                false);

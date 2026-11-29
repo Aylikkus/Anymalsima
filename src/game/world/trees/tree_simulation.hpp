@@ -19,17 +19,16 @@
 // Cutting: removing a tree's living wood through the editor cuts the
 // branch or trunk once no wood is left in its cross-section at that height
 // (thin parts, radius <= 2, at once). The cut is recorded in the tree
-// overrides (trees.dat), the tree is rebuilt with it, and the wood above
-// the cut disappears (no physics yet); it regrows from the cut later, or,
+// overrides, the tree is rebuilt, and the wood above the cut is handed to
+// the falling simulation. It regrows from the cut later, or,
 // cut at the root, from the stump when the species resprouts (otherwise
 // the tree is dead and the stump stays).
 //
 // Death: a tree that loses its base dies and leaves the world at once. The
 // base is the ground under its trunk (the anchor layer within the flared
 // trunk radius) and, for trees with wood blocks, the first row of trunk
-// wood. When every tile of either is gone, the tree's remaining wood is
-// cleared, its crown disappears, and it is recorded as removed (planted
-// trees are forgotten) so generation never brings it back.
+// wood. When either is gone, the standing tree is removed. Losing the
+// ground emits the whole remaining crown and trunk as a falling body.
 //
 // Planting (debug tool): a sapling on a solid tile, with the free height
 // above it as its headroom, so trees grow indoors under ceilings.
@@ -46,10 +45,15 @@ class TreeSimulation {
         uint16_t cut = 0;
         uint8_t barkBlock = 0;
         uint8_t coreBlock = 0;
+        TreeSkeletonPtr detached;
+        TreeVec pivot, direction;
+        bool voxelImpact = false;
+        bool trunk = false;
     };
     // Called once for a completed severance that falls. Not called for an
     // elder trunk that settles onto its stump.
     std::function<void(const FallenTree&)> onFell;
+    std::function<bool(uint64_t)> trunkFalling;
     static constexpr int ChunksPerUpdate = 4;
     // Wood a cut or a fallen tree takes away (or a settling trunk moves)
     // goes chunk by chunk, nearest to the cut first: each chunk's change is
@@ -106,9 +110,9 @@ class TreeSimulation {
     void blockChanged(const BlockChange& change);
     void woodRemoved(const BlockChange& change);
     // Trees whose base the change may have taken die.
-    void checkBases(TilePos pos);
+    void checkBases(const BlockChange& change);
     bool baseLost(const TreeColumn::Entry& entry);
-    void kill(const TreeColumn::Entry& entry);
+    void kill(const TreeColumn::Entry& entry, const BlockChange& change);
     // The segments whose wood holds the tile, best match first (one inside
     // a segment's length before an end cap, then the nearest surface). A
     // flared trunk and its buttresses share tiles, so a removal may sever
@@ -124,7 +128,7 @@ class TreeSimulation {
     // axis; unloaded tiles count as wood). Then owner gets the plane fitted
     // to the slit, offset so every tile of the far piece lies beyond it.
     bool severedByConnectivity(Owner& owner, TilePos removed) const;
-    void cut(const Owner& owner);
+    void cut(const Owner& owner, const BlockChange& change);
     // Applies tile changes through the editor without reacting to them.
     void applyChanges(const ChunkCoord& coord,
                       const std::vector<TreeWoodChange>& changes);

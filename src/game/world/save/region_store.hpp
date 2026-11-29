@@ -44,6 +44,7 @@ class RegionStore {
     const std::filesystem::path& directory() const { return worldDir; }
     size_t cachedRegions() const { return entries.size(); }
     size_t failedWrites() const { return failures; }
+    bool hasUnsavedWrite(Vec2u rc) const;
 
    private:
     struct Result {

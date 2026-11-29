@@ -78,6 +78,7 @@ add_library(game
     world/save/thermal_sources_codec.cpp
     world/save/trees_codec.cpp
     world/save/structures_codec.cpp
+    world/save/falling_codec.cpp
     world/save/sky_codec.cpp
     items/soil.hpp
     items/soil_validation.hpp

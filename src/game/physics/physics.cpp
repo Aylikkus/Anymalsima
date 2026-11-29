@@ -174,23 +174,38 @@ class Listener final : public JPH::ContactListener {
         const Vec3 normal = fromV(-manifold.mWorldSpaceNormal);
         const Vec3 comA = fromR(a.GetCenterOfMassPosition());
         const Vec3 comB = fromR(b.GetCenterOfMassPosition());
+        const auto inverseMass = [&](const JPH::Body& body, Vec3 radius) {
+            if (!body.IsDynamic()) return 0.0;
+            const auto torque = toV(radius.cross(normal));
+            return double(body.GetMotionProperties()->GetInverseMass()) +
+                   double(torque.Dot(
+                       body.GetInverseInertia().Multiply3x3(torque)));
+        };
         for (uint i = 0; i < manifold.mRelativeContactPointsOn1.size(); ++i) {
-            const Vec3 point = fromR(manifold.GetWorldSpaceContactPointOn1(i));
-            const Vec3 radiusA = point - comA;
-            const Vec3 radiusB = point - comB;
-            const Vec3 pointA = velocityA + angularA.cross(radiusA);
-            const Vec3 pointB = velocityB + angularB.cross(radiusB);
-            const Vec3 relative = pointA - pointB;
+            const Vec3 pointA = fromR(manifold.GetWorldSpaceContactPointOn1(i));
+            const Vec3 pointB = fromR(manifold.GetWorldSpaceContactPointOn2(i));
+            const Vec3 radiusA = pointA - comA;
+            const Vec3 radiusB = pointB - comB;
+            const Vec3 atA = velocityA + angularA.cross(radiusA);
+            const Vec3 atB = velocityB + angularB.cross(radiusB);
+            const Vec3 relative = atA - atB;
             ContactEvent event;
             event.bodyA = a.GetUserData();
             event.bodyB = b.GetUserData();
             event.poseA = poseA;
             event.poseB = poseB;
-            event.point = point;
+            event.pointA = pointA;
+            event.pointB = pointB;
             event.normal = normal;
             event.relativeVelocity = relative;
             event.closingSpeed = -relative.dot(normal);
+            event.separation = (event.pointA - event.pointB).dot(normal);
             event.persisted = persisted;
+            if (!persisted && event.closingSpeed > 0) {
+                const double response =
+                    inverseMass(a, radiusA) + inverseMass(b, radiusB);
+                if (response > 0) event.effectiveMass = 1 / response;
+            }
             {
                 std::lock_guard<std::mutex> lock(mutex);
                 if (events->size() < 8192) events->push_back(event);
@@ -291,8 +306,10 @@ struct World::Impl {
         std::vector<JPH::BodyID> remove;
         remove.reserve(handles.size());
         for (const auto& [handle, id] : handles) remove.push_back(id);
-        for (const JPH::BodyID id : remove)
+        for (const JPH::BodyID id : remove) {
             if (bodies.IsAdded(id)) bodies.RemoveBody(id);
+            bodies.DestroyBody(id);
+        }
         handles.clear();
     }
 
@@ -375,15 +392,29 @@ void World::removeBody(uint32_t id) {
     if (!body) return;
     JPH::BodyInterface& bodies = impl->system.GetBodyInterface();
     if (bodies.IsAdded(*body)) bodies.RemoveBody(*body);
+    bodies.DestroyBody(*body);
     impl->handles.erase(id);
+}
+
+void World::setBodyEnabled(uint32_t id, bool enabled) {
+    auto* body = impl->find(id);
+    if (!body) return;
+    auto& bodies = impl->system.GetBodyInterface();
+    if (bodies.IsAdded(*body) == enabled) return;
+    if (enabled)
+        bodies.AddBody(*body, JPH::EActivation::Activate);
+    else
+        bodies.RemoveBody(*body);
 }
 
 bool World::hasBody(uint32_t id) const { return impl->find(id) != nullptr; }
 
 void World::clearBodies() {
     JPH::BodyInterface& bodies = impl->system.GetBodyInterface();
-    for (const auto& [handle, id] : impl->handles)
+    for (const auto& [handle, id] : impl->handles) {
         if (bodies.IsAdded(id)) bodies.RemoveBody(id);
+        bodies.DestroyBody(id);
+    }
     impl->handles.clear();
     impl->pendingContacts.clear();
 }
@@ -462,6 +493,11 @@ void World::wake(uint32_t id) {
     auto* body = impl->find(id);
     if (!body) return;
     impl->system.GetBodyInterface().ActivateBody(*body);
+}
+
+void World::sleep(uint32_t id) {
+    if (const auto* body = impl->find(id))
+        impl->system.GetBodyInterface().DeactivateBody(*body);
 }
 
 StepResult World::step(double dt, int maxSubsteps, double maxSubstep) {
@@ -630,18 +666,8 @@ void World::updateCharacter(Character& character,
         const double h = std::min(fixed, remaining);
         remaining -= h;
         const bool onGround = state.character->IsSupported();
-        if (onGround && state.verticalSpeed > 0) {
-            // A jump would start here; walking always settles down.
-            state.verticalSpeed = 0;
-        }
-        if (!onGround) {
-            state.verticalSpeed =
-                std::min(terminalSpeed,
-                         state.verticalSpeed + gravity * std::max(0.0, h));
-        } else {
-            state.verticalSpeed =
-                std::min(0.0, state.verticalSpeed + gravity * h);
-        }
+        state.verticalSpeed = std::min(
+            terminalSpeed, onGround ? 0.0 : state.verticalSpeed + gravity * h);
         // The developer probe historically keeps its full horizontal speed
         // while climbing a ramp. Jolt removes the into-surface component, so
         // compensate only when the desired direction points uphill.
@@ -674,7 +700,7 @@ void World::updateCharacter(Character& character,
         JPH::CharacterVirtual::ExtendedUpdateSettings settings;
         settings.mStickToFloorStepDown = JVec(0, -.5f, 0);
         settings.mWalkStairsStepUp = JVec(0, .4f, 0);
-        const JVec gravityVector(0, float(gravity), 0);
+        const JVec gravityVector(0, -float(gravity), 0);
         state.character->ExtendedUpdate(
             float(h), gravityVector, settings,
             impl->system.GetDefaultBroadPhaseLayerFilter(MovingLayer),

@@ -33,6 +33,8 @@ struct EditRequest {
     uint64_t rootOwner = 0;    // root growth claims natural substrate
     uint8_t previousWood = 0;  // material change requires this living block
     TileShape shape{};
+    Vec3 struckFace{};
+    bool fallingImpact = false;
 };
 
 struct BlockChange {
@@ -42,6 +44,8 @@ struct BlockChange {
     bool wasRoot = false;
     TileShape beforeShape{}, afterShape{};
     bool piecesChanged = false;
+    Vec3 struckFace{};
+    bool fallingImpact = false;
 };
 
 // The single entry point for gameplay changes to world tiles: the player,
@@ -71,7 +75,7 @@ class WorldEditor {
                 const DataStorage<Block>& blocks);
 
     EditStatus placeBlock(TilePos pos, uint8_t block, TileShape shape = {});
-    EditStatus removeBlock(TilePos pos);
+    EditStatus removeBlock(TilePos pos, Vec3 struckFace = {});
     EditStatus setBlock(TilePos pos, uint8_t block, TileShape shape = {});
     EditStatus apply(const EditRequest& request);
     CellPieceEdit checkPiecePlacement(TilePos pos,
@@ -80,7 +84,7 @@ class WorldEditor {
     CellPieceEdit placePiece(TilePos pos, SolidCellRevision expected,
                              tile_geometry::TilePiece piece);
     CellPieceEdit removePiece(TilePos pos, SolidCellRevision expected,
-                              tile_geometry::PieceId id);
+                              tile_geometry::PieceId id, Vec3 struckFace = {});
     // Environmental pieces retain their own save and publication owner.
     void setEnvironmentRemoval(
         std::function<bool(TilePos, tile_geometry::PieceId)> remove) {
@@ -98,7 +102,8 @@ class WorldEditor {
     struct Pending;
     CellPieceEdit editPiece(TilePos pos, SolidCellRevision expected,
                             tile_geometry::PieceId id,
-                            const tile_geometry::TilePiece* placement);
+                            const tile_geometry::TilePiece* placement,
+                            Vec3 struckFace = {});
     void recordChange(const BlockChange& change, Pending& pending);
     void publishStructureChanges(std::span<const BlockChange> changes);
     EditStatus applyOne(const EditRequest& request, Pending& pending);

@@ -296,19 +296,30 @@ the world's `trees.dat`.
 
 ### Falling wood
 
-A completed severance leaves the pruned wood as a physics payload instead of
-letting it vanish. The payload keeps the species' `block` for bark cells and
-`inner_block` for cells enclosed on all six faces; `wood.shell_thickness` still
-describes how thick the bark shell is. Thin limbs that never formed wood blocks
-have no payload.
+A severed trunk or limb falls with its branches and foliage. The struck block
+face directs a thin voxel trunk such as spruce toward the cutter. Wide cuts
+also use the position of the last strike relative to the trunk or limb. A
+severed trunk starts tipping around the downhill edge of its cut. A
+mesh-only tree falls when it loses its supporting ground and tips with the
+local wind. Wind also directs detached mesh-only limbs.
 
-Payload mass uses a fixed wood density of **600 kg/m³** (one payload cell is
-one cubic metre). Impacts compare normal kinetic energy against
-`BlockProperties.hardness` times **1000 J** per hardness unit, so lowering a
-block's `hardness` makes it easier for falling wood to break. A one-cell test
-payload follows the same path as a tree cut.
+Trunks in the Thin and Small size classes and mesh-only limbs can hit actors.
+After coming to rest on a supporting surface, they remain visible for a
+brief pause before disappearing. Collision uses the main wood and substantial
+branches. Leaves and fine twigs add no actor collision. A moving piece deals
+5 damage once to each actor it strikes.
 
-A piece becomes ordinary tiles again only after it has been supported and at
-rest for a short fixed-step window. For now the deposited cells reuse the
-species' living wood block ids; the non-growing fallen-wood block mapping is a
-later data addition (`docs/handoff/physics-plan.md`).
+A voxel-bearing severance from a Medium or larger tree can break terrain
+on its first forceful terrain strike. Gentle contacts and living wood do
+not spend that strike. A later cut can detach only wood that remained
+on the tree or actually regrew. Payload mass uses a wood density of **600 kg/m³**.
+The strike compares normal kinetic energy against **1000 J** per point of
+block hardness. Living wood can support the fall. After a supported pause
+or a prolonged supported slide, the fall places the detached voxel wood
+in terrain, including voxel branches. A trunk must tip far enough and
+reach support near its centre of mass before its settlement timer starts.
+A trunk lodged at one end can pull free and continue falling. Deposited cells reuse the species' living bark and inner
+wood block IDs.
+
+Active falls resume from their saved pose and velocity when the world is
+reopened. Fallen mesh wood currently disappears without dropping items.

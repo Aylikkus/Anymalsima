@@ -263,8 +263,11 @@ class GameplayState : public IGameState {
     // Severed wood under gravity, impact damage and final settlement.
     std::unique_ptr<falling::Simulation> falling;
     std::vector<TreeSimulation::FallenTree> pendingFalls;
+    void startPendingFalls();
     void spawnFallenTree(const TreeSimulation::FallenTree& fallen);
     SectionContainer structuresExtra;
+    bool fallingDirty = false;
+    unsigned playerHealth = 100;
     uint64_t savedStructureOverrideRevision = 0;
     bool importLegacyStructures = false;
     std::chrono::steady_clock::time_point nextStructureSave{};

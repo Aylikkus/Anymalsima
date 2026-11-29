@@ -97,15 +97,18 @@ class IRenderer {
 
     template <typename VertexT>
     StaticMesh createStaticMesh(const VertexT* verts, size_t vertCount,
-                                const uint16_t* indices, size_t indexCount) {
+                                const uint16_t* indices, size_t indexCount,
+                                bool copy = false) {
         bgfx::VertexLayout layout;
         VertexT::init(layout);
 
+        const auto data = [copy](const void* ptr, uint32_t bytes) {
+            return copy ? bgfx::copy(ptr, bytes) : bgfx::makeRef(ptr, bytes);
+        };
         auto vbh = bgfx::createVertexBuffer(
-            bgfx::makeRef(verts, sizeof(VertexT) * vertCount), layout);
-
+            data(verts, sizeof(VertexT) * vertCount), layout);
         auto ibh = bgfx::createIndexBuffer(
-            bgfx::makeRef(indices, sizeof(uint16_t) * indexCount));
+            data(indices, sizeof(uint16_t) * indexCount));
 
         return {vbh, ibh};
     };
@@ -258,11 +261,12 @@ class MeshHandle {
 
     template <typename VertexT>
     void initStatic(IRenderer* r, const VertexT* verts, size_t vertCount,
-                    const uint16_t* indices, size_t indexCount) {
+                    const uint16_t* indices, size_t indexCount,
+                    bool copy = false) {
         if (valid) release();
         renderer = r;
         isDynamic = false;
-        mesh = r->createStaticMesh(verts, vertCount, indices, indexCount);
+        mesh = r->createStaticMesh(verts, vertCount, indices, indexCount, copy);
         valid = true;
     }
 

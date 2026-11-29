@@ -46,9 +46,12 @@ void main()
         : height * height * (0.04 + 0.05 * max(a_position.y, 0.0));
     local.xz += sway * (u_foliage.y * gust * amplitude);
     vec3 rel = i_data0.xyz + local;
+    bool falling = i_data1.w < 0.0;
+    if (falling) rel = mul(u_model[0], vec4(a_position, 1.0)).xyz;
     gl_Position = mul(u_viewProj, vec4(rel, 1.0));
     v_position = rel + u_world_eye.xyz;
     v_normal = yawRotate(a_normal / max(i_data1.xyz, vec3_splat(0.01)), c, s);
+    if (falling) v_normal = mul(u_model[0], vec4(a_normal, 0.0)).xyz;
     v_uv = a_texcoord0;
     v_params = a_texcoord1;
     v_color0 = a_color0;
@@ -60,11 +63,11 @@ void main()
     float chroma = packed - levels * 65536.0;
     float co = floor(chroma / 256.0);
     float base = floor(levels / 16.0);
-    v_light = vec4(i_data3.x, base / 15.0, i_data2.w, i_data1.w);
+    v_light = vec4(i_data3.x, base / 15.0, i_data2.w, max(0.0, i_data1.w));
     // xy = block light chroma (0..1 bytes), z = crown block light.
     v_tint = vec4(co / 255.0, (chroma - co * 256.0) / 255.0,
                   (levels - base * 16.0) / 15.0, 0.0);
     v_ground = vec4(i_data2.rgb, i_data3.z);
     // y: world height of the plant's base (tree block light by height).
-    v_fade = vec4(i_data3.w, i_data0.y + u_world_eye.y, 0.0, 0.0);
+    v_fade = vec4(i_data3.w, (falling ? u_model[0][3].y : i_data0.y) + u_world_eye.y, 0.0, 0.0);
 }

@@ -2,8 +2,10 @@
 
 #include <chrono>
 #include <cmath>
+#include <cstring>
 
 #include "items/ground_cover.hpp"
+#include "world/chunk/chunk_mesher.hpp"
 #include "world/flora/foliage_light.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/trees/tree_wood_lod.hpp"
@@ -270,6 +272,8 @@ void TreeRenderer::gatherBillboards(double eyeX, double eyeZ, double range) {
 
 TreeRenderer::~TreeRenderer() {
     for (auto& [key, entry] : meshes)
+        if (entry.job) entry.job->wait();
+    for (auto& [id, entry] : fallMeshes)
         if (entry.job) entry.job->wait();
 }
 
@@ -587,6 +591,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             drawnMesh[key] = meshKey;
         } else {
             const auto last = drawnMesh.find(key);
+            if (!tree.cuts.empty()) continue;
             const auto old = last == drawnMesh.end()
                                  ? meshes.end()
                                  : meshes.find(last->second);
@@ -652,4 +657,136 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     cpuMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started)
                 .count();
+}
+
+void TreeRenderer::renderFalling(
+    RenderTarget& target, const Camera& camera, LightRenderer& lights,
+    ShaderProperty& water, const falling::Simulation& simulation,
+    const std::vector<ShaderProperty*>& blockUniforms) {
+    using namespace std::chrono_literals;
+    std::erase_if(fallMeshes, [&](const auto& entry) {
+        return !simulation.meshPose(entry.first) &&
+               (!entry.second.job ||
+                entry.second.job->wait_for(0s) == std::future_status::ready);
+    });
+    auto running = std::ranges::count_if(fallMeshes, [](const auto& entry) {
+        return entry.second.job.has_value();
+    });
+    const auto eye = camera.eye();
+    const auto wrap = chunks.wrap();
+    const auto& species = chunks.treeSpecies().species();
+    std::vector<ShaderProperty*> foliageUniforms{&albedo, &normals, &eyeUniform,
+                                                 &params, &water};
+    lights.appendUniforms(foliageUniforms, LightRenderer::Program::Block);
+    static const std::string blockShader = "block";
+    simulation.forEachActive([&](uint64_t id, const falling::Payload& payload,
+                                 physics::Pose pose) {
+        auto& origin = pose.position;
+        origin.x = wrap.imageX(origin.x, eye.x);
+        origin.z = wrap.imageZ(origin.z, eye.z);
+        if (std::hypot(origin.x - eye.x, origin.z - eye.z) >
+            camera.viewDistance + TreeMaxLandmarkReach)
+            return;
+        auto it = fallMeshes.find(id);
+        if (it == fallMeshes.end()) {
+            if (running >= 2) return;
+            const auto rule = std::ranges::find_if(species, [&](const auto& r) {
+                return r.species.name == payload.species;
+            });
+            const auto* tree = rule == species.end() ? nullptr : &rule->species;
+            it = fallMeshes.try_emplace(id).first;
+            it->second.job = pool.submit_task(
+                [assets = &assets, payload, tree] {
+                    FallGeometry geometry;
+                    if (!payload.cells.empty())
+                        geometry.wood =
+                            ChunkMesher(*assets).buildLoose(payload.cells);
+                    if (payload.crown && tree &&
+                        assets->hasStorage<FoliageMaterial>()) {
+                        // Block wood uses the block program, and the foliage
+                        // program draws the smaller branches and leaf cards.
+                        auto crown = *payload.crown;
+                        crown.trunkRadius =
+                            payload.cells.empty() ? 0 : TreeVoxelRadius;
+                        geometry.crown = tree_foliage::buildParts(
+                            crown, *tree, assets->getStorage<FoliageMaterial>(),
+                            1,
+                            payload.cells.empty()
+                                ? tree_foliage::Detail::Falling
+                                : tree_foliage::Detail::Near,
+                            false);
+                    }
+                    return geometry;
+                },
+                BS::pr::high);
+            ++running;
+        }
+        auto& mesh = it->second;
+        if (mesh.job) {
+            if (mesh.job->wait_for(0s) != std::future_status::ready) return;
+            auto job = std::move(*mesh.job);
+            mesh.job.reset();
+            --running;
+            FallGeometry geometry;
+            try {
+                geometry = job.get();
+            } catch (const std::exception&) {
+                return;
+            }
+            const auto& wood = geometry.wood;
+            if (!wood.vertices.empty()) {
+                mesh.wood.initDynamic<BlockVertex>(
+                    &renderer, wood.vertices.size(), wood.indices.size());
+                mesh.wood.update(wood.vertices.data(), wood.vertices.size(),
+                                 wood.indices.data(), wood.indices.size(),
+                                 true);
+            }
+            for (const auto& part : geometry.crown)
+                if (!part.empty())
+                    mesh.crown.emplace_back().initStatic(
+                        &renderer, part.vertices.data(), part.vertices.size(),
+                        part.indices.data(), part.indices.size(), true);
+        }
+        auto transform =
+            relativeTransform(camera, origin.x, origin.y, origin.z);
+        for (int axis = 0; axis < 3; ++axis) {
+            const auto v = pose.rotation.rotate(
+                {double(axis == 0), double(axis == 1), double(axis == 2)});
+            transform[4 * axis] = float(v.x);
+            transform[4 * axis + 1] = float(v.y);
+            transform[4 * axis + 2] = float(v.z);
+        }
+        if (mesh.wood.drawable())
+            target.drawVertexBuffer(mesh.wood.get(), &blockShader,
+                                    std::vector(blockUniforms), false,
+                                    std::array(transform), DrawLayer::GAME);
+        if (mesh.crown.empty() ||
+            !bgfx::getAvailInstanceDataBuffer(1, InstanceStride))
+            return;
+        auto& buffer = instances.emplace_back();
+        bgfx::allocInstanceDataBuffer(&buffer, 1, InstanceStride);
+        // Negative seed selects the model transform and disables crown sway.
+        const float instance[16] = {0,
+                                    0,
+                                    0,
+                                    0,
+                                    1,
+                                    1,
+                                    1,
+                                    -1,
+                                    BareGround.r,
+                                    BareGround.g,
+                                    BareGround.b,
+                                    0,
+                                    1,
+                                    foliage_light::pack(0, 0, {128, 128}),
+                                    camera.viewDistance,
+                                    0};
+        std::memcpy(buffer.data, instance, sizeof(instance));
+        for (const auto& part : mesh.crown)
+            if (part.drawable())
+                target.drawInstanced(
+                    part.get(), &shader, std::vector(foliageUniforms), true,
+                    std::array(transform), DrawLayer::GAME, &buffer);
+    });
 }

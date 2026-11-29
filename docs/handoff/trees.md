@@ -30,7 +30,7 @@ Decisions from the author (2026-11-17):
 | What is a block | Trunks and branches thick enough (radius ≥ 0.5) are real wood blocks. They thicken over time and "overgrow into blocks". Leaves and thin twigs stay foliage meshes. |
 | Growth speed | Compressed by class: small trees mature in ~1 game year (365 days), medium in a few years, large in tens of years, massive in centuries (ancient landmarks). |
 | Massive trees | Rare landmarks with persistent sites, a handful per continent. Large trees form old forests in humid regions. |
-| Cutting | Cutting a trunk or branch removes everything above it (no physics yet), and the tree regrows from the cut. At the root, a per-species flag decides: resprout from the stump, or die and leave the stump. |
+| Cutting | Cutting a trunk or branch detaches the wood and crown into a falling body, and the tree regrows from the cut. At the root, a per-species flag decides: resprout from the stump, or die and leave the stump. |
 | Death | All blocks stay; leaves wither and drop. |
 | Species to ship | spruce (tundra), palm (subtropics), broadleaf (temperate plains), thin mountain pine (mountains), plus one large and one massive rare species. |
 
@@ -803,7 +803,7 @@ its distant voxels. Measured with a 1000 m crown, 500 m tall, 64 m trunk
   `tree_cut_angled_branch` checks a 12-block-wide sloping limb with a
   one-tile slit and one last support; `TREE_BENCH_SAW_ONLY=1` runs the elder
   trunk sawing benchmark without full-tree distant rasterization afterward.
-- Open: falling branches (physics, planned in `physics.md`); withering of massive trees;
+- Open: wood item drops from fallen trees and limbs; withering of massive trees;
   `refreshTreeColumns` after a cut (about 5 ms with the elder's loaded
   columns) and `applyTreeCuts` are the main-thread cost of a cut.
 

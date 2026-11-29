@@ -132,21 +132,34 @@ the compatibility cache with the documented `USE_*=OFF` options emits only
 `build/physics-sse42`; `app` and `world_logic_tests` build there with
 `DEV_BUILD` off, and the four physics cases pass.
 
-Reliability fixes found in play: the cut event now reads the rebuilt tree's
-cuts (the record is moved into `commitTree`), environment replacement bumps
-`ChunkManager::environmentRevision` so ice/snow colliders refresh, and a large
-shaped chunk is split across bounded static compounds instead of one all-or-
-nothing body. The walk probe holds its last supported pose when the slab under
-its feet has no collider yet, instead of falling through the world during a
-streaming gap.
+The collision cache now keeps stable slabs across streaming updates and
+releases the Jolt body slots when a slab changes or leaves the window. The
+walk probe steps at 60 Hz and waits for collision data along its next move.
+Empty ready slabs permit ordinary movement and falls. Image-space collider
+keys let a moving body cross either wrapped seam continuously.
 
-First-pass tuning: walk gravity 20 m/s², terminal 25 m/s, 0.25 m half-width,
-1.69 m collision height (1.55 m eye), 55° slope limit, 0.01 m character
-padding. Wood density is 600 kg/m³ and fracture work is 1000 J per hardness
-unit per cell; the one-block drop covers a soft/hard neighbour pair.
+Fells draw voxel wood with the block shader and the detached branches and
+leaves with the foliage shader. Thin and small trees and mesh-only limbs
+apply actor damage and remain visible for about a second once supported and
+quiet. Severed trunks start with a small tilt and matching velocity around
+the downhill rim. Voxel trunks start their settlement timer after tipping
+and reaching support near or on both sides of their centre of mass. Larger
+voxel falls can fracture terrain once, on the first forceful hit against
+terrain, and deposit their wood after resting or sustained support. The fall keeps
+its first-impact state across saves. A second cut cannot spawn a concurrent
+copy of the same trunk. Fall simulation requests the terrain
+slabs along each body's next sweep through normal streaming and suspends
+that body until the slabs become available.
 
-Known gaps for the next pass: the moving payload is not yet drawn, saving a
-mid-flight fall is not implemented, off-camera slabs are read only when they
-are resident (the scratch `RegionStore`/generator path and sparse fall-edit
-ledger are not implemented), and settled cells still reuse living wood ids.
-`docs/handoff/physics.md` remains the long-term design.
+The versioned `FALL` section in `structures.dat` records each active fall's
+ID, wood, crown, pose, velocities and actor hits, along with player health.
+The structure override and the active fall share one atomic file write.
+Terrain changes are queued and flushed before their fall checkpoint is
+replaced or retired. Old saves without the section start with no active
+falls. The walk probe is the current gameplay damage target and the dev
+panel displays its health.
+
+The region and structure files still have independent writes. A crash
+between them can load a previous fall checkpoint over newer terrain.
+Settled cells still reuse living wood IDs, and mesh-only wood has no item
+drop until items are implemented.

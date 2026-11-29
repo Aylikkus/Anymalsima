@@ -170,6 +170,11 @@ bool RegionStore::idle() const {
     });
 }
 
+bool RegionStore::hasUnsavedWrite(Vec2u rc) const {
+    const auto region = entries.find(rc);
+    return region != entries.end() && region->second.unsaved;
+}
+
 void RegionStore::flush() {
     // Retry previously failed writes once with the data held in memory.
     for (auto& [rc, entry] : entries)

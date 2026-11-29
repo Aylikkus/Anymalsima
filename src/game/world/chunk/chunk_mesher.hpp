@@ -10,6 +10,10 @@
 #include "render/vertex.hpp"
 #include "world/hydrology/water_surface.hpp"
 
+namespace falling {
+struct Cell;
+}
+
 namespace structure_voxels {
 struct Slab;
 }
@@ -131,6 +135,8 @@ class ChunkMesher {
                     const WaterHaloFn& generatedWaterHalo = {},
                     const WaterColumnFn& waterColumn = {},
                     const ChunkEnvironment* environment = nullptr) const;
+
+    ChunkGeometry buildLoose(std::span<const falling::Cell> cells) const;
 
     // Packs the side-fringe range for the v attribute (see build).
     static float packFringe(const ValueRange& metres);

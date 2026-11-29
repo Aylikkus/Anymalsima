@@ -14,6 +14,7 @@
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_renderer.hpp"
 #include "world/lod/structure_lod.hpp"
+#include "world/physics/falling_payload.hpp"
 #include "world/trees/tree_foliage_builder.hpp"
 
 class SkyHeightMap;
@@ -62,6 +63,11 @@ class TreeRenderer {
                 const Frustum& frustum, LightRenderer& lights, double now,
                 double today, ShaderProperty& water);
 
+    void renderFalling(RenderTarget& target, const Camera& camera,
+                       LightRenderer& lights, ShaderProperty& water,
+                       const falling::Simulation& simulation,
+                       const std::vector<ShaderProperty*>& blockUniforms);
+
     size_t drawnTrees() const { return drawn; }
     size_t drawCalls() const { return calls; }
     size_t meshCount() const { return meshes.size(); }
@@ -109,6 +115,17 @@ class TreeRenderer {
         bool built = false;
         bool ready() const { return !job && built; }
     };
+    struct FallGeometry {
+        ChunkGeometry wood;
+        std::vector<FloraMesh> crown;
+    };
+    struct FallMesh {
+        std::vector<MeshHandle> crown;
+        MeshHandle wood;
+        std::optional<std::future<FallGeometry>> job;
+    };
+    std::unordered_map<uint64_t, FallMesh> fallMeshes;
+
     // Billboards: one small mesh per species, built in place.
     struct BillboardEntry {
         FloraMesh cpu;

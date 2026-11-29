@@ -60,7 +60,7 @@ class Builder {
 
     std::vector<FloraMesh> run() {
         markCarriers();
-        if (detail == Detail::Distant)
+        if (detail == Detail::Distant || detail == Detail::Falling)
             prisms();
         else
             tubes();
@@ -154,7 +154,9 @@ class Builder {
         }
     }
     size_t keepEvery() const {
-        return detail == Detail::Near ? 1 : detail == Detail::Far ? 2 : 6;
+        return detail == Detail::Near || detail == Detail::Falling ? 1
+               : detail == Detail::Far                             ? 2
+                                                                   : 6;
     }
     bool carried(size_t segment) const {
         return segment < carries.size() && carries[segment];
@@ -221,7 +223,10 @@ class Builder {
                 k.formsWood() && std::max(r0, r1) >= TreeVoxelRadius;
             // Thin parts only for main axes; blocks always (they carry the
             // silhouette of large trees).
-            if (!block && (s.order > 1 || r0 < 0.15f) && !carried(i)) continue;
+            if (detail != Detail::Falling && !block &&
+                (s.order > 1 || r0 < 0.15f) && !carried(i))
+                continue;
+            if (r0 < .004f && r1 < .004f) continue;
             if (block) {
                 r0 = std::max(0.3f, r0 - 0.6f);
                 r1 = std::max(0.2f, r1 - 0.6f);
