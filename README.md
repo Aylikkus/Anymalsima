@@ -217,3 +217,14 @@ The current gameplay camera uses:
 This is an ongoing personal project. The current implementation focuses on the underlying engine and world-generation systems rather than on a complete game experience.
 
 Major areas currently implemented include rendering, procedural world generation, voxel chunk management, asynchronous processing, UI, audio, localization and basic gameplay state management.
+
+## AI Disclosure
+
+* **Art, Music & Idea:** All visual assets, sprites, sound effects, music in this project are created without generative AI. 
+* **Code & Development:** The codebase is actively developed using AI coding agents (such as Claude Code, Codex and Opencode) under strict human direction, architecture, review, and manual editing. Every feature, system design, and final commit is reviewed and tested.
+
+## License
+
+* **Source Code (`src/`):** Licensed under the [GNU GPL v3.0](LICENSE). You may fork, modify, and redistribute the code under GPLv3, and you may create and distribute open-source mods/plugins.
+* **Assets (`assets/`):** All artwork, sprites, audio, music are licensed under [CC BY-NC-SA 4.0](LICENSE-ASSETS).
+* **Third-party components:** Licenses and attribution for all bundled dependencies are listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
