@@ -45,6 +45,27 @@ add_subdirectory(${CMAKE_SOURCE_DIR}/external/bgfx.cmake-1.143-9241-532)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/miniaudio-0.11.25)
 
+# Jolt physics solver. Only the library is needed: the samples, viewers and
+# unit tests are top-level-only upstream targets. Keep the vendored x86 cache
+# defaults (AVX2 on), use double precision positions, and leave the optional
+# GPU compute backends off. Packagers can pass -DUSE_AVX2=OFF (and the other
+# instruction flags) in their own build directory.
+set(DOUBLE_PRECISION ON CACHE BOOL "Use double precision positions" FORCE)
+set(INTERPROCEDURAL_OPTIMIZATION OFF CACHE BOOL "" FORCE)
+set(OVERRIDE_CXX_FLAGS OFF CACHE BOOL "" FORCE)
+set(ENABLE_INSTALL OFF CACHE BOOL "" FORCE)
+set(ENABLE_ALL_WARNINGS OFF CACHE BOOL "" FORCE)
+set(JPH_USE_DX12 OFF CACHE BOOL "" FORCE)
+set(JPH_USE_VK OFF CACHE BOOL "" FORCE)
+set(JPH_USE_MTL OFF CACHE BOOL "" FORCE)
+set(JPH_USE_CPU_COMPUTE OFF CACHE BOOL "" FORCE)
+if(MSVC)
+    # The application uses the default (dynamic) MSVC runtime.
+    set(USE_STATIC_MSVC_RUNTIME_LIBRARY OFF CACHE BOOL "" FORCE)
+endif()
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/JoltPhysics-5.7.0/Build
+    ${CMAKE_BINARY_DIR}/external/Jolt EXCLUDE_FROM_ALL)
+
 # Save-file compression. Only the static library is built.
 set(ZSTD_BUILD_PROGRAMS OFF CACHE BOOL "" FORCE)
 set(ZSTD_BUILD_SHARED OFF CACHE BOOL "" FORCE)

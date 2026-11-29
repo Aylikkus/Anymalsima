@@ -3,13 +3,13 @@
 #include <climits>
 #include <iostream>
 
-#include "world/hydrology/generated_hydrology.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/generation/ground_cover_climate.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
-#include "world/editing/terrain_edits.hpp"
-#include "world/climate/world_clock.hpp"
-#include "world/editing/world_editor.hpp"
 
 namespace {
 constexpr int DamSpillRadius = 40;
@@ -837,6 +837,7 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
 }
 
 void ChunkManager::setEnvironment(std::shared_ptr<const EnvironmentMap> value) {
+    ++environmentRevision_;
     if (!value) value = std::make_shared<const EnvironmentMap>();
     if (value == environment) return;
     auto previous = std::move(environment);

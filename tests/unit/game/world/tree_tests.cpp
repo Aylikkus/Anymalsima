@@ -1070,7 +1070,7 @@ TEST(tree_saved_chunks_not_edits) {
                         if (f.chunks->grownBlocks().test(
                                 chunk.tiles[z][ty][x].block_id)) {
                             auto& tile = chunk.tiles[z][ty][x];
-                            tile = {};
+                            tile = Tile{};
                             if (const auto* root =
                                     chunk.rootAt(Chunk::cell(x, ty, z))) {
                                 tile.block_id = root->block;
@@ -2017,6 +2017,10 @@ TEST(tree_cut_and_regrowth) {
         for (unsigned x = cx - 1; x <= cx + 1; ++x) f.load(x, z);
     WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
     TreeSimulation sim(*f.chunks, editor);
+    std::vector<TreeSimulation::FallenTree> fell;
+    sim.onFell = [&](const TreeSimulation::FallenTree& value) {
+        fell.push_back(value);
+    };
     sim.update(0);
     const auto& tree = *found->tree;
     const auto a = found->anchor;
@@ -2030,6 +2034,9 @@ TEST(tree_cut_and_regrowth) {
                 t && t->block_id == wood)
                 editor.removeBlock({x, cutY, z});
     EQUAL(sim.cutCount(), size_t(1), "one cut");
+    EQUAL(fell.size(), size_t(1), "one falling payload");
+    CHECK(!fell.front().mask.empty());
+    CHECK(fell.front().barkBlock != 0);
     CHECK(sim.dirty());
     const auto record = f.chunks->treeOverrides()->find(tree.key);
     CHECK(record != f.chunks->treeOverrides()->end());
@@ -3622,7 +3629,7 @@ TEST(tree_roots_wrap_and_preserve_substrate) {
     const auto cave = uint16_t(wrapped[0].index);
     const auto water = uint16_t(wrapped[1].index);
     const auto edit = uint16_t(wrapped[2].index);
-    cells[cave] = {};
+    cells[cave] = Tile{};
     cells[water].liquid = LiquidType::Water;
     chunk.markRootEdited(edit);
     const auto allowed = mature(chunk, 15, seamColumn);
@@ -3668,7 +3675,7 @@ TEST(tree_elder_roots_backfill_uphill_contact) {
     Chunk previous = *plain.chunks->getChunk(coord);
     const Tile soil = previous.tiles[8][y % 16][8];
     CHECK(soil.isSolid());
-    previous.tiles[8][y % 16][9] = {};
+    previous.tiles[8][y % 16][9] = Tile{};
     previous.markRootEdited(Chunk::cell(9, y % 16, 8));
 
     TreeRecord record;

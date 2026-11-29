@@ -988,7 +988,7 @@ TEST(lod_loaded_water_mesh) {
     }
     EQUAL(shared, 4, "both tops use the same two corner heights");
     for (const auto& v : film.water.vertices) CHECK(v.x != 2 || v.nx == 0);
-    chunk.tiles[2][3][2] = {};
+    chunk.tiles[2][3][2] = Tile{};
     chunk.tiles[2][3][1] = Tile{};
     chunk.tiles[2][15][1] =
         Tile{.liquid = LiquidType::Water, .liquidLevel = 255, .lightLevel = {}};

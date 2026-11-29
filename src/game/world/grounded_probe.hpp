@@ -1,5 +1,6 @@
 #pragma once
 
+#include <memory>
 #include <optional>
 
 #include "core/geometry.hpp"
@@ -7,22 +8,31 @@
 class ChunkManager;
 
 // Upright, kinematic debug walker. Coordinates refer to the center of its feet.
+//
+// The collision body is a JPH::CharacterVirtual driven through the headless
+// physics target; the world cells become disposable static colliders built
+// from immutable ChunkManager snapshots.
 class GroundedProbe {
    public:
     static constexpr float Radius = .25f;
     static constexpr float Height = 1.7f;
     static constexpr float EyeHeight = 1.55f;
+    static constexpr float Gravity = 20.f;
+    static constexpr float TerminalSpeed = 25.f;
 
     static std::optional<GroundedProbe> spawn(ChunkManager& chunks, Vec3 from);
+    ~GroundedProbe();
+    GroundedProbe(const GroundedProbe&);
+    GroundedProbe& operator=(const GroundedProbe&);
+    GroundedProbe(GroundedProbe&&) noexcept;
+    GroundedProbe& operator=(GroundedProbe&&) noexcept;
+
     void update(ChunkManager& chunks, Vec2 velocity, float dt);
-    Vec3 feet() const { return {float(x), y, float(z)}; }
-    bool grounded() const { return onGround; }
+    Vec3 feet() const;
+    bool grounded() const;
 
    private:
-    // Keep substeps precise in the largest worlds and on either side of X=0.
-    double x = 0, z = 0;
-    float y = 0, verticalSpeed = 0;
-    bool onGround = true;
-
-    bool move(ChunkManager& chunks, double nextX, double nextZ);
+    GroundedProbe();
+    struct Impl;
+    std::unique_ptr<Impl> impl;
 };

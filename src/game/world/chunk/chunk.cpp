@@ -146,6 +146,7 @@ CellPieceEdit Chunk::setPieces(uint16_t index,
     tileAt(index) = tile;
     commitPieceUpdate(std::move(update), index,
                       !replacement.empty() && store ? &entry : nullptr);
+    ++solidStamp;
     return CellPieceEdit::Applied;
 }
 

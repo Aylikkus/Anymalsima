@@ -679,6 +679,13 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                                                  *this->world, *skyMap);
     floraSim->watch(*editor);
     treeSim = std::make_unique<TreeSimulation>(*chunkManager, *editor);
+    falling = std::make_unique<falling::Simulation>(
+        *chunkManager, *editor, context.assets->getStorage<Block>());
+    treeSim->onFell = [this](const TreeSimulation::FallenTree& fallen) {
+        // Keep the payload until the standing wood is gone: the source cells
+        // must not collide with or render over the moving copy.
+        pendingFalls.push_back(fallen);
+    };
     // Comparing saved chunks with generated terrain is only meaningful when
     // the save's generator produced the same surface heights. readWorldMap
     // selects the saved generation's water baseline for both the tracker
@@ -2538,6 +2545,44 @@ TileShape GameplayState::placementShape() const {
     return {};
 }
 
+void GameplayState::spawnFallenTree(const TreeSimulation::FallenTree& fallen) {
+    if (!falling || fallen.mask.empty()) return;
+    falling::Payload payload;
+    payload.density = 600;
+    payload.source = fallen.tree ? fallen.tree->key : 0;
+    const auto& box = fallen.box;
+    const auto occupied = [&](int x, int y, int z) {
+        if (x < box.x0 || x >= box.x1 || y < box.y0 || y >= box.y1 ||
+            z < box.z0 || z >= box.z1)
+            return false;
+        return fallen.mask[box.index(x, y, z)] != 0;
+    };
+    for (int y = box.y0; y < box.y1; ++y)
+        for (int z = box.z0; z < box.z1; ++z)
+            for (int x = box.x0; x < box.x1; ++x) {
+                if (!occupied(x, y, z)) continue;
+                const bool core =
+                    fallen.coreBlock && occupied(x - 1, y, z) &&
+                    occupied(x + 1, y, z) && occupied(x, y - 1, z) &&
+                    occupied(x, y + 1, z) && occupied(x, y, z - 1) &&
+                    occupied(x, y, z + 1);
+                payload.cells.push_back(
+                    {x - box.x0, y - box.y0, z - box.z0,
+                     core ? fallen.coreBlock : fallen.barkBlock});
+            }
+    if (payload.cells.empty()) return;
+    falling::Spawn spawn;
+    spawn.position = {double(box.x0), double(box.y0), double(box.z0)};
+    spawn.rotation = {};
+    // Tip an upright trunk toward the cut side; a limb starts unsupported
+    // and gains the same small reproducible rotation.
+    const double cx = (box.x0 + box.x1) * .5 - box.x0;
+    const double cz = (box.z0 + box.z1) * .5 - box.z0;
+    const double length = std::max(1.0, double(box.y1 - box.y0));
+    spawn.angularVelocity = {cz / length * .25, 0, -cx / length * .25};
+    falling->spawn(std::move(payload), spawn);
+}
+
 void GameplayState::toggleWalk() {
     walkInput = {};
     walkFast = false;
@@ -2925,6 +2970,11 @@ void GameplayState::update(Game& game, float dt) {
     floraSim->update(clock.days());
     if (measureSnow) account(snowWork.floraMs);
     treeSim->update(clock.days());
+    if (!pendingFalls.empty() && treeSim->pendingClears() == 0) {
+        for (const auto& fallen : pendingFalls) spawnFallenTree(fallen);
+        pendingFalls.clear();
+    }
+    if (falling) falling->update(dt);
     if (measureSnow) account(snowWork.treeMs);
     saveStructures();
 

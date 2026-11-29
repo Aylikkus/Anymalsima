@@ -27,6 +27,7 @@
 #include "world/lighting/light_volume_manager.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
 #include "world/lod/terrain_lod_manager.hpp"
+#include "world/physics/falling_payload.hpp"
 #include "world/save/region_store.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/sky/sky_height_map.hpp"
@@ -259,6 +260,10 @@ class GameplayState : public IGameState {
     std::unique_ptr<FloraSimulation> floraSim;
     // Tree growth, cuts and planting; listens to editor (declared after it).
     std::unique_ptr<TreeSimulation> treeSim;
+    // Severed wood under gravity, impact damage and final settlement.
+    std::unique_ptr<falling::Simulation> falling;
+    std::vector<TreeSimulation::FallenTree> pendingFalls;
+    void spawnFallenTree(const TreeSimulation::FallenTree& fallen);
     SectionContainer structuresExtra;
     uint64_t savedStructureOverrideRevision = 0;
     bool importLegacyStructures = false;

@@ -88,7 +88,17 @@ class CellGeometry {
     bool contains(Vec3 point) const;
     bool intersectsBox(Vec3 low, Vec3 high) const;
     std::vector<std::vector<Vec3>> overheadOpenings() const;
+    // Faces that bound the solid cells, keyed for mesh building.
     std::vector<PieceFace> exteriorFaces() const;
+    // Immutable copy of every solid part with its piece identity. Physics
+    // collision and other consumers that need exact convex solids use this;
+    // all returned planes are in cell coordinates and already clipped.
+    struct ConvexSolid {
+        PieceId id;
+        uint8_t blockId;
+        std::vector<std::vector<Plane>> parts;
+    };
+    std::vector<ConvexSolid> convexSolids() const;
     // Convex polygons covering the unoccupied area of a cell face. Vertices
     // lie in cell coordinates and wind CCW when viewed from outside.
     std::vector<std::vector<Vec3>> boundaryOpenings(Face face) const;

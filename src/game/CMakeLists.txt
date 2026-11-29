@@ -1,3 +1,5 @@
+add_subdirectory(physics)
+
 add_library(game
     game.cpp
     states/main_menu_state.cpp
@@ -26,6 +28,8 @@ add_library(game
     world/hydrology/surface_ice.cpp
     world/chunk/chunk.cpp
     world/grounded_probe.cpp
+    world/physics/voxel_collision.cpp
+    world/physics/falling_payload.cpp
     world/chunk/chunk_mesher.cpp
     world/chunk/chunk_manager.cpp
     world/lighting/sunlight_propagator.cpp
@@ -100,7 +104,7 @@ target_include_directories(game
 )
 
 target_link_libraries(game PUBLIC EnTT::EnTT)
-target_link_libraries(game PUBLIC engine ui)
+target_link_libraries(game PUBLIC engine ui physics)
 
 if(DEV_BUILD)
     target_sources(game PRIVATE states/dev_panel.cpp)

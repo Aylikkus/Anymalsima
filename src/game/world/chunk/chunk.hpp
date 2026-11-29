@@ -97,6 +97,9 @@ struct Chunk {
     using PieceRemovals = std::set<PieceRemoval>;
 
     Tile tiles[SIZE_Z][SIZE_Y][SIZE_X];  // [z][y][x]
+    // Bumped by every local solid mutation so physics colliders and other
+    // snapshot owners can discard stale copies without hashing all cells.
+    uint64_t solidStamp = 0;
     // v1–v4 slabs keep ambiguous water and dry edits as saved.
     bool projectsWater = false;
     // Legacy slabs also preserve uncertainty about terrain replacements.
@@ -169,6 +172,7 @@ struct Chunk {
     // A whole-cell replacement discards any explicit pieces.
     void setCell(uint16_t index, Tile tile, TileShape shape = {}) {
         assert(index < CellCount);
+        ++solidStamp;
         auto update = pieces ? preparePieceUpdate(index, false) : nullptr;
         updateShape(index, tile.isSolid() ? shape : TileShape{});
         tileAt(index) = tile;

@@ -193,7 +193,7 @@ TEST(tile_shape_storage) {
 
     const Chunk snapshot = chunk;
     chunk.setCell(high, solid, wall);
-    chunk.setCell(low, {}, ramp);
+    chunk.setCell(low, Tile{}, ramp);
     CHECK(chunk.cellAt(1, 2, 3).tile.isAir());
     CHECK(chunk.shapeAt(low) == TileShape{});
     CHECK(chunk.shapeAt(high) == wall);

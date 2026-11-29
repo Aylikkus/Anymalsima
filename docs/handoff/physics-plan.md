@@ -97,3 +97,56 @@ ctest --test-dir build/physics-sse42 --output-on-failure -R physics
 ```
 
 Land the checkpoints in order. Update the tree modding guide when adding fallen-material mappings or density fields, and record the measured limits and tuning values here alongside the high-drop test result.
+
+## Implementation notes (first pass)
+
+Landed in this change:
+
+- A headless `physics` target owns Jolt registration, world lifetime,
+  game-owned poses/shapes/contacts and a box-drop restart test. The root build
+  enables `DOUBLE_PRECISION`, leaves the vendored AVX2 default intact and
+  disables the optional GPU compute backends.
+- `VoxelCollision` builds disposable static compounds from immutable
+  `ChunkManager` snapshots: merged cube runs plus one convex hull per shaped
+  or compound part, including environmental solids. `collisionRevision`
+  combines chunk identity, topology and a per-chunk `solidStamp`, so direct
+  test/game edits invalidate stale colliders without hashing every cell.
+- `GroundedProbe` now drives a box `JPH::CharacterVirtual` (0.25 m half-width,
+  1.69 m collision height, 1.55 m eye offset, gravity 20, terminal 25). The
+  existing walk/ramp/ice/compound/snow/wrap fixtures run through it; the
+  fixtures use small position tolerances where a rigid character settles a
+  few centimetres differently from the old analytic support snap.
+- `falling::Simulation` merges payload cells into a compound body, uses
+  density-based mass and centre of mass, stamps normal-impact damage through
+  `WorldEditor`, keeps the body through bounces, and deposits material cells
+  only at a supported zero-motion rest. One-block and soft-vs-hard target
+  tests cover the path.
+- `TreeSimulation::onFell` emits the pruned cut's sparse wood mask with the
+  species bark/core ids. `GameplayState` builds a payload from it and spawns
+  the fall.
+
+Measured build flags: default `clang++` emits `-mavx2 -mbmi -mpopcnt
+-mlzcnt -mf16c -mfma` and `JPH_USE_AVX2/JPH_USE_AVX/JPH_USE_FMADD/JPH_USE_F16C`;
+the compatibility cache with the documented `USE_*=OFF` options emits only
+`-msse4.2 -mpopcnt`. Both link `JPH_DOUBLE_PRECISION`. The SSE4.2 directory is
+`build/physics-sse42`; `app` and `world_logic_tests` build there with
+`DEV_BUILD` off, and the four physics cases pass.
+
+Reliability fixes found in play: the cut event now reads the rebuilt tree's
+cuts (the record is moved into `commitTree`), environment replacement bumps
+`ChunkManager::environmentRevision` so ice/snow colliders refresh, and a large
+shaped chunk is split across bounded static compounds instead of one all-or-
+nothing body. The walk probe holds its last supported pose when the slab under
+its feet has no collider yet, instead of falling through the world during a
+streaming gap.
+
+First-pass tuning: walk gravity 20 m/s², terminal 25 m/s, 0.25 m half-width,
+1.69 m collision height (1.55 m eye), 55° slope limit, 0.01 m character
+padding. Wood density is 600 kg/m³ and fracture work is 1000 J per hardness
+unit per cell; the one-block drop covers a soft/hard neighbour pair.
+
+Known gaps for the next pass: the moving payload is not yet drawn, saving a
+mid-flight fall is not implemented, off-camera slabs are read only when they
+are resident (the scratch `RegionStore`/generator path and sparse fall-edit
+ledger are not implemented), and settled cells still reuse living wood ids.
+`docs/handoff/physics.md` remains the long-term design.

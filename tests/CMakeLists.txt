@@ -19,6 +19,8 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/surface_ice.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/grounded_probe.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/physics/voxel_collision.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/physics/falling_payload.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk_mesher.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk_manager.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/sunlight_propagator.cpp
@@ -75,7 +77,7 @@ target_include_directories(world_logic_cpu SYSTEM PUBLIC
     "$<TARGET_PROPERTY:bgfx,INTERFACE_INCLUDE_DIRECTORIES>"
 )
 target_link_libraries(world_logic_cpu PUBLIC
-    BS_thread_pool nlohmann_json i18n Threads::Threads libzstd_static bx
+    BS_thread_pool nlohmann_json i18n Threads::Threads libzstd_static bx physics
 )
 add_executable(world_logic_tests
     support/test_main.cpp
@@ -118,6 +120,8 @@ add_executable(world_logic_tests
     unit/game/world/tree_tests.cpp
     unit/game/world/structure_voxels_tests.cpp
     unit/game/world/sky_tests.cpp
+    unit/game/world/physics_tests.cpp
+    unit/game/world/falling_payload_tests.cpp
 )
 add_executable(lighting_benchmark benchmarks/lighting_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
@@ -322,6 +326,12 @@ list(APPEND world_cases
     edit_detected_from_save edit_ground_shape_rebuild edit_generated_castle_damage edit_generated_castle_revision
     structure_revision_rebases_saved_and_ready_chunks
 )
+foreach(case physics_box_drop_restart physics_contact_records_and_layers
+             falling_one_block_settles falling_block_damages_only_soft_targets)
+    add_test(NAME game.physics.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.physics.${case} PROPERTIES
+        LABELS "unit;gameplay;physics" TIMEOUT 30)
+endforeach()
 foreach(case IN LISTS world_cases)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

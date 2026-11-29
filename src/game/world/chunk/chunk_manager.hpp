@@ -12,13 +12,13 @@
 #include <unordered_set>
 #include <vector>
 
+#include "render/ui_context.hpp"
 #include "world/chunk/camera_work_queue.hpp"
 #include "world/chunk/chunk_mesher.hpp"
 #include "world/consts.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
-#include "render/ui_context.hpp"
 #include "world/hydrology/reservoirs.hpp"
 #include "world/save/region_file.hpp"
 #include "world/structures/structure_overrides.hpp"
@@ -208,6 +208,9 @@ class ChunkManager {
     // Environmental solids projected over the world (deposited snow). They
     // participate in meshing and queries but never in saves or edit history.
     void setEnvironment(std::shared_ptr<const EnvironmentMap> environment);
+    // Increases when the projected environment is replaced or mutated in
+    // place. Physics colliders mix it into their stale-snapshot check.
+    uint64_t environmentRevision() const { return environmentRevision_; }
     std::shared_ptr<const ChunkEnvironment> environmentFor(
         const ChunkCoord& coord) const;
     // In-memory storage edit for the owner thread. This invalidates mesh
@@ -228,6 +231,30 @@ class ChunkManager {
     // This invalidates pending topology work and marks the chunk for saving.
     void markModified(const ChunkCoord& coord);
     bool isPersistDirty(const ChunkCoord& coord) const;
+    // Monotonic stamp of a Ready chunk's solid storage and topology. Physics
+    // colliders use it to discard stale snapshots without reading mesh state.
+    uint64_t collisionRevision(const ChunkCoord& coord) const {
+        const auto it = chunks.find(coord);
+        if (it == chunks.end()) return 0;
+        const uint64_t data = it->second.data ? it->second.data->solidStamp : 0;
+        return it->second.identity ^
+               (it->second.meshTopologyRevision * 0x9E3779B97F4A7C15ull) ^
+               (data * 0xC2B2AE3D27D4EB4Full);
+    }
+    // Owner-thread solid snapshot of one cell in a Ready chunk, including
+    // environmental cover. Physics collider builders use this instead of
+    // re-deriving provenance.
+    std::optional<SolidCellSnapshot> solidCellInChunk(const ChunkCoord& coord,
+                                                      int x, int y,
+                                                      int z) const {
+        const auto it = chunks.find(coord);
+        if (it == chunks.end() || it->second.state != ChunkState::Ready)
+            return std::nullopt;
+        const ChunkMeshSnapshot view{it->second.data,
+                                     it->second.structureBaseline,
+                                     grownBlocks(), environmentFor(coord)};
+        return view.solidCellAt(Chunk::cell(x, y, z));
+    }
     // Plants of a Ready chunk (null when none or not ready).
     FloraLayerPtr flora(const ChunkCoord& coord) const;
     std::optional<float> floraAnchorHeight(const ChunkCoord& coord,
@@ -550,6 +577,7 @@ class ChunkManager {
 
     std::shared_ptr<const EnvironmentMap> environment =
         std::make_shared<const EnvironmentMap>();
+    uint64_t environmentRevision_ = 0;
     bool reconcileWater(Chunk& chunk, ChunkCoord coord,
                         const ChunkColumnInputs* columns,
                         bool refreshLocal = false,

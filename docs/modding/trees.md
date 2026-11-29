@@ -294,3 +294,22 @@ the world's `trees.dat`.
   SMOKE_FOREST=1 SMOKE_CAMERA="5440 6208 0.8 -0.3 45 20" \
       build/tests/lod_render_smoke /tmp/forest 500 lights
   ```
+
+### Falling wood
+
+A completed severance leaves the pruned wood as a physics payload instead of
+letting it vanish. The payload keeps the species' `block` for bark cells and
+`inner_block` for cells enclosed on all six faces; `wood.shell_thickness` still
+describes how thick the bark shell is. Thin limbs that never formed wood blocks
+have no payload.
+
+Payload mass uses a fixed wood density of **600 kg/m³** (one payload cell is
+one cubic metre). Impacts compare normal kinetic energy against
+`BlockProperties.hardness` times **1000 J** per hardness unit, so lowering a
+block's `hardness` makes it easier for falling wood to break. A one-cell test
+payload follows the same path as a tree cut.
+
+A piece becomes ordinary tiles again only after it has been supported and at
+rest for a short fixed-step window. For now the deposited cells reuse the
+species' living wood block ids; the non-growing fallen-wood block mapping is a
+later data addition (`docs/handoff/physics-plan.md`).

@@ -430,6 +430,14 @@ std::vector<std::vector<Vec3>> CellGeometry::overheadOpenings() const {
     return openings;
 }
 
+std::vector<CellGeometry::ConvexSolid> CellGeometry::convexSolids() const {
+    std::vector<ConvexSolid> result;
+    result.reserve(solids_.size());
+    for (const auto& solid : solids_)
+        result.push_back({solid.id, solid.blockId, solid.parts});
+    return result;
+}
+
 std::vector<PieceFace> CellGeometry::exteriorFaces() const {
     std::vector<PieceFace> result;
     for (const auto& solid : solids_) {

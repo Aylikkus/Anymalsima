@@ -33,6 +33,8 @@ DEPENDENCIES = (
      ("CMakeLists.txt", "include/fmt/format.h")),
     ("json-3.12.0", github_archive("nlohmann/json", "v3.12.0"),
      ("CMakeLists.txt", "include/nlohmann/json.hpp")),
+    ("JoltPhysics-5.7.0", github_archive("jrouwe/JoltPhysics", "v5.7.0"),
+     ("Build/CMakeLists.txt", "Jolt/Jolt.cmake")),
     ("miniaudio-0.11.25", github_archive("mackron/miniaudio", "0.11.25"),
      ("CMakeLists.txt", "miniaudio.h")),
     ("SDL3-3.4.8", github_archive("libsdl-org/SDL", "release-3.4.8"),

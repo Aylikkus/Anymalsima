@@ -1,9 +1,11 @@
 #pragma once
 
 #include <deque>
+#include <functional>
 #include <future>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 #include "world/chunk/chunk_manager.hpp"
 #include "world/editing/world_editor.hpp"
@@ -33,6 +35,21 @@
 // above it as its headroom, so trees grow indoors under ceilings.
 class TreeSimulation {
    public:
+    // A severed part that leaves the standing tree as a moving payload.
+    // `mask` is box.volume() bytes of wood occupancy for the pruned segments
+    // tagged with `cut`; the producer still owns all tree metadata.
+    struct FallenTree {
+        TreeInstancePtr tree;
+        TreeAnchor anchor;
+        TreeTileBox box;
+        std::vector<uint8_t> mask;
+        uint16_t cut = 0;
+        uint8_t barkBlock = 0;
+        uint8_t coreBlock = 0;
+    };
+    // Called once for a completed severance that falls. Not called for an
+    // elder trunk that settles onto its stump.
+    std::function<void(const FallenTree&)> onFell;
     static constexpr int ChunksPerUpdate = 4;
     // Wood a cut or a fallen tree takes away (or a settling trunk moves)
     // goes chunk by chunk, nearest to the cut first: each chunk's change is

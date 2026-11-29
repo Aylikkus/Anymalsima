@@ -9,6 +9,8 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "world/trees/tree_rasterizer.hpp"
+
 namespace {
 // Segments up to this radius are cut by removing any of their wood.
 constexpr float ThinCut = 2;
@@ -971,6 +973,18 @@ void TreeSimulation::cut(const Owner& o) {
         treeCutWoodBounds(*tree->skeleton, a, uint16_t(tree->cuts.size()));
     const bool settles =
         rule->species.cut.fell == TreeFell::Settle && s.order == 0;
+    if (!settles && onFell && !box.empty()) {
+        FallenTree fallen;
+        fallen.tree = tree;
+        fallen.anchor = a;
+        fallen.box = box;
+        fallen.cut = uint16_t(tree->cuts.size());
+        fallen.barkBlock = rule->woodBlock;
+        fallen.coreBlock = rule->innerWoodBlock;
+        markTreeWood(*tree->skeleton, a, box, float(tree->cuts.back().age),
+                     fallen.mask, {fallen.cut});
+        onFell(fallen);
+    }
     // Settling moves wood one tile along the axis as well as removing it.
     if (settles && !box.empty()) {
         --box.x0;

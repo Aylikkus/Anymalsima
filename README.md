@@ -61,6 +61,7 @@ The project combines a custom rendering layer, UI system, procedural world gener
 - **miniaudio** — audio playback
 - **stb** — image and font processing
 - **BS::thread_pool** — multithreaded task processing
+- **Jolt Physics** — rigid-body simulation for falling wood and the debug walker
 - **Tracy** — profiling
 
 ## Project Structure
@@ -140,6 +141,7 @@ external/
 ├── bgfx.cmake-1.143-9241-532
 ├── entt-3.16.0
 ├── fmt-12.1.0
+├── JoltPhysics-5.7.0
 ├── json-3.12.0
 ├── miniaudio-0.11.25
 ├── SDL3-3.4.8

@@ -2,155 +2,162 @@
 
 #include <algorithm>
 #include <cmath>
+#include <vector>
 
+#include "physics/physics.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/physics/voxel_collision.hpp"
+
+struct GroundedProbe::Impl {
+    std::unique_ptr<physics::World> world;
+    std::unique_ptr<physics::World::Character> character;
+    std::unique_ptr<VoxelCollision> colliders;
+    ChunkManager* chunks = nullptr;
+    Vec3 position;
+};
 
 namespace {
 
-constexpr float ContactTolerance = .0001f;
-constexpr float FollowDistance = .075f;
-constexpr double MaxTravel = .04;
-constexpr float Gravity = 20.f;
-constexpr float TerminalSpeed = 25.f;
-
-struct Footprint {
-    double x, z;
-
-    template <typename Visit>
-    bool visit(int lowY, int highY, Visit visitCell) const {
-        const int lowX = int(std::floor(x - GroundedProbe::Radius));
-        const int highX = int(std::ceil(x + GroundedProbe::Radius)) - 1;
-        const int lowZ = int(std::floor(z - GroundedProbe::Radius));
-        const int highZ = int(std::ceil(z + GroundedProbe::Radius)) - 1;
-        for (int cy = lowY; cy <= highY; ++cy)
-            for (int cz = lowZ; cz <= highZ; ++cz)
-                for (int cx = lowX; cx <= highX; ++cx)
-                    if (!visitCell(cx, cy, cz)) return false;
-        return true;
-    }
-
-    std::optional<float> top(const SolidCellSnapshot& cell, int cx, int cy,
-                             int cz, float high) const {
-        if (!cell.hasSolid()) return std::nullopt;
-        const float localX = float(x - cx);
-        const float localZ = float(z - cz);
-        constexpr float r = GroundedProbe::Radius;
-        const Vec2 low{localX - r, localZ - r};
-        const Vec2 upper{localX + r, localZ + r};
-        const auto height =
-            cell.usesGeometry()
-                ? cell.geometry().supportHeight(low, upper, high - cy)
-                : tile_geometry::supportHeight(cell.base.shape, low, upper);
-        return height ? std::optional(float(cy) + *height) : std::nullopt;
-    }
-};
-
-std::optional<float> highestSupport(ChunkManager& chunks, Footprint footprint,
-                                    float low, float high) {
-    std::optional<float> highest;
-    // A tile reaching its top boundary can support feet in the cell above.
-    footprint.visit(std::max(0, int(std::ceil(low)) - 1), int(std::floor(high)),
-                    [&](int x, int y, int z) {
-                        const auto cell = chunks.solidCellAt({x, y, z});
-                        if (!cell) return true;
-                        const auto top =
-                            footprint.top(cell->cell, x, y, z, high);
-                        if (top && *top >= low && *top <= high &&
-                            (!highest || *top > *highest))
-                            highest = top;
-                        return true;
-                    });
-    return highest;
+physics::CharacterSettings characterSettings() {
+    physics::CharacterSettings settings;
+    settings.halfWidth = GroundedProbe::Radius;
+    settings.height = GroundedProbe::Height - .02;
+    settings.maxSlopeAngleDegrees = 55;
+    settings.characterPadding = .01;
+    settings.collisionTolerance = .0005;
+    settings.predictiveDistance = .02;
+    return settings;
 }
 
-bool clear(ChunkManager& chunks, Footprint footprint, float feet) {
-    const float head = feet + GroundedProbe::Height;
-    return footprint.visit(
-        int(std::floor(feet + ContactTolerance)),
-        int(std::ceil(head - ContactTolerance)) - 1, [&](int x, int y, int z) {
-            const auto cell =
-                chunks.solidCellAt({x, std::min(y, WORLD_HEIGHT_Y - 1), z});
-            // Unknown cells, including the bounded world
-            // edges, block travel.
-            if (!cell) return false;
-            // Open sky above the highest registered slab.
-            if (y >= WORLD_HEIGHT_Y) return true;
-            if (cell->cell.usesGeometry()) {
-                constexpr float r = GroundedProbe::Radius;
-                const float lx = float(footprint.x - x);
-                const float lz = float(footprint.z - z);
-                return !cell->cell.geometry().intersectsBox(
-                    {lx - r, feet - y + ContactTolerance, lz - r},
-                    {lx + r, head - y - ContactTolerance, lz + r});
-            }
-            const auto top = footprint.top(cell->cell, x, y, z, head);
-            return !top || *top <= feet + ContactTolerance;
-        });
+std::vector<physics::SubShape> boxShape() {
+    return {physics::SubShape{
+        physics::Shape::box({GroundedProbe::Radius, GroundedProbe::Height * .5,
+                             GroundedProbe::Radius}),
+        {}}};
 }
 
 }  // namespace
 
+GroundedProbe::GroundedProbe() : impl(std::make_unique<Impl>()) {}
+
+GroundedProbe::~GroundedProbe() = default;
+
+GroundedProbe::GroundedProbe(const GroundedProbe& other) : GroundedProbe() {
+    *this = other;
+}
+
+GroundedProbe& GroundedProbe::operator=(const GroundedProbe& other) {
+    if (this == &other) return *this;
+    impl = std::make_unique<Impl>();
+    if (!other.impl || !other.impl->character || !other.impl->chunks)
+        return *this;
+    impl->chunks = other.impl->chunks;
+    impl->position = other.feet();
+    impl->world = std::make_unique<physics::World>();
+    impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
+    impl->colliders = std::make_unique<VoxelCollision>(*impl->chunks);
+    impl->colliders->refresh(
+        *impl->world,
+        {double(impl->position.x),
+         double(impl->position.y) + GroundedProbe::Height * .5,
+         double(impl->position.z)},
+        3);
+    impl->character = impl->world->createCharacter(
+        characterSettings(),
+        {double(impl->position.x), double(impl->position.y),
+         double(impl->position.z)});
+    return *this;
+}
+
+GroundedProbe::GroundedProbe(GroundedProbe&&) noexcept = default;
+GroundedProbe& GroundedProbe::operator=(GroundedProbe&&) noexcept = default;
+
 std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
                                                   Vec3 from) {
-    const Footprint footprint{from.x, from.z};
-    const auto floor = highestSupport(chunks, footprint, from.y - 128, from.y);
-    if (!floor || !clear(chunks, footprint, *floor)) return std::nullopt;
     GroundedProbe probe;
-    probe.x = chunks.wrap().wrapX(from.x);
-    probe.z = chunks.wrap().wrapsZ() ? chunks.wrap().wrapZ(from.z) : from.z;
-    probe.y = *floor;
+    probe.impl->chunks = &chunks;
+    probe.impl->world = std::make_unique<physics::World>();
+    probe.impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
+    probe.impl->colliders = std::make_unique<VoxelCollision>(chunks);
+    probe.impl->colliders->refresh(
+        *probe.impl->world, {double(from.x), double(from.y), double(from.z)},
+        4);
+    if (!probe.impl->colliders->built()) return std::nullopt;
+
+    const auto shape = boxShape();
+    const physics::Pose start{
+        {double(from.x), double(from.y) + GroundedProbe::Height * .5,
+         double(from.z)},
+        {}};
+    const auto hit =
+        probe.impl->world->castShape(shape, start, {0, -1, 0}, 128);
+    if (!hit || !hit->hit) return std::nullopt;
+    const double floor = hit->point.y;
+    const auto wrap = chunks.wrap();
+    const double x = wrap.wrapX(double(from.x));
+    const double z = wrap.wrapsZ() ? wrap.wrapZ(double(from.z)) : from.z;
+    probe.impl->position = {float(x), float(floor), float(z)};
+    probe.impl->character =
+        probe.impl->world->createCharacter(characterSettings(), {x, floor, z});
+    // Settle the feet onto the exact support and build contacts.
+    probe.impl->world->updateCharacter(*probe.impl->character, {}, 1.0 / 60.0,
+                                       GroundedProbe::Gravity,
+                                       GroundedProbe::TerminalSpeed);
+    probe.impl->position = probe.feet();
     return probe;
 }
 
-bool GroundedProbe::move(ChunkManager& chunks, double nextX, double nextZ) {
-    const Footprint footprint{nextX, nextZ};
-    const auto floor =
-        onGround ? highestSupport(chunks, footprint, y - FollowDistance,
-                                  y + FollowDistance)
-                 : std::nullopt;
-    const float nextY = floor.value_or(y);
-    if (!clear(chunks, footprint, nextY)) return false;
+Vec3 GroundedProbe::feet() const {
+    if (!impl->character) return impl->position;
+    const auto value = impl->character->feet();
+    return {float(value.x), float(value.y), float(value.z)};
+}
 
-    x = nextX;
-    y = nextY;
-    z = nextZ;
-    onGround = floor.has_value();
-    return true;
+bool GroundedProbe::grounded() const {
+    return impl->character && impl->character->supported();
 }
 
 void GroundedProbe::update(ChunkManager& chunks, Vec2 velocity, float dt) {
-    // Bound work after a stalled frame. Substeps bound both horizontal travel
-    // (less than the thinnest wall) and elapsed gravity integration time.
+    if (!impl->character || dt <= 0) return;
     dt = std::clamp(dt, 0.f, .25f);
-    if (dt == 0) return;
-    const double speed = std::hypot(double(velocity.x), double(velocity.y));
-    const int steps =
-        std::max(1, int(std::ceil(dt * std::max(120., speed / MaxTravel))));
-    const float stepTime = dt / steps;
-    const double dx = double(velocity.x) * stepTime;
-    const double dz = double(velocity.y) * stepTime;
-    for (int i = 0; i < steps; ++i) {
-        if (!move(chunks, x + dx, z + dz)) {
-            if (dx != 0) move(chunks, x + dx, z);
-            if (dz != 0) move(chunks, x, z + dz);
-        }
-
-        if (!onGround) {
-            verticalSpeed =
-                std::min(TerminalSpeed, verticalSpeed + Gravity * stepTime);
-            const float targetY = y - verticalSpeed * stepTime;
-            const Footprint footprint{x, z};
-            const auto floor = highestSupport(chunks, footprint, targetY,
-                                              y + ContactTolerance);
-            if (clear(chunks, footprint, floor.value_or(targetY))) {
-                y = floor.value_or(targetY);
-                onGround = floor.has_value();
-            } else {
-                verticalSpeed = 0;
-            }
-        }
-        if (onGround) verticalSpeed = 0;
-        x = chunks.wrap().wrapX(x);
-        if (chunks.wrap().wrapsZ()) z = chunks.wrap().wrapZ(z);
+    auto feet = impl->character->feet();
+    const auto before = feet;
+    const bool wasSupported = impl->character->supported();
+    impl->colliders->refresh(*impl->world,
+                             {feet.x, feet.y + Height * .5, feet.z}, 3);
+    const physics::Vec3 horizontal{double(velocity.x), 0, double(velocity.y)};
+    impl->world->updateCharacter(*impl->character, horizontal, dt,
+                                 GroundedProbe::Gravity,
+                                 GroundedProbe::TerminalSpeed);
+    auto next = impl->character->feet();
+    const auto wrap = chunks.wrap();
+    const double wrappedX = wrap.wrapX(next.x);
+    const double wrappedZ = wrap.wrapsZ() ? wrap.wrapZ(next.z) : next.z;
+    if (std::abs(wrappedX - next.x) > 1e-9 ||
+        std::abs(wrappedZ - next.z) > 1e-9) {
+        next.x = wrappedX;
+        next.z = wrappedZ;
+        impl->character->setFeet(next);
+        impl->world->updateCharacter(*impl->character, {}, 1.0 / 60.0,
+                                     GroundedProbe::Gravity,
+                                     GroundedProbe::TerminalSpeed);
+        next = impl->character->feet();
     }
+    // A collider can be missing for a slab that is still loading or being
+    // rebuilt. Never let that turn into a fall through the world: hold the
+    // last supported pose until the slab arrives. A real fall into a loaded
+    // (or empty) slab is still allowed.
+    if (wasSupported && !impl->character->supported()) {
+        const auto wrapCheck = chunks.wrap();
+        const TilePos below{
+            int(std::floor(next.x)), int(std::floor(next.y)) - 1,
+            wrapCheck.wrapsZ() ? int(wrapCheck.wrapZ(std::floor(next.z)))
+                               : int(std::floor(next.z))};
+        if (!impl->colliders->hasBodyFor(below)) {
+            next = before;
+            impl->character->setFeet(next);
+            impl->world->refreshCharacter(*impl->character);
+        }
+    }
+    impl->position = {float(next.x), float(next.y), float(next.z)};
 }
