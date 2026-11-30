@@ -4,6 +4,7 @@ find_package(Threads REQUIRED)
 add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/fluid_cell.cpp
@@ -94,6 +95,7 @@ add_executable(world_logic_tests
     unit/game/world/chunk_piece_tests.cpp
     unit/game/world/tile_interaction_tests.cpp
     unit/game/world/generation_tests.cpp
+    unit/game/world/landform_tests.cpp
     unit/game/world/hydrology_tests.cpp
     unit/game/world/soil_tests.cpp
     unit/game/world/terrain_tests.cpp
@@ -267,6 +269,16 @@ set(world_cases
     layers_cover_depth
     layers_depth_limit
     layers_missing_rock
+    volcano_shape_and_control
+    volcano_natural_seed_sites
+    volcano_wrapped_columns_match
+    volcano_version_gate_keeps_legacy_surface
+    volcano_lava_pool_and_vent_column
+    volcano_lava_mesh_exposes_top_and_sides
+    volcano_height_classes_and_cluster_core
+    volcano_lower_flank_keeps_real_soil
+    volcano_vent_heat_is_local
+    volcano_vent_registers_and_removes_thermal_source
     chunk_lookup_boundaries
     chunk_missing
     chunk_unregister_lifetime

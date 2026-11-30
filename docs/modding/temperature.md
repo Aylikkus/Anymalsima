@@ -119,6 +119,11 @@ Increase `gain` when a room must hold its target against cold weather, and use
 `max_delta_c` for the maximum heating or cooling effort. The shipped
 `blocks.thermostat` uses `gain: 60` and a `-30 … 60 °C` clamp.
 
+`blocks.volcanic_vent` is a fixed source placed automatically at the bed of a
+generated volcano pool (`+45 °C`, radius 8 m, falloff 1.5). It is an ordinary
+block, so it follows the same generated/chunk/edit lifecycle as a placed
+source; removing it stops its contribution.
+
 The target is data, so it survives a reload even though the runtime command is
 recomputed. A source outside any connected room uses the outdoor weather at its
 position as its measured temperature. The inspection panel shows the target,

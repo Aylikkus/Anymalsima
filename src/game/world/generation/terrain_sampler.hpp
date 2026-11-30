@@ -9,6 +9,7 @@
 #include "world/chunk/chunk.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/height_profile.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/generation/natural_shape.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/hydrology/water_surface.hpp"
@@ -78,6 +79,10 @@ struct TerrainRegion {
     // Cover of the region's own soil and climate; columns that take their
     // soil from this region take this cover too.
     GroundCoverProfile cover;
+    // Landmark substrates resolved once per region. Zero when the installed
+    // asset set does not provide the optional definition.
+    uint8_t basalt_block_id = 0;
+    uint8_t volcanic_vent_block_id = 0;
 };
 
 // A two-region halo is sufficient for sampling the adjacent column's surface,
@@ -249,6 +254,12 @@ struct ColumnGenerationInput {
     double snowSlope = 0;
     // Previous region-aligned baseline for decoding persisted ice and caps.
     int8_t legacyIceDepth = 0;
+    // Highest generated lava tile of this column (inclusive), or -1. Lava is
+    // an independent liquid, absent from hydrology's water accounting.
+    int lavaTopY = -1;
+    // The single thermal vent block at a volcano's pool bed.
+    uint8_t ventBlockId = 0;
+    int ventY = -1;
 };
 
 struct ChunkColumnInputs {
@@ -277,6 +288,10 @@ class TerrainSampler {
     // shapes or the column is not eligible.
     TileShape surfaceShape(int64_t x, int64_t z) const;
     WaterSurface water(int64_t x, int64_t z, int groundY) const;
+    // Generated water is suppressed inside a volcano's summit block.
+    bool volcanoDry(int64_t x, int64_t z) const {
+        return volcanoes.any() && volcanoes.dryAt(double(x), double(z));
+    }
     int featureIceDepth(int x, int z, bool sea = true) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
@@ -332,4 +347,5 @@ class TerrainSampler {
     mutable std::unordered_map<uint64_t, Heights> shapeHeightCache;
     mutable std::unordered_map<uint64_t, bool> shapeEligibleCache;
     mutable std::unique_ptr<natural_shape::Field> shapeField;
+    landforms::VolcanoField volcanoes;
 };

@@ -8,6 +8,7 @@
 #include "serialization/data_storage_api.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
@@ -1166,12 +1167,27 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             float volcano = volcanoes[idx(x, y)];
 
-            if (r.crust == CrustType::CONTINENTAL && volcano > 0.98f) {
+            // Volcanoes are mostly a few local provinces with a sparse
+            // background, instead of an independent 2% roll in every region.
+            const bool clustered =
+                landforms::volcanoProvinceActive(x, y, settings.feature_seed);
+            const double chance = clustered ? 0.88 : 0.9995;
+            if (volcano > chance && landforms::siteEligible(r)) {
                 r.addFeature(FeatureMask::VOLCANO);
+            }
+            if (r.hasFeature(FeatureMask::VOLCANO)) {
+                // The cone owns its summit and rim: no competing crater,
+                // basin, dune or bench cut may reshape the vent block.
+                for (const auto conflict :
+                     {FeatureMask::CRATER, FeatureMask::DESERT_DUNES,
+                      FeatureMask::SALT_FLATS, FeatureMask::BADLANDS,
+                      FeatureMask::PLATEAU, FeatureMask::RAVINE})
+                    r.removeFeature(conflict);
             }
 
             // --- CRATER ---
-            if (r.land == LandType::PLAINS && n > 0.70f && n < 0.95f) {
+            if (!r.hasFeature(FeatureMask::VOLCANO) &&
+                r.land == LandType::PLAINS && n > 0.70f && n < 0.95f) {
                 r.addFeature(FeatureMask::CRATER);
             }
 
@@ -1224,7 +1240,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // OASIS, SWAMP, MARSH
 
             if (r.land == LandType::DEEP_WATER || r.land == LandType::WATER ||
-                r.land == LandType::SHORE) {
+                r.land == LandType::SHORE ||
+                r.hasFeature(FeatureMask::VOLCANO)) {
                 continue;
             }
 

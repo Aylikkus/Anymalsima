@@ -357,6 +357,12 @@ uint16_t SurfaceSampler::material(const RegionInput& data,
             break;
         }
     }
+    // A volcano is built above the region's natural strata. Its exposed rock
+    // is the landmark substrate, not the deepest regional layer that happens
+    // to fall at that height.
+    if (column.soil.rockExposed && column.soil.count > 0 &&
+        y > region.land_height_m)
+        selected = &column.soil.layers[0];
     return assets.getMaterialAlbedoLayer(
         assets.getStorage<Block>().get(selected->block_id).material);
 }
@@ -429,6 +435,9 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     if (result.soil.riverSediment) {
         result.rockMaterial =
             material(data, result, result.surfaceY - result.soil.depth_m + 1);
+    } else if (result.soil.rockExposed) {
+        // Steep volcano faces must read as basalt from a distance too.
+        result.rockMaterial = result.material;
     } else {
         auto rockOnly = result;
         rockOnly.soil = {};
@@ -624,6 +633,9 @@ WaterSurface SurfaceSampler::generatedWater(int x, int z, int groundY) const {
 
 WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
                                                     int groundY) const {
+    // Volcano summit blocks own their water; the distant and unloaded query
+    // must agree with detailed generation.
+    if (landforms::dryAt(world, x, z)) return {};
     if (!world.hydrology) return WaterSurface::sea(groundY);
     if (!provisionalWater()) return world.hydrology->waterAt(x, z, groundY);
     if (waterDetail == WaterDetail::Preview)

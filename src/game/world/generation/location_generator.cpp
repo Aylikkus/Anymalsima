@@ -30,7 +30,8 @@ void LocationGenerator::generateColumn(
     Chunk& chunk, int localX, int localZ, int chunkBaseY, const Region& region,
     const std::vector<RegionLayer>& layers, const SoilColumn& soil,
     int surfaceY, WaterSurface water, TileShape shape, uint8_t iceBlock,
-    uint8_t snowBlock, int iceDepth, bool featureSnowCap) const {
+    uint8_t snowBlock, int iceDepth, bool featureSnowCap, int lavaTopY,
+    uint8_t ventBlockId, int ventY) const {
     const bool feature = iceDepth > 0;
     const double waterline = water.height();
     const double iceBottom = waterline - iceDepth;
@@ -43,6 +44,8 @@ void LocationGenerator::generateColumn(
 
         if (tileY <= surfaceY) {
             tile.block_id = terrainBlock(region, layers, soil, surfaceY, tileY);
+            if (tileY == surfaceY && ventY == surfaceY && ventBlockId)
+                tile.block_id = ventBlockId;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
             // Only the surface tile carries cover (soil.cover is set only
@@ -51,6 +54,13 @@ void LocationGenerator::generateColumn(
                 tile.setCover(soil.cover, soil.coverDensity);
             if (tileY == surfaceY && shape.code())
                 chunk.setCell(Chunk::cell(localX, localY, localZ), tile, shape);
+
+        } else if (lavaTopY >= 0 && tileY > surfaceY && tileY <= lavaTopY) {
+            // Lava owns the vent cells above the pool bed. It is an
+            // independent liquid: no water body, freeze or reservoir path.
+            tile.block_id = 0;
+            tile.liquid = LiquidType::Lava;
+            tile.liquidLevel = 255;
 
         } else if (feature && iceBlock && water.wet() &&
                    water.fills(tileY, surfaceY) && tileY + 1 > iceBottom &&
@@ -106,7 +116,10 @@ void LocationGenerator::generateChunk(
                 column ? column->groundShape : TileShape{}, iceBlock, snowBlock,
                 column && column->iceDepth >= 0 ? column->iceDepth
                                                 : permanentIceDepth(region),
-                !column || column->snowDepth == 0);
+                !column || column->snowDepth == 0,
+                column ? column->lavaTopY : -1,
+                column ? column->ventBlockId : uint8_t(0),
+                column ? column->ventY : -1);
         }
 }
 
@@ -116,7 +129,7 @@ bool LocationGenerator::isAirChunk(const ChunkCoord& coord,
     int top = -1;
     for (const auto& column : columns.columns)
         top = std::max(
-            {top, column.surface_y,
+            {top, column.surface_y, column.lavaTopY,
              column.water.topTile() +
                  (featureSnow && column.iceDepth != 0 && column.water.wet()
                       ? 1

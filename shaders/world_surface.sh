@@ -76,6 +76,24 @@ vec3 surfaceWaterColor(vec3 position, vec3 normal, vec2 flow, bool flowing,
     return mix(color, vec3(0.70, 0.87, 0.84), foam * detail);
 }
 
+// Molten rock shares the liquid geometry with water but keeps its own crust
+// pattern and bright colour. Layer -5 selects this branch (block.frag).
+vec3 surfaceLavaColor(vec3 position, vec3 normal)
+{
+    float t = u_world_water.x;
+    vec2 p = position.xz * 0.31 + vec2(t * 0.05, -t * 0.03);
+    float broad = waterNoise(p);
+    float fine = waterNoise(p * 2.7 + vec2(3.1, 7.7));
+    vec3 crust = vec3(0.20, 0.035, 0.015);
+    vec3 hot = vec3(1.00, 0.42, 0.07);
+    vec3 core = vec3(1.00, 0.86, 0.35);
+    vec3 color = mix(crust, hot, smoothstep(0.28, 0.78, broad));
+    color = mix(color, core, surfaceBand(fine, 0.82) * 0.55);
+    // Side faces cool faster than the exposed top.
+    if (abs(normal.y) < 0.5) color *= 0.74;
+    return color * 1.45;
+}
+
 // Artificial light response: ambient + diffuse * N.L, both scaled by the
 // light level.
 #define SURFACE_AMBIENT 0.6

@@ -77,5 +77,21 @@
             "flammable": false,
             "opacity": 15
         }
+    },
+    {
+        "name": "blocks.volcanic_vent",
+        "material": "materials.basalt",
+        "render_category": "Terrain Rock",
+        "properties": {
+            "hardness": 3,
+            "flammable": false,
+            "opacity": 15
+        },
+        "thermal": {
+            "enabled": true,
+            "delta_c": 45.0,
+            "radius": 8.0,
+            "falloff": 1.5
+        }
     }
 ]

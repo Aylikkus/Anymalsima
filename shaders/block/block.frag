@@ -96,7 +96,9 @@ void main()
     vec3 geometric = normalize(v_normal);
     vec3 color;
     vec3 normal = geometric;
-    if (v_layer < -1.5) {
+    if (v_layer < -4.5) {
+        color = surfaceLavaColor(v_position, geometric);
+    } else if (v_layer < -1.5) {
         color = surfaceWaterColor(v_position, geometric, v_cover,
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
@@ -143,6 +145,8 @@ void main()
         light.x = surfaceWaterSky(v_position.y, v_layer < -1.5 ? v_position.y : -2.0 - v_cover.x)
                 * surfaceStructureSky(v_position, geometric);
     }
+    // Molten rock stays readable in the shadow of its own rim.
+    if (v_layer < -4.5) light.x = max(light.x, 0.85);
     vec3 far = surfaceFarLight(v_position, normal, geometric, u_light_chunk.w);
     // Without a volume (distant joins and structures) small lights come
     // from the coarse distant glow map.

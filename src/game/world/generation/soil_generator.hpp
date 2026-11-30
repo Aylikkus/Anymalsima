@@ -6,10 +6,10 @@
 #include <cstdint>
 #include <limits>
 
-#include "world/consts.hpp"
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
 #include "items/soil.hpp"
+#include "world/consts.hpp"
 #include "world/generation/region.hpp"
 
 // An immutable, resolved profile. Safe to copy into generation jobs; no asset
@@ -32,6 +32,9 @@ struct SoilColumn {
     uint8_t cover = 0;
     uint8_t coverDensity = 0;
     bool riverSediment = false;
+    // A landmark edifice exposes its own rock instead of the region's strata.
+    // The distant material map uses this to match the detailed basalt faces.
+    bool rockExposed = false;
 };
 
 class SoilGenerator {

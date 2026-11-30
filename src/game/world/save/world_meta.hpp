@@ -4,9 +4,9 @@
 #include <optional>
 #include <string>
 
-#include "world/world_wrap.hpp"
 #include "core/geometry.hpp"
 #include "serialization/serializable_api.hpp"
+#include "world/world_wrap.hpp"
 
 // Contents of a world's world.json: identity, timestamps, and the player's
 // view. Unknown keys are preserved so newer saves round-trip through older
@@ -55,7 +55,11 @@ struct WorldMeta : ISerializable {
     // Existing saves keep their bounded Z and generated baselines.
     static constexpr int ZWrapVersion = WorldWrap::ZWrapGeneratorVersion;
     static constexpr int IceGraveVersion = ZWrapVersion;
-    static constexpr int GeneratorVersion = ZWrapVersion;
+    // 32 derives broad landmark owners and ships the first family: a
+    // tapering volcano cone with a summit bowl, lava vent and thermal vent
+    // block. Older saves keep their generated surface and water.
+    static constexpr int VolcanoVersion = 32;
+    static constexpr int GeneratorVersion = VolcanoVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

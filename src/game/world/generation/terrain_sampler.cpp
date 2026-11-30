@@ -9,6 +9,13 @@
 #include "world/weather/polar_snow.hpp"
 
 namespace {
+uint8_t namedBlock(const IAssets& assets, const char* name) {
+    if (!assets.hasStorage<Block>()) return 0;
+    const auto& blocks = assets.getStorage<Block>();
+    const auto found = blocks.indexByName.find(name);
+    return found == blocks.indexByName.end() ? 0
+                                             : blocks.items[found->second].id;
+}
 double smooth(double value) {
     value = std::clamp(value, 0.0, 1.0);
     return value * value * (3 - 2 * value);
@@ -63,6 +70,12 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.vegetation = source.vegetation;
     r.humidity = source.humidity;
     r.temperature_c = source.temperature_c;
+    r.water_distance = source.water_distance;
+    r.crust = source.crust;
+    r.river = source.river;
+    target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
+    target.volcanic_vent_block_id =
+        namedBlock(assets, landforms::VolcanicVentBlockName);
     target.soil =
         SoilGenerator::select(r, assets, world.genSettings.feature_seed);
     if (!target.soil.soil_id) return target;
@@ -135,6 +148,7 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
                                bool repeatedCenterSamples)
     : data(data) {
+    volcanoes.build(data);
     if (!repeatedCenterSamples) return;
     const int rx = int(data.center.x), rz = int(data.center.y);
     CenterControls controls;
@@ -485,6 +499,10 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
                                   smooth(-coast / TerrainTuning::ShelfWidth));
     const double shore = std::lerp(
         seabed, land, smooth(.5 + coast / (2 * TerrainTuning::BlendWidth)));
+    // Broad landmarks shape the base landform before hydrology carves it, so
+    // rivers and outlets follow the final volcano surface.
+    const double shaped =
+        volcanoes.any() ? volcanoes.shape(x, z, shore) : shore;
     // The ceiling blends across region borders (as soil does): a low land
     // region caps its beach lower than the sea region beside it, and the
     // owner's ceiling alone would step the beach along the border.
@@ -510,7 +528,12 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
                              data.at(rx + (ix ? dx : 0), rz + (iz ? dz : 0))
                                  .region.land_height_m);
         }
-    const double original = std::clamp(shore, 0.0, ceiling);
+    // A summit stands above its region's macro ceiling; keep it inside the
+    // overworld band instead of clipping the cone at the coast cap.
+    if (const int summit = volcanoes.ceilingAt(x, z); summit > ceiling)
+        ceiling = summit;
+    const double original =
+        std::clamp(shaped, 0.0, std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
     return {data.hydrology ? data.hydrology->carve(int(x), int(z), original)
                            : original,
             original};
@@ -626,6 +649,9 @@ TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
 }
 
 WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
+    // The summit block owns its water: lava fills the vent and neither a
+    // crater lake nor a nearby basin may cut it.
+    if (volcanoDry(x, z)) return {};
     if (!data.hydrology) return WaterSurface::sea(groundY);
     return data.hydrology->waterAt(int(WorldWrap::mod(x, data.periodX())),
                                    int(z), groundY);
@@ -639,6 +665,31 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
 SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
                                 const TerrainSample& terrain,
                                 WaterSurface surfaceWater) const {
+    // Only the upper cone and summit bowl expose basalt. The broad lower
+    // apron keeps the regional soil and vegetation, so the volcano rises out
+    // of the surrounding forest instead of being a uniform rock tower.
+    const auto volcano = volcanoes.any() ? volcanoes.at(double(x), double(z))
+                                         : landforms::VolcanoSample{};
+    if (volcano.present) {
+        const double relative = double(terrain.surface_y - volcano.baseY) /
+                                std::max(1, volcano.rimY - volcano.baseY);
+        if (volcano.crater || relative >= 0.5) {
+            SoilColumn rock;
+            if (volcano.basaltBlock) {
+                rock.layers[0] = {RegionLayerType::Soil,
+                                  volcano.basaltBlock,
+                                  6,
+                                  0,
+                                  0,
+                                  0,
+                                  false};
+                rock.count = 1;
+                rock.depth_m = 6;
+                rock.rockExposed = true;
+            }
+            return rock;
+        }
+    }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     const int rx = int(x / sx), rz = int(z / sz);
     const double lx = double(x) - rx * sx, lz = double(z) - rz * sz;
@@ -752,10 +803,17 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     const double slope = riverSediment
                              ? std::min(terrain.slope, terrain.originalSlope)
                              : terrain.slope;
-    const double retention =
+    double retention =
         1 -
         smooth((slope - TerrainTuning::SoilSlopeStart) /
                (TerrainTuning::SoilSlopeEnd - TerrainTuning::SoilSlopeStart));
+    // Real stratovolcano foot slopes carry forest even on fairly steep
+    // ground. Keep the regional soil on the lower apron instead of stripping
+    // it at the generic terrain slope limit.
+    if (volcano.present && !volcano.crater) {
+        const double volcanic = 1 - smooth((slope - 1.2) / (3.2 - 1.2));
+        retention = std::max(retention, volcanic);
+    }
     const int depth = int(std::floor(cover.depth_m * retention));
     SoilColumn result;
     result.depth_m = depth;
@@ -774,8 +832,14 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
         const float grave = data.iceGraveWeight(double(x), double(z));
         if (grave < 1.f) {
             result.cover = selected->cover.cover_id;
+            // Vegetation on the lower volcano apron tolerates the steeper
+            // foot slopes of a stratovolcano instead of thinning to nothing
+            // at the generic cover slope limit.
+            const double coverSlope = volcano.present && !volcano.crater
+                                          ? std::min(terrain.slope, 1.0)
+                                          : terrain.slope;
             const float density = float(GroundCoverGenerator::density(
-                selected->cover, x, z, terrain.slope, data.periodX(),
+                selected->cover, x, z, coverSlope, data.periodX(),
                 data.wrapsZ() ? data.periodZ() : 0));
             result.coverDensity = uint8_t(std::lround(density * (1.f - grave)));
             if (!result.coverDensity) result.cover = 0;
@@ -823,6 +887,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             }
             const auto surfaceWater =
                 water(originX + x, originZ + z, terrain.surface_y);
+            const auto volcano =
+                volcanoes.any()
+                    ? volcanoes.at(double(originX + x), double(originZ + z))
+                    : landforms::VolcanoSample{};
             const int ordinaryIce =
                 surfaceWater.wet()
                     ? featureIceDepth(
@@ -866,7 +934,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                           return heights[index + dx + dz * pitch].ground;
                       })
                     : terrain.slope,
-                legacyIceDepth};
+                legacyIceDepth,
+                volcano.lavaTopY > terrain.surface_y ? volcano.lavaTopY : -1,
+                volcano.ventCenter ? volcano.ventBlock : uint8_t(0),
+                volcano.ventCenter ? terrain.surface_y : -1};
         }
     return out;
 }

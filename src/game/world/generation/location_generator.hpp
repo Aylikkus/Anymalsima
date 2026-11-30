@@ -1,11 +1,11 @@
 #pragma once
+#include "core/assets_api.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/chunk/chunk_coord.hpp"
 #include "world/consts.hpp"
-#include "core/assets_api.hpp"
+#include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
-#include "world/generation/region.hpp"
 
 // Pure stateless generator — no ownership, no side effects.
 // Takes a region and a chunk coord, fills a Chunk.
@@ -45,5 +45,6 @@ class LocationGenerator {
                         const SoilColumn& soil, int surfaceY,
                         WaterSurface water, TileShape shape, uint8_t iceBlock,
                         uint8_t snowBlock, int iceDepth,
-                        bool featureSnowCap = true) const;
+                        bool featureSnowCap = true, int lavaTopY = -1,
+                        uint8_t ventBlockId = 0, int ventY = -1) const;
 };

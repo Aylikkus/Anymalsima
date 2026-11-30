@@ -12,6 +12,7 @@ add_library(game
     world/generation/world_generation_task.cpp
     world/generation/location_generator.cpp
     world/generation/terrain_sampler.cpp
+    world/generation/landforms.cpp
     world/generation/natural_shape.cpp
     world/hydrology/reservoirs.cpp
     world/hydrology/fluid_cell.cpp

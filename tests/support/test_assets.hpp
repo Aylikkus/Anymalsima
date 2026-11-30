@@ -74,6 +74,24 @@ class Assets final : public IAssets {
             blocks->indexByName[block.name] = blocks->items.size();
             blocks->items.push_back(block);
         }
+        // Landmark substrates resolved by column sampling.
+        auto named = [&](int id, const std::string& name, float heat) {
+            Block block;
+            block.id = id;
+            block.name = name;
+            block.material = name;
+            block.properties.opacity = 15;
+            if (heat != 0) {
+                block.thermal = ThermalEmission{};
+                block.thermal->deltaC = heat;
+                block.thermal->radius = 8.f;
+                block.thermal->falloff = 1.5f;
+            }
+            blocks->indexByName[block.name] = blocks->items.size();
+            blocks->items.push_back(block);
+        };
+        named(11, "blocks.basalt", 0);
+        named(12, "blocks.volcanic_vent", 45);
         dataStorages[Block::TypeName] = std::move(blocks);
         auto rocks = std::make_unique<DataStorage<Rock>>();
         Rock rock{};

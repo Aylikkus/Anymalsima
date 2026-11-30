@@ -1088,5 +1088,67 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
             }
         }
 
+    // Lava shares the liquid vertex stream so it follows the existing water
+    // draw and LOD handoff, but layer -5 selects the distinct molten surface
+    // in block.frag. It never enters LakeMeshSurface, waterTops, ice,
+    // reservoirs or submersion queries.
+    const auto emitLavaQuad = [&](float ox, float oy, float oz, float ux,
+                                  float uy, float uz, float vx, float vy,
+                                  float vz, Face face) {
+        const size_t first = mesh.water.vertices.size();
+        emitQuad(mesh.water, ox, oy, oz, ux, uy, uz, vx, vy, vz, face,
+                 {nullptr, UINT16_MAX, NeutralTint}, climate);
+        for (size_t i = first; i < mesh.water.vertices.size(); ++i) {
+            mesh.water.vertices[i].layer = -5.f;
+            mesh.water.vertices[i].tint = NeutralTint;
+        }
+    };
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int x = 0; x < Chunk::SIZE_X; ++x) {
+            const int wx = originX + x, wz = originZ + z;
+            const auto at = [&](int dx, int y, int dz) -> const Tile* {
+                const int xx = x + dx, zz = z + dz;
+                if (xx >= 0 && xx < Chunk::SIZE_X && zz >= 0 &&
+                    zz < Chunk::SIZE_Z && y >= 0 && y < Chunk::SIZE_Y)
+                    return &chunk.tiles[zz][y][xx];
+                return neighbour(wx + dx, originY + y, wz + dz).tile;
+            };
+            for (int y = 0; y < Chunk::SIZE_Y; ++y) {
+                const auto& tile = chunk.tiles[z][y][x];
+                if (tile.liquid != LiquidType::Lava) continue;
+                const Tile* above = at(0, y + 1, 0);
+                if (!above ||
+                    (!above->isSolid() && above->liquid != LiquidType::Lava))
+                    emitLavaQuad(x, y + 1, z, 0, 0, 1, 1, 0, 0, Face::PosY);
+                for (size_t i = 0; i < sides.size(); ++i) {
+                    const auto [dx, dz] = sides[i];
+                    const Tile* other = at(dx, y, dz);
+                    if (other &&
+                        (other->isSolid() || other->liquid == LiquidType::Lava))
+                        continue;
+                    switch (faces[i]) {
+                        case Face::PosX:
+                            emitLavaQuad(x + 1, y, z, 0, 1, 0, 0, 0, 1,
+                                         faces[i]);
+                            break;
+                        case Face::NegX:
+                            emitLavaQuad(x, y, z + 1, 0, 1, 0, 0, 0, -1,
+                                         faces[i]);
+                            break;
+                        case Face::PosZ:
+                            emitLavaQuad(x, y, z + 1, 1, 0, 0, 0, 1, 0,
+                                         faces[i]);
+                            break;
+                        case Face::NegZ:
+                            emitLavaQuad(x + 1, y, z, -1, 0, 0, 0, 1, 0,
+                                         faces[i]);
+                            break;
+                        default:
+                            break;
+                    }
+                }
+            }
+        }
+
     return mesh;
 }

@@ -8,9 +8,11 @@
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/ground_cover_climate.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
+#include "world/save/world_meta.hpp"
 
 namespace {
 constexpr int DamSpillRadius = 40;
@@ -224,6 +226,9 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                                                 column.surface_y, worldY)
                                    : structures ? structures->tileAt(cell)
                                                 : 0;
+                if (ground && worldY == column.surface_y &&
+                    column.ventY == column.surface_y && column.ventBlockId)
+                    expected = column.ventBlockId;
                 if (!expected)
                     expected = featureIceBlock(region, column, worldY, iceBlock,
                                                snowBlock);
@@ -243,8 +248,12 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                         return true;
                 }
 
+                const bool lava = column.lavaTopY >= 0 &&
+                                  worldY > column.surface_y &&
+                                  worldY <= column.lavaTopY;
                 const auto liquid =
-                    !expected && column.water.fills(worldY, column.surface_y)
+                    lava ? LiquidType::Lava
+                    : !expected && column.water.fills(worldY, column.surface_y)
                         ? column.water.kind()
                         : LiquidType::None;
                 // Projected water is derived from the separate water ledger.
@@ -473,9 +482,20 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
         if (inserted) {
             // The surface ceiling blends across region borders
             // (TerrainSampler::surface), so the top bound is the highest
-            // ceiling of the region and its neighbours.
-            int ceiling = TerrainTuning::surfaceCeiling(region->land_height_m);
+            // ceiling of the region and its neighbours. A landmark summit
+            // can stand above its region's macro ceiling.
+            const bool landmarks =
+                terrainWorld.generatorVersion >= WorldMeta::VolcanoVersion;
+            const uint32_t featureSeed = terrainWorld.genSettings.feature_seed;
+            int ceiling =
+                terrainWorld.regions.empty()
+                    ? landforms::regionCeiling(*region, featureSeed, landmarks)
+                    : landforms::regionCeiling(terrainWorld, region->coord.x,
+                                               region->coord.y, landmarks);
             if (!terrainWorld.regions.empty()) {
+                // The macro ceiling still blends across adjacent regions;
+                // the volcano bound above already includes wide footprints
+                // reaching in from the surrounding ring.
                 const auto wrapX = wrap();
                 for (int dz = -1; dz <= 1; ++dz)
                     for (int dx = -1; dx <= 1; ++dx) {
@@ -567,6 +587,9 @@ uint8_t ChunkManager::generatedTerrainBlock(unsigned chunkX, unsigned chunkZ,
     const auto& region =
         terrainWorld.regions[(chunkZ / CHUNKS_PER_REGION) * terrainWorld.width +
                              chunkX / CHUNKS_PER_REGION];
+    if (y == column.surface_y && column.ventY == column.surface_y &&
+        column.ventBlockId)
+        return column.ventBlockId;
     if (y > column.surface_y)
         return featureIceBlock(region, column, y, iceBlockId, snowBlockId);
     return LocationGenerator::terrainBlock(region,
