@@ -3,17 +3,19 @@
 #include <iostream>
 
 #include "core/geometry.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
+#include "core/profiling.hpp"
 #include "generation/perlin_noise.hpp"
+#include "serialization/data_storage_api.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
-#include "serialization/data_storage_api.hpp"
 
 World WorldGenerator::generate(const WorldGenSettings &settings,
                                IAssets *assets,
                                std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Generate");
     World &world = tempWorld;
     // The topology and generator version must be known before any pass runs:
     // terrain sampling, hydrology and feature selection all read wrap().
@@ -40,9 +42,12 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // worlds keep the generator recorded in their save.
     world.generatorVersion = WorldMeta::GeneratorVersion;
     std::vector<uint16_t> lakeCoverage;
-    world.hydrology =
-        GeneratedHydrology::build(world, shouldCancel, true, true, true, true,
-                                  true, true, true, &lakeCoverage);
+    {
+        ANYM_PROFILE_ZONE_NAMED("World generation/Hydrology");
+        world.hydrology =
+            GeneratedHydrology::build(world, shouldCancel, true, true, true,
+                                      true, true, true, true, &lakeCoverage);
+    }
     if (!world.hydrology) return {};
     if (lakeCoverage.empty()) return {};
     // Candidate basins often refine to a smaller lake or none at all. Label
@@ -65,6 +70,7 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
 
 void WorldGenerator::generateHeight(const WorldGenSettings &settings,
                                     std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Height");
     World &world = tempWorld;
     world.width = settings.width;
     world.height = settings.height;
@@ -137,6 +143,7 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
 void WorldGenerator::computeDistanceToWater(
     World &world, std::queue<int> &waterQ,
     const std::function<bool()> &shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Distance to water");
     int w = world.width;
     int h = world.height;
 
@@ -170,6 +177,7 @@ void WorldGenerator::computeDistanceToWater(
 
 void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
                                       std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Humidity");
     World &world = tempWorld;
     const int w = world.width;
     const int h = world.height;
@@ -401,6 +409,7 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
 
 void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                                     std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Rivers");
     World &world = tempWorld;
 
     const int w = world.width;
@@ -922,6 +931,7 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
 
 void WorldGenerator::generateTemperature(const WorldGenSettings &settings,
                                          std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Temperature");
     World &world = tempWorld;
 
     world.min_temp_c = settings.min_temp_c;
@@ -1000,6 +1010,7 @@ void WorldGenerator::generateTemperature(const WorldGenSettings &settings,
 void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                       IAssets *assets,
                                       std::function<bool()> shouldCancel) {
+    ANYM_PROFILE_ZONE_NAMED("World generation/Features");
     World &world = tempWorld;
 
     const int w = world.width;

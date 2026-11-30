@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/profiling.hpp"
 #include "items/ground_cover.hpp"
 #include "world/chunk/chunk_mesher.hpp"
 #include "world/flora/foliage_light.hpp"
@@ -422,6 +423,7 @@ const TreeRenderer::MeshEntry* TreeRenderer::mesh(uint64_t key,
         [skeleton, species = &rule->species,
          materials = &assets.getStorage<FoliageMaterial>(), bucket, detail,
          bare] {
+            ANYM_PROFILE_ZONE_NAMED("Worker/Tree crown mesh");
             return tree_foliage::buildParts(
                 *skeleton, *species, *materials,
                 tree_foliage::bucketAge(bucket, skeleton->matureAge(),
@@ -459,6 +461,7 @@ void TreeRenderer::collectMeshes() {
 void TreeRenderer::render(RenderTarget& target, const Camera& camera,
                           const Frustum& frustum, LightRenderer& lights,
                           double now, double today, ShaderProperty& water) {
+    ANYM_PROFILE_ZONE_NAMED("Trees/Render");
     const auto started = std::chrono::steady_clock::now();
     ++frame;
     drawn = calls = 0;
@@ -657,12 +660,16 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     cpuMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started)
                 .count();
+    ANYM_PROFILE_PLOT("Trees/Drawn", int64_t(drawn));
+    ANYM_PROFILE_PLOT("Trees/Draw calls", int64_t(calls));
+    ANYM_PROFILE_PLOT("Trees/CPU ms", cpuMs);
 }
 
 void TreeRenderer::renderFalling(
     RenderTarget& target, const Camera& camera, LightRenderer& lights,
     ShaderProperty& water, const falling::Simulation& simulation,
     const std::vector<ShaderProperty*>& blockUniforms) {
+    ANYM_PROFILE_ZONE_NAMED("Trees/Render falling");
     using namespace std::chrono_literals;
     std::erase_if(fallMeshes, [&](const auto& entry) {
         return !simulation.meshPose(entry.first) &&
@@ -697,6 +704,7 @@ void TreeRenderer::renderFalling(
             it = fallMeshes.try_emplace(id).first;
             it->second.job = pool.submit_task(
                 [assets = &assets, payload, tree] {
+                    ANYM_PROFILE_ZONE_NAMED("Worker/Falling tree mesh");
                     FallGeometry geometry;
                     if (!payload.cells.empty())
                         geometry.wood =

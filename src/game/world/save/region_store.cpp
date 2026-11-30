@@ -4,6 +4,7 @@
 #include <chrono>
 #include <iostream>
 
+#include "core/profiling.hpp"
 #include "serialization/file_io.hpp"
 
 namespace {
@@ -84,6 +85,7 @@ void RegionStore::pump(Vec2u rc, Entry& entry) {
 void RegionStore::submitRead(Vec2u rc, Entry& entry) {
     entry.job = pool.submit_task(
         [path = region_file::path(worldDir, rc)]() -> Result {
+            ANYM_PROFILE_ZONE_NAMED("Worker/Region read");
             std::error_code ec;
             if (!std::filesystem::exists(path, ec))
                 return {std::make_shared<const RegionData>()};
@@ -108,6 +110,7 @@ void RegionStore::submitWrite(Vec2u rc, Entry& entry, RegionSnapshot snapshot) {
     entry.job = pool.submit_task(
         [path = region_file::path(worldDir, rc), base = entry.data,
          snapshot = std::move(snapshot)]() -> Result {
+            ANYM_PROFILE_ZONE_NAMED("Worker/Region write");
             auto merged = std::make_shared<const RegionData>(
                 region_file::merge(*base, snapshot));
             try {
@@ -148,6 +151,7 @@ void RegionStore::collect(Vec2u rc, Entry& entry) {
 }
 
 void RegionStore::update() {
+    ANYM_PROFILE_ZONE_NAMED("Regions/Store update");
     for (auto& [rc, entry] : entries) collect(rc, entry);
     evictCold();
 }

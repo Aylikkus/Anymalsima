@@ -41,8 +41,8 @@ DEPENDENCIES = (
      ("CMakeLists.txt", "include/SDL3/SDL.h")),
     ("thread-pool-5.1.0", github_archive("bshoshany/thread-pool", "v5.1.0"),
      ("include/BS_thread_pool.hpp",)),
-    ("tracy-eb3df3b-0.13.1", github_archive(
-        "wolfpld/tracy", "eb3df3b411438bbe0ae0e3d989427a14019d3270"),
+    ("tracy-f2a4f25-0.15.0", github_archive(
+        "wolfpld/tracy", "f2a4f2529e7e71844c9e434b877770a21ecf7587"),
      ("CMakeLists.txt", "public/tracy/Tracy.hpp")),
     ("zstd-1.5.7", github_archive("facebook/zstd", "v1.5.7"),
      ("build/cmake/CMakeLists.txt", "lib/zstd.h")),

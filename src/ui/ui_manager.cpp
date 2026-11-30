@@ -2,6 +2,8 @@
 
 #include <assert.h>
 
+#include "core/profiling.hpp"
+
 void UIManager::setRoot(std::unique_ptr<BaseWidget> r)
 {
     if (root)
@@ -15,15 +17,23 @@ void UIManager::setRoot(std::unique_ptr<BaseWidget> r)
 
 void UIManager::render(RenderTarget &target, const UIContext &context)
 {
+    ANYM_PROFILE_ZONE_NAMED("UI/Render");
     if (!root)
         return;
 
-    root->updateLayout({0, 0, size.x, size.y}, context);
-    root->draw(target, context);
+    {
+        ANYM_PROFILE_ZONE_NAMED("UI/Update layout");
+        root->updateLayout({0, 0, size.x, size.y}, context);
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("UI/Draw widgets");
+        root->draw(target, context);
+    }
 }
 
 bool UIManager::handleInput(const InputEvent &e, const UIContext &context)
 {
+    ANYM_PROFILE_ZONE_NAMED("UI/Handle input");
     if (!root)
         return false;
     

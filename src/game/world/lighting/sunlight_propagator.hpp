@@ -68,7 +68,7 @@ class SunLightPropagator {
     static constexpr int HALO = 14;
     static constexpr int HX = X + 2 * HALO;
     static constexpr int HY = Y + 2 * HALO;
-    static constexpr int HZ = Z + 2 * HALO;
+    static constexpr int HZ_ = Z + 2 * HALO;
     using Light = std::array<uint8_t, VOLUME>;
 
     struct Opacity {

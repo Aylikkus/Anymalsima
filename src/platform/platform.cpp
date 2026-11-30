@@ -5,6 +5,7 @@
 #include <iostream>
 #include <optional>
 
+#include "core/profiling.hpp"
 #include "render/idev_panel.hpp"
 
 Platform::Platform(int w, int h) : width(w), height(h) {
@@ -31,6 +32,7 @@ void Platform::applyModifiers(InputEvent& ev, SDL_Keymod& mod) {
 }
 
 void Platform::pollEvents(InputSystem& input, IDevPanel* devPanel) {
+    ANYM_PROFILE_ZONE_NAMED("Platform/Poll events");
     SDL_Event e;
     SDL_Keymod mod = SDL_GetModState();
     // A pinned panel only takes the keyboard while one of its text fields is

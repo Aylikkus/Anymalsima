@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <bitset>
 
+#include "core/profiling.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/chunk_codec.hpp"
 
@@ -66,6 +67,7 @@ void TerrainEditTracker::markDirty(unsigned chunkX, unsigned chunkZ) {
 }
 
 void TerrainEditTracker::update() {
+    ANYM_PROFILE_ZONE_NAMED("Edits/Track dirty columns");
     if (dirty.empty()) return;
     // Edits are rare and must be captured before their regions unload, so
     // every dirty column is processed now.

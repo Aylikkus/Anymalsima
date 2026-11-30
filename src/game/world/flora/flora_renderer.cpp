@@ -3,10 +3,11 @@
 #include <chrono>
 #include <cmath>
 
+#include "core/profiling.hpp"
+#include "items/ground_cover.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/flora/foliage_light.hpp"
 #include "world/generation/ground_cover_climate.hpp"
-#include "items/ground_cover.hpp"
 
 namespace {
 // Plant meshes built per frame, and chunk instance caches rebuilt per frame.
@@ -194,6 +195,7 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
 void FloraRenderer::render(RenderTarget& target, const Camera& camera,
                            const Frustum& frustum, LightRenderer& lights,
                            double now, double today, ShaderProperty& water) {
+    ANYM_PROFILE_ZONE_NAMED("Flora/Render");
     const auto started = std::chrono::steady_clock::now();
     drawn = calls = 0;
     instances.clear();
@@ -285,4 +287,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     cpuMs = std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started)
                 .count();
+    ANYM_PROFILE_PLOT("Flora/Drawn plants", int64_t(drawn));
+    ANYM_PROFILE_PLOT("Flora/Draw calls", int64_t(calls));
+    ANYM_PROFILE_PLOT("Flora/CPU ms", cpuMs);
 }

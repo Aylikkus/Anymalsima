@@ -1,5 +1,7 @@
 #include "audio_system.hpp"
 
+#include "core/profiling.hpp"
+
 AudioSystem::AudioSystem(ResourceManager& rm) : rm(rm) {
     ma_engine_config config = ma_engine_config_init();
     config.channels = 2;
@@ -140,6 +142,7 @@ void AudioSystem::setListenerPosition(Vec3 pos) {
 }
 
 void AudioSystem::update() {
+    ANYM_PROFILE_ZONE_NAMED("Audio/Update");
     activeSounds.remove_if([](SoundInstance& inst) {
         if (ma_sound_at_end(&inst.sound)) {
             ma_sound_uninit(&inst.sound);

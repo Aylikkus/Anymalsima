@@ -14,6 +14,7 @@ add_library(engine
 
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
 
+target_link_libraries(engine PUBLIC anym_profile)
 target_link_libraries(engine PUBLIC bgfx bx bimg)
 target_link_libraries(engine PUBLIC SDL3::SDL3)
 target_link_libraries(engine PUBLIC BS_thread_pool)

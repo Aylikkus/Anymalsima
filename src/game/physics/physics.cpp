@@ -37,6 +37,8 @@
 #include <unordered_map>
 #include <utility>
 
+#include "core/profiling.hpp"
+
 JPH_SUPPRESS_WARNINGS
 
 namespace physics {
@@ -501,6 +503,7 @@ void World::sleep(uint32_t id) {
 }
 
 StepResult World::step(double dt, int maxSubsteps, double maxSubstep) {
+    ANYM_PROFILE_ZONE_NAMED("Physics/Step bodies");
     if (dt <= 0) return StepResult::Ok;
     constexpr double fixed = 1.0 / 60.0;
     impl->accumulator += dt;
@@ -537,6 +540,7 @@ std::vector<ContactEvent> World::takeContacts() {
 
 std::optional<RayHit> World::castRay(Vec3 origin, Vec3 direction,
                                      double maxDistance) const {
+    ANYM_PROFILE_ZONE_NAMED("Physics/Ray cast");
     if (maxDistance <= 0) return std::nullopt;
     const Vec3 normalized = direction.normalized();
     const JPH::RRayCast ray(toR(origin), toV(normalized * maxDistance));
@@ -658,6 +662,7 @@ void World::refreshCharacter(Character& character) {
 void World::updateCharacter(Character& character,
                             Vec3 desiredHorizontalVelocity, double dt,
                             double gravity, double terminalSpeed) {
+    ANYM_PROFILE_ZONE_NAMED("Physics/Update character");
     if (dt <= 0) return;
     auto& state = *character.impl;
     constexpr double fixed = 1.0 / 60.0;

@@ -4,10 +4,11 @@
 #include <climits>
 #include <iostream>
 
+#include "core/profiling.hpp"
+#include "world/editing/world_editor.hpp"
+#include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
-#include "world/generation/surface_sampler.hpp"
-#include "world/editing/world_editor.hpp"
 
 namespace {
 // Builds in flight; each is a few milliseconds (an elder's column: one
@@ -22,6 +23,7 @@ struct BuildInputs {
 };
 
 sky::Tile buildTile(const BuildInputs& in) {
+    ANYM_PROFILE_ZONE_NAMED("Worker/Sky tile build");
     sky::TileInputs tile;
     tile.edit = in.edit;
     tile.structures = in.structures.get();
@@ -223,6 +225,7 @@ void SkyHeightMap::setOverrides(Overrides value) {
 }
 
 void SkyHeightMap::update() {
+    ANYM_PROFILE_ZONE_NAMED("Sky/Height map update");
     // Wood grows with the day the chunks generate for.
     if (const int32_t today = chunks.woodDay(); today != day) {
         day = today;
@@ -239,9 +242,12 @@ void SkyHeightMap::update() {
     collect();
     dispatch();
     observe();
+    ANYM_PROFILE_PLOT("Sky/Queued columns", int64_t(queue.size()));
+    ANYM_PROFILE_PLOT("Sky/Jobs", int64_t(jobs.size()));
 }
 
 void SkyHeightMap::dispatch() {
+    ANYM_PROFILE_ZONE_NAMED("Sky/Dispatch height map jobs");
     if (queue.empty() || jobs.size() >= MaxJobs) return;
     queue.setPeriodX(chunks.wrap().tiles);
     for (const auto& coord : queue.ordered(focus, false)) {
@@ -295,6 +301,7 @@ void SkyHeightMap::dispatch() {
 }
 
 void SkyHeightMap::collect() {
+    ANYM_PROFILE_ZONE_NAMED("Sky/Collect height map jobs");
     using namespace std::chrono_literals;
     for (size_t i = 0; i < jobs.size();) {
         if (jobs[i].future.wait_for(0s) != std::future_status::ready) {

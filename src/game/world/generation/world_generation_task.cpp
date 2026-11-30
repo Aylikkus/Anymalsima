@@ -2,6 +2,8 @@
 
 #include <iostream>
 
+#include "core/profiling.hpp"
+
 void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets) {
     if (worker.joinable()) {
         cancel = true;
@@ -17,6 +19,8 @@ void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets) {
     }
 
     worker = std::thread([this, settings, assets]() {
+        ANYM_PROFILE_THREAD_NAME("World generation");
+        ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
         try {
             WorldGenerator gen;
             auto localResult = gen.generate(settings, assets, [this]() {

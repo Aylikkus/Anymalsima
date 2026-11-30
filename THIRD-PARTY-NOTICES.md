@@ -34,7 +34,7 @@ Third-party code is not covered by the project's GPLv3 licensing.
 | [SDL3](#sdl3) | 3.4.8 | Zlib | Windowing, input, platform |
 | [stb](#stb) | stb_image 2.30, stb_truetype 1.26 | MIT or Unlicense | Image and font decoding |
 | [BS::thread_pool](#bsthread_pool) | 5.1.0 | MIT | Worker thread pool |
-| [Tracy](#tracy) | 0.13.1 (commit `eb3df3b`) | BSD-3-Clause | Profiling (opt-in) |
+| [Tracy](#tracy) | 0.15.0 (commit `f2a4f25`) | BSD-3-Clause | Profiling (opt-in) |
 | [zstd](#zstd) | 1.5.7 | BSD-3-Clause | Save-file compression |
 | [Noto fonts](#noto-fonts) | Noto Sans, Go Noto CJK | OFL-1.1 | UI and CJK text fonts |
 
@@ -163,11 +163,11 @@ covered by the same dual license.
 ### Tracy
 
 - **Upstream:** <https://github.com/wolfpld/tracy>
-- **Version:** 0.13.1, commit `eb3df3b411438bbe0ae0e3d989427a14019d3270`
+- **Version:** 0.15.0, commit `f2a4f2529e7e71844c9e434b877770a21ecf7587`
 - **Copyright:** Copyright (c) 2017-2026, Bartosz Taudul
   &lt;<wolf@nereid.pl>&gt;
 - **License:** BSD-3-Clause
-- **Local sources:** `external/tracy-eb3df3b-0.13.1/`
+- **Local sources:** `external/tracy-f2a4f25-0.15.0/`
 - **Built only when:** `TRACY_PROFILING=ON`
 
 ### zstd
@@ -207,7 +207,7 @@ work; they are not separate downloads.
 - **Upstream:** <https://github.com/lz4/lz4>
 - **Copyright:** Copyright (C) 2011-2020 Yann Collet
 - **License:** BSD-2-Clause
-- **Files:** `external/tracy-eb3df3b-0.13.1/public/common/tracy_lz4*`
+- **Files:** `external/tracy-f2a4f25-0.15.0/public/common/tracy_lz4*`
 
 Tracy includes an adapted copy of LZ4 in its client library. The adaptation is
 marked in the source files. In the default build Tracy is disabled.

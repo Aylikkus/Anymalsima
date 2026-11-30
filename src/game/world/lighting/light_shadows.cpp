@@ -7,8 +7,9 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include "world/chunk/chunk.hpp"
+#include "core/profiling.hpp"
 #include "render/render_views.hpp"
+#include "world/chunk/chunk.hpp"
 #include "world/world_wrap.hpp"
 
 static_assert(std::all_of(std::begin(LightShadows::Budgets),
@@ -200,6 +201,7 @@ void LightShadows::lodChanged() {
 
 void LightShadows::render(RenderTarget& target, const Casters& casters,
                           double now) {
+    ANYM_PROFILE_ZONE_NAMED("Lighting/Shadow face selection");
     std::vector<Slot*> order;
     for (auto& slot : slots) {
         if (!slot->used) continue;

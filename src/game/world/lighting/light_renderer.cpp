@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstring>
 
+#include "core/profiling.hpp"
 #include "render/render_views.hpp"
 #include "render/vertex.hpp"
 
@@ -94,6 +95,7 @@ void LightRenderer::setSkyOcclusion(
 void LightRenderer::update(const LightSourceRegistry& sources,
                            const Camera& camera, WorldWrap worldWrap,
                            double now) {
+    ANYM_PROFILE_ZONE_NAMED("Lighting/Far lights update");
     registry = &sources;
     wrap = worldWrap;
     const Vec3 eye = camera.eye();
@@ -108,6 +110,8 @@ void LightRenderer::update(const LightSourceRegistry& sources,
         lastGlowBuild = now;
     }
     fillLightUniforms();
+    ANYM_PROFILE_PLOT("Lighting/Visible far lights", int64_t(visible.size()));
+    ANYM_PROFILE_PLOT("Lighting/Active lights", int64_t(activeLights));
 }
 
 void LightRenderer::uploadGlow() {
@@ -126,6 +130,7 @@ void LightRenderer::uploadGlow() {
 void LightRenderer::renderShadows(RenderTarget& target,
                                   const LightShadows::Casters& casters,
                                   double now) {
+    ANYM_PROFILE_ZONE_NAMED("Lighting/Shadow casters");
     shadowMaps->render(target, casters, now);
     RenderViews::applyOrder(RenderViews::MaxShadowViews);
     fillLightUniforms();

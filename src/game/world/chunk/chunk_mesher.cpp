@@ -5,6 +5,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "core/profiling.hpp"
 #include "items/block.hpp"
 #include "items/material.hpp"
 #include "world/physics/falling_payload.hpp"
@@ -304,6 +305,7 @@ void ChunkMesher::emitPolygon(ChunkGeometry& mesh,
 
 ChunkGeometry ChunkMesher::buildLoose(
     std::span<const falling::Cell> cells) const {
+    ANYM_PROFILE_ZONE_NAMED("Mesh/Build loose payload");
     ChunkGeometry mesh;
     std::unordered_set<TilePos> occupied;
     occupied.reserve(cells.size());
@@ -362,6 +364,7 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                              const WaterHaloFn& generatedWaterHalo,
                              const WaterColumnFn& waterColumn,
                              const ChunkEnvironment* environment) const {
+    ANYM_PROFILE_ZONE_NAMED("Mesh/Chunk greedy mesher");
     ChunkMesh mesh;
 
     // World-space origin of this chunk (tile units).

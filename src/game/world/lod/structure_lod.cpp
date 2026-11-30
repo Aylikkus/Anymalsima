@@ -6,6 +6,7 @@
 #include <iostream>
 #include <unordered_set>
 
+#include "core/profiling.hpp"
 #include "world/save/chunk_codec.hpp"
 
 StructureLod::StructureLod(const World& world, IAssets& assets,
@@ -161,6 +162,7 @@ void StructureLod::requestStructures() {
             [source = structure.wanted, slabs = std::move(structure.pending),
              plan, keep = structure.pendingKeep, old = structure.slabs,
              wrap = world.wrap()] {
+                ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD slabs");
                 Built out;
                 auto next = std::make_shared<VoxelSlabs>();
                 std::unordered_set<ChunkCoord> rebuilt;
@@ -311,6 +313,7 @@ void StructureLod::edited(uint64_t column) {
 void StructureLod::update(Vec3 eye, const TileBox& fullDetail,
                           std::shared_ptr<const EditMap> edits,
                           std::span<const TileBox> casterDetail) {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Structures update");
     if (!std::ranges::equal(shadowDetail, casterDetail)) {
         shadowDetail.assign(casterDetail.begin(), casterDetail.end());
         for (auto& [key, structure] : structures)
@@ -489,6 +492,7 @@ void StructureLod::request() {
             [coord, level = levelOf(coord), edits = snapshot, merged = voxels,
              mesher = mesher, source = &world, definitions = &assets,
              shared = inputs] {
+                ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD chunk");
                 SurfaceSampler ground(*source, *definitions, shared, edits);
                 std::unordered_map<ChunkCoord, std::unique_ptr<Chunk>> decoded;
                 std::unordered_map<ChunkCoord, ChunkEnvironment> snow;

@@ -9,6 +9,7 @@
 #include <unordered_map>
 #include <unordered_set>
 
+#include "core/profiling.hpp"
 #include "world/trees/tree_rasterizer.hpp"
 
 namespace {
@@ -130,6 +131,7 @@ void TreeSimulation::applyChanges(const ChunkCoord& coord,
 }
 
 void TreeSimulation::update(double now) {
+    ANYM_PROFILE_ZONE_NAMED("Trees/Simulation update");
     today = now;
     clearSome(ClearBudgetMs);
     const int32_t day = int32_t(std::floor(now));
@@ -182,6 +184,7 @@ void TreeSimulation::update(double now) {
         applyChanges(coord, changes);
         chunks.setTreeStamp(coord, {day, TreeVersion}, !changes.empty());
     }
+    ANYM_PROFILE_PLOT("Trees/Simulation sweep", int64_t(sweep.size()));
 }
 
 std::vector<TreeSimulation::Owner> TreeSimulation::owners(TilePos pos,

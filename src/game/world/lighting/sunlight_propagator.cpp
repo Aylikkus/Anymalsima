@@ -4,8 +4,9 @@
 #include <limits>
 #include <utility>
 
-#include "world/lighting/light_volume.hpp"
+#include "core/profiling.hpp"
 #include "render/ui_context.hpp"
+#include "world/lighting/light_volume.hpp"
 #include "world/sky/sky_height_map.hpp"
 
 SunLightPropagator::SunLightPropagator(ChunkManager& chunks,
@@ -157,6 +158,7 @@ bool SunLightPropagator::isIdle() const {
 
 std::optional<SunLightPropagator::DirectInput>
 SunLightPropagator::snapshotColumn(uint64_t column) {
+    ANYM_PROFILE_ZONE_NAMED("Sunlight/Snapshot column");
     const auto cx = static_cast<unsigned>(column >> 32);
     const auto cz = static_cast<unsigned>(column);
     sky::TilePtr map;
@@ -208,6 +210,7 @@ SunLightPropagator::snapshotColumn(uint64_t column) {
 }
 
 SunLightPropagator::DirectResult SunLightPropagator::sweep(DirectInput input) {
+    ANYM_PROFILE_ZONE_NAMED("Worker/Sunlight column sweep");
     DirectResult result{input.column, input.revision, {}, {}};
     if (input.slabs.empty()) return result;
     if (input.sky) {
@@ -304,11 +307,12 @@ SunLightPropagator::IndirectInput SunLightPropagator::snapshotHalo(
 
 SunLightPropagator::IndirectResult SunLightPropagator::spread(
     IndirectInput in) {
+    ANYM_PROFILE_ZONE_NAMED("Worker/Sunlight spread");
     struct Halo {
         std::vector<voxel_light::Cell> opacity;
         std::vector<uint8_t> light;
-    } input{std::vector<voxel_light::Cell>(HX * HY * HZ, voxel_light::Unknown),
-            std::vector<uint8_t>(HX * HY * HZ, 0)};
+    } input{std::vector<voxel_light::Cell>(HX * HY * HZ_, voxel_light::Unknown),
+            std::vector<uint8_t>(HX * HY * HZ_, 0)};
     for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
@@ -354,7 +358,7 @@ SunLightPropagator::IndirectResult SunLightPropagator::spread(
     // Descending buckets process the strongest paths first. Every edge loses
     // at least one level, so no source outside the halo can affect the target.
     std::array<std::vector<int>, 16> buckets;
-    for (int i = 0; i < HX * HY * HZ; ++i)
+    for (int i = 0; i < HX * HY * HZ_; ++i)
         if (input.light[i] > 1 && !input.opacity[i].solidOpaque())
             buckets[input.light[i]].push_back(i);
     for (int level = 15; level > 0; --level) {
@@ -364,9 +368,9 @@ SunLightPropagator::IndirectResult SunLightPropagator::spread(
             if (source.solidOpaque()) continue;
             const int x = i % HX, y = (i / HX) % HY, z = i / (HX * HY);
             const int neighbors[6] = {
-                x + 1 < HX ? i + 1 : -1,       x > 0 ? i - 1 : -1,
-                y + 1 < HY ? i + HX : -1,      y > 0 ? i - HX : -1,
-                z + 1 < HZ ? i + HX * HY : -1, z > 0 ? i - HX * HY : -1};
+                x + 1 < HX ? i + 1 : -1,        x > 0 ? i - 1 : -1,
+                y + 1 < HY ? i + HX : -1,       y > 0 ? i - HX : -1,
+                z + 1 < HZ_ ? i + HX * HY : -1, z > 0 ? i - HX * HY : -1};
             for (int f = 0; f < 6; ++f) {
                 const int n = neighbors[f];
                 if (n < 0 || input.light[n] >= level - 1) continue;
@@ -389,6 +393,7 @@ SunLightPropagator::IndirectResult SunLightPropagator::spread(
 }
 
 void SunLightPropagator::collect() {
+    ANYM_PROFILE_ZONE_NAMED("Sunlight/Collect jobs");
     using namespace std::chrono_literals;
     for (size_t i = 0; i < directJobs.size();) {
         auto& job = directJobs[i];
@@ -630,6 +635,7 @@ ChunkCoord SunLightPropagator::beneficiary(ChunkCoord slab) const {
 }
 
 void SunLightPropagator::dispatchSweeps(size_t capacity) {
+    ANYM_PROFILE_ZONE_NAMED("Sunlight/Dispatch sweeps");
     if (pendingDirect.empty()) return;
     // Nearest columns first (at the focus height); sweeps are cheap and
     // every spread waits for them.
@@ -665,6 +671,7 @@ void SunLightPropagator::dispatchSweeps(size_t capacity) {
 }
 
 void SunLightPropagator::update() {
+    ANYM_PROFILE_ZONE_NAMED("Sunlight/Update");
     pendingIndirect.setPeriodX(chunks.wrap().tiles);
     // Columns that lost chunks: recompute what remains of them (an emptied
     // column only drops its pending sweep).
@@ -786,4 +793,9 @@ void SunLightPropagator::update() {
         ++submitted;
         ++dispatches;
     }
+    ANYM_PROFILE_PLOT("Sunlight/Pending columns",
+                      int64_t(pendingDirect.size()));
+    ANYM_PROFILE_PLOT("Sunlight/Pending chunks",
+                      int64_t(pendingIndirect.size()));
+    ANYM_PROFILE_PLOT("Sunlight/Jobs", int64_t(inFlightCount()));
 }

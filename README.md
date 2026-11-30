@@ -147,7 +147,7 @@ external/
 ├── SDL3-3.4.8
 ├── stb
 ├── thread-pool-5.1.0
-├── tracy-eb3df3b-0.13.1
+├── tracy-f2a4f25-0.15.0
 └── zstd-1.5.7
 ```
 
@@ -157,7 +157,7 @@ The exact versions used by the project are listed above.
 
 Downloaded dependencies are kept out of version control to limit repository
 size. The downloader uses fixed upstream revisions, including Tracy commit
-`eb3df3b411438bbe0ae0e3d989427a14019d3270` and the bgfx source release containing
+`f2a4f2529e7e71844c9e434b877770a21ecf7587` and the bgfx source release containing
 its matching `bgfx`, `bx`, and `bimg` sources. Upstream license files remain in
 the downloaded source trees.
 

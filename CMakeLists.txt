@@ -12,14 +12,29 @@ find_package(Gettext REQUIRED)
 
 add_library(BS_thread_pool INTERFACE)
 
-set(TRACY_PROFILING OFF CACHE BOOL "Enable Tracy Profiling" FORCE)
+option(TRACY_PROFILING "Enable Tracy profiling instrumentation" OFF)
+
+# Project-owned targets link this interface target, never third-party
+# libraries: TracyClient is built without PIC and must not end up inside a
+# shared library such as SDL3.
+add_library(anym_profile INTERFACE)
 
 if(TRACY_PROFILING)
-    message("Compiling with Tracy Profiling support")
-    add_compile_definitions(TRACY_ENABLE)
-    add_subdirectory(${CMAKE_SOURCE_DIR}/external/tracy-eb3df3b-0.13.1)
+    message(STATUS "Compiling with Tracy profiling support")
+    # TRACY_ENABLE compiles the client and Tracy.hpp; TRACY_PROFILING gates
+    # this project's ANYM_PROFILE_* wrappers.
+    set(TRACY_ENABLE ON CACHE BOOL "" FORCE)
+    add_subdirectory(${CMAKE_SOURCE_DIR}/external/tracy-f2a4f25-0.15.0)
+    target_compile_definitions(anym_profile INTERFACE
+        TRACY_ENABLE
+        TRACY_PROFILING
+    )
+    target_include_directories(anym_profile INTERFACE
+        ${CMAKE_SOURCE_DIR}/external/tracy-f2a4f25-0.15.0/public
+    )
+    target_link_libraries(anym_profile INTERFACE TracyClient)
 else()
-    message("Compiling with no Tracy Profiling support")
+    message(STATUS "Compiling with no Tracy profiling support")
 endif()
 
 target_include_directories(BS_thread_pool INTERFACE ${CMAKE_SOURCE_DIR}/external/thread-pool-5.1.0/include)

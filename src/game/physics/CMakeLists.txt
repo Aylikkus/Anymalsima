@@ -5,5 +5,8 @@ add_library(physics STATIC
     physics.cpp
 )
 
-target_include_directories(physics PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/..)
-target_link_libraries(physics PRIVATE Jolt)
+target_include_directories(physics PUBLIC
+    ${CMAKE_CURRENT_SOURCE_DIR}/..
+    ${CMAKE_SOURCE_DIR}/src/engine
+)
+target_link_libraries(physics PRIVATE Jolt anym_profile)

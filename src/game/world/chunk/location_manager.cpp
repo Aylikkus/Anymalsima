@@ -1,5 +1,7 @@
 #include "world/chunk/location_manager.hpp"
 
+#include "core/profiling.hpp"
+
 LocationManager::LocationManager(ChunkManager& chunks, const World& world,
                                  RegionStore* store)
     : chunks(chunks), world(world), store(store) {}
@@ -79,6 +81,7 @@ bool LocationManager::continueUnloading(
 void LocationManager::finishUnloading() { continueUnloading(std::nullopt); }
 
 void LocationManager::update() {
+    ANYM_PROFILE_ZONE_NAMED("Regions/Update");
     if (!unloading.empty())
         continueUnloading(std::chrono::steady_clock::now() + UnloadBudget);
     // The camera may have left a region while its predecessor ring was still
@@ -102,6 +105,9 @@ void LocationManager::update() {
         loadedRegions.insert(*it);
         it = opening.erase(it);
     }
+    ANYM_PROFILE_PLOT("Regions/Loaded", int64_t(loadedRegions.size()));
+    ANYM_PROFILE_PLOT("Regions/Opening", int64_t(opening.size()));
+    ANYM_PROFILE_PLOT("Regions/Unloading", int64_t(unloading.size()));
 }
 
 void LocationManager::unloadDistant(const Vec2u& centre, int keepRadius,

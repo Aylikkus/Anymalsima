@@ -2,6 +2,7 @@
 
 #include <iostream>
 
+#include "core/profiling.hpp"
 #include "utils/font_resolver.hpp"
 #include "utils/utf8.hpp"
 
@@ -31,6 +32,7 @@ Renderer::Renderer(Platform &platform)
 }
 
 void Renderer::draw(const RenderTarget &target) {
+    ANYM_PROFILE_ZONE_NAMED("Render/Command replay");
     //     case CommandType::TextLayout:
     //         drawTextLayout(cmd.layout);
     //         break;
@@ -70,6 +72,7 @@ void Renderer::draw(const RenderTarget &target) {
 bool Renderer::isOpen() { return platform.isRunning(); }
 
 void Renderer::beginFrame() {
+    ANYM_PROFILE_ZONE_NAMED("Render/Begin frame");
     Vec2 res = platform.getWindowSize();
 
     // View 1 = UI
@@ -129,6 +132,7 @@ void Renderer::beginFrame() {
 }
 
 void Renderer::endFrame() {
+    ANYM_PROFILE_ZONE_NAMED("Render/End frame");
     bgfx::frame();
 
     for (auto &mesh : pendingDeletes) {

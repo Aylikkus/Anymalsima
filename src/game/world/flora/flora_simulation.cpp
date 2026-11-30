@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/profiling.hpp"
 #include "world/sky/sky_height_map.hpp"
 
 namespace {
@@ -128,6 +129,7 @@ void FloraSimulation::watch(WorldEditor& value) {
 }
 
 void FloraSimulation::update(double today) {
+    ANYM_PROFILE_ZONE_NAMED("Flora/Simulation update");
     lastToday = today;
     regenerations = 0;
     chunks.setFloraDay(int32_t(std::floor(today)));
@@ -181,6 +183,9 @@ void FloraSimulation::update(double today) {
             }
         }
     }
+    ANYM_PROFILE_PLOT("Flora/Loaded backlog", int64_t(loaded.size()));
+    ANYM_PROFILE_PLOT("Flora/Cover backlog", int64_t(coverPending.size()));
+    ANYM_PROFILE_PLOT("Flora/Regenerations", int64_t(regenerations));
 }
 
 void FloraSimulation::resolve(const ChunkCoord& coord, double today) {

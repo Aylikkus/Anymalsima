@@ -9,10 +9,6 @@ target_link_libraries(app
     audio
 )
 
-if (TRACY_PROFILING EQUAL ON)
-    target_link_libraries(app PRIVATE TracyClient)
-endif()
-
 add_custom_target(copy_assets ALL
     COMMAND ${CMAKE_COMMAND} -E copy_directory
             "${CMAKE_SOURCE_DIR}/assets"

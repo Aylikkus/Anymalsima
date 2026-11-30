@@ -4,6 +4,7 @@
 
 #include <fstream>
 
+#include "core/profiling.hpp"
 #include "items/block.hpp"
 #include "items/flora_validation.hpp"
 #include "items/foliage_material.hpp"
@@ -84,6 +85,7 @@ inline FontRole matchRole(std::string key) {
 }
 
 void ResourceManager::loadFromJson(const Json& j) {
+    ANYM_PROFILE_ZONE_NAMED("Resources/Load definitions");
     // Load fonts
     if (j.contains("fonts")) {
         for (auto& [key, value] : j["fonts"].items()) {
@@ -536,6 +538,7 @@ static std::vector<uint8_t> downsample(const uint8_t* src, uint16_t w,
 }
 
 void ResourceManager::buildMaterialTextureArrays() {
+    ANYM_PROFILE_ZONE_NAMED("Resources/Build material arrays");
     const auto& materials_storage = getStorage<Material>();
     const auto& materials = materials_storage.items;
 
@@ -634,6 +637,7 @@ static void keepCoverage(std::vector<uint8_t>& texels, double coverage) {
 }
 
 void ResourceManager::buildFoliageTextureArrays() {
+    ANYM_PROFILE_ZONE_NAMED("Resources/Build foliage arrays");
     if (!hasStorage<FoliageMaterial>()) return;
     const auto& materials = getStorage<FoliageMaterial>().items;
     if (materials.empty()) return;

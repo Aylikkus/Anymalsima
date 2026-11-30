@@ -2,6 +2,7 @@
 
 #include <string>
 
+#include "core/profiling.hpp"
 #include "render/render_views.hpp"
 #include "render/renderer_api.hpp"
 #include "resource_manager.hpp"
@@ -42,6 +43,7 @@ SkyRenderer::~SkyRenderer() {
 
 void SkyRenderer::draw(const Camera& camera, float aspect,
                        const StaticMesh& quad) const {
+    ANYM_PROFILE_ZONE_NAMED("Render/Sky");
     const std::array cameraData{camera.yaw, camera.pitch, aspect,
                                 camera.underwater ? 1.f : 0.f};
     bgfx::setUniform(cameraUniform, cameraData.data());

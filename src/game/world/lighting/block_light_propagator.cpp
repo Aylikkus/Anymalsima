@@ -5,6 +5,7 @@
 #include <cmath>
 #include <limits>
 
+#include "core/profiling.hpp"
 #include "world/lighting/light_volume.hpp"
 
 namespace {
@@ -465,6 +466,7 @@ void BlockLightPropagator::directLight(const Emitter& e, float limit,
 }
 
 BlockLightPropagator::Result BlockLightPropagator::compute(Input input) {
+    ANYM_PROFILE_ZONE_NAMED("Worker/Block light flood");
     Result result{input.coord, input.revision, {}, nullptr};
     if (input.emitters.empty()) return result;
 
@@ -643,6 +645,7 @@ void BlockLightPropagator::publish(const ChunkCoord& coord,
 }
 
 void BlockLightPropagator::collect() {
+    ANYM_PROFILE_ZONE_NAMED("Block light/Collect jobs");
     using namespace std::chrono_literals;
     for (size_t i = 0; i < jobs.size();) {
         if (jobs[i].future.wait_for(0s) != std::future_status::ready) {
@@ -667,6 +670,7 @@ void BlockLightPropagator::collect() {
 }
 
 void BlockLightPropagator::update() {
+    ANYM_PROFILE_ZONE_NAMED("Block light/Update");
     pending.setPeriodX(chunks.wrap().tiles);
     for (const auto& coord : rescans) {
         auto it = states.find(coord);
@@ -717,4 +721,6 @@ void BlockLightPropagator::update() {
             BS::pr::normal);
         jobs.push_back({coord, std::move(future)});
     }
+    ANYM_PROFILE_PLOT("Block light/Pending chunks", int64_t(pending.size()));
+    ANYM_PROFILE_PLOT("Block light/Jobs", int64_t(jobs.size()));
 }

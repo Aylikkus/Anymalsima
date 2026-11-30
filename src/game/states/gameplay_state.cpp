@@ -12,6 +12,7 @@
 #ifdef ANYM_DEV_BUILD
 #include "states/dev_panel.hpp"
 #endif
+#include "core/profiling.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
@@ -1567,6 +1568,7 @@ void GameplayState::collectSnowChanges() {
 }
 
 void GameplayState::updateSnowSeason() {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Update season");
     const int day =
         depositionFixture ? 0 : snow::polar::seasonDay(clock.days());
     const int previous = snowSurface->day;
@@ -1599,6 +1601,7 @@ void GameplayState::updateSnowSeason() {
 }
 
 void GameplayState::publishSnowSurface(bool all, bool advanceSeason) {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Publish surface");
     if (!snowSurface) all = true;
     const int day = depositionFixture ? 0
                     : all || advanceSeason
@@ -1768,6 +1771,7 @@ void GameplayState::rebuildIceCover(const snow::ChunkColumns& columns) {
 }
 
 void GameplayState::projectStreamingIce() {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Project streaming ice");
     if (iceDirtyColumns.empty()) return;
     snow::ChunkColumns dirty;
     // Bound the rebuild after a long fast run: the rest of the notified
@@ -1806,6 +1810,7 @@ void GameplayState::projectStreamingIce() {
 }
 
 void GameplayState::updateIce() {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Update ice");
     if (!world->reservoirs || !iceId || clock.speed() > 1.) {
         if (iceUpdateSeconds >= .5) {
             lastIceDay = clock.days();
@@ -1870,6 +1875,7 @@ void GameplayState::updateIce() {
 }
 
 void GameplayState::rebuildSnow(size_t maxColumns, bool streamingOnly) {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Rebuild columns");
     if (!streamingOnly) {
         snowProjectionSeconds = 0;
         if (!snowId) return;
@@ -1940,6 +1946,7 @@ void GameplayState::refreshSnowEnvironment() {
 }
 
 void GameplayState::refreshEnvironment(const std::vector<ChunkCoord>& changed) {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Refresh environment");
     if (changed.empty()) return;
     const auto& snow = *snowCover->environment();
     const auto& ice = *iceCover->environment();
@@ -2124,6 +2131,7 @@ void GameplayState::trackSnowEdit(TilePos pos) {
 }
 
 void GameplayState::advanceSnow(bool throughNow, double maxDays) {
+    ANYM_PROFILE_ZONE_NAMED("Snow/Advance settlement");
     snowUpdateSeconds = 0;
     if (!snowId) return;
     const bool seasonal = !depositionFixture && snow::polar::supported(*world);
@@ -2919,33 +2927,37 @@ void GameplayState::useTool(int mouseX, int mouseY) {
 }
 
 void GameplayState::update(Game& game, float dt) {
-    // Before any region can unload this frame.
-    editTracker->update();
-    chunkManager->commitWaterEdits();
-    if (probe) updateWalk(dt);
-    updateThermalItem();
-    // Both horizontal axes wrap for new worlds (stored canonically in
-    // [0, period)); older saves keep a bounded Z.
-    const auto wrap = world->wrap();
-    camera.position.x = float(wrap.wrapX(camera.position.x));
-    if (camera.position.x >= float(wrap.tiles))
-        camera.position.x = 0;  // float rounding of a value just below W
-    if (wrap.wrapsZ()) {
-        camera.position.z = float(wrap.wrapZ(camera.position.z));
-        if (camera.position.z >= float(wrap.depth)) camera.position.z = 0;
-    } else if (!probe) {
-        camera.position.z =
-            std::clamp(camera.position.z, 0.f, float(world->height * 128 - 1));
+    ANYM_PROFILE_ZONE_NAMED("Gameplay/Update");
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Edits and region streaming");
+        // Before any region can unload this frame.
+        editTracker->update();
+        chunkManager->commitWaterEdits();
+        if (probe) updateWalk(dt);
+        updateThermalItem();
+        // Both horizontal axes wrap for new worlds (stored canonically in
+        // [0, period)); older saves keep a bounded Z.
+        const auto wrap = world->wrap();
+        camera.position.x = float(wrap.wrapX(camera.position.x));
+        if (camera.position.x >= float(wrap.tiles))
+            camera.position.x = 0;  // float rounding of a value just below W
+        if (wrap.wrapsZ()) {
+            camera.position.z = float(wrap.wrapZ(camera.position.z));
+            if (camera.position.z >= float(wrap.depth)) camera.position.z = 0;
+        } else if (!probe) {
+            camera.position.z = std::clamp(camera.position.z, 0.f,
+                                           float(world->height * 128 - 1));
+        }
+        const Vec2u region{unsigned(camera.position.x) / 128,
+                           unsigned(camera.position.z) / 128};
+        if (!focusRegion || *focusRegion != region) {
+            locationMgr->onPlayerRegionChanged(region);
+            focusRegion = region;
+        }
+        locationMgr->update();
+        regionStore->update();
+        updateAutosave(dt);
     }
-    const Vec2u region{unsigned(camera.position.x) / 128,
-                       unsigned(camera.position.z) / 128};
-    if (!focusRegion || *focusRegion != region) {
-        locationMgr->onPlayerRegionChanged(region);
-        focusRegion = region;
-    }
-    locationMgr->update();
-    regionStore->update();
-    updateAutosave(dt);
     auto subsystem = std::chrono::steady_clock::now();
     const auto account = [&](double& total) {
         const auto now = std::chrono::steady_clock::now();
@@ -2953,64 +2965,86 @@ void GameplayState::update(Game& game, float dt) {
             std::chrono::duration<double, std::milli>(now - subsystem).count();
         subsystem = now;
     };
-    clock.advance(dt);
-    seasonUpdateSeconds += dt;
-    // At the fastest rates a five-day bucket can last less than a second.
-    // Give visible replacements time to finish before publishing another.
-    if (clock.speed() <= 60. || seasonUpdateSeconds >= 5.) {
-        updateSnowSeason();
-        seasonUpdateSeconds = 0;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Clock and snow season");
+        clock.advance(dt);
+        seasonUpdateSeconds += dt;
+        // At the fastest rates a five-day bucket can last less than a
+        // second. Give visible replacements time to finish before publishing
+        // another.
+        if (clock.speed() <= 60. || seasonUpdateSeconds >= 5.) {
+            updateSnowSeason();
+            seasonUpdateSeconds = 0;
+        }
     }
     if (measureSnow) account(snowWork.seasonMs);
     std::vector<structure_voxels::SourcePtr> generatedLandmarks;
-    chunkManager->appendStructureLandmarks(generatedLandmarks, camera.eye(),
-                                           camera.viewDistance);
-    auto landmarks = treeRenderer->landmarkVoxels(clock.days());
-    // A distant proxy can still contain the old trunk while its replacement
-    // is building. The moving body owns that silhouette during the fall.
-    std::erase_if(landmarks, [&](const auto& source) {
-        return treeSim->trunkFalling(source->key);
-    });
-    for (auto& source : landmarks)
-        source = edits->maskStructure(source, chunkManager->wrap(), true);
-    for (auto& source : generatedLandmarks)
-        source = edits->maskStructure(source, chunkManager->wrap());
-    landmarks.insert(landmarks.end(), generatedLandmarks.begin(),
-                     generatedLandmarks.end());
-    snowCover->appendLooseExterior(landmarks, chunkManager->wrap(),
-                                   camera.eye(), camera.viewDistance);
-    terrainLod->setStructures(std::move(landmarks));
-    terrainLod->update(camera, uiContext->getWindowSize(),
-                       lightRenderer->shadows().casterDetail());
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/LOD structures");
+        chunkManager->appendStructureLandmarks(generatedLandmarks, camera.eye(),
+                                               camera.viewDistance);
+        auto landmarks = treeRenderer->landmarkVoxels(clock.days());
+        // A distant proxy can still contain the old trunk while its
+        // replacement is building. The moving body owns that silhouette
+        // during the fall.
+        std::erase_if(landmarks, [&](const auto& source) {
+            return treeSim->trunkFalling(source->key);
+        });
+        for (auto& source : landmarks)
+            source = edits->maskStructure(source, chunkManager->wrap(), true);
+        for (auto& source : generatedLandmarks)
+            source = edits->maskStructure(source, chunkManager->wrap());
+        landmarks.insert(landmarks.end(), generatedLandmarks.begin(),
+                         generatedLandmarks.end());
+        snowCover->appendLooseExterior(landmarks, chunkManager->wrap(),
+                                       camera.eye(), camera.viewDistance);
+        terrainLod->setStructures(std::move(landmarks));
+        terrainLod->update(camera, uiContext->getWindowSize(),
+                           lightRenderer->shadows().casterDetail());
+    }
     if (measureSnow) account(snowWork.lodMs);
     chunkManager->setFocus(camera.position);
     sunLight->setFocus(camera.position);
     blockLight->setFocus(camera.position);
-    requestChunksAroundCamera();
-    chunkManager->update(editor.get());
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk streaming");
+        requestChunksAroundCamera();
+        chunkManager->update(editor.get());
+    }
     if (measureSnow) account(snowWork.chunkMs);
-    projectStreamingIce();
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Ice projection");
+        projectStreamingIce();
+    }
     if (measureSnow) account(snowWork.iceProjectionMs);
-    skyMap->setFocus(camera.position);
-    skyMap->update();
-    snowTerrain->resetQueries();
-    auto skyLandmarks =
-        treeRenderer->landmarkVoxels(chunkManager->woodDay(), false);
-    for (auto& source : skyLandmarks)
-        source = edits->maskStructure(source, chunkManager->wrap(), true);
-    skyLandmarks.insert(skyLandmarks.end(), generatedLandmarks.begin(),
-                        generatedLandmarks.end());
-    snowCover->appendLooseExterior(skyLandmarks, chunkManager->wrap(),
-                                   camera.eye(), SkyOcclusionMap::Extent / 2);
-    skyMap->updateOcclusion(camera.eye(), std::move(skyLandmarks), *world,
-                            *uiContext->assets);
-    sunLight->update();
-    blockLight->update();
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Sky height map");
+        skyMap->setFocus(camera.position);
+        skyMap->update();
+        snowTerrain->resetQueries();
+        auto skyLandmarks =
+            treeRenderer->landmarkVoxels(chunkManager->woodDay(), false);
+        for (auto& source : skyLandmarks)
+            source = edits->maskStructure(source, chunkManager->wrap(), true);
+        skyLandmarks.insert(skyLandmarks.end(), generatedLandmarks.begin(),
+                            generatedLandmarks.end());
+        snowCover->appendLooseExterior(skyLandmarks, chunkManager->wrap(),
+                                       camera.eye(),
+                                       SkyOcclusionMap::Extent / 2);
+        skyMap->updateOcclusion(camera.eye(), std::move(skyLandmarks), *world,
+                                *uiContext->assets);
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Lighting update");
+        sunLight->update();
+        blockLight->update();
+    }
     // Rooms advance on their own cadence rather than every frame. Thermostat
     // commands and wall stores therefore change at a stable rate while the
     // camera can still move and stream chunks freely.
     roomUpdateSeconds += dt;
     if (roomAir && roomUpdateSeconds >= .25) {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Room air");
         roomAir->update({double(camera.position.x), double(camera.position.y),
                          double(camera.position.z)},
                         clock.days());
@@ -3019,37 +3053,44 @@ void GameplayState::update(Game& game, float dt) {
     snowUpdateSeconds += dt;
     iceUpdateSeconds += dt;
     if (iceUpdateSeconds >= .5 && iceFixtureFillPending) applyIceFixtureWater();
-    updateIce();
-    // Wall time keeps an accelerated clock or a replay backlog from
-    // continuously displacing frame work and in-flight mesh completions.
-    auto startedSnow = std::chrono::steady_clock::time_point{};
-    if (measureSnow) startedSnow = std::chrono::steady_clock::now();
-    const double snowPeriod =
-        snowCatchingUp ? (clock.speed() > 1 ? .1 : .5) : 1.;
-    if (!weatherTravelHold && snowUpdateSeconds >= snowPeriod) advanceSnow();
-    if (measureSnow) {
-        const auto now = std::chrono::steady_clock::now();
-        snowWork.replayMs +=
-            std::chrono::duration<double, std::milli>(now - startedSnow)
-                .count();
-        startedSnow = now;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Ice update");
+        updateIce();
     }
-    snowProjectionSeconds += dt;
-    if (snowProjectionSeconds >= .125)
-        rebuildSnow();
-    else if (snowProjectionSeconds >= .04 &&
-             (!snowFullProjection.empty() || !snowSeasonProjection.empty()))
-        rebuildSnow(1, true);
-    snowSurfaceSeconds += dt;
-    if (snowSurfaceSeconds >= 1.) {
-        publishSnowSurface();
-        snowSurfaceSeconds = 0;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Snow advance and projection");
+        // Wall time keeps an accelerated clock or a replay backlog from
+        // continuously displacing frame work and in-flight mesh completions.
+        auto startedSnow = std::chrono::steady_clock::time_point{};
+        if (measureSnow) startedSnow = std::chrono::steady_clock::now();
+        const double snowPeriod =
+            snowCatchingUp ? (clock.speed() > 1 ? .1 : .5) : 1.;
+        if (!weatherTravelHold && snowUpdateSeconds >= snowPeriod)
+            advanceSnow();
+        if (measureSnow) {
+            const auto now = std::chrono::steady_clock::now();
+            snowWork.replayMs +=
+                std::chrono::duration<double, std::milli>(now - startedSnow)
+                    .count();
+            startedSnow = now;
+        }
+        snowProjectionSeconds += dt;
+        if (snowProjectionSeconds >= .125)
+            rebuildSnow();
+        else if (snowProjectionSeconds >= .04 &&
+                 (!snowFullProjection.empty() || !snowSeasonProjection.empty()))
+            rebuildSnow(1, true);
+        snowSurfaceSeconds += dt;
+        if (snowSurfaceSeconds >= 1.) {
+            publishSnowSurface();
+            snowSurfaceSeconds = 0;
+        }
+        if (measureSnow)
+            snowWork.projectionMs +=
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - startedSnow)
+                    .count();
     }
-    if (measureSnow)
-        snowWork.projectionMs +=
-            std::chrono::duration<double, std::milli>(
-                std::chrono::steady_clock::now() - startedSnow)
-                .count();
     const double visualDays = double(dt) * std::min(clock.speed(), 5.0) /
                               WorldClock::DayLengthSeconds;
     weatherVisualDays += visualDays;
@@ -3062,38 +3103,51 @@ void GameplayState::update(Game& game, float dt) {
         windTravelX += wind.windX * gameSeconds;
         windTravelZ += wind.windZ * gameSeconds;
     }
-    chunkManager->advanceWater(uint64_t(clock.days() * 86400));
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Water flow");
+        chunkManager->advanceWater(uint64_t(clock.days() * 86400));
+    }
     if (measureSnow) account(snowWork.waterMs);
-    floraSim->update(clock.days());
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Flora simulation");
+        floraSim->update(clock.days());
+    }
     if (measureSnow) account(snowWork.floraMs);
-    treeSim->update(clock.days());
-    startPendingFalls();
-    if (falling->active()) {
-        constexpr uint64_t PlayerActor = 1;
-        std::vector<falling::Actor> actors;
-        if (probe) {
-            const auto feet = probe->feet();
-            actors.push_back({PlayerActor,
-                              {feet.x, feet.y, feet.z},
-                              GroundedProbe::Radius,
-                              GroundedProbe::Height});
-        }
-        const auto settled = falling->counters().settled;
-        const auto deposited = falling->counters().depositPlaced;
-        falling->update(dt, actors);
-        if (falling->counters().depositPlaced != deposited) fallingDirty = true;
-        for (const auto& hit : falling->takeActorHits()) {
-            if (hit.actor != PlayerActor) continue;
-            playerHealth -= std::min(playerHealth, hit.damage);
-            fallingDirty = true;
-        }
-        if (falling->counters().settled != settled) {
-            falling->discardSettled();
-            fallingDirty = true;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Tree simulation");
+        treeSim->update(clock.days());
+        startPendingFalls();
+        if (falling->active()) {
+            constexpr uint64_t PlayerActor = 1;
+            std::vector<falling::Actor> actors;
+            if (probe) {
+                const auto feet = probe->feet();
+                actors.push_back({PlayerActor,
+                                  {feet.x, feet.y, feet.z},
+                                  GroundedProbe::Radius,
+                                  GroundedProbe::Height});
+            }
+            const auto settled = falling->counters().settled;
+            const auto deposited = falling->counters().depositPlaced;
+            falling->update(dt, actors);
+            if (falling->counters().depositPlaced != deposited)
+                fallingDirty = true;
+            for (const auto& hit : falling->takeActorHits()) {
+                if (hit.actor != PlayerActor) continue;
+                playerHealth -= std::min(playerHealth, hit.damage);
+                fallingDirty = true;
+            }
+            if (falling->counters().settled != settled) {
+                falling->discardSettled();
+                fallingDirty = true;
+            }
         }
     }
     if (measureSnow) account(snowWork.treeMs);
-    saveStructures();
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Save structures");
+        saveStructures();
+    }
 
     // Keep the last world target while an interactive panel owns the pointer,
     // and keep the placement preview independent of any widget lifetime.
@@ -3108,56 +3162,72 @@ void GameplayState::update(Game& game, float dt) {
 }
 
 void GameplayState::render(RenderTarget& target, UIContext& context) {
-    // Poll mesh futures and upload any that finished this frame.
-    chunkManager->uploadReadyMeshes(*context.renderer);
-    // After uploads: deferred light volumes switch with their new meshes.
-    lightVolumes->update(camera.position);
+    ANYM_PROFILE_ZONE_NAMED("Gameplay/Render");
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Uploads");
+        // Poll mesh futures and upload any that finished this frame.
+        chunkManager->uploadReadyMeshes(*context.renderer);
+        // After uploads: deferred light volumes switch with their new meshes.
+        lightVolumes->update(camera.position);
+    }
     const double now = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - started)
                            .count();
-    camera.sky = skyAtTime(clock.timeOfDay(), world->genSettings.seed);
     const auto weather = weatherAt(camera.eye());
-    camera.sky.weather = {weather.cloudCover, weather.visualDensity,
-                          weather.snowFraction,
-                          float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
-    camera.sky.cloudOffset = {float(cloudDriftX), float(cloudDriftZ), 0, 0};
-    lightRenderer->setSky(camera.sky);
-    lightRenderer->update(*lightSources, camera, world->wrap(), now);
-    lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
-    const auto* pending = &snowFullProjection;
-    snow::ChunkColumns pendingEnvironment;
-    if (!iceDirtyColumns.empty() || !snowSeasonProjection.empty() ||
-        !snowDirtyColumns.empty()) {
-        pendingEnvironment = snowDirtyColumns;
-        pendingEnvironment.insert(snowFullProjection.begin(),
-                                  snowFullProjection.end());
-        pendingEnvironment.insert(iceDirtyColumns.begin(),
-                                  iceDirtyColumns.end());
-        pendingEnvironment.insert(snowSeasonProjection.begin(),
-                                  snowSeasonProjection.end());
-        pending = &pendingEnvironment;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Render lighting setup");
+        camera.sky = skyAtTime(clock.timeOfDay(), world->genSettings.seed);
+        camera.sky.weather = {
+            weather.cloudCover, weather.visualDensity, weather.snowFraction,
+            float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
+        camera.sky.cloudOffset = {float(cloudDriftX), float(cloudDriftZ), 0, 0};
+        lightRenderer->setSky(camera.sky);
+        lightRenderer->update(*lightSources, camera, world->wrap(), now);
+        lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
     }
-    terrainLod->render(target, *context.renderer, *chunkManager, camera,
-                       context.getWindowSize(), lightVolumes.get(), pending);
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Terrain LOD draw");
+        const auto* pending = &snowFullProjection;
+        snow::ChunkColumns pendingEnvironment;
+        if (!iceDirtyColumns.empty() || !snowSeasonProjection.empty() ||
+            !snowDirtyColumns.empty()) {
+            pendingEnvironment = snowDirtyColumns;
+            pendingEnvironment.insert(snowFullProjection.begin(),
+                                      snowFullProjection.end());
+            pendingEnvironment.insert(iceDirtyColumns.begin(),
+                                      iceDirtyColumns.end());
+            pendingEnvironment.insert(snowSeasonProjection.begin(),
+                                      snowSeasonProjection.end());
+            pending = &pendingEnvironment;
+        }
+        terrainLod->render(target, *context.renderer, *chunkManager, camera,
+                           context.getWindowSize(), lightVolumes.get(),
+                           pending);
+    }
 
     camera.underwater = terrainLod->eyeUnderwater();
     snowTerrain->resetQueries();
-    const auto weatherStarted = std::chrono::steady_clock::now();
-    const float weatherRange = float(2 * terrainLod->settings().chunkRadius *
-                                     weather_presentation::RegionSize);
     const auto viewport = context.getWindowSize();
-    weatherRenderer->render(
-        target, camera, *world, weather,
-        {clock.days(), weatherVisualDays, windTravelX, windTravelZ,
-         std::min(weatherRange, terrainLod->visibleDistance()),
-         std::max(1.f, viewport.x) / std::max(1.f, viewport.y), weatherForce,
-         distantWeatherFixture, true,
-         snowSettlement->firstCurrentWeatherInterval()},
-        *snowTerrain, *snowSettlement);
-    if (distantWeatherFixture)
-        weatherFrameMs = std::chrono::duration<double, std::milli>(
-                             std::chrono::steady_clock::now() - weatherStarted)
-                             .count();
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Weather draw");
+        const auto weatherStarted = std::chrono::steady_clock::now();
+        const float weatherRange =
+            float(2 * terrainLod->settings().chunkRadius *
+                  weather_presentation::RegionSize);
+        weatherRenderer->render(
+            target, camera, *world, weather,
+            {clock.days(), weatherVisualDays, windTravelX, windTravelZ,
+             std::min(weatherRange, terrainLod->visibleDistance()),
+             std::max(1.f, viewport.x) / std::max(1.f, viewport.y),
+             weatherForce, distantWeatherFixture, true,
+             snowSettlement->firstCurrentWeatherInterval()},
+            *snowTerrain, *snowSettlement);
+        if (distantWeatherFixture)
+            weatherFrameMs =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - weatherStarted)
+                    .count();
+    }
     Camera displayedCamera = camera;
     displayedCamera.viewDistance = terrainLod->visibleDistance();
     context.renderer->setCamera(displayedCamera);
@@ -3185,62 +3255,74 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     int camCZ = int(camera.position.z) / Chunk::SIZE_Z;
     const WorldWrap wrap = world->wrap();
 
-    chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
-        // Chunks are drawn at their copy nearest the camera, so the X seam
-        // is invisible.
-        auto* ground = terrainLod->drawsChunk(coord)
-                           ? chunkManager->getMesh(coord)
-                           : nullptr;
-        auto* waterMesh = terrainLod->drawsWater(coord)
-                              ? chunkManager->getWaterMesh(coord)
-                              : nullptr;
-        if (!ground && !waterMesh) return;
-        const int64_t deltaX = wrap.deltaChunk(coord.x, camCX);
-        const int64_t deltaZ = wrap.deltaChunkZ(coord.z, camCZ);
-
-        // Build the AABB for this chunk in world space.
-        // X and Z are tile axes, Y is height (slab).
-        float wx = float(camCX + deltaX) * Chunk::SIZE_X;
-        float wy = float(coord.y) * Chunk::SIZE_Y;
-        float wz = float(camCZ + deltaZ) * Chunk::SIZE_Z;
-
-        AABB aabb{wx,
-                  wy,
-                  wz,
-                  wx + Chunk::SIZE_X,
-                  wy + Chunk::SIZE_Y,
-                  wz + Chunk::SIZE_Z};
-
-        const float waterOffset =
-            waterMesh ? terrainLod->lakeMeshOffset(
-                            chunkManager->waterMeshSurface(coord))
-                      : 0;
-        aabb.minY += std::min(0.f, waterOffset);
-        aabb.maxY += std::max(0.f, waterOffset);
-        if (!frustum.intersects(aabb)) return;
-
-        // Chunk meshes are chunk-local; place them relative to the eye.
-        auto transform = relativeTransform(camera, wx, wy, wz);
-        std::vector<ShaderProperty*> uniforms{&u_texture_array, &u_normal_array,
-                                              &worldEye, &water, &snowSoft};
-        lightRenderer->appendUniforms(uniforms, LightRenderer::Program::Block);
-        // Without a light volume the chunk would render unlit; skip it.
-        if (!lightVolumes->bind(coord, uniforms, wx, wz)) return;
-        if (ground)
-            target.drawVertexBuffer(ground->get(), &blockShader,
-                                    std::vector(uniforms), false,
-                                    std::array(transform), DrawLayer::GAME);
-        if (waterMesh)
-            target.drawVertexBuffer(
-                waterMesh->get(), &blockShader, std::move(uniforms), false,
-                relativeTransform(camera, wx, wy + waterOffset, wz),
-                DrawLayer::GAME);
-    });
-    floraRenderer->render(target, displayedCamera, frustum, *lightRenderer, now,
-                          clock.days(), water);
-    treeRenderer->render(target, displayedCamera, frustum, *lightRenderer, now,
-                         clock.days(), water);
     {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk draw");
+        chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
+            // Chunks are drawn at their copy nearest the camera, so the X
+            // seam is invisible.
+            auto* ground = terrainLod->drawsChunk(coord)
+                               ? chunkManager->getMesh(coord)
+                               : nullptr;
+            auto* waterMesh = terrainLod->drawsWater(coord)
+                                  ? chunkManager->getWaterMesh(coord)
+                                  : nullptr;
+            if (!ground && !waterMesh) return;
+            const int64_t deltaX = wrap.deltaChunk(coord.x, camCX);
+            const int64_t deltaZ = wrap.deltaChunkZ(coord.z, camCZ);
+
+            // Build the AABB for this chunk in world space.
+            // X and Z are tile axes, Y is height (slab).
+            float wx = float(camCX + deltaX) * Chunk::SIZE_X;
+            float wy = float(coord.y) * Chunk::SIZE_Y;
+            float wz = float(camCZ + deltaZ) * Chunk::SIZE_Z;
+
+            AABB aabb{wx,
+                      wy,
+                      wz,
+                      wx + Chunk::SIZE_X,
+                      wy + Chunk::SIZE_Y,
+                      wz + Chunk::SIZE_Z};
+
+            const float waterOffset =
+                waterMesh ? terrainLod->lakeMeshOffset(
+                                chunkManager->waterMeshSurface(coord))
+                          : 0;
+            aabb.minY += std::min(0.f, waterOffset);
+            aabb.maxY += std::max(0.f, waterOffset);
+            if (!frustum.intersects(aabb)) return;
+
+            // Chunk meshes are chunk-local; place them relative to the eye.
+            auto transform = relativeTransform(camera, wx, wy, wz);
+            std::vector<ShaderProperty*> uniforms{&u_texture_array,
+                                                  &u_normal_array, &worldEye,
+                                                  &water, &snowSoft};
+            lightRenderer->appendUniforms(uniforms,
+                                          LightRenderer::Program::Block);
+            // Without a light volume the chunk would render unlit; skip it.
+            if (!lightVolumes->bind(coord, uniforms, wx, wz)) return;
+            if (ground)
+                target.drawVertexBuffer(ground->get(), &blockShader,
+                                        std::vector(uniforms), false,
+                                        std::array(transform), DrawLayer::GAME);
+            if (waterMesh)
+                target.drawVertexBuffer(
+                    waterMesh->get(), &blockShader, std::move(uniforms), false,
+                    relativeTransform(camera, wx, wy + waterOffset, wz),
+                    DrawLayer::GAME);
+        });
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Flora draw");
+        floraRenderer->render(target, displayedCamera, frustum, *lightRenderer,
+                              now, clock.days(), water);
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Tree draw");
+        treeRenderer->render(target, displayedCamera, frustum, *lightRenderer,
+                             now, clock.days(), water);
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Falling tree draw");
         std::vector<ShaderProperty*> uniforms{&u_texture_array, &u_normal_array,
                                               &worldEye, &water, &snowSoft};
         lightRenderer->appendUniforms(uniforms, LightRenderer::Program::Block);
@@ -3248,11 +3330,15 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         treeRenderer->renderFalling(target, displayedCamera, *lightRenderer,
                                     water, *falling, uniforms);
     }
-    lightRenderer->drawGlare(target, displayedCamera, viewport);
-    renderPlacementPreview(target, *context.renderer);
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Glare and preview");
+        lightRenderer->drawGlare(target, displayedCamera, viewport);
+        renderPlacementPreview(target, *context.renderer);
+    }
 }
 
 void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
+    ANYM_PROFILE_ZONE_NAMED("Gameplay/Shadow casters");
     const WorldWrap wrap = world->wrap();
     lightRenderer->renderShadows(
         target,
@@ -3290,6 +3376,7 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
 }
 
 void GameplayState::requestChunksAroundCamera() {
+    ANYM_PROFILE_ZONE_NAMED("Gameplay/Request chunks around camera");
     // Convert camera world-tile position to chunk coordinates.
     int camCX = int(camera.position.x) / Chunk::SIZE_X;
     int camCY =

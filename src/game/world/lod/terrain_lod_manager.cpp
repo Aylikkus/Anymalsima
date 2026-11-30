@@ -8,6 +8,7 @@
 #include <ranges>
 #include <string_view>
 
+#include "core/profiling.hpp"
 #include "world/lighting/light_volume_manager.hpp"
 
 namespace {
@@ -418,6 +419,7 @@ void TerrainLodManager::pressure() {
 }
 
 void TerrainLodManager::collect() {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Collect finished patches");
     using namespace std::chrono_literals;
     for (size_t i = 0; i < jobs.size();) {
         if (jobs[i].future.wait_for(0s) != std::future_status::ready) {
@@ -481,6 +483,7 @@ void TerrainLodManager::collect() {
     }
 }
 void TerrainLodManager::request() {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Request patches");
     const auto submit = [&](const TerrainLod::Patch& p, bool provisional,
                             bool refiningWater, bool waterOnly = false) {
         auto cancel = std::make_shared<std::atomic_bool>(false);
@@ -491,6 +494,9 @@ void TerrainLodManager::request() {
              changes = edits ? edits->snapshot() : nullptr, snow = snowSurface,
              reservoirs =
                  world.reservoirs ? world.reservoirs->snapshot() : nullptr] {
+                ANYM_PROFILE_ZONE_NAMED("Worker/Terrain LOD patch");
+                ANYM_PROFILE_ZONE_TEXT_FMT("patch %d,%d spacing %d", p.x, p.z,
+                                           p.spacing);
                 const auto water = provisional
                                        ? SurfaceSampler::WaterDetail::Preview
                                        : SurfaceSampler::WaterDetail::Exact;
@@ -572,6 +578,7 @@ void TerrainLodManager::request() {
 
 void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
                                std::span<const TileBox> casterDetail) {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Update");
     collect();
     const auto direction = camera.direction();
     viewForward = {direction.x, 0, direction.z};
@@ -591,8 +598,12 @@ void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
         structures->update(camera.eye(), detail, edits->snapshot(),
                            casterDetail);
     }
+    ANYM_PROFILE_PLOT("LOD/Queue", int64_t(queue.size()));
+    ANYM_PROFILE_PLOT("LOD/Jobs", int64_t(jobs.size()));
+    ANYM_PROFILE_PLOT("LOD/Drawn patches", int64_t(drawn.size()));
 }
 void TerrainLodManager::upload(IRenderer& renderer) {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Upload patches");
     for (const auto& p : queue) {
         if (uploaded >= quality.uploadBudget) break;
         auto it = entries.find(p);
@@ -1311,6 +1322,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                                ChunkManager& chunks, const Camera& camera,
                                Vec2 viewport, LightVolumeManager* lightVolumes,
                                const snow::ChunkColumns* pendingSnow) {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Render");
     uploaded = 0;
     if (selectionDirty) {
         selectDrawn();
@@ -1456,11 +1468,14 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                              return drawsChunk(c) && chunks.hasUploadedMesh(c);
                          });
     }
+    ANYM_PROFILE_PLOT("LOD/Uploaded this frame", int64_t(uploaded));
+    ANYM_PROFILE_PLOT("LOD/Resident bytes", int64_t(resident));
     ++frame;
 }
 void TerrainLodManager::submitShadowCasters(RenderTarget& target,
                                             const LightShadows::Face& face,
                                             ChunkManager& chunks) {
+    ANYM_PROFILE_ZONE_NAMED("LOD/Shadow casters");
     const auto& l = face.light;
     std::vector<ShaderProperty*> lodUniforms = face.lodUniforms;
     lodUniforms.push_back(&shadowDetail);

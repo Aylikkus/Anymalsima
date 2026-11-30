@@ -3,6 +3,7 @@
 #include <climits>
 #include <iostream>
 
+#include "core/profiling.hpp"
 #include "world/climate/world_clock.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
@@ -1440,6 +1441,7 @@ bool ChunkManager::canMesh(ChunkCoord coord) const {
 }
 
 void ChunkManager::submitMesh(ChunkCoord coord) {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Capture mesh snapshot");
     auto& handle = chunks.at(coord);
     ChunkMeshSnapshot data;
     std::unordered_map<ChunkCoord, ChunkMeshSnapshot> neighbors;
@@ -1492,6 +1494,9 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
         [coord, data, neighbors = std::move(neighbors), builder = *mesher,
          identity, revision, wrapX, depth = terrainWorld.height * 128, climate,
          terrain, structures, water, hydrology = terrainWorld.hydrology]() {
+            ANYM_PROFILE_ZONE_NAMED("Worker/Chunk mesh");
+            ANYM_PROFILE_ZONE_TEXT_FMT("chunk %u,%u,%u", coord.x, coord.y,
+                                       coord.z);
             const unsigned aboveY = coord.y + 1;
             const std::optional<structure_voxels::Slab> above =
                 !neighbors.contains({coord.x, aboveY, coord.z}) && structures &&
@@ -1580,6 +1585,7 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
 }
 
 void ChunkManager::collect() {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Collect finished jobs");
     using namespace std::chrono_literals;
     for (size_t i = 0; i < billboardJobs.size();) {
         if (billboardJobs[i].future.wait_for(0s) != std::future_status::ready) {
@@ -1797,6 +1803,7 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
 }
 
 void ChunkManager::dispatchGeneration() {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Dispatch generation");
     if (generationQueue.empty()) return;
     auto started = std::chrono::steady_clock::now();
     const auto anchor = [&](ChunkCoord coord) {
@@ -1924,6 +1931,9 @@ void ChunkManager::dispatchGeneration() {
              seed = floraSeed_, day = floraDay, trees, treeRules = treeTable,
              structures, hasOtherKinds = !structureKinds->empty(), terrainAir,
              stamp, ice = iceBlockId, snow = snowBlockId] {
+                ANYM_PROFILE_ZONE_NAMED("Worker/Chunk generation");
+                ANYM_PROFILE_ZONE_TEXT_FMT("chunk %u,%u,%u", coord.x, coord.y,
+                                           coord.z);
                 // The first worker for this column computes its actual top
                 // before any chunk is published. Sky jobs share the projection.
                 if (!structures->empty()) structures->skyTops();
@@ -2184,6 +2194,7 @@ void ChunkManager::finishEmptyMesh(ChunkCoord coord) {
 }
 
 void ChunkManager::dispatchMeshes() {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Dispatch meshes");
     if (!mesher || meshQueue.empty()) return;
     auto started = std::chrono::steady_clock::now();
     const auto eligible = [&](ChunkCoord coord) { return canMesh(coord); };
@@ -2221,6 +2232,7 @@ void ChunkManager::dispatchMeshes() {
 }
 
 void ChunkManager::updateStructureBaselines(WorldEditor* editor) {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Update structure baselines");
     using namespace std::chrono_literals;
     using namespace structure_voxels;
     for (size_t i = 0; i < structureJobs.size();) {
@@ -2294,6 +2306,7 @@ void ChunkManager::updateStructureBaselines(WorldEditor* editor) {
 }
 
 void ChunkManager::update(WorldEditor* editor) {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Update");
     generationQueue.setPeriodX(wrap().tiles);
     meshQueue.setPeriodX(wrap().tiles);
     collect();
@@ -2301,6 +2314,17 @@ void ChunkManager::update(WorldEditor* editor) {
     dispatchTreeJobs();
     updateStructureBaselines(editor);
     dispatchMeshes();
+
+    ANYM_PROFILE_PLOT("Chunks/Registered", int64_t(chunks.size()));
+    ANYM_PROFILE_PLOT("Chunks/Meshed", int64_t(meshed.size()));
+    ANYM_PROFILE_PLOT("Chunks/Generation queue",
+                      int64_t(generationQueue.size()));
+    ANYM_PROFILE_PLOT("Chunks/Generation jobs", int64_t(generationJobs.size()));
+    ANYM_PROFILE_PLOT("Chunks/Tree jobs", int64_t(treeJobs.size()));
+    ANYM_PROFILE_PLOT("Chunks/Mesh queue", int64_t(meshQueue.size()));
+    ANYM_PROFILE_PLOT("Chunks/Mesh jobs", int64_t(meshJobs.size()));
+    ANYM_PROFILE_PLOT("Chunks/Ready meshes", int64_t(readyMeshes.size()));
+    ANYM_PROFILE_PLOT("Chunks/Structure jobs", int64_t(structureJobs.size()));
 }
 
 MeshHandle* ChunkManager::getWaterMesh(const ChunkCoord& coord) {
@@ -2365,6 +2389,7 @@ const TreeSet* ChunkManager::regionTrees(Vec2u region) {
 }
 
 void ChunkManager::dispatchTreeJobs() {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Dispatch tree jobs");
     if (treeRequests.empty()) return;
     const int width = terrainWorld.width;
     // Requests no registered region needs any more (the player moved on)
@@ -3686,6 +3711,7 @@ void ChunkManager::findShoreIntakes(ChunkCoord coord, const Reservoirs& water) {
 
 void ChunkManager::advanceWater(
     uint64_t targetStep, std::chrono::steady_clock::duration workBudget) {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Advance water");
     auto* water = reservoirs();
     if (!water) return;
     updateWaterTopology(*water);

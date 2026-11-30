@@ -1,6 +1,7 @@
 #include <fstream>
 #include <string>
 
+#include "core/profiling.hpp"
 #include "core/settings.hpp"
 #include "game.hpp"
 #include "gettext_wrapper.hpp"
@@ -10,10 +11,6 @@
 #include "utils/items_enum_maps.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "world/world.hpp"
-
-#ifdef TRACY_ENABLE
-#include <tracy/Tracy.hpp>
-#endif
 
 // Track memory usage. Currently works only on Linux
 // #define TRACK_MEM_USAGE
@@ -34,6 +31,8 @@ void printMemUsage() {
 #endif
 
 int main() {
+    ANYM_PROFILE_THREAD_NAME("Main");
+
     i18n::init("assets/i18n");
 
     Platform platform;
@@ -97,32 +96,57 @@ int main() {
 
     while (platform.isRunning()) {
         float deltaTime = platform.deltaTime();
+        ANYM_PROFILE_PLOT("Frame/Time (ms)", double(deltaTime) * 1000.0);
+        ANYM_PROFILE_PLOT("Frame/FPS", platform.getFps());
 
         IDevPanel* devPanel = game.devPanel();
-        platform.pollEvents(input, devPanel);
-
-        // One ImGui frame starts after polling; its draw data is submitted
-        // after the game's render commands, before endFrame(). The frame may
-        // close the panel from inside its own UI, so finish it either way.
         bool devFrame = false;
-        if (devPanel && devPanel->isOpen()) {
-            devPanel->newFrame();
-            devFrame = true;
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Platform poll");
+            platform.pollEvents(input, devPanel);
+
+            // One ImGui frame starts after polling; its draw data is
+            // submitted after the game's render commands, before endFrame().
+            // The frame may close the panel from inside its own UI, so finish
+            // it either way.
+            if (devPanel && devPanel->isOpen()) {
+                devPanel->newFrame();
+                devFrame = true;
+            }
         }
 
-        for (const InputEvent& e : input.getEvents()) {
-            game.handleInput(e, context, deltaTime);
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Input handling");
+            for (const InputEvent& e : input.getEvents()) {
+                game.handleInput(e, context, deltaTime);
+            }
         }
 
-        game.update(deltaTime, context);
-        game.render(renderTarget, context);
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Game update");
+            game.update(deltaTime, context);
+        }
 
-        renderer.beginFrame();
-        renderer.draw(renderTarget);
-        if (devPanel && devFrame) devPanel->render();
-        renderer.endFrame();
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Game render");
+            game.render(renderTarget, context);
+        }
+        ANYM_PROFILE_PLOT("Render/Commands",
+                          int64_t(renderTarget.commands.size()));
 
-        renderer.getAudioSystem().update();
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Render submission");
+            renderer.beginFrame();
+            renderer.draw(renderTarget);
+            if (devPanel && devFrame) devPanel->render();
+            renderer.endFrame();
+        }
+
+        {
+            ANYM_PROFILE_ZONE_NAMED("Frame/Audio update");
+            renderer.getAudioSystem().update();
+        }
+
         game.frameEnd();
         input.clear();
         renderTarget.clear();
@@ -135,9 +159,7 @@ int main() {
         }
 #endif
 
-#ifdef TRACY_ENABLE
-        FrameMark;
-#endif
+        ANYM_PROFILE_FRAME();
     }
 
     game.close();
