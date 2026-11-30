@@ -31,6 +31,22 @@ constexpr double LandingSpeed = 1.5;
 constexpr double SupportMargin = 1.0;
 constexpr double MaxTrunkRestVertical = .65;
 constexpr int PerchSteps = 36;
+// A body that stops changing its pose for this long (and is not considered
+// supported, e.g. wedged in a one-block hole) is settled anyway.
+constexpr int StuckSteps = 150;
+constexpr size_t DepositBatch = 256;
+constexpr double DepositBudgetMs = 1.25;
+constexpr double ColliderBuildBudgetMs = 1.5;
+// A body spends the fracture on its first hard terrain strike. A wide trunk
+// may touch many cells at once; bound the per-step work so the contact solve
+// cannot remove an unbounded patch (and stall the frame).
+constexpr size_t MaxImpactStrikes = 8;
+constexpr int MaxSimulationSubsteps = 4;
+// A hard impact breaks a crater around its strongest contact instead of a
+// single tile. The radius grows with the available energy, up to the cap.
+constexpr int MaxShockRadius = 3;
+constexpr size_t MaxShockBreaks = 32;
+constexpr double ShockFalloffPerBlock = 1.5;
 
 // A trunk can pivot on the stump while its top is still near vertical.
 bool uprightTrunk(const Payload& payload, const physics::Quat& rotation) {
@@ -38,6 +54,11 @@ bool uprightTrunk(const Payload& payload, const physics::Quat& rotation) {
 }
 
 physics::Vec3 position(TreeVec p) { return {p.x, p.y, p.z}; }
+
+double rotationAngle(const physics::Quat& a, const physics::Quat& b) {
+    const double dot = std::abs(a.x * b.x + a.y * b.y + a.z * b.z + a.w * b.w);
+    return 2 * std::acos(std::clamp(dot, 0.0, 1.0));
+}
 
 physics::Vec3 cellCenter(const Cell& cell) {
     return {cell.x + .5, cell.y + .5, cell.z + .5};
@@ -51,6 +72,7 @@ Simulation::Simulation(ChunkManager& chunks, WorldEditor& editor,
     world = std::make_unique<physics::World>();
     world->setGravity({0, -9.81, 0});
     colliders = std::make_unique<VoxelCollision>(chunks);
+    colliders->setBuildBudget(ColliderBuildBudgetMs);
 }
 
 Simulation::~Simulation() = default;
@@ -336,6 +358,15 @@ const Payload* Simulation::payload(uint64_t id) const {
 std::optional<physics::Pose> Simulation::meshPose(uint64_t id) const {
     const auto* body = find(id);
     if (!body || body->done) return std::nullopt;
+    if (body->settling) {
+        // Keep drawing the resting wood while its cells wait for unloaded
+        // chunks, so it does not vanish between physics and terrain LOD.
+        const auto& pose = body->depositPose;
+        return physics::Pose{
+            pose.position - pose.rotation.rotate(body->centerOfMass),
+            pose.rotation};
+    }
+    if (!body->handle) return std::nullopt;
     const auto pose = world->pose(body->handle);
     return physics::Pose{
         pose.position - pose.rotation.rotate(body->centerOfMass),
@@ -344,6 +375,7 @@ std::optional<physics::Pose> Simulation::meshPose(uint64_t id) const {
 
 void Simulation::resolveContacts() {
     auto contacts = world->takeContacts();
+    stats.contacts += contacts.size();
     std::unordered_set<uint64_t> landed;
     struct Strike {
         Body* body = nullptr;
@@ -351,6 +383,8 @@ void Simulation::resolveContacts() {
         uint8_t block = 0;
     };
     std::unordered_map<TilePos, Strike> strikes;
+    // Bound the number of contact cells a single body investigates per step.
+    std::unordered_map<uint64_t, size_t> attempts;
     for (const auto& contact : contacts) {
         const bool a = isPayload(contact.bodyA);
         const bool b = isPayload(contact.bodyB);
@@ -380,6 +414,14 @@ void Simulation::resolveContacts() {
             contact.persisted || contact.closingSpeed < LandingSpeed ||
             uprightTrunk(body->payload, body->beforeStep.rotation))
             continue;
+        const double energy = .5 * contact.effectiveMass *
+                              contact.closingSpeed * contact.closingSpeed;
+        // Hardness is at least one, so anything below this cannot break a
+        // block. Filter before the (still bounded) cell lookup.
+        if (energy < fractureJoulesPerHardness) continue;
+        auto& attempted = attempts[id];
+        if (attempted >= MaxImpactStrikes) continue;
+        ++attempted;
         // Start inside the static face so an exact top or edge hit resolves
         // to the supporting voxel rather than the adjacent air cell.
         const auto hit = colliders->cellAt(a ? contact.bodyB : contact.bodyA,
@@ -393,15 +435,83 @@ void Simulation::resolveContacts() {
             chunks.rootAt(hit.pos.x, hit.pos.y, hit.pos.z))
             continue;
         landed.insert(id);
-        const double energy = .5 * contact.effectiveMass *
-                              contact.closingSpeed * contact.closingSpeed;
         const auto hardness =
             std::max(1, blocks.get(int(block)).properties.hardness);
         if (energy < hardness * fractureJoulesPerHardness) continue;
+        ++stats.hardHits;
         auto& strike = strikes[hit.pos];
         if (energy > strike.energy) strike = {body, energy, block};
     }
     for (auto id : landed) find(id)->impacted = true;
+    stats.strikes += strikes.size();
+
+    // Spread the strongest strike of each body into a small crater. The
+    // contact that breaks a tile spends part of the impact energy; nearby
+    // cells break when the attenuated energy still exceeds their hardness.
+    std::unordered_map<uint64_t, std::pair<TilePos, Strike>> strongest;
+    for (const auto& [cell, strike] : strikes) {
+        auto& best = strongest[strike.body->id];
+        if (!best.second.body || strike.energy > best.second.energy)
+            best = {cell, strike};
+    }
+    struct ShockHit {
+        double distance = 0;
+        TilePos pos;
+        double energy = 0;
+        uint8_t block = 0;
+    };
+    std::vector<std::pair<TilePos, Strike>> extra;
+    const auto wrap = chunks.wrap();
+    for (const auto& [id, best] : strongest) {
+        const auto& [center, strike] = best;
+        const double centerHardness =
+            std::max(1, blocks.get(int(strike.block)).properties.hardness) *
+            fractureJoulesPerHardness;
+        const double ratio = strike.energy / std::max(1.0, centerHardness);
+        const int radius =
+            std::clamp(int(std::cbrt(ratio) * .7), 0, MaxShockRadius);
+        if (!radius) continue;
+        std::vector<ShockHit> hits;
+        for (int dy = -radius; dy <= radius; ++dy)
+            for (int dz = -radius; dz <= radius; ++dz)
+                for (int dx = -radius; dx <= radius; ++dx) {
+                    const int distance2 = dx * dx + dy * dy + dz * dz;
+                    if (!distance2 || distance2 > radius * radius) continue;
+                    const double distance = std::sqrt(double(distance2));
+                    const double energy =
+                        strike.energy / (1 + distance * ShockFalloffPerBlock);
+                    TilePos pos{center.x + dx, center.y + dy, center.z + dz};
+                    pos.x = int(wrap.wrapTile(pos.x));
+                    pos.z = int(wrap.wrapTileZ(pos.z));
+                    if (pos.x < 0 || pos.y < 0 || pos.z < 0) continue;
+                    if (strikes.contains(pos)) continue;
+                    const auto tile = chunks.solidCellAt(pos);
+                    if (!tile || !tile->cell.base.tile.isSolid()) continue;
+                    const uint8_t block = tile->cell.base.tile.block_id;
+                    if (!block || block > blocks.items.size() ||
+                        chunks.grownBlocks().test(block) ||
+                        chunks.rootAt(pos.x, pos.y, pos.z))
+                        continue;
+                    const auto hardness =
+                        std::max(1, blocks.get(int(block)).properties.hardness);
+                    if (energy < hardness * fractureJoulesPerHardness) continue;
+                    hits.push_back({distance, pos, energy, block});
+                }
+        std::sort(hits.begin(), hits.end(),
+                  [](const ShockHit& a, const ShockHit& b) {
+                      return a.distance < b.distance;
+                  });
+        size_t added = 0;
+        for (const auto& hit : hits) {
+            if (added >= MaxShockBreaks) break;
+            extra.push_back({hit.pos, {strike.body, hit.energy, hit.block}});
+            ++added;
+        }
+    }
+    for (const auto& [pos, strike] : extra) {
+        auto& placed = strikes[pos];
+        if (strike.energy > placed.energy) placed = strike;
+    }
 
     std::vector<EditRequest> requests;
     requests.reserve(strikes.size());
@@ -423,31 +533,143 @@ void Simulation::resolveContacts() {
 
 void Simulation::settle(Body& body) {
     const auto pose = world->pose(body.handle);
-    const auto origin = pose.position - pose.rotation.rotate(body.centerOfMass);
+    body.depositPose = pose;
+    body.depositCursor = 0;
+    body.depositSeen.clear();
+    body.deferred.clear();
+    body.settling = true;
+    world->removeBody(body.handle);
+    body.handle = 0;
+    body.enabled = false;
+    if (!body.payload.depositsWood || body.payload.cells.empty()) {
+        body.done = true;
+        body.settling = false;
+        ++stats.settled;
+        return;
+    }
+    // A small first slice keeps a typical small branch instant while a huge
+    // trunk spreads the write over the following updates.
+    depositSome(body, DepositBudgetMs);
+}
+
+bool Simulation::depositSome(Body& body, double budgetMs) {
+    if (body.done || !body.settling) return true;
+    const auto start = std::chrono::steady_clock::now();
     const auto wrap = chunks.wrap();
-    std::unordered_set<TilePos> placed;
     std::vector<EditRequest> requests;
-    for (const auto& cell : body.payload.cells) {
-        if (!body.payload.depositsWood) break;
-        const auto p = origin + pose.rotation.rotate(cellCenter(cell));
+    requests.reserve(DepositBatch);
+    const auto readyAt = [&](const TilePos& at) {
+        return chunks.isReady({unsigned(at.x / Chunk::SIZE_X),
+                               unsigned(at.y / Chunk::SIZE_Y),
+                               unsigned(at.z / Chunk::SIZE_Z)});
+    };
+    const auto requestAt = [&](const TilePos& at) {
+        const ChunkCoord coord{unsigned(at.x / Chunk::SIZE_X),
+                               unsigned(at.y / Chunk::SIZE_Y),
+                               unsigned(at.z / Chunk::SIZE_Z)};
+        if (!chunks.isRegistered(coord)) {
+            if (!requestSlab || !requestSlab(coord)) return false;
+        }
+        chunks.request(coord);
+        return true;
+    };
+    const auto flush = [&]() {
+        if (requests.empty()) return;
+        const auto results = editor.apply(requests);
+        for (size_t i = 0; i < requests.size(); ++i) {
+            if (results[i] == EditStatus::Applied) {
+                edits.push_back(requests[i].pos);
+                ++stats.depositPlaced;
+            } else if (results[i] == EditStatus::NotLoaded) {
+                // Its chunk was unregistered between the check and the edit.
+                body.deferred.push_back({requests[i].pos, requests[i].block});
+            } else {
+                ++stats.depositRejected;
+            }
+        }
+        stats.depositRequests += requests.size();
+        requests.clear();
+    };
+    const auto overBudget = [&] {
+        return budgetMs < INFINITY &&
+               std::chrono::duration<double, std::milli>(
+                   std::chrono::steady_clock::now() - start)
+                       .count() >= budgetMs;
+    };
+
+    // Cells that waited for their chunk in an earlier update.
+    for (size_t i = 0; i < body.deferred.size();) {
+        auto& cell = body.deferred[i];
+        if (!readyAt(cell.pos)) {
+            requestAt(cell.pos);
+            if (overBudget()) break;
+            ++i;
+            continue;
+        }
+        requests.push_back(
+            {.pos = cell.pos, .mode = EditMode::Place, .block = cell.block});
+        body.deferred[i] = body.deferred.back();
+        body.deferred.pop_back();
+        if (requests.size() >= DepositBatch) flush();
+        if (overBudget()) break;
+    }
+
+    // New cells from the payload, at the pose where the body came to rest.
+    const auto& cells = body.payload.cells;
+    const auto origin = body.depositPose.position -
+                        body.depositPose.rotation.rotate(body.centerOfMass);
+    while (body.depositCursor < cells.size() && !overBudget()) {
+        const auto& cell = cells[body.depositCursor++];
+        const auto p =
+            origin + body.depositPose.rotation.rotate(cellCenter(cell));
         TilePos at{int(std::floor(p.x)), int(std::floor(p.y)),
                    int(std::floor(p.z))};
         at.x = int(wrap.wrapTile(at.x));
         at.z = wrap.wrapsZ() ? int(wrap.wrapTileZ(at.z)) : at.z;
-        if (!placed.insert(at).second) continue;
-        if (at.y < 0 || at.z < 0 || at.x < 0) continue;
+        if (!body.depositSeen.insert(at).second) {
+            ++stats.depositDuplicate;
+            continue;
+        }
+        if (at.y < 0 || at.z < 0 || at.x < 0) {
+            ++stats.depositOutside;
+            continue;
+        }
+        if (!readyAt(at)) {
+            if (!requestAt(at)) {
+                ++stats.depositOutside;
+                continue;
+            }
+            body.deferred.push_back({at, cell.block});
+            continue;
+        }
         const auto current = chunks.solidCellAt(at);
-        if (current && current->cell.base.tile.isSolid()) continue;
-        requests.push_back(
-            {.pos = at, .mode = EditMode::Place, .block = cell.block});
+        if (current && current->cell.base.tile.isSolid()) {
+            ++stats.depositSolid;
+            continue;
+        }
+        requests.push_back({.pos = at,
+                            .mode = EditMode::Place,
+                            .block = cell.block,
+                            .fallingImpact = true});
+        if (requests.size() >= DepositBatch) flush();
     }
-    const auto results = editor.apply(requests);
-    for (size_t i = 0; i < requests.size(); ++i)
-        if (results[i] == EditStatus::Applied) edits.push_back(requests[i].pos);
-    world->removeBody(body.handle);
-    body.handle = 0;
-    body.done = true;
-    ++stats.settled;
+    flush();
+
+    // Deferred cells keep the body alive until their chunks are ready; an
+    // unloaded destination therefore still becomes part of the world (and of
+    // the distant terrain edits) instead of vanishing.
+    if (body.depositCursor >= cells.size() && body.deferred.empty()) {
+        body.depositSeen.clear();
+        body.done = true;
+        body.settling = false;
+        ++stats.settled;
+        stats.depositRemaining = 0;
+        stats.depositDeferred = 0;
+        return true;
+    }
+    stats.depositDeferred = body.deferred.size();
+    stats.depositRemaining = cells.size() - body.depositCursor;
+    return false;
 }
 
 namespace {
@@ -590,150 +812,193 @@ void Simulation::update(double dt, std::span<const Actor> actors) {
         return;
     }
     const auto start = std::chrono::steady_clock::now();
-    accumulator = std::min(.12, accumulator + dt);
-    while (accumulator + 1e-9 >= Step) {
-        accumulator -= Step;
-        std::vector<physics::Vec3> centers;
-        for (auto& body : bodies) {
-            if (body.done) continue;
-            sweptTerrain(body);
-            centers.insert(centers.end(), body.terrain.begin(),
-                           body.terrain.end());
-        }
-        const auto revision = colliders->revision();
-        colliders->refresh(*world, centers, 0);
-        const bool terrainChanged = colliders->revision() != revision;
-        for (auto& body : bodies) {
-            if (body.done) continue;
-            const bool ready = acquireTerrain(body);
-            if (ready != body.enabled) {
-                if (!ready) {
-                    body.lastLinear = world->linearVelocity(body.handle);
-                    body.lastAngular = world->angularVelocity(body.handle);
+    const auto dynamic = std::ranges::any_of(
+        bodies, [](const Body& body) { return !body.done && !body.settling; });
+    if (dynamic) {
+        accumulator = std::min(.12, accumulator + dt);
+        int steps = 0;
+        while (accumulator + 1e-9 >= Step && steps < MaxSimulationSubsteps) {
+            ++steps;
+            accumulator -= Step;
+            std::vector<physics::Vec3> centers;
+            for (auto& body : bodies) {
+                if (body.done || body.settling) continue;
+                sweptTerrain(body);
+                centers.insert(centers.end(), body.terrain.begin(),
+                               body.terrain.end());
+            }
+            const auto revision = colliders->revision();
+            colliders->refresh(*world, centers, 0);
+            stats.colliderSlabs = colliders->slabCount();
+            stats.physicsBodies = world->bodyCount();
+            const bool terrainChanged = colliders->revision() != revision;
+            for (auto& body : bodies) {
+                if (body.done || body.settling) continue;
+                const bool ready = acquireTerrain(body);
+                if (ready != body.enabled) {
+                    if (!ready) {
+                        body.lastLinear = world->linearVelocity(body.handle);
+                        body.lastAngular = world->angularVelocity(body.handle);
+                    }
+                    world->setBodyEnabled(body.handle, ready);
+                    body.enabled = ready;
+                    if (ready) {
+                        world->setLinearVelocity(body.handle, body.lastLinear);
+                        world->setAngularVelocity(body.handle,
+                                                  body.lastAngular);
+                    }
                 }
-                world->setBodyEnabled(body.handle, ready);
-                body.enabled = ready;
-                if (ready) {
-                    world->setLinearVelocity(body.handle, body.lastLinear);
-                    world->setAngularVelocity(body.handle, body.lastAngular);
+                if (!ready) continue;
+                if (terrainChanged && world->isSleeping(body.handle))
+                    world->wake(body.handle);
+                body.lastLinear = world->linearVelocity(body.handle);
+                body.lastAngular = world->angularVelocity(body.handle);
+                body.beforeStep = world->pose(body.handle);
+                body.supported = false;
+                body.supportMin = std::numeric_limits<double>::infinity();
+                body.supportMax = -body.supportMin;
+            }
+            world->step(Step);
+            if (!actors.empty())
+                for (auto& body : bodies)
+                    if (!body.done && !body.settling && body.enabled &&
+                        body.canHitActors)
+                        hitActors(body, body.beforeStep, actors);
+            resolveContacts();
+            for (auto& body : bodies) {
+                if (body.done || body.settling || !body.enabled) continue;
+                const auto linear = world->linearVelocity(body.handle);
+                const auto angular = world->angularVelocity(body.handle);
+                const auto pose = world->pose(body.handle);
+                if (pose.position.y < -2) {
+                    settle(body);
+                    continue;
                 }
-            }
-            if (!ready) continue;
-            if (terrainChanged && world->isSleeping(body.handle))
-                world->wake(body.handle);
-            body.lastLinear = world->linearVelocity(body.handle);
-            body.lastAngular = world->angularVelocity(body.handle);
-            body.beforeStep = world->pose(body.handle);
-            body.supported = false;
-            body.supportMin = std::numeric_limits<double>::infinity();
-            body.supportMax = -body.supportMin;
-        }
-        world->step(Step);
-        if (!actors.empty())
-            for (auto& body : bodies)
-                if (!body.done && body.enabled && body.canHitActors)
-                    hitActors(body, body.beforeStep, actors);
-        resolveContacts();
-        for (auto& body : bodies) {
-            if (body.done || !body.enabled) continue;
-            const auto linear = world->linearVelocity(body.handle);
-            const auto angular = world->angularVelocity(body.handle);
-            const auto pose = world->pose(body.handle);
-            if (pose.position.y < -2) {
-                settle(body);
-                continue;
-            }
-            const bool supported =
-                body.supported ||
-                (body.wasSupported && world->isSleeping(body.handle));
-            body.wasSupported = supported;
-            if (body.supported) {
-                const bool behind = body.supportMax < -SupportMargin;
-                const bool ahead = body.supportMin > SupportMargin;
-                body.perched = body.payload.trunk &&
-                               body.payload.depositsWood && (behind || ahead);
-                if (body.perched) body.perchSide = behind ? 1 : -1;
-            }
-            const double reach =
-                std::max(body.boundsMin.length(), body.boundsMax.length());
-            const bool mesh = !body.payload.depositsWood;
-            const bool quiet =
-                mesh || body.payload.trunk
-                    ? linear.length() + angular.length() * reach < MeshRestSpeed
-                    : linear.length() < .06 && angular.length() < .06;
-            const auto up = pose.rotation.rotate({0, 1, 0});
-            const bool tipping =
-                body.payload.trunk &&
-                std::abs(up.y) > (mesh ? .86 : MaxTrunkRestVertical);
-            if (tipping) {
-                body.supportedSteps = 0;
-                body.quietSteps = 0;
-            }
-            if (uprightTrunk(body.payload, pose.rotation)) {
-                // Old checkpoints can contain a trunk balanced on its
-                // original cut. Give it one new tip if it stops upright.
-                body.uprightQuietSteps =
-                    quiet && supported ? body.uprightQuietSteps + 1 : 0;
-                if (body.uprightQuietSteps >= QuietSteps && !body.retriedTip) {
-                    const physics::Vec3 lean{up.x, 0, up.z};
-                    const auto shifted = tipTrunk(
-                        body, pose,
-                        lean.length() > .01 ? lean : physics::Vec3{1, 0, 0},
-                        .35);
-                    world->setPose(body.handle,
-                                   {shifted.position, shifted.rotation});
-                    world->setLinearVelocity(body.handle,
-                                             shifted.linearVelocity);
-                    world->setAngularVelocity(body.handle,
-                                              shifted.angularVelocity);
-                    body.retriedTip = true;
-                    body.uprightQuietSteps = 0;
-                }
-                continue;
-            }
-            body.uprightQuietSteps = 0;
-            if (supported && body.perched) {
-                body.supportedSteps = 0;
-                body.quietSteps = 0;
-                // A wedge at one end can keep an angled trunk stationary
-                // with its centre over empty space. Let it pull clear before
-                // accepting any rest or supported-slide settlement.
-                if (angular.length() < .22 && std::abs(linear.y) < .8)
-                    ++body.perchSteps;
+                // A piece can wedge itself into a one-block hole: no face is
+                // classified as support and it never tilts, so the usual
+                // quiet/supported rules leave it alive forever. A still pose
+                // for a few seconds is enough to retire it.
+                if ((pose.position - body.beforeStep.position).length() <
+                        .001 &&
+                    rotationAngle(pose.rotation, body.beforeStep.rotation) <
+                        .001)
+                    ++body.stuckSteps;
                 else
-                    body.perchSteps = 0;
-                if (body.perchSteps >= PerchSteps) {
-                    const auto away =
-                        physics::Vec3{up.x, 0, up.z}.normalized() *
-                        body.perchSide;
-                    const double lift = 2.5 + body.perchAttempts;
-                    world->setLinearVelocity(
-                        body.handle, away * 3.5 + physics::Vec3{0, lift, 0});
-                    world->setAngularVelocity(
-                        body.handle, physics::Vec3{0, 1, 0}.cross(away) * .35);
-                    body.perchAttempts = std::min(body.perchAttempts + 1, 2);
-                    body.perchSteps = 0;
+                    body.stuckSteps = 0;
+                if (body.stuckSteps >= StuckSteps) {
+                    settle(body);
+                    continue;
                 }
-                continue;
+                const bool supported =
+                    body.supported ||
+                    (body.wasSupported && world->isSleeping(body.handle));
+                body.wasSupported = supported;
+                if (body.supported) {
+                    const bool behind = body.supportMax < -SupportMargin;
+                    const bool ahead = body.supportMin > SupportMargin;
+                    body.perched = body.payload.trunk &&
+                                   body.payload.depositsWood &&
+                                   (behind || ahead);
+                    if (body.perched) body.perchSide = behind ? 1 : -1;
+                }
+                const double reach =
+                    std::max(body.boundsMin.length(), body.boundsMax.length());
+                const bool mesh = !body.payload.depositsWood;
+                const bool quiet =
+                    mesh || body.payload.trunk
+                        ? linear.length() + angular.length() * reach <
+                              MeshRestSpeed
+                        : linear.length() < .06 && angular.length() < .06;
+                const auto up = pose.rotation.rotate({0, 1, 0});
+                const bool tipping =
+                    body.payload.trunk &&
+                    std::abs(up.y) > (mesh ? .86 : MaxTrunkRestVertical);
+                if (tipping) {
+                    body.supportedSteps = 0;
+                    body.quietSteps = 0;
+                }
+                if (uprightTrunk(body.payload, pose.rotation)) {
+                    // Old checkpoints can contain a trunk balanced on its
+                    // original cut. Give it one new tip if it stops upright.
+                    body.uprightQuietSteps =
+                        quiet && supported ? body.uprightQuietSteps + 1 : 0;
+                    if (body.uprightQuietSteps >= QuietSteps &&
+                        !body.retriedTip) {
+                        const physics::Vec3 lean{up.x, 0, up.z};
+                        const auto shifted = tipTrunk(
+                            body, pose,
+                            lean.length() > .01 ? lean : physics::Vec3{1, 0, 0},
+                            .35);
+                        world->setPose(body.handle,
+                                       {shifted.position, shifted.rotation});
+                        world->setLinearVelocity(body.handle,
+                                                 shifted.linearVelocity);
+                        world->setAngularVelocity(body.handle,
+                                                  shifted.angularVelocity);
+                        body.retriedTip = true;
+                        body.uprightQuietSteps = 0;
+                    }
+                    continue;
+                }
+                body.uprightQuietSteps = 0;
+                if (supported && body.perched) {
+                    body.supportedSteps = 0;
+                    body.quietSteps = 0;
+                    // A wedge at one end can keep an angled trunk stationary
+                    // with its centre over empty space. Let it pull clear
+                    // before accepting any rest or supported-slide
+                    // settlement.
+                    if (angular.length() < .22 && std::abs(linear.y) < .8)
+                        ++body.perchSteps;
+                    else
+                        body.perchSteps = 0;
+                    if (body.perchSteps >= PerchSteps) {
+                        const auto away =
+                            physics::Vec3{up.x, 0, up.z}.normalized() *
+                            body.perchSide;
+                        const double lift = 2.5 + body.perchAttempts;
+                        world->setLinearVelocity(
+                            body.handle,
+                            away * 3.5 + physics::Vec3{0, lift, 0});
+                        world->setAngularVelocity(
+                            body.handle,
+                            physics::Vec3{0, 1, 0}.cross(away) * .35);
+                        body.perchAttempts =
+                            std::min(body.perchAttempts + 1, 2);
+                        body.perchSteps = 0;
+                    }
+                    continue;
+                }
+                body.perchSteps =
+                    supported ? 0 : std::max(0, body.perchSteps - 1);
+                if (tipping) continue;
+                body.supportedSteps =
+                    supported ? std::min<uint16_t>(body.supportedSteps + 1,
+                                                   SupportedSteps)
+                              : 0;
+                body.quietSteps = quiet && supported ? body.quietSteps + 1 : 0;
+                // Once this mesh has stopped on a surface, keep its final
+                // pose visible. A collider revision can still wake it if
+                // support is dug out.
+                if (mesh && body.quietSteps == MeshSleepSteps &&
+                    !world->isSleeping(body.handle))
+                    world->sleep(body.handle);
+                if (body.quietSteps >= (mesh ? MeshRestSteps : QuietSteps) ||
+                    (!mesh && supported &&
+                     body.supportedSteps >= SupportedSteps))
+                    settle(body);
             }
-            body.perchSteps = supported ? 0 : std::max(0, body.perchSteps - 1);
-            if (tipping) continue;
-            body.supportedSteps =
-                supported ? std::min<uint16_t>(body.supportedSteps + 1,
-                                               SupportedSteps)
-                          : 0;
-            body.quietSteps = quiet && supported ? body.quietSteps + 1 : 0;
-            // Once this mesh has stopped on a surface, keep its final pose
-            // visible. A collider revision can still wake it if support is dug
-            // out.
-            if (mesh && body.quietSteps == MeshSleepSteps &&
-                !world->isSleeping(body.handle))
-                world->sleep(body.handle);
-            if (body.quietSteps >= (mesh ? MeshRestSteps : QuietSteps) ||
-                (!mesh && supported && body.supportedSteps >= SupportedSteps))
-                settle(body);
         }
+        // Bound catch-up work while keeping the remainder for the next frame.
+        accumulator = std::min(accumulator, Step * MaxSimulationSubsteps);
+    } else {
+        colliders->clear();
+        accumulator = 0;
     }
+    // Settlement writes its wood in bounded slices, including cells whose
+    // chunk was still unloaded at the moment the body came to rest.
+    for (auto& body : bodies)
+        if (!body.done && body.settling) depositSome(body, DepositBudgetMs);
     stats.lastStepMs = std::chrono::duration<double, std::milli>(
                            std::chrono::steady_clock::now() - start)
                            .count();
@@ -755,6 +1020,21 @@ std::vector<Record> Simulation::checkpoint() const {
     std::vector<Record> result;
     const auto wrap = chunks.wrap();
     for (const auto& body : bodies) {
+        if (body.settling) {
+            // Not all wood has reached a ready chunk yet. Save the final pose
+            // so a reload finishes the deposit; occupied cells are skipped.
+            const auto& pose = body.depositPose;
+            result.push_back(
+                {body.payload,
+                 {pose.position - pose.rotation.rotate(body.centerOfMass),
+                  pose.rotation,
+                  {},
+                  {}},
+                 body.hitActors,
+                 true,
+                 SupportedSteps});
+            continue;
+        }
         auto pose = meshPose(body.id);
         if (!pose) continue;
         pose->position.x = wrap.wrapX(pose->position.x);

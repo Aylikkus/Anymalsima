@@ -263,6 +263,14 @@ TEST(falling_trunk_spends_fracture_on_first_impact) {
         falling_codec::read(SectionContainer::decode(saved.encode()));
     CHECK(records.records.front().impacted);
     EQUAL(records.records.front().payload.cut, uint16_t(1), "cut identity");
+    const auto countLower = [&] {
+        size_t count = 0;
+        for (int x = 2; x <= 46; ++x)
+            for (int z = 1; z <= 14; ++z)
+                if (blockAt(f, x, 3, z) == 1) ++count;
+        return count;
+    };
+    const auto lowerBefore = countLower();
     std::vector<EditRequest> clear;
     for (int x = 2; x < 47; ++x)
         for (int z = 1; z < 15; ++z)
@@ -274,9 +282,7 @@ TEST(falling_trunk_spends_fracture_on_first_impact) {
     CHECK(sim.settled(id));
     CHECK(sim.impacts(id).empty());
     CHECK(!sim.terrainChanges().empty());
-    for (int x = 2; x <= 46; ++x)
-        for (int z = 1; z <= 14; ++z)
-            EQUAL(int(blockAt(f, x, 3, z)), 1, "lower floor stays intact");
+    EQUAL(countLower(), lowerBefore, "the second landing spends no fracture");
 }
 
 TEST(falling_supported_trunk_retires_while_sliding) {
@@ -433,6 +439,91 @@ TEST(falling_trunk_does_not_settle_when_it_tips_on_a_stump) {
     }
 }
 
+TEST(falling_settlement_is_budgeted_and_resumes_after_reload) {
+    test::WorldFixture f;
+    for (unsigned z = 0; z < 2; ++z)
+        for (unsigned x = 0; x < 2; ++x)
+            for (unsigned y = 0; y < 2; ++y) f.load({x, y, z});
+    floorAt(f, 0, 31, 0, 31, 4, 1);
+    const auto& blocks = f.assets.getStorage<Block>();
+    WorldEditor editor{f.chunks, &f.sunlight, blocks};
+    falling::Simulation sim{f.chunks, editor, blocks};
+    sim.setFractureJoulesPerHardness(1e12);
+
+    constexpr int Side = 20;
+    falling::Payload payload;
+    payload.cells.reserve(Side * Side * Side);
+    for (int y = 0; y < Side; ++y)
+        for (int z = 0; z < Side; ++z)
+            for (int x = 0; x < Side; ++x)
+                payload.cells.push_back({x, y, z, 2});
+    falling::Spawn spawn;
+    spawn.position = {2, 40, 2};
+    const auto id = sim.spawn(std::move(payload), spawn);
+    CHECK(id);
+
+    size_t firstSlice = 0;
+    for (int step = 0; step < 1200 && !sim.settled(id); ++step) {
+        sim.update(1. / 60.);
+        if (sim.terrainChanges().empty()) continue;
+        if (!sim.settled(id)) {
+            firstSlice = sim.terrainChanges().size();
+            break;
+        }
+    }
+    CHECK(firstSlice > 0);
+    CHECK(firstSlice < size_t(Side * Side * Side));
+
+    // Save while the remaining cells are still queued; a reload finishes the
+    // same deposit instead of dropping the wood.
+    SectionContainer sections;
+    falling_codec::write(sections, {sim.checkpoint(), 100});
+    auto records =
+        falling_codec::read(SectionContainer::decode(sections.encode()));
+    EQUAL(records.records.size(), size_t(1), "settling wood is saved");
+    sim.clear();
+    falling::Simulation restored{f.chunks, editor, blocks};
+    restored.setFractureJoulesPerHardness(1e12);
+    restored.restore(std::move(records.records));
+    for (int step = 0; step < 1200 && restored.active(); ++step)
+        restored.update(1. / 60.);
+    CHECK(restored.settled(id));
+
+    size_t wood = 0;
+    for (int y = 0; y <= 30; ++y)
+        for (int z = 0; z < 32; ++z)
+            for (int x = 0; x < 32; ++x)
+                if (blockAt(f, x, y, z) == 2) ++wood;
+    EQUAL(wood, size_t(Side * Side * Side), "every cell becomes a tile");
+}
+
+TEST(falling_impact_breaks_a_bounded_number_of_cells) {
+    test::WorldFixture f;
+    f.load({0, 0, 0});
+    floorAt(f, 0, 15, 0, 15, 4, 1);
+    const auto& blocks = f.assets.getStorage<Block>();
+    WorldEditor editor{f.chunks, &f.sunlight, blocks};
+    falling::Simulation sim{f.chunks, editor, blocks};
+    sim.setFractureJoulesPerHardness(1);
+
+    falling::Payload payload;
+    payload.trunk = false;
+    payload.cells = {{0, 0, 0, 1}, {1, 0, 0, 1}, {2, 0, 0, 1}, {3, 0, 0, 1},
+                     {0, 0, 1, 1}, {1, 0, 1, 1}, {2, 0, 1, 1}, {3, 0, 1, 1},
+                     {0, 0, 2, 1}, {1, 0, 2, 1}, {2, 0, 2, 1}, {3, 0, 2, 1}};
+    falling::Spawn spawn;
+    spawn.position = {6, 12, 6};
+    const auto id = sim.spawn(std::move(payload), spawn);
+    CHECK(id);
+    for (int step = 0; step < 240 && sim.impacts(id).empty(); ++step)
+        sim.update(1. / 60.);
+    CHECK(!sim.impacts(id).empty());
+    // A hard impact breaks the contact cell and a crater around it, bounded
+    // by the contact and shock budgets.
+    CHECK(sim.impacts(id).size() > 1);
+    CHECK(sim.impacts(id).size() <= size_t(8 + 32));
+}
+
 TEST(falling_gentle_contact_preserves_the_terrain_strike) {
     test::WorldFixture f;
     f.load({0, 0, 0});
@@ -469,8 +560,11 @@ TEST(falling_gentle_contact_preserves_the_terrain_strike) {
     for (int step = 0; step < 100 && sim.impacts(id).empty(); ++step)
         sim.update(1. / 60.);
     CHECK(!sim.impacts(id).empty());
+    bool face = false;
     for (const auto& impact : sim.impacts(id)) {
-        EQUAL(impact.cell.y, 4, "damage reaches the supporting terrain face");
+        if (impact.cell.y != 4) continue;
+        face = true;
         CHECK(impact.energy >= 1000);
     }
+    CHECK(face);
 }

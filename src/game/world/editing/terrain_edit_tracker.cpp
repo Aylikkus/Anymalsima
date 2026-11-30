@@ -71,6 +71,7 @@ void TerrainEditTracker::update() {
     // every dirty column is processed now.
     const auto work = std::move(dirty);
     dirty.clear();
+    edits.beginBatch();
     for (const auto key : work) {
         verified.insert(key);
         if (refresh(key))
@@ -78,6 +79,7 @@ void TerrainEditTracker::update() {
         else
             incomplete.insert(key);
     }
+    edits.endBatch();
 }
 
 bool TerrainEditTracker::refresh(uint64_t key) {

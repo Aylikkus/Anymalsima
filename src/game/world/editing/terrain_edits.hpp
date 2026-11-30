@@ -7,11 +7,11 @@
 #include <utility>
 #include <vector>
 
-#include "world/chunk/chunk.hpp"
 #include "core/signal.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/hydrology/water_surface.hpp"
 #include "world/save/region_file.hpp"
 #include "world/structures/structure_voxels.hpp"
-#include "world/hydrology/water_surface.hpp"
 
 // Differences of one chunk column (16x16 tiles) from generated terrain and
 // structure sources.
@@ -78,6 +78,11 @@ class TerrainEdits {
 
     void set(uint64_t key, std::shared_ptr<const ColumnEdit> edit);
     void erase(uint64_t key);
+    // Coalesce many column updates into one copy-on-write snapshot and one
+    // emission per key at endBatch(). Used when a large fall dirties many
+    // columns in one update.
+    void beginBatch();
+    void endBatch();
     // Apply the suppression masks to a generated landmark source. Positive
     // edit voxels continue to come from the edit's own slabs.
     structure_voxels::SourcePtr maskStructure(
@@ -97,6 +102,13 @@ class TerrainEdits {
         uint64_t sourceRevision = 0;
         bool keepWounds = false;
     };
+    struct BatchOp {
+        uint64_t key = 0;
+        std::shared_ptr<const ColumnEdit> edit;
+        bool erase = false;
+    };
     mutable std::unordered_map<uint64_t, Masked> maskedStructures;
+    std::vector<BatchOp> batch;
+    bool batching = false;
     uint64_t rev = 0;
 };

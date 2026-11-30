@@ -1,5 +1,7 @@
 {
-  "extra": {},
+  "extra": {
+    "terrainDetail": 2
+  },
   "language": "en_US",
   "masterVolume": 50.0,
   "musicVolume": 20.0,

@@ -177,7 +177,7 @@ EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
     const bool placing = request.mode != EditMode::Remove && request.block;
     if (placing && request.block > blocks.items.size())
         return EditStatus::InvalidBlock;
-    if (placing && request.mode == EditMode::Place) {
+    if (placing && request.mode == EditMode::Place && !request.fallingImpact) {
         bool blocked = false;
         forPlantsNear(
             x, y, z,

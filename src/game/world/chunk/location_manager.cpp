@@ -5,6 +5,14 @@ LocationManager::LocationManager(ChunkManager& chunks, const World& world,
     : chunks(chunks), world(world), store(store) {}
 
 void LocationManager::loadRegion(const Vec2u& regionCoord, int radius) {
+    // Do not register another ring while the previous regions are still
+    // being unloaded. A fast camera otherwise leaves thousands of regions
+    // resident, each with 4096 chunk handles.
+    if (unloading.size() >= MaxUnloading) {
+        deferredLoad = DeferredLoad{regionCoord, radius};
+        return;
+    }
+    deferredLoad.reset();
     for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
             // X and new-world Z wrap around the map; older saves end at
@@ -73,6 +81,14 @@ void LocationManager::finishUnloading() { continueUnloading(std::nullopt); }
 void LocationManager::update() {
     if (!unloading.empty())
         continueUnloading(std::chrono::steady_clock::now() + UnloadBudget);
+    // The camera may have left a region while its predecessor ring was still
+    // unloading. Load the latest requested ring as soon as there is room.
+    if (deferredLoad && unloading.size() < MaxUnloading) {
+        const auto request = *deferredLoad;
+        deferredLoad.reset();
+        loadRegion(request.region, request.radius);
+        return;
+    }
     if (!store || opening.empty()) return;
     store->update();
     for (auto it = opening.begin(); it != opening.end();) {

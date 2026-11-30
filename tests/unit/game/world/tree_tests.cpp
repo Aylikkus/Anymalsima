@@ -8,7 +8,11 @@
 
 #include "flora_assets.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
+#include "world/editing/terrain_edits.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/lighting/light_volume.hpp"
+#include "world/lighting/sunlight_propagator.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -17,16 +21,12 @@
 #include "world/save/trees_codec.hpp"
 #include "world/sky/sky_height_map.hpp"
 #include "world/structures/structure_voxels.hpp"
-#include "world/lighting/sunlight_propagator.hpp"
-#include "world/editing/terrain_edit_tracker.hpp"
-#include "world/editing/terrain_edits.hpp"
 #include "world/trees/tree_foliage_builder.hpp"
 #include "world/trees/tree_generator.hpp"
 #include "world/trees/tree_rasterizer.hpp"
 #include "world/trees/tree_simulation.hpp"
 #include "world/trees/tree_skeleton.hpp"
 #include "world/trees/tree_wood_lod.hpp"
-#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 // Tree skeletons and wood rasterization (docs/handoff/trees.md, step 2).
@@ -3850,4 +3850,66 @@ TEST(tree_second_redwood_cut_only_detaches_remaining_wood) {
         CHECK(!pieces[0].contains(cell));
         CHECK(cell.y < anchor.y + 17);
     }
+}
+
+TEST(tree_top_notch_does_not_fall) {
+    // A short severed top has no lever to tip over: it stays in the tree (the
+    // removed row regrows later) instead of spawning a body and a crown mesh.
+    constexpr unsigned cx = 18, cz = 18;
+    const auto redwood = species("trees.redwood").id;
+    const TreeAnchor anchor{int(cx * 16 + 8), 590, int(cz * 16 + 8)};
+    TreeStream f;
+    TreeRecord record;
+    record.anchor = anchor;
+    record.key = plantedTreeKey(anchor);
+    record.seed = 7;
+    record.species = redwood;
+    record.headroom = 14;
+    record.birthDay = -30000;
+    f.chunks->setTreeOverrides(std::make_shared<const TreeOverrideMap>(
+        TreeOverrideMap{{record.key, record}}));
+    for (unsigned z = cz - 1; z <= cz + 1; ++z)
+        for (unsigned x = cx - 1; x <= cx + 1; ++x) f.load(x, z);
+
+    const auto& rule = *f.chunks->treeSpecies().find(redwood);
+    WorldEditor editor(*f.chunks, nullptr, f.assets.getStorage<Block>());
+    TreeSimulation sim(*f.chunks, editor);
+    std::vector<TreeSimulation::FallenTree> fell;
+    sim.onFell = [&](const auto& fall) { fell.push_back(fall); };
+    sim.update(0);
+
+    const auto cutRow = [&](int y) {
+        size_t removed = 0;
+        for (int z = anchor.z - 12; z <= anchor.z + 12; ++z)
+            for (int x = anchor.x - 12; x <= anchor.x + 12; ++x)
+                if (const auto* tile = f.chunks->tileAt(x, y, z);
+                    tile && rule.ownsWood(tile->block_id)) {
+                    editor.removeBlock({x, y, z}, {0, 0, 1});
+                    ++removed;
+                }
+        return removed;
+    };
+
+    int top = -1;
+    for (int yy = 1; yy <= 16; ++yy)
+        if (const auto* tile =
+                f.chunks->tileAt(anchor.x, anchor.y + yy, anchor.z);
+            tile && rule.ownsWood(tile->block_id))
+            top = yy;
+    CHECK(top >= 6);
+
+    // The top two metres of the trunk are below the fall threshold.
+    const int smallY = top - 2;
+    CHECK(cutRow(anchor.y + smallY) > 0);
+    EQUAL(sim.cutCount(), size_t(0), "a notch is not a cut");
+    CHECK(fell.empty());
+    CHECK(woodNear(f, anchor, anchor.y + smallY + 1, anchor.y + top + 3, 12,
+                   rule.woodBlock) > 0);
+
+    // A lower cut leaves a long enough piece and still falls.
+    const int bigY = std::max(1, top - 8);
+    CHECK(cutRow(anchor.y + bigY) > 0);
+    EQUAL(sim.cutCount(), size_t(1), "the larger piece is cut");
+    EQUAL(fell.size(), size_t(1), "and handed to the falling body");
+    sim.finishClears();
 }

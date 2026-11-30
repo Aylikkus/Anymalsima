@@ -266,6 +266,12 @@ the world's `trees.dat`.
 | `resprout_days` | 30 | days before new growth starts at a cut |
 | `fell` | `"fall"` | what a cut trunk does: `"fall"` (the part above falls; for now it disappears) or `"settle"` (it comes down onto the stump and closes the cut; no regrowth needed) |
 
+Very small severances are not cuts at all: a vertical piece less than about
+6 m tall above the cut, or a limb whose detached mesh is under about 4 m, is
+left on the tree as a notch. The missing row regrows, and no falling body or
+crown mesh is created. Chipping a redwood trunk from the top down therefore
+does not spawn a fall for every block.
+
 ## Shipped species
 
 | Species | Class | Where |
@@ -314,10 +320,15 @@ on its first forceful terrain strike. Gentle contacts and living wood do
 not spend that strike. A later cut can detach only wood that remained
 on the tree or actually regrew. Payload mass uses a wood density of **600 kg/m³**.
 The strike compares normal kinetic energy against **1000 J** per point of
-block hardness. Living wood can support the fall. After a supported pause
+block hardness. The strongest strike also spreads a shockwave: nearby cells
+break if the energy left after distance attenuation still exceeds their
+hardness, opening a crater up to 3 blocks in radius (at most 32 cells).
+Living wood can support the fall. After a supported pause
 or a prolonged supported slide, the fall places the detached voxel wood
 in terrain, including voxel branches. A trunk must tip far enough and
 reach support near its centre of mass before its settlement timer starts.
+A piece that stops changing pose for about 2.5 s is settled even if it is
+wedged in a one-block hole or never tilts; a mesh-only crown then disappears.
 A trunk lodged at one end can pull free and continue falling. Deposited cells reuse the species' living bark and inner
 wood block IDs.
 

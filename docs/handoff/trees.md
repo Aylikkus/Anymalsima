@@ -1000,3 +1000,71 @@ stair-stepped slits never cut, and the cut plane could only be +-x/y/z.
   cuts costs about 28 ms (18 ms search and fit, 7.5 ms commit).
 - Test: `tree_cut_slanted_slit` (x + y = c and x + z = c staircases).
 
+### Falling payloads: impact and settlement cost (2026-11-30)
+
+Cutting a redwood or a thick elder limb hands its wood to
+`falling::Simulation`. The frame could stall when that wood hit the ground or
+came to rest, for two independent reasons:
+
+- **Contact work per step.** A wide trunk touches many cells on landing. The
+  old loop resolved every contact cell, and `VoxelCollision::cellAt` scanned
+  the chunk's sparse cell list (up to 4096 entries) for each one. A body now
+  investigates at most `MaxImpactStrikes` (8) cells per step, and the
+  collider keeps a dense cell -> slab-entry lookup. Low-energy contacts are
+  filtered before the cell lookup. A body still spends its fracture on the
+  first hard terrain strike.
+- **Settlement was one bulk edit.** Turning a fallen log back into tiles used
+  to place every payload cell in the frame the body came to rest: each cell
+  locked its chunk, ran the plant-support scan and marked its chunk, light
+  column and terrain edit. A 20000-cell log is now deposited in bounded
+  `DepositBatch` slices under `DepositBudgetMs` (1.25 ms) per update. The
+  body stays in `settling` state until the queue drains and its moving mesh
+  keeps drawing it meanwhile, so the log does not blink out between physics
+  and terrain LOD.
+- **Unloaded destinations wait.** A settlement cell whose chunk is not Ready
+  is kept in a deferred list, its region is requested, and it is retried on
+  later updates. Fallen wood therefore reaches the world (and the normal
+  `TerrainEdits`/distant-terrain path) instead of being dropped. A save in
+  the middle of settlement writes the body at its rest pose; a reload skips
+  cells that are already occupied and finishes the rest. Cells outside the
+  world are discarded.
+- **Catch-up is bounded.** At most four fixed substeps run per update; the
+  remainder waits for the next frame instead of compounding a slow frame.
+- **Collider streaming.** `VoxelCollision::refresh` builds at most 1.5 ms of
+  new static slabs per update. A body stays suspended until its terrain is
+  ready, so the first frame of a huge fall streams its collision over several
+  updates instead of building every chunk at once.
+- **The impact makes a crater.** A hard strike now breaks its contact cell
+  plus a small energy-scaled shockwave around it: radius up to
+  `MaxShockRadius` (3), at most `MaxShockBreaks` (32) cells, with energy
+  attenuated by distance. A light tap still only dents the struck tile; a
+  redwood tip opens a hole instead of leaving one block.
+- **Tiny severed pieces are not falls.** `TreeSimulation` measures the
+  detached piece before committing a cut. A vertical (trunk-like) cut whose
+  wood rises less than `MinFallHeight` (6 m) above the cut, or a limb whose
+  detached mesh is shorter than `MinFallLength` (4 m), stays in the tree: the
+  removed row is just a notch and regrows, with no physics body and no crown
+  mesh. Chopping a redwood top-down no longer spawns one fall per block.
+- **Stuck pieces retire.** A body whose pose barely changes for `StuckSteps`
+  (150 fixed steps, about 2.5 s) settles even without an up-facing support or
+  a tilt — for example a crown that dropped into a one-block hole. Wood is
+  deposited at the rest pose; a mesh-only crown disappears.
+- **Voxels keep their LOD identity.** Settlement deposits through
+  `WorldEditor` as an ordinary edited wood tile (not `treeGrowth`), so
+  `TerrainEditTracker` records it above the generated surface and distant
+  terrain draws the fallen log. Small notches never leave the tree, so their
+  regrowth is normal tree wood.
+- `TerrainEdits` now has `beginBatch`/`endBatch`: a tracker update applies all
+  dirty columns through one copy-on-write map snapshot and emits the column
+  changes once, rather than copying the world-wide edit map per column.
+- `tests/benchmarks/falling_benchmark [log|slab] [length] [width]
+  [fracture]` times the contact phase and each settlement slice headlessly.
+  A 20000-cell (200 m) log settled in six slices with a worst settlement
+  frame of about 2.6 ms after this change. A 160000-cell (400 m) log's worst
+  frame fell from about 23 ms (building all colliders at once) to about
+  4.6 ms, now a settlement slice rather than the first physics step.
+- Tests: `falling_settlement_is_budgeted_and_resumes_after_reload`,
+  `falling_impact_breaks_a_bounded_number_of_cells`,
+  `tree_top_notch_does_not_fall`, plus the existing collision, cut and
+  settlement cases.
+

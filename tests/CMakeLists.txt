@@ -125,8 +125,9 @@ add_executable(world_logic_tests
     unit/game/world/falling_payload_tests.cpp
 )
 add_executable(lighting_benchmark benchmarks/lighting_benchmark.cpp)
+add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
-foreach(target world_logic_cpu world_logic_tests lighting_benchmark)
+foreach(target world_logic_cpu world_logic_tests lighting_benchmark falling_benchmark)
     if(NOT target STREQUAL "world_logic_cpu")
         target_link_libraries(${target} PRIVATE world_logic_cpu)
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
@@ -339,7 +340,9 @@ foreach(case physics_box_drop_restart physics_contact_records_and_layers
              falling_supported_trunk_retires_while_sliding
              falling_wide_trunk_tips_off_a_horizontal_cut
              falling_trunk_does_not_settle_when_it_tips_on_a_stump
-             falling_mesh_tree_remains_visible_after_coming_to_rest)
+             falling_mesh_tree_remains_visible_after_coming_to_rest
+             falling_settlement_is_budgeted_and_resumes_after_reload
+             falling_impact_breaks_a_bounded_number_of_cells)
     add_test(NAME game.physics.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.physics.${case} PROPERTIES
         LABELS "unit;gameplay;physics" TIMEOUT 30)
@@ -443,7 +446,7 @@ endforeach()
 foreach(case region_save_and_reload region_edit_persists region_shapes_persist
              region_reload_while_writing region_corrupt_file_regenerates
              region_unload_while_opening region_gradual_unload
-             region_reload_while_unloading
+             region_reload_while_unloading region_load_defers_while_unloading
              region_pieces_persist_across_wrapped_seam_and_rebase)
     add_test(NAME game.save.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.save.${case} PROPERTIES
@@ -525,6 +528,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_cut_delta_local tree_cut_angled_branch tree_cut_slanted_slit
              tree_cut_relights_below
              tree_cut_and_regrowth tree_second_redwood_cut_only_detaches_remaining_wood
+             tree_top_notch_does_not_fall
              tree_reload_catches_up tree_reload_same_day_cut
              tree_planted_indoors tree_billboards
              tree_wood_lod_slabs tree_wood_lod_occupancy

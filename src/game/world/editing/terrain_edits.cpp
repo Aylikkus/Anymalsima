@@ -235,6 +235,10 @@ TerrainEdits::TerrainEdits(EditMap initial)
 }
 
 void TerrainEdits::set(uint64_t key, std::shared_ptr<const ColumnEdit> edit) {
+    if (batching) {
+        batch.push_back({key, std::move(edit), false});
+        return;
+    }
     const auto old = find(key);
     const bool hadRemovals = old && !old->removed.empty();
     const bool hasRemovals = !edit->removed.empty();
@@ -249,6 +253,10 @@ void TerrainEdits::set(uint64_t key, std::shared_ptr<const ColumnEdit> edit) {
 }
 
 void TerrainEdits::erase(uint64_t key) {
+    if (batching) {
+        batch.push_back({key, nullptr, true});
+        return;
+    }
     const auto old = find(key);
     if (!old) return;
     auto next = std::make_shared<EditMap>(*map);
@@ -259,6 +267,45 @@ void TerrainEdits::erase(uint64_t key) {
     ++rev;
     dirty = true;
     changed.emit(key);
+}
+
+void TerrainEdits::beginBatch() {
+    if (batching) return;
+    batch.clear();
+    batching = true;
+}
+
+void TerrainEdits::endBatch() {
+    if (!batching) return;
+    batching = false;
+    if (batch.empty()) return;
+    std::vector<uint64_t> keys;
+    keys.reserve(batch.size());
+    auto next = std::make_shared<EditMap>(*map);
+    for (auto& op : batch) {
+        if (op.erase) {
+            const auto it = next->find(op.key);
+            if (it == next->end()) continue;
+            if (!it->second->removed.empty()) --columnsWithRemovals;
+            next->erase(it);
+        } else {
+            const auto it = next->find(op.key);
+            const bool hadRemovals =
+                it != next->end() && !it->second->removed.empty();
+            const bool hasRemovals = !op.edit->removed.empty();
+            (*next)[op.key] = std::move(op.edit);
+            columnsWithRemovals =
+                columnsWithRemovals - hadRemovals + hasRemovals;
+        }
+        keys.push_back(op.key);
+    }
+    batch.clear();
+    if (keys.empty()) return;
+    map = std::move(next);
+    maskedStructures.clear();
+    ++rev;
+    dirty = true;
+    for (const auto key : keys) changed.emit(key);
 }
 
 structure_voxels::SourcePtr TerrainEdits::maskStructure(

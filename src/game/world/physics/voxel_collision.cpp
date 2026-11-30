@@ -1,6 +1,7 @@
 #include "world/physics/voxel_collision.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 
 namespace {
@@ -113,13 +114,20 @@ VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
     const int cx = std::clamp(int(std::floor(local.x)), 0, Chunk::SIZE_X - 1);
     const int cy = std::clamp(int(std::floor(local.y)), 0, Chunk::SIZE_Y - 1);
     const int cz = std::clamp(int(std::floor(local.z)), 0, Chunk::SIZE_Z - 1);
-    for (const auto& cell : slab.cells)
-        if (cell.first.x == cx && cell.first.y == cy && cell.first.z == cz)
-            return {{cell.first.x + int(coord.x) * Chunk::SIZE_X,
-                     cell.first.y + int(coord.y) * Chunk::SIZE_Y,
-                     cell.first.z + int(coord.z) * Chunk::SIZE_Z},
-                    cell.second,
-                    true};
+    const auto resolve = [&](int x, int y, int z) -> HitCell {
+        const size_t index =
+            size_t((z * Chunk::SIZE_Y + y) * Chunk::SIZE_X + x);
+        if (index >= slab.lookup.size()) return {};
+        const int32_t slot = slab.lookup[index];
+        if (slot < 0) return {};
+        const auto& cell = slab.cells[size_t(slot)];
+        return {{cell.first.x + int(coord.x) * Chunk::SIZE_X,
+                 cell.first.y + int(coord.y) * Chunk::SIZE_Y,
+                 cell.first.z + int(coord.z) * Chunk::SIZE_Z},
+                cell.second,
+                true};
+    };
+    if (const auto hit = resolve(cx, cy, cz); hit.valid) return hit;
     // A merged box face can round into the neighbouring cell; check the one
     // cell the point is nearest to along each axis.
     const int guess[3] = {cx, cy, cz};
@@ -130,14 +138,9 @@ VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
                                      axis == 0   ? Chunk::SIZE_X - 1
                                      : axis == 1 ? Chunk::SIZE_Y - 1
                                                  : Chunk::SIZE_Z - 1);
-            for (const auto& cell : slab.cells)
-                if (cell.first.x == probe[0] && cell.first.y == probe[1] &&
-                    cell.first.z == probe[2])
-                    return {{cell.first.x + int(coord.x) * Chunk::SIZE_X,
-                             cell.first.y + int(coord.y) * Chunk::SIZE_Y,
-                             cell.first.z + int(coord.z) * Chunk::SIZE_Z},
-                            cell.second,
-                            true};
+            if (const auto hit = resolve(probe[0], probe[1], probe[2]);
+                hit.valid)
+                return hit;
         }
     return {};
 }
@@ -169,6 +172,7 @@ void VoxelCollision::refresh(physics::World& world,
                              int radiusChunks) {
     if (world_ && world_ != &world) clear();
     world_ = &world;
+    const auto started = std::chrono::steady_clock::now();
     const auto wrap = chunks.wrap();
     std::unordered_map<TilePos, ChunkCoord> window;
     for (const auto& center : centers) {
@@ -205,6 +209,11 @@ void VoxelCollision::refresh(physics::World& world,
         ++revision_;
     }
     for (const auto& [image, coord] : window) {
+        if (buildBudgetMs < std::numeric_limits<double>::infinity() &&
+            std::chrono::duration<double, std::milli>(
+                std::chrono::steady_clock::now() - started)
+                    .count() >= buildBudgetMs)
+            break;
         const physics::Vec3 origin{double(image.x) * Chunk::SIZE_X,
                                    double(image.y) * Chunk::SIZE_Y,
                                    double(image.z) * Chunk::SIZE_Z};
@@ -251,7 +260,16 @@ void VoxelCollision::refresh(physics::World& world,
                   chunks.environmentFor(coord),
                   origin,
                   {},
-                  std::move(build.cells)};
+                  std::move(build.cells),
+                  {}};
+        slab.lookup.assign(
+            size_t(Chunk::SIZE_X) * Chunk::SIZE_Y * Chunk::SIZE_Z, -1);
+        for (size_t i = 0; i < slab.cells.size(); ++i) {
+            const auto& [cell, piece] = slab.cells[i];
+            const size_t index = size_t(
+                (cell.z * Chunk::SIZE_Y + cell.y) * Chunk::SIZE_X + cell.x);
+            if (index < slab.lookup.size()) slab.lookup[index] = int32_t(i);
+        }
         // Keep each compound bounded. A fully shaped slab can exceed what a
         // single static compound should carry; splitting also means one bad
         // group cannot remove the whole chunk's floor.

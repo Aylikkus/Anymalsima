@@ -23,6 +23,27 @@ constexpr float SlitWindowRadii = 3;
 constexpr float SlitWindowExtra = 4;
 constexpr size_t SlitMaxVisits = 400000;
 
+// A severed piece whose trunk wood is shorter than this has no lever to tip
+// over: a notch in the standing tree, not a fall. A vertical cut uses the
+// height above the cut; a limb uses the length of the detached mesh. This
+// keeps a short top-down trunk slice a notch even when branches stick out,
+// while a real limb (or a long trunk) still falls. It prevents chipping a
+// trunk top-down from spawning one physics body and one crown mesh per block.
+// The piece stays in the tree and regrows over the missing tile.
+constexpr float MinFallHeight = 6.f;
+constexpr float MinFallLength = 4.f;
+
+bool cutPieceTooSmall(const TreeSkeleton& after, uint16_t cut, TreeVec from,
+                      bool vertical) {
+    float total = 0, rise = 0;
+    for (const auto& segment : after.segments) {
+        if (segment.live() || segment.cut != cut) continue;
+        total += (segment.b - segment.a).length();
+        rise = std::max({rise, segment.a.y - from.y, segment.b.y - from.y});
+    }
+    return vertical ? rise < MinFallHeight : total < MinFallLength;
+}
+
 // Eigenvector of the smallest eigenvalue of a symmetric 3x3 matrix (Jacobi).
 TreeVec smallestEigenvector(std::array<std::array<double, 3>, 3> m) {
     std::array<std::array<double, 3>, 3> v{{{1, 0, 0}, {0, 1, 0}, {0, 0, 1}}};
@@ -1032,6 +1053,19 @@ void TreeSimulation::cut(const Owner& o, const BlockChange& change) {
     tree->variant = -1;
     tree->cuts = record.cuts;
     finishTreeInstance(*tree);
+    const double cutDay = double(tree->birthDay) + tree->cuts.back().age;
+    const auto& a = o.entry.anchor;
+    const auto cutTag = uint16_t(tree->cuts.size());
+    auto box = treeCutWoodBounds(*tree->skeleton, a, cutTag);
+    const auto& s = old.skeleton->segments[size_t(o.segment)];
+    const TreeVec at = lerp(s.a, s.b, o.t);
+    const TreeVec axis = (s.b - s.a).normalized();
+    // A tiny severed tip is a notch, not a fall: leave the tree standing so
+    // chopping a trunk top-down does not spawn a mesh and a body per block.
+    if (cutPieceTooSmall(*tree->skeleton, cutTag, at, std::abs(axis.y) > .6f)) {
+        times.rebuild = lap(start);
+        return;
+    }
     times.rebuild = lap(start);
     const auto oldBounds = old.bounds;
     commitTree(std::move(record), tree, oldBounds);
@@ -1040,12 +1074,6 @@ void TreeSimulation::cut(const Owner& o, const BlockChange& change) {
     // The wood above the cut goes in loaded chunks over the next updates,
     // nearest first; unloaded ones clear it when they load (their stamps
     // are older than the cut).
-    const double cutDay = double(tree->birthDay) + tree->cuts.back().age;
-    const auto& s = old.skeleton->segments[size_t(o.segment)];
-    const TreeVec at = lerp(s.a, s.b, o.t);
-    const auto& a = o.entry.anchor;
-    auto box =
-        treeCutWoodBounds(*tree->skeleton, a, uint16_t(tree->cuts.size()));
     const bool settles =
         rule->species.cut.fell == TreeFell::Settle && s.order == 0;
     if (!settles && onFell) {

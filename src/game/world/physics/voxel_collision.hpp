@@ -1,6 +1,7 @@
 #pragma once
 
 #include <cstdint>
+#include <limits>
 #include <span>
 #include <unordered_map>
 #include <unordered_set>
@@ -31,9 +32,14 @@ class VoxelCollision {
                  int radiusChunks = 4);
     void refresh(physics::World& world, std::span<const physics::Vec3> centers,
                  int radiusChunks);
+    // Upper bound for building new static slabs in one refresh. Bodies stay
+    // suspended until their slabs exist, so a huge swept area is streamed
+    // over several frames instead of stalling one. Infinite by default.
+    void setBuildBudget(double milliseconds) { buildBudgetMs = milliseconds; }
     void clear();
 
     uint64_t revision() const { return revision_; }
+    size_t slabCount() const { return slabs.size(); }
     // A ready empty slab is safe to enter, just like one with colliders.
     bool readyAt(physics::Vec3 point) const;
     // Cell and piece owning a world-space contact against collider user data.
@@ -53,12 +59,16 @@ class VoxelCollision {
         physics::Vec3 origin;
         std::vector<std::pair<uint32_t, uint64_t>> bodies;
         std::vector<std::pair<TilePos, tile_geometry::PieceId>> cells;
+        // Dense cell -> index into `cells`, so a contact resolves its owning
+        // tile in constant time instead of scanning up to 4096 entries.
+        std::vector<int32_t> lookup;
         bool complete = true;
     };
     ChunkManager& chunks;
     physics::World* world_ = nullptr;
     std::unordered_map<TilePos, Slab> slabs;
     std::unordered_map<uint64_t, TilePos> bodyCoords;
+    double buildBudgetMs = std::numeric_limits<double>::infinity();
     uint64_t revision_ = 0;
     uint64_t nextBodyKey = 1;
 };

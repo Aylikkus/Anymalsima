@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <filesystem>
 #include <fstream>
@@ -7,22 +8,23 @@
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/chunk/location_manager.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/region_store.hpp"
 #include "world/save/structures_codec.hpp"
 #include "world/save/terrain_edits_codec.hpp"
-#include "world/editing/terrain_edit_tracker.hpp"
 
 namespace {
 
-World flatWorld() {
+World flatWorld(unsigned width = 3, unsigned height = 3) {
     World world{};
-    world.width = world.height = 3;
+    world.width = width;
+    world.height = height;
     world.genSettings = WorldGenSettings::fromSeed(2024);
-    world.regions.resize(9);
-    for (unsigned z = 0; z < 3; ++z)
-        for (unsigned x = 0; x < 3; ++x) {
-            auto& r = world.regions[z * 3 + x];
+    world.regions.resize(size_t(width) * height);
+    for (unsigned z = 0; z < height; ++z)
+        for (unsigned x = 0; x < width; ++x) {
+            auto& r = world.regions[z * width + x];
             r = test::regionAt(420);
             r.coord = {x, z};
             r.land = LandType::PLAINS;
@@ -287,6 +289,26 @@ TEST(region_reload_while_unloading) {
     CHECK(!s.locations.isUnloading({0, 0}));
     EQUAL(int(s.ready(Surface).tiles[1][15][2].block_id), 66,
           "edit kept across the reload");
+}
+
+TEST(region_load_defers_while_unloading) {
+    // Fast travel could otherwise register thousands of regions before the
+    // gradual unloads drain, keeping 4096 chunk handles per region.
+    const auto world = flatWorld(64, 3);
+    test::Assets assets;
+    LocationGenerator generator;
+    ThreadPool pool{2};
+    ChunkManager chunks(generator, pool, nullptr, world, &assets);
+    LocationManager locations(chunks, world);
+    size_t peakUnloading = 0;
+    for (unsigned x = 0; x < 48; x += 6) {
+        locations.onPlayerRegionChanged({x, 0});
+        peakUnloading = std::max(peakUnloading, locations.unloadingCount());
+        CHECK(locations.unloadingCount() <= LocationManager::MaxUnloading + 9);
+    }
+    CHECK(peakUnloading > LocationManager::MaxUnloading);
+    locations.finishUnloading();
+    locations.update();
 }
 
 TEST(region_reload_while_writing) {

@@ -3079,7 +3079,9 @@ void GameplayState::update(Game& game, float dt) {
                               GroundedProbe::Height});
         }
         const auto settled = falling->counters().settled;
+        const auto deposited = falling->counters().depositPlaced;
         falling->update(dt, actors);
+        if (falling->counters().depositPlaced != deposited) fallingDirty = true;
         for (const auto& hit : falling->takeActorHits()) {
             if (hit.actor != PlayerActor) continue;
             playerHealth -= std::min(playerHealth, hit.damage);

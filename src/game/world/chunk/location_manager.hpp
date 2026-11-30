@@ -47,6 +47,13 @@ class LocationManager {
     void finishUnloading();
     bool isUnloading(const Vec2u& rc) const { return unloading.contains(rc); }
     static constexpr auto UnloadBudget = std::chrono::microseconds(2000);
+    // A fast camera can create far more unloading regions than UnloadBudget
+    // drains. Each registered region owns 4096 chunk handles, so an
+    // unbounded backlog costs gigabytes even before its snapshot chunks are
+    // copied. Loading a new ring is deferred while this many regions are
+    // still unloading; unloadDistant may add its previous keep ring in the
+    // same frame.
+    static constexpr size_t MaxUnloading = 32;
 
     // Writes changed chunks of one loaded region; the region stays resident.
     void saveRegion(const Vec2u& rc);
@@ -56,6 +63,7 @@ class LocationManager {
     bool isLoaded(const Vec2u& rc) const { return loadedRegions.contains(rc); }
     bool isLoading(const Vec2u& rc) const { return opening.contains(rc); }
     bool hasPendingLoads() const { return !opening.empty(); }
+    size_t unloadingCount() const { return unloading.size(); }
     uint64_t registrationVersion() const { return registrations; }
     std::vector<Vec2u> loaded() const {
         return {loadedRegions.begin(), loadedRegions.end()};
@@ -69,6 +77,11 @@ class LocationManager {
 
     std::unordered_set<Vec2u> loadedRegions;
     std::unordered_set<Vec2u> opening;
+    struct DeferredLoad {
+        Vec2u region;
+        int radius = 1;
+    };
+    std::optional<DeferredLoad> deferredLoad;
     // Regions being unloaded gradually: the next column (z * 8 + x) and the
     // snapshot of the columns already gone.
     struct Unloading {

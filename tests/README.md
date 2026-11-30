@@ -382,6 +382,21 @@ sky priority, caps, stable age, generation replacement, and mesh ordering.
 ctest --test-dir build -L priority --output-on-failure --no-tests=error
 ```
 
+## Falling payload benchmark
+
+```bash
+cmake --build build/tests-release --target falling_benchmark --parallel 4
+./build/tests-release/tests/falling_benchmark log 100 8
+./build/tests-release/tests/falling_benchmark log 200 10 50
+```
+
+The benchmark builds a headless flat floor, lays a `length x width x width`
+trunk on its side like a tipped redwood, and reports the contact phase plus
+each settlement slice (`settle_frames`, `settle_worst_ms`). The optional fourth
+argument is joules per hardness; omit it to disable fracture. `slab` drops a
+flat pancake instead. Streaming pumps run outside the measured falling work.
+This benchmark is manual and has no timing pass/fail threshold in CTest.
+
 ## Lighting backlog benchmark
 
 ```bash

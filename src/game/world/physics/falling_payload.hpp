@@ -6,6 +6,7 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "physics/physics.hpp"
@@ -121,7 +122,7 @@ class Simulation {
     bool has(uint64_t id) const;
     bool settled(uint64_t id) const;
     const std::vector<Impact>& impacts(uint64_t id) const;
-    // Mesh origin and rotation of an active body, for a moving draw.
+    // Mesh origin and rotation for a moving or settling body, for a draw.
     std::optional<physics::Pose> meshPose(uint64_t id) const;
     const Payload* payload(uint64_t id) const;
 
@@ -129,6 +130,19 @@ class Simulation {
         size_t damageCalls = 0;
         size_t removed = 0;
         size_t settled = 0;
+        size_t depositRequests = 0;
+        size_t depositPlaced = 0;
+        size_t depositDuplicate = 0;
+        size_t depositSolid = 0;
+        size_t depositOutside = 0;
+        size_t depositRejected = 0;
+        size_t depositDeferred = 0;
+        size_t depositRemaining = 0;
+        size_t contacts = 0;
+        size_t hardHits = 0;
+        size_t strikes = 0;
+        size_t colliderSlabs = 0;
+        size_t physicsBodies = 0;
         double lastStepMs = 0;
     };
     const Counters& counters() const { return stats; }
@@ -151,6 +165,7 @@ class Simulation {
         int perchSteps = 0;
         int perchSide = 1;
         int perchAttempts = 0;
+        int stuckSteps = 0;
         bool perched = false;
         bool impacted = false;
         bool enabled = true;
@@ -163,6 +178,17 @@ class Simulation {
         std::vector<uint64_t> hitActors;
         bool done = false;
         std::vector<Impact> impacts;
+        // Settlement deposits the wood over several updates so a huge fall
+        // does not stall one frame. `deferred` cells wait for their chunk.
+        struct Deposit {
+            TilePos pos;
+            uint8_t block = 0;
+        };
+        physics::Pose depositPose;
+        std::vector<Deposit> deferred;
+        std::unordered_set<TilePos> depositSeen;
+        size_t depositCursor = 0;
+        bool settling = false;
     };
 
     bool isPayload(uint64_t userData) const;
@@ -177,6 +203,9 @@ class Simulation {
                    std::span<const Actor> actors);
     void resolveContacts();
     void settle(Body& body);
+    // Deposits a bounded slice of a settling body's wood. Returns true when
+    // every cell has been applied (or discarded as occupied/out of world).
+    bool depositSome(Body& body, double budgetMs);
 
     ChunkManager& chunks;
     WorldEditor& editor;

@@ -1,8 +1,9 @@
 # Handoff: physics (Jolt)
 
-Status: **planned, not started.** Nothing in the code depends on a physics
-engine yet. Pick this up when the first feature needs it (likely the
-character slice or tree felling).
+Status: **partially implemented.** `src/game/physics/` wraps Jolt and
+`src/game/world/physics/falling_payload.*` runs cut wood as a dynamic body,
+including impact damage and settlement. See `trees.md`, "Falling payloads:
+impact and settlement cost". The remaining sections are still the plan.
 Engine chosen by the maintainer on 2026-11-19. Related: `trees.md`
 (cutting, felling), `structures.md` (living structures, overrides),
 `sky-light.md` (edits must keep the sky heightmap in sync).
@@ -173,12 +174,15 @@ fall instead."
    contact points, compute impact energy (`0.5 m v²` along the normal) and
    pass it to the voxel damage rules. They break or dent blocks whose
    hardness is below the local energy and can damage structures and houses.
-   The body loses the spent energy (reduce velocity) so it doesn't plough
+   The strongest strike also spreads an energy-scaled shockwave crater. The
+   body loses the spent energy (reduce velocity) so it doesn't plough
    endlessly.
 5. **Settling:** when the body sleeps, or after a timeout, turn it back
    into voxels at its final pose: rasterise the rotated voxel set into the
    grid, write it through terrain edits, mark it as fallen dead wood (it
-   stays, per IDEA.md *Death leaves the wood*), and remove the body.
+   stays, per IDEA.md *Death leaves the wood*), and remove the body. A body
+   whose pose stops changing (a wedge in a one-block hole) settles even
+   without an up-facing support or a tilt.
 6. **Huge pieces** (world trees, trunks up to 128 m wide): mass ratios
    against ordinary bodies break the solver, and the impact radius is
    kilometre-scale. Use a scripted fall instead: rotate about the hinge at the
