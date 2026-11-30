@@ -1,6 +1,8 @@
 #pragma once
 
 #include <array>
+#include <atomic>
+#include <deque>
 #include <functional>
 #include <future>
 #include <memory>
@@ -10,8 +12,8 @@
 #include <unordered_map>
 #include <vector>
 
-#include "world/hydrology/reservoirs.hpp"
 #include "serialization/binary_stream.hpp"
+#include "world/hydrology/reservoirs.hpp"
 #include "world/world.hpp"
 
 struct TerrainNeighborhood;
@@ -143,12 +145,39 @@ class GeneratedHydrology {
 
     const std::vector<std::vector<RiverBed>>& riverBeds() const { return beds; }
 
+    // Refinement bookkeeping for profiling and benchmarks. Each cache miss
+    // runs a full survey (lake flood fill or ocean connectivity search), so a
+    // miss that another thread is already computing is pure duplicated work.
+    struct FootprintStats {
+        uint64_t hits = 0;          // served from the cache
+        uint64_t shared = 0;        // joined another thread's in-flight result
+        uint64_t produced = 0;      // ran a survey here
+        uint64_t evictions = 0;     // entries dropped to stay in budget
+        uint64_t refused = 0;       // keys not cached because no entry was free
+        uint64_t cacheEntries = 0;  // entries currently held
+        uint64_t cacheBytes = 0;    // approximate bytes held
+        // Survey cost by kind: lakes are flood fills that may span regions,
+        // ocean surveys only ever fill one region's mask.
+        uint64_t lakeSurveys = 0, lakeNanos = 0;
+        uint64_t oceanSurveys = 0, oceanNanos = 0;
+        uint64_t connectedSurveys = 0, connectedNanos = 0;
+    };
+    FootprintStats footprintStats() const;
+
    private:
     static constexpr int Side = WorldWrap::RegionSize;
     static constexpr int Area = Side * Side;
     static constexpr int MaxLakeRegions = 24;
     static constexpr int SharedShore = -2;
-    static constexpr size_t CacheSize = 256;
+    // Footprints are immutable surveys shared by chunk generation, terrain
+    // LOD and gameplay. Ocean surveys are a few KiB per region and needed in
+    // bulk; lake surveys can approach a MiB. Budget by bytes, with a large
+    // entry cap so the small ones are never evicted by the big ones.
+    static constexpr size_t FootprintBudget = 32u << 20;
+    static constexpr size_t MaxFootprintEntries = 8192;
+    // Connectivity scratch reused across surveys in one sea-level pass.
+    static constexpr size_t MaxOceanMembership = 8192;
+    static constexpr size_t MaxReachOceanPaths = 4096;
     static constexpr size_t OutletLakeBudget = 16u << 20;
 
     struct Ground {
@@ -263,15 +292,35 @@ class GeneratedHydrology {
     struct OceanMembership {
         Mask wet, dry;
     };
-    mutable std::mutex oceanSurveyMutex;
-    mutable int oceanSurveyLevel = -1;
-    mutable std::unordered_map<int, OceanMembership> oceanMembership;
+    // Ocean connectivity is memoised per region. A survey samples terrain for
+    // thousands of tiles, so the state is sharded by region and each shard
+    // carries its own sea level: concurrent LOD, chunk and gameplay queries
+    // then never wait for one another's surveys, and a level change only
+    // invalidates the shards it touches.
     enum class DeepOcean : uint8_t { Unknown, Wet, Dry };
-    mutable std::vector<DeepOcean> deepOceanMembership;
+    static constexpr int OceanShards = 32;
+    struct OceanShard {
+        mutable std::mutex mutex;
+        mutable int level = INT_MIN;
+        mutable std::unordered_map<int, OceanMembership> members;
+        mutable std::unordered_map<int, DeepOcean> deep;
+    };
+    mutable std::array<OceanShard, OceanShards> oceanShards;
+    OceanShard& oceanShardFor(int region) const {
+        return oceanShards[size_t(unsigned(region) % OceanShards)];
+    }
+    // Caller holds the shard lock.
+    static void oceanShardAtLevel(OceanShard& shard, int level) {
+        if (shard.level == level) return;
+        shard.members.clear();
+        shard.deep.clear();
+        shard.level = level;
+    }
     const std::vector<int16_t>& seaThresholds() const;
     mutable std::once_flag seaThresholdsOnce;
     mutable std::vector<int16_t> oceanThreshold;
     std::shared_ptr<const Footprint> footprint(uint64_t key) const;
+    void trimCacheLocked() const;
 
     int width = 0, height = 0;
     bool wrapX = false, wrapZ = false;
@@ -313,8 +362,16 @@ class GeneratedHydrology {
     struct CacheEntry {
         Cached value;
         uint64_t lastUsed;
+        size_t bytes = 0;  // once the survey has published its footprint
     };
     mutable std::mutex cacheMutex;
     mutable uint64_t cacheClock = 0;
     mutable std::unordered_map<uint64_t, CacheEntry> cache;
+    mutable std::deque<uint64_t> cacheOrder;  // insertion order for eviction
+    mutable size_t cacheBytes = 0;
+    mutable std::atomic<uint64_t> statHits{0}, statShared{0}, statProduced{0},
+        statEvictions{0}, statRefused{0};
+    mutable std::atomic<uint64_t> statLakeSurveys{0}, statLakeNanos{0},
+        statOceanSurveys{0}, statOceanNanos{0}, statConnectedSurveys{0},
+        statConnectedNanos{0};
 };

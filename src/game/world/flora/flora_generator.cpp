@@ -4,9 +4,9 @@
 #include <cmath>
 #include <unordered_map>
 
-#include "world/generation/ground_cover_generator.hpp"
 #include "items/block.hpp"
 #include "items/ground_cover.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 
 namespace {
 
@@ -134,6 +134,7 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
         maxHeightTiles = std::max(maxHeightTiles, r.heightTiles);
         maxFootprintTiles =
             std::max(maxFootprintTiles, std::max(r.footprintX, r.footprintZ));
+        largeSpecies = largeSpecies || r.large;
         byId[f.id - 1] = int(rules.size());
         rules.push_back(std::move(r));
     }

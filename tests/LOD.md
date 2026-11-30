@@ -193,3 +193,32 @@ rotate, wheel to zoom and Ctrl+wheel to change height. Check both low and
 raised views, travel beyond the starting regions, reverse direction during
 loading and close during generation. The tile debug panel reports LOD patch,
 job, backlog and residency counters when no tile is selected.
+
+## Measured patch cost
+
+`lod_save_benchmark` (see [README](README.md#distant-terrain-patch-benchmark))
+times production `TerrainLod::build` against a real save. On a 512x300-region
+save at High detail (view distance 8192) a coarse root patch (spacing 64, 2048
+tiles square, 256 regions) costs 25 ms once the shared hydrology results hold
+its area and 200-350 ms when they do not; a full layout of 28 552 patches takes
+about 3.5 minutes single-threaded.
+
+The cold cost is almost all `GeneratedHydrology`: on the same 15-patch, 15 000
+square-tile area the benchmark reports about 210 footprint surveys, of which 46
+region ocean surveys cost ~19 ms each and 165 connected-ocean surveys ~4.5 ms
+each. `SurfaceInputCache` is not involved — `nocache` changes nothing — and the
+surveys are not duplicated across threads (`produced` equals the cached work
+exactly, `shared` stays 0).
+
+They used to be *serialised*, though: `surveyConnectedOcean` held one global
+mutex across the whole tile-level flood fill, so six concurrent jobs took as
+long as one and 3.5x the CPU, which is why gameplay captures show several
+`Worker/Terrain LOD patch` jobs lasting seconds while the threads read as fully
+busy. Connectivity knowledge is now sharded by region, with a survey-local copy
+merged back once per region, so surveys run in parallel. The same 15 patches
+take 1 270 ms on one thread and 390 ms on six. A proven wet path still wins over
+a dry verdict, so concurrent surveys agree without being ordered.
+
+`SurfaceInputCache` therefore evicts a slice of its entries instead of clearing
+them, and a sampler keeps a whole patch's regions so the cover and
+material-map passes reuse them.

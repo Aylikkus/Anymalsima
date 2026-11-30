@@ -636,6 +636,22 @@ add_executable(lod_benchmark EXCLUDE_FROM_ALL benchmarks/lod_benchmark.cpp)
 target_link_libraries(lod_benchmark PRIVATE world_logic_cpu)
 target_include_directories(lod_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
+# Dev tool: main-thread cost of the plant simulation over real generated
+# chunks (world/flora/flora_simulation.cpp). No devices.
+add_executable(flora_benchmark EXCLUDE_FROM_ALL benchmarks/flora_benchmark.cpp)
+target_link_libraries(flora_benchmark PRIVATE world_logic_cpu)
+target_include_directories(flora_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(flora_benchmark PRIVATE
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+
+# Dev tool: distant-terrain patch build cost against a real saved world
+# (src/game/world/lod/terrain_lod.cpp). No devices.
+add_executable(lod_save_benchmark EXCLUDE_FROM_ALL benchmarks/lod_save_benchmark.cpp)
+target_link_libraries(lod_save_benchmark PRIVATE world_logic_cpu)
+target_include_directories(lod_save_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(lod_save_benchmark PRIVATE
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+
 # Dev tool: shape-table and meshing cost of natural ramps against the legacy
 # cube-only surface (docs/handoff/tile-shapes.md, step 7).
 add_executable(shape_benchmark EXCLUDE_FROM_ALL benchmarks/shape_benchmark.cpp)

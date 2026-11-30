@@ -1,5 +1,6 @@
 #pragma once
 
+#include <deque>
 #include <memory>
 #include <mutex>
 #include <unordered_map>
@@ -39,7 +40,10 @@ struct SurfaceRegionInput {
 // LOD job does not re-capture the regions its neighbours just captured.
 class SurfaceInputCache {
    public:
-    static constexpr size_t MaxRegions = 1024;
+    // A coarse root patch covers 16x16 regions and the manager runs several
+    // such jobs at once; the cache must hold their whole working set or every
+    // job re-captures what another one evicted.
+    static constexpr size_t MaxRegions = 4096;
     template <typename Make>
     std::shared_ptr<const SurfaceRegionInput> get(uint64_t key, Make&& make) {
         {
@@ -50,14 +54,56 @@ class SurfaceInputCache {
         // Built outside the lock; a concurrent duplicate is identical.
         auto value = std::make_shared<const SurfaceRegionInput>(make());
         std::lock_guard<std::mutex> lock(mutex);
-        if (regions.size() >= MaxRegions) regions.clear();
+        if (regions.size() >= MaxRegions) evict();
+        inserted.push_back(key);
         return regions.try_emplace(key, std::move(value)).first->second;
+    }
+    // A region's generation inputs, captured once however many halos need it.
+    // A 5x5 halo would otherwise redo 25 regions per requested one.
+    std::shared_ptr<const TerrainRegion> region(const World& world, int x,
+                                                int z, const IAssets& assets) {
+        const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
+        {
+            std::lock_guard<std::mutex> lock(mutex);
+            if (auto it = captured.find(key); it != captured.end())
+                return it->second;
+        }
+        auto value = std::make_shared<const TerrainRegion>(
+            TerrainNeighborhood::captureRegion(world, x, z, assets));
+        std::lock_guard<std::mutex> lock(mutex);
+        if (captured.size() >= MaxRegions) {
+            for (size_t i = 0; i < MaxRegions / 8 && !capturedOrder.empty();
+                 ++i) {
+                captured.erase(capturedOrder.front());
+                capturedOrder.pop_front();
+            }
+        }
+        capturedOrder.push_back(key);
+        return captured.try_emplace(key, std::move(value)).first->second;
+    }
+    TerrainNeighborhood neighborhood(const World& world, Vec2u center,
+                                     const IAssets& assets) {
+        return TerrainNeighborhood::assemble(world, center, [&](int x, int z) {
+            return *region(world, x, z, assets);
+        });
     }
 
    private:
+    // Oldest first: a patch walks its regions in order, so the entries a job
+    // still needs are the most recently inserted ones.
+    void evict() {
+        const size_t drop = MaxRegions / 8;
+        for (size_t i = 0; i < drop && !inserted.empty(); ++i) {
+            regions.erase(inserted.front());
+            inserted.pop_front();
+        }
+    }
     std::mutex mutex;
+    std::deque<uint64_t> inserted;
+    std::deque<uint64_t> capturedOrder;
     std::unordered_map<uint64_t, std::shared_ptr<const SurfaceRegionInput>>
         regions;
+    std::unordered_map<uint64_t, std::shared_ptr<const TerrainRegion>> captured;
 };
 
 // Thread-confined cache over immutable world definitions. No chunk allocation,
@@ -154,6 +200,9 @@ class SurfaceSampler {
     bool iceFeatureAt(int x, int z, bool sea) const;
     WaterSurface projectedWater(int x, int z, bool preview);
     WaterSurface generatedWater(int x, int z, int groundY) const;
+    WaterSurface generatedWaterUncached(int x, int z, int groundY) const;
+    mutable std::unordered_map<uint64_t, std::pair<int, WaterSurface>>
+        generatedSamples;
     SurfaceColumn generatedColumn(int x, int z);
     uint16_t frozenMaterial(int x, int z, float top);
     const World& world;

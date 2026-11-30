@@ -234,10 +234,12 @@ void FloraSimulation::regenerate(const ChunkCoord& coord, double today) {
     // Ages of generated plants count back from day 0; move them to today.
     for (auto& p : layer.instances) p.birthDay += day;
     layer.resolvedDay = day;
-    // Large plants must not overlap those of neighbours resolved otherwise.
+    // Large plants must not overlap those of neighbours resolved otherwise,
+    // and the chunk's own plants are being re-sampled, so exclude them.
+    const auto& table = chunks.floraSpecies();
     const std::unordered_map<ChunkCoord, FloraLayer> replaced{
         {coord, FloraLayer{}}};
-    const auto& table = chunks.floraSpecies();
+    indexNearby(coord, replaced);
     std::erase_if(layer.instances, [&](const FloraInstance& p) {
         const auto* rule = table.find(p.species);
         const int x = int(coord.x) * Chunk::SIZE_X + int(p.localX());
@@ -249,8 +251,7 @@ void FloraSimulation::regenerate(const ChunkCoord& coord, double today) {
         const auto v = floraVolume(p, coord, *rule);
         for (int dz = 0; dz < v.sizeZ; ++dz)
             for (int dx = 0; dx < v.sizeX; ++dx)
-                if (inFootprint(v.minX + dx, v.anchorY + 1, v.minZ + dz,
-                                replaced))
+                if (inFootprint(v.minX + dx, v.anchorY + 1, v.minZ + dz))
                     return true;
         return false;
     });
@@ -263,6 +264,7 @@ bool FloraSimulation::spread(
     bool skyPending = false;
     const auto& species = assets.getStorage<Flora>();
     const auto& table = chunks.floraSpecies();
+    indexNearby(coord, changed);
     for (const auto& p : layer.instances) {
         if (!p.species || p.species > species.items.size()) continue;
         const auto& f = species.get(p.species);
@@ -325,16 +327,95 @@ const FloraLayer* FloraSimulation::layerOf(
     return live.get();  // owned by the chunk handle during this call
 }
 
-bool FloraSimulation::inFootprint(
-    int64_t x, int y, int64_t z,
-    const std::unordered_map<ChunkCoord, FloraLayer>& changed) const {
-    bool inside = false;
-    forPlantsNear(chunks, x, y, z, changed,
-                  [&](const ChunkCoord&, size_t, const FloraInstance&,
-                      const FloraSpeciesRule& rule, const FloraVolume& v) {
-                      inside = inside || (rule.large && v.contains(x, y, z));
-                  });
-    return inside;
+bool FloraSimulation::inFootprint(int64_t x, int y, int64_t z) const {
+    if (largeFootprints.empty()) return false;
+    const auto wrap = chunks.wrap();
+    // Same slab window the neighbour scan used: a plant whose chunk is lower
+    // than the tallest species could still stand is out of reach.
+    const int lowY = std::max(
+        0, (y - chunks.floraSpecies().maxHeight() - 1) / Chunk::SIZE_Y);
+    const int highY = y / Chunk::SIZE_Y;
+    for (const auto& entry : largeFootprints) {
+        if (entry.chunkSlab < lowY || entry.chunkSlab > highY) continue;
+        auto volume = entry.volume;
+        volume.minX = x + wrap.deltaTile(volume.minX, x);
+        if (volume.contains(x, y, z)) return true;
+    }
+    return false;
+}
+
+void FloraSimulation::indexNearby(
+    const ChunkCoord& coord,
+    const std::unordered_map<ChunkCoord, FloraLayer>& changed) {
+    largeFootprints.clear();
+    nearbyPlants.clear();
+    nearbyBins.clear();
+    nearbyCentre = coord;
+    const auto& table = chunks.floraSpecies();
+    if (table.empty()) return;
+    const auto wrap = chunks.wrap();
+    // Seeds anchor within a few tiles of their parent and a query tile can
+    // sit in a neighbouring chunk, so this covers every layer a crowding or
+    // footprint test for `coord` can reach. Queries that land elsewhere fall
+    // back to scanning the live layers.
+    const int base = int(coord.y);
+    // Queries use their own slab window, but a seed can anchor a slab below
+    // its parent and tall species reach further, so index the union.
+    const int lowSlab =
+        std::max(0, base - 1 - (table.maxHeight() + 4) / Chunk::SIZE_Y);
+    const int highSlab = base + 2;
+    for (int dz = -2; dz <= 2; ++dz)
+        for (int dx = -2; dx <= 2; ++dx) {
+            const int64_t nx = wrap.wrapChunk(int64_t(coord.x) + dx);
+            const int64_t nz = int64_t(coord.z) + dz;
+            if (nx < 0 || nz < 0) continue;
+            for (int ny = lowSlab; ny <= highSlab; ++ny) {
+                const ChunkCoord near{unsigned(nx), unsigned(ny), unsigned(nz)};
+                const auto it = changed.find(near);
+                FloraLayerPtr live;
+                const FloraLayer* layer = nullptr;
+                if (it != changed.end())
+                    layer = &it->second;
+                else if ((live = chunks.flora(near)))
+                    layer = live.get();
+                if (!layer) continue;
+                for (const auto& p : layer->instances) {
+                    const auto* rule = table.find(p.species);
+                    if (!rule) continue;
+                    nearbyBins[binKey((int64_t(near.x) * Chunk::SIZE_X +
+                                       int64_t(p.tileX())) /
+                                          BinTiles,
+                                      (int64_t(near.z) * Chunk::SIZE_Z +
+                                       int64_t(p.tileZ())) /
+                                          BinTiles)]
+                        .push_back(uint32_t(nearbyPlants.size()));
+                    nearbyPlants.push_back({int64_t(near.x) * Chunk::SIZE_X,
+                                            int64_t(near.z) * Chunk::SIZE_Z,
+                                            p.localX(), p.localZ(), int16_t(ny),
+                                            p.species});
+                    if (rule->large)
+                        largeFootprints.push_back(
+                            {floraVolume(p, near, *rule), ny});
+                }
+            }
+        }
+}
+
+void FloraSimulation::addNearby(const ChunkCoord& coord,
+                                const FloraInstance& plant,
+                                const FloraSpeciesRule& rule) {
+    nearbyBins[binKey(
+                   (int64_t(coord.x) * Chunk::SIZE_X + int64_t(plant.tileX())) /
+                       BinTiles,
+                   (int64_t(coord.z) * Chunk::SIZE_Z + int64_t(plant.tileZ())) /
+                       BinTiles)]
+        .push_back(uint32_t(nearbyPlants.size()));
+    nearbyPlants.push_back({int64_t(coord.x) * Chunk::SIZE_X,
+                            int64_t(coord.z) * Chunk::SIZE_Z, plant.localX(),
+                            plant.localZ(), int16_t(coord.y), plant.species});
+    if (rule.large)
+        largeFootprints.push_back(
+            {floraVolume(plant, coord, rule), int(coord.y)});
 }
 
 bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
@@ -424,7 +505,7 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
         for (int64_t dx = -gap; dx < sizeX + gap; ++dx) {
             const int px = int(wrap.wrapTile(baseX + dx));
             const int pz = int(baseZ + dz);
-            if (inFootprint(baseX + dx, anchorY + 1, pz, changed)) return false;
+            if (inFootprint(baseX + dx, anchorY + 1, pz)) return false;
             const bool under = dx >= 0 && dz >= 0 && dx < sizeX && dz < sizeZ;
             if (under) {
                 if (rule.large && (px != tx || pz != tz)) {
@@ -481,6 +562,7 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     auto& out = changed.try_emplace(target, current ? *current : FloraLayer{})
                     .first->second;
     out.instances.push_back(child);
+    addNearby(target, child, rule);
     return true;
 }
 
@@ -492,20 +574,54 @@ int FloraSimulation::crowd(
     const int64_t cx = int64_t(std::floor(x)) / Chunk::SIZE_X;
     const int64_t cz = int64_t(std::floor(z)) / Chunk::SIZE_Z;
     const int slab = y / Chunk::SIZE_Y;
-    int count = 0;
     const auto countIn = [&](const ChunkCoord& c, const FloraLayer& layer) {
-        if (std::abs(int(c.y) - slab) > 1) return;  // nearby heights only
+        if (std::abs(int(c.y) - slab) > 1) return 0;  // nearby heights only
         // The chunk's origin in the frame of x (X wraps).
         const double ox =
             std::floor(x) + double(wrap.deltaTile(int64_t(c.x) * Chunk::SIZE_X,
                                                   int64_t(std::floor(x))));
+        int count = 0;
         for (const auto& p : layer.instances) {
             if (p.species != rule.id) continue;
             const double ddx = ox + p.localX() - x;
             const double ddz = double(c.z) * Chunk::SIZE_Z + p.localZ() - z;
             if (ddx * ddx + ddz * ddz <= radius * radius) ++count;
         }
+        return count;
     };
+    // Common case: every shipped species reaches at most two chunks, and the
+    // seed stays in the chunk being resolved, whose neighbourhood is already
+    // flattened by indexNearby().
+    if (reach <= 2 && wrap.wrapChunk(cx) == nearbyCentre.x &&
+        cz == nearbyCentre.z) {
+        const double fx = std::floor(x);
+        const double radiusSquared = radius * radius;
+        // Only the chunk columns the radius overlaps hold candidates.
+        const int64_t bx0 = int64_t(std::floor(x - radius)) / BinTiles;
+        const int64_t bx1 = int64_t(std::floor(x + radius)) / BinTiles;
+        const int64_t bz0 = int64_t(std::floor(z - radius)) / BinTiles;
+        const int64_t bz1 = int64_t(std::floor(z + radius)) / BinTiles;
+        int count = 0;
+        for (int64_t bz = bz0; bz <= bz1; ++bz)
+            for (int64_t bx = bx0; bx <= bx1; ++bx) {
+                const auto it = nearbyBins.find(
+                    binKey(wrap.wrapTile(bx * BinTiles) / BinTiles, bz));
+                if (it == nearbyBins.end()) continue;
+                for (const uint32_t index : it->second) {
+                    const auto& p = nearbyPlants[index];
+                    if (p.species != rule.id ||
+                        std::abs(int(p.chunkY) - slab) > 1)
+                        continue;
+                    const double ox =
+                        fx + double(wrap.deltaTile(p.originX, int64_t(fx)));
+                    const double ddx = ox + p.localX - x;
+                    const double ddz = p.originZ + p.localZ - z;
+                    if (ddx * ddx + ddz * ddz <= radiusSquared) ++count;
+                }
+            }
+        return count;
+    }
+    int count = 0;
     if (reach > 4) {
         // Rare species look far: visit only chunks that have plants.
         std::unordered_set<ChunkCoord> seen;
@@ -515,7 +631,7 @@ int FloraSimulation::crowd(
                 std::abs(int64_t(c.z) - cz) > reach)
                 return;
             if (const FloraLayer* layer = layerOf(c, changed))
-                countIn(c, *layer);
+                count += countIn(c, *layer);
         };
         for (const auto& [c, layer] : changed) visit(c);
         for (const auto& c : sweep) visit(c);
@@ -532,7 +648,7 @@ int FloraSimulation::crowd(
                 const ChunkCoord c{unsigned(nx), unsigned(slab + dy),
                                    unsigned(nz)};
                 if (const FloraLayer* layer = layerOf(c, changed))
-                    countIn(c, *layer);
+                    count += countIn(c, *layer);
             }
         }
     return count;

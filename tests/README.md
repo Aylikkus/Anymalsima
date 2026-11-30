@@ -382,6 +382,48 @@ sky priority, caps, stable age, generation replacement, and mesh ordering.
 ctest --test-dir build -L priority --output-on-failure --no-tests=error
 ```
 
+## Plant simulation benchmark
+
+```bash
+cmake --build build --target flora_benchmark --parallel 4
+./build/tests/flora_benchmark 10 300 4
+```
+
+Loads real generated chunks and plant layers through `ChunkManager`, resolves
+them once, then advances the world clock and reports the main-thread cost of one
+`FloraSimulation::update`. Arguments are days per update (default `0.02`),
+measured updates and chunk columns per side. The clock moves further per frame
+at higher game speeds, and the cost grows with the seeding cycles replayed, so
+compare runs at a fixed value. `flora_update_us_per_layer` normalises to the
+number of loaded plant layers. Manual tool; no CTest threshold.
+
+## Distant terrain patch benchmark
+
+```bash
+cmake --build build --target lod_save_benchmark --parallel 4
+./build/tests/lod_save_benchmark saves/<slot> 2 8192 roots 2 1 warm 1
+```
+
+Reads a save's `world_map.dat`, `world.json` and `water.dat`, regenerates its
+hydrology, and times `TerrainLod::build` for a fixed layout — the same
+`SurfaceSampler` inputs gameplay's LOD jobs capture. Modes:
+
+- `select` (default): the full layout `TerrainLod::select` returns for the
+  saved camera.
+- `roots [ring]`: only the coarse root patches around the camera, the class that
+  dominated gameplay captures.
+- `capture_probe`: isolates region-input capture, cached assembly and rock
+  layers.
+
+The trailing arguments are `[repeat] [nocache|warm] [threads]`. `nocache`
+bypasses the shared `SurfaceInputCache`; `threads` runs the same layout on that
+many CPU threads, which is how `TerrainLodManager` executes it. Reports total
+and per-spacing cost, the slowest patches, peak resident memory, and the
+`GeneratedHydrology` footprint cache counters (`hits`, `shared`, `produced`,
+`evictions`) with the survey time split into lake, ocean and connected-ocean
+work. Compare `threads=1` with the real worker count to see whether a survey
+serialises the jobs. Manual tool; no CTest threshold.
+
 ## Falling payload benchmark
 
 ```bash

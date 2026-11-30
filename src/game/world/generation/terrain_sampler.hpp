@@ -2,6 +2,7 @@
 
 #include <array>
 #include <cmath>
+#include <functional>
 #include <memory>
 #include <unordered_map>
 
@@ -93,6 +94,14 @@ struct TerrainNeighborhood {
 
     static TerrainNeighborhood capture(const World& world, Vec2u center,
                                        const IAssets& assets);
+    // One region's generation inputs, independent of its neighbours. Pure;
+    // callers cache it because capturing a 5x5 halo repeats it 25 times.
+    static TerrainRegion captureRegion(const World& world, int x, int z,
+                                       const IAssets& assets);
+    // A halo assembled from already captured regions.
+    using RegionSource = std::function<TerrainRegion(int, int)>;
+    static TerrainNeighborhood assemble(const World& world, Vec2u center,
+                                        const RegionSource& source);
     // Natural ramps were introduced with WorldMeta::NaturalShapeVersion.
     // Older saved generators keep the cube-only surface rule.
     bool naturalShapes() const;
@@ -111,8 +120,9 @@ struct TerrainNeighborhood {
     bool wrapsZ() const {
         return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
     }
-    // Continuous Ice Grave weight at a tile (see world/generation/ice_grave.hpp). The
-    // captured flags are enough; no live World is needed on workers.
+    // Continuous Ice Grave weight at a tile (see
+    // world/generation/ice_grave.hpp). The captured flags are enough; no live
+    // World is needed on workers.
     float iceGraveWeight(double x, double z) const;
     // X wraps around the world; Z wraps for new worlds and clamps to its edge
     // rows for older saved worlds.

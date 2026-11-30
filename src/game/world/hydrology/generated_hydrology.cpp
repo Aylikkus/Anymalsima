@@ -769,6 +769,12 @@ uint64_t GeneratedHydrology::oceanKey(int region, int level) const {
            (uint64_t(region) << 1);
 }
 
+namespace {
+// A survey copies a few KiB of connectivity per region it touches; this caps
+// that transient copy without changing any answer.
+constexpr size_t MaxLocalSurveyRegions = 512;
+}  // namespace
+
 GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     int region, int level, std::optional<Vec2i> point) const {
     Footprint result;
@@ -778,15 +784,45 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     const auto* thresholds = lowered ? &seaThresholds() : nullptr;
     const auto index = [](Vec2i p) { return p.y % Side * Side + p.x % Side; };
     const int period = width * Side;
-    std::lock_guard lock(oceanSurveyMutex);
-    if (oceanSurveyLevel != level) {
-        oceanMembership.clear();
-        deepOceanMembership.assign(regions.size(), DeepOcean::Unknown);
-        oceanSurveyLevel = level;
-    } else if (oceanMembership.size() > CacheSize * 2) {
-        oceanMembership.clear();
-    }
     std::unordered_map<int, SurveyTerrain> neighborhoods;
+    // Shared connectivity knowledge is copied per region on first touch, so
+    // the per-tile search below never takes a lock; the results are merged
+    // back once at the end. Concurrent surveys may redo a few tiles, never
+    // wait for each other.
+    struct LocalRegion {
+        Mask wet, dry;
+        DeepOcean deep = DeepOcean::Unknown;
+        bool loaded = false;
+        bool dirty = false;  // this survey added knowledge to it
+    };
+    std::unordered_map<int, LocalRegion> local;
+    const auto localFor = [&](int i) -> LocalRegion& {
+        auto it = local.find(i);
+        if (it != local.end() && it->second.loaded) return it->second;
+        if (it == local.end()) {
+            // A long ocean search can touch a whole sea. Past this many
+            // regions the copy stops paying: keep the result correct and let
+            // a later survey re-derive it instead of holding megabytes.
+            if (local.size() >= MaxLocalSurveyRegions) {
+                it = local.try_emplace(i).first;
+                it->second.loaded = true;
+                return it->second;
+            }
+            it = local.try_emplace(i).first;
+        }
+        auto& shard = oceanShardFor(i);
+        std::lock_guard guard(shard.mutex);
+        oceanShardAtLevel(shard, level);
+        if (const auto known = shard.members.find(i);
+            known != shard.members.end()) {
+            it->second.wet = known->second.wet;
+            it->second.dry = known->second.dry;
+        }
+        if (const auto deep = shard.deep.find(i); deep != shard.deep.end())
+            it->second.deep = deep->second;
+        it->second.loaded = true;
+        return it->second;
+    };
     struct Visit {
         Vec2i tile;
         int region;
@@ -800,17 +836,17 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         const auto& r = regions[i];
         const bool edge =
             !wrapZ && (tile.y == 0 || tile.y == height * Side - 1);
+        auto& known = localFor(i);
         if (!lowered && r.deep) {
             // All columns of a fully submerged region touch each other.
             // Traverse its perimeter once, even for a large inland basin.
             if (r.oceanSource || edge) return true;
-            const auto known = deepOceanMembership[i];
-            if (known != DeepOcean::Unknown) return known == DeepOcean::Wet;
+            if (known.deep != DeepOcean::Unknown)
+                return known.deep == DeepOcean::Wet;
             if (discoveredDeep.insert(i).second)
                 pending.push_back({tile, i, true});
             return false;
         }
-        auto& known = oceanMembership[i];
         const auto cell = index(tile);
         if (known.wet.test(cell)) return true;
         if (known.dry.test(cell)) return false;
@@ -823,6 +859,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
             if (lowered ? it->second.ground(tile) + 2 > level
                         : !it->second.belowSea(tile)) {
                 known.dry.set(cell);
+                known.dirty = true;
                 return false;
             }
         }
@@ -831,6 +868,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         return edge || (lowered ? (*thresholds)[i] <= level
                                 : r.oceanSource && tile == center(i));
     };
+
     const auto visit = [&](Vec2i start) {
         pending.clear();
         discoveredDeep.clear();
@@ -880,22 +918,29 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                 }
             }
         }
-        // Every queued node connects to the start. Only an exhausted search
-        // certifies isolation.
+        // Every queued node shares this visit's verdict. Only an exhausted
+        // search certifies isolation. Recording it in the survey-local copy
+        // lets the following visits short-circuit exactly as they did when
+        // the shared maps were published eagerly.
         for (const auto& [tile, i, deep] : pending) {
-            if (deep) {
-                deepOceanMembership[i] =
-                    connected ? DeepOcean::Wet : DeepOcean::Dry;
-            } else {
-                const auto cell = index(tile);
-                auto& known = oceanMembership.at(i);
-                (connected ? known.wet : known.dry).set(cell);
-                discovered.at(i).reset(cell);
-            }
+            auto& known = localFor(i);
+            known.dirty = true;
+            if (deep)
+                known.deep = connected ? DeepOcean::Wet : DeepOcean::Dry;
+            else
+                (connected ? known.wet : known.dry).set(index(tile));
         }
         return connected;
     };
 
+    // Keep the shard maps bounded without discarding a whole sea level.
+    {
+        auto& shard = oceanShardFor(region);
+        std::lock_guard guard(shard.mutex);
+        oceanShardAtLevel(shard, level);
+        if (shard.members.size() > MaxOceanMembership / OceanShards)
+            shard.members.clear();
+    }
     const int x0 = region % width * Side, z0 = region / width * Side;
     if (point) {
         if (visit(*point)) mask.set(index(*point));
@@ -905,6 +950,24 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         for (int z = z0; z < z0 + Side; ++z)
             for (int x = x0; x < x0 + Side; ++x)
                 if (visit({x, z})) mask.set(index({x, z}));
+    }
+
+    // Publish once, one lock per region. A proven wet path always wins over a
+    // dry verdict, which keeps concurrent surveys consistent without ordering
+    // them.
+    for (const auto& [i, known] : local) {
+        if (!known.dirty) continue;
+        auto& shard = oceanShardFor(i);
+        std::lock_guard guard(shard.mutex);
+        oceanShardAtLevel(shard, level);
+        auto& target = shard.members[i];
+        for (size_t word = 0; word < target.wet.bits.size(); ++word) {
+            target.wet.bits[word] |= known.wet.bits[word];
+            target.dry.bits[word] |=
+                known.dry.bits[word] & ~target.wet.bits[word];
+        }
+        if (known.deep == DeepOcean::Wet || !shard.deep.contains(i))
+            if (known.deep != DeepOcean::Unknown) shard.deep[i] = known.deep;
     }
     return result;
 }
@@ -933,7 +996,7 @@ bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
         return footprint(key)->masks.at(region).test(index);
     };
     if (cache.contains(key)) return surveyed();
-    if (reachOceanPaths.size() > CacheSize) reachOceanPaths.clear();
+    if (reachOceanPaths.size() > MaxReachOceanPaths) reachOceanPaths.clear();
     auto& certified = reachOceanPaths[region];
     if (certified.test(index)) return true;
     const int localX = tile.x % Side, localZ = tile.y % Side;
@@ -1056,6 +1119,48 @@ void GeneratedHydrology::retainOutletLake(uint32_t body) {
     outletLakeBytes += cost;
 }
 
+GeneratedHydrology::FootprintStats GeneratedHydrology::footprintStats() const {
+    FootprintStats stats;
+    stats.hits = statHits.load(std::memory_order_relaxed);
+    stats.shared = statShared.load(std::memory_order_relaxed);
+    stats.produced = statProduced.load(std::memory_order_relaxed);
+    stats.evictions = statEvictions.load(std::memory_order_relaxed);
+    stats.refused = statRefused.load(std::memory_order_relaxed);
+    stats.lakeSurveys = statLakeSurveys.load(std::memory_order_relaxed);
+    stats.lakeNanos = statLakeNanos.load(std::memory_order_relaxed);
+    stats.oceanSurveys = statOceanSurveys.load(std::memory_order_relaxed);
+    stats.oceanNanos = statOceanNanos.load(std::memory_order_relaxed);
+    stats.connectedSurveys =
+        statConnectedSurveys.load(std::memory_order_relaxed);
+    stats.connectedNanos = statConnectedNanos.load(std::memory_order_relaxed);
+    std::lock_guard lock(cacheMutex);
+    stats.cacheEntries = cache.size();
+    stats.cacheBytes = cacheBytes;
+    return stats;
+}
+
+// Evicts published surveys oldest first until the cache fits its budget. An
+// in-flight survey is left alone: its callers are already waiting on it.
+void GeneratedHydrology::trimCacheLocked() const {
+    while (!cacheOrder.empty() && (cacheBytes > FootprintBudget ||
+                                   cache.size() > MaxFootprintEntries)) {
+        const uint64_t key = cacheOrder.front();
+        cacheOrder.pop_front();
+        const auto it = cache.find(key);
+        if (it == cache.end()) continue;
+        if (it->second.value.wait_for(std::chrono::seconds(0)) !=
+            std::future_status::ready) {
+            cacheOrder.push_back(key);
+            // Only in-flight entries are left, so nothing can be evicted.
+            if (cacheOrder.size() >= cache.size()) break;
+            continue;
+        }
+        cacheBytes -= std::min(cacheBytes, it->second.bytes);
+        cache.erase(it);
+        ++statEvictions;
+    }
+}
+
 std::shared_ptr<const GeneratedHydrology::Footprint>
 GeneratedHydrology::footprint(uint64_t key) const {
     if (key & 1) {
@@ -1070,38 +1175,73 @@ GeneratedHydrology::footprint(uint64_t key) const {
     {
         std::lock_guard lock(cacheMutex);
         const auto it = cache.find(key);
-        const auto now = ++cacheClock;
         if (it != cache.end()) {
-            it->second.lastUsed = now;
+            if (it->second.value.wait_for(std::chrono::seconds(0)) ==
+                std::future_status::ready)
+                ++statHits;
+            else
+                ++statShared;
             value = it->second.value;
         } else {
-            if (cache.size() >= CacheSize) {
-                auto oldest = cache.end();
-                for (auto entry = cache.begin(); entry != cache.end(); ++entry)
-                    if ((oldest == cache.end() ||
-                         entry->second.lastUsed < oldest->second.lastUsed) &&
-                        entry->second.value.wait_for(std::chrono::seconds(0)) ==
-                            std::future_status::ready)
-                        oldest = entry;
-                if (oldest != cache.end()) cache.erase(oldest);
-            }
             producer.emplace();
             value = producer->get_future().share();
-            if (cache.size() < CacheSize)
-                cache.emplace(key, CacheEntry{value, now});
+            // Always register, even when over budget: without an entry every
+            // concurrent caller would run the same survey again.
+            cacheOrder.push_back(key);
+            cache.emplace(key, CacheEntry{value, ++cacheClock, 0});
+            ++statProduced;
+            trimCacheLocked();
         }
     }
     if (producer) {
+        const auto started = std::chrono::steady_clock::now();
+        const bool lake = key & 1;
+        const bool connected = !lake && (key & ConnectedOcean);
         try {
-            producer->set_value(std::make_shared<const Footprint>(
-                key & 1 ? refineLake(uint32_t(key >> 1))
-                : key & ConnectedOcean
+            auto built = std::make_shared<const Footprint>(
+                lake ? refineLake(uint32_t(key >> 1))
+                : connected
                     ? surveyConnectedOcean(int(uint32_t(key) >> 1),
                                            int((key & ~ConnectedOcean) >> 32))
                     : refineOcean(int(uint32_t(key) >> 1),
-                                  key >> 32 ? int(key >> 32) : SeaY)));
+                                  key >> 32 ? int(key >> 32) : SeaY));
+            const auto elapsed =
+                std::chrono::duration_cast<std::chrono::nanoseconds>(
+                    std::chrono::steady_clock::now() - started)
+                    .count();
+            if (lake) {
+                statLakeSurveys.fetch_add(1, std::memory_order_relaxed);
+                statLakeNanos.fetch_add(uint64_t(elapsed),
+                                        std::memory_order_relaxed);
+            } else if (connected) {
+                statConnectedSurveys.fetch_add(1, std::memory_order_relaxed);
+                statConnectedNanos.fetch_add(uint64_t(elapsed),
+                                             std::memory_order_relaxed);
+            } else {
+                statOceanSurveys.fetch_add(1, std::memory_order_relaxed);
+                statOceanNanos.fetch_add(uint64_t(elapsed),
+                                         std::memory_order_relaxed);
+            }
+            producer->set_value(built);
+            std::lock_guard lock(cacheMutex);
+            if (const auto it = cache.find(key); it != cache.end()) {
+                // The masks dominate; lake footprints also carry a per-tile
+                // threshold table.
+                const size_t bytes =
+                    sizeof(Footprint) +
+                    built->masks.size() * (sizeof(Mask) + 64) +
+                    built->thresholds.size() * (Area * sizeof(int16_t) + 64);
+                it->second.bytes = std::max<size_t>(bytes, 4096);
+                cacheBytes += it->second.bytes;
+                trimCacheLocked();
+            }
         } catch (...) {
             producer->set_exception(std::current_exception());
+            std::lock_guard lock(cacheMutex);
+            if (const auto it = cache.find(key); it != cache.end()) {
+                cache.erase(it);
+                ++statRefused;
+            }
         }
     }
     return value.get();

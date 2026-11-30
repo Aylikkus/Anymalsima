@@ -6,9 +6,9 @@
 #include <vector>
 
 #include "world/chunk/chunk_manager.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/tile_pos.hpp"
-#include "world/editing/world_editor.hpp"
 
 class SkyHeightMap;
 
@@ -115,10 +115,12 @@ class FloraSimulation {
     // Re-samples a long-unloaded chunk at equilibrium.
     void regenerate(const ChunkCoord& coord, double today);
     bool regrowCover(const ChunkCoord& coord, double today);
-    // Large-plant footprints over a tile (from loaded layers).
-    bool inFootprint(
-        int64_t x, int y, int64_t z,
-        const std::unordered_map<ChunkCoord, FloraLayer>& changed) const;
+    // Footprints of the large plants that can cover a tile near `coord`.
+    // Rebuilt once per resolve; plants grown during it are appended.
+    void indexNearby(const ChunkCoord& coord,
+                     const std::unordered_map<ChunkCoord, FloraLayer>& changed);
+    // Large-plant footprints over a tile.
+    bool inFootprint(int64_t x, int y, int64_t z) const;
     const FloraLayer* layerOf(
         const ChunkCoord& coord,
         const std::unordered_map<ChunkCoord, FloraLayer>& changed) const;
@@ -132,6 +134,32 @@ class FloraSimulation {
     int regenerations = 0;           // this update
     std::vector<ChunkCoord> sweep;   // round robin over chunks with plants
     size_t sweepAt = 0;
+    // One resolve's view of the large plants around it: (volume, chunk slab).
+    struct LargeFootprint {
+        FloraVolume volume;
+        int chunkSlab = 0;
+    };
+    std::vector<LargeFootprint> largeFootprints;
+    // One resolve's view of every plant within two chunks of it, so crowding
+    // does not rescan neighbour layers (and their hash maps) per seed.
+    struct NearbyPlant {
+        int64_t originX, originZ;  // chunk origin, canonical
+        float localX, localZ;      // position inside the chunk
+        int16_t chunkY;            // chunk slab
+        uint8_t species;
+    };
+    std::vector<NearbyPlant> nearbyPlants;
+    // nearbyPlants binned by a small tile grid, so a crowding query visits
+    // only the bins its radius reaches instead of every plant nearby.
+    static constexpr int BinTiles = Chunk::SIZE_X;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> nearbyBins;
+    ChunkCoord nearbyCentre{};
+    // Appends a plant that was just placed to this resolve's neighbourhood.
+    void addNearby(const ChunkCoord& coord, const FloraInstance& plant,
+                   const FloraSpeciesRule& rule);
+    static uint64_t binKey(int64_t binX, int64_t binZ) {
+        return (uint64_t(uint32_t(binX)) << 32) | uint32_t(binZ);
+    }
     std::unordered_set<ChunkCoord> coverPending;
     std::unordered_map<ChunkCoord, double> coverSince;
     Signal<const ChunkCoord&>::Connection readyConnection, removedConnection;

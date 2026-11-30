@@ -11,9 +11,11 @@
 const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const uint64_t key = regionKey(x, z);
     if (auto it = regions.find(key); it != regions.end()) return *it->second;
-    // Large fallback meshes may touch many regions. Bound this worker-local
-    // cache; samples and results never retain references into it.
-    if (regions.size() >= 64) {
+    // A root patch spans 16x16 regions and is traversed more than once
+    // (surface, ground cover and the material map). Keep a whole patch's
+    // regions so the later passes reuse the captured inputs; samples and
+    // results never retain references into this cache.
+    if (regions.size() >= 512) {
         samplers.clear();
         regions.clear();
     }
@@ -21,7 +23,8 @@ const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const unsigned rz = wrapZ(z) / TerrainTuning::RegionZ;
     const auto make = [&] {
         return RegionInput{
-            TerrainNeighborhood::capture(world, {rx, rz}, assets),
+            shared ? shared->neighborhood(world, {rx, rz}, assets)
+                   : TerrainNeighborhood::capture(world, {rx, rz}, assets),
             layers.get(world.regions[rz * world.width + rx])};
     };
     auto value = shared ? shared->get(key, make)
@@ -48,7 +51,8 @@ int SurfaceSampler::height(int x, int z) {
     z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = heights.find(key); it != heights.end()) return it->second;
-    if (heights.size() > 65536) heights.clear();
+    // A root patch samples up to 257x257 columns while it refines water.
+    if (heights.size() > (size_t(1) << 17)) heights.clear();
     const auto* edit = editAt(x, z);
     const int value = edit ? edit->groundY[ColumnEdit::index(x % Chunk::SIZE_X,
                                                              z % Chunk::SIZE_Z)]
@@ -122,7 +126,7 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
                 ice.top = water.height();
         }
     }
-    if (regionalIceTops.size() >= 65536) regionalIceTops.clear();
+    if (regionalIceTops.size() >= (size_t(1) << 17)) regionalIceTops.clear();
     regionalIceTops.emplace(key, ice);
     return ice;
 }
@@ -316,6 +320,7 @@ void SurfaceSampler::setReservoirs(
     std::shared_ptr<const ReservoirSnapshot> value) {
     reservoirs = std::move(value);
     waterSamples.clear();
+    generatedSamples.clear();
     regionalIceTops.clear();
 }
 
@@ -409,7 +414,7 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = columns.find(key); it != columns.end()) return it->second;
-    if (columns.size() > 8192) columns.clear();
+    if (columns.size() > (size_t(1) << 15)) columns.clear();
     auto& sampler = samplerFor(x, z);
     const auto& data = input(x, z);
     const auto terrain = sampler.sample(x, z);
@@ -595,13 +600,30 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
             reservoirs->projectLocal(x, z, ground, result, nullptr, localFill);
     }
     if (!preview) {
-        if (waterSamples.size() >= 65536) waterSamples.clear();
+        if (waterSamples.size() >= (size_t(1) << 17)) waterSamples.clear();
         waterSamples.emplace(key, result);
     }
     return result;
 }
 
 WaterSurface SurfaceSampler::generatedWater(int x, int z, int groundY) const {
+    // Generated water is a pure function of the column and the sampled
+    // ground, and every pass over a patch asks about the same tiles: the
+    // surface pass, the ice projection and the material map. Cache it like
+    // the edited/ledger projection above.
+    const uint64_t key =
+        (uint64_t(uint32_t(wrapX(x))) << 32) | uint32_t(uint32_t(wrapZ(z)));
+    if (const auto it = generatedSamples.find(key);
+        it != generatedSamples.end() && it->second.first == groundY)
+        return it->second.second;
+    const auto value = generatedWaterUncached(x, z, groundY);
+    if (generatedSamples.size() >= (size_t(1) << 17)) generatedSamples.clear();
+    generatedSamples.emplace(key, std::pair<int, WaterSurface>{groundY, value});
+    return value;
+}
+
+WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
+                                                    int groundY) const {
     if (!world.hydrology) return WaterSurface::sea(groundY);
     if (!provisionalWater()) return world.hydrology->waterAt(x, z, groundY);
     if (waterDetail == WaterDetail::Preview)

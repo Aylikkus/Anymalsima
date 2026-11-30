@@ -2,11 +2,11 @@
 
 #include <limits>
 
-#include "world/hydrology/generated_hydrology.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/natural_shape.hpp"
-#include "world/weather/polar_snow.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/weather/polar_snow.hpp"
 
 namespace {
 double smooth(double value) {
@@ -49,9 +49,37 @@ double snowNeighbourhoodSlope(const GroundHeight& height) {
 }
 }  // namespace
 
-TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
-                                                 Vec2u center,
-                                                 const IAssets& assets) {
+TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
+                                                 int z, const IAssets& assets) {
+    const auto& source = world.regions[size_t(z) * world.width + x];
+    TerrainRegion target;
+    // Copy only the generation inputs, not entities and their storage.
+    auto& r = target.region;
+    r.coord = source.coord;
+    r.land_height_m = source.land_height_m;
+    r.land = source.land;
+    r.biome = source.biome;
+    r.features = source.features;
+    r.vegetation = source.vegetation;
+    r.humidity = source.humidity;
+    r.temperature_c = source.temperature_c;
+    target.soil =
+        SoilGenerator::select(r, assets, world.genSettings.feature_seed);
+    if (!target.soil.soil_id) return target;
+    const auto& definition = assets.getStorage<Soil>().get(target.soil.soil_id);
+    target.soil_rules = definition.placement;
+    target.cover = GroundCoverGenerator::select(r, target.soil.soil_id, assets,
+                                                world.genSettings.feature_seed);
+    // Preserve the variant for land columns in a neighboring region.
+    if (definition.topsoil_block_name)
+        target.soil.topsoil_block_id =
+            assets.getStorage<Block>().get(*definition.topsoil_block_name).id;
+    return target;
+}
+
+TerrainNeighborhood TerrainNeighborhood::assemble(const World& world,
+                                                  Vec2u center,
+                                                  const RegionSource& source) {
     if (world.width <= 0 || world.height <= 0 ||
         world.regions.size() != size_t(world.width) * world.height ||
         center.x >= unsigned(world.width) || center.y >= unsigned(world.height))
@@ -64,7 +92,7 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
     result.height_seed = world.genSettings.height_seed;
     result.feature_seed = world.genSettings.feature_seed;
     result.hydrology = world.hydrology;
-    for (int dz = -2; dz <= 2; ++dz) {
+    for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
             // X wraps around the world; Z wraps for wrapped worlds and
             // clamps to its edge rows for older saves.
@@ -73,34 +101,17 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
                 world.wrap().wrapsZ()
                     ? int(world.wrap().wrapRegionZ(int64_t(center.y) + dz))
                     : std::clamp(int(center.y) + dz, 0, world.height - 1);
-            const auto& source = world.regions[z * world.width + x];
-            auto& target = result.regions[(dz + 2) * 5 + dx + 2];
-            // Copy only the generation inputs, not entities and their storage.
-            auto& r = target.region;
-            r.coord = source.coord;
-            r.land_height_m = source.land_height_m;
-            r.land = source.land;
-            r.biome = source.biome;
-            r.features = source.features;
-            r.vegetation = source.vegetation;
-            r.humidity = source.humidity;
-            r.temperature_c = source.temperature_c;
-            target.soil = SoilGenerator::select(r, assets, result.feature_seed);
-            if (!target.soil.soil_id) continue;
-            const auto& definition =
-                assets.getStorage<Soil>().get(target.soil.soil_id);
-            target.soil_rules = definition.placement;
-            target.cover = GroundCoverGenerator::select(
-                r, target.soil.soil_id, assets, result.feature_seed);
-            // Preserve the variant for land columns in a neighboring region.
-            if (definition.topsoil_block_name)
-                target.soil.topsoil_block_id =
-                    assets.getStorage<Block>()
-                        .get(*definition.topsoil_block_name)
-                        .id;
+            result.regions[(dz + 2) * 5 + dx + 2] = source(x, z);
         }
-    }
     return result;
+}
+
+TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
+                                                 Vec2u center,
+                                                 const IAssets& assets) {
+    return assemble(world, center, [&](int x, int z) {
+        return captureRegion(world, x, z, assets);
+    });
 }
 
 float TerrainNeighborhood::iceGraveWeight(double x, double z) const {

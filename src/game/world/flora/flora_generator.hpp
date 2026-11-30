@@ -5,8 +5,8 @@
 #include <memory>
 #include <vector>
 
-#include "world/chunk/chunk.hpp"
 #include "core/assets_api.hpp"
+#include "world/chunk/chunk.hpp"
 #include "world/flora/flora.hpp"
 #include "world/generation/terrain_sampler.hpp"
 
@@ -77,6 +77,10 @@ class FloraSpeciesTable {
     int maxHeight() const { return maxHeightTiles; }
     // Widest footprint, in tiles.
     int maxFootprint() const { return maxFootprintTiles; }
+    // Whether any species claims more than one tile. Small plants can never
+    // overlap another plant's footprint, so callers skip that scan entirely
+    // (the shipped data has none).
+    bool anyLarge() const { return largeSpecies; }
 
     struct SoilInfo {
         SoilProperties base, topsoil;
@@ -97,6 +101,7 @@ class FloraSpeciesTable {
     int verdictTiles = 0;
     int maxHeightTiles = 0;
     int maxFootprintTiles = 1;
+    bool largeSpecies = false;
 };
 
 // The tiles a plant occupies: its footprint (one tile for small plants)

@@ -230,6 +230,21 @@ Independent lake surveys run in parallel, with results reused by river
 derivation and the preview. Ocean connectivity can traverse a region with
 fully submerged ground through its perimeter, including below-sea terrain
 that was classified as inland on the regional map.
+
+Footprint surveys are shared through a byte-budgeted cache keyed by body or
+by region and sea level; ocean surveys are a few KiB per region and lake
+surveys can approach a MiB, so the budget is by bytes with a large entry cap
+rather than a single count. Each miss looks its key up under the cache lock,
+publishes a shared future, and runs the survey outside every lock, so
+concurrent chunk, terrain LOD and gameplay queries join one result instead of
+repeating it. The ocean connectivity memo behind those surveys is sharded by
+region and carries its own sea level per shard: a survey copies the shard's
+known wet and dry tiles once, samples terrain for thousands of tiles without
+holding any lock, and merges back once per region. A proven wet path wins
+over a dry verdict, so concurrent surveys agree without being ordered. Before
+that sharding one global mutex covered the whole tile-level flood fill, and
+six concurrent terrain-LOD jobs took as long as one.
+
 Distant roots first draw terrain and certified open sea. The manager later
 refines any root still on screen in a single background slot while smaller
 patches load. Smooth meshes use up to eight water subdivisions per terrain
