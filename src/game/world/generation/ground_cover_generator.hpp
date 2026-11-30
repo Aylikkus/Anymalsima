@@ -9,6 +9,7 @@
 
 #include "items/ground_cover.hpp"
 #include "world/generation/soil_generator.hpp"
+#include "world/generation/soil_quality.hpp"
 
 // Immutable, resolved ground cover of one region (like SoilProfile): safe to
 // copy into generation jobs.
@@ -83,6 +84,7 @@ class GroundCoverGenerator {
 
     // Cover density 0-15 of the column at world (x, z). periodX/periodZ: world
     // periods in tiles when an axis wraps (0: no wrapping).
+    // Legacy generator: independent density noise and patch lottery.
     static uint8_t density(const GroundCoverProfile& p, int64_t x, int64_t z,
                            double slope, int periodX = 0, int periodZ = 0) {
         if (!p.cover_id) return 0;
@@ -93,6 +95,19 @@ class GroundCoverGenerator {
         const double steep = slope / p.max_slope;
         value *= std::clamp(1.0 - steep * steep, 0.0, 1.0);
         return uint8_t(std::lround(value * 15));
+    }
+
+    // Quality-driven density: the column's potential cover from
+    // soil_quality::coverDensity, reduced only by the same slope rule.
+    // Climate, cover species and Ice Grave suppression stay with the caller.
+    static uint8_t densityFromQuality(const GroundCoverProfile& p, int quality,
+                                      double slope) {
+        if (!p.cover_id) return 0;
+        const double potential = soil_quality::coverDensity(quality);
+        const double steep = slope / p.max_slope;
+        const double value =
+            potential * std::clamp(1.0 - steep * steep, 0.0, 1.0);
+        return uint8_t(std::lround(value));
     }
 
     static uint32_t nameHash(std::string_view name) {

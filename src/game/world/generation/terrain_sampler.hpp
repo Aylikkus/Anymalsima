@@ -12,7 +12,9 @@
 #include "world/generation/landforms.hpp"
 #include "world/generation/natural_shape.hpp"
 #include "world/generation/soil_generator.hpp"
+#include "world/generation/soil_quality.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/world.hpp"
 
 namespace TerrainTuning {
@@ -93,6 +95,7 @@ struct TerrainNeighborhood {
     int width = 0;
     int height = 0;
     int generatorVersion = 0;
+    uint64_t worldSeed = 0;
     uint32_t height_seed = 0;
     uint32_t feature_seed = 0;
     std::shared_ptr<const GeneratedHydrology> hydrology;
@@ -124,6 +127,29 @@ struct TerrainNeighborhood {
     }
     bool wrapsZ() const {
         return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
+    }
+    // Soil quality reached this generator with the cover/growth baseline.
+    bool usesSoilQuality() const {
+        return generatorVersion >= WorldMeta::SoilQualityVersion;
+    }
+    // Pure 0-100 baseline for a column. Canonical X and (wrapped or clamped)
+    // Z keep unloaded, rock and air columns on the same field.
+    int soilQuality(int64_t x, int64_t z) const {
+        const int px = periodX();
+        const int pz = wrapsZ() ? periodZ() : 0;
+        const int64_t wx = px > 0 ? WorldWrap::mod(x, px) : x;
+        int64_t wz = z;
+        if (pz > 0) {
+            wz = WorldWrap::mod(z, pz);
+        } else if (height > 0) {
+            wz = std::clamp<int64_t>(
+                z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
+        }
+        return soil_quality::baseline(worldSeed, generatorVersion, wx, wz, px,
+                                      pz);
+    }
+    double growthRate(int64_t x, int64_t z) const {
+        return soil_quality::growthRate(soilQuality(x, z));
     }
     // Continuous Ice Grave weight at a tile (see
     // world/generation/ice_grave.hpp). The captured flags are enough; no live

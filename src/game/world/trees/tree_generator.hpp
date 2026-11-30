@@ -4,11 +4,11 @@
 #include <memory>
 #include <vector>
 
+#include "items/block.hpp"
+#include "items/tree.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/chunk/chunk_coord.hpp"
 #include "world/flora/flora_generator.hpp"
-#include "items/block.hpp"
-#include "items/tree.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/trees/tree_overrides.hpp"
 #include "world/trees/tree_rasterizer.hpp"
@@ -103,11 +103,16 @@ struct TreeInstance {
     float rootReach = 0;
     TreeTileBox bounds;     // wood and foliage
     double discRadius = 0;  // trunk with root flare, on the ground
+    // Soil quality of the anchor column (0-100). 50 is the neutral legacy
+    // rate. Saved trees are regenerated from their record, so this is a
+    // derived value, not persisted.
+    uint8_t soilQuality = 50;
+    double growthRate() const { return soil_quality::growthRate(soilQuality); }
     float age(double day) const { return float(day - double(birthDay)); }
-    // The age its wood and crown have: growth stops at death (the end of
-    // its lifespan, or a root cut of a species that does not resprout).
+    // Growth progress: the soil rate accelerates wood, roots and the crown.
+    // Lifespans and saved dates stay chronological.
     float growthAge(double day) const {
-        float a = age(day);
+        float a = float(age(day) * growthRate());
         if (skeleton) {
             a = std::min(a, skeleton->lifespan);
             if (skeleton->dead && !cuts.empty())
@@ -115,11 +120,15 @@ struct TreeInstance {
         }
         return a;
     }
+    // The game day at which a stored cut's growth age was reached.
+    double dayForGrowthAge(float progress) const {
+        return double(birthDay) + double(progress) / growthRate();
+    }
     // Chunk stamps use whole days. Include a cut already recorded during
     // this day, especially the settled wood that appears at its exact age.
     float woodAgeForDay(double day) const {
         if (!cuts.empty()) {
-            const double cutDay = double(birthDay) + cuts.back().age;
+            const double cutDay = dayForGrowthAge(cuts.back().age);
             if (cutDay > day && std::floor(cutDay) == std::floor(day))
                 day = cutDay;
         }
@@ -170,6 +179,7 @@ struct TreeBillboard {
     int32_t birthDay = 0;
     uint32_t hash = 0;  // thinning order and yaw
     uint8_t species = 0;
+    uint8_t soilQuality = 50;
 };
 // The billboards of one region, sorted by hash (a prefix is an even
 // thinning of the forest).
@@ -183,7 +193,8 @@ void finishTreeInstance(TreeInstance& tree);
 // game and a later rebuild agree), with its cuts. Null for an unknown
 // species.
 TreeInstancePtr buildPlantedTree(const TreeSpeciesTable& table,
-                                 const TreeRecord& record);
+                                 const TreeRecord& record,
+                                 int soilQuality = 50);
 // The age-independent identity of a planted tree at `anchor`.
 uint64_t plantedTreeKey(TreeAnchor anchor);
 // Trees anchored in one region, with their skeletons, sorted by key.

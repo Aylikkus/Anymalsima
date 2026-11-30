@@ -242,5 +242,24 @@
         "hue_jitter": 0.03,
         "value_jitter": 0.1,
         "translucency": 0.2
+    },
+    {
+        "name": "foliage.coral",
+        "albedo": "foliage.coral",
+        "normal": "foliage.coral_normal",
+        "palette": {"base": "#d46070", "shade": "#822a40", "tip": "#ffb48c", "dry": "#b08a72"},
+        "gradient": "center_to_edge",
+        "hue_jitter": 0.06,
+        "value_jitter": 0.12,
+        "translucency": 0.25
+    },
+    {
+        "name": "foliage.coral_branch",
+        "albedo": "foliage.blade",
+        "palette": {"base": "#c05764", "shade": "#7a2838", "tip": "#e88a86", "dry": "#a07a66"},
+        "gradient": "root_to_tip",
+        "hue_jitter": 0.05,
+        "value_jitter": 0.1,
+        "translucency": 0.12
     }
 ]

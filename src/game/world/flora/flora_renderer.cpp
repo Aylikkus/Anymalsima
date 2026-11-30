@@ -115,7 +115,13 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
     for (const auto& p : layer->instances) {
         if (!p.species || p.species > species.items.size()) continue;
         const auto& flora = species.get(p.species);
-        const auto state = flora_growth::at(flora, p.seed, today - p.birthDay);
+        const double rate =
+            world.growthRateAt(int64_t(coord.x) * Chunk::SIZE_X + p.tileX(),
+                               int64_t(coord.z) * Chunk::SIZE_Z + p.tileZ());
+        const auto state =
+            flora_growth::at(flora, p.seed,
+                             flora_growth::effectiveAge(
+                                 flora, p.seed, today - p.birthDay, rate));
         if (!state.alive) continue;
         // Harvested flowers and fruit are gone until the plant regrows.
         auto stage = state.stage;

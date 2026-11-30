@@ -1,5 +1,6 @@
 #pragma once
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -23,8 +24,11 @@ struct ForageYield {
 // step 8): plants past their death age are removed (populations continue
 // only through seeds), and harvested plants regrow once
 // regrow_after_harvest_days have passed. Returns whether any plant changed.
+// rateAt: optional soil growth-rate multiplier per plant; regrowth waits are
+// divided by it. Death stays chronological.
+using FloraGrowthRateAt = std::function<double(const FloraInstance&)>;
 bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
-                  double today);
+                  double today, const FloraGrowthRateAt& rateAt = {});
 
 // Main-thread plant life over game time (steps 8 and 9). Growth stages are
 // analytic (FloraRenderer evaluates them from WorldClock); this resolves
@@ -115,6 +119,8 @@ class FloraSimulation {
     // Re-samples a long-unloaded chunk at equilibrium.
     void regenerate(const ChunkCoord& coord, double today);
     bool regrowCover(const ChunkCoord& coord, double today);
+    double growthRateAt(const ChunkCoord& coord,
+                        const FloraInstance& plant) const;
     // Footprints of the large plants that can cover a tile near `coord`.
     // Rebuilt once per resolve; plants grown during it are appended.
     void indexNearby(const ChunkCoord& coord,

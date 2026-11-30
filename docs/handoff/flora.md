@@ -654,6 +654,33 @@ Tables, beds, torches: data-defined objects placed by the player.
   placeables once lookups become frequent (today it is recomputed from
   neighbouring layers).
 
+### Step 9: soil quality, growth rate and aquatic sites (done)
+
+- `world/generation/soil_quality.*` defines the 0–100 column baseline from
+  the world seed and generator version 33 (older worlds return the neutral
+  50). Two periodic value-noise scales with a mirror-image tail give equal
+  endpoint rarity; `World::soilQualityAt` and
+  `TerrainNeighborhood::soilQuality` wrap both axes and work for unloaded,
+  rock and air columns.
+- Ground-cover density on eligible topsoil is `round(15 × min(q, 50) / 50)`
+  times the existing slope falloff. Generated chunks, distant LOD cover and
+  edit regrowth share it; regrowth evaluates the current topsoil block at
+  any Y. The old `density_noise` fields remain for pre-33 worlds.
+- Growth uses `soil_quality::growthRate` (1.0 through 50, linear to 1.5 at
+  100). Plant stage/harvest age compresses the juvenile phase and harvest
+  regrowth waits are divided by the rate; seed cycles and tree wood, roots,
+  crowns and billboards use the same progress. Death/lifespan timers and
+  saved dates stay chronological. Tree cut ages are stored in growth-age
+  units and converted back with the anchor rate; legacy rate-1 cuts replay
+  unchanged.
+- `FloraSite`/`FloraRules` gained `water` (`required`, `sea`/`freshwater`,
+  `depth_tiles`) and `support` (`soil`/`rock`/`any`). `flora.coral` uses
+  them on warm sea shelves 1–6 tiles deep; live anchors are rechecked after
+  draining, filling or freezing, and regeneration uses the same checks.
+  Aquatic species are gated to generator 33 so old worlds keep their plant
+  candidates. The coral recipe and its two foliage materials draw through
+  the ordinary flora path.
+
 ### Trees and distant vegetation
 
 Trees have their own plan: `docs/handoff/trees.md` (voxel trunks, size

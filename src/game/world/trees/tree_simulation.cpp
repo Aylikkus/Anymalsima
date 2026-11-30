@@ -1047,7 +1047,7 @@ void TreeSimulation::cut(const Owner& o, const BlockChange& change) {
         record = it->second;
     record.key = old.key;
     record.cuts = old.cuts;
-    record.cuts.push_back({o.segment, o.t, old.age(today), o.normal});
+    record.cuts.push_back({o.segment, o.t, old.growthAge(today), o.normal});
     auto start = std::chrono::steady_clock::now();
     auto tree = std::make_shared<TreeInstance>(old);
     if (!tree->uncut) tree->uncut = old.skeleton;
@@ -1056,7 +1056,7 @@ void TreeSimulation::cut(const Owner& o, const BlockChange& change) {
     tree->variant = -1;
     tree->cuts = record.cuts;
     finishTreeInstance(*tree);
-    const double cutDay = double(tree->birthDay) + tree->cuts.back().age;
+    const double cutDay = tree->dayForGrowthAge(tree->cuts.back().age);
     const auto& a = o.entry.anchor;
     const auto cutTag = uint16_t(tree->cuts.size());
     auto box = treeCutWoodBounds(*tree->skeleton, a, cutTag);
@@ -1186,7 +1186,9 @@ bool TreeSimulation::plant(TilePos ground, uint8_t species, double now) {
     record.seed = uint32_t(record.key ^ (record.key >> 32));
     record.birthDay = int32_t(std::floor(now));
     record.headroom = float(top - (ground.y + 1));
-    const auto tree = buildPlantedTree(chunks.treeSpecies(), record);
+    const auto tree = buildPlantedTree(
+        chunks.treeSpecies(), record,
+        chunks.soilQualityAt(record.anchor.x, record.anchor.z));
     if (!tree) return false;
     commitTree(std::move(record), tree, {});
     // Growth reaches its chunks through the sweep (their stamps predate
@@ -1220,7 +1222,7 @@ std::string TreeSimulation::describe(TilePos tile, double now) const {
         const auto& tree = *found->tree;
         const auto* rule = chunks.treeSpecies().find(tree.species);
         const auto& k = *tree.skeleton;
-        const double age = now - tree.birthDay;
+        const double age = tree.growthAge(now);
         std::ostringstream out;
         out << (rule ? rule->species.name : "?") << ", age " << int(age)
             << " / mature " << int(k.matureAge()) << " days, " << int(k.height)

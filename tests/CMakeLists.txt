@@ -4,6 +4,7 @@ find_package(Threads REQUIRED)
 add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
@@ -98,6 +99,8 @@ add_executable(world_logic_tests
     unit/game/world/landform_tests.cpp
     unit/game/world/hydrology_tests.cpp
     unit/game/world/soil_tests.cpp
+    unit/game/world/soil_quality_tests.cpp
+    unit/game/world/coral_tests.cpp
     unit/game/world/terrain_tests.cpp
     unit/game/world/lod_tests.cpp
     unit/game/world/mesh_tests.cpp
@@ -279,6 +282,16 @@ set(world_cases
     volcano_lower_flank_keeps_real_soil
     volcano_vent_heat_is_local
     volcano_vent_registers_and_removes_thermal_source
+    soil_quality_baseline_distribution
+    soil_quality_cover_curve
+    soil_quality_world_lookup_and_wrap
+    soil_quality_growth_preserves_lifespan
+    soil_quality_regrowth_rate
+    soil_quality_generated_cover
+    coral_aquatic_site_rules
+    coral_mesh_recipe
+    coral_generation_accepts_shallow_sea_and_rejects_controls
+    coral_natural_seed_probe
     chunk_lookup_boundaries
     chunk_missing
     chunk_unregister_lifetime

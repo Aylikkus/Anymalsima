@@ -587,7 +587,11 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   materials as described in [the tree lifecycle handoff](tree-lifecycle.md#3-show-inner-wood-on-cut-faces).
   Earlier geometry versions stay frozen.
 - `TreeInstance::growthAge`: growth stops at the end of the lifespan, or at
-  a root cut of a species that does not resprout (`skeleton->dead`).
+  a root cut of a species that does not resprout (`skeleton->dead`). The
+  anchor column's soil quality multiplies this growth age (1.0 through 50,
+  linear to 1.5 at 100); saved cut ages are growth ages and convert back
+  with the same rate. Birth days, lifespan values and dates stay
+  chronological, and rate-1 legacy trees and cuts replay unchanged.
 - `world/trees/tree_simulation.{hpp,cpp}` (`TreeSimulation`, in `GameplayState`):
   - Growth sweep: chunks of the built tree columns in turn (4 per frame);
     a chunk whose stamp is older than today gets `treeWoodChanges` through

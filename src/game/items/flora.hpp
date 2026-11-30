@@ -76,6 +76,17 @@ struct FloraSoilRule {
     ValueRange water_retention{0, 1};
 };
 
+enum class FloraWaterKind : uint8_t { Any, Sea, Freshwater };
+
+// Extra habitat constraints for plants that live in water. `underwater`
+// keeps its historical permissive meaning; these fields let a species
+// require submersion, a particular kind of water and a depth band.
+struct FloraWaterRules {
+    bool required = false;
+    FloraWaterKind kind = FloraWaterKind::Any;
+    ValueRange depth_tiles{0, 256};
+};
+
 struct FloraRules {
     FloraSoilRule soils;
     std::vector<std::string> ground_cover_required;
@@ -85,6 +96,10 @@ struct FloraRules {
     std::vector<VegetationType> vegetation;
     float max_slope = 1;
     bool underwater = false;
+    FloraWaterRules water;
+    // "soil" (default), "rock" or "any". Coral can settle on shelf rock or
+    // sediment; terrestrial species keep the soil gate.
+    bool allowRock = false;
     ValueRange density_per_100m2{1};
     int cluster_scale_m = 0;  // 0: no clustering
     float cluster_threshold = 0;
@@ -220,8 +235,8 @@ inline void soilRule(const Json& j, FloraSoilRule& out) {
 inline void placement(const Json& p, FloraRules& r) {
     known(p, "placement",
           {"soils", "ground_cover", "climate", "max_slope", "underwater",
-           "density_per_100m2", "cluster", "companions", "priority",
-           "persistent_sites", "vegetation"});
+           "water", "support", "density_per_100m2", "cluster", "companions",
+           "priority", "persistent_sites", "vegetation"});
     if (p.contains("soils")) soilRule(p.at("soils"), r.soils);
     if (p.contains("ground_cover")) {
         const auto& g = p.at("ground_cover");
@@ -237,6 +252,33 @@ inline void placement(const Json& p, FloraRules& r) {
                      r.vegetation);
     r.max_slope = number(p, "max_slope", 1, 0, 64);
     r.underwater = boolean(p, "underwater", false);
+    if (p.contains("water")) {
+        const auto& w = p.at("water");
+        known(w, "water", {"required", "kind", "depth_tiles"});
+        const bool required = boolean(w, "required", true);
+        auto kind = FloraWaterKind::Any;
+        if (w.contains("kind"))
+            kind = keyword(
+                w.at("kind"), "kind",
+                std::array<std::pair<std::string_view, FloraWaterKind>, 3>{
+                    {{"any", FloraWaterKind::Any},
+                     {"sea", FloraWaterKind::Sea},
+                     {"freshwater", FloraWaterKind::Freshwater}}});
+        ValueRange depth{0, 256};
+        range(w, "depth_tiles", depth, 0, 256);
+        r.water = {required, kind, depth};
+    }
+    if (p.contains("support")) {
+        const auto support = p.at("support");
+        if (!support.is_string()) fail("support", "expected soil, rock or any");
+        const auto text = support.get<std::string>();
+        if (text == "rock")
+            r.allowRock = true;
+        else if (text == "any")
+            r.allowRock = true;
+        else if (text != "soil")
+            fail("support", "expected soil, rock or any");
+    }
     range(p, "density_per_100m2", r.density_per_100m2, 0, 10000);
     if (p.contains("cluster")) {
         const auto& c = p.at("cluster");

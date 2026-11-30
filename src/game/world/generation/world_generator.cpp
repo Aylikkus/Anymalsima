@@ -1204,9 +1204,11 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // --- CORAL REEF ---
-            if (is_water(r) && r.temperature_c > 20 &&
-                r.height > 0.45f &&  // мелководье
-                r.height < 0.5f && n > 0.5f) {
+            // Candidate shelves lie on either side of the warped macro coast;
+            // final sea connectivity, temperature and depth are decided per
+            // column during flora placement.
+            if (r.temperature_c > 20 &&
+                (is_water(r) || r.water_distance <= 1)) {
                 r.addFeature(FeatureMask::CORAL_REEF);
             }
 

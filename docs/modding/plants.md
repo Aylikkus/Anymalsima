@@ -72,9 +72,10 @@ out match everything.
 
 A region gets one ground cover, chosen from the covers whose soil, climate
 and vegetation rules match it (highest `priority` wins). Cover grows on the
-top **topsoil** tile of dry land. Its **density** (0 to 1) varies with noise
-and drops on slopes; it fades smoothly between tiles and decides how much of
-the overlay texture shows.
+top **topsoil** tile of dry land. From generator 33 its **density** (0 to 1)
+is the column's soil quality (0 to 100): below 50 it rises linearly to full
+cover, above 50 it stays full. Slopes still thin it, and climate still picks
+the tint. Older worlds keep the noise-described density below.
 
 ```jsonc
 {
@@ -106,14 +107,16 @@ the overlay texture shows.
 | `soils.fertility`, `soils.water_retention` | `[0, 1]` | ranges of the topsoil's properties |
 | `placement` | required | climate rules (above) |
 | `vegetation` | any but `None` | region vegetation types |
-| `density_noise.scale_m` | 24 | size of dense and sparse patches, in metres |
-| `density_noise.threshold` | 0.35 | noise below this is bare ground (0 = almost never bare) |
-| `density_noise.contrast` | 1.5 | how fast density reaches full above the threshold |
+| `density_noise.scale_m` | 24 | legacy (pre-33) worlds only: size of dense and sparse patches, in metres |
+| `density_noise.threshold` | 0.35 | legacy worlds only: noise below this is bare ground (0 = almost never bare) |
+| `density_noise.contrast` | 1.5 | legacy worlds only: how fast density reaches full above the threshold |
 | `max_slope` | 0.8 | slope (metres per metre) at which density reaches 0 |
 | `tint_gradient` | greens | colour by local climate: humid/dry × warm/cold, blended; `temperature_c` is the cold-to-warm span |
 
 Dense meadows: `threshold` near 0 and `contrast` 3 or more. Patchy steppe:
-`threshold` 0.2 to 0.4.
+`threshold` 0.2 to 0.4. These three fields are kept for worlds whose saved
+generator predates soil quality; new worlds ignore them for density and use
+the shared 0–15 quality target instead.
 
 **Overlay material** (in `assets/data/materials/`, e.g. a new
 `materials/mymod_covers.json`):
@@ -263,13 +266,15 @@ plants and trees require full-height landings.
 
 | Field | Default | Meaning |
 | --- | --- | --- |
-| `soils.names`, `soils.fertility`, `soils.water_retention` | any | as for ground covers; plants always need soil (never bare rock) |
+| `soils.names`, `soils.fertility`, `soils.water_retention` | any | as for ground covers; by default plants need soil (never bare rock) |
+| `support` | `"soil"` | `"soil"`, `"rock"` or `"any"`; `"rock"`/`"any"` let a species settle on bare shelf or mountain rock too |
 | `ground_cover.required` | none | the tile must have one of these covers, with some density |
 | `ground_cover.forbidden` | none | the tile must not have these covers |
 | `climate` | required | at least one climate rule |
 | `vegetation` | any | list of region vegetation types the plant grows in (for example `["Forest", "Rainforest"]` for a forest-floor fern) |
 | `max_slope` | 1 | steepest ground, metres per metre (0.6 is already a steep hill) |
 | `underwater` | false | allow ground below sea level |
+| `water` | none | aquatic habitat: `required` (default true when present), `kind` (`any`, `sea`, `freshwater`) and `depth_tiles` range above the supporting bed. The whole mature plant must fit below the waterline. |
 | `density_per_100m2` | 1 | plants per 100 m² where everything allows them |
 | `cluster.scale_m`, `cluster.threshold` | none | grow in patches of about this size; a higher threshold (0 to 1) means fewer, smaller patches |
 | `companions` | none | small species that may grow around this one: `species`, `radius_m`, `chance` (large plants only) |
@@ -278,6 +283,25 @@ plants and trees require full-height landings.
 
 Realistic densities: grass tufts 30 to 90, flowers 3 to 15, ferns 1 to 5,
 bushes 0.5 to 2 per 100 m².
+
+#### Aquatic plants
+
+An aquatic species sets `"underwater": true` and a `water` block. For
+example, coral uses warm, salt water one to six tiles deep above its bed and
+accepts rock or sediment:
+
+```json
+"placement": {
+    "climate": [{"temperature_range_c": [20, 60], "allow_underwater": true}],
+    "underwater": true,
+    "water": {"required": true, "kind": "sea", "depth_tiles": [1, 6]},
+    "support": "any"
+}
+```
+
+Rivers (`kind: "freshwater"`), lakes, deep water, ice and dry beaches then
+reject the species. A drained, filled or frozen site invalidates a planted
+colony; its anchors are re-checked when a chunk loads.
 
 #### Rare plants
 
@@ -328,6 +352,11 @@ Time is measured in game days (72 real minutes each at normal speed).
 | `spread.stage` | the stage at whose end seeds drop (default: `fruiting`, else `flowering`, else the last growing stage; never `withering`) |
 | `regrow_after_harvest_days` | after a harvest the plant regrows its flowers or fruit this many days later; without it, harvesting removes the plant |
 | `season_mask` | reserved for seasons; only `null` is accepted |
+
+The column's soil quality (0–100) speeds up the juvenile stages and regrowth
+without changing the species' lifespan: normal through 50, then linearly up
+to 1.5× at 100. A mature plant therefore looks the same on quality 50 and 100;
+it simply reaches maturity and regrows its harvest sooner.
 
 #### How populations live on
 

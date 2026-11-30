@@ -5,10 +5,10 @@
 #include <stdexcept>
 #include <unordered_map>
 
-#include "world/hydrology/generated_hydrology.hpp"
-#include "world/generation/ground_cover_generator.hpp"
 #include "items/rock.hpp"
 #include "items/soil.hpp"
+#include "world/generation/ground_cover_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 namespace {
@@ -372,6 +372,8 @@ TreeInstancePtr RegionGenerator::build(const TreeSpeciesRule& r, int64_t x,
     tree->species = r.id;
     tree->seed = hash ^ in.seed;
     tree->anchor = {int(wrapX(x)), anchorY, int(z)};
+    tree->soilQuality = uint8_t(
+        std::clamp(in.terrain->soilQuality(int64_t(x), int64_t(z)), 0, 100));
     const auto& growth = r.species.growth;
     const double u = double(hash & 0xFFFF) / 65535.0;
     if (r.landmark) {
@@ -570,6 +572,7 @@ std::vector<TreeBillboard> regionBillboards(RegionTreesInput input) {
         b.birthDay = tree->birthDay;
         b.hash = tree->seed * 0x9e3779b9u;
         b.species = tree->species;
+        b.soilQuality = tree->soilQuality;
         out.push_back(b);
     }
     std::sort(out.begin(), out.end(),
@@ -587,7 +590,10 @@ TreeSet generateRegionTrees(const RegionTreesInput& input) {
                 record.anchor.x / RegionTiles != int(input.region.x) ||
                 record.anchor.z / RegionTiles != int(input.region.y))
                 continue;
-            if (auto tree = buildPlantedTree(*input.table, record))
+            if (auto tree =
+                    buildPlantedTree(*input.table, record,
+                                     input.terrain->soilQuality(
+                                         record.anchor.x, record.anchor.z)))
                 out.push_back(std::move(tree));
         }
         std::sort(out.begin(), out.end(),
@@ -634,7 +640,7 @@ uint64_t plantedTreeKey(TreeAnchor anchor) {
 }
 
 TreeInstancePtr buildPlantedTree(const TreeSpeciesTable& table,
-                                 const TreeRecord& record) {
+                                 const TreeRecord& record, int soilQuality) {
     const auto* rule = table.find(record.species);
     if (!rule) return nullptr;
     auto tree = std::make_shared<TreeInstance>();
@@ -643,6 +649,7 @@ TreeInstancePtr buildPlantedTree(const TreeSpeciesTable& table,
     tree->seed = record.seed;
     tree->anchor = record.anchor;
     tree->birthDay = record.birthDay;
+    tree->soilQuality = uint8_t(std::clamp(soilQuality, 0, 100));
     TreeSkeletonInput input;
     input.seed = record.seed;
     input.headroom = record.headroom;
@@ -733,8 +740,7 @@ TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,
         // stamp day began are skipped; clearing a cut again is harmless
         // (only wood the tree no longer has goes).
         for (size_t i = 0; i < tree.cuts.size(); ++i) {
-            if (double(tree.birthDay) + tree.cuts[i].age < since - 0.1)
-                continue;
+            if (tree.dayForGrowthAge(tree.cuts[i].age) < since - 0.1) continue;
             markTreeWood(k, entry.anchor, part, ageNow, cut, {uint16_t(i + 1)});
             for (int y = part.y0; y < part.y1; ++y)
                 for (int z = part.z0; z < part.z1; ++z)

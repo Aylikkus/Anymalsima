@@ -337,7 +337,8 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
         const double shiftZ = z0 - r.region.y * tiles;
         for (size_t i = 0; i < count; ++i) {
             const auto& b = (*r.set)[i];
-            const double age = today - b.birthDay;
+            const double age =
+                (today - b.birthDay) * soil_quality::growthRate(b.soilQuality);
             if (age <= 0 || age >= b.lifespan) continue;
             const double x = std::clamp(age / b.maturity, 0.0, 1.0);
             const float g = float(1 - std::pow(1 - x, double(b.curve)));
@@ -532,7 +533,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     for (const auto& [key, draw] : trees) {
         const auto& tree = *draw.tree;
         const auto& k = *tree.skeleton;
-        const float age = tree.age(today);
+        const float age = tree.growthAge(today);
         if (age <= 0) continue;
         const double x = ex + wrap.deltaX(tree.anchor.x + 0.5, ex);
         const double shift = x - (tree.anchor.x + 0.5);

@@ -59,7 +59,12 @@ struct WorldMeta : ISerializable {
     // tapering volcano cone with a summit bowl, lava vent and thermal vent
     // block. Older saves keep their generated surface and water.
     static constexpr int VolcanoVersion = 32;
-    static constexpr int GeneratorVersion = VolcanoVersion;
+    // 33 makes soil quality a per-column field: cover density comes from the
+    // quality curve, growth toward maturity and regrowth use its rate, and
+    // warm coastal shelves grow reefs. Older saves keep their generated
+    // cover, growth and plant candidates.
+    static constexpr int SoilQualityVersion = 33;
+    static constexpr int GeneratorVersion = SoilQualityVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

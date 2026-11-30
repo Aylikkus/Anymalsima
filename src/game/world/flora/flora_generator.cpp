@@ -7,6 +7,8 @@
 #include "items/block.hpp"
 #include "items/ground_cover.hpp"
 #include "world/generation/ground_cover_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/world_meta.hpp"
 
 namespace {
 
@@ -56,6 +58,8 @@ void floraPlacementRule(const FloraRules& p, const IAssets& assets,
     r.clusterThreshold = p.cluster_threshold;
     r.maxSlope = p.max_slope;
     r.underwater = p.underwater;
+    r.water = p.water;
+    r.allowRock = p.allowRock;
     for (const auto& name : p.ground_cover_required)
         if (const int id = coverId(name); id > 0) r.coverRequired.set(id);
     for (const auto& name : p.ground_cover_forbidden)
@@ -109,6 +113,11 @@ FloraSpeciesTable::FloraSpeciesTable(const IAssets& assets) {
         }
         r.spacing = f.footprint.min_spacing_m;
         floraPlacementRule(p, assets, r);
+        // Saltwater and freshwater placement needs final-water habitat
+        // checks, shipped with the soil-quality generator. Older worlds keep
+        // their generated plant candidates.
+        if (r.water.required)
+            r.minimumGeneratorVersion = WorldMeta::SoilQualityVersion;
         // Cells hold about one plant at the highest density; large plants
         // get at least their footprint plus clearance.
         // Rare species get cells as large as their density asks (about
@@ -225,6 +234,9 @@ struct Env {
     uint8_t cover = 0, coverDensity = 0;
     uint8_t soil = 0;
     bool topsoil = false;
+    bool sea = false;
+    bool frozen = false;
+    int waterDepth = 0;
     TileShape shape{};
     const Region* region = nullptr;
 };
@@ -288,22 +300,33 @@ const Env& Generator::env(int64_t x, int64_t z) {
         // values are sampled (TerrainSampler::columns uses these calls).
         const int64_t lx = cx - originX, lz = z - originZ;
         SoilColumn soil;
+        WaterSurface water;
+        bool frozen = false;
         if (in.columns && lx >= 0 && lx < Chunk::SIZE_X && lz >= 0 &&
             lz < Chunk::SIZE_Z) {
             const auto& c = in.columns->columns[lz * Chunk::SIZE_X + lx];
             e.surfaceY = c.surface_y;
-            e.submerged = c.water.wet();
             e.slope = c.slope;
             e.shape = c.groundShape;
             soil = c.soil;
+            water = c.water;
+            frozen = c.iceDepth > 0;
         } else {
             const auto t = sampler.sample(cx, z);
             e.surfaceY = t.surface_y;
-            e.submerged = sampler.water(cx, z, t.surface_y).wet();
+            water = sampler.water(cx, z, t.surface_y);
             e.slope = t.slope;
             e.shape = sampler.surfaceShape(cx, z);
             soil = sampler.soil(cx, z, t);
+            const bool sea = water.wet() && !water.reach &&
+                             water.body <= GeneratedHydrology::Sea;
+            if (water.wet()) frozen = sampler.featureIceDepth(cx, z, sea) > 0;
         }
+        e.submerged = water.wet();
+        e.sea = water.wet() && !water.reach &&
+                water.body <= GeneratedHydrology::Sea;
+        e.frozen = frozen;
+        e.waterDepth = water.wet() ? std::max(0, water.depth(e.surfaceY)) : 0;
         e.cover = soil.cover;
         e.coverDensity = soil.coverDensity;
         if (soil.count > 0) {
@@ -323,7 +346,8 @@ bool Generator::suits(const FloraSpeciesRule& r, const Env& e) const {
     if (!e.valid) return false;
     return floraSuits(rules, r,
                       {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil,
-                       e.topsoil, e.region, e.submerged});
+                       e.topsoil, e.region, e.submerged, e.sea, e.frozen,
+                       e.waterDepth, in.terrain->generatorVersion});
 }
 
 bool Generator::suits(const Candidate& c) {
@@ -445,8 +469,18 @@ void Generator::add(FloraLayer& out, const FloraSpeciesRule& r, double x,
                                         (lz16 % 16 + .5f) / 16))
                     return;
                 for (int h = 1; h <= r.heightTiles && ly + h < Chunk::SIZE_Y;
-                     ++h)
-                    if (!in.tiles->tiles[tz][ly + h][tx].isAir()) return;
+                     ++h) {
+                    const auto& above = in.tiles->tiles[tz][ly + h][tx];
+                    if (r.water.required) {
+                        if (above.isSolid() ||
+                            above.liquid != LiquidType::Water)
+                            return;
+                    } else if (r.underwater) {
+                        if (!above.isAir() && !above.isLiquid()) return;
+                    } else if (!above.isAir()) {
+                        return;
+                    }
+                }
             }
     }
     FloraInstance p;
@@ -556,20 +590,33 @@ double floraClusterMask(const FloraSpeciesRule& r, uint32_t worldSeed, double x,
 
 bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
                 const FloraSite& e) {
-    if (!e.soil || !e.region) return false;
-    if (e.submerged && !r.underwater) return false;
+    if (!e.region) return false;
+    if (e.generatorVersion < r.minimumGeneratorVersion) return false;
+    if (!e.soil && !r.allowRock) return false;
+    if (e.submerged && !r.underwater && !r.water.required) return false;
+    if (r.water.required) {
+        if (!e.submerged || e.frozen) return false;
+        if (r.water.kind == FloraWaterKind::Sea && !e.sea) return false;
+        if (r.water.kind == FloraWaterKind::Freshwater && e.sea) return false;
+        if (!r.water.depth_tiles.contains(float(e.waterDepth))) return false;
+        // The whole colony must stay below the actual waterline.
+        if (e.waterDepth < r.heightTiles) return false;
+    }
     if (e.slope > r.maxSlope) return false;
     if (r.coverForbidden.test(e.cover)) return false;
     if (r.coverRequired.any() &&
         (!r.coverRequired.test(e.cover) || e.coverDensity < 3))
         return false;
-    if (r.soilAllowed.any() && !r.soilAllowed.test(e.soil)) return false;
-    if (e.soil > table.soils().size()) return false;
-    const auto& soil = table.soils()[e.soil - 1];
-    const auto& properties = e.topsoil ? soil.topsoil : soil.base;
-    if (!r.fertility.contains(properties.fertility) ||
-        !r.retention.contains(properties.water_retention))
+    if (r.soilAllowed.any() && (!e.soil || !r.soilAllowed.test(e.soil)))
         return false;
+    if (e.soil) {
+        if (e.soil > table.soils().size()) return false;
+        const auto& soil = table.soils()[e.soil - 1];
+        const auto& properties = e.topsoil ? soil.topsoil : soil.base;
+        if (!r.fertility.contains(properties.fertility) ||
+            !r.retention.contains(properties.water_retention))
+            return false;
+    }
     if (!r.vegetation.empty() &&
         std::find(r.vegetation.begin(), r.vegetation.end(),
                   e.region->vegetation) == r.vegetation.end())

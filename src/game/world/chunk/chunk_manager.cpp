@@ -8,6 +8,7 @@
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/ground_cover_climate.hpp"
+#include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/chunk_codec.hpp"
@@ -858,6 +859,80 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
         if (profile.unitsAt(head) == 0) surface = {};
     }
     return std::pair{column->surface_y, surface};
+}
+
+std::optional<std::pair<int, WaterSurface>> ChunkManager::waterSurfaceAt(
+    int x, int z) {
+    x = int(wrap().wrapTile(x));
+    z = canonicalTileZ(z);
+    if (x < 0 || z < 0) return std::nullopt;
+    const auto* column = waterColumnAt({x, 0, z});
+    if (!column) return std::nullopt;
+    auto surface = column->water;
+    if (reservoirs())
+        surface = reservoirs()->snapshot()->project(
+            terrainWorld.hydrology.get(), x, z, column->surface_y, surface);
+    return std::pair{column->surface_y, surface};
+}
+
+bool ChunkManager::usesSoilQuality() const {
+    return terrainWorld.generatorVersion >= WorldMeta::SoilQualityVersion;
+}
+
+GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
+                                                uint8_t soilId) {
+    if (terrainWorld.regions.empty() || !soilAssets ||
+        !soilAssets->hasStorage<GroundCover>())
+        return {};
+    const auto w = wrap();
+    const int64_t wx = w.enabled() ? w.wrapTile(x) : x;
+    int64_t wz = z;
+    if (w.wrapsZ()) {
+        wz = w.wrapTileZ(z);
+    } else if (terrainWorld.height > 0) {
+        wz = std::clamp<int64_t>(
+            z, 0, int64_t(terrainWorld.height) * WorldWrap::RegionSize - 1);
+    }
+    const Vec2u rc{unsigned(wx / TerrainTuning::RegionX),
+                   unsigned(wz / TerrainTuning::RegionZ)};
+    const auto& terrain = terrainNeighborhood(rc);
+    const auto& region = terrain.at(rc.x, rc.y);
+    if (!soilId || soilId == region.soil.soil_id) return region.cover;
+    // A replaced substrate chooses its own cover from the region's climate
+    // and vegetation, while the quality comes from the column.
+    return GroundCoverGenerator::select(region.region, soilId, *soilAssets,
+                                        terrainWorld.genSettings.feature_seed);
+}
+
+bool ChunkManager::floraHabitatValid(const ChunkCoord& coord,
+                                     const FloraInstance& plant,
+                                     const FloraSpeciesRule& rule) {
+    if (!rule.water.required) return true;
+    const int x = int(coord.x) * Chunk::SIZE_X + plant.tileX();
+    const int y = int(coord.y) * Chunk::SIZE_Y + plant.y;
+    const int z = int(coord.z) * Chunk::SIZE_Z + plant.tileZ();
+    const auto water = waterSurfaceAt(x, z);
+    if (!water) return true;  // not resolvable yet; rechecked on load
+    const auto [ground, surface] = *water;
+    (void)ground;
+    if (!surface.wet() || surface.reach ||
+        surface.body > GeneratedHydrology::Sea)
+        return false;
+    const int depth = surface.depth(y);
+    if (depth < rule.heightTiles ||
+        !rule.water.depth_tiles.contains(float(depth)))
+        return false;
+    // The actual waterline, including a partial top fill, must cover the
+    // whole colony.
+    if (double(y) + rule.heightTiles > surface.height() + 1e-6) return false;
+    // Drained, filled or frozen cells in the loaded slab invalidate the
+    // habitat even when the generated water baseline still says wet. Check
+    // the whole colony, not just the cell above the anchor.
+    for (int h = 1; h <= rule.heightTiles; ++h)
+        if (const Tile* above = tileAt(x, y + h, z))
+            if (above->isSolid() || above->liquid != LiquidType::Water)
+                return false;
+    return true;
 }
 
 void ChunkManager::setEnvironment(std::shared_ptr<const EnvironmentMap> value) {

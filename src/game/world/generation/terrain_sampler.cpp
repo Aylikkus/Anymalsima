@@ -102,6 +102,7 @@ TerrainNeighborhood TerrainNeighborhood::assemble(const World& world,
     result.width = world.width;
     result.height = world.height;
     result.generatorVersion = world.generatorVersion;
+    result.worldSeed = world.genSettings.seed;
     result.height_seed = world.genSettings.height_seed;
     result.feature_seed = world.genSettings.feature_seed;
     result.hydrology = world.hydrology;
@@ -832,15 +833,18 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
         const float grave = data.iceGraveWeight(double(x), double(z));
         if (grave < 1.f) {
             result.cover = selected->cover.cover_id;
-            // Vegetation on the lower volcano apron tolerates the steeper
-            // foot slopes of a stratovolcano instead of thinning to nothing
-            // at the generic cover slope limit.
             const double coverSlope = volcano.present && !volcano.crater
                                           ? std::min(terrain.slope, 1.0)
                                           : terrain.slope;
-            const float density = float(GroundCoverGenerator::density(
-                selected->cover, x, z, coverSlope, data.periodX(),
-                data.wrapsZ() ? data.periodZ() : 0));
+            const int quality =
+                data.usesSoilQuality() ? data.soilQuality(x, z) : 50;
+            const float density =
+                data.usesSoilQuality()
+                    ? float(GroundCoverGenerator::densityFromQuality(
+                          selected->cover, quality, coverSlope))
+                    : float(GroundCoverGenerator::density(
+                          selected->cover, x, z, coverSlope, data.periodX(),
+                          data.wrapsZ() ? data.periodZ() : 0));
             result.coverDensity = uint8_t(std::lround(density * (1.f - grave)));
             if (!result.coverDensity) result.cover = 0;
         }

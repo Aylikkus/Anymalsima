@@ -2,13 +2,14 @@
 
 #include <array>
 #include <climits>
+#include <cmath>
 #include <cstdint>
 #include <memory>
 #include <vector>
 
+#include "items/flora.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/chunk/chunk_coord.hpp"
-#include "items/flora.hpp"
 #include "world/generation/soil_generator.hpp"
 
 // One plant (docs/handoff/flora.md, section 4). Plants are not blocks: they
@@ -136,6 +137,38 @@ inline FloraStageState at(const Flora& f, uint16_t seed, double age) {
         t -= days[s];
     }
     return {FloraStage::Mature, 0, true};
+}
+
+// Age when the plant first reaches the start of its Mature stage, in growth
+// days. Annuals have a juvenile phase too; their cycle starts at birth.
+inline double maturityAge(const Flora& f, uint16_t seed) {
+    const auto days = durations(f, seed);
+    double total = 0;
+    for (int s = 0; s < int(FloraStage::Mature); ++s) total += days[s];
+    return total;
+}
+
+// Growth progress at chronological `age` days for a soil rate. The rate
+// compresses the juvenile phase; from maturity on, stages advance one game
+// day per day. This keeps chronological lifespans, saved birth days, season
+// dates and elder immortality unchanged while better soil matures sooner.
+inline double effectiveAge(const Flora& f, uint16_t seed, double age,
+                           double rate) {
+    if (age <= 0 || rate <= 1 || !std::isfinite(rate)) return age;
+    const double mature = maturityAge(f, seed);
+    if (mature <= 0) return age;
+    const double realMaturity = mature / rate;
+    return age <= realMaturity ? age * rate : mature + (age - realMaturity);
+}
+
+// The chronological day at which a growth progress is reached.
+inline double chronologicalAge(const Flora& f, uint16_t seed, double progress,
+                               double rate) {
+    if (progress <= 0 || rate <= 1 || !std::isfinite(rate)) return progress;
+    const double mature = maturityAge(f, seed);
+    if (mature <= 0) return progress;
+    return progress <= mature ? progress / rate
+                              : mature / rate + (progress - mature);
 }
 
 // Days in one seeding cycle: an annual's whole life, a perennial's

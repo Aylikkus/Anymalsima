@@ -152,6 +152,11 @@ around. Massive trees are placed from a world-wide list and may extend up to
 | `lifespan_days` | 36500 | game days until a mortal tree dies. Must be at least `maturity_days`. Massive species are immortal. |
 | `curve` | 2 | growth shape: size fraction `1 - (1 - age/maturity)^curve`; higher grows fast while young and slows toward maturity |
 
+The anchor column's soil quality (0–100) accelerates growth toward maturity
+and regrowth: normal through 50, then linearly to 1.5× at 100. It does not
+change `maturity_days`, `lifespan_days` or the dates saved for cuts; a tree
+simply reaches the same size sooner on better soil.
+
 A game day is 72 real minutes, so growth is compressed by class: small trees
 mature in about a game year, medium ones in a few years, large ones in tens
 of years and massive ones in centuries (they are effectively ancient).

@@ -4,6 +4,8 @@
 #include <cmath>
 
 #include "core/profiling.hpp"
+#include "world/generation/ground_cover_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/sky/sky_height_map.hpp"
 
 namespace {
@@ -48,12 +50,13 @@ void forPlantsNear(const ChunkManager& chunks, int64_t x, int y, int64_t z,
 }  // namespace
 
 bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
-                  double today) {
+                  double today, const FloraGrowthRateAt& rateAt) {
     const auto before = layer.instances.size();
     bool changed = false;
     std::erase_if(layer.instances, [&](const FloraInstance& p) {
         if (!p.species || p.species > species.items.size()) return false;
         const auto& f = species.get(p.species);
+        // Lifespans stay chronological; quality only accelerates growth.
         return today - p.birthDay >= flora_growth::deathAge(f, p.seed);
     });
     changed = layer.instances.size() != before;
@@ -64,7 +67,8 @@ bool advanceFlora(FloraLayer& layer, const DataStorage<Flora>& species,
             f.growth.regrow_after_harvest_days) {
             const double regrow = f.growth.regrow_after_harvest_days->sample(
                 flora_growth::unit(p.seed, 41));
-            if (today >= p.harvestDay + regrow) {
+            const double rate = rateAt ? std::max(1.0, rateAt(p)) : 1.0;
+            if (today >= p.harvestDay + regrow / rate) {
                 p.flags &= uint8_t(~FloraInstance::Harvested);
                 changed = true;
             }
@@ -110,6 +114,13 @@ FloraSimulation::~FloraSimulation() {
     if (editor) editor->blockChanged.disconnect(editConnection);
 }
 
+double FloraSimulation::growthRateAt(const ChunkCoord& coord,
+                                     const FloraInstance& plant) const {
+    const int64_t x = int64_t(coord.x) * Chunk::SIZE_X + plant.tileX();
+    const int64_t z = int64_t(coord.z) * Chunk::SIZE_Z + plant.tileZ();
+    return world.growthRateAt(x, z);
+}
+
 void FloraSimulation::watch(WorldEditor& value) {
     if (editor) editor->blockChanged.disconnect(editConnection);
     editor = &value;
@@ -149,7 +160,8 @@ void FloraSimulation::update(double today) {
         }
         const auto unsupported = [&](const FloraInstance& plant) {
             const auto* rule = chunks.floraSpecies().find(plant.species);
-            return rule && !chunks.floraAnchorHeight(coord, plant, *rule);
+            return rule && (!chunks.floraAnchorHeight(coord, plant, *rule) ||
+                            !chunks.floraHabitatValid(coord, plant, *rule));
         };
         if (std::any_of(layer->instances.begin(), layer->instances.end(),
                         unsupported)) {
@@ -200,7 +212,9 @@ void FloraSimulation::resolve(const ChunkCoord& coord, double today) {
     }
     std::unordered_map<ChunkCoord, FloraLayer> changed;
     auto& layer = changed.emplace(coord, *live).first->second;
-    bool modified = advanceFlora(layer, assets.getStorage<Flora>(), today);
+    bool modified = advanceFlora(
+        layer, assets.getStorage<Flora>(), today,
+        [&](const FloraInstance& p) { return growthRateAt(coord, p); });
     const double since = live->resolvedDay;
     // Seeds come from the plants alive before this resolve (plants that died
     // since still seeded while they lived).
@@ -226,7 +240,9 @@ void FloraSimulation::regenerate(const ChunkCoord& coord, double today) {
     if (layer.empty() && live && !chunks.generatedColumns(coord.x, coord.z)) {
         // Without generation inputs, replay as far as allowed instead.
         FloraLayer advanced = *live;
-        advanceFlora(advanced, assets.getStorage<Flora>(), today);
+        advanceFlora(
+            advanced, assets.getStorage<Flora>(), today,
+            [&](const FloraInstance& p) { return growthRateAt(coord, p); });
         advanced.resolvedDay = day;
         chunks.setFlora(coord, std::make_shared<const FloraLayer>(advanced));
         return;
@@ -245,8 +261,11 @@ void FloraSimulation::regenerate(const ChunkCoord& coord, double today) {
         const int x = int(coord.x) * Chunk::SIZE_X + int(p.localX());
         const int y = int(coord.y) * Chunk::SIZE_Y + p.y + 1;
         const int z = int(coord.z) * Chunk::SIZE_Z + int(p.localZ());
-        if (sky.directSky(x, y, z).value_or(0) < 10) return true;
+        if ((!rule || !rule->water.required) &&
+            sky.directSky(x, y, z).value_or(0) < 10)
+            return true;
         if (rule && !chunks.floraAnchorHeight(coord, p, *rule)) return true;
+        if (rule && !chunks.floraHabitatValid(coord, p, *rule)) return true;
         if (!rule || !rule->large) return false;
         const auto v = floraVolume(p, coord, *rule);
         for (int dz = 0; dz < v.sizeZ; ++dz)
@@ -272,25 +291,38 @@ bool FloraSimulation::spread(
         const auto& g = f.growth;
         if (!rule || g.spread_chance_per_cycle <= 0 || g.spread_radius_m <= 0)
             continue;
+        const double rate = growthRateAt(coord, p);
         const double cycle = flora_growth::cycle(f, p.seed);
         if (cycle <= 0) continue;
-        // Seeds of cycle k drop at birth + juvenile + k * cycle + drop,
-        // while the plant lives.
-        const double first = p.birthDay + flora_growth::juvenile(f, p.seed) +
-                             flora_growth::seedDrop(f, p.seed);
+        // Seeds of cycle k drop at birth + progress(juvenile + drop) +
+        // k * cycle. The soil rate compresses the juvenile phase, so the
+        // first drop happens earlier while later cycles keep their length.
+        const double firstProgress = flora_growth::juvenile(f, p.seed) +
+                                     flora_growth::seedDrop(f, p.seed);
+        const double first = p.birthDay + flora_growth::chronologicalAge(
+                                              f, p.seed, firstProgress, rate);
         const double last =
             std::min(today, p.birthDay + flora_growth::deathAge(f, p.seed));
         if (last < first) continue;
-        const auto lastK = int64_t(std::floor((last - first) / cycle));
+        const double lastProgress =
+            flora_growth::effectiveAge(f, p.seed, last - p.birthDay, rate);
+        const double sinceProgress =
+            flora_growth::effectiveAge(f, p.seed, since - p.birthDay, rate);
+        const auto lastK =
+            int64_t(std::floor((lastProgress - firstProgress) / cycle));
         const auto firstK = std::max<int64_t>(
-            {0, int64_t(std::floor((since - first) / cycle)) + 1,
+            {0,
+             int64_t(std::floor((sinceProgress - firstProgress) / cycle)) + 1,
              lastK - MaxCyclesPerResolve + 1});
         const int anchorY = int(coord.y) * Chunk::SIZE_Y + p.y;
         for (int64_t k = firstK; k <= lastK; ++k) {
             if (flora_growth::unit(p.seed, int(100 + k)) >=
                 g.spread_chance_per_cycle)
                 continue;
-            const double dropDay = first + double(k) * cycle;
+            const double dropDay =
+                p.birthDay +
+                flora_growth::chronologicalAge(
+                    f, p.seed, firstProgress + double(k) * cycle, rate);
             const int seeds = g.spread_seeds.sampleInt(
                 flora_growth::unit(p.seed, int(150 + k)));
             for (int j = 0; j < seeds; ++j) {
@@ -442,7 +474,10 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     const int subX = int((x - std::floor(x)) * 16);
     const int subZ = int((z - std::floor(z)) * 16);
     const float anchorX = (subX + .5f) / 16, anchorZ = (subZ + .5f) / 16;
-    // The ground near the parent's height: solid with open air above.
+    // The ground near the parent's height: solid with the right space above.
+    // Aquatic species need water cells; terrestrial species need air.
+    const bool aquatic = rule.water.required;
+    const auto water = chunks.waterSurfaceAt(int(tx), int(tz));
     int anchorY = -1;
     Tile ground;
     const auto open = [&](int px, int y, int pz) {
@@ -454,11 +489,27 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
         }
         return column->opacityAt(y) == 0;
     };
+    const auto wetAbove = [&](int px, int y, int pz) {
+        const Tile* tile = chunks.tileAt(px, y, pz);
+        if (!tile) return false;
+        return !tile->isSolid() && tile->liquid == LiquidType::Water;
+    };
     for (int y = nearY + 3; y >= std::max(0, nearY - 3); --y) {
         const auto cell = chunks.solidCellAt({int(tx), y, int(tz)});
-        if (cell &&
-            floraCellSupportHeight(rule, cell->cell, anchorX, anchorZ) &&
-            open(int(tx), y + 1, int(tz))) {
+        if (!cell) continue;
+        if (!floraCellSupportHeight(rule, cell->cell, anchorX, anchorZ))
+            continue;
+        bool fits = false;
+        if (aquatic) {
+            const int depth =
+                water && water->second.wet() ? water->second.depth(y) : 0;
+            fits = depth >= rule.heightTiles &&
+                   rule.water.depth_tiles.contains(float(depth)) &&
+                   wetAbove(int(tx), y + 1, int(tz));
+        } else {
+            fits = open(int(tx), y + 1, int(tz));
+        }
+        if (fits) {
             anchorY = y;
             ground = cell->cell.base.tile;
             break;
@@ -466,18 +517,28 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     }
     if (anchorY < 0) return false;
     // Germination and catch-up use direct overhead light, including the
-    // attenuation of translucent roofs.
-    const auto direct = sky.directSky(tx, anchorY + 1, tz);
-    if (!direct) {
-        skyPending = true;
-        return false;
+    // attenuation of translucent roofs. Aquatic plants instead need open
+    // water, which their habitat rule checks.
+    if (!aquatic) {
+        const auto direct = sky.directSky(tx, anchorY + 1, tz);
+        if (!direct) {
+            skyPending = true;
+            return false;
+        }
+        if (*direct < 10) return false;
     }
-    if (*direct < 10) return false;
     FloraSite site;
     site.surfaceY = anchorY;
-    // The open-air test above covers new worlds. Preserve the historical
-    // elevation filter for spreading in saves with legacy generation.
-    site.submerged = !world.hydrology && WaterSurface::sea(anchorY).wet();
+    site.generatorVersion = world.generatorVersion;
+    if (water && water->second.wet()) {
+        site.submerged = water->second.depth(anchorY) > 0;
+        site.waterDepth = std::max(0, water->second.depth(anchorY));
+        site.sea = !water->second.reach &&
+                   water->second.body <= GeneratedHydrology::Sea;
+    } else {
+        // Preserve the historical elevation filter for legacy generation.
+        site.submerged = !world.hydrology && WaterSurface::sea(anchorY).wet();
+    }
     const auto [soil, topsoil] =
         chunks.floraSpecies().soilOfBlock(ground.block_id);
     site.soil = soil;
@@ -514,8 +575,13 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
                                                             anchorX, anchorZ))
                         return false;
                 }
-                for (int h = 1; h <= rule.heightTiles; ++h)
-                    if (!open(px, anchorY + h, pz)) return false;
+                for (int h = 1; h <= rule.heightTiles; ++h) {
+                    if (aquatic) {
+                        if (!wetAbove(px, anchorY + h, pz)) return false;
+                    } else if (!open(px, anchorY + h, pz)) {
+                        return false;
+                    }
+                }
             } else if (dx >= -1 && dx <= sizeX && dz >= -1 && dz <= sizeZ) {
                 // The ring right next to the footprint.
                 const Tile* beside = chunks.tileAt(px, anchorY + 1, pz);
@@ -661,8 +727,7 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
     if (!skyTile) return true;
     const auto since = coverSince.try_emplace(coord, today).first->second;
     const double elapsed = today - since;
-    if (elapsed < CoverAppearDays) return true;
-    const int levels = 1 + int((elapsed - CoverAppearDays) * CoverLevelsPerDay);
+    const bool qualityMode = chunks.usesSoilQuality();
     const auto& table = chunks.floraSpecies();
     // Cover needs open sky: the tile above, possibly in the chunk above.
     const Chunk* upper = chunks.getChunk({coord.x, coord.y + 1, coord.z});
@@ -672,13 +737,30 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
             for (int y = 0; y < Chunk::SIZE_Y; ++y)
                 for (int x = 0; x < Chunk::SIZE_X; ++x) {
                     Tile& tile = chunk.tiles[z][y][x];
-                    if (!tile.isSolid() ||
-                        !table.soilOfBlock(tile.block_id).second)
-                        continue;
+                    const auto [soilId, topsoil] =
+                        table.soilOfBlock(tile.block_id);
+                    if (!tile.isSolid() || !topsoil) continue;
+                    const int worldX = int(coord.x) * Chunk::SIZE_X + x;
+                    const int worldZ = int(coord.z) * Chunk::SIZE_Z + z;
                     const auto& column =
-                        columns->columns[z * Chunk::SIZE_X + x].soil;
-                    if (!column.cover || !column.coverDensity) continue;
-                    if (tile.cover && tile.cover != column.cover) continue;
+                        columns->columns[z * Chunk::SIZE_X + x];
+                    uint8_t cover = column.soil.cover;
+                    int target = column.soil.coverDensity;
+                    if (qualityMode) {
+                        // Evaluate the supporting soil that is there now,
+                        // including a replacement at another Y in the column.
+                        const auto profile =
+                            chunks.coverProfileAt(worldX, worldZ, soilId);
+                        if (!profile.cover_id) continue;
+                        cover = profile.cover_id;
+                        target = GroundCoverGenerator::densityFromQuality(
+                            profile, chunks.soilQualityAt(worldX, worldZ),
+                            column.slope);
+                    } else if (!cover || !target) {
+                        continue;
+                    }
+                    if (!cover || target <= 0) continue;
+                    if (tile.cover && tile.cover != cover) continue;
                     const Tile* above = y + 1 < Chunk::SIZE_Y
                                             ? &chunk.tiles[z][y + 1][x]
                                         : upper ? &upper->tiles[z][0][x]
@@ -687,18 +769,28 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     const int index = sky::Tile::index(x, z);
                     if (above && !above->isAir()) continue;
                     const int density = tile.cover ? tile.coverDensity() : 0;
-                    if (density >= column.coverDensity) continue;
+                    if (density >= target) continue;
+                    // Better soil also shortens the wait and thickens faster.
+                    const double rate =
+                        qualityMode ? chunks.growthRateAt(worldX, worldZ) : 1.0;
+                    const double effective = elapsed * rate;
+                    if (effective < CoverAppearDays) {
+                        pending = true;
+                        continue;
+                    }
+                    const int levels = 1 + int((effective - CoverAppearDays) *
+                                               CoverLevelsPerDay);
                     if (skyTile->direct(index, worldY) < 15) {
                         pending = true;
                         continue;
                     }
                     if (!above && skyTile->top(index) == worldY) continue;
-                    const int next = std::min<int>(column.coverDensity, levels);
+                    const int next = std::min(target, levels);
                     if (next > density) {
-                        tile.setCover(column.cover, uint8_t(next));
+                        tile.setCover(cover, uint8_t(next));
                         modified = true;
                     }
-                    if (next < column.coverDensity) pending = true;
+                    if (next < target) pending = true;
                 }
     });
     if (modified) chunks.markModified(coord);
@@ -721,7 +813,11 @@ std::vector<ForageYield> FloraSimulation::harvest(TilePos tile, double today) {
                 return;
             if (p.flags & FloraInstance::Harvested) return;
             const auto& f = species.get(p.species);
-            const auto state = flora_growth::at(f, p.seed, today - p.birthDay);
+            const auto rate = growthRateAt(coord, p);
+            const auto state =
+                flora_growth::at(f, p.seed,
+                                 flora_growth::effectiveAge(
+                                     f, p.seed, today - p.birthDay, rate));
             if (!state.alive) return;
             bool picked = false;
             for (size_t i = 0; i < f.forage.size(); ++i) {
@@ -761,14 +857,18 @@ std::vector<FloraSimulation::PlantInfo> FloraSimulation::plantsAt(
     const int64_t x = chunks.wrap().wrapTile(tile.x);
     forPlantsNear(
         chunks, x, tile.y, tile.z, {},
-        [&](const ChunkCoord&, size_t, const FloraInstance& p,
+        [&](const ChunkCoord& coord, size_t, const FloraInstance& p,
             const FloraSpeciesRule&, const FloraVolume& v) {
             if (!v.contains(x, tile.y, tile.z) &&
                 !v.supportedBy(x, tile.y, tile.z))
                 return;
             const auto& f = species.get(p.species);
+            const auto rate = growthRateAt(coord, p);
             out.push_back(
-                {&f, p, flora_growth::at(f, p.seed, today - p.birthDay)});
+                {&f, p,
+                 flora_growth::at(f, p.seed,
+                                  flora_growth::effectiveAge(
+                                      f, p.seed, today - p.birthDay, rate))});
         });
     return out;
 }

@@ -164,6 +164,8 @@
     "foliage.billboard_pine_normal": "assets/materials/foliage/billboard_pine_normal.png",
     "foliage.blade": "assets/materials/foliage/blade.png",
     "foliage.blade_normal": "assets/materials/foliage/blade_normal.png",
+    "foliage.coral": "assets/materials/foliage/coral.png",
+    "foliage.coral_normal": "assets/materials/foliage/coral_normal.png",
     "foliage.frond": "assets/materials/foliage/frond.png",
     "foliage.frond_normal": "assets/materials/foliage/frond_normal.png",
     "foliage.leaf_broad": "assets/materials/foliage/leaf_broad.png",

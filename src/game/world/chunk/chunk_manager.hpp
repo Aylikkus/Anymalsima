@@ -205,6 +205,26 @@ class ChunkManager {
     // Projected water at a loaded column. `ground` is the column's surface
     // tile. Missing columns return nullopt.
     std::optional<std::pair<int, WaterSurface>> projectedWaterAt(int x, int z);
+    // Generated + reservoir water of a registered column, without reading the
+    // live cell. Used by habitat checks that then look at the tiles.
+    std::optional<std::pair<int, WaterSurface>> waterSurfaceAt(int x, int z);
+    // Effective soil quality (0-100) and growth multiplier at a canonical or
+    // wrapped tile. Available even without a ready chunk.
+    int soilQualityAt(int64_t x, int64_t z) const {
+        return terrainWorld.soilQualityAt(x, z);
+    }
+    double growthRateAt(int64_t x, int64_t z) const {
+        return soil_quality::growthRate(soilQualityAt(x, z));
+    }
+    bool usesSoilQuality() const;
+    // Cover species the current supporting soil would use in its region,
+    // resolved from the same cover rules as generation.
+    GroundCoverProfile coverProfileAt(int64_t x, int64_t z, uint8_t soilId);
+    // Whether an existing plant still has the water habitat its species
+    // requires (submersion, sea/fresh kind and depth). Dry terrestrial plants
+    // pass. Unloaded water columns pass until they can be checked.
+    bool floraHabitatValid(const ChunkCoord& coord, const FloraInstance& plant,
+                           const FloraSpeciesRule& rule);
     // Environmental solids projected over the world (deposited snow). They
     // participate in meshing and queries but never in saves or edit history.
     void setEnvironment(std::shared_ptr<const EnvironmentMap> environment);

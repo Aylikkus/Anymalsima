@@ -111,7 +111,7 @@ Resolve overlap locally: dead core takes precedence, then burned scarcity, then 
 
 ## Progress: slices 1–2 (volcano)
 
-Status: slices 1 and 2 are implemented; slices 3–8 are untouched.
+Status: slices 1–4 are implemented; slices 5–8 are untouched.
 
 - `src/game/world/generation/landforms.{hpp,cpp}` derives landmark owners from
   the canonical region coordinate, the world feature seed and a family salt.
@@ -170,6 +170,41 @@ Status: slices 1 and 2 are implemented; slices 3–8 are untouched.
   unload. Generated lava and the vent block are treated as baseline terrain in
   `ChunkManager::isEdited` and `generatedTerrainBlock`.
 
+### Slices 3–4: soil quality and reefs
+
+- `WorldMeta::SoilQualityVersion` (33) gates the column-quality baseline and
+  reef placement. Worlds saved before 33 keep their generated cover density,
+  growth timing and plant candidates.
+- `world/generation/soil_quality.*` blends two periodic value-noise scales
+  (`43 m`, `109 m`, weights 0.62/0.38) around 0.5 and mirrors the distance to
+  the midpoint. The outer 0.30 tail rounds to 0 or 100; the rest map to
+  1–99, so endpoints are equal by construction and about 95% of columns sit
+  between them. `World::soilQualityAt` is the one lookup; it wraps both axes,
+  works for rock/air/unloaded columns and returns the neutral 50 before 33.
+- Eligible topsoil cover density is now `round(15 * min(q, 50) / 50)`,
+  reduced by the existing slope curve. 0 is bare, 25 is about half cover and
+  50–100 are indistinguishable in density and tint. Generated chunks, terrain
+  LOD cover texels and edit regrowth all use that target. Regrowth scans the
+  current supporting topsoil at any Y, not the original generated column.
+- Growth toward maturity and regrowth use `soil_quality::growthRate`: 1.0
+  through 50, linear to 1.5 at 100. Plant stages/harvest use the compressed
+  juvenile age; seed cycles convert progress back to chronological days;
+  tree wood, roots, crowns and billboards use `TreeInstance::growthAge`.
+  Death/lifespan timers, saved birth days and cut dates stay chronological.
+  Cut ages are stored in growth-age units and converted back with the
+  anchor's rate, so legacy records (rate 1) replay unchanged.
+- `FeatureMask::CORAL_REEF` is now a broad warm-coast candidate (water or a
+  region next to water) with no regional noise veto. `flora.coral` decides
+  from final water: salt water only, depth 1–6 tiles above the supporting
+  bed, temperature above 20 °C, not frozen, and the whole colony below the
+  waterline. Bare shelf rock or sediment is accepted through the new
+  `support` placement field; `water` adds required submersion, `sea` /
+  `freshwater` and a depth band. Live anchors are invalidated after draining,
+  filling or freezing, and regeneration uses the same checks.
+- The coral recipe is a cluster of small stems and cards using
+  `foliage.coral`/`foliage.coral_branch` with new coral albedo and normal
+  textures. It draws through shallow water through the ordinary flora path.
+
 ### Recorded fixtures
 
 - Synthetic control: regions `(2,2)` in a 5×5, 128-tile-per-region world,
@@ -182,6 +217,9 @@ Status: slices 1 and 2 are implemented; slices 3–8 are untouched.
 - Natural seed: `90` with `WorldGenSettings::fromSeed`, 6×6 regions and the
   shipped content set. Generator version 32 flagged one eligible volcano, with
   an active site in region `(0,2)` (centre tile about `(64,320)`).
+- Coral natural seed: the same seed and settings at generator version 33
+  flag two warm coastal regions; region `(0,2)` generates two coral colonies
+  in its 4×4 chunks. `coral_natural_seed_probe` checks this.
 - Automated cases: `game.world.volcano_shape_and_control`,
   `volcano_natural_seed_sites`, `volcano_wrapped_columns_match`,
   `volcano_version_gate_keeps_legacy_surface`,
@@ -189,6 +227,12 @@ Status: slices 1 and 2 are implemented; slices 3–8 are untouched.
   `volcano_lava_mesh_exposes_top_and_sides`,
   `volcano_vent_heat_is_local`,
   `volcano_vent_registers_and_removes_thermal_source`.
+- Slice 3–4 cases: `soil_quality_baseline_distribution`,
+  `soil_quality_cover_curve`, `soil_quality_world_lookup_and_wrap`,
+  `soil_quality_growth_preserves_lifespan`, `soil_quality_regrowth_rate`,
+  `coral_aquatic_site_rules`, `coral_mesh_recipe`,
+  `coral_generation_accepts_shallow_sea_and_rejects_controls`,
+  `coral_natural_seed_probe`.
 
 ### Still manual due to headless environment
 

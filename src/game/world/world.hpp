@@ -1,13 +1,15 @@
 #pragma once
 
+#include <algorithm>
 #include <memory>
 #include <vector>
 
 #include "core/assets_api.hpp"
 #include "core/geometry.hpp"
+#include "render/vertex.hpp"
 #include "world/enums.hpp"
 #include "world/generation/region.hpp"
-#include "render/vertex.hpp"
+#include "world/generation/soil_quality.hpp"
 #include "world/world_wrap.hpp"
 
 class GeneratedHydrology;
@@ -98,6 +100,26 @@ class World {
         if (width <= 0 || height <= 0) return WorldWrap{};
         const bool wrapZ = generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
         return WorldWrap::fromRegions(width, wrapZ ? height : 0);
+    }
+    // The one effective soil-quality lookup. Baseline-only columns need no
+    // save bytes; a future sparse override can be consulted here before the
+    // baseline is returned. (0-100)
+    int soilQualityAt(int64_t x, int64_t z) const {
+        const auto w = wrap();
+        const int64_t wx = w.enabled() ? w.wrapTile(x) : x;
+        int64_t wz = z;
+        if (w.wrapsZ()) {
+            wz = w.wrapTileZ(z);
+        } else if (height > 0) {
+            wz = std::clamp<int64_t>(
+                z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
+        }
+        return soil_quality::baseline(genSettings.seed, generatorVersion, wx,
+                                      wz, w.tiles, w.depth);
+    }
+    // Growth multiplier of the soil-rooted plant or tree at a column.
+    double growthRateAt(int64_t x, int64_t z) const {
+        return soil_quality::growthRate(soilQualityAt(x, z));
     }
 
     // Location& loadLocation(const RegionCoord& coord);

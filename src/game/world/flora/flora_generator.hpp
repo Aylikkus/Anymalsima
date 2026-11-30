@@ -33,6 +33,10 @@ struct FloraSpeciesRule {
     float clusterThreshold = 0;
     float maxSlope = 1;
     bool underwater = false;
+    FloraWaterRules water;
+    bool allowRock = false;
+    // Aquatic placement shipped with the soil-quality generator.
+    int minimumGeneratorVersion = 0;
     std::bitset<256> coverRequired, coverForbidden;
     std::bitset<256> soilAllowed;  // none set: any soil
     ValueRange fertility{0, 1}, retention{0, 1};
@@ -153,6 +157,11 @@ struct FloraSite {
     bool topsoil = false;
     const Region* region = nullptr;  // climate
     bool submerged = false;
+    // Water habitat, for aquatic placement rules.
+    bool sea = false;
+    bool frozen = false;
+    int waterDepth = 0;  // tiles of water above the supporting bed
+    int generatorVersion = 0;
 };
 // Whether a species grows on a site: soil, ground cover, slope, water and
 // climate rules. Shared by generation and spreading.
