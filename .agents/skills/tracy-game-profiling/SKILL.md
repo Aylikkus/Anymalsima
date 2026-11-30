@@ -1,9 +1,56 @@
 ---
 name: tracy-game-profiling
-description: 'Profile frame time, voxel generation, meshing, lighting, resource uploads, and worker scheduling with the vendored Tracy 0.15.0 integration.'
+description: 'Profile frame time, voxel generation, meshing, lighting, resource uploads, and worker scheduling with the vendored Tracy 0.15.0 integration, and analyse saved .tracy capture files headless with tracy-csvexport.'
 ---
 
 # Tracy Game Profiling
+
+Two jobs: instrument the game, and read a capture the user gives you.
+
+## Analysing a capture file
+
+A `.tracy` capture is analysed **without the GUI**, by exporting it with
+`tracy-csvexport` and querying the result. Follow
+[references/analyzing-captures.md](references/analyzing-captures.md); it holds
+the whole workflow, the zone map, how to read wall time versus CPU time, the
+bottleneck signatures and reference numbers, and the trap list for the CSV
+format. Scripts live beside this file:
+
+```sh
+S=.agents/skills/tracy-game-profiling/scripts
+python3 $S/tracy_extract.py capture.tracy --tools <bundle-dir> --out /tmp/cap.analysis
+python3 $S/tracy_report.py summary  --dir /tmp/cap.analysis
+python3 $S/tracy_report.py frames   --dir /tmp/cap.analysis
+python3 $S/tracy_report.py spikes   --dir /tmp/cap.analysis --limit 5
+python3 $S/tracy_report.py timeline --dir /tmp/cap.analysis 20
+python3 $S/tracy_report.py region   --dir /tmp/cap.analysis 150 230
+python3 $S/tracy_report.py window   --dir /tmp/cap.analysis 160.38 0.080
+python3 $S/tracy_report.py threads  --dir /tmp/cap.analysis 1
+python3 $S/tracy_report.py plots    --dir /tmp/cap.analysis "Chunks/Mesh queue"
+```
+
+`tracy-csvexport` ships in the official Tracy release bundle, not in this
+repository. **Ask the user for the path to an unpacked 0.15.0 bundle first**
+(matching `external/tracy-f2a4f25-0.15.0`, and matching the client that made the
+capture). Only if they have none, ask whether to download it, then use
+`--download` or fetch from
+<https://github.com/wolfpld/tracy/releases/tag/v0.15.0> (assets
+`linux-0.15.0.zip`, `macos-0.15.0.zip`, `windows-0.15.0.zip`, plus
+`tracy.pdf`). Never download silently.
+
+Absolute rules learned from real captures:
+
+- Zones measure **wall time**: a thread blocked on a mutex or on `bgfx::frame()`
+  reads as fully busy. Confirm blocking with a 1-thread versus N-thread
+  comparison of the same workload before calling it CPU-bound.
+- Reconstruct frame boundaries from a once-per-frame zone, and compare the
+  window with the work inside it. A huge "frame" with little work is an idle gap
+  (menu, minimised window), not a hitch.
+- Never quote a whole-capture average for this game. It has distinct regimes;
+  use `timeline` and `region` per zone of the world.
+- Iterate on a headless benchmark, not on captures. Add counters for shared
+  caches (hits, in-flight joins, evictions) so "blocked" and "duplicated" can be
+  told apart. Never link Tracy into tests.
 
 ## Project Map
 
