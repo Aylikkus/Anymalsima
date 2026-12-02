@@ -279,6 +279,7 @@ set(world_cases
     volcano_lava_pool_and_vent_column
     volcano_lava_mesh_exposes_top_and_sides
     volcano_height_classes_and_cluster_core
+    volcano_overlapping_cones_merge_by_max
     volcano_lower_flank_keeps_real_soil
     volcano_vent_heat_is_local
     volcano_vent_registers_and_removes_thermal_source
@@ -292,6 +293,36 @@ set(world_cases
     coral_mesh_recipe
     coral_generation_accepts_shallow_sea_and_rejects_controls
     coral_natural_seed_probe
+    landform_oasis_pocket_water_bank_and_ledger
+    landform_swamp_and_marsh_have_open_water
+    landform_wetland_edges_keep_soil
+    landform_wetland_break_adopts_local_water
+    landform_wetland_ice_adopts_a_local_cell
+    landform_wetland_mosaic_and_adjacent_regions
+    landform_lod_natural_seed_halo
+    landform_floodplain_inherits_reach_stage
+    landform_wetland_pools_yield_to_the_river
+    landform_wetland_version_gate_keeps_legacy_water
+    landform_floodplain_widens_the_reach_without_a_pond
+    landform_salt_crust_rejects_ordinary_trees
+    landform_surface_profiles_and_materials
+    landform_wide_relief_profiles
+    landform_wide_relief_sites_do_not_overlap
+    landform_version_gate_keeps_legacy_surface
+    landform_generated_ramp_shares_cell_with_water
+    landform_wet_ground_generates_ramps_with_water
+    landform_natural_seed_probe
+    landform_floodplain_selection_is_rare_and_gentle
+    landform_floodplain_joins_adjacent_regions
+    landform_wetland_pools_stay_shallow_on_relief
+    landform_dune_lake_is_an_oasis_bank
+    landform_global_water_lookup_matches_halo
+    landform_oasis_bank_supports_palms
+    landform_badlands_clusters_raise_and_join
+    landform_salt_clusters_share_one_pan_level
+    landform_badlands_cluster_meets_its_shore_smoothly
+    landform_salt_clusters_form_a_flat_dent
+    landform_delta_spreads_distributaries_and_excludes_floodplain
     chunk_lookup_boundaries
     chunk_missing
     chunk_unregister_lifetime
@@ -750,6 +781,10 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_water_input_full_destination_and_two_receivers
              hydrology_water_input_reaches_a_river_reach
              hydrology_water_phase_legacy_ledger_has_no_ice
+             hydrology_thin_films_park_until_evaporation
+             hydrology_standing_body_never_raises_a_local_column
+             hydrology_natural_marsh_bank_does_not_drain
+             hydrology_partial_lake_edge_generates_liquid
              hydrology_local_flow_falls_across_slab_and_wrap
              hydrology_local_flow_prefers_nearest_drop
              hydrology_local_flow_settles_saved_suspended_water
@@ -780,6 +815,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_runtime_state_round_trips
              hydrology_reservoir_river_budget
              hydrology_basin_outlets_and_wrap
+             hydrology_desert_basins_are_sparse
              hydrology_saved_baseline_matches_new_chunk
              hydrology_generated_river_profile_cache
              hydrology_parallel_lake_preview_matches_lazy_footprints

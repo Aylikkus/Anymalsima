@@ -282,6 +282,9 @@ const RegionGenerator::Env& RegionGenerator::env(int64_t x, int64_t z) {
             e.site.region =
                 &in.terrain->at(int(cx / RegionTiles), int(z / RegionTiles))
                      .region;
+            e.site.oasisBank = sampler.landmarkAt(cx, z).bank;
+            e.site.saltFlat = sampler.landmarkAt(cx, z).salt;
+            e.site.generatorVersion = in.terrain->generatorVersion;
             e.valid = true;
         } catch (const std::out_of_range&) {
             // Outside the halo: treated as unusable ground.

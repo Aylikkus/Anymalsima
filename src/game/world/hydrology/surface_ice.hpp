@@ -13,8 +13,8 @@
 
 #include "world/chunk/chunk.hpp"
 #include "world/hydrology/reservoirs.hpp"
-#include "world/voxels/tile_piece.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/voxels/tile_piece.hpp"
 
 class World;
 
@@ -97,6 +97,15 @@ class Terrain {
     virtual std::optional<Column> column(int x, int z) const = 0;
     virtual std::optional<tile_geometry::CellGeometry> cell(
         TilePos pos) const = 0;
+    // Adopts plain generated tile water into the local ledger before a phase
+    // change, so freeze/thaw can debit and credit it. Returns false for water
+    // that already has an owner or is not a generated swamp/marsh cell.
+    virtual bool adoptWater(int x, int y, int z) const {
+        (void)x;
+        (void)y;
+        (void)z;
+        return false;
+    }
     virtual int wrapX(int x) const { return x; }
     virtual int wrapZ(int z) const { return z; }
     virtual bool inBounds(int x, int z) const = 0;

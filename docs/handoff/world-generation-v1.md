@@ -59,7 +59,7 @@ Use a deterministic pocket bed and spill rim for isolated pools. Register them w
 
 | Feature | Shape, water and inhabitants | Slice acceptance |
 | --- | --- | --- |
-| OASIS | Cut one sheltered freshwater pocket in a dune footprint, with a closed rim and a narrow moist bank. Reuse `trees.palm` via a local bank placement alternative. Dunes set regional vegetation to NONE and the ordinary palm's humidity/biome filters can reject the desert. Give the bank eligible local soil and tree placement without greening the surrounding dunes. | Above sea level, center contains water, bank supports palms, desert beyond stays dry. Lowering the pool persists across reload and the near/far waterline agrees. |
+| OASIS | Cut one sheltered freshwater pocket in a dune footprint, with a closed rim and a narrow moist bank. Reuse `trees.palm` via a local bank placement alternative. Dunes set regional vegetation to NONE and the ordinary palm's humidity/biome filters can reject the desert. Give the bank eligible local soil and tree placement without greening the surrounding dunes. From generator 43 only a sparse deterministic subset of saturated dune regions carries an oasis, so most deserts stay waterless. | Above sea level, center contains water, bank supports palms, desert beyond stays dry. Lowering the pool persists across reload and the near/far waterline agrees. |
 | SWAMP | Lower irregular hollows to shallow pools with peat, raised hummocks, wetland plants and woody vegetation on suitable supports. | A walk across one patch passes water, soft ground and wooded hummocks. Dry upland remains outside. |
 | MARSH | Make a flatter open mosaic of shallow standing water and saturated margins. Place emergent sedges/reeds on the bed or bank and restrict mature canopy. | A sampled marsh has emergent stems and open water with visibly less canopy than the equivalent swamp. |
 | FLOODPLAIN | Use distance to the actual reach, bed and stage to form a broad low bench with moist alluvial soil, grasses and shallow connected side depressions. Leave higher benches dry. | Cross-section shows channel, low wet margin and higher bank. No dam, detached wall of water or change of downstream direction where the flag ends. |
@@ -109,9 +109,11 @@ Resolve overlap locally: dead core takes precedence, then burned scarcity, then 
 - Record each feature's seed, coordinates, generator version and one observation from a natural world. Use repeatable fixtures for rare combinations. Capture the volcano and cliff both near and far, a submerged reef, and an oasis/wetland at bank height. Record unverified visual checks if a display is unavailable. Compare feature-heavy and unflagged timing against the starting baseline using the existing terrain/LOD, tree and flora benchmarks. Profile any regression before widening halos or adding a per-voxel field.
 - Close v1 once every named feature has a visible or excavatable result, streaming and saved edits agree with unloaded queries, and quality passes the persistence, distribution and growth checks. Future crop and fertilizer implementations should be able to call the quality API without changing terrain generation.
 
-## Progress: slices 1–2 (volcano)
+## Progress: slices 1–6 (volcano, quality, reefs, wetlands, landforms)
 
-Status: slices 1–4 are implemented; slices 5–8 are untouched.
+Status: slices 1–6 are implemented, including generated water in partial
+surface ramps, the generator-36 wetland/salt revision and the generator-42
+river delta revision. Slices 7–8 are untouched.
 
 - `src/game/world/generation/landforms.{hpp,cpp}` derives landmark owners from
   the canonical region coordinate, the world feature seed and a family salt.
@@ -205,6 +207,226 @@ Status: slices 1–4 are implemented; slices 5–8 are untouched.
   `foliage.coral`/`foliage.coral_branch` with new coral albedo and normal
   textures. It draws through shallow water through the ordinary flora path.
 
+### Slices 5–6: oases, wetlands and the remaining landforms
+
+- `WorldMeta::LandformsVersion` (34) gates every surface family and pocket
+  water below. `WorldMeta::MarshRimVersion` (35) closes swamp and marsh pocket
+  rims above their water level, preventing a natural bank from draining the
+  body into an endless local sheet. Worlds saved before 34 keep their old
+  terrain, water, flora candidates and edit baselines; hydrology construction
+  also keeps its pre-landform sampling baseline for them. The shoreline guard
+  applies to older landform worlds too, so an untouched bank no longer starts
+  an intake even when its stored terrain predates the closed rim.
+- `landforms::LandmarkField` derives one bounded owner per flagged region
+  from the canonical region coordinate, the feature seed and a family salt.
+  Oasis, swamp, marsh and floodplain win over a dry family when a region has
+  both. Owners expose distance, radius, weight, height, salt/frozen markers
+  and their pockets. The field is built from the captured 5×5 halo, so point
+  and batched sampling, chunks and terrain LOD all see the same owner.
+- The field shapes the base landform before hydrology carving. A plateau
+  flattens its interior toward a shared bench with a noise-warped, steeper rim.
+  A crater lowers a radial floor and raises an annular rim without creating
+  water. From generator 41 both may span a 3x3 region square and neither site
+  may touch a river inside that square. Badlands use correlated ribs
+  and branching grooves; salt flats flatten an arid basin floor; permafrost
+  adds subdued hummocks. Salt crust and frozen horizons are material
+  changes only and do not alter soil quality, water or edit ownership.
+- Oases cut an irregular freshwater pocket with a moist bank inside a dune
+  footprint. The bank keeps local topsoil and passes oasis habitat into tree
+  and flora placement, while the surrounding dunes stay bare. A real lake
+  inside dunes becomes an oasis bank automatically and does not get a second
+  artificial pond. Swamps and marshes use one broad, noise-edged hollow with
+  hummocks and dry islands instead of a handful of round ponds. Floodplain
+  water is a widened reach: it carries the reach id and stage, so the result
+  reads as a braided river rather than a detached side pool.
+- Pockets are registered with `GeneratedHydrology` itself, so detailed
+  chunks, distant patches, unloaded queries and the reservoir ledger share
+  one footprint and level. IDs start at `landforms::LandmarkBodyBase`
+  (`0x40000000`), below runtime edited-body IDs and away from sea, lake,
+  reach and seed-derived IDs. `storageCurve` exposes a constant-area curve
+  from the bed to the spill level, `connectedAt` answers drawdown
+  connectivity, and `mayContainBody` keeps LOD uniformity honest. Generator
+  38 swamp and marsh pools opt out of this model entirely and stay plain tile
+  water until an edit or a freeze adopts them.
+- Landform rarity is now measured per region rather than left to broad
+  terrain noise. Plateaus are a small deterministic tail of hills and craters
+  use the same low roll; salt flats and badlands use low per-region province
+  rolls. Marsh and swamp use lowered aquifer thresholds, while floodplain is a
+  rare gentle lowland reach (see generator 39 below). The
+  warm `CORAL_REEF` label is assigned only to water regions, not dry low
+  ground beside it.
+- The hydrology-owned landmark field indexes pocket owners by canonical
+  region. Hydrology carves call `waterAt` for every sampled height; scanning
+  the world's whole pocket list there made root terrain-LOD patches take
+  70–120 s and kept the LOD queue near 1000. The region index and direct
+  body-to-pocket lookup make those calls O(1). The same save's nine root
+  patches dropped from 626 s to about 11 s in `lod_save_benchmark`.
+- Generated water now occupies partial surface solids. Natural ramps are
+  eligible on wet ground from generator 34; `LocationGenerator` fills the
+  ramp cell's free volume from the shared waterline using
+  `fluid::Profile`. Reservoir reconciliation, generated-baseline comparisons
+  and distant query clipping handle the same cell instead of treating it as
+  air or as an edit. Older worlds keep the previous whole-cell-wet barrier.
+- Reeds and sedges are ordinary freshwater flora with depth bands and
+  emergent blade recipes. Wetland beds keep supporting soil beneath the
+  shallow pocket water so they can grow; exposed moist margins stay solid.
+
+### Wetland and salt revision (generator 37)
+
+`WorldMeta::LandformWetlandVersion` (37) is the gate for the readable-water
+revision of slices 5–6. Worlds saved at 35 keep their macro ponds, tree
+candidates and floodplain shape.
+
+- Pocket levels now come from the local base height field, sampled without
+  bounded landforms or hydrology carving. Oasis and salt owners sample the
+  centre and a ring of their own footprint and use the lowest spill point;
+  swamps and marshes use the lowest ground in the region plus one as their
+  shared water table. A wetland therefore sits in the terrain instead of on
+  the region's macro height; the old floating water discs are gone. Only the
+  captured halo's centre-region owner is refined: a neighbouring owner cannot
+  reach the chunk, and its wider relief probe plus the sampler's own
+  cliff/coast neighbours would leave the five-region halo and throw during
+  LOD builds.
+- Swamp and marsh owners use the whole region as their footprint. A shared
+  world-space noise mask breaks it into many separate pools and grass or
+  hummock islands, and the same mask continues into adjacent wetland regions;
+  the shared water table makes their surfaces join instead of stepping at the
+  region border. The table is the lowest sampled ground in the region plus
+  one, so ordinary dry ground stays at or above it. Marsh pools are one metre
+  deep, swamps five, and swamps use a lower mask threshold so water covers
+  more of the area. If a region cannot support the shared table (for example
+  a very steep site), the water still only occupies the low patches rather
+  than producing a ringed dent.
+- Floodplain water is no longer a fixed round side pond. `hydrology::carve`
+  lowers a braided bench around the actual channel, and `riverAt` reports an
+  extra wetted half-width supplied by the floodplain owner. The surface
+  inherits the reach id and stage, so the result reads as a widened,
+  braided river and ends where the flag ends.
+- Salt flats only cut down toward a local basin datum. A correlated noise
+  warp gives the pan an irregular, lobed edge, and the level floor never
+  lifts into a round plateau. Exposed salt crust rejects ordinary plants and
+  trees after generator 37; a future `salt_tolerant` placement flag can
+  admit halophytes.
+- Lake and sea masks admit the shoreline ring whose free volume shares a
+  cell with a natural ramp. `TerrainSampler::water` and `SurfaceSampler`
+  clear that wet flag for a whole cube at the same level, so only partial
+  solids receive water.
+
+### Shallow wetland pools (generator 38)
+
+`WorldMeta::ShallowWetlandVersion` (38) fixes the depth, coverage and fit of
+generator-37 swamps and marshes. Worlds saved at 37 keep their generated
+surface, so only recreated or unseen chunks use the rules below.
+
+- Wetlands are rare provinces, not a marsh strip on every wet shoreline. A
+  region-sized candidate lattice (about sixteen regions between centres)
+  activates roughly one in ten of its cells, each a five-to-seven-region bowl
+  with a two-region fade. On a 512×300 map that is about a dozen clusters. A small
+  map uses a smaller lattice so its fixture still holds one whole province.
+  Swamps occupy a province's wet core and marshes its fringe.
+- The mosaic is sampled at one-metre scale: a fine noise term leaves single
+  water tiles and small groups between grass hummocks, with broader terms
+  grouping the wetter and drier ground. A marsh reads as many small puddles
+  rather than a few large basins; a swamp gives its broader terms more weight
+  so the same blocky edge surrounds wider openings under the trees. The
+  tile density follows the province fade, so a cluster thins to bare ground
+  before its region boundary and never shows as a rectangle. The world-space
+  pattern still joins across adjacent wetland regions.
+- Every pool is a local scrape. A wet-mask tile is lowered by one metre
+  (marsh) or five (swamp) below its own ground, and its water surface is the
+  original tile top. The mosaic therefore climbs and falls with the terrain
+  instead of gathering on one region-wide plane: there are no raised water
+  pedestals above a downhill neighbour and no dry ground below a foreign
+  waterline. The old rule lerped every wet column to a region floor, which
+  could slice a hundred metres through a hillside inside a flagged region.
+  Swamp beds deepen from one to five metres toward the province core, so the
+  depth tint shades across a wetland instead of switching between two flat
+  tones. The pool and its one-tile rim keep the local soil: the carve is a
+  ledged cut, not a hillside, so the generic slope rule and the exposure noise
+  no longer outline every puddle with bare rock. A rim's soil depth also
+  covers the adjacent pool wall, so a five-metre swamp does not show rock
+  below its first soil tile.
+- Swamp and marsh water is plain tile water from generator 38: no reservoir
+  body, no region-wide level and no refill. Each puddle is independent and is
+  saved in its chunk like legacy water. There is no aquifer or rain input, so
+  it does not refill. Breaking a bank adopts the connected puddle into local
+  finite-volume cells, so it spills through the opening and its thin films
+  evaporate on the usual timer. A puddle larger than the bounded adoption
+  budget keeps its untouched remainder as plain tiles.
+- Surface ice adopts a freezing puddle into the same local ledger before the
+  phase conversion. Seasonal freeze and thaw therefore debit
+  and credit exactly the water that was visible, and the underlying tile water
+  cannot vanish during the transition. Older saves still carry a wetland body
+  store from the previous model; the loader drops those stores and the
+  channels that referenced them.
+- Pockets rest one eighth of a block below their tile edge like lakes and
+  rivers. The surface query fills `topFill` after it assigns the owner, so a
+  wetland is no longer rendered flush with the top of its water cell.
+- A reach owns its wet bank. Inside the damp bank, and across any floodplain
+  bench the reach widens over, both the wetland scrape and its water are
+  suppressed; the river carves and fills as it would without the wetland, so
+  no one-metre standing columns are left in the channel.
+- Pool tiles and a one-tile rim are full cubes, never partial ramps: a ramp's
+  visible top sits below the integer water surface, which used to leave an
+  unbounded sheet that read as if it should spill. A pool is carved only when
+  all four banks stand at its water top; otherwise the scrape is skipped and
+  no water is placed over untouched ground. A local pool that still stands
+  above an open downhill neighbour is lowered to the spill level or dropped.
+  Detailed chunks and the distant LOD apply the same gate and clamp, so their
+  surfaces agree.
+- Adjacent wetland owners are refined inside the captured halo, so a border
+  column sees the correct local ground without leaving the five-region
+  neighbourhood. Distant sampling asks for the column ground where a local
+  pool owns the water, so the LOD surface follows the same scrape.
+
+### Bordered floodplains (generator 39)
+
+`WorldMeta::FloodplainRevisionVersion` (39) turns floodplains into a rare,
+bordered lowland landform that joins neighbouring floodplain regions. Worlds
+saved at 38 keep their feature flags, floodplain width, independent circular
+footprints and previous cross-section.
+
+- Floodplain selection is no longer "every reach". A river region must also
+  be plains or hills, only one in five such regions rolls the flag, and the
+  valley sides must stay gentle: the largest height step to the neighbouring
+  regions perpendicular to the flow is at most `0.04` in normalized map
+  height. The downstream and upstream neighbours are excluded from that
+  test, because a reach descending at a steady grade is still a floodplain.
+- A second probe samples the base terrain across the river at the region
+  centre, perpendicular to the flow, at `-40, -20, 0, 20, 40 m`. Its total
+  height span must stay at most `3 m`. This rejects a locally hilly site even
+  when the neighbouring regions look gentle; otherwise the reach stage would
+  stand on a filled pedestal or need a levee against the hillside. The probe
+  uses `TerrainNeighborhood::baseCapture(..., false)` so it never reads
+  feature flags while `generateFeatures` is still writing them.
+- Relief families never share a river region. Craters, plateaus, badlands and
+  salt flats are skipped when `river.flow` is set, so the river bed is not cut
+  or lifted by a competing landform. From generator 41 a plateau or crater
+  also rejects its whole 3x3 region square when any region there carries a
+  river, because its footprint may reach across the border. `landmarkKind`
+  applies the per-region rule for generator 39 worlds that already carry both
+  bits; older saves keep their previous owner choice, including the
+  long-standing crater guard.
+- A floodplain owner now covers its whole region square instead of a circle.
+  `floodplainNeighbors` marks the sides whose neighbouring region also owns a
+  floodplain. Shared sides keep the full width, while the other sides fade
+  over eight metres. Two adjacent flagged regions therefore read as one
+  widened reach that can start in one region and end in the next, instead of
+  two separate patches with a dry gap at the border.
+- The floodplain owner widens the reach by at most nine metres
+  (`radius * .20`) instead of roughly a third of its radius. That width is
+  stored as `floodplainWidth`, separate from the region-square footprint used
+  for joins and ceilings. `hydrology::carve` cuts the braided bench only up to
+  `radius + floodWidth - 1`; the remaining flood half-width is an alluvial
+  bank standing at or above the reach stage. One damp-bank width beyond the
+  wet bench also stays at the stage, so the first dry column beside the water
+  can never sit below its top. The owner's non-shared edge still fades to
+  zero, so the bank does not dam the flowing channel.
+- The old generator-37/38 cross-section lerps the bench back to the original
+  ground and is retained for saved worlds. The new bank is a one-column step
+  above the water top, which reads as the bordered channel in the reference
+  screenshot rather than a wide sheet spilling down a hillside.
+
 ### Recorded fixtures
 
 - Synthetic control: regions `(2,2)` in a 5×5, 128-tile-per-region world,
@@ -233,13 +455,218 @@ Status: slices 1–4 are implemented; slices 5–8 are untouched.
   `coral_aquatic_site_rules`, `coral_mesh_recipe`,
   `coral_generation_accepts_shallow_sea_and_rejects_controls`,
   `coral_natural_seed_probe`.
+- Slice 5–6 cases: `landform_oasis_pocket_water_bank_and_ledger`,
+  `landform_swamp_and_marsh_have_open_water`,
+  `landform_wetland_mosaic_and_adjacent_regions`,
+  `landform_floodplain_inherits_reach_stage`,
+  `landform_wetland_version_gate_keeps_legacy_water`,
+  `landform_wetland_pools_yield_to_the_river`,
+  `landform_lod_natural_seed_halo`,
+  `landform_floodplain_widens_the_reach_without_a_pond`,
+  `landform_salt_crust_rejects_ordinary_trees`,
+  `landform_surface_profiles_and_materials`,
+  `landform_version_gate_keeps_legacy_surface`,
+  `landform_generated_ramp_shares_cell_with_water`,
+  `landform_wet_ground_generates_ramps_with_water`,
+  `landform_oasis_bank_supports_palms`,
+  `landform_global_water_lookup_matches_halo`,
+  `landform_natural_seed_probe`,
+  `landform_floodplain_selection_is_rare_and_gentle`,
+  `landform_floodplain_joins_adjacent_regions`,
+  `landform_wetland_pools_stay_shallow_on_relief`,
+  `landform_dune_lake_is_an_oasis_bank`,
+  `landform_delta_spreads_distributaries_and_excludes_floodplain`,
+  `volcano_overlapping_cones_merge_by_max`,
+  `hydrology_partial_lake_edge_generates_liquid` (also checks the partial
+  cell reaches the rendered water mesh).
+- Natural seed: `90`, 24×24 regions, generator 38. It flags 16 oasis,
+  0 swamp, 28 marsh, 6 floodplain, 7 crater, 1 badlands, 2 salt-flat and
+  74 permafrost regions; plateau remains the rare tail (0 on this map). The
+  small map holds only one or two wetland provinces, which is why the swamp
+  count is zero there while a 512×300 map gets a few dozen swamp regions in
+  the cores of about a dozen clusters. The first marsh region is `(2,2)`; its
+  relocated flat site is a flooded mosaic whose pools stay flush with the
+  local ground. `landform_wetland_pools_stay_shallow_on_relief` samples eight
+  wetland regions on real relief, bounds the carve at eight metres and checks
+  that no pool raises its ground; generator 37 cut more than a hundred metres
+  through hills and generator 38's first pass built water pedestals over low
+  neighbours. Under generator 39 this seed's six reaches all run through
+  steep valleys, so the same probe reports no floodplain there;
+  `landform_floodplain_selection_is_rare_and_gentle` instead uses seed 2 on a
+  64×64 map, where one of 170 river regions gets an inland floodplain flag.
+  The same map also carries 33 delta flags and at least one sea-mouth fan, so
+  the test checks the coastal/inland split directly.
+- The synthetic step 5/6 fixture is regions `(2,2)` in a 5×5 world with a
+  465 m base, feature seed 5678, height/humidity/temperature seeds
+  1234/1235/1236. The oasis fixture keeps the same dune without the flag as
+  control; plateau comparisons use a matching varied-hill control. On its
+  flat site both swamp and marsh produce open water and dry islands; the
+  marsh pan is shallower than the swamp.
+- `landform_generated_ramp_shares_cell_with_water` feeds a ramp surface with
+  a waterline two metres above its floor. The surface cell holds both the
+  solid and 255-level liquid, the cell above is full water, and a cube
+  surface control holds no liquid. `landform_wet_ground_generates_ramps_with_water`
+  checks the same combination from the natural shape rule over a wet shelf.
+
+### Clustered badlands and salt flats (generator 40)
+
+`WorldMeta::ClusteredLandformVersion` (40) replaces the scattered per-region
+dry-landform rolls with connected provinces. The canonical region grid is
+partitioned into cells: badlands may fill a twenty-region square, salt flats
+fill a five-region square. Each cell has one deterministic candidate
+(activation roll, size, jitter and summit lift from the feature seed). A
+candidate must fit inside the world and its reference region must be dry
+plains or hills; once admitted, every dry land region near its footprint
+takes the flag, including grass or higher ground at the rim. Clipping
+members by local humidity or land type used to end the shaped surface at a
+region border and leave a wall.
+
+- Badlands use one world-space superellipse per province. The centre rises by
+  20–30 m and the existing ribs and branching grooves are cut deeper toward
+  the middle, so the province reads as an eroded dome with canyons. The dome
+  returns to the local terrain over the outer fifth of its radius, and the
+  last part of the province cell is also faded: the noisy footprint can
+  otherwise sit just inside a cell whose neighbour is unflagged and end the
+  dome on a straight region border. Lift and erosion also fade toward water
+  and rivers using an interpolated water-distance grid (river regions and
+  their immediate neighbours count as water), so a coastal or river-crossed
+  badlands does not end in a region-sized cliff.
+- Salt flats are radial flat discs and a true dent in the terrain. All
+  members share one pan level, resolved from the lowest region height in the
+  province cell and then lowered by four metres. Internal regions of the disc
+  take that level as their region height, so region metadata and terrain
+  agree; rim regions keep their original height, which describes their high
+  outer ground and permits a cliff. Every column inside the disc is set to
+  the plane: no ripple and no local-terrain blend. The crust marker follows
+  the same circular footprint. A salt cell is rejected when any region inside
+  it is water, shore or carries a river, so the disc is never split by a
+  channel.
+- Terrain shape is still resolved by `landforms::LandmarkField` from each
+  region's owner list. Owners in a province carry the shared cluster
+  geometry, so chunk halos, LOD patches, flora placement and unloaded queries
+  see the same surface without needing the whole province in one halo.
+  Legacy worlds and explicit single-region fixtures keep the generator-39
+  shape because the owner only adopts a cluster when the recorded generator
+  is 40 or newer.
+- `landform_badlands_clusters_raise_and_join` checks the twenty-region bound,
+  summit lift, continuity across a region border and that a stale wetland flag
+  cannot punch a hole in the province.
+  `landform_badlands_cluster_meets_its_shore_smoothly` generates a natural
+  seed and verifies badlands/non-badlands borders do not become region-sized
+  walls. `landform_salt_clusters_share_one_pan_level` checks the five-region
+  radial footprint, one shared level, abrupt rim and salt marker, and
+  `landform_salt_clusters_form_a_flat_dent` checks the stored level, interior
+  region heights, dry river-free cell and lower-than-rim datum.
+
+### Wide plateaus and craters (generator 41)
+
+`WorldMeta::PlateauCraterRevisionVersion` (41) gives plateaus and craters the
+same broad footprint as volcanoes while keeping them distinct features.
+
+- A plateau or crater now spans up to a 3x3 region square. Plateaus range from
+  roughly one region across to three; craters range from a small bowl to the
+  full 3x3 footprint. Craters are as rare as plateaus (0.6% per eligible
+  region) instead of the former 2.8%.
+- A site is rejected when any region in its 3x3 square carries a river, so the
+  raised bench or rim never cuts a reach bed or dams a valley. The former
+  per-region river guard was not enough once the footprint crossed region
+  borders.
+- Plateau outlines are noise-warped instead of drawn circles: a level interior
+  ends at 65% of the footprint radius, and two noise scales carve bays and
+  lobes into the rim. The warp only pulls the rim inward, so the owner radius
+  remains a valid upper bound for halos and ceiling queries.
+- Crater rims stand about four metres above the generated ground instead of
+  seven. The floor profile is unchanged.
+- Overlapping plateau and crater sites are resolved deterministically. Each
+  region rolls its own candidate; a candidate that overlaps a lower-key
+  candidate in the surrounding three regions is rejected. The rule depends
+  only on the generated region grid and the feature seed, so parallel rows
+  produce the same result. A crater wins over a plateau when both rolls pass,
+  matching the former flag ordering.
+- `landform_wide_relief_profiles` checks the footprint ranges, warped plateau
+  outline and four-metre crater rim. `landform_wide_relief_sites_do_not_overlap`
+  generates a natural seed and verifies both families appear, no site touches a
+  river in its 3x3 square and no two footprints overlap.
+
+### River deltas (generator 42)
+
+`WorldMeta::DeltaVersion` (42) gives a sea-bound river a branching mouth
+instead of one straight outlet. Worlds saved at 41 keep their single channel,
+floodplain flags and saved river profiles.
+
+- The existing `FeatureMask::DELTA` label is now the delta's site marker. A
+  coastal river region (`water_distance == 1`) with any traced flow above the
+  source threshold gets a strength-weighted deterministic roll; stronger
+  trunks are more likely to build a fan. The former fixed 20-unit strength
+  gate remains the pre-42 rule.
+- A floodplain is now strictly inland from a delta: the floodplain roll skips
+  regions at `water_distance <= 1`, and `landmarkKind` also refuses a
+  floodplain owner when a region carries both bits. The two widened-water
+  features therefore never share a coast or stack their surfaces on one reach.
+- After hydrology exists, `landforms::relabelDeltas` removes the trace-time
+  DELTA bits from ordinary coast cells and puts the label on the regions that
+  actually carry a fan. A marked region also loses a competing FLOODPLAIN bit.
+  Generation and load both call it, so a map label always promises a branching
+  mouth and the two features cannot overlap even when a fan reaches inland.
+- In `GeneratedHydrology::buildReaches`, each reach ending in the sea forks
+  once. The last land region gives the shoreline; the fork sits one fan length
+  inland of it, and the fan grows back toward the mouth. Four to seven shallow
+  distributary spans spread over a 24–40 m half-width, with radii widening
+  from about 2.5–4.5 m at the fork to at least 1.6 m at the mouth. Their
+  seaward ends sit past the first wet station and are nudged further out when
+  a coast bend would leave an end on dry land.
+- A branch's water level is projected from its seaward distance from the
+  fork, not from progress along that branch. Every distributary at one
+  cross-section therefore shares a surface with the trunk and reaches sea
+  level exactly at the shoreline. `riverAt` clamps the trunk to the same fan
+  surface inside the delta, and the clamp continues through the fan's seaward
+  mouth margin: the reach may run several tiles past the first wet station,
+  and ending the clamp at a fixed four-tile edge lifted that tail back to the
+  old river level, showing a vertical water wall offshore. The alluvial bank
+  between branches stands at least one whole block above that integer surface,
+  so a delta cannot leave a sheet of water flush with its plain or a vertical
+  wall at the coast.
+- Every channel in a region that owns a fan uses the one-metre distributary
+  depth, including the trunk just inland of the fork. Delta channels are
+  depositional: `carve` raises a low natural pocket under the bed to the
+  shallow channel profile and fills dry ground between branches up to the
+  bank. A deep inherited trunk slot or natural pit would otherwise fill to the
+  local waterline and appear as a tall standing water column beside the plain.
+- The branches are ordinary spans of the parent reach, so detailed water,
+  unloaded queries, `riverAt`, carving and the reservoir ledger need no new
+  path. They inherit the reach id and stage, and surface ice or edits treat
+  them as part of that river.
+- A `DeltaFan` record stores the fork, seaward direction, length, half-width,
+  fork stage, reach and seed. `carve` lowers the land between branches to the
+  fan bank, producing one low alluvial plain instead of isolated strips. A
+  16-tile bucketed index keeps the fan lookup O(1) on the common path. The fan
+  records are appended to the saved river-profile cache, so a reload replaying
+  `RCHS` rebuilds the same channels and plain without rebuilding reaches.
+- `landform_delta_spreads_distributaries_and_excludes_floodplain` uses a
+  six-region synthetic coast with a DELTA mouth. It checks separate wet strips
+  with dry gaps through the fan, channel depth at most two blocks, the lowered
+  plain, a profile-cache replay, the 41 gate and that deliberately overlapping
+  flags produce no floodplain owner. A probe over the saved world reported
+  here found every river column in the delta region at depth 2 or less and no
+  adjacent river surfaces differing by more than one block (a 12-block column
+  and a five-block wall before these two changes).
+  `landform_floodplain_selection_is_rare_and_gentle` now uses seed `2` on a
+  64×64 map: 170 river regions, 29 relabelled delta regions, at least one fan,
+  one inland floodplain and zero overlap.
 
 ### Still manual due to headless environment
 
 A display is unavailable here, so the horizon silhouette, summit detail/LOD
-hand-over and the lit recession under the rim were not visually inspected.
-At runtime, frame a flagged site from outside the cone and from inside the
-bowl after breaching the rim.
+hand-over, benchmark and wetland visuals were not inspected. At runtime,
+frame a flagged site from outside the cone and from inside the bowl after
+breaching the rim; walk a marsh from open water to a wooded hummock; follow a
+floodplain reach across two flagged regions; and stand on a wet ramp at a
+shoreline to check the clipped water top and sides. Stand on the low plain of
+a delta and look over several branch mouths from both sides to confirm the fan
+reads as one branching river mouth and that the delta immediately hands over
+to the inland floodplain. Also inspect a salt pan from its rim to confirm it
+reads as a lowered, irregular crust rather than a round plateau, and that no
+tree stands on the crust.
 
 ### Timing note
 
@@ -247,6 +674,10 @@ With this build on the development machine (4 workers for world jobs), the
 unflagged control scenes measured `lod_benchmark` at 244 patches,
 56.6 MiB actual, `build_seconds=3.714`; `flora_benchmark` with 1024 ready
 chunks and 16 layers reported `p95=0.138 ms`, `max=0.164 ms`,
-`flora_update_us_per_layer=0.9`. These are the same synthetic control scenes,
+`flora_update_us_per_layer=0.9`. A re-run of the same control on this working
+tree measured `build_seconds` 5.27 for generator 37 and 3.23 for `--legacy`;
+the scene has no landform flags, so the wetland owner path only pays a version
+check there and the difference is the natural-shape baseline, not pocket
+refinement. These are the same synthetic control scenes,
 so they do not include volcano geometry; the volcano path only runs in
 flagged regions.

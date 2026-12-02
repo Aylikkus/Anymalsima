@@ -228,8 +228,9 @@ Newly generated slabs can grow roots, including in an older world.
 ### `placement`
 
 Exactly the plant `placement` fields (`soils`, `ground_cover`, `climate`,
-`vegetation`, `max_slope`, `underwater`, `density_per_100m2`, `cluster`,
-`priority`, `persistent_sites`; see the plants guide), except `companions`,
+`vegetation`, `max_slope`, `underwater`, `salt_tolerant`,
+`density_per_100m2`, `cluster`, `priority`, `persistent_sites`; see the plants
+guide), except `companions`,
 plus:
 
 | Field | Default | Meaning |
@@ -240,6 +241,12 @@ Realistic densities: dense conifer forest 2 to 4 per 100 m², broadleaf
 woods 0.4 to 1, giant groves 0.05 to 0.2. A landmark species uses a tiny
 density (`trees.elder`: 0.0000005, about one per 200 km² of suitable land)
 and `persistent_sites`.
+
+An oasis pocket inside desert dunes provides a small local habitat: its
+moist bank keeps eligible topsoil and bypasses the otherwise bare regional
+vegetation class. Palms and other warm-habitat species can therefore place
+on the bank without turning the surrounding dunes green. Placement beyond
+the bank still uses the region's own climate and vegetation.
 
 ### `cut`
 

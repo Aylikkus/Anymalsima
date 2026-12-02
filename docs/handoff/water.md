@@ -69,21 +69,51 @@ The source cannot flood a whole map through an unknown passage. Edits
 at arbitrary distances inside an existing pool do not rebuild its entire
 storage curve. Terrain carving remains part of world generation.
 
-Local flow visits at most 512 active cells per game step. Settled water
-sleeps until a neighboring transfer, terrain edit, or newly resident slab
-can give it somewhere to go. An open tile above an unfed film below 20
-units lets it dry after 300 game seconds. An arriving transfer restarts
-the timer. An old save gets a fresh grace period when it loads. Underground
-air can dry a film too. The evaporation debit is recorded in the ledger.
+Local flow visits at most 512 active cells per update. The budget graph is
+fast-forwarded to the current clock once per frame when only local water is
+active; one bounded sweep then moves the local cells. A thin film that found
+nowhere to go is parked until its evaporation deadline instead of being
+revisited by every one-second catch-up step. Settled water wakes on a
+neighboring transfer, terrain edit, or newly resident slab. An open tile
+above an unfed film below 20 units lets it dry after 300 game seconds. An
+arriving transfer restarts the timer. An old save gets a fresh grace period
+when it loads. Underground air can dry a film too. The evaporation debit is
+recorded in the ledger.
 Mesh workers share unchanged rows of local water between snapshots, so
-a transfer copies only rows it touches.
+a transfer copies only rows it touches. A loaded save can hold thousands of
+thin local cells on one sheet; restoring them activates the solver, and a
+large clock jump used to call the 512-cell sweep for every catch-up second.
+The graph now fast-forwards once, then one local sweep runs per update, and
+unfed films park until their evaporation deadline. The capture
+`01122026.tracy` measured water flow at 69.6 ms mean and 1.78 s peak over a
+2,805-cell spill; the saved ledger reproduced a mean 512-cell sweep of about
+3.3 ms, so the old per-step catch-up multiplied that cost by the remaining
+seconds. New sub-zones `Chunks/Water topology`, `Water channel survey`,
+`Water budget`, `Water reconcile` and `Water local flow` separate those
+phases in later captures. A second capture, `01122026-v2.tracy`, showed the
+same marsh save at 2 fps: 1,695 local cells were being fed from three
+generated marsh pockets. `findShoreIntakes` treated an untouched natural
+bank as an excavated passage, so every streamed shoreline slab restarted
+the drain. Intakes now require the target cell to carry a player edit, and
+generator 35 adds a closed rim around swamp and marsh pockets. Old landform
+saves keep their banks but stop growing the leak.
 
 Partial solids share their cell with liquid in new worlds. A local cell's
 fill is absolute volume (255 units per cubic metre); the shared geometry
 supplies the free volume below a head, the bottom run's sealed ceiling and
 the opening on each face. Flow compares water levels, checks the shared
-opening and refuses a fully closed face. Old ledgers keep the whole-cell
-barrier rule through the `RSVR` v10 migration flag, and a player-placed
+opening and refuses a fully closed face. Generated natural ramps on wet
+ground use the same cell from generator 34: the detailed fill derives the
+liquid head from the shared waterline and clips it to the ramp's free
+volume, while reservoir reconciliation and distant queries preserve that
+surface cell instead of treating it as air. Generator 37 also admits the
+shoreline ring whose free volume sits in the same cell as a ramp: lake and
+sea masks no longer stop one cell short of the waterline, while a whole cube
+at that level still owns no water, so cover, trees and ice stay dry. Older
+worlds keep the previous whole-cell wet barrier and do not cut ramps into wet
+ground. Old ledgers keep
+the whole-cell barrier rule through the `RSVR` v10 migration flag, and a
+player-placed
 partial solid remains a barrier until it carries a local credit. The near
 water mesh clips its top and sides to the open space. The distant surface
 query converts local credits in saved edited partial cells to head using
@@ -107,6 +137,17 @@ each cell. Water entering a sealed upper pocket from the side is deferred.
   streaming. Loaded chunks project that same state into voxel cells. Use
   loaded voxels for exact water contact and underground cavities when present.
 - Give standing bodies stable saved IDs and elevation-to-storage curves.
+  Generated oasis and wetland pockets use IDs from `0x40000000`, below
+  runtime edited pools and disjoint from sea, lake, reach and seed-derived
+  lake IDs. Their analytic footprint, bed and spill level are owned by the
+  same landform field used by terrain sampling, so the reservoir ledger can
+  lower and reconnect them without a separate survey cache. Generator-38
+  swamp and marsh pools are the exception: they are plain tile water with no
+  body, shared level or rain input. Breaking a bank adopts the connected
+  puddle into local finite-volume cells, where it spills and its thin films
+  evaporate; freezing adopts the puddle quietly so surface ice can debit and
+  thaw it back without losing the tile water. The loader drops old wetland body
+  stores and the channels that referenced them.
   A region mask is a search index. Admission beneath a surface requires a
   connected wet footprint at that elevation. Dry depressions behind ridges
   and air under overhangs need separate connectivity evidence. Directed
@@ -218,7 +259,12 @@ comparisons. Lake IDs come from the canonical seed region. The map preview
 colors regions at least half covered by refined lake tiles; one-eighth
 coverage is enough for the LAKE label. This gives a regional outline
 rather than a tile-by-tile shoreline. The tile sampler gates
-water on face-connected paths over the generated ground.
+water on face-connected paths over the generated ground. From generator 43 a
+candidate basin whose seed region is hot and dry is dropped unless a rare
+deterministic roll admits it, and a lake flood that reaches a refused hot,
+dry region treats it as a spill boundary. Most deserts therefore carry no
+lake at all; an admitted desert lake remains an ordinary surveyed basin.
+Older worlds keep their generated lakes.
 
 The sea pass certifies region-center paths to open Z edges and checks mixed
 shorelines within a three-by-three region window. Lake refinement searches
@@ -412,6 +458,24 @@ must have a face-connected path to a certified ocean source or the map
 edge, with no fixed region radius. Chunks and distant terrain use the
 same masks. Enclosed low ground stays separate, and persisted river and
 reservoir IDs do not change.
+
+Generator version 42 forks a sea-bound reach marked as a delta. Four to seven
+shallow, widened distributary spans leave a fork inland of the last land
+region, fan across a low alluvial plain and join the sea. Their levels follow
+seaward distance from the fork, so branches and trunk share one falling
+surface and reach sea level at the shoreline; the trunk is clamped to that
+surface inside the fan and through its seaward mouth margin, so a stretch of
+reach just offshore cannot stay at the old river level and show a vertical
+water wall. Every channel in a fan region uses the shallow distributary depth,
+and carving fills a deep inherited bed or natural pocket to that profile
+instead of leaving it to fill as a standing water column. The bank between
+branches is at least one block above the integer waterline. The branches are
+ordinary spans of the parent reach,
+so `riverAt`, detailed fill, distant queries, edits and the reservoir ledger
+all see them. `landforms::relabelDeltas` moves the map label to the regions
+that actually own a fan. The fan records are saved with the river-profile
+cache. Floodplains stay strictly inland of the coastal delta, so the two
+widened-water features never share a mouth.
 
 The spring record supplies a bounded per-step input for the fluid solver.
 Water introduced by edits can render exposed faces. Opening new aquifer

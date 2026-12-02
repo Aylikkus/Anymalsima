@@ -13,10 +13,16 @@
 #include <thread>
 
 #include "world/generation/terrain_sampler.hpp"
+#include "world/save/world_meta.hpp"
 
 namespace {
 constexpr int SeaY = WaterSurface::SeaBoundary;
 constexpr std::array<Vec2i, 4> Directions{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+// Standing water in a hot, dry region is a landmark, not a routine basin.
+// Only a small deterministic fraction of candidate desert lakes survives, so
+// most deserts are dry and a real lake inside one is worth travelling to.
+constexpr double DesertLakeChance = .04;
+constexpr uint32_t DesertLakeSalt = 0x4c414b45u;  // "LAKE"
 
 int groundAt(const TerrainNeighborhood& terrain, Vec2i tile) {
     return int(std::floor(TerrainSampler(terrain).surface(tile.x, tile.y)));
@@ -67,12 +73,28 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->oceanAcrossBasins = oceanAcrossBasins;
     result->heightSeed = world.genSettings.height_seed;
     result->featureSeed = world.genSettings.feature_seed;
+    result->generatorVersion = world.generatorVersion;
+    result->landmarks.buildWater(world);
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
-    for (const auto& region : world.regions)
+    for (const auto& region : world.regions) {
+        const bool dryLand = !waterLand(region.land);
+        const bool desert =
+            dryLand && region.temperature_c >= 18.f && region.humidity < .3f;
         result->ground.push_back(
             {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1),
-             region.land, region.features});
+             region.land, region.features, desert,
+             // Most hot, dry regions refuse standing lake water. The rare
+             // admitted region can hold a landmark lake; the flood fill
+             // treats a refused region as a spill boundary, so water never
+             // enters it and the lake surface stays below its bank.
+             !desert ||
+                 result->generatorVersion <
+                     WorldMeta::SparseDesertWaterVersion ||
+                 SoilGenerator::unit(region.coord.x, region.coord.y,
+                                     result->featureSeed ^ DesertLakeSalt) <
+                     DesertLakeChance});
+    }
     if (!result->buildOcean(cancelled) || !result->buildBasins(cancelled) ||
         !result->buildRiverBeds(world, cancelled))
         return {};
@@ -86,6 +108,16 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
         (buildRivers &&
          !result->buildReaches(cancelled, naturalRivers, connectLakeOutlets)))
         return {};
+    result->indexDeltas();
+    // Floodplain side pools follow the nearby reach stage rather than a
+    // separate static level. This happens once, after spans exist, so
+    // detailed chunks and unloaded queries share the same datum.
+    result->landmarks.resolveReachStages(
+        [&](double x, double z) -> std::optional<WaterSurface> {
+            if (const auto channel = result->riverAt(int(x), int(z)))
+                return channel->water;
+            return std::nullopt;
+        });
     result->preparedLakes.clear();
     result->preparedLakes.rehash(0);
     result->reachOceanPaths.clear();
@@ -175,15 +207,25 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
     data.height = height;
     data.height_seed = heightSeed;
     data.feature_seed = featureSeed;
-    if (wrapZ) data.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    // Hydrology construction samples the same bounded landforms and final
+    // ground rules as chunk generation, so its beds and outlets match. Older
+    // saves keep the pre-landform sampling baseline they were generated
+    // with; their terrain, water and reach IDs stay reproducible.
+    data.generatorVersion =
+        generatorVersion >= WorldMeta::LandformsVersion
+            ? generatorVersion
+            : (wrapZ ? WorldWrap::ZWrapGeneratorVersion : 0);
     for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
             int rz = int(data.center.y) + dz;
             if (wrapZ) rz = int(WorldWrap::mod(rz, height));
-            const auto& source =
-                ground[std::clamp(rz, 0, height - 1) * width +
-                       WorldWrap::mod(int(data.center.x) + dx, width)];
+            const int rx = int(WorldWrap::mod(int(data.center.x) + dx, width));
+            const int cz = std::clamp(rz, 0, height - 1);
+            const auto& source = ground[cz * width + rx];
             auto& target = data.regions[(dz + 2) * 5 + dx + 2].region;
+            // The landform field derives each body from the region coordinate.
+            // Without it every halo column would take the wrong stable body id.
+            target.coord = {unsigned(rx), unsigned(cz)};
             target.land_height_m = source.y;
             target.features = source.features;
             target.land = source.land;
@@ -383,6 +425,13 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
             }
         }
         if (seed < 0) continue;
+        // Generator 43 drops nearly every desert lake at the source: the
+        // candidate region stays dry, so no footprint, label or map preview
+        // claims water there. Rivers still cross the desert, but they no
+        // longer end in a local lake unless the region admits standing water.
+        if (generatorVersion >= WorldMeta::SparseDesertWaterVersion &&
+            ground[seed].y >= SEA_LEVEL_Y && !ground[seed].desertWater)
+            continue;
         const auto id = uint32_t(seed) + 2;
         const bool coastal = connectCoastalBasins &&
                              ground[seed].y < SEA_LEVEL_Y &&
@@ -520,7 +569,12 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
     auto& start =
         search.try_emplace(basin.seed, basin.seed, terrain(basin.seed))
             .first->second;
-    const int minimum = start.terrain.ground(seed) + 2;
+    // Generator 36 admits the shoreline ring whose free volume sits in the
+    // same cell as a ramp or partial solid. Earlier worlds keep the whole-cell
+    // water barrier and its two-metre shore step.
+    const int shore =
+        generatorVersion >= WorldMeta::LandformWetlandVersion ? 1 : 2;
+    const int minimum = start.terrain.ground(seed) + shore;
     if (minimum > basin.sillY ||
         (minimum <= SeaY && reachesSea(basin.seed, seed)))
         return {};
@@ -552,13 +606,17 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                     result.lake.outlet = tile;
                     break;
                 }
-                if ((!sameRegion || regions[i].shore == SharedShore) &&
-                    (lakeSeedAt(i, next) != basin.seed ||
-                     regions[i].oceanSource)) {
+                const bool dryBoundary =
+                    generatorVersion >= WorldMeta::SparseDesertWaterVersion &&
+                    ground[i].desert && !ground[i].desertWater;
+                if (dryBoundary ||
+                    ((!sameRegion || regions[i].shore == SharedShore) &&
+                     (lakeSeedAt(i, next) != basin.seed ||
+                      regions[i].oceanSource))) {
                     // A cell can spill only through a face with an occupied
                     // tile on both sides. Cap at the boundary below that tile.
                     const int escape =
-                        std::max(level, outsideGround(i, next) + 2);
+                        std::max(level, outsideGround(i, next) + shore);
                     if (escape <= searchLimit) {
                         searchLimit = escape - 1;
                         result.lake.sillY = searchLimit;
@@ -574,7 +632,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                             // The work limit leaves this connection unknown.
                             // Keep only the fully surveyed lower levels.
                             const int threshold =
-                                std::max(level, outsideGround(i, next) + 2);
+                                std::max(level, outsideGround(i, next) + shore);
                             searchLimit = std::min(searchLimit, threshold - 1);
                             continue;
                         }
@@ -585,7 +643,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                 const auto cell = index(next);
                 auto& visited = target->levels[cell];
                 if (visited >= 0) continue;
-                const int bottom = target->terrain.ground(next) + 2;
+                const int bottom = target->terrain.ground(next) + shore;
                 const int threshold = std::max(level, bottom);
                 visited = int16_t(threshold);
                 target->floors[cell] = int16_t(bottom - 1);
@@ -683,7 +741,13 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
         auto& cells = it->second;
         if (cells.seen.test(index)) return;
         cells.seen.set(index);
-        if (!TerrainSampler(cells.terrain).belowSea(tile.x, tile.y)) return;
+        if (generatorVersion >= WorldMeta::LandformWetlandVersion) {
+            const int floor = int(std::floor(
+                TerrainSampler(cells.terrain).surface(tile.x, tile.y)));
+            if (floor + 1 > SeaY) return;
+        } else if (!TerrainSampler(cells.terrain).belowSea(tile.x, tile.y)) {
+            return;
+        }
         result.masks[i].set(index);
         wet.push_back(tile);
     };
@@ -713,6 +777,8 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
     Mask& mask = result.masks[region];
     int admitted = 0;
     const bool lowered = level < SeaY;
+    const int shore =
+        generatorVersion >= WorldMeta::LandformWetlandVersion ? 1 : 2;
     const auto* thresholds = lowered ? &seaThresholds() : nullptr;
     const auto admit = [&](Vec2i tile, int i) {
         if (!canCrossOcean(regions[i])) return;
@@ -724,9 +790,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
             auto it = neighborhoods.find(i);
             if (it == neighborhoods.end())
                 it = neighborhoods.try_emplace(i, terrain(i)).first;
-            if (lowered ? it->second.ground(tile) + 2 > level
-                        : !it->second.belowSea(tile))
-                return;
+            if (it->second.ground(tile) + shore > level) return;
         }
         wet.push_back(tile);
         if (i == region) {
@@ -781,6 +845,8 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     auto& mask = result.masks[region];
     if (!regions[region].possibleOcean) return result;
     const bool lowered = level < SeaY;
+    const int shore =
+        generatorVersion >= WorldMeta::LandformWetlandVersion ? 1 : 2;
     const auto* thresholds = lowered ? &seaThresholds() : nullptr;
     const auto index = [](Vec2i p) { return p.y % Side * Side + p.x % Side; };
     const int period = width * Side;
@@ -856,8 +922,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
             auto it = neighborhoods.find(i);
             if (it == neighborhoods.end())
                 it = neighborhoods.try_emplace(i, terrain(i)).first;
-            if (lowered ? it->second.ground(tile) + 2 > level
-                        : !it->second.belowSea(tile)) {
+            if (it->second.ground(tile) + shore > level) {
                 known.dry.set(cell);
                 known.dirty = true;
                 return false;
@@ -1422,6 +1487,9 @@ int GeneratedHydrology::ceiling(int region) const {
     } else if (r.shore >= 0) {
         include(basins.at(uint32_t(r.shore) + 2));
     }
+    if (landmarks.any())
+        top = std::max(top,
+                       landmarks.regionCeiling(region % width, region / width));
     return top;
 }
 
@@ -1440,7 +1508,10 @@ bool GeneratedHydrology::needsRefinement(int x0, int z0, int x1, int z1) const {
 
 int GeneratedHydrology::waterCeilingAt(int x, int z) const {
     const int i = regionAt(x, z);
-    return i < 0 ? -1 : ceiling(i) + 1;
+    int top = i < 0 ? -1 : ceiling(i) + 1;
+    if (landmarks.any())
+        top = std::max(top, landmarks.ceilingAt(double(x), double(z)) + 1);
+    return top;
 }
 
 WaterSurface GeneratedHydrology::certifiedSeaAt(int x, int z) const {
@@ -1495,7 +1566,12 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z,
                 standing = {lake->lake.surfaceY, lake->ocean ? Sea : id};
         }
     }
-    if (channel && channel->distance <= channel->radius &&
+    if (!standing.wet() && landmarks.any())
+        standing = landmarks.waterAt(
+            double(x), double(z), groundY,
+            channel && channel->distance <=
+                           channel->radius + wetlandRiverClearance(*channel));
+    if (channel && channel->distance <= channel->radius + channel->floodWidth &&
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.depth(groundY) > 0 &&
@@ -1509,13 +1585,20 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
     const auto channel = riverAt(x, z);
     if (groundY < 0 && channel) return sampleRiverColumn(x, z).second;
     const auto standing = standingWaterAt(x, z, groundY);
-    if (channel && channel->distance <= channel->radius &&
+    if (channel && channel->distance <= channel->radius + channel->floodWidth &&
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.surfaceY > groundY + 1 &&
         channel->water.depth(groundY) <= MaxRiverDepth)
         return channel->water;
     return standing;
+}
+
+bool GeneratedHydrology::needsLocalGround(int x, int z) const {
+    if (!landmarks.any()) return false;
+    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    x = int(WorldWrap::mod(x, periodX()));
+    return landmarks.needsLocalGround(double(x), double(z));
 }
 
 bool GeneratedHydrology::wetAtPoint(int x, int z) const {
@@ -1542,7 +1625,9 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
     const bool probeOutlet = query == OceanQuery::Outlet;
     const int index = z % Side * Side + int(WorldWrap::mod(x, Side));
     if ((probeOutlet ? canSurveyOcean(r) : canProjectOcean(r)) &&
-        groundY < SEA_LEVEL_Y &&
+        (generatorVersion >= WorldMeta::LandformWetlandVersion
+             ? groundY <= SEA_LEVEL_Y
+             : groundY < SEA_LEVEL_Y) &&
         (probeOutlet ? oceanConnectedAt(i, {x, z})
          : query == OceanQuery::Point && oceanAcrossBasins
              ? surveyedOceanAt(i, {x, z})
@@ -1551,9 +1636,11 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
     if (const int seed = lakeSeedAt(i, {x, z}); seed >= 0) {
         const uint32_t id = uint32_t(seed) + 2;
         const auto& basin = basins.at(id);
-        if (groundY + 1 >= basin.sillY &&
+        const int shoreFloor =
+            generatorVersion >= WorldMeta::LandformWetlandVersion ? 0 : 1;
+        if (groundY + shoreFloor >= basin.sillY &&
             !(basin.coastal && groundY < SEA_LEVEL_Y))
-            return {};
+            goto after_lake;
         const ReachLakeMask* compact = nullptr;
         std::shared_ptr<const Footprint> wet;
         if (probeOutlet) {
@@ -1579,6 +1666,18 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
             it != masks.end() && it->second.test(index))
             return {compact ? compact->surfaceY : wet->lake.surfaceY,
                     (compact ? compact->ocean : wet->ocean) ? Sea : id};
+    }
+after_lake:
+    // River construction may not use a landmark pocket as an outlet lake:
+    // pockets are shallow side water that follows the reach, not receivers.
+    if (landmarks.any() && query != OceanQuery::Outlet) {
+        const auto channel = riverAt(x, z);
+        const bool bank =
+            channel && channel->distance <=
+                           channel->radius + wetlandRiverClearance(*channel);
+        const auto pocket =
+            landmarks.waterAt(double(x), double(z), groundY, bank);
+        if (pocket.wet()) return pocket;
     }
     return {};
 }
@@ -1744,6 +1843,15 @@ StorageCurve GeneratedHydrology::storageCurve(uint32_t body) const {
     if (body != Sea) {
         if (basin(body))
             return StorageCurve(footprint((uint64_t(body) << 1) | 1)->storage);
+        if (const auto* pocket = landmarks.pocket(body)) {
+            const int floor = std::max(0, pocket->bedY);
+            const int top = std::min(WORLD_HEIGHT_Y, pocket->levelY);
+            if (top > floor) {
+                const auto area = WaterVolume(std::max(
+                    1.0, 3.141592653589793 * pocket->radius * pocket->radius));
+                return StorageCurve::constantArea(area, floor, top);
+            }
+        }
         return StorageCurve({});
     }
 
@@ -1804,6 +1912,7 @@ bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
         return survey->masks.at(i).test(z % Side * Side +
                                         WorldWrap::mod(x, Side));
     }
+    if (landmarks.pocket(body)) return landmarks.connectedAt(body, x, z, level);
     if (i < 0 || !basin(body)) return false;
     const auto wet = footprint((uint64_t(body) << 1) | 1);
     const auto it = wet->thresholds.find(i);
@@ -1814,6 +1923,8 @@ bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
 
 bool GeneratedHydrology::mayContainBody(uint32_t body, int x0, int z0, int x1,
                                         int z1) const {
+    if (landmarks.pocket(body))
+        return landmarks.mayContainBody(body, x0, z0, x1, z1, width);
     for (int z = std::max(0, z0); z < z1; z += Side - z % Side)
         for (int x = x0; x < x1; x += Side - WorldWrap::mod(x, Side)) {
             const int i = regionAt(x, z);

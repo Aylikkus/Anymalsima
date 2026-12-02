@@ -5,7 +5,8 @@
 
 // Binary world map (world_map.dat), a SectionContainer with:
 //   "GENS" v1: WorldGenSettings
-//   "RGNS" v1: u32 width, u32 height, then every Region field in row order
+//   "RGNS" v2: u32 width, u32 height, then every Region field in row order.
+//              v1 (no clustered salt level) is still read.
 //   "RIVR" v1: river polylines (path, preview mesh, bounds)
 // previewWater/riverMesh are preview-only and are not stored; a decoded
 // world leaves them empty.

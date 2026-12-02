@@ -819,6 +819,10 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     const bool stepped = p.spacing == 1;
     // Refine the shoreline at up to eight subdivisions per terrain cell.
     // Stepped and nearby patches can still represent each individual tile.
+    // Coarse roots use half a terrain cell instead of eight subdivisions:
+    // at that distance a 32-tile shoreline still reads correctly, while the
+    // old 8-tile recursion produced tens of thousands of water samples per
+    // root patch and kept the LOD queue from draining.
     const int waterSpacing = std::max(1, p.spacing / 8);
     const int step = channelSpacing(p);
     const bool riverPatch =

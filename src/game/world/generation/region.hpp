@@ -6,8 +6,8 @@
 #include <vector>
 
 #include "core/geometry.hpp"
-#include "world/enums.hpp"
 #include "items/rock.hpp"
+#include "world/enums.hpp"
 #include "world/world_entity.hpp"
 
 struct RiverInfo {
@@ -48,6 +48,11 @@ struct Region {
     FeatureMask features;
     RiverInfo river;
     CrustType crust;
+
+    // Shared flat level of a clustered salt pan, or INT_MIN when the region
+    // is not part of one. Terrain generation uses this instead of the
+    // region's macro height so every chunk of the province sees one dent.
+    int landform_level_m = INT_MIN;
 
     std::vector<WorldEntity> entities;
 

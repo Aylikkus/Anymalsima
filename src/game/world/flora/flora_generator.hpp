@@ -35,6 +35,8 @@ struct FloraSpeciesRule {
     bool underwater = false;
     FloraWaterRules water;
     bool allowRock = false;
+    // Halophytes may establish on exposed salt crust; other species do not.
+    bool saltTolerant = false;
     // Aquatic placement shipped with the soil-quality generator.
     int minimumGeneratorVersion = 0;
     std::bitset<256> coverRequired, coverForbidden;
@@ -162,6 +164,11 @@ struct FloraSite {
     bool frozen = false;
     int waterDepth = 0;  // tiles of water above the supporting bed
     int generatorVersion = 0;
+    // A moist oasis bank inside otherwise barren dunes. Placement uses the
+    // local habitat without turning the surrounding desert green.
+    bool oasisBank = false;
+    // Exposed salt crust: ordinary plants and trees cannot establish here.
+    bool saltFlat = false;
 };
 // Whether a species grows on a site: soil, ground cover, slope, water and
 // climate rules. Shared by generation and spreading.

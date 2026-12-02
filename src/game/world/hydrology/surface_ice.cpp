@@ -5,12 +5,12 @@
 #include <tuple>
 #include <unordered_map>
 
-#include "world/hydrology/fluid_cell.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
-#include "world/generation/terrain_sampler.hpp"
-#include "world/world.hpp"
 #include "world/climate/world_calendar.hpp"
 #include "world/climate/world_climate.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/world.hpp"
 
 namespace surface_ice {
 namespace {
@@ -244,6 +244,12 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             const double maxThickness =
                 std::min<double>(depth, StageThickness.back());
             if (thickness >= maxThickness - 1e-5 && progress > 0) progress = 0;
+            // Generator-38 swamp/marsh water is plain tile water. Give a
+            // freezing column a local credit before subtracting ice from it;
+            // a warm sweep must not convert whole puddles just to visit them.
+            if (progress > 0 && temp < 0 && wet && !sample->water.body &&
+                !sample->water.reach && !sample->water.edited)
+                terrain.adoptWater(x, cellY, z);
             if (progress > 0 && temp < 0) {
                 for (int step = 0; step < 8; ++step) {
                     double target = 0.;

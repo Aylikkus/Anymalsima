@@ -6,9 +6,9 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "serialization/section_container.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-#include "serialization/section_container.hpp"
 
 namespace {
 constexpr auto MaxVolume = std::numeric_limits<WaterVolume>::max();
@@ -211,7 +211,7 @@ int ReservoirSnapshot::RiverStage::backwaterAt(int x, int z, int bottom,
 
 WaterSurface ReservoirSnapshot::projectStanding(
     const GeneratedHydrology* hydrology, int x, int z, int ground,
-    WaterSurface baseline, bool includeBackwater) const {
+    WaterSurface baseline, bool includeBackwater, bool partialFloor) const {
     if (baseline.body && !baseline.reach) {
         for (const auto& [reach, stage] : riverStages)
             if (stage.isolatesLake(baseline.body, x, z)) return {};
@@ -220,22 +220,36 @@ WaterSurface ReservoirSnapshot::projectStanding(
             if (pool.parent == baseline.body &&
                 pool.footprint->columns.contains(key))
                 return {};
-        const int height = level(baseline.body, baseline.surfaceY);
-        if (height <= ground + 1 ||
+        // A standing body's store can only lower a column. Cap it at the
+        // column's generated waterline so a body level derived from a higher
+        // part of a shallow-wetland mosaic cannot raise a low pool into a
+        // water column. Refill stops at the same natural capacity.
+        const int requested = level(baseline.body, baseline.surfaceY);
+        const bool capped = requested > baseline.surfaceY;
+        const int height = capped ? baseline.surfaceY : requested;
+        // A partial solid at the waterline owns free volume inside the cell,
+        // so its surface boundary may sit exactly one metre above the floor.
+        if (height < ground + 1 || (height == ground + 1 && !partialFloor) ||
             (height < baseline.surfaceY && hydrology &&
              !hydrology->connectedAt(baseline.body, x, z, height)))
             baseline = {};
         else {
-            const bool naturalTop = height == baseline.surfaceY;
+            const bool naturalTop = !capped && height == baseline.surfaceY;
             baseline.surfaceY = height;
-            if (!naturalTop) baseline.topFill = 255;
-            if (const auto it = surfaceFills.find(baseline.body);
-                it != surfaceFills.end())
-                baseline.topFill =
-                    naturalTop
-                        ? uint8_t(std::max(
-                              1, it->second * int(baseline.topFill) / 255))
-                        : it->second;
+            // A capped column is already at its own full waterline. The
+            // body's top-band fill describes the pools that are actually
+            // receding, not this one; leaving it alone also avoids remeshing
+            // the whole region whenever the representative fill changes.
+            if (!capped) {
+                if (!naturalTop) baseline.topFill = 255;
+                if (const auto it = surfaceFills.find(baseline.body);
+                    it != surfaceFills.end())
+                    baseline.topFill =
+                        naturalTop
+                            ? uint8_t(std::max(
+                                  1, it->second * int(baseline.topFill) / 255))
+                            : it->second;
+            }
         }
     } else if (const auto it = riverStages.find(baseline.reach);
                it != riverStages.end()) {
@@ -312,8 +326,10 @@ WaterSurface ReservoirSnapshot::projectStanding(
 
 WaterSurface ReservoirSnapshot::project(const GeneratedHydrology* hydrology,
                                         int x, int z, int ground,
-                                        WaterSurface baseline) const {
-    auto standing = projectStanding(hydrology, x, z, ground, baseline);
+                                        WaterSurface baseline,
+                                        bool partialFloor) const {
+    auto standing =
+        projectStanding(hydrology, x, z, ground, baseline, true, partialFloor);
     if (!standing.wet())
         standing = projectLakeInflow(hydrology, x, z, ground, baseline.body);
     return projectLocal(x, z, ground, standing);
@@ -529,13 +545,14 @@ void Reservoirs::publish(std::shared_ptr<ReservoirSnapshot> next,
               TilePos{p.x, p.y, p.z + 1}, TilePos{p.x, p.y, p.z - 1},
               TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z}}) {
             if (generated) q.x = int(WorldWrap::mod(q.x, generated->periodX()));
+            dormantFilms.erase(q);
             if (next->cells.contains(q))
                 activeCells.insert(q);
             else
                 activeCells.erase(q);
         }
     };
-    if (!next->cells.empty() || !activeCells.empty()) {
+    if (change.wakeLocals && (!next->cells.empty() || !activeCells.empty())) {
         if (change.local) wake(*change.local);
         for (const auto p : change.locals) wake(p);
     }
@@ -1198,7 +1215,7 @@ const SurfaceIceState* Reservoirs::surfaceIceAt(int x, int z) const {
     return snapshot()->surfaceIceAt(x, z);
 }
 
-WaterVolume Reservoirs::adoptLocal(TilePos cell, uint8_t fill) {
+WaterVolume Reservoirs::adoptLocal(TilePos cell, uint8_t fill, bool wake) {
     if (!fill || cell.x < 0 || cell.z < 0 || cell.y < 0 ||
         cell.y >= WORLD_HEIGHT_Y)
         return 0;
@@ -1209,9 +1226,34 @@ WaterVolume Reservoirs::adoptLocal(TilePos cell, uint8_t fill) {
     ReservoirChange change;
     change.local = cell;
     change.locals.push_back(cell);
+    change.wakeLocals = wake;
     ++serial;
     publish(std::move(next), change);
     return fill;
+}
+
+WaterVolume Reservoirs::adoptLocal(
+    std::span<const std::pair<TilePos, uint8_t>> cells, bool wake) {
+    if (cells.empty()) return 0;
+    const auto current = snapshot();
+    std::shared_ptr<ReservoirSnapshot> next;
+    ReservoirChange change;
+    change.wakeLocals = wake;
+    WaterVolume adopted = 0;
+    for (const auto& [cell, fill] : cells) {
+        if (!fill || cell.x < 0 || cell.z < 0 || cell.y < 0 ||
+            cell.y >= WORLD_HEIGHT_Y || current->cells.contains(cell) ||
+            (next && next->cells.contains(cell)))
+            continue;
+        if (!next) next = std::make_shared<ReservoirSnapshot>(*current);
+        next->cells.set(cell, fill);
+        change.locals.push_back(cell);
+        adopted += fill;
+    }
+    if (!next || !adopted) return 0;
+    ++serial;
+    publish(std::move(next), change);
+    return adopted;
 }
 
 WaterVolume Reservoirs::frozen(uint32_t body) const {
@@ -2415,7 +2457,9 @@ void Reservoirs::wakeLocalBox(TilePos lo, TilePos hi, int periodX) {
     for (int x = lo.x; x <= hi.x; ++x) {
         int wx = periodX > 0 ? int(WorldWrap::mod(x, periodX)) : x;
         state->cells.visitRow(wx, lo.z, hi.z, [&](TilePos p, uint8_t) {
-            if (p.y >= lo.y && p.y <= hi.y) activeCells.insert(p);
+            if (p.y < lo.y || p.y > hi.y) return;
+            dormantFilms.erase(p);
+            activeCells.insert(p);
         });
     }
 }
@@ -2424,6 +2468,17 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                         const SinkQuery& sink) {
     if (!budget || !access) return 0;
     const auto current = snapshot();
+    // A parked film only needs another visit once its evaporation deadline
+    // is due. Waking them in a bounded pass keeps a large thin spill from
+    // keeping the entire solver hot for hundreds of game seconds.
+    for (auto it = dormantFilms.begin(); it != dormantFilms.end();) {
+        if (budgetStep - it->second < 300) {
+            ++it;
+            continue;
+        }
+        activeCells.insert(it->first);
+        it = dormantFilms.erase(it);
+    }
     if (activeCells.empty()) return 0;
     auto cursor =
         flowCursor ? activeCells.upper_bound(*flowCursor) : activeCells.begin();
@@ -2543,15 +2598,19 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             profiles.levelOf(source, film) < WaterFilmUnits / 255.f &&
             open(above) && !fillAt(above) && profiles.opening(source, above) &&
             !current->portals.contains(source)) {
-            activeCells.insert(source);
             const auto since = filmSince.try_emplace(source, budgetStep).first;
             if (budgetStep - since->second >= 300) {
+                dormantFilms.erase(source);
                 remove(film);
                 totals[size_t(ReservoirExchange::Evaporation)] -= film;
                 continue;
             }
+            // Park it until the deadline. A real movement path will wake it
+            // through wakeLocalBox or a future flow pass.
+            dormantFilms[source] = since->second;
         } else {
             filmSince.erase(source);
+            dormantFilms.erase(source);
         }
         if (film < 2) continue;
         // Alternating axes avoids a fixed directional preference across steps.
@@ -2840,11 +2899,19 @@ void Reservoirs::drainChannels(uint64_t elapsed,
 }
 
 bool Reservoirs::needsFixedSteps() const {
+    // Local cells are a continuous solver, not part of the one-second river
+    // budget. Advancing the graph to the target and sweeping a bounded local
+    // cell budget once per update is enough; running the whole 512-cell
+    // sweep for every catch-up second made a large thin film cost hundreds
+    // of milliseconds per frame. Portals, spills and open outlets still
+    // need the exact step-by-step path.
     const auto state = snapshot();
-    return !activeCells.empty() || !state->portals.empty() || !spills.empty() ||
+    return !state->portals.empty() || !spills.empty() ||
            std::any_of(outlets.begin(), outlets.end(),
                        [](const auto& entry) { return entry.second.open; });
 }
+
+bool Reservoirs::hasActiveLocalWater() const { return !activeCells.empty(); }
 
 std::optional<std::vector<Reservoirs::Route>> Reservoirs::routes(
     const std::map<uint32_t, ReachDelivery>& state) const {
@@ -3529,6 +3596,10 @@ void Reservoirs::restore(ByteView bytes) {
     for (uint32_t i = 0; i < bodies; ++i) {
         const auto id = in.read<uint32_t>();
         const auto volume = in.read<WaterVolume>();
+        // Generator-38 swamp/marsh water is independent tile water. Older
+        // saves still carry its former body storage; drop those records so a
+        // stale region level cannot come back as water on load.
+        if (generated && generated->wetlandBody(id)) continue;
         const auto* shape = savedCurve(id);
         if (!shape || volume < 0 || volume > shape->capacity() ||
             !savedStores.emplace(id, volume).second)
@@ -3805,6 +3876,7 @@ void Reservoirs::restore(ByteView bytes) {
     next->cells.forEach([&](TilePos p, uint8_t) { activeCells.insert(p); });
     flowCursor.reset();
     filmSince.clear();
+    dormantFilms.clear();
     next->portals = std::move(savedPortals);
     outlets = std::move(savedOutlets);
     if (section->version == 2)
@@ -3835,10 +3907,13 @@ void Reservoirs::restore(ByteView bytes) {
                                                surface.reach == outlet->second);
         });
     }
-    std::erase_if(savedChannels, [](const auto& entry) {
+    std::erase_if(savedChannels, [&](const auto& entry) {
         const auto& c = entry.second;
         return c.mouths.empty() ||
-               (c.from == GeneratedHydrology::Sea && !c.to.body && !c.to.reach);
+               (c.from == GeneratedHydrology::Sea && !c.to.body &&
+                !c.to.reach) ||
+               (generated && (generated->wetlandBody(c.from) ||
+                              generated->wetlandBody(c.to.body)));
     });
     channels = std::move(savedChannels);
     flowingMouths.clear();

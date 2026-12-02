@@ -5,8 +5,8 @@
 #include <numeric>
 #include <unordered_set>
 
-#include "world/hydrology/generated_hydrology.hpp"
 #include "world/generation/terrain_sampler.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 
 namespace {
 constexpr float BankWidth = 3;
@@ -37,6 +37,62 @@ Projection project(double x, double z, Vec2i from, Vec2i to, int periodX,
 }
 }  // namespace
 
+void GeneratedHydrology::indexDeltas() {
+    deltaIndex.clear();
+    deltaRegions.assign(
+        size_t(std::max(0, width)) * size_t(std::max(0, height)), uint8_t{0});
+    const auto markRegion = [&](double x, double z) {
+        const int r = regionAt(int(std::floor(x)), int(std::floor(z)));
+        if (r >= 0 && size_t(r) < deltaRegions.size()) deltaRegions[r] = 1;
+    };
+    for (uint32_t i = 0; i < deltas.size(); ++i) {
+        const auto& delta = deltas[i];
+        for (int step = 0; step <= 8; ++step) {
+            const double u = step / 8.0;
+            markRegion(delta.x + delta.dirX * delta.length * u,
+                       delta.z + delta.dirZ * delta.length * u);
+        }
+        const int pad = int(std::ceil(delta.length + delta.halfWidth)) + 4;
+        const int x0 = int(std::floor(delta.x)) - pad;
+        const int x1 = int(std::ceil(delta.x)) + pad;
+        int z0 = int(std::floor(delta.z)) - pad;
+        int z1 = int(std::ceil(delta.z)) + pad;
+        if (!wrapZ) {
+            z0 = std::max(0, z0);
+            z1 = std::min(height * Side - 1, z1);
+        }
+        for (int z = z0; z <= z1;
+             z += RiverBucket - int(WorldWrap::mod(z, RiverBucket)))
+            for (int x = x0; x <= x1;
+                 x += RiverBucket - int(WorldWrap::mod(x, RiverBucket))) {
+                const int bx = int(WorldWrap::mod(x, periodX())) / RiverBucket;
+                const int bz =
+                    wrapZ ? int(WorldWrap::mod(z, height * Side)) / RiverBucket
+                          : z / RiverBucket;
+                deltaIndex[bucketKey(bx, bz)].push_back(i);
+            }
+    }
+}
+
+bool GeneratedHydrology::inDeltaRegion(int x, int z) const {
+    if (deltaRegions.empty()) return false;
+    const int region = regionAt(x, z);
+    return region >= 0 && size_t(region) < deltaRegions.size() &&
+           deltaRegions[size_t(region)] != 0;
+}
+
+const std::vector<uint32_t>* GeneratedHydrology::deltasAt(int x, int z) const {
+    if (deltaIndex.empty()) return nullptr;
+    if (wrapZ)
+        z = int(WorldWrap::mod(z, height * Side));
+    else if (z < 0 || z >= height * Side)
+        return nullptr;
+    const auto key = bucketKey(int(WorldWrap::mod(x, periodX())) / RiverBucket,
+                               z / RiverBucket);
+    const auto it = deltaIndex.find(key);
+    return it == deltaIndex.end() ? nullptr : &it->second;
+}
+
 const std::vector<uint32_t>* GeneratedHydrology::spansAt(int x, int z) const {
     if (riverIndex.empty()) return nullptr;
     if (wrapZ) {
@@ -56,12 +112,18 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     if (!candidates) return {};
     std::optional<Channel> result;
     float best = std::numeric_limits<float>::infinity();
+    // A floodplain widens the reach without changing the channel itself.
+    // Query once per candidate point; the owner lookup is O(1).
+    const float floodWidth =
+        landmarks.any() ? float(landmarks.floodplainWidthAt(x, z)) : 0.f;
+    const int deltaSurface = deltas.empty() ? -1 : deltaSurfaceAt(x, z);
+    const bool deltaArea = !deltas.empty() && inDeltaRegion(x, z);
     for (uint32_t i : *candidates) {
         const auto& span = spans[i];
         const auto p =
             project(x, z, span.from, span.to, width * Side, height * Side);
         const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
-        if (p.distance > radius + BankWidth) continue;
+        if (p.distance > radius + BankWidth + floodWidth) continue;
         // Wet channel cores take precedence over another channel's bank.
         const float priority =
             p.distance <= radius ? p.distance : p.distance + 32;
@@ -69,21 +131,29 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
         best = priority;
         const bool fall = span.level0 - span.level1 >= MinFallDrop;
         const float t = fall ? (p.t < .5f ? 0.f : 1.f) : p.t;
-        const int level =
-            int(std::round(std::lerp(span.level0, span.level1, t)));
+        int level = int(std::round(std::lerp(span.level0, span.level1, t)));
+        // All channels inside a delta share the fan's falling surface. The
+        // trunk profile can still carry a local step, which used to leave a
+        // wall of water where a side branch or the main mouth met the sea.
+        if (deltaSurface >= 0) level = std::min(level, deltaSurface);
         // New channels have a shallow shelf around the wetted edge.
         const float deepRadius = naturalProfiles ? .88f * radius : radius;
         const float across = std::min(1.f, p.distance / deepRadius);
         const float centerDepth = std::lerp(span.depth0, span.depth1, t);
-        const int depth =
+        int depth =
             std::max(1, int(std::round(centerDepth * (1 - across * across))));
+        // A delta is shallow throughout, including the trunk where it starts
+        // to split; a deep parent cut would stand as a tall water column.
+        if (deltaSurface >= 0 || deltaArea) depth = 1;
         const float dx = span.to.x - span.from.x, dz = span.to.y - span.from.y;
         const float length = std::hypot(dx, dz);
         result = Channel{{level, 0, span.reach, {dx / length, dz / length}},
                          level - depth - 1,
                          p.distance,
-                         radius};
-        result->water.riverDepth = uint8_t(std::round(centerDepth));
+                         radius,
+                         floodWidth};
+        result->water.riverDepth = uint8_t(
+            deltaSurface >= 0 || deltaArea ? 1 : std::round(centerDepth));
         if (naturalProfiles) {
             const float grade = std::lerp(span.level0, span.level1, t) - level;
             // The bed gets shallower toward the banks, not the waterline.
@@ -102,6 +172,39 @@ int GeneratedHydrology::bankTop(int x, int z) const {
             neighbor && neighbor->distance <= neighbor->radius)
             top = std::max(top, neighbor->water.topTile());
     return top;
+}
+
+int GeneratedHydrology::deltaSurfaceAt(double x, double z) const {
+    const auto* candidates = deltasAt(int(std::floor(x)), int(std::floor(z)));
+    if (!candidates) return -1;
+    int surface = -1;
+    for (uint32_t i : *candidates) {
+        const auto& delta = deltas[i];
+        const double dx = WorldWrap::deltaf(x, delta.x, periodX());
+        const double dz = WorldWrap::deltaf(z, delta.z, periodZ());
+        const double along = dx * delta.dirX + dz * delta.dirZ;
+        // Extend the level clamp through the fan's seaward mouth. The reach
+        // can continue several tiles past the first wet station; ending the
+        // clamp at a fixed four-tile margin left the trunk at its old river
+        // level just offshore and produced a vertical water wall there.
+        if (along < -2.0 || along > delta.length + delta.halfWidth + 8.0)
+            continue;
+        const double across = -dx * delta.dirZ + dz * delta.dirX;
+        const double t = std::clamp(along / delta.length, 0.0, 1.0);
+        const double width = delta.halfWidth * (.25 + .75 * t);
+        if (std::abs(across) > width) continue;
+        const double eased = t * t * (3.0 - 2.0 * t);
+        const int level =
+            std::max(SEA_LEVEL_Y,
+                     int(std::round(std::lerp(double(delta.stage),
+                                              double(SEA_LEVEL_Y), eased))));
+        surface = surface < 0 ? level : std::min(surface, level);
+    }
+    return surface;
+}
+
+bool GeneratedHydrology::inDeltaPlain(double x, double z) const {
+    return deltaSurfaceAt(x, z) >= 0;
 }
 
 double GeneratedHydrology::carve(int x, int z, double originalY) const {
@@ -136,6 +239,105 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
                 bed = std::max(bed, double(bankTop(x, z)));
         }
     }
+    const double minBed = std::max(0., originalY - MaxRiverCut);
+    const double floodLimit =
+        river ? river->radius + river->floodWidth +
+                    (generatorVersion >= WorldMeta::FloodplainRevisionVersion
+                         ? BankWidth
+                         : 0.0)
+              : 0.0;
+    if (river && river->floodWidth > .5f && river->distance <= floodLimit &&
+        !standingWaterAt(x, z, int(originalY)).wet()) {
+        // A floodplain is a widened reach, not a detached pond. Cut a low
+        // braided bench around the actual channel and leave bars above the
+        // stage.
+        const double surface = double(river->water.surfaceY);
+        const double braid =
+            (SoilGenerator::field(x, z, 7, featureSeed ^ 0x464c5031u, periodX(),
+                                  periodZ()) -
+             .5) *
+            3.6;
+        const double bench = surface - 2.4 + braid;
+        if (generatorVersion >= WorldMeta::FloodplainRevisionVersion) {
+            // Border the wet bench with a low alluvial bank. The bank starts
+            // one column inside the wet half-width and stands at least one
+            // block above the reach stage, so water cannot run over a
+            // downhill shoulder. The owner still fades to zero at its edge,
+            // so the bank never cuts across the flowing channel.
+            const double outer = river->radius + river->floodWidth;
+            const double bankStart =
+                std::max(double(river->radius), outer - 1.0);
+            const double bank = std::max(originalY, surface);
+            if (river->distance <= river->radius) {
+                // The core channel keeps its deeper bed.
+            } else if (river->distance <= bankStart) {
+                bed = bench;
+            } else if (river->distance <= outer) {
+                bed = bank;
+            } else {
+                // Carry the bank one damp-bank width past the wet bench, so
+                // the first dry column outside the reach never sits below
+                // the water top.
+                bed = std::max(bed, bank);
+            }
+            bed = std::max(bed, minBed);
+        } else {
+            // Generator 37/38 cross-section: fade the bench back to the
+            // original ground. Kept for saved worlds.
+            const double across = std::clamp(
+                double(river->distance - river->radius) / river->floodWidth, 0.,
+                1.);
+            const double fade = across * across * (3.0 - 2.0 * across);
+            const double lowered = std::lerp(bench, originalY, fade);
+            bed = std::min(bed, lowered);
+            bed = std::clamp(bed, minBed, originalY);
+        }
+    }
+    // The whole delta region uses the shallow distributary bed, including a
+    // short trunk stretch inland of the drawn fan. Otherwise a deep parent
+    // slot just above the fork still reads as a tall water column.
+    const bool deltaCore =
+        river && river->distance <= river->radius && inDeltaRegion(x, z);
+    if (const auto* candidates = deltasAt(x, z)) {
+        // A delta is an alluvial plain as well as several channels. Fill the
+        // dry ground between distributaries up to one block above the local
+        // stage; merely lowering high ground left natural pits below the
+        // waterline, which read as tall standing water columns. The channel
+        // core keeps its own bed and is unified below.
+        const bool core = river && river->distance <= river->radius;
+        for (uint32_t i : *candidates) {
+            const auto& delta = deltas[i];
+            const double dx = WorldWrap::deltaf(x, delta.x, periodX());
+            const double dz = WorldWrap::deltaf(z, delta.z, periodZ());
+            const double along = dx * delta.dirX + dz * delta.dirZ;
+            const double across = -dx * delta.dirZ + dz * delta.dirX;
+            if (along < -2.0 || along > delta.length + 4.0) continue;
+            const double t = std::clamp(along / delta.length, 0.0, 1.0);
+            const double width = delta.halfWidth * (.25 + .75 * t);
+            if (std::abs(across) > width) continue;
+            const double eased = t * t * (3.0 - 2.0 * t);
+            const int surface = std::max(
+                SEA_LEVEL_Y,
+                int(std::round(std::lerp(double(delta.stage),
+                                         double(SEA_LEVEL_Y), eased))));
+            const double braid =
+                (SoilGenerator::field(x, z, 9, delta.seed ^ 0x44454c54u,
+                                      periodX(), periodZ()) -
+                 .5) *
+                .9;
+            // The alluvial bank stands at least one whole block above the
+            // integer water surface. A fractional bank at the same level
+            // would floor to the water top and read as a sheet standing on
+            // the plain.
+            const double plain = std::max(double(SEA_LEVEL_Y + 1),
+                                          surface + 1.0 + std::max(0.0, braid));
+            if (!core) bed = std::max(bed, plain);
+        }
+    }
+    // Delta channels are depositional, not incised: fill a low natural
+    // pocket under the bed too, so the wetted column is a two-block branch
+    // profile rather than a deep hole reaching several blocks down.
+    if (deltaCore && river) bed = double(river->water.surfaceY - 2);
     if (bed == originalY || standingWaterAt(x, z, int(originalY)).wet())
         return originalY;
     return bed;
@@ -227,8 +429,12 @@ int GeneratedHydrology::channelFloorLevel(int x, int z, int radius) const {
 
 void GeneratedHydrology::indexSpan(uint32_t id) {
     const auto& span = spans[id];
-    const int pad =
+    int pad =
         int(std::ceil(std::max(span.radius0(), span.radius1()) + BankWidth));
+    // A floodplain widens the wetted reach beyond the bank. Index the span in
+    // every bucket a widened query can reach, or a distant query would see a
+    // normal channel and stop the bench at a bucket edge.
+    if (generatorVersion >= WorldMeta::LandformWetlandVersion) pad += 20;
     const int x0 = std::min(span.from.x, span.to.x) - pad;
     int z0 = std::min(span.from.y, span.to.y) - pad;
     const int x1 = std::max(span.from.x, span.to.x) + pad;
@@ -335,6 +541,156 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         return beds[a].size() > beds[b].size();
     });
 
+    // A delta forks a sea-bound reach just inland of its mouth and spreads
+    // several small distributaries across a low alluvial fan. The branches
+    // are ordinary spans of the parent reach, so carved ground, detailed
+    // water, distant queries and unloaded lookups already agree; the fan
+    // record only adds the shared low plain between them.
+    const auto addDelta = [&](const std::vector<Station>& profile,
+                              const Reach& reach) {
+        if (generatorVersion < WorldMeta::DeltaVersion ||
+            reach.end != RiverEnd::Sea || profile.size() < 8)
+            return;
+        // The last stations lie in the sea. Walk back to the last station in
+        // a land region, not merely the last ground above sea level: a
+        // shallow shelf in a water region can rise above the waterline and
+        // would otherwise put the fork out in the bay.
+        const auto landRegion = [&](Vec2i tile) {
+            const int r = regionAt(tile.x, tile.y);
+            return r >= 0 && ground[r].land != LandType::DEEP_WATER &&
+                   ground[r].land != LandType::WATER &&
+                   ground[r].land != LandType::SHORE;
+        };
+        size_t landEnd = profile.size();
+        while (landEnd > 0 && !landRegion(profile[landEnd - 1].tile)) --landEnd;
+        if (landEnd == 0 || landEnd == profile.size()) return;
+        // The first station after the last land is the shoreline. The fan
+        // grows inland from it; the reach can then continue many tiles into
+        // the sea, and using its last station here would put the whole plain
+        // out in the bay.
+        const Vec2i shore = profile[landEnd].tile;
+        const uint32_t seed =
+            featureSeed ^ (0x44454c54u + reach.id * 0x9e3779b9u);  // DELT
+        const double roll = SoilGenerator::unit(0, 0, seed);
+        const double desiredLength = std::lerp(34.0, 54.0, roll);
+        size_t fork = landEnd - 1;
+        double dx = 0, dz = 0, length = 0;
+        while (fork > 0) {
+            const auto tile = profile[fork].tile;
+            dx = WorldWrap::delta(shore.x, tile.x, period);
+            dz = WorldWrap::delta(shore.y, tile.y, height * Side);
+            length = std::hypot(dx, dz);
+            if (length >= desiredLength) break;
+            --fork;
+        }
+        if (length < 20.0) return;
+        const double dirX = dx / length, dirZ = dz / length;
+        // Only a genuine coastal DELTA flag gets a fan. Check the fork and
+        // the mouth region rather than the whole world so fixtures that set
+        // the flag stay local.
+        const auto flagged = [&](Vec2i tile) {
+            for (int oz = -1; oz <= 1; ++oz)
+                for (int ox = -1; ox <= 1; ++ox) {
+                    const int r =
+                        regionAt(tile.x + ox * Side, tile.y + oz * Side);
+                    if (r >= 0 && (ground[r].features & FeatureMask::DELTA) !=
+                                      FeatureMask::None)
+                        return true;
+                }
+            return false;
+        };
+        if (!flagged(profile[fork].tile) && !flagged(shore)) return;
+
+        const int stage = std::max(SEA_LEVEL_Y, profile[fork].level);
+        const double halfWidth = std::lerp(24.0, 40.0, roll);
+        const float startRadius =
+            std::clamp(profile[fork].radius * .8f, 2.5f, 4.5f);
+        const float endRadius = std::max(1.6f, startRadius * .55f);
+        const int branches = 4 + int(SoilGenerator::unit(1, 0, seed) * 4.0);
+        for (int branch = 0; branch < branches; ++branch) {
+            const double spread =
+                branches == 1 ? 0.0 : 2.0 * branch / (branches - 1) - 1.0;
+            const double wobble =
+                (SoilGenerator::unit(branch + 2, 0, seed) * 2.0 - 1.0) * .22;
+            const double side = std::clamp(spread + wobble, -1.0, 1.0);
+            // Land the branch mouths beyond the first wet station, in a
+            // shallow arc out in the sea, so every distributary joins the
+            // coast instead of ending on a dry beach. A bend in the coast can
+            // still leave an arc end inland; step it seaward until it is not.
+            const double reachOut = length + 14.0 + 10.0 * roll;
+            double targetX = profile[fork].tile.x + dirX * reachOut -
+                             dirZ * side * halfWidth;
+            double targetZ = profile[fork].tile.y + dirZ * reachOut +
+                             dirX * side * halfWidth;
+            for (int nudge = 0; nudge < 3; ++nudge) {
+                const int r = regionAt(int(std::lround(targetX)),
+                                       int(std::lround(targetZ)));
+                if (r < 0 || ground[r].land == LandType::DEEP_WATER ||
+                    ground[r].land == LandType::WATER ||
+                    ground[r].land == LandType::SHORE)
+                    break;
+                targetX += dirX * 16.0;
+                targetZ += dirZ * 16.0;
+            }
+            const double controlX = profile[fork].tile.x + dirX * length * .52 -
+                                    dirZ * side * halfWidth * .32;
+            const double controlZ = profile[fork].tile.y + dirZ * length * .52 +
+                                    dirX * side * halfWidth * .32;
+            const int subdivisions = std::max(4, int(length / 2.0));
+            std::vector<Vec2i> points;
+            std::vector<int> levels;
+            points.reserve(size_t(subdivisions) + 1);
+            levels.reserve(size_t(subdivisions) + 1);
+            for (int step = 0; step <= subdivisions; ++step) {
+                const double t = double(step) / subdivisions;
+                const double w0 = (1.0 - t) * (1.0 - t);
+                const double w1 = 2.0 * (1.0 - t) * t;
+                const double w2 = t * t;
+                const double px =
+                    w0 * profile[fork].tile.x + w1 * controlX + w2 * targetX;
+                const double pz =
+                    w0 * profile[fork].tile.y + w1 * controlZ + w2 * targetZ;
+                const Vec2i tile{
+                    int(WorldWrap::mod(std::lround(px), periodX())),
+                    int(WorldWrap::mod(std::lround(pz), height * Side))};
+                if (!points.empty() && tile == points.back()) continue;
+                // Level by seaward distance from the fork, not by progress
+                // along this branch. Side branches are longer than the fan
+                // axis; using their own t let a mouth still sit above the
+                // sea at the shoreline and end in a vertical water wall.
+                // Projected distance also matches the fan's carved plain, so
+                // every distributary at one cross-section shares a surface.
+                const double along = (px - profile[fork].tile.x) * dirX +
+                                     (pz - profile[fork].tile.y) * dirZ;
+                const double u = std::clamp(along / length, 0.0, 1.0);
+                const double eased = u * u * (3.0 - 2.0 * u);
+                levels.push_back(
+                    std::max(SEA_LEVEL_Y,
+                             int(std::round(std::lerp(
+                                 double(stage), double(SEA_LEVEL_Y), eased)))));
+                points.push_back(tile);
+            }
+            if (points.size() < 2) continue;
+            for (size_t i = 1; i < points.size(); ++i) {
+                const double t0 = double(i - 1) / (points.size() - 1);
+                const double t1 = double(i) / (points.size() - 1);
+                const float radius0 =
+                    float(std::lerp(startRadius, endRadius, t0));
+                const float radius1 =
+                    float(std::lerp(startRadius, endRadius, t1));
+                // A distributary is shallower than the trunk. Keeping every
+                // branch at one metre of cut also stops the low plain from
+                // showing tall vertical water faces.
+                spans.emplace_back(points[i - 1], points[i], levels[i - 1],
+                                   levels[i], 1, 1, radius0, radius1, reach.id);
+                indexSpan(uint32_t(spans.size() - 1));
+            }
+        }
+        deltas.push_back({double(profile[fork].tile.x),
+                          double(profile[fork].tile.y), dirX, dirZ, length,
+                          halfWidth, stage, reach.id, seed});
+    };
+
     std::unordered_set<uint32_t> lakeOutlets;
     uint32_t nextOutlet = uint32_t(beds.size()) + 1;
     const auto publish = [&](std::vector<Station>& profile, Reach& reach) {
@@ -412,6 +768,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                                        target.level, 2 * b.radius});
             i = end + 1;
         }
+        addDelta(profile, reach);
         if (reach.end == RiverEnd::Lake) retainOutletLake(reach.receiver);
         reaches.push_back(std::move(reach));
     };
@@ -778,6 +1135,20 @@ Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
         out.write(tile);
         out.writeVarint(inlet);
     }
+    if (generatorVersion >= WorldMeta::DeltaVersion) {
+        out.writeVarint(deltas.size());
+        for (const auto& delta : deltas) {
+            out.write(delta.x);
+            out.write(delta.z);
+            out.write(delta.dirX);
+            out.write(delta.dirZ);
+            out.write(delta.length);
+            out.write(delta.halfWidth);
+            out.write(int32_t(delta.stage));
+            out.write(delta.reach);
+            out.write(delta.seed);
+        }
+    }
     return out.take();
 }
 
@@ -920,10 +1291,32 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
                   id < loadedInflows.size());
             check(loadedTiles.emplace(key, size_t(id)).second);
         }
+        std::vector<DeltaFan> loadedDeltas;
+        if (generatorVersion >= WorldMeta::DeltaVersion) {
+            loadedDeltas.resize(count(64));
+            for (auto& delta : loadedDeltas) {
+                delta.x = in.read<double>();
+                delta.z = in.read<double>();
+                delta.dirX = in.read<double>();
+                delta.dirZ = in.read<double>();
+                delta.length = in.read<double>();
+                delta.halfWidth = in.read<double>();
+                delta.stage = in.read<int32_t>();
+                delta.reach = in.read<uint32_t>();
+                delta.seed = in.read<uint32_t>();
+                const double magnitude = std::hypot(delta.dirX, delta.dirZ);
+                check(std::isfinite(delta.x) && std::isfinite(delta.z) &&
+                      std::isfinite(delta.length) &&
+                      std::isfinite(delta.halfWidth) && delta.length > 0 &&
+                      delta.halfWidth > 0 && std::abs(magnitude - 1.0) < 1e-3 &&
+                      validLevel(delta.stage) && ids.contains(delta.reach));
+            }
+        }
         check(in.atEnd());
         reaches = std::move(loadedReaches);
         lakeInflows = std::move(loadedInflows);
         lakeInflowTiles = std::move(loadedTiles);
+        deltas = std::move(loadedDeltas);
         spans = std::move(loadedSpans);
         for (uint32_t i = 0; i < spans.size(); ++i) indexSpan(i);
         for (const auto& reach : reaches)

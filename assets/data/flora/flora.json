@@ -321,5 +321,99 @@
                 "stages": {"seedling": 0.25, "young": 0.6, "mature": 1.0, "flowering": 1.0, "fruiting": 1.0, "withering": 0.85}
             }
         ]
+    },
+    {
+        "name": "flora.reed",
+        "kind": "grass_tuft",
+        "footprint": {"radius_m": [0.25, 0.45]},
+        "placement": {
+            "soils": {"water_retention": [0.4, 1.0]},
+            "water": {"required": true, "kind": "freshwater", "depth_tiles": [1, 2]},
+            "underwater": true,
+            "climate": [
+                {"allowed_land": ["Shore", "Plains", "Hills"], "temperature_range_c": [1, 38]}
+            ],
+            "max_slope": 0.7,
+            "density_per_100m2": [4, 9],
+            "cluster": {"scale_m": 12, "threshold": 0.32},
+            "priority": 8
+        },
+        "growth": {
+            "stages": {
+                "seedling": [3, 6],
+                "young": [8, 16],
+                "mature": [40, 80],
+                "withering": [6, 10]
+            },
+            "perennial": true,
+            "lifespan_days": [300, 700],
+            "spread": {
+                "radius_m": 2.5,
+                "chance_per_cycle": 0.65,
+                "seeds": [3, 5],
+                "germination": 0.55
+            }
+        },
+        "parts": [
+            {
+                "type": "blade",
+                "count": [12, 22],
+                "length_m": [1.0, 1.9],
+                "width_m": [0.025, 0.05],
+                "bend": [0.15, 0.45],
+                "spread_angle": [5, 28],
+                "normal_mode": "cylindrical",
+                "material": "foliage.grass_blade",
+                "color_variation": 0.1,
+                "stages": {"seedling": 0.3, "young": 0.7, "mature": 1.0, "withering": 0.85}
+            }
+        ]
+    },
+    {
+        "name": "flora.sedge",
+        "kind": "grass_tuft",
+        "footprint": {"radius_m": [0.2, 0.35]},
+        "placement": {
+            "soils": {"water_retention": [0.35, 1.0]},
+            "water": {"required": true, "kind": "freshwater", "depth_tiles": [1, 1]},
+            "underwater": true,
+            "climate": [
+                {"allowed_land": ["Shore", "Plains", "Hills"], "temperature_range_c": [-2, 32]}
+            ],
+            "max_slope": 0.8,
+            "density_per_100m2": [8, 16],
+            "cluster": {"scale_m": 10, "threshold": 0.3},
+            "priority": 6
+        },
+        "growth": {
+            "stages": {
+                "seedling": [2, 5],
+                "young": [6, 12],
+                "mature": [25, 55],
+                "withering": [5, 8]
+            },
+            "perennial": true,
+            "lifespan_days": [250, 550],
+            "spread": {
+                "radius_m": 2,
+                "chance_per_cycle": 0.6,
+                "seeds": [2, 4],
+                "germination": 0.6
+            }
+        },
+        "parts": [
+            {
+                "type": "blade",
+                "count": [10, 18],
+                "length_m": [0.45, 0.9],
+                "width_m": [0.02, 0.04],
+                "bend": [0.25, 0.6],
+                "spread_angle": [12, 42],
+                "normal_mode": "cylindrical",
+                "material": "foliage.grass_blade",
+                "color_variation": 0.12,
+                "stages": {"seedling": 0.3, "young": 0.65, "mature": 1.0, "withering": 0.8}
+            }
+        ]
     }
 ]

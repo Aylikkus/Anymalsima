@@ -268,6 +268,7 @@ plants and trees require full-height landings.
 | --- | --- | --- |
 | `soils.names`, `soils.fertility`, `soils.water_retention` | any | as for ground covers; by default plants need soil (never bare rock) |
 | `support` | `"soil"` | `"soil"`, `"rock"` or `"any"`; `"rock"`/`"any"` let a species settle on bare shelf or mountain rock too |
+| `salt_tolerant` | false | a halophyte may establish on exposed salt-flat crust; ordinary plants and trees are excluded there |
 | `ground_cover.required` | none | the tile must have one of these covers, with some density |
 | `ground_cover.forbidden` | none | the tile must not have these covers |
 | `climate` | required | at least one climate rule |
@@ -302,6 +303,12 @@ accepts rock or sediment:
 Rivers (`kind: "freshwater"`), lakes, deep water, ice and dry beaches then
 reject the species. A drained, filled or frozen site invalidates a planted
 colony; its anchors are re-checked when a chunk loads.
+
+Freshwater emergent plants use the same block. `flora.reed` grows from one
+to two tiles of water and `flora.sedge` from one shallow tile; both keep
+their soil on wetland beds and rise above the pocket surface. Marsh and
+swamp pockets therefore carry stems while the surrounding damp hummocks
+stay walkable ground.
 
 #### Rare plants
 

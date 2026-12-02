@@ -223,5 +223,23 @@
             "hardness": 6,
             "flammable": false
         }
+    },
+    {
+        "name": "blocks.salt_crust",
+        "material": "materials.salt",
+        "render_category": "Terrain Rock",
+        "properties": {
+            "hardness": 1,
+            "flammable": false
+        }
+    },
+    {
+        "name": "blocks.permafrost",
+        "material": "materials.permafrost",
+        "render_category": "Terrain Rock",
+        "properties": {
+            "hardness": 2,
+            "flammable": false
+        }
     }
 ]

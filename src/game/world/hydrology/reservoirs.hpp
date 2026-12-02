@@ -16,11 +16,11 @@
 #include <vector>
 
 #include "core/signal.hpp"
+#include "serialization/binary_stream.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/local_water_cells.hpp"
-#include "serialization/binary_stream.hpp"
-#include "world/tile_pos.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/tile_pos.hpp"
 
 class GeneratedHydrology;
 
@@ -223,11 +223,13 @@ struct ReservoirSnapshot {
 
     WaterSurface projectStanding(const GeneratedHydrology* hydrology, int x,
                                  int z, int ground, WaterSurface baseline,
-                                 bool includeBackwater = true) const;
+                                 bool includeBackwater = true,
+                                 bool partialFloor = false) const;
     WaterSurface projectLakeInflow(const GeneratedHydrology* hydrology, int x,
                                    int z, int ground, uint32_t body) const;
     WaterSurface project(const GeneratedHydrology* hydrology, int x, int z,
-                         int ground, WaterSurface baseline) const;
+                         int ground, WaterSurface baseline,
+                         bool partialFloor = false) const;
     WaterSurface projectLocal(int x, int z, int ground, WaterSurface baseline,
                               int* poolGround = nullptr,
                               std::optional<uint8_t> localFill = {}) const;
@@ -246,6 +248,9 @@ struct ReservoirChange {
     std::vector<uint32_t> reaches;
     std::optional<TilePos> local;
     std::vector<TilePos> locals;
+    // Adopted generated water should reconcile and project, but not enter
+    // the active flow set until an edit or melt actually needs it.
+    bool wakeLocals = true;
     // Phase owners whose ice or progress changed without a liquid top change.
     std::vector<PhaseKey> phaseOwners;
     // Water columns whose surface ice changed.
@@ -337,7 +342,11 @@ class Reservoirs {
     // Legacy independent water lives in chunk tiles with no ledger owner.
     // Adopt it before a phase change so the conversion cannot lose or
     // duplicate the cell. Adoption is not an external input.
-    WaterVolume adoptLocal(TilePos cell, uint8_t fill);
+    WaterVolume adoptLocal(TilePos cell, uint8_t fill, bool wake = true);
+    // Adopts one connected generated puddle in one snapshot. Used when an
+    // edit opens swamp/marsh tile water so it can spill through local flow.
+    WaterVolume adoptLocal(std::span<const std::pair<TilePos, uint8_t>> cells,
+                           bool wake = true);
     WaterVolume frozen(uint32_t body) const;
     WaterVolume frozenLocal(TilePos cell) const;
     WaterVolume frozenTotal() const;
@@ -481,6 +490,9 @@ class Reservoirs {
 
     Bytes encode() const;
     void restore(ByteView bytes);
+    // True while the local solver still owns cells that can move or
+    // evaporate. Exposed for diagnostics and load benchmarks.
+    bool hasActiveLocalWater() const;
 
     // Used by headless fixtures to exercise exact thresholds.
     void define(uint32_t body, StorageCurve curve);
@@ -650,6 +662,9 @@ class Reservoirs {
     std::set<TilePos, FlowOrder> activeCells;
     std::optional<TilePos> flowCursor;
     std::unordered_map<TilePos, uint64_t> filmSince;
+    // Thin films that found nowhere to go are parked until their evaporation
+    // deadline instead of being revisited by every solver sweep.
+    std::unordered_map<TilePos, uint64_t> dormantFilms;
     std::atomic<std::shared_ptr<const ReservoirSnapshot>> view =
         std::make_shared<const ReservoirSnapshot>();
 };

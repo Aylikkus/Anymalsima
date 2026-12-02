@@ -114,7 +114,8 @@ class SoilGenerator {
 
     // periodX/periodZ: world periods in tiles when an axis wraps (0: none).
     static SoilColumn sample(const SoilProfile& p, const Region& r, int64_t x,
-                             int64_t z, int periodX = 0, int periodZ = 0) {
+                             int64_t z, int periodX = 0, int periodZ = 0,
+                             bool force = false, int minimumDepth = 0) {
         SoilColumn out;
         if (!p.block_id) return out;
         const double exposure =
@@ -126,7 +127,9 @@ class SoilGenerator {
             r.hasFeature(FeatureMask::ROCKY_SHORE))
             threshold = 0.82;
         if (r.hasFeature(FeatureMask::DESERT_DUNES)) threshold = 0;
-        if (exposure < threshold) return out;
+        // A carved wetland bed or rim keeps its local soil even where the
+        // regional exposure field would normally leave a rocky patch.
+        if (!force && exposure < threshold) return out;
         const double variation =
             field(x, z, 48, p.seed ^ 0x471b9u, periodX, periodZ);
         const auto interpolate = [](const std::array<int, 2>& range, double t) {
@@ -134,12 +137,15 @@ class SoilGenerator {
                 range[1],
                 range[0] + std::floor(t * (double(range[1]) - range[0] + 1))));
         };
-        int depth = interpolate(p.depth_m, variation);
+        int depth = std::max(minimumDepth, interpolate(p.depth_m, variation));
         if (r.land == LandType::MOUNTAINS || r.land == LandType::PEAK)
-            depth = std::min(depth, 2);
+            depth = std::min(depth, std::max(2, minimumDepth));
         // Never replace beyond the finite geology represented by this world.
         depth = std::min(depth, std::max(0, r.land_height_m));
-        if (depth <= 0) return out;
+        if (depth <= 0) {
+            if (!force || r.land_height_m <= 0) return out;
+            depth = 1;
+        }
         const int top =
             p.topsoil_block_id
                 ? std::min(depth, interpolate(p.topsoil_depth_m, variation))

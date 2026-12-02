@@ -13,6 +13,7 @@
 #include <vector>
 
 #include "serialization/binary_stream.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/hydrology/reservoirs.hpp"
 #include "world/world.hpp"
 
@@ -45,6 +46,8 @@ class GeneratedHydrology {
 
     static constexpr int MaxRiverDepth = 32;
     static constexpr int MaxRiverCut = 96;
+    // Damp bank either side of a reach. Wetland pools yield inside it.
+    static constexpr double RiverBankWidth = 3.0;
     static constexpr int MaxFallDrop = 32;
     static constexpr int MinFallDrop = 8;
 
@@ -78,12 +81,39 @@ class GeneratedHydrology {
         int bedY;
         float distance;
         float radius;
+        // Extra wetted half-width where a floodplain owner widens this reach.
+        float floodWidth = 0;
     };
+    // Wetland pools yield across the damp bank and any floodplain bench.
+    static double wetlandRiverClearance(const Channel& channel) {
+        return std::max(RiverBankWidth,
+                        double(channel.floodWidth) + RiverBankWidth);
+    }
     struct LakeInflow {
         uint32_t body;
         Vec2i mouth;
         Channel channel;
     };
+    // The low alluvial fan a DELTA reach spreads into at its sea mouth.
+    // `x,z` is the inland fork, the unit `dir` points seaward, and the fan is
+    // `length` tiles long and `halfWidth` wide at the shore. `stage` is the
+    // reach surface at the fork. Only the fan shape is stored: its
+    // distributary channels are ordinary spans in the same reach.
+    struct DeltaFan {
+        double x = 0;
+        double z = 0;
+        double dirX = 0;
+        double dirZ = 0;
+        double length = 0;
+        double halfWidth = 0;
+        int stage = 0;
+        uint32_t reach = 0;
+        uint32_t seed = 0;
+    };
+    const std::vector<DeltaFan>& deltaFans() const { return deltas; }
+    // True inside a delta's low alluvial plain, used by carve so the land
+    // between distributaries reads as one coastal fan.
+    bool inDeltaPlain(double x, double z) const;
 
     static std::shared_ptr<const GeneratedHydrology> build(
         const World& world, const std::function<bool()>& cancelled = {},
@@ -111,6 +141,9 @@ class GeneratedHydrology {
     Lake lake(uint32_t id) const;
     int ceiling(int region) const;
     WaterSurface waterAt(int x, int z, int groundY = -1) const;
+    // True where the column's ground is part of the answer (generator 38
+    // wetland pools follow their local tile instead of a flat body level).
+    bool needsLocalGround(int x, int z) const;
     // Exact query for scattered points such as landmark candidates.
     bool wetAtPoint(int x, int z) const;
     bool needsRefinement(int x0, int z0, int x1, int z1) const;
@@ -118,6 +151,11 @@ class GeneratedHydrology {
     WaterSurface certifiedSeaAt(int x, int z) const;
     WaterSurface previewWaterAt(int x, int z, int groundY) const;
     StorageCurve storageCurve(uint32_t body) const;
+    // True for the former generator-38 swamp/marsh body id. Wetland water is
+    // plain tiles now; the loader uses this to drop legacy stores/channels.
+    bool wetlandBody(uint32_t body) const {
+        return landmarks.shallowWetlandBody(body);
+    }
     bool uniformLoweredSea(int x0, int z0, int x1, int z1, int level) const;
     bool connectedAt(uint32_t body, int x, int z, int level) const;
     bool mayContainBody(uint32_t body, int x0, int z0, int x1, int z1) const;
@@ -184,6 +222,10 @@ class GeneratedHydrology {
         int y;
         LandType land;
         FeatureMask features;
+        // Hot, dry land. Generator 43 keeps standing water out of most of it.
+        bool desert = false;
+        // False where a desert region rejects lake water outright.
+        bool desertWater = true;
     };
     struct RegionWater {
         uint32_t body = 0;
@@ -265,13 +307,26 @@ class GeneratedHydrology {
     int bankTop(int x, int z) const;
     void indexSpan(uint32_t index);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
+    void indexDeltas();
+    const std::vector<uint32_t>* deltasAt(int x, int z) const;
+    // True in a region that owns a delta fan. Channels there use the shallow
+    // distributary bed even a little upstream of the drawn fan, so the mouth
+    // never opens from a deep trunk slot.
+    bool inDeltaRegion(int x, int z) const;
+    // Shared delta water surface at a point, or -1 outside every fan. Inside
+    // a fan every candidate channel is clamped to this level so branches and
+    // the trunk meet the sea on one smooth plane instead of stacked steps.
+    int deltaSurfaceAt(double x, double z) const;
     std::vector<Reach> reaches;
     std::vector<Span> spans;
+    std::vector<DeltaFan> deltas;
     std::unordered_map<uint64_t, int> springRock;
     // Region ceilings and a finer sparse index, both including the banks.
     std::unordered_map<int, int> riverCeilings;
     static constexpr int RiverBucket = 16;
     std::unordered_map<uint64_t, std::vector<uint32_t>> riverIndex;
+    std::unordered_map<uint64_t, std::vector<uint32_t>> deltaIndex;
+    std::vector<uint8_t> deltaRegions;
 
     bool prepareLakes(const std::function<bool()>& cancelled,
                       std::vector<uint16_t>* coverage, bool forRivers);
@@ -322,6 +377,10 @@ class GeneratedHydrology {
     std::shared_ptr<const Footprint> footprint(uint64_t key) const;
     void trimCacheLocked() const;
 
+    // Deterministic oasis and wetland pockets. The generation gate is held
+    // here so old worlds keep their previous water and terrain baselines.
+    landforms::LandmarkField landmarks;
+    int generatorVersion = 0;
     int width = 0, height = 0;
     bool wrapX = false, wrapZ = false;
     bool naturalProfiles = false, boundedBanks = false;

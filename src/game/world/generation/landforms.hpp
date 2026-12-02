@@ -2,10 +2,15 @@
 
 #include <array>
 #include <cstdint>
+#include <functional>
+#include <optional>
+#include <vector>
 
 #include "world/generation/region.hpp"
+#include "world/hydrology/water_surface.hpp"
 
 struct TerrainNeighborhood;
+class TerrainSampler;
 class World;
 
 // Shared deterministic landmark layout. Each landmark family derives its
@@ -83,6 +88,272 @@ class VolcanoField {
     int periodZ_ = 0;
 };
 
+// Landmark water bodies live above the generated basin and reach IDs and
+// below the runtime edited-body range (0x80000000+). Each flagged region can
+// own a handful of pockets, so an index times four leaves room without
+// touching ids already persisted by older worlds.
+inline constexpr uint32_t LandmarkBodyBase = 0x40000000u;
+inline constexpr const char* SaltCrustBlockName = "blocks.salt_crust";
+inline constexpr const char* PermafrostBlockName = "blocks.permafrost";
+
+// The bounded surface families shipped after the volcano. A region carries
+// one dominant family; wetlands win over a dry landform, then the remaining
+// landforms resolve by the order below.
+enum class LandmarkKind : uint8_t {
+    Oasis,
+    Swamp,
+    Marsh,
+    Floodplain,
+    Plateau,
+    Crater,
+    Badlands,
+    SaltFlats,
+    Permafrost,
+};
+
+// Deterministic centre and maximum reach of an owner's footprint. World
+// feature selection and terrain shaping both use it, so two nearby plateaus or
+// craters can be rejected before they overlap.
+struct LandmarkFootprint {
+    double centerX = 0;
+    double centerZ = 0;
+    double radius = 0;
+};
+
+LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
+                                    int64_t regionZ, uint32_t featureSeed,
+                                    int generatorVersion);
+
+struct LandmarkPocket {
+    double x = 0;
+    double z = 0;
+    double radius = 0;
+    int bedY = -1;
+    int levelY = -1;
+    uint32_t body = 0;
+    uint32_t reach = 0;
+    bool floodplain = false;
+};
+
+// Badlands and salt flats are regional landmarks, not per-region specks.
+// Each family partitions the region grid into cells and at most one cluster
+// may own a cell. The cluster is contained in its cell, so membership and
+// shaping need only the region coordinate and the feature seed. Salt flats
+// use a five-region cell; badlands may fill up to a twenty-region square.
+enum class ClusterFamily : uint8_t { Badlands, SaltFlats };
+
+struct LandformCluster {
+    bool active = false;
+    ClusterFamily family = ClusterFamily::Badlands;
+    int64_t referenceRegionX = 0;
+    int64_t referenceRegionZ = 0;
+    int cellStartX = 0;
+    int cellStartZ = 0;
+    int cellSize = 0;
+    double centerX = 0;  // tiles
+    double centerZ = 0;
+    double radiusX = 0;  // half extent in tiles
+    double radiusZ = 0;
+    double exponent = 2;    // superellipse shape: 2 = ellipse, higher = boxier
+    double maxLift = 0;     // badlands summit rise in metres
+    double edgeFade = .22;  // fraction of the radius used by the outer fade
+    uint32_t seed = 0;
+    // Zero at the centre, one at the nominal edge. The noisy warp makes the
+    // footprint ragged instead of a drawn ellipse. Period arguments use the
+    // same wrapped distance as the terrain field.
+    double distanceAt(double x, double z, int periodX, int periodZ) const;
+    double weightAt(double x, double z, int periodX, int periodZ) const;
+    // True when a region centre is close enough to the footprint that the
+    // whole region square must be flagged. A small margin keeps every shaped
+    // column inside a region whose owner exists.
+    bool coversRegionCenter(int64_t regionX, int64_t regionZ) const;
+    // Clusters are never split by the world seam: a province must fit fully
+    // inside the canonical region grid. A negative height skips the depth
+    // check for callers that only need a region-local ceiling.
+    bool fitsWorld(int widthRegions, int heightRegions) const;
+};
+
+// The single candidate cluster owning a region's cell, if its activation
+// roll passed. Terrain eligibility is decided by the caller.
+LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
+                          int64_t regionZ, uint32_t featureSeed);
+
+namespace wetland_cluster {
+// Wetlands are rare, coherent provinces rather than every wet shoreline. A
+// small number of candidate centres each own a ten-region bowl; `Minimum` is
+// where the tile mosaic fades to nothing, so the province never shows a
+// region rectangle.
+constexpr double Minimum = 0.05;
+constexpr double SwampCore = 0.60;
+struct Cluster {
+    bool active = false;
+    double centerX = 0;
+    double centerZ = 0;
+    double radius = 0;
+    double strength = 0;
+};
+// Nearest active province centre at a point, derived from the region-sized
+// candidate lattice and the feature seed.
+Cluster clusterAt(int64_t x, int64_t z, uint32_t featureSeed, int periodX,
+                  int periodZ);
+// Smooth 0..1 strength of a stored cluster at a tile.
+double weightAt(const Cluster& cluster, double x, double z, int periodX,
+                int periodZ);
+}  // namespace wetland_cluster
+
+struct LandmarkOwner {
+    uint64_t key = 0;
+    Vec2u region{};
+    LandmarkKind kind = LandmarkKind::Plateau;
+    double centerX = 0;
+    double centerZ = 0;
+    double radius = 0;
+    int baseY = 0;
+    int rimY = 0;
+    int floorY = 0;
+    uint32_t seed = 0;
+    // Lowest ground sampled for a wetland's local water table.
+    int wetlandBase = 0;
+    // Wetland province at the region centre. An inactive cluster means the
+    // region was flagged explicitly (a fixture or an older world) and keeps
+    // full mosaic strength; generated provinces fade toward their edge.
+    wetland_cluster::Cluster cluster{};
+    // Swamp/marsh sides that continue into another wetland region. Those
+    // sides skip the outer fade so the mosaic joins across the border.
+    uint8_t wetlandNeighbors = 0;
+    // Badlands and salt flats selected as part of a clustered landmark.
+    // Empty for older worlds and explicit single-region fixtures, which keep
+    // the former per-region footprint and profile.
+    LandformCluster clusterShape{};
+    // Sides that continue into another floodplain region. From
+    // FloodplainRevisionVersion a floodplain owns its whole region square and
+    // only fades on sides whose neighbour is not also a floodplain.
+    uint8_t floodplainNeighbors = 0;
+    // Extra wetted half-width at full owner strength. Kept separate from the
+    // region-square footprint radius used for joins and ceilings.
+    double floodplainWidth = 0;
+    std::array<LandmarkPocket, 3> pockets{};
+    int pocketCount = 0;
+};
+
+// A point sample of the bounded landform family.
+struct LandmarkSample {
+    bool present = false;
+    bool bank = false;    // moist oasis bank around the pocket
+    bool salt = false;    // exposed salt crust on dry ground
+    bool frozen = false;  // persistent frozen soil horizon
+    bool pocket = false;  // wet pocket column
+    LandmarkKind kind = LandmarkKind::Plateau;
+    uint64_t owner = 0;
+    double weight = 0;
+    double distance = 0;
+    double radius = 0;
+    int baseY = 0;
+    int bedY = -1;
+    int waterY = -1;
+    double pocketRadius = 0;
+    uint32_t body = 0;
+};
+
+// Derives one bounded site per flagged region and shapes it over the base
+// landform. The same owner data feeds terrain samples and the hydrology
+// owner, so detailed chunks, distant patches, unloaded queries and the
+// reservoir ledger share one footprint and level.
+class LandmarkField {
+   public:
+    void build(const TerrainNeighborhood& data);
+    // World-owner variant for hydrology. It keeps only families with a
+    // water pocket, so the global surface families cost no hydrology memory.
+    void buildWater(const World& world);
+    bool any() const { return !owners_.empty(); }
+    LandmarkSample at(double x, double z) const;
+    // Shapes a base height. Called before hydrology carving so rivers follow
+    // the final benches, hollows and rims. `suppressWetland` leaves a
+    // swamp/marsh scrape out of a river's wet bank; `base` lets a pool cell
+    // verify that all four banks stand at its water top.
+    double shape(double x, double z, double terrain,
+                 bool suppressWetland = false,
+                 const TerrainSampler* base = nullptr) const;
+    // Water of a deterministic pocket at a column, if the ground is below
+    // its level. The query never samples terrain, so hydrology can use it
+    // while constructing its own footprints.
+    // `suppressWetland` leaves swamp/marsh water out of a river's wet bank;
+    // the reach owns those cells.
+    WaterSurface waterAt(double x, double z, int groundY,
+                         bool suppressWetland = false) const;
+    // True where generator 38's local wetland pool needs the column's ground
+    // to answer `waterAt`; distant sampling must not use the flat body level.
+    bool needsLocalGround(double x, double z) const;
+    // Region-wide ceiling used by slabs, chunk culling and distant water.
+    int regionCeiling(int regionX, int regionZ) const;
+    int ceilingAt(double x, double z) const;
+    // Floodplain water inherits the nearby reach stage and identity after
+    // reaches are built. `stageAt` returns no surface when no channel is
+    // close enough.
+    void resolveReachStages(
+        const std::function<std::optional<WaterSurface>(double, double)>&
+            stageAt);
+    const LandmarkPocket* pocket(uint32_t body) const;
+    // Owner that carries a body, or null. The canonical region in the owner
+    // lets the reservoir ledger rebuild a wetland's storage from its mosaic.
+    const LandmarkOwner* ownerForBody(uint32_t body) const;
+    // True for the former generator-38 swamp/marsh body id. Current wetland
+    // water is plain tiles; this only identifies old reservoir records.
+    bool shallowWetlandBody(uint32_t body) const;
+    bool connectedAt(uint32_t body, int x, int z, int level) const;
+    bool mayContainBody(uint32_t body, int x0, int z0, int x1, int z1,
+                        int width) const;
+    // Floodplain water follows the actual reach: the extra wetted half-width
+    // around the channel, fading out at the owner edge. Zero for other kinds
+    // and for worlds before LandformWetlandVersion. From
+    // FloodplainRevisionVersion the width is smaller and `carve` banks the
+    // outer part above the reach stage.
+    double floodplainWidthAt(double x, double z) const;
+
+   private:
+    const LandmarkOwner* nearest(double x, double z, double* distance) const;
+    // Region owner for the region containing a point. Swamp and marsh apply
+    // one pattern across their whole region, not a circle around the centre.
+    const LandmarkOwner* regionOwner(int64_t x, int64_t z) const;
+    // Irregular pocket edge shared by terrain shaping, the water query and
+    // the bank marker, so the shoreline reads as one place.
+    double pocketDistance(const LandmarkPocket& pocket, double x,
+                          double z) const;
+    // One-metre wetland tile mosaic. The same field shapes the scrape and
+    // decides where its local water sits, so a pool's surface follows the
+    // surrounding ground instead of a region-wide plane. Returns 0 for dry
+    // ground, otherwise the pool depth in metres (deeper toward a cluster
+    // core, shallower toward its edge).
+    int wetlandPoolDepth(const LandmarkOwner& owner, double x, double z) const;
+    // Local terrain datum and water bed for one owner. Wetland pools sit in
+    // the lowest part of their own site instead of on the region's macro
+    // height, so a marsh can no longer float above its surroundings.
+    void refineOwner(LandmarkOwner& owner,
+                     const std::function<double(double, double)>& baseAt) const;
+    // Owner influence with a noisy edge for salt pans.
+    double shapeWeight(const LandmarkOwner& owner, double x, double z,
+                       double distance) const;
+    // Smooth proximity to water from the captured region grid. Badlands lift
+    // and erosion fade into shorelines instead of ending in a cliff at a
+    // region border; the grid is bilinear so the fade crosses borders.
+    double shoreFadeAt(double x, double z) const;
+    std::vector<LandmarkOwner> owners_;
+    std::array<int, 25> waterDistance_{};
+    int64_t gridCenterX_ = 0;
+    int64_t gridCenterZ_ = 0;
+    bool hasWaterDistance_ = false;
+    // Global hydrology field: owner index by canonical region. Halo fields
+    // keep this empty and scan their handful of owners instead.
+    std::vector<int32_t> regionOwners_;
+    int width_ = 0;
+    int height_ = 0;
+    int periodX_ = 0;
+    int periodZ_ = 0;
+    uint32_t featureSeed_ = 0;
+    int generatorVersion_ = 0;
+    bool wrapsZ_ = false;
+};
+
 // Site predicates shared by map generation and column sampling. A candidate
 // must be dry continental land with no mapped river course.
 bool siteEligible(const Region& region);
@@ -95,5 +366,18 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled);
 
 // Water-exclusion test for samplers that do not own a captured neighborhood.
 bool dryAt(const World& world, int64_t x, int64_t z);
+
+// Moist bank around an oasis pocket. Tree and plant placement can use the
+// local habitat without greening the surrounding dunes.
+bool oasisBankAt(const World& world, double x, double z);
+
+// Exposed salt crust (not the rim of the pan). Ordinary plants and trees are
+// excluded from these columns after LandformWetlandVersion.
+bool saltFlatAt(const World& world, double x, double z);
+
+// Move FeatureMask::DELTA from the river's traced coast cells to the regions
+// that actually carry a generated fan. Generation and load both call it after
+// hydrology exists, so a map label only promises a branching mouth.
+void relabelDeltas(World& world);
 
 }  // namespace landforms

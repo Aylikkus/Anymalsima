@@ -273,6 +273,9 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
         if (pos.y < 0 || pos.y >= WORLD_HEIGHT_Y) return std::nullopt;
         return chunks.rawCellGeometryAt(pos);
     }
+    bool adoptWater(int x, int y, int z) const override {
+        return chunks.adoptWetlandWater({x, y, z}, false);
+    }
     int wrapX(int x) const override { return int(chunks.wrap().wrapTile(x)); }
     int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
     bool inBounds(int x, int z) const override {
@@ -2095,6 +2098,12 @@ bool GameplayState::reconcileSnowAt(int x, int z, double target) {
             Reservoirs::Sink target;
             if (const auto sink = chunkManager->waterSinkAt(cell))
                 target = *sink;
+            // Swamp/marsh pools have no aquifer and do not refill. Rain on
+            // them (or on local water adopted from them) would otherwise
+            // create a new local credit on every wet interval.
+            if (!target.body && !target.reach && world->hydrology &&
+                world->hydrology->needsLocalGround(cell.x, cell.z))
+                continue;
             world->reservoirs->addRain(cell, target.body, target.reach,
                                        std::llround(cm3), interval);
         }
@@ -2236,6 +2245,13 @@ void GameplayState::routeSnowMeltwater() {
         if (cell.y < WORLD_HEIGHT_Y)
             if (const auto sink = chunkManager->waterSinkAt(cell))
                 target = *sink;
+        // Wetland pools do not refill; consume the meltwater instead of
+        // leaving it pending on a receiver that must never accept it.
+        if (!target.body && !target.reach && world->hydrology &&
+            world->hydrology->needsLocalGround(cell.x, cell.z)) {
+            routed.push_back(key);
+            continue;
+        }
         // Use the exact applied day as the once-only key. Unlike a weather
         // interval, this distinguishes two partial catch-up batches that end
         // inside the same half-hour, while a reload of the same batch still

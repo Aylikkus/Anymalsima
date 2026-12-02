@@ -123,5 +123,15 @@
         "name": "materials.komatiite",
         "texture_albedo": "blocks.stones.komatiite",
         "texture_normal": "blocks.stones.komatiite_normal"
+    },
+    {
+        "name": "materials.salt",
+        "texture_albedo": "blocks.landforms.salt",
+        "texture_normal": "blocks.landforms.salt_normal"
+    },
+    {
+        "name": "materials.permafrost",
+        "texture_albedo": "blocks.landforms.permafrost",
+        "texture_normal": "blocks.landforms.permafrost_normal"
     }
 ]

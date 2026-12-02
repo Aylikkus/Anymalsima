@@ -100,6 +100,8 @@ struct FloraRules {
     // "soil" (default), "rock" or "any". Coral can settle on shelf rock or
     // sediment; terrestrial species keep the soil gate.
     bool allowRock = false;
+    // Halophytes may establish on exposed salt crust; other species do not.
+    bool salt_tolerant = false;
     ValueRange density_per_100m2{1};
     int cluster_scale_m = 0;  // 0: no clustering
     float cluster_threshold = 0;
@@ -235,8 +237,8 @@ inline void soilRule(const Json& j, FloraSoilRule& out) {
 inline void placement(const Json& p, FloraRules& r) {
     known(p, "placement",
           {"soils", "ground_cover", "climate", "max_slope", "underwater",
-           "water", "support", "density_per_100m2", "cluster", "companions",
-           "priority", "persistent_sites", "vegetation"});
+           "water", "support", "salt_tolerant", "density_per_100m2", "cluster",
+           "companions", "priority", "persistent_sites", "vegetation"});
     if (p.contains("soils")) soilRule(p.at("soils"), r.soils);
     if (p.contains("ground_cover")) {
         const auto& g = p.at("ground_cover");
@@ -279,6 +281,7 @@ inline void placement(const Json& p, FloraRules& r) {
         else if (text != "soil")
             fail("support", "expected soil, rock or any");
     }
+    r.salt_tolerant = boolean(p, "salt_tolerant", false);
     range(p, "density_per_100m2", r.density_per_100m2, 0, 10000);
     if (p.contains("cluster")) {
         const auto& c = p.at("cluster");

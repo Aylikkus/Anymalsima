@@ -63,6 +63,7 @@ World smallWorld() {
         r.features = FeatureMask(1 << i);
         r.river = {RiverFlowDirection::SE, 0.4f};
         r.crust = CrustType::CONTINENTAL;
+        r.landform_level_m = 300 + i;
     }
     world.regions[4].entities.push_back({12, 3.5f, -1.f});
     RiverPolyline river;
@@ -297,6 +298,7 @@ TEST(world_map_roundtrip) {
         EQUAL(a.height, b.height, "height");
         EQUAL(a.land_height_m, b.land_height_m, "land height");
         EQUAL(a.land_height_sea_m, b.land_height_sea_m, "sea height");
+        EQUAL(a.landform_level_m, b.landform_level_m, "landform level");
         EQUAL(a.temperature_c, b.temperature_c, "temperature");
         EQUAL(a.water_distance, b.water_distance, "water distance");
         CHECK(a.biome == b.biome && a.land == b.land &&

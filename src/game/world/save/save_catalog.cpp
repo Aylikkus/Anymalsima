@@ -4,10 +4,10 @@
 #include <iostream>
 
 #include "serialization/file_io.hpp"
-#include "world/save/trees_codec.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-#include "world/weather/snow_settlement.hpp"
+#include "world/save/trees_codec.hpp"
 #include "world/save/world_map_codec.hpp"
+#include "world/weather/snow_settlement.hpp"
 
 namespace save_catalog {
 namespace {
@@ -165,6 +165,8 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
             slot.meta.generatorVersion >= WorldMeta::CoastalBasinVersion,
             slot.meta.generatorVersion >= WorldMeta::OceanShoreVersion, nullptr,
             profiles);
+        // Keep the map label tied to the fans replayed from the profile cache.
+        landforms::relabelDeltas(*world);
     }
     return world;
 }

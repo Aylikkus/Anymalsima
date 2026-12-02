@@ -5,6 +5,7 @@
 
 #include "core/profiling.hpp"
 #include "world/generation/ground_cover_generator.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/sky/sky_height_map.hpp"
 
@@ -552,6 +553,8 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
                                    tx % Chunk::SIZE_X]
                          .slope;
     site.region = &world.regions[size_t(tz / 128) * world.width + tx / 128];
+    site.oasisBank = landforms::oasisBankAt(world, tx, tz);
+    site.saltFlat = landforms::saltFlatAt(world, tx, tz);
     if (!floraSuits(chunks.floraSpecies(), rule, site)) return false;
     // Room. Under the footprint: level, solid ground with air up to the
     // plant's height. Around a large footprint (its canopy overhangs it):

@@ -64,7 +64,75 @@ struct WorldMeta : ISerializable {
     // warm coastal shelves grow reefs. Older saves keep their generated
     // cover, growth and plant candidates.
     static constexpr int SoilQualityVersion = 33;
-    static constexpr int GeneratorVersion = SoilQualityVersion;
+    // 34 shapes oases, wetlands, floodplains, plateaus, craters, badlands,
+    // salt flats and permafrost, and registers their deterministic water
+    // pockets with the hydrology owner. Older saves keep their surface,
+    // water and reservoir baselines.
+    static constexpr int LandformsVersion = 34;
+    // 35 closes swamp and marsh pocket rims above their water level. Older
+    // landform worlds keep their generated banks; the shoreline-intake guard
+    // still prevents them from draining through an untouched natural bank.
+    static constexpr int MarshRimVersion = 35;
+    // 36 derived wetland and oasis levels from the local terrain instead of
+    // the region's macro height. 37 replaces the per-region wetland basin
+    // with a world-space mosaic of pools that joins across adjacent wetland
+    // regions, and keeps salt flats below their surroundings while excluding
+    // trees from the crust. Older landform worlds keep their generated
+    // surface and candidates.
+    static constexpr int LandformWetlandVersion = 37;
+    // 38 cuts each swamp and marsh pool relative to its own tile instead of
+    // lerping the column to a region-wide wet floor, so the one-metre mosaic
+    // follows the terrain, never leaves raised water pedestals and never
+    // dries a higher region against a lower neighbour's table. Wetlands are
+    // rare province bowls rather than every wet shoreline, and the mosaic
+    // fades to bare ground before the province boundary so no region
+    // rectangle shows. Marsh pools hold one metre and swamp pools up to five;
+    // a representative body level still follows the lower quarter of the
+    // region's ground for the ledger and bounds. Worlds saved at 37 keep
+    // their generated surface.
+    static constexpr int ShallowWetlandVersion = 38;
+    // 39 makes floodplains a rare, gentle-river landform instead of a flag on
+    // every reach. Site selection rejects locally hilly cross-sections, the
+    // widened reach ends in a low alluvial bank above its stage so the water
+    // is bordered instead of spilling down a slope, adjacent floodplain
+    // regions join across their shared side, and relief families (craters,
+    // plateaus, badlands and salt flats) no longer compete with a river
+    // region. Older saves keep their generated features, floodplain width and
+    // cross-section.
+    static constexpr int FloodplainRevisionVersion = 39;
+    // 40 turns badlands and salt flats into connected regional clusters.
+    // Badlands cells span up to twenty regions and lift their centre by up
+    // to thirty metres, with the existing ribs and erosion grooves cut into
+    // the raised block. Salt flats use five-region radial pans with one
+    // shared flat level, resolved from the lowest local ground and stored on
+    // each region; interior regions take that level as their height while
+    // rim regions keep their original height for the cliff. Worlds saved at
+    // 39 keep their scattered single-region flags and surface.
+    static constexpr int ClusteredLandformVersion = 40;
+    // 41 lets plateaus and craters span up to a 3x3 region square like a
+    // volcano: plateaus range from one to three regions across, craters from
+    // a small bowl to the full footprint, and their sites avoid any river
+    // inside that square. Plateau outlines are noise-warped instead of round,
+    // crater rims sit about four metres above the ground and crater rarity
+    // matches plateaus. Worlds saved at 40 keep their single-region discs and
+    // taller rims.
+    static constexpr int PlateauCraterRevisionVersion = 41;
+    // 42 turns a river mouth into a delta when its coastal region carries
+    // FeatureMask::DELTA: several shallow distributary channels spread from a
+    // fork inland of the shore, and the land between them is cut into a low
+    // alluvial plain. A delta region never also selects FLOODPLAIN, so the two
+    // widened-water features cannot overlap. Worlds saved at 41 keep their
+    // single straight mouth, floodplain flags and river profile cache.
+    static constexpr int DeltaVersion = 42;
+    // 43 keeps open water scarce in hot, dry regions. A desert dune region no
+    // longer becomes an oasis just because its aquifer is saturated: only a
+    // sparse deterministic subset does. A standing basin whose seed region is
+    // desert is suppressed unless a much rarer roll admits it, and a lake that
+    // reaches a refused hot, dry region stops at that bank. Most deserts carry
+    // no water at all and a real desert lake is a landmark. Worlds saved at 42
+    // keep their generated oasis and lake flags, terrain and water baselines.
+    static constexpr int SparseDesertWaterVersion = 43;
+    static constexpr int GeneratorVersion = SparseDesertWaterVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

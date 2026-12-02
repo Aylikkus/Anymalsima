@@ -10,8 +10,89 @@
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
+#include "world/generation/soil_generator.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
+
+namespace {
+double featureRoll(int x, int z, uint32_t seed, uint32_t salt) {
+    return SoilGenerator::unit(x, z, seed ^ salt);
+}
+
+// A floodplain is a low alluvial bench, not a river terrace. Keep it on
+// lowland reaches whose neighbouring regions do not climb or drop sharply.
+constexpr float FloodplainNeighborHeightLimit = .04f;
+constexpr double FloodplainChance = .20;
+constexpr uint32_t FloodplainSalt = 0x464c4f44u;  // "FLOD"
+constexpr uint32_t DeltaSalt = 0x44454c54u;       // "DELT"
+// A floodplain must fit across its valley. If the local cross-section already
+// rises or falls by more than this, the river stage would sit on a pedestal
+// or need a levee against the hillside.
+constexpr double FloodplainCrossSectionLimit = 3.0;
+// Plateaus and craters are rare broad landmarks. Their footprint may
+// span a 3x3 region square, so a site is rejected when any region in that
+// square carries a river.
+constexpr double PlateauChance = .015;
+constexpr double CraterChance = .006;
+// A dune region with a saturated aquifer is not automatically an oasis. Only
+// about one in fifty carries one, so a desert usually has no water and its few
+// oases read as landmarks rather than scattered ponds.
+constexpr double OasisChance = .02;
+constexpr uint32_t OasisSalt = 0x4f415349u;  // "OASI"
+
+Vec2i flowDelta(RiverFlowDirection flow) {
+    switch (flow) {
+        case RiverFlowDirection::NW:
+            return {-1, -1};
+        case RiverFlowDirection::N:
+            return {0, -1};
+        case RiverFlowDirection::NE:
+            return {1, -1};
+        case RiverFlowDirection::E:
+            return {1, 0};
+        case RiverFlowDirection::SE:
+            return {1, 1};
+        case RiverFlowDirection::S:
+            return {0, 1};
+        case RiverFlowDirection::SW:
+            return {-1, 1};
+        case RiverFlowDirection::W:
+            return {-1, 0};
+        case RiverFlowDirection::NO:
+            break;
+    }
+    return {0, 0};
+}
+
+// Height span across the river at a region centre, perpendicular to its flow.
+// The river route visits region centres, so this sees the valley the flood
+// bench would be cut into without letting the reach's own downhill grade
+// disqualify an otherwise flat site. Features are excluded because they are
+// still being selected while this probe runs.
+double floodplainCrossSectionRelief(const World &world, const Region &region) {
+    const Vec2i along = flowDelta(region.river.flow);
+    if (!along.x && !along.y) return 0;
+    const Vec2i across{-along.y, along.x};
+    const double length = std::hypot(double(across.x), double(across.y));
+    const double ux = across.x / length, uz = across.y / length;
+    const auto data =
+        TerrainNeighborhood::baseCapture(world, region.coord, false);
+    TerrainSampler base(data, false, true);
+    const double cx = (region.coord.x + .5) * TerrainTuning::RegionX;
+    const double cz = (region.coord.y + .5) * TerrainTuning::RegionZ;
+    int low = std::numeric_limits<int>::max();
+    int high = std::numeric_limits<int>::min();
+    for (int step : {-2, -1, 0, 1, 2}) {
+        const double x = cx + ux * step * 20.0;
+        const double z = cz + uz * step * 20.0;
+        const int y = int(std::floor(base.baseHeight(x, z)));
+        low = std::min(low, y);
+        high = std::max(high, y);
+    }
+    return double(high - low);
+}
+}  // namespace
 
 World WorldGenerator::generate(const WorldGenSettings &settings,
                                IAssets *assets,
@@ -51,6 +132,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     }
     if (!world.hydrology) return {};
     if (lakeCoverage.empty()) return {};
+    // The river trace can touch the coast in several regions. Only a region
+    // with a real fan may carry the Delta label on the map.
+    landforms::relabelDeltas(world);
     // Candidate basins often refine to a smaller lake or none at all. Label
     // the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
@@ -60,8 +144,14 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
             const int i = z * world.width + x;
             const bool sea =
                 world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
-            if (!sea && lakeCoverage[i] >= RegionArea / 8)
+            if (!sea && lakeCoverage[i] >= RegionArea / 8) {
                 world.regions[i].addFeature(FeatureMask::LAKE);
+                // A real lake inside desert dunes is an oasis even when the
+                // regional dune mask would have hidden its bank vegetation.
+                if (world.regions[i].hasFeature(FeatureMask::DESERT_DUNES) &&
+                    !world.regions[i].hasFeature(FeatureMask::OASIS))
+                    world.regions[i].addFeature(FeatureMask::OASIS);
+            }
             world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
         }
     });
@@ -761,9 +851,20 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                 }
             }
 
-            // дельта
-            if (r.water_distance == 1 && flow[cur] > 20.0f)
-                r.addFeature(FeatureMask::DELTA);
+            // The coastal end of a river builds a delta. The old 20-unit
+            // strength cap only caught the largest systems; from the delta
+            // baseline a moderate reach can spread a small fan, while a
+            // stronger trunk is more likely to build one. A roll keeps most
+            // mouths a single channel instead of every coast turning into a
+            // fan.
+            const bool deltaMouth =
+                world.generatorVersion >= WorldMeta::DeltaVersion
+                    ? r.water_distance == 1 && flow[cur] > 3.0f &&
+                          featureRoll(cur % w, cur / w, settings.feature_seed,
+                                      DeltaSalt) <
+                              std::clamp(.25f + flow[cur] / 50.0f, .25f, .75f)
+                    : r.water_distance == 1 && flow[cur] > 20.0f;
+            if (deltaMouth) r.addFeature(FeatureMask::DELTA);
             cur = flowTo[cur];
         }
 
@@ -1029,6 +1130,132 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
     auto idx = [&w](int x, int y) { return y * w + x; };
 
+    // Clustered dry landmarks share a deterministic cell layout with the
+    // terrain owner. Each region recovers its cell's candidate from its own
+    // coordinate; only the cell centre decides whether the province is
+    // allowed, and only a region near the footprint is flagged.
+    const auto clusterMember = [&](landforms::ClusterFamily family, int x,
+                                   int y) {
+        const auto cluster =
+            landforms::clusterAt(family, x, y, uint32_t(settings.feature_seed));
+        if (!cluster.active || !cluster.coversRegionCenter(x, y) ||
+            !cluster.fitsWorld(w, h))
+            return false;
+        const int64_t cx = cluster.referenceRegionX;
+        const int64_t cz = cluster.referenceRegionZ;
+        if (cx < 0 || cz < 0 || cx >= w || cz >= h) return false;
+        const Region &centre = world.regions[idx(int(cx), int(cz))];
+        if (!landforms::siteEligible(centre)) return false;
+        if (centre.land != LandType::PLAINS && centre.land != LandType::HILLS)
+            return false;
+        if (family == landforms::ClusterFamily::SaltFlats) {
+            if (centre.temperature_c <= 10 || centre.humidity >= .50f)
+                return false;
+            // A salt pan never opens on top of a badlands province.
+            const auto badlands = landforms::clusterAt(
+                landforms::ClusterFamily::Badlands, int(cx), int(cz),
+                uint32_t(settings.feature_seed));
+            if (badlands.active && badlands.coversRegionCenter(cx, cz))
+                return false;
+            // The pan is one solid disc. Refuse a cell whose circle could be
+            // cut by a river or water: every region inside the cell must be
+            // dry land with no mapped course.
+            const int x0 = std::max(cluster.cellStartX, 0);
+            const int z0 = std::max(cluster.cellStartZ, 0);
+            const int x1 = std::min(cluster.cellStartX + cluster.cellSize, w);
+            const int z1 = std::min(cluster.cellStartZ + cluster.cellSize, h);
+            for (int z = z0; z < z1; ++z)
+                for (int x = x0; x < x1; ++x) {
+                    const Region &member = world.regions[idx(x, z)];
+                    if (member.river.flow != RiverFlowDirection::NO)
+                        return false;
+                    if (member.land == LandType::DEEP_WATER ||
+                        member.land == LandType::WATER ||
+                        member.land == LandType::SHORE)
+                        return false;
+                }
+        } else if (centre.humidity >= .50f) {
+            return false;
+        }
+        return true;
+    };
+
+    // A plateau or crater may reach the whole 3x3 region square around its
+    // anchor. No river may run through that square: the raised bench or rim
+    // would cut the reach bed or dam the valley.
+    const auto riverInLandmarkSquare = [&](int x, int y) {
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const int nx = (x + dx + w) % w;
+                const int ny = (y + dz + h) % h;
+                if (world.regions[idx(nx, ny)].river.flow !=
+                    RiverFlowDirection::NO)
+                    return true;
+            }
+        return false;
+    };
+
+    // The plateau or crater this region would select from its own rolls,
+    // before the per-region feature vetoes. It is a pure function of the
+    // generated region grid, so the overlap rule resolves identically on
+    // every worker regardless of row scheduling.
+    const auto reliefCandidate = [&](int x, int y,
+                                     landforms::LandmarkKind &kind,
+                                     landforms::LandmarkFootprint &footprint) {
+        const Region &region = world.regions[idx(x, y)];
+        if (region.river.flow != RiverFlowDirection::NO) return false;
+        const bool crater = (region.land == LandType::PLAINS ||
+                             region.land == LandType::HILLS) &&
+                            featureRoll(x, y, uint32_t(settings.feature_seed),
+                                        0x43524154u) < CraterChance;
+        const bool plateau = region.land == LandType::HILLS &&
+                             region.height > .58f && region.height < .70f &&
+                             featureRoll(x, y, uint32_t(settings.feature_seed),
+                                         0x504c4154u) < PlateauChance;
+        if (!crater && !plateau) return false;
+        // A crater wins over a plateau when both rolls pass, matching the
+        // landmark ordering used by the terrain sampler.
+        kind = crater ? landforms::LandmarkKind::Crater
+                      : landforms::LandmarkKind::Plateau;
+        if (riverInLandmarkSquare(x, y)) return false;
+        footprint = landforms::landmarkFootprint(
+            kind, x, y, uint32_t(settings.feature_seed),
+            WorldMeta::GeneratorVersion);
+        return true;
+    };
+
+    // Two wide relief landmarks would overlap. Resolve the pair by the lower
+    // canonical region key so the result does not depend on generation order.
+    // The scan reaches three regions: two 1.5-region footprints can touch
+    // their neighbour's square at most that far away.
+    const auto overlapsReliefSite =
+        [&](int x, int y, const landforms::LandmarkFootprint &self) {
+            const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
+            const double periodX = double(w) * WorldWrap::RegionSize;
+            const double periodZ = double(h) * WorldWrap::RegionSize;
+            for (int dz = -3; dz <= 3; ++dz)
+                for (int dx = -3; dx <= 3; ++dx) {
+                    const int nx = (x + dx + w) % w;
+                    const int ny = (y + dz + h) % h;
+                    const uint64_t otherKey =
+                        (uint64_t(uint32_t(nx)) << 32) | uint32_t(ny);
+                    if (otherKey == key) continue;
+                    // Only a higher-priority (lower key) site can suppress
+                    // this one, so each pair is decided once.
+                    if (otherKey > key) continue;
+                    landforms::LandmarkKind otherKind;
+                    landforms::LandmarkFootprint other;
+                    if (!reliefCandidate(nx, ny, otherKind, other)) continue;
+                    const double gapX = std::abs(WorldWrap::deltaf(
+                        self.centerX, other.centerX, periodX));
+                    const double gapZ = std::abs(WorldWrap::deltaf(
+                        self.centerZ, other.centerZ, periodZ));
+                    if (std::hypot(gapX, gapZ) < self.radius + other.radius)
+                        return true;
+                }
+            return false;
+        };
+
     parallelRows(0, h, shouldCancel, [&](int y) {
         LayersGenerator lg(settings, assets);
         for (int x = 0; x < w; ++x) {
@@ -1105,9 +1332,43 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // --- FLOODPLAIN ---
-            if (r.river.flow != RiverFlowDirection::NO && r.humidity > 0.6f &&
-                r.land == LandType::PLAINS) {
-                r.addFeature(FeatureMask::FLOODPLAIN);
+            // Only a fraction of gentle lowland reaches get a floodplain, and
+            // never one whose neighbours rise or fall steeply: the widened
+            // bench would otherwise need a levee against a hillside. A delta
+            // is a river mouth, not the valley bench behind it: when the
+            // coast marks a delta, keep the two widened-water features apart.
+            const bool riverRegion = r.river.flow != RiverFlowDirection::NO;
+            // A delta claims the coastal mouth, so the floodplain bench
+            // starts one region inland from the sea. This is what keeps the
+            // two features from stacking their widened water on one reach.
+            const bool deltaCoast =
+                world.generatorVersion >= WorldMeta::DeltaVersion &&
+                r.water_distance <= 1;
+            if (riverRegion && !is_water(r) && !deltaCoast &&
+                (r.land == LandType::PLAINS || r.land == LandType::HILLS) &&
+                featureRoll(x, y, settings.feature_seed, FloodplainSalt) <
+                    FloodplainChance) {
+                // Measure the valley sides, not the river's own gradient: a
+                // reach descending at a steady grade is still a floodplain.
+                const Vec2i along = flowDelta(r.river.flow);
+                float neighborHeightDiff = 0.0f;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
+                        if ((dx == along.x && dy == along.y) ||
+                            (dx == -along.x && dy == -along.y))
+                            continue;
+                        const int nx = (x + dx + w) % w;
+                        const int ny = (y + dy + h) % h;
+                        neighborHeightDiff = std::max(
+                            neighborHeightDiff,
+                            std::abs(world.regions[idx(nx, ny)].height -
+                                     r.height));
+                    }
+                if (neighborHeightDiff <= FloodplainNeighborHeightLimit &&
+                    floodplainCrossSectionRelief(world, r) <=
+                        FloodplainCrossSectionLimit)
+                    r.addFeature(FeatureMask::FLOODPLAIN);
             }
 
             // --- MANGROVE ---
@@ -1130,20 +1391,48 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // --- SALT FLATS ---
-            if (r.biome == BiomeType::SCORCHING && r.humidity < 0.15f &&
-                r.water_distance <= 3 && n > 0.6f) {
+            // Dry landmark provinces, not a per-region sprinkle. A
+            // five-region cell may own a connected pan; its members share one
+            // level so the floor joins across region borders. Once the
+            // province is allowed, every dry land region inside its relaxed
+            // footprint takes the flag: clipping members by local humidity
+            // or land type would end the surface at a region edge and leave
+            // a wall.
+            const bool clusterLand = r.land != LandType::DEEP_WATER &&
+                                     r.land != LandType::WATER &&
+                                     r.land != LandType::SHORE;
+            const bool clusterClimate = !r.hasFeature(FeatureMask::ICE_GRAVE) &&
+                                        !r.hasFeature(FeatureMask::ICE_SHEET) &&
+                                        !r.hasFeature(FeatureMask::GLACIER);
+            if (!riverRegion && clusterLand && clusterClimate &&
+                !r.hasFeature(FeatureMask::BADLANDS) &&
+                clusterMember(landforms::ClusterFamily::SaltFlats, x, y)) {
                 r.addFeature(FeatureMask::SALT_FLATS);
             }
 
             // --- BADLANDS ---
-            if (r.humidity < 0.25f && r.land == LandType::HILLS && n > 0.5f) {
+            // A province may span up to twenty regions. The centre rises and
+            // erodes into canyons; the edge fades back into ordinary land.
+            if (!riverRegion && clusterLand && clusterClimate &&
+                clusterMember(landforms::ClusterFamily::Badlands, x, y)) {
                 r.addFeature(FeatureMask::BADLANDS);
             }
 
-            // --- PLATEAU ---
-            if (r.land == LandType::HILLS && r.height > 0.6f &&
-                r.height < 0.7f && n > 0.55f) {
-                r.addFeature(FeatureMask::PLATEAU);
+            // --- PLATEAU / CRATER ---
+            // Distinct benches and bowls should be landmarks, not a tiled
+            // field. A site may span a 3x3 region square; overlapping sites
+            // are resolved in reliefCandidate/overlapsReliefSite so the two
+            // families never merge into one another.
+            if (!r.hasFeature(FeatureMask::BADLANDS) &&
+                !r.hasFeature(FeatureMask::SALT_FLATS)) {
+                landforms::LandmarkKind relief =
+                    landforms::LandmarkKind::Plateau;
+                landforms::LandmarkFootprint footprint;
+                if (reliefCandidate(x, y, relief, footprint) &&
+                    !overlapsReliefSite(x, y, footprint))
+                    r.addFeature(relief == landforms::LandmarkKind::Plateau
+                                     ? FeatureMask::PLATEAU
+                                     : FeatureMask::CRATER);
             }
 
             // --- RAVINE ---
@@ -1185,12 +1474,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     r.removeFeature(conflict);
             }
 
-            // --- CRATER ---
-            if (!r.hasFeature(FeatureMask::VOLCANO) &&
-                r.land == LandType::PLAINS && n > 0.70f && n < 0.95f) {
-                r.addFeature(FeatureMask::CRATER);
-            }
-
             // --- FOREST CLEARING ---
             if (r.vegetation == VegetationType::FOREST && n > 0.6f &&
                 n < 0.7f) {
@@ -1204,11 +1487,11 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // --- CORAL REEF ---
-            // Candidate shelves lie on either side of the warped macro coast;
-            // final sea connectivity, temperature and depth are decided per
-            // column during flora placement.
-            if (r.temperature_c > 20 &&
-                (is_water(r) || r.water_distance <= 1)) {
+            // The reef flag describes warm water shelves. Final sea
+            // connectivity, temperature and depth are still decided per
+            // column during flora placement; dry low ground must not carry
+            // the map label or its candidate family.
+            if (r.temperature_c > 20 && is_water(r)) {
                 r.addFeature(FeatureMask::CORAL_REEF);
             }
 
@@ -1247,8 +1530,16 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 continue;
             }
 
+            // A clustered dry province owns its whole footprint. Competing
+            // wetland, oasis and floodplain families would win in the landmark
+            // ordering and cut a green or wet hole out of the badlands or
+            // salt disc.
+            if (r.hasFeature(FeatureMask::BADLANDS) ||
+                r.hasFeature(FeatureMask::SALT_FLATS))
+                continue;
+
             constexpr int SurveyDepth = 20;
-            if (LayersGenerator::maxAquiferSaturation(r, SurveyDepth) <= .25f)
+            if (LayersGenerator::maxAquiferSaturation(r, SurveyDepth) <= .18f)
                 continue;
             const auto layers = lg.get(r, SurveyDepth);
 
@@ -1258,23 +1549,134 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             for (auto &layer : layers) {
                 if (r.hasFeature(FeatureMask::DESERT_DUNES) &&
-                    layer.aquifer_saturation > 0.25f) {
+                    layer.aquifer_saturation > 0.20f) {
                     shouldHaveOasis = true;
-                } else if (layer.aquifer_saturation > 0.4f) {
+                } else if (layer.aquifer_saturation > 0.28f &&
+                           r.humidity > 0.40f) {
                     shouldHaveSwamp = true;
-                } else if (layer.aquifer_saturation > 0.25f) {
+                } else if (layer.aquifer_saturation > 0.18f) {
                     shouldHaveMarsh = true;
                 }
             }
 
             if (shouldHaveOasis) {
-                r.addFeature(FeatureMask::OASIS);
-            } else if (shouldHaveSwamp) {
-                r.addFeature(FeatureMask::SWAMP);
+                // New worlds no longer turn every saturated dune region into
+                // an oasis. The sparse roll is canonical, so chunks and the
+                // map agree without storing the decision.
+                if (world.generatorVersion <
+                        WorldMeta::SparseDesertWaterVersion ||
+                    featureRoll(x, y, settings.feature_seed, OasisSalt) <
+                        OasisChance)
+                    r.addFeature(FeatureMask::OASIS);
+                continue;
+            }
+            // Wetlands form a few ten-region provinces, not a marsh strip on
+            // every wet shoreline. The same smooth field thins the tile
+            // mosaic toward the province edge, so the region grid never shows
+            // as a rectangle in play.
+            const auto wrap = world.wrap();
+            const int clusterPeriodX =
+                wrap.enabled() ? int(wrap.tiles)
+                               : world.width * WorldWrap::RegionSize;
+            const int clusterPeriodZ = wrap.wrapsZ() ? int(wrap.depth) : 0;
+            const int64_t clusterX =
+                int64_t(r.coord.x) * WorldWrap::RegionSize +
+                WorldWrap::RegionSize / 2;
+            const int64_t clusterZ =
+                int64_t(r.coord.y) * WorldWrap::RegionSize +
+                WorldWrap::RegionSize / 2;
+            const auto cluster = landforms::wetland_cluster::clusterAt(
+                clusterX, clusterZ, uint32_t(world.genSettings.feature_seed),
+                clusterPeriodX, clusterPeriodZ);
+            if (cluster.strength < landforms::wetland_cluster::Minimum)
+                continue;
+            if (shouldHaveSwamp) {
+                // Swamps hold the wet core; the province fringe is marsh.
+                const bool core =
+                    cluster.strength > landforms::wetland_cluster::SwampCore;
+                r.addFeature(core ? FeatureMask::SWAMP : FeatureMask::MARSH);
             } else if (shouldHaveMarsh) {
                 r.addFeature(FeatureMask::MARSH);
             }
         }
     });
     if (shouldCancel()) return;
+
+    // A clustered salt pan is a dent, not a bench. Resolve one flat level for
+    // each province from the lowest actual base height in its cell (not the
+    // macro region height) and a little lower, then record it on every
+    // member region. Chunks and LOD patches can then shape the same disc from
+    // any halo, even when the reference region is on the far edge.
+    std::vector<int> saltLevels(world.regions.size(),
+                                std::numeric_limits<int>::min());
+    const WorldWrap wrap = world.wrap();
+    const int periodX = wrap.enabled() ? int(wrap.tiles) : 0;
+    const int periodZ = wrap.wrapsZ() ? int(wrap.depth) : 0;
+    for (auto &region : world.regions) {
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        const auto cluster = landforms::clusterAt(
+            landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
+            uint32_t(settings.feature_seed));
+        if (!cluster.active || !cluster.fitsWorld(w, h)) continue;
+        const int rx = int(cluster.referenceRegionX);
+        const int rz = int(cluster.referenceRegionZ);
+        if (rx < 0 || rz < 0 || rx >= w || rz >= h) continue;
+        const size_t referenceIndex = size_t(rz) * w + rx;
+        int &level = saltLevels[referenceIndex];
+        const int x0 = std::max(cluster.cellStartX, 0);
+        const int z0 = std::max(cluster.cellStartZ, 0);
+        const int x1 = std::min(cluster.cellStartX + cluster.cellSize, w);
+        const int z1 = std::min(cluster.cellStartZ + cluster.cellSize, h);
+        if (level == std::numeric_limits<int>::min()) {
+            int lowest = std::numeric_limits<int>::max();
+            for (int z = z0; z < z1; ++z)
+                for (int x = x0; x < x1; ++x)
+                    lowest = std::min(
+                        lowest, world.regions[size_t(z) * w + x].land_height_m);
+            level = std::max(1, lowest - 4);
+        }
+        region.landform_level_m = level;
+    }
+    // Only after every pan level is fixed, lower the interior region heights.
+    // Region height describes the highest ground in the region. A region
+    // wholly inside the flat disc takes the pan level; a boundary region
+    // keeps its original height so its outer, high part still reports the
+    // real maximum and the rim can be a cliff.
+    std::vector<uint8_t> saltHeightsDone(world.regions.size(), 0);
+    for (auto &region : world.regions) {
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        const auto cluster = landforms::clusterAt(
+            landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
+            uint32_t(settings.feature_seed));
+        if (!cluster.active || !cluster.fitsWorld(w, h)) continue;
+        const int rx = int(cluster.referenceRegionX);
+        const int rz = int(cluster.referenceRegionZ);
+        if (rx < 0 || rz < 0 || rx >= w || rz >= h) continue;
+        const size_t referenceIndex = size_t(rz) * w + rx;
+        if (saltHeightsDone[referenceIndex]) continue;
+        saltHeightsDone[referenceIndex] = 1;
+        const int level = saltLevels[referenceIndex];
+        if (level == std::numeric_limits<int>::min()) continue;
+        const int x0 = std::max(cluster.cellStartX, 0);
+        const int z0 = std::max(cluster.cellStartZ, 0);
+        const int x1 = std::min(cluster.cellStartX + cluster.cellSize, w);
+        const int z1 = std::min(cluster.cellStartZ + cluster.cellSize, h);
+        for (int z = z0; z < z1; ++z)
+            for (int x = x0; x < x1; ++x) {
+                auto &member = world.regions[size_t(z) * w + x];
+                if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+                const double tx0 = double(x) * WorldWrap::RegionSize;
+                const double tz0 = double(z) * WorldWrap::RegionSize;
+                const double tx1 = tx0 + WorldWrap::RegionSize;
+                const double tz1 = tz0 + WorldWrap::RegionSize;
+                const bool inside =
+                    cluster.distanceAt(tx0, tz0, periodX, periodZ) <= .98 &&
+                    cluster.distanceAt(tx1, tz0, periodX, periodZ) <= .98 &&
+                    cluster.distanceAt(tx0, tz1, periodX, periodZ) <= .98 &&
+                    cluster.distanceAt(tx1, tz1, periodX, periodZ) <= .98;
+                if (!inside) continue;
+                member.land_height_m = level;
+                member.land_height_sea_m = level - SEA_LEVEL_Y;
+            }
+    }
 }

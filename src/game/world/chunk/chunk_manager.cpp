@@ -252,9 +252,16 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                 const bool lava = column.lavaTopY >= 0 &&
                                   worldY > column.surface_y &&
                                   worldY <= column.lavaTopY;
+                const bool groundWater =
+                    expected && column.groundShape.code() &&
+                    column.water.wet() &&
+                    column.water.height() > double(worldY) &&
+                    worldY == column.surface_y;
                 const auto liquid =
                     lava ? LiquidType::Lava
-                    : !expected && column.water.fills(worldY, column.surface_y)
+                    : (groundWater ||
+                       (!expected &&
+                        column.water.fills(worldY, column.surface_y)))
                         ? column.water.kind()
                         : LiquidType::None;
                 // Projected water is derived from the separate water ledger.
@@ -841,8 +848,10 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
     const auto snapshot = reservoirs()->snapshot();
-    auto surface = snapshot->project(terrainWorld.hydrology.get(), x, z,
-                                     column->surface_y, column->water);
+    auto surface = snapshot->project(
+        terrainWorld.hydrology.get(), x, z, column->surface_y, column->water,
+        column->groundShape.code() != 0 &&
+            terrainWorld.generatorVersion >= WorldMeta::LandformWetlandVersion);
     if (!surface.wet()) return std::pair{column->surface_y, surface};
     const TilePos cell{x, surface.topTile(), z};
     const auto geometry = rawCellGeometryAt(cell);
@@ -2765,6 +2774,11 @@ Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
 
 std::optional<fluid::Profile> ChunkManager::fluidProfileAt(TilePos p) {
     if (!reservoirs()) return std::nullopt;
+    // Open air and liquid-only cells are the overwhelming majority of every
+    // local sweep. Avoid the snapshot and geometry path for them; a cell
+    // with a partial solid still goes through the exact profile.
+    const auto* tile = tileAt(p.x, p.y, p.z);
+    if (!tile || !tile->isSolid()) return std::nullopt;
     const auto cell = solidCellAt(p);
     if (!cell) return std::nullopt;
     // An older ledger keeps every partial solid as a whole-cell barrier.
@@ -2791,7 +2805,9 @@ WaterSurface ChunkManager::waterSourceAt(TilePos p) {
     const auto snapshot = reservoirs()->snapshot();
     const auto* hydrology = terrainWorld.hydrology.get();
     auto surface = snapshot->projectStanding(
-        hydrology, p.x, p.z, baseline->surface_y, baseline->water);
+        hydrology, p.x, p.z, baseline->surface_y, baseline->water, true,
+        baseline->groundShape.code() != 0 &&
+            terrainWorld.generatorVersion >= WorldMeta::LandformWetlandVersion);
     int floor = baseline->surface_y;
     const auto pool = snapshot->projectLocal(p.x, p.z, floor, {}, &floor);
     if (pool.fills(p.y, floor))
@@ -3036,18 +3052,99 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
                    TilePos{p.x, p.y, p.z + 1}}) {
         q.x = int(wrap().wrapTile(q.x));
         if (!hydrology->containsColumn(q.x, q.z)) continue;
+        // Plain wetland tile water is adopted by adoptWetlandWater instead of
+        // entering the channel survey; it has no body or reach to drain.
         if (const auto* source = waterColumnAt(q)) {
-            if (source->water.fills(q.y, source->surface_y)) return true;
+            if ((source->water.body || source->water.reach) &&
+                source->water.fills(q.y, source->surface_y))
+                return true;
         } else if (q.y < hydrology->waterCeilingAt(q.x, q.z)) {
             const auto [ground, water] = hydrology->sampleColumn(q.x, q.z);
-            if (water.fills(q.y, ground)) return true;
+            if ((water.body || water.reach) && water.fills(q.y, ground))
+                return true;
         }
     }
     return false;
 }
 
+bool ChunkManager::adoptWetlandWater(TilePos p, bool wake) {
+    auto* water = reservoirs();
+    if (!water || !terrainWorld.hydrology) return false;
+    const auto canonical = [&](TilePos q) {
+        q.x = int(wrap().wrapTile(q.x));
+        q.z = canonicalTileZ(q.z);
+        return q;
+    };
+    const auto wetlandWater = [&](TilePos q) {
+        q = canonical(q);
+        if (q.x < 0 || q.y < 0 || q.y >= WORLD_HEIGHT_Y || q.z < 0)
+            return false;
+        const auto* tile = tileAt(q.x, q.y, q.z);
+        if (!tile || tile->liquid != LiquidType::Water ||
+            (tile->waterOrigin != WaterOrigin::Independent &&
+             tile->waterOrigin != WaterOrigin::Local))
+            return false;
+        const auto* baseline = waterColumnAt(q);
+        return baseline && terrainWorld.hydrology->needsLocalGround(q.x, q.z) &&
+               baseline->water.wet() &&
+               baseline->water.fills(q.y, baseline->surface_y);
+    };
+    constexpr size_t MaxCells = 2048;
+    std::vector<std::pair<TilePos, uint8_t>> cells;
+    std::unordered_set<TilePos> seen;
+    std::queue<TilePos> pending;
+    const auto push = [&](TilePos q) {
+        q = canonical(q);
+        if (!seen.insert(q).second) return;
+        if (!wetlandWater(q)) return;
+        // A locally adopted cell still lets the fill reach independent water
+        // beyond it, but only plain tiles are collected for adoption.
+        if (const auto* tile = tileAt(q.x, q.y, q.z);
+            tile && tile->waterOrigin == WaterOrigin::Independent &&
+            tile->liquidLevel)
+            cells.emplace_back(q, tile->liquidLevel);
+        pending.push(q);
+    };
+    push(p);
+    for (const auto d : std::array<TilePos, 6>{
+             TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z},
+             TilePos{p.x - 1, p.y, p.z}, TilePos{p.x + 1, p.y, p.z},
+             TilePos{p.x, p.y, p.z - 1}, TilePos{p.x, p.y, p.z + 1}})
+        push(d);
+    while (!pending.empty() && cells.size() < MaxCells) {
+        const auto q = pending.front();
+        pending.pop();
+        for (const auto d : std::array<TilePos, 6>{
+                 TilePos{q.x, q.y + 1, q.z}, TilePos{q.x, q.y - 1, q.z},
+                 TilePos{q.x - 1, q.y, q.z}, TilePos{q.x + 1, q.y, q.z},
+                 TilePos{q.x, q.y, q.z - 1}, TilePos{q.x, q.y, q.z + 1}})
+            push(d);
+    }
+    if (cells.empty()) return false;
+    // Remember every adopted cell as an edit. Otherwise a local cell that
+    // drains completely would be refilled from the generated baseline on the
+    // next reconcile, and the marsh would never dry.
+    std::unordered_set<ChunkCoord> touched;
+    for (const auto& [cell, fill] : cells) {
+        (void)fill;
+        const ChunkCoord coord{unsigned(cell.x / Chunk::SIZE_X),
+                               unsigned(cell.y / Chunk::SIZE_Y),
+                               unsigned(cell.z / Chunk::SIZE_Z)};
+        withChunkLocked(coord, [&](Chunk& chunk) {
+            if (chunk.markRootEdited(Chunk::cell(cell.x % Chunk::SIZE_X,
+                                                 cell.y % Chunk::SIZE_Y,
+                                                 cell.z % Chunk::SIZE_Z)))
+                touched.insert(coord);
+        });
+    }
+    for (const auto& coord : touched) markModified(coord);
+    // The edit itself must wake the adopted puddle; an ice read must not.
+    return water->adoptLocal(cells, wake) > 0;
+}
+
 void ChunkManager::waterBlockEdited(TilePos p) {
     if (!reservoirs()) return;
+    adoptWetlandWater(p);
     reservoirs()->wakeLocalBox({p.x - 1, p.y - 1, p.z - 1},
                                {p.x + 1, p.y + 1, p.z + 1}, wrap().tiles);
     waterTopologyEdits.insert(p);
@@ -3088,7 +3185,10 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
         const uint32_t parent = baseline->water.body;
         const auto snapshot = water.snapshot();
         const auto surface = snapshot->projectStanding(
-            &hydro, seed.x, seed.z, baseline->surface_y, baseline->water);
+            &hydro, seed.x, seed.z, baseline->surface_y, baseline->water, true,
+            baseline->groundShape.code() != 0 &&
+                terrainWorld.generatorVersion >=
+                    WorldMeta::LandformWetlandVersion);
         if (!surface.fills(seed.y, baseline->surface_y)) continue;
         const auto* first = tileAt(seed.x, seed.y, seed.z);
         if (!first || first->waterOrigin != WaterOrigin::Reservoir ||
@@ -3143,8 +3243,12 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
                     continue;  // another cut of this outlet bank
                 if (work.size() >= MaxPocketCells ||
                     !snapshot
-                         ->projectStanding(&hydro, q.x, q.z, base->surface_y,
-                                           base->water)
+                         ->projectStanding(
+                             &hydro, q.x, q.z, base->surface_y, base->water,
+                             true,
+                             base->groundShape.code() != 0 &&
+                                 terrainWorld.generatorVersion >=
+                                     WorldMeta::LandformWetlandVersion)
                          .fills(q.y, base->surface_y) ||
                     base->water.body != parent) {
                     verified = false;
@@ -3784,6 +3888,18 @@ void ChunkManager::findShoreIntakes(ChunkCoord coord, const Reservoirs& water) {
             if (waterAccess(to) != Reservoirs::CellAccess::Open ||
                 waterSourceAt(to).wet() || !waterSourceAt(from).wet())
                 continue;
+            // A natural bank is not an intake. Only a player-made opening
+            // may connect a generated body to the local solver; otherwise a
+            // shallow marsh pocket above a low bank drains itself into an
+            // endless local sheet as soon as its chunk streams in.
+            const ChunkCoord targetCoord{unsigned(to.x / Chunk::SIZE_X),
+                                         unsigned(to.y / Chunk::SIZE_Y),
+                                         unsigned(to.z / Chunk::SIZE_Z)};
+            const auto* targetChunk = getChunk(targetCoord);
+            if (!targetChunk || !targetChunk->rootEdited(Chunk::cell(
+                                    to.x % Chunk::SIZE_X, to.y % Chunk::SIZE_Y,
+                                    to.z % Chunk::SIZE_Z)))
+                continue;
             if (waterEdits.insert(to).second)
                 chunks
                     .at({unsigned(to.x / Chunk::SIZE_X), coord.y,
@@ -3812,16 +3928,28 @@ void ChunkManager::advanceWater(
     ANYM_PROFILE_ZONE_NAMED("Chunks/Advance water");
     auto* water = reservoirs();
     if (!water) return;
-    updateWaterTopology(*water);
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water topology");
+        updateWaterTopology(*water);
+    }
     const auto start = std::chrono::steady_clock::now();
     for (size_t i = 0; i < MaxWaterStepsPerUpdate && water->step() < targetStep;
          ++i) {
         for (auto coord : pendingShoreChecks) findShoreIntakes(coord, *water);
         pendingShoreChecks.clear();
-        surveyChannels(*water, 4);
+        {
+            ANYM_PROFILE_ZONE_NAMED("Chunks/Water channel survey");
+            surveyChannels(*water, 4);
+        }
         if (!water->needsFixedSteps()) {
             if (waterEdits.empty()) {
+                if (targetStep <= water->step()) return;
                 water->advanceTo(targetStep);
+                // Local water is a frame-bounded sweep, not a per-second
+                // simulation. One budget per update keeps catch-up bounded
+                // even when the clock jumps by hundreds of seconds.
+                ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+                flowWater(512);
                 return;
             }
             // A surveyed channel has a known sink and a storage curve. Only
@@ -3888,10 +4016,20 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
                 [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles);
     }
-    water.advanceTo(
-        step, intakes, [&](TilePos p) { return waterAccess(p); }, wrap().tiles);
-    water.reconcile();
-    flowWater(512);
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
+        water.advanceTo(
+            step, intakes, [&](TilePos p) { return waterAccess(p); },
+            wrap().tiles);
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water reconcile");
+        water.reconcile();
+    }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+        flowWater(512);
+    }
 }
 
 size_t ChunkManager::flowWater(size_t cellBudget) {
@@ -3914,7 +4052,10 @@ std::shared_ptr<const ChunkColumnInputs> ChunkManager::projectedColumns(
             auto& c = result->columns[z * Chunk::SIZE_X + x];
             c.water = snapshot.project(
                 terrainWorld.hydrology.get(), int(cx) * Chunk::SIZE_X + x,
-                int(cz) * Chunk::SIZE_Z + z, c.surface_y, c.water);
+                int(cz) * Chunk::SIZE_Z + z, c.surface_y, c.water,
+                c.groundShape.code() != 0 &&
+                    terrainWorld.generatorVersion >=
+                        WorldMeta::LandformWetlandVersion);
         }
     return result;
 }
@@ -3936,6 +4077,13 @@ bool ChunkManager::reconcileWater(
             const bool hasReservoir =
                 chunk.projectsWater && (c.water.body || c.water.reach) &&
                 c.water.surfaceY > y0 && c.surface_y + 1 < y0 + Chunk::SIZE_Y;
+            // Generator-38 swamp/marsh water has no body. Old saves omitted
+            // it as projected water; project the plain tiles back on load so
+            // the refactor does not erase those puddles.
+            const bool hasIndependent = chunk.projectsWater && !c.water.body &&
+                                        !c.water.reach && c.water.wet() &&
+                                        c.water.surfaceY > y0 &&
+                                        c.surface_y + 1 < y0 + Chunk::SIZE_Y;
             int poolGround = c.surface_y;
             const auto pool = snapshot->pools.empty() || !chunk.projectsWater
                                   ? WaterSurface{}
@@ -3954,13 +4102,18 @@ bool ChunkManager::reconcileWater(
                 snapshot->localTop(wx, wz) <= y0)
                 continue;
             if (stream == snapshot->streams.end() && !hasReservoir &&
-                !refreshLocal && snapshot->localTop(wx, wz) <= y0 &&
-                pool.surfaceY <= y0)
+                !hasIndependent && !refreshLocal &&
+                snapshot->localTop(wx, wz) <= y0 && pool.surfaceY <= y0)
                 continue;
-            auto standing = hasReservoir ? snapshot->projectStanding(
-                                               terrainWorld.hydrology.get(), wx,
-                                               wz, c.surface_y, c.water)
-                                         : WaterSurface{};
+            auto standing = hasReservoir
+                                ? snapshot->projectStanding(
+                                      terrainWorld.hydrology.get(), wx, wz,
+                                      c.surface_y, c.water, true,
+                                      c.groundShape.code() != 0 &&
+                                          terrainWorld.generatorVersion >=
+                                              WorldMeta::LandformWetlandVersion)
+                            : hasIndependent ? c.water
+                                             : WaterSurface{};
             if (hasReservoir && !standing.wet())
                 standing = snapshot->projectLakeInflow(
                     terrainWorld.hydrology.get(), wx, wz, c.surface_y,
@@ -3984,11 +4137,14 @@ bool ChunkManager::reconcileWater(
                     c.water.fills(y0 + y, c.surface_y) &&
                     tile.liquid == LiquidType::Water &&
                     tile.liquidLevel == 255 && !chunk.rootEdited(index);
+                const auto local = snapshot->cells.fill({wx, y0 + y, wz});
+                // Independent tile water stays independent unless it was
+                // adopted into the ledger (a broken swamp/marsh puddle).
                 if (!partial &&
                     (tile.isSolid() ||
                      (tile.isLiquid() &&
                       tile.waterOrigin == WaterOrigin::Independent &&
-                      !oldProjectedRiver)))
+                      !oldProjectedRiver && !local)))
                     continue;
                 std::optional<fluid::Profile> profile;
                 if (partial) {
@@ -3998,7 +4154,6 @@ bool ChunkManager::reconcileWater(
                     profile = fluid::Profile::make(solid.geometry());
                     if (!profile || profile->capacity <= 1e-6f) continue;
                 }
-                const auto local = snapshot->cells.fill({wx, y0 + y, wz});
                 // A player-placed partial solid stays a barrier for projected
                 // water until it carries a local credit. This preserves saved
                 // dams and the old whole-cell edit rule; generated ramps and
@@ -4006,8 +4161,13 @@ bool ChunkManager::reconcileWater(
                 // capacity.
                 if (partial && chunk.rootEdited(index) && !local) continue;
                 float level = 0;
-                if (c.water.reach || c.water.body > GeneratedHydrology::Sea ||
-                    !chunk.rootEdited(index))
+                if (y0 + y == c.surface_y && c.groundShape.code() &&
+                    standing.wet())
+                    level = float(std::clamp(standing.height() - double(y0 + y),
+                                             0.0, 1.0));
+                else if (c.water.reach ||
+                         c.water.body > GeneratedHydrology::Sea ||
+                         !chunk.rootEdited(index))
                     level = standing.fillAt(y0 + y, c.surface_y) / 255.f;
                 if (pool.body) {
                     // The pool's storage starts above the river's top
@@ -4036,9 +4196,10 @@ bool ChunkManager::reconcileWater(
                 }
                 const auto fill = uint8_t(
                     std::clamp<int>(int(std::lround(level * 255)), 0, 255));
-                const auto origin = local  ? WaterOrigin::Local
-                                    : fill ? WaterOrigin::Reservoir
-                                           : WaterOrigin::Independent;
+                const auto origin = local ? WaterOrigin::Local
+                                    : hasReservoir && fill
+                                        ? WaterOrigin::Reservoir
+                                        : WaterOrigin::Independent;
                 if (origin == tile.waterOrigin && fill == tile.liquidLevel)
                     continue;
                 tile.liquid = fill ? LiquidType::Water : LiquidType::None;

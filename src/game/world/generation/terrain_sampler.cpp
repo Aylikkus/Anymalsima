@@ -73,9 +73,14 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.water_distance = source.water_distance;
     r.crust = source.crust;
     r.river = source.river;
+    r.landform_level_m = source.landform_level_m;
     target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
     target.volcanic_vent_block_id =
         namedBlock(assets, landforms::VolcanicVentBlockName);
+    target.salt_crust_block_id =
+        namedBlock(assets, landforms::SaltCrustBlockName);
+    target.permafrost_block_id =
+        namedBlock(assets, landforms::PermafrostBlockName);
     target.soil =
         SoilGenerator::select(r, assets, world.genSettings.feature_seed);
     if (!target.soil.soil_id) return target;
@@ -128,6 +133,34 @@ TerrainNeighborhood TerrainNeighborhood::capture(const World& world,
     });
 }
 
+TerrainNeighborhood TerrainNeighborhood::baseCapture(const World& world,
+                                                     Vec2u center,
+                                                     bool includeFeatures) {
+    return assemble(world, center, [&](int x, int z) {
+        const auto& source = world.regions[size_t(z) * world.width + x];
+        TerrainRegion target;
+        auto& r = target.region;
+        r.coord = source.coord;
+        r.land_height_m = source.land_height_m;
+        r.land = source.land;
+        r.biome = source.biome;
+        if (includeFeatures) {
+            r.features = source.features;
+            r.vegetation = source.vegetation;
+        } else {
+            // Feature selection writes these while the relief probe runs.
+            r.vegetation = VegetationType::NONE;
+        }
+        r.humidity = source.humidity;
+        r.temperature_c = source.temperature_c;
+        r.water_distance = source.water_distance;
+        r.crust = source.crust;
+        r.river = source.river;
+        r.landform_level_m = source.landform_level_m;
+        return target;
+    });
+}
+
 float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
     constexpr double size = TerrainTuning::RegionX;
     const double rx = x / size, rz = z / size;
@@ -147,9 +180,20 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
 }
 
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
-                               bool repeatedCenterSamples)
+                               bool repeatedCenterSamples, bool baseOnly)
     : data(data) {
     volcanoes.build(data);
+    if (!baseOnly) {
+        landmarks.build(data);
+        if (data.hydrology)
+            landmarks.resolveReachStages(
+                [&](double x, double z) -> std::optional<WaterSurface> {
+                    if (const auto channel =
+                            data.hydrology->riverAt(int(x), int(z)))
+                        return channel->water;
+                    return std::nullopt;
+                });
+    }
     if (!repeatedCenterSamples) return;
     const int rx = int(data.center.x), rz = int(data.center.y);
     CenterControls controls;
@@ -399,12 +443,17 @@ double TerrainSampler::surface(double x, double z) const {
     return heightsAt(x, z).ground;
 }
 
+double TerrainSampler::baseHeight(double x, double z) const {
+    return heightsAt(x, z, {}, true).ground;
+}
+
 int TerrainSampler::tileSurface(int64_t x, int64_t z) const {
     return int(std::floor(shapeHeights(x, z).ground));
 }
 
 TerrainSampler::Heights TerrainSampler::heightsAt(
-    double x, double z, std::optional<double> knownCoast) const {
+    double x, double z, std::optional<double> knownCoast,
+    bool withoutLandforms) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     // X wraps around the world. Z wraps for wrapped worlds; older saves
     // clamp to their edge rows.
@@ -502,8 +551,21 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
         seabed, land, smooth(.5 + coast / (2 * TerrainTuning::BlendWidth)));
     // Broad landmarks shape the base landform before hydrology carves it, so
     // rivers and outlets follow the final volcano surface.
-    const double shaped =
-        volcanoes.any() ? volcanoes.shape(x, z, shore) : shore;
+    double shaped = volcanoes.any() ? volcanoes.shape(x, z, shore) : shore;
+    // Bounded landforms shape the base landform before hydrology carves it,
+    // so rivers, pockets and outlets follow the final bench and rim.
+    if (landmarks.any() && !withoutLandforms) {
+        bool suppressWetland = false;
+        if (data.hydrology) {
+            if (const auto channel = data.hydrology->riverAt(int(x), int(z));
+                channel &&
+                channel->distance <=
+                    channel->radius +
+                        GeneratedHydrology::wetlandRiverClearance(*channel))
+                suppressWetland = true;
+        }
+        shaped = landmarks.shape(x, z, shaped, suppressWetland, this);
+    }
     // The ceiling blends across region borders (as soil does): a low land
     // region caps its beach lower than the sea region beside it, and the
     // owner's ceiling alone would step the beach along the border.
@@ -533,10 +595,13 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
     // overworld band instead of clipping the cone at the coast cap.
     if (const int summit = volcanoes.ceilingAt(x, z); summit > ceiling)
         ceiling = summit;
+    if (const int landmark = landmarks.ceilingAt(x, z); landmark > ceiling)
+        ceiling = landmark;
     const double original =
         std::clamp(shaped, 0.0, std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
-    return {data.hydrology ? data.hydrology->carve(int(x), int(z), original)
-                           : original,
+    return {data.hydrology && !withoutLandforms
+                ? data.hydrology->carve(int(x), int(z), original)
+                : original,
             original};
 }
 
@@ -581,10 +646,41 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         return found->second;
     const auto center = shapeHeights(x, z);
     const int ground = int(std::floor(center.ground));
-    // A partial solid owns its whole fluid cell, so keep ramps out of wet
-    // ground and hydrology-controlled banks.
-    const auto surfaceWater = water(x, z, ground);
-    bool eligible = !(surfaceWater.wet() && surfaceWater.surfaceY > ground);
+    // A generator-38 wetland pool is a full cube: a ramp in the pool would
+    // put the water surface above the partial solid's visible top, leaving an
+    // unbounded sheet that reads as if it should spill. The river bank keeps
+    // its ramps because the reach owns those cells.
+    if (data.generatorVersion >= WorldMeta::ShallowWetlandVersion &&
+        landmarks.any()) {
+        // The pool and a one-tile rim are full cubes. A ramp in that band
+        // lowers the visible top below the integer waterline and leaves an
+        // open side for the water to escape.
+        bool pool = false;
+        for (int dz = -1; dz <= 1 && !pool; ++dz)
+            for (int dx = -1; dx <= 1 && !pool; ++dx)
+                pool =
+                    landmarks.needsLocalGround(double(x + dx), double(z + dz));
+        if (pool) {
+            bool bank = false;
+            if (data.hydrology) {
+                if (const auto channel =
+                        data.hydrology->riverAt(int(x), int(z));
+                    channel &&
+                    channel->distance <=
+                        channel->radius +
+                            GeneratedHydrology::wetlandRiverClearance(*channel))
+                    bank = true;
+            }
+            if (!bank) return false;
+        }
+    }
+    // Worlds before the landform baseline keep ramps out of wet ground. New
+    // worlds fill the partial solid's free volume from the shared waterline.
+    bool eligible = true;
+    if (data.generatorVersion < WorldMeta::LandformsVersion) {
+        const auto surfaceWater = water(x, z, ground);
+        eligible = !(surfaceWater.wet() && surfaceWater.surfaceY > ground);
+    }
     double slope = 0, originalSlope = 0;
     if (eligible) {
         for (const auto& [dx, dz] : std::array<std::pair<int, int>, 4>{
@@ -653,9 +749,82 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     // The summit block owns its water: lava fills the vent and neither a
     // crater lake nor a nearby basin may cut it.
     if (volcanoDry(x, z)) return {};
-    if (!data.hydrology) return WaterSurface::sea(groundY);
-    return data.hydrology->waterAt(int(WorldWrap::mod(x, data.periodX())),
-                                   int(z), groundY);
+    WaterSurface result;
+    if (!data.hydrology) {
+        // Detached fixture samplers still see landmark pockets; a real world
+        // routes them through the hydrology owner so reservoirs can lower
+        // and reconnect them.
+        result = WaterSurface::sea(groundY);
+        if (landmarks.any()) {
+            const auto pocket =
+                landmarks.waterAt(double(x), double(z), groundY);
+            if (pocket.wet() && pocket.surfaceY > result.surfaceY)
+                result = pocket;
+        }
+    } else {
+        result = data.hydrology->waterAt(int(WorldWrap::mod(x, data.periodX())),
+                                         int(z), groundY);
+    }
+    // A local wetland pool may not stand above an open downhill neighbour:
+    // the surface would read as a one-metre waterfall or a floating sheet.
+    // Lower it to the spill level, or drop it when that leaves no water.
+    if (data.hydrology && result.wet() && !result.body && !result.reach &&
+        data.hydrology->needsLocalGround(int(WorldWrap::mod(x, data.periodX())),
+                                         int(z))) {
+        // A pool whose shape was not carved owns no water. The rim or river
+        // test skipped the scrape, so flooding it would leave a raised sheet
+        // over untouched ground.
+        if (groundY >= int(std::floor(baseHeight(double(x), double(z)))))
+            return {};
+        // The neighbour's own carved gate and one level of its spill rule
+        // count as well. Otherwise a pool whose shape was skipped still
+        // looked like a full neighbour and held this column one block high.
+        const auto spillLevel = [&](int nx, int nz, int ground) {
+            auto water = data.hydrology->waterAt(
+                int(WorldWrap::mod(nx, data.periodX())), nz, ground);
+            if (!water.wet()) return ground + 1;
+            if (water.body || water.reach ||
+                !data.hydrology->needsLocalGround(
+                    int(WorldWrap::mod(nx, data.periodX())), nz) ||
+                ground >= int(std::floor(baseHeight(double(nx), double(nz)))))
+                return water.surfaceY;
+            int allowed = water.surfaceY;
+            for (const auto [dx, dz] : std::array<std::pair<int, int>, 4>{
+                     {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+                const int qx = nx + dx, qz = nz + dz;
+                const int qg = int(std::floor(shapeHeights(qx, qz).ground));
+                auto neighbor = data.hydrology->waterAt(
+                    int(WorldWrap::mod(qx, data.periodX())), qz, qg);
+                if (neighbor.wet() &&
+                    data.hydrology->needsLocalGround(
+                        int(WorldWrap::mod(qx, data.periodX())), qz) &&
+                    qg >= int(std::floor(baseHeight(double(qx), double(qz)))))
+                    neighbor = {};
+                allowed = std::min(allowed,
+                                   neighbor.wet() ? neighbor.surfaceY : qg + 1);
+            }
+            return std::min(water.surfaceY, allowed);
+        };
+        int allowed = std::numeric_limits<int>::max();
+        for (const auto [dx, dz] : std::array<std::pair<int, int>, 4>{
+                 {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+            const int nx = int(x + dx), nz = int(z + dz);
+            const int ground = int(std::floor(shapeHeights(nx, nz).ground));
+            allowed = std::min(allowed, spillLevel(nx, nz, ground));
+        }
+        if (result.surfaceY > allowed) {
+            if (allowed <= groundY + 1) return {};
+            result.surfaceY = allowed;
+        }
+    }
+    // The shoreline ring admitted for partial cells is wet only where a ramp
+    // or other partial solid leaves free volume. A whole cube at the same
+    // level owns no water, so keep its cover, trees and ice dry.
+    if (data.generatorVersion >= WorldMeta::LandformWetlandVersion &&
+        result.wet() && result.surfaceY <= groundY + 1 &&
+        !surfaceShape(x, z).code())
+        return {};
+    return result;
 }
 
 SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
@@ -691,6 +860,8 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
             return rock;
         }
     }
+    const auto landmark = landmarks.any() ? landmarks.at(double(x), double(z))
+                                          : landforms::LandmarkSample{};
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     const int rx = int(x / sx), rz = int(z / sz);
     const double lx = double(x) - rx * sx, lz = double(z) - rz * sz;
@@ -712,6 +883,32 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     };
     std::array<Choice, 4> choices{};
     const bool submerged = surfaceWater.wet();
+    // Wetland beds keep their soil even under the shallow pocket water, so
+    // emergent reeds and sedges have a supporting sediment. The one-metre
+    // scrape also reads as a slope to the generic soil-retention rule, which
+    // stripped the pool and its rim to bare rock; keep the local soil there.
+    const bool wetlandBed = landmark.pocket && submerged;
+    const bool wetland =
+        landmark.present && (landmark.kind == landforms::LandmarkKind::Swamp ||
+                             landmark.kind == landforms::LandmarkKind::Marsh);
+    bool wetlandEdge = wetlandBed;
+    int wetlandCut = 0;
+    if (!wetlandEdge && wetland) {
+        for (const auto [dx, dz] : std::array<std::pair<int, int>, 4>{
+                 {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+            const int nx = int(x) + dx, nz = int(z) + dz;
+            const int ground = int(std::floor(shapeHeights(nx, nz).ground));
+            const auto neighborWater = water(nx, nz, ground);
+            if (!neighborWater.wet()) continue;
+            wetlandEdge = true;
+            // The bank's exposed wall is the neighbouring pool's depth. Keep
+            // enough local soil below the rim that a five-metre swamp does
+            // not show a ring of rock below its one soil tile.
+            if (landmarks.needsLocalGround(double(nx), double(nz)))
+                wetlandCut =
+                    std::max(wetlandCut, neighborWater.surfaceY - ground - 1);
+        }
+    }
     const bool riverSediment =
         data.hydrology && data.hydrology->usesRiverSediment() &&
         (surfaceWater.reach ||
@@ -737,7 +934,8 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
                 std::any_of(candidate.soil_rules.begin(),
                             candidate.soil_rules.end(), [&](const auto& rule) {
                                 return SoilGenerator::allowed(
-                                    rule, source, submerged && !riverSediment);
+                                    rule, source,
+                                    submerged && !riverSediment && !wetlandBed);
                             });
             if (!eligible) continue;
             choices[count++] = {&candidate, weight};
@@ -795,11 +993,15 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     if (data.hydrology &&
         data.hydrology->springRockAt(int(x), terrain.surface_y, int(z)))
         return {};
+    // An oasis bank keeps eligible local topsoil and tree placement inside
+    // otherwise barren dunes. The surrounding sand stays dry and bare.
+    const bool oasisBank = landmark.bank && !submerged;
     auto profile = selected->soil;
-    if (submerged || source.vegetation == VegetationType::NONE)
+    if ((submerged || source.vegetation == VegetationType::NONE) && !oasisBank)
         profile.topsoil_block_id = 0;
     auto cover = SoilGenerator::sample(profile, source, x, z, data.periodX(),
-                                       data.wrapsZ() ? data.periodZ() : 0);
+                                       data.wrapsZ() ? data.periodZ() : 0,
+                                       wetlandEdge, wetlandCut);
     // River cuts can create abrupt one-block steps on otherwise gentle land.
     const double slope = riverSediment
                              ? std::min(terrain.slope, terrain.originalSlope)
@@ -815,6 +1017,10 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
         const double volcanic = 1 - smooth((slope - 1.2) / (3.2 - 1.2));
         retention = std::max(retention, volcanic);
     }
+    // A wetland pool and its one-tile rim are carved ledges, not eroded
+    // hillsides. Their local soil is what keeps the marsh green instead of a
+    // ring of exposed rock.
+    if (wetlandEdge) retention = 1.0;
     const int depth = int(std::floor(cover.depth_m * retention));
     SoilColumn result;
     result.depth_m = depth;
@@ -825,11 +1031,32 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
             std::min(layer.thickness_m, depth - layer.depth_from_surface_m);
         if (layer.thickness_m > 0) result.layers[result.count++] = layer;
     }
+    // A salt crust replaces the exposed top layer; frozen ground replaces
+    // the substrate below the thin active surface layer. Both are material
+    // changes only: soil quality, water and gameplay edits keep their usual
+    // paths.
+    if (result.count > 0) {
+        if (landmark.salt && !submerged && selected->salt_crust_block_id) {
+            result.layers[0].block_id = selected->salt_crust_block_id;
+            result.layers[0].topsoil = false;
+        }
+        if (landmark.frozen && selected->permafrost_block_id) {
+            if (result.count == 1 && result.layers[0].thickness_m > 1) {
+                result.layers[1] = result.layers[0];
+                result.layers[1].depth_from_surface_m = 1;
+                result.layers[1].thickness_m = result.layers[0].thickness_m - 1;
+                result.layers[0].thickness_m = 1;
+                result.count = 2;
+            }
+            for (int i = 1; i < result.count; ++i)
+                result.layers[i].block_id = selected->permafrost_block_id;
+        }
+    }
     // Cover grows on the top topsoil tile of dry land. It follows the soil's
     // source region, so it blends across region borders with the soil.
     if (result.count > 0 && result.layers[0].topsoil &&
         result.layers[0].depth_from_surface_m == 0 && !submerged &&
-        selected->cover.cover_id) {
+        !landmark.salt && selected->cover.cover_id) {
         const float grave = data.iceGraveWeight(double(x), double(z));
         if (grave < 1.f) {
             result.cover = selected->cover.cover_id;

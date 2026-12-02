@@ -197,6 +197,11 @@ TEST(coral_natural_seed_probe) {
             .items[assets.getStorage<Flora>().indexByName.at("flora.coral")];
     const FloraSpeciesTable table(assets);
     int flagged = 0, count = 0;
+    for (const auto& region : world.regions)
+        if (region.hasFeature(FeatureMask::CORAL_REEF))
+            CHECK(region.land == LandType::WATER ||
+                  region.land == LandType::DEEP_WATER ||
+                  region.land == LandType::SHORE);
     for (int rz = 0; rz < world.height && count == 0; ++rz)
         for (int rx = 0; rx < world.width && count == 0; ++rx) {
             const auto& region = world.regions[size_t(rz) * world.width + rx];

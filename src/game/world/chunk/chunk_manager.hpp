@@ -121,6 +121,10 @@ class ChunkManager {
     std::optional<Reservoirs::Sink> waterSinkAt(TilePos pos);
     // Recheck edited faces against live tiles before moving any water.
     void waterBlockEdited(TilePos pos);
+    // Generator-38 swamp/marsh water is plain tile water with no reservoir
+    // body. Adopt the connected puddle into the local finite-volume solver so
+    // it can spill and evaporate. Surface ice passes wake=false.
+    bool adoptWetlandWater(TilePos pos, bool wake = true);
     void commitWaterEdits();
     void setWaterTerrainEdits(const TerrainEdits* edits) {
         waterTerrainEdits = edits;

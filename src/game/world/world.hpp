@@ -46,7 +46,7 @@ struct WorldGenSettings {
     uint64_t seed = 0;
     // Keep X aligned to the 16-region terrain LOD roots for seam wrapping.
     static constexpr int DefaultWidth = 2048 / 4;
-    static constexpr int DefaultHeight = 1200 / 4;
+    static constexpr int DefaultHeight = 2048 / 4;
     int width = DefaultWidth;
     int height = DefaultHeight;
 

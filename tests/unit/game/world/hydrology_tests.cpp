@@ -9,16 +9,18 @@
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/chunk/chunk_mesher.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/terrain_edit_tracker.hpp"
+#include "world/editing/world_editor.hpp"
+#include "world/generation/location_generator.hpp"
+#include "world/generation/surface_sampler.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-#include "world/generation/location_generator.hpp"
-#include "world/save/chunk_codec.hpp"
-#include "world/save/save_catalog.hpp"
-#include "world/generation/surface_sampler.hpp"
-#include "world/editing/terrain_edit_tracker.hpp"
 #include "world/lod/terrain_lod.hpp"
-#include "world/climate/world_clock.hpp"
-#include "world/editing/world_editor.hpp"
+#include "world/save/chunk_codec.hpp"
+#include "world/save/region_file.hpp"
+#include "world/save/save_catalog.hpp"
+#include "world/save/world_meta.hpp"
 
 namespace {
 constexpr int Width = 12;
@@ -69,6 +71,45 @@ Vec2i center(int i) {
 WaterSurface water(const GeneratedHydrology& hydrology, int region) {
     const auto p = center(region);
     return hydrology.waterAt(p.x, p.y);
+}
+
+// A wrapped map with an ocean edge and isolated one-region depressions. The
+// depressions are the only inland basins, so their count shows how many lake
+// candidates survive the climate filter.
+World sparseLakeWorld(bool desert) {
+    constexpr int W = 20, H = 20;
+    World world{};
+    world.width = W;
+    world.height = H;
+    world.genSettings = WorldGenSettings::fromSeed(4242);
+    world.genSettings.width = W;
+    world.genSettings.height = H;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.regions.resize(W * H);
+    const auto set = [&](int x, int z, int y, LandType land) {
+        auto& region = world.regions[z * W + x];
+        region = test::regionAt(y);
+        region.coord = {unsigned(x), unsigned(z)};
+        region.land = land;
+        region.temperature_c = desert ? 30.f : 5.f;
+        region.humidity = desert ? .1f : .9f;
+    };
+    for (int z = 0; z < H; ++z)
+        for (int x = 0; x < W; ++x) set(x, z, 500, LandType::PLAINS);
+    // A below-sea edge gives the wrapped map a drain without a Z border.
+    for (int x = 0; x < W; ++x) set(x, 0, 300, LandType::DEEP_WATER);
+    for (int z = 2; z < H - 1; z += 2)
+        for (int x = 2; x < W - 1; x += 2) set(x, z, 450, LandType::PLAINS);
+    return world;
+}
+
+int inlandBasins(const World& world) {
+    const auto hydrology = GeneratedHydrology::build(world);
+    if (!hydrology) return -1;
+    int count = 0;
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        count += hydrology->candidateBody(int(i)) > GeneratedHydrology::Sea;
+    return count;
 }
 
 class WaterEditFixture {
@@ -175,6 +216,21 @@ TEST(hydrology_basin_outlets_and_wrap) {
     EQUAL(beds.size(), size_t(1), "generated river baseline");
     EQUAL(beds.front().size(), size_t(2), "bed samples");
     EQUAL(beds.front().back().catchment, id, "river receiving basin");
+}
+
+TEST(hydrology_desert_basins_are_sparse) {
+    const int temperate = inlandBasins(sparseLakeWorld(false));
+    const int desert = inlandBasins(sparseLakeWorld(true));
+    auto legacy = sparseLakeWorld(true);
+    legacy.generatorVersion = WorldMeta::SparseDesertWaterVersion - 1;
+    const int previous = inlandBasins(legacy);
+    CHECK(temperate > 0);
+    CHECK(desert > 0);
+    CHECK(previous > 0);
+    // Desert rolls admit only a few percent of candidates. Keep a wide bound
+    // so the test states the rarity rule without pinning one seed's roll.
+    CHECK(desert * 3 < temperate);
+    CHECK(desert * 3 < previous);
 }
 
 TEST(hydrology_channel_fast_forward_and_plug) {
@@ -3491,4 +3547,165 @@ TEST(hydrology_river_fractional_top_matches_detail) {
         }
     }
     CHECK(checkedBank);
+}
+
+TEST(hydrology_thin_films_park_until_evaporation) {
+    Reservoirs water(nullptr);
+    auto access = [](TilePos) { return Reservoirs::CellAccess::Open; };
+    for (int i = 0; i < 200; ++i)
+        water.creditLocal({i, 0, 0}, 1, ReservoirExchange::Input);
+    CHECK(water.hasActiveLocalWater());
+    // One sweep finds nowhere lower to go and parks every thin film instead
+    // of revisiting it on every one-second budget step.
+    water.flow(512, access, 0, {});
+    CHECK(!water.hasActiveLocalWater());
+    CHECK(water.snapshot()->cells.size() == 200);
+    water.advanceTo(301, {}, access, 0);
+    water.flow(512, access, 0, {});
+    CHECK(water.snapshot()->cells.empty());
+    CHECK(!water.hasActiveLocalWater());
+}
+
+TEST(hydrology_standing_body_never_raises_a_local_column) {
+    ReservoirSnapshot snapshot;
+    constexpr uint32_t body = 0x40000001u;
+    const WaterSurface natural{500, body};
+    // A drained wetland keeps one representative level for its whole mosaic.
+    // A pool on lower ground must stay at its own waterline instead of being
+    // filled up to a level taken from a higher pool.
+    snapshot.levels[body] = 510;
+    snapshot.surfaceFills[body] = 100;
+    const auto raised = snapshot.projectStanding(nullptr, 0, 0, 470, natural);
+    EQUAL(raised.surfaceY, natural.surfaceY,
+          "a body level cannot raise a column above its generated waterline");
+    EQUAL(int(raised.topFill), int(natural.topFill),
+          "a capped column keeps its own resting fill");
+    snapshot.levels[body] = 480;
+    const auto lowered = snapshot.projectStanding(nullptr, 0, 0, 470, natural);
+    EQUAL(lowered.surfaceY, 480, "the body level still lowers the column");
+    EQUAL(int(lowered.topFill), 100,
+          "the receding top carries the body's fill");
+}
+
+TEST(hydrology_natural_marsh_bank_does_not_drain) {
+    World world{};
+    world.width = world.height = 5;
+    world.genSettings.width = world.genSettings.height = 5;
+    world.genSettings.height_seed = 1234;
+    world.genSettings.humidity_seed = 1235;
+    world.genSettings.temperature_seed = 1236;
+    world.genSettings.feature_seed = 5678;
+    // The version before the closed-rim shape still has marsh pockets; the
+    // shoreline guard must keep an untouched bank from draining them.
+    world.generatorVersion = WorldMeta::LandformsVersion;
+    world.regions.resize(25);
+    for (int z = 0; z < 5; ++z)
+        for (int x = 0; x < 5; ++x) {
+            auto& region = world.regions[z * 5 + x];
+            region = test::regionAt(SEA_LEVEL_Y + 60);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            region.vegetation = VegetationType::FOREST;
+            region.humidity = .8f;
+            region.temperature_c = 18;
+        }
+    world.regions[12].addFeature(FeatureMask::MARSH);
+    world.hydrology = GeneratedHydrology::build(world);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+
+    int px = -1, pz = -1, py = -1;
+    WaterSurface pocket;
+    for (int z = 2 * TerrainTuning::RegionZ;
+         z < 3 * TerrainTuning::RegionZ && px < 0; ++z)
+        for (int x = 2 * TerrainTuning::RegionX;
+             x < 3 * TerrainTuning::RegionX && px < 0; ++x) {
+            const auto water = world.hydrology->waterAt(x, z);
+            if (water.wet() && water.body >= landforms::LandmarkBodyBase) {
+                px = x;
+                pz = z;
+                py = water.surfaceY - 1;
+                pocket = water;
+            }
+        }
+    CHECK(px >= 0);
+    WaterEditFixture f(world);
+    for (int dy = -2; dy <= 1; ++dy) f.load({px, py + dy * Chunk::SIZE_Y, pz});
+    const auto before = world.reservoirs->volume(pocket.body);
+    f.chunks.advanceWater(1);
+    f.chunks.advanceWater(2);
+    CHECK(world.reservoirs->snapshot()->cells.empty());
+    EQUAL(world.reservoirs->volume(pocket.body), before,
+          "a natural marsh bank does not drain its pocket");
+}
+
+TEST(hydrology_partial_lake_edge_generates_liquid) {
+    auto world = basinWorld();
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.hydrology = GeneratedHydrology::build(world, {}, false);
+    test::Assets assets;
+    const auto data = TerrainNeighborhood::capture(world, {3, 4}, assets);
+    TerrainSampler sampler(data);
+    int firstX = -1, firstZ = -1, firstY = -1;
+    for (unsigned cz = 26; cz < 46 && firstX < 0; ++cz)
+        for (unsigned cx = 18; cx < 38 && firstX < 0; ++cx) {
+            const auto columns = sampler.columns(cx, cz);
+            for (int z = 0; z < Chunk::SIZE_Z && firstX < 0; ++z)
+                for (int x = 0; x < Chunk::SIZE_X && firstX < 0; ++x) {
+                    const auto& c = columns.columns[z * Chunk::SIZE_X + x];
+                    const double h = c.water.height();
+                    if (!c.water.wet() || !c.groundShape.code() ||
+                        !(h > c.surface_y && h < c.surface_y + 1.0))
+                        continue;
+                    firstX = int(cx) * Chunk::SIZE_X + x;
+                    firstZ = int(cz) * Chunk::SIZE_Z + z;
+                    firstY = c.surface_y;
+                }
+        }
+    CHECK(firstX >= 0);
+    const auto columns = sampler.columns(firstX / 16, firstZ / 16);
+    Chunk chunk;
+    const std::vector<RegionLayer> layers = {
+        {RegionLayerType::Rock, 1, 2048, 0, 0, 1}};
+    const unsigned cy = firstY / Chunk::SIZE_Y;
+    LocationGenerator{}.generateChunk(
+        chunk, {unsigned(firstX / 16), cy, unsigned(firstZ / 16)}, {},
+        world.regions[4 * world.width + 3], layers, {}, &columns);
+    const auto& tile = chunk.tiles[firstZ % 16][firstY % 16][firstX % 16];
+    CHECK(tile.block_id != 0);
+    CHECK(tile.liquid == LiquidType::Water);
+    CHECK(tile.liquidLevel > 0);
+
+    // The streamed chunk path reconciles the same cell with the reservoir
+    // ledger; the generated partial water must survive it.
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    WaterEditFixture fixture(world);
+    fixture.load({firstX, firstY, firstZ});
+    const auto* streamed = fixture.chunks.tileAt(firstX, firstY, firstZ);
+    CHECK(streamed);
+    CHECK(streamed->liquid == LiquidType::Water);
+    CHECK(streamed->liquidLevel > 0);
+
+    // The partial cell must reach the rendered water, not just the tile data.
+    const auto baseline = [&](int x, int y, int z) -> const Tile* {
+        const int lx = x % 16, lz = z % 16, ly = y - int(cy) * Chunk::SIZE_Y;
+        if (lx < 0 || lx >= 16 || lz < 0 || lz >= 16 || ly < 0 || ly >= 16)
+            return nullptr;
+        return &chunk.tiles[lz][ly][lx];
+    };
+    const auto waterColumn = [&](int x, int z) {
+        const auto ground = sampler.sample(x, z);
+        return std::pair{ground.surface_y,
+                         sampler.water(x, z, ground.surface_y)};
+    };
+    const auto mesh = ChunkMesher(assets).build(
+        chunk, {unsigned(firstX / 16), cy, unsigned(firstZ / 16)}, baseline, {},
+        baseline, waterColumn);
+    const int localX = firstX % 16, localZ = firstZ % 16;
+    const int baseY = int(cy) * Chunk::SIZE_Y;
+    bool waterTop = false;
+    for (const auto& v : mesh.water.vertices)
+        waterTop |= v.ny > .999f && v.x >= localX && v.x <= localX + 1 &&
+                    v.z >= localZ && v.z <= localZ + 1 &&
+                    v.y > firstY - baseY && v.y < firstY - baseY + 1;
+    CHECK(waterTop);
 }

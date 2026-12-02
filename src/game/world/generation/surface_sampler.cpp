@@ -1,5 +1,7 @@
 #include "world/generation/surface_sampler.hpp"
 
+#include <limits>
+
 #include "items/ground_cover.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/ice_grave.hpp"
@@ -427,8 +429,12 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     SurfaceColumn result;
     result.surfaceY = terrain.surface_y;
     result.water = generatedWater(x, z, result.surfaceY);
-    result.soil = sampler.soil(x, z, terrain, result.water);
     result.groundShape = sampler.surfaceShape(x, z);
+    if (world.generatorVersion >= WorldMeta::LandformWetlandVersion &&
+        result.water.wet() && result.water.surfaceY <= result.surfaceY + 1 &&
+        !result.groundShape.code())
+        result.water = {};
+    result.soil = sampler.soil(x, z, terrain, result.water);
     result.material = material(data, result, result.surfaceY);
     // The smooth LOD uses one side material per column. Use the sediment
     // below the surface here; stepped LODs sample the actual layers by Y.
@@ -533,11 +539,43 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     if (!preview)
         if (auto it = waterSamples.find(key); it != waterSamples.end())
             return it->second;
-    const bool needsHeight = !world.hydrology || world.hydrology->riverAt(x, z);
+    // River stages and generator 38's local wetland pools need the column
+    // ground. Without it their distant surface would fall back to a flat body
+    // level and hover above the terrain as a water plateau.
+    const bool needsHeight = !world.hydrology ||
+                             world.hydrology->riverAt(x, z) ||
+                             world.hydrology->needsLocalGround(x, z);
     const int baseGround = needsHeight ? height(x, z) : -1;
     auto result = preview && world.hydrology
                       ? world.hydrology->previewWaterAt(x, z, baseGround)
                       : generatedWater(x, z, baseGround);
+    // Keep a distant local pool from hanging above an open downhill cell.
+    // The detailed sampler applies the same spill clamp.
+    if (world.hydrology && result.wet() && !result.body && !result.reach &&
+        world.hydrology->needsLocalGround(x, z)) {
+        // A pool whose shape was not carved owns no water; the detailed
+        // sampler applies the same gate.
+        const int localGround = height(x, z);
+        if (localGround >= int(std::floor(samplerFor(x, z).baseHeight(x, z))))
+            result = {};
+        if (result.wet()) {
+            int allowed = std::numeric_limits<int>::max();
+            for (const auto [dx, dz] : std::array<Vec2i, 4>{
+                     Vec2i{-1, 0}, Vec2i{1, 0}, Vec2i{0, -1}, Vec2i{0, 1}}) {
+                const int nx = x + dx, nz = z + dz;
+                const int ground = height(nx, nz);
+                const auto neighbor = world.hydrology->waterAt(nx, nz, ground);
+                allowed = std::min(
+                    allowed, neighbor.wet() ? neighbor.surfaceY : ground + 1);
+            }
+            if (result.surfaceY > allowed) {
+                if (allowed <= localGround + 1)
+                    result = {};
+                else
+                    result.surfaceY = allowed;
+            }
+        }
+    }
     if (reservoirs &&
         (reservoirs->levels.contains(result.body) ||
          reservoirs->riverStages.contains(result.reach) ||
@@ -556,8 +594,11 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
             result = {};
         else
             result = reservoirs->projectStanding(
-                preview ? nullptr : world.hydrology.get(), x, z, ground,
-                result);
+                preview ? nullptr : world.hydrology.get(), x, z, ground, result,
+                true,
+                generatedColumn(x, z).groundShape.code() != 0 &&
+                    world.generatorVersion >=
+                        WorldMeta::LandformWetlandVersion);
         if (!preview && !result.wet())
             result = reservoirs->projectLakeInflow(world.hydrology.get(), x, z,
                                                    ground, body);

@@ -6,7 +6,10 @@ namespace world_map_codec {
 namespace {
 
 constexpr uint16_t GenVersion = 1;
-constexpr uint16_t RegionsVersion = 1;
+constexpr uint16_t RegionsVersion = 2;
+// Version 1 predates the clustered salt-pan level. It is still read so old
+// saves keep loading; the missing level falls back to local terrain rules.
+constexpr uint16_t MinRegionsVersion = 1;
 constexpr uint16_t RiversVersion = 1;
 constexpr uint32_t MaxSide = 1u << 16;
 
@@ -68,6 +71,7 @@ void writeRegion(BinaryWriter& out, const Region& r) {
     writeEnum(out, r.river.flow);
     out.write(r.river.strength);
     writeEnum(out, r.crust);
+    out.write(int32_t(r.landform_level_m));
     out.writeVarint(r.entities.size());
     for (const auto& e : r.entities) {
         out.write(int32_t(e.size));
@@ -76,7 +80,7 @@ void writeRegion(BinaryWriter& out, const Region& r) {
     }
 }
 
-void readRegion(BinaryReader& in, Region& r) {
+void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel) {
     r.height = in.read<float>();
     r.land_height_m = in.read<int32_t>();
     r.land_height_sea_m = in.read<int32_t>();
@@ -92,6 +96,7 @@ void readRegion(BinaryReader& in, Region& r) {
     r.river.flow = readEnum<RiverFlowDirection>(in);
     r.river.strength = in.read<float>();
     r.crust = readEnum<CrustType>(in);
+    if (hasLandformLevel) r.landform_level_m = in.read<int32_t>();
     const auto entities = in.readVarint();
     if (entities > in.remaining()) throw SerializationError("bad entities");
     r.entities.resize(size_t(entities));
@@ -188,7 +193,12 @@ World decode(ByteView bytes) {
     world.genSettings =
         decodeSettings(require(container, "GENS", GenVersion).data);
 
-    BinaryReader in(require(container, "RGNS", RegionsVersion).data);
+    const auto* regionSection = container.find("RGNS");
+    if (!regionSection || regionSection->version < MinRegionsVersion ||
+        regionSection->version > RegionsVersion)
+        throw SerializationError("unsupported RGNS version");
+    BinaryReader in(regionSection->data);
+    const bool hasLandformLevel = regionSection->version >= 2;
     const auto width = in.read<uint32_t>();
     const auto height = in.read<uint32_t>();
     if (width == 0 || height == 0 || width > MaxSide || height > MaxSide)
@@ -202,7 +212,7 @@ World decode(ByteView bytes) {
         for (uint32_t x = 0; x < width; ++x) {
             auto& region = world.regions[size_t(y) * width + x];
             region.coord = {x, y};
-            readRegion(in, region);
+            readRegion(in, region, hasLandformLevel);
         }
     if (!in.atEnd()) throw SerializationError("trailing region data");
 

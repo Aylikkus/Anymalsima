@@ -85,6 +85,8 @@ struct TerrainRegion {
     // asset set does not provide the optional definition.
     uint8_t basalt_block_id = 0;
     uint8_t volcanic_vent_block_id = 0;
+    uint8_t salt_crust_block_id = 0;
+    uint8_t permafrost_block_id = 0;
 };
 
 // A two-region halo is sufficient for sampling the adjacent column's surface,
@@ -110,6 +112,13 @@ struct TerrainNeighborhood {
     using RegionSource = std::function<TerrainRegion(int, int)>;
     static TerrainNeighborhood assemble(const World& world, Vec2u center,
                                         const RegionSource& source);
+    // Region data only, without soil or landmark substrates. Landmark layout
+    // needs the base height field before its own pockets exist, so this
+    // capture lets the global hydrology owner sample exactly the same terrain
+    // as a chunk halo. `includeFeatures` can be false for a pure height probe
+    // while feature selection is still writing flags.
+    static TerrainNeighborhood baseCapture(const World& world, Vec2u center,
+                                           bool includeFeatures = true);
     // Natural ramps were introduced with WorldMeta::NaturalShapeVersion.
     // Older saved generators keep the cube-only surface rule.
     bool naturalShapes() const;
@@ -294,8 +303,11 @@ struct ChunkColumnInputs {
 
 class TerrainSampler {
    public:
+    // `baseOnly` skips landmark construction: it is used to sample the base
+    // height field while landmark owners are being refined.
     explicit TerrainSampler(const TerrainNeighborhood& data,
-                            bool repeatedCenterSamples = false);
+                            bool repeatedCenterSamples = false,
+                            bool baseOnly = false);
     // The pure-shape cache is owned per sampler; the field's callbacks point
     // back at it, so a sampler must stay in place.
     TerrainSampler(const TerrainSampler&) = delete;
@@ -303,6 +315,9 @@ class TerrainSampler {
     TerrainSampler(TerrainSampler&&) = delete;
     TerrainSampler& operator=(TerrainSampler&&) = delete;
     double surface(double x, double z) const;
+    // The same surface before bounded landforms and hydrology carving. Used
+    // by the landform owner to choose a water datum that follows local relief.
+    double baseHeight(double x, double z) const;
     // Floor of the generated surface at a whole tile, memoized with the
     // natural-shape rule's column heights.
     int tileSurface(int64_t x, int64_t z) const;
@@ -318,6 +333,10 @@ class TerrainSampler {
     bool volcanoDry(int64_t x, int64_t z) const {
         return volcanoes.any() && volcanoes.dryAt(double(x), double(z));
     }
+    landforms::LandmarkSample landmarkAt(int64_t x, int64_t z) const {
+        return landmarks.any() ? landmarks.at(double(x), double(z))
+                               : landforms::LandmarkSample{};
+    }
     int featureIceDepth(int x, int z, bool sea = true) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
@@ -329,8 +348,8 @@ class TerrainSampler {
         double ground;
         double original;
     };
-    Heights heightsAt(double x, double z,
-                      std::optional<double> coast = {}) const;
+    Heights heightsAt(double x, double z, std::optional<double> coast = {},
+                      bool withoutLandforms = false) const;
     bool shapeEligible(int64_t x, int64_t z) const;
     // Memoized column heights for the pure shape rule. A region-wide sampler
     // reuses them across every query, including the terrain halo primed by
@@ -374,4 +393,5 @@ class TerrainSampler {
     mutable std::unordered_map<uint64_t, bool> shapeEligibleCache;
     mutable std::unique_ptr<natural_shape::Field> shapeField;
     landforms::VolcanoField volcanoes;
+    landforms::LandmarkField landmarks;
 };

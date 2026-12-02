@@ -60,6 +60,7 @@ void floraPlacementRule(const FloraRules& p, const IAssets& assets,
     r.underwater = p.underwater;
     r.water = p.water;
     r.allowRock = p.allowRock;
+    r.saltTolerant = p.salt_tolerant;
     for (const auto& name : p.ground_cover_required)
         if (const int id = coverId(name); id > 0) r.coverRequired.set(id);
     for (const auto& name : p.ground_cover_forbidden)
@@ -238,6 +239,8 @@ struct Env {
     bool frozen = false;
     int waterDepth = 0;
     TileShape shape{};
+    bool oasisBank = false;
+    bool saltFlat = false;
     const Region* region = nullptr;
 };
 
@@ -337,6 +340,8 @@ const Env& Generator::env(int64_t x, int64_t z) {
                         ->at(int(cx / TerrainTuning::RegionX),
                              int(z / TerrainTuning::RegionZ))
                         .region;
+        e.oasisBank = sampler.landmarkAt(cx, z).bank;
+        e.saltFlat = sampler.landmarkAt(cx, z).salt;
         e.valid = true;
     }
     return cache.emplace(key, e).first->second;
@@ -344,10 +349,11 @@ const Env& Generator::env(int64_t x, int64_t z) {
 
 bool Generator::suits(const FloraSpeciesRule& r, const Env& e) const {
     if (!e.valid) return false;
-    return floraSuits(rules, r,
-                      {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil,
-                       e.topsoil, e.region, e.submerged, e.sea, e.frozen,
-                       e.waterDepth, in.terrain->generatorVersion});
+    return floraSuits(
+        rules, r,
+        {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil, e.topsoil,
+         e.region, e.submerged, e.sea, e.frozen, e.waterDepth,
+         in.terrain->generatorVersion, e.oasisBank, e.saltFlat});
 }
 
 bool Generator::suits(const Candidate& c) {
@@ -592,6 +598,9 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
                 const FloraSite& e) {
     if (!e.region) return false;
     if (e.generatorVersion < r.minimumGeneratorVersion) return false;
+    if (e.saltFlat && e.generatorVersion >= WorldMeta::LandformWetlandVersion &&
+        !r.saltTolerant)
+        return false;
     if (!e.soil && !r.allowRock) return false;
     if (e.submerged && !r.underwater && !r.water.required) return false;
     if (r.water.required) {
@@ -617,12 +626,20 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
             !r.retention.contains(properties.water_retention))
             return false;
     }
-    if (!r.vegetation.empty() &&
+    if (!e.oasisBank && !r.vegetation.empty() &&
         std::find(r.vegetation.begin(), r.vegetation.end(),
                   e.region->vegetation) == r.vegetation.end())
         return false;
     Region region = *e.region;
     region.land_height_m = e.surfaceY;
+    if (e.oasisBank) {
+        // The bank carries local moisture and soil even where the surrounding
+        // region is a dry dune with no vegetation class.
+        region.vegetation = VegetationType::FOREST;
+        region.humidity = std::max(region.humidity, .3f);
+        if (region.biome == BiomeType::SCORCHING)
+            region.biome = BiomeType::TROPICAL;
+    }
     return std::any_of(r.climate.begin(), r.climate.end(), [&](auto& rule) {
         return SoilGenerator::allowed(rule, region, e.submerged);
     });
