@@ -627,6 +627,24 @@ TEST(hydrology_natural_reach_profiles_and_coastal_preview) {
                             SurfaceSampler::WaterDetail::Preview);
     bool curved = false;
     const auto head = main.spring.tile;
+    const int rx = exact.wrapX(head.x) / Side, rz = head.y / Side;
+    const int i = rz * world.width + rx;
+    CHECK(world.regions[i].river.flow == RiverFlowDirection::NO);
+    GeneratedHydrology::RiverPreviewMask mask;
+    CHECK(world.hydrology->regionHasRiverWater(i, &mask));
+
+    constexpr int Step = GeneratedHydrology::RiverPreviewStep;
+    constexpr int Grid = GeneratedHydrology::RiverPreviewSide;
+    GeneratedHydrology::RiverPreviewMask actual;
+    for (int z = 0; z < Side; ++z)
+        for (int x = 0; x < Side; ++x) {
+            const int cell = z / Step * Grid + x / Step;
+            if (!actual.test(cell) &&
+                exact.waterAt(rx * Side + x, rz * Side + z).reach)
+                actual.set(cell);
+        }
+    CHECK(actual.any());
+    CHECK(mask == actual);
     for (int x = head.x - 96; x < head.x - 20; ++x)
         for (int dz : {-11, -10, -9, 9, 10, 11})
             curved |= exact.waterAt(x, head.y + dz).reach == main.id;

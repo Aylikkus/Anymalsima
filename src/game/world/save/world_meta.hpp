@@ -165,7 +165,10 @@ struct WorldMeta : ISerializable {
     // Final hydrology classifies dry lowlands and screens dry landmarks.
     static constexpr int DryLowlandVersion = 51;
     static constexpr int CraterFrequencyVersion = 52;
-    static constexpr int GeneratorVersion = CraterFrequencyVersion;
+    // 53 leaves dry marine basins barren, adds salt pans, and warps the
+    // boundaries between marine and neighboring bedrock stacks.
+    static constexpr int DepressionTerrainVersion = 53;
+    static constexpr int GeneratorVersion = DepressionTerrainVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

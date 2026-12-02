@@ -19,6 +19,7 @@
 #include "world/hydrology/surface_ice.hpp"
 #include "world/lod/terrain_lod.hpp"
 #include "world/save/chunk_codec.hpp"
+#include "world/save/world_map_codec.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/trees/tree_generator.hpp"
 #include "world_fixture.hpp"
@@ -1549,9 +1550,16 @@ TEST(landform_dry_lowlands_clear_coral) {
         generator.generate(settings, &assets, [] { return false; });
     const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
     const Region* warmDepression = nullptr;
+    int saltPans = 0;
     for (size_t i = 0; i < world.regions.size(); ++i) {
         const auto& region = world.regions[i];
         if (region.land != LandType::DEPRESSION) continue;
+        CHECK(region.vegetation == VegetationType::NONE);
+        CHECK(!region.previewRiver);
+        if (region.hasFeature(FeatureMask::SALT_FLATS)) {
+            ++saltPans;
+            CHECK(region.landform_level_m > 0);
+        }
         CHECK(region.land_height_m < SEA_LEVEL_Y);
         CHECK(!region.hasFeature(FeatureMask::CORAL_REEF));
         CHECK(!world.previewWater[i]);
@@ -1560,8 +1568,44 @@ TEST(landform_dry_lowlands_clear_coral) {
         CHECK(!world.hydrology->regionHasRiverWater(int(i)));
         if (region.temperature_c > 20) warmDepression = &region;
     }
+    CHECK(saltPans > 0);
     CHECK(warmDepression != nullptr);
     CHECK(!LayersGenerator(settings, &assets).get(*warmDepression, 20).empty());
+}
+
+TEST(landform_depression_salt_pan_replays_as_bare_crust) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto world = volcanoWorld(false);
+    const int i = 2 * world.width + 2;
+    auto& region = world.regions[i];
+    region.land = LandType::DEPRESSION;
+    region.height = .42f;
+    region.land_height_m = HeightProfile::heightToY(region.height);
+    region.landform_level_m = region.land_height_m - 20;
+    region.addFeature(FeatureMask::SALT_FLATS);
+
+    const auto data = TerrainNeighborhood::capture(world, region.coord, assets);
+    TerrainSampler terrain(data);
+    const auto footprint = landforms::landmarkFootprint(
+        landforms::LandmarkKind::SaltFlats, 2, 2,
+        world.genSettings.feature_seed, world.generatorVersion);
+    const int x = int(footprint.centerX), z = int(footprint.centerZ);
+    const auto floor = terrain.sample(x, z);
+    EQUAL(floor.surface_y, region.landform_level_m, "flat depression floor");
+    const auto crust = terrain.soil(x, z, floor);
+    EQUAL(int(crust.depth_m), 1, "one layer of salt on bare rock");
+    EQUAL(int(crust.layers[0].block_id),
+          int(assets.getStorage<Block>().get("blocks.salt_crust").id),
+          "salt crust block");
+    CHECK(!terrain.water(x, z, floor.surface_y).wet());
+    CHECK(terrain.soil(2 * TerrainTuning::RegionX, z, floor).count == 0);
+
+    auto saved = world_map_codec::decode(world_map_codec::encode(world));
+    saved.generatorVersion = world.generatorVersion;
+    const auto replay = GeneratedHydrology::build(saved);
+    EQUAL(replay->sampleColumn(x, z).first, floor.surface_y,
+          "hydrology replays the saved depression pan level");
 }
 
 TEST(landform_cliff_natural_seed_probe) {
@@ -2366,7 +2410,9 @@ TEST(landform_salt_clusters_form_a_flat_dent) {
     const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
     bool checked = false;
     for (const auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        if (!region.hasFeature(FeatureMask::SALT_FLATS) ||
+            region.land == LandType::DEPRESSION)
+            continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
             uint32_t(settings.feature_seed));
@@ -2565,10 +2611,9 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
                 region.humidity = .55f;
                 region.temperature_c = 15;
                 region.water_distance = sea ? 0 : 3 - x;
-                region.river.flow =
-                    z == 2 && x < width - 1
-                        ? RiverFlowDirection::E
-                        : RiverFlowDirection::NO;
+                region.river.flow = z == 2 && x < width - 1
+                                        ? RiverFlowDirection::E
+                                        : RiverFlowDirection::NO;
             }
         // The last land region is the coast that owns the delta mouth.
         auto& mouth = regionAt(width - 2, 2);
@@ -2692,8 +2737,7 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
     replayProfiles(wrapped);
 
     auto north = landmarkWorld(FeatureMask::None);
-    north.rivers.emplace_back().path =
-        {{{2, 4}, 8}, {{2, 0}, 8}, {{2, 1}, 8}};
+    north.rivers.emplace_back().path = {{{2, 4}, 8}, {{2, 0}, 8}, {{2, 1}, 8}};
     north.hydrology = GeneratedHydrology::build(north);
     const int midX = 2 * Side + Side / 2;
     const auto northReplay = replayProfiles(north);

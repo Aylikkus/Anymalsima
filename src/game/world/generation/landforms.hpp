@@ -221,6 +221,8 @@ struct LandmarkPocket {
 // may own a cell. The cluster is contained in its cell, so membership and
 // shaping need only the region coordinate and the feature seed. Salt flats
 // use a five-region cell; badlands may fill up to a twenty-region square.
+inline constexpr double SaltFlatsChance = .05;
+
 enum class ClusterFamily : uint8_t { Badlands, SaltFlats };
 
 struct LandformCluster {
@@ -306,6 +308,7 @@ struct LandmarkOwner {
     // Empty for older worlds and explicit single-region fixtures, which keep
     // the former per-region footprint and profile.
     LandformCluster clusterShape{};
+    bool depressionSalt = false;
     // Sides that continue into another floodplain region. From
     // FloodplainRevisionVersion a floodplain owns its whole region square and
     // only fades on sides whose neighbour is not also a floodplain.

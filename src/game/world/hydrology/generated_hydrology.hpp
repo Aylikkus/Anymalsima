@@ -2,6 +2,7 @@
 
 #include <array>
 #include <atomic>
+#include <bitset>
 #include <deque>
 #include <functional>
 #include <future>
@@ -127,7 +128,13 @@ class GeneratedHydrology {
 
     uint32_t candidateBody(int region) const;
     bool regionHasOcean(int region) const;
-    bool regionHasRiverWater(int region) const;
+    static constexpr int RiverPreviewStep = 8;
+    static constexpr int RiverPreviewSide =
+        WorldWrap::RegionSize / RiverPreviewStep;
+    using RiverPreviewMask = std::bitset<RiverPreviewSide * RiverPreviewSide>;
+    // Each marked square contains at least one tile with reach-owned water.
+    bool regionHasRiverWater(int region,
+                             RiverPreviewMask* preview = nullptr) const;
     bool hasLandmarkWater(int x0, int z0, int x1, int z1) const;
     // Wet tiles per region from the refined lake footprints, the same masks
     // that chunks and terrain LOD use. Candidate basins often refine to a
@@ -229,6 +236,7 @@ class GeneratedHydrology {
         bool desert = false;
         // False where a desert region rejects lake water outright.
         bool desertWater = true;
+        int16_t depressionSaltY = -1;
     };
     struct RegionWater {
         uint32_t body = 0;

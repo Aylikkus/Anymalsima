@@ -59,6 +59,9 @@ struct Region {
     FeatureMask features;
     RiverInfo river;
     CrustType crust;
+    // Refined water discovered in a region without a coarse route direction.
+    // Preview only. The coarse RiverInfo remains an input to generation.
+    bool previewRiver = false;
 
     // Shared flat level of a clustered salt pan, or INT_MIN when the region
     // is not part of one. Terrain generation uses this instead of the

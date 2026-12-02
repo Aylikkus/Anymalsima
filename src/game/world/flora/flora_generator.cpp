@@ -611,6 +611,9 @@ double floraClusterMask(const FloraSpeciesRule& r, uint32_t worldSeed, double x,
 bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
                 const FloraSite& e) {
     if (!e.region) return false;
+    if (e.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
+        e.region->land == LandType::DEPRESSION)
+        return false;
     if (e.generatorVersion < r.minimumGeneratorVersion) return false;
     if (e.saltFlat && e.generatorVersion >= WorldMeta::LandformWetlandVersion &&
         !r.saltTolerant)

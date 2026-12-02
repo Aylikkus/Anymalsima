@@ -2751,15 +2751,20 @@ float ChunkManager::aquiferAt(int x, int y, int z) {
     const auto& region =
         terrainWorld.regions[it->second.regionCoord.y * terrainWorld.width +
                              it->second.regionCoord.x];
-    const int depth = region.land_height_m - y;
+    const auto* column = waterColumnAt({x, y, z});
+    const auto* rock = column && column->rock.layers ? &column->rock : nullptr;
+    const int depth = (rock ? rock->ceiling : region.land_height_m) - y;
     if (depth < 0) return 0;
-    for (const auto& layer : layers->second)
+    const auto& stack = rock ? *rock->layers : layers->second;
+    for (const auto& layer : stack)
         if (layer.type == RegionLayerType::Rock &&
             layer.block_id == tile.block_id) {
             const int top = layer.depth_from_surface_m;
             const int bottom = top + layer.thickness_m;
             if (depth >= top && depth < bottom) return layer.aquifer_saturation;
-            break;
+            if (terrainWorld.generatorVersion <
+                WorldMeta::DepressionTerrainVersion)
+                break;
         }
     return 0;
 }

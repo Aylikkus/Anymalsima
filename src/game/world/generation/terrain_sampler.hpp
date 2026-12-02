@@ -115,8 +115,14 @@ struct CliffSample {
     double weight = 0;
 };
 
+struct RockColumn {
+    std::shared_ptr<const std::vector<RegionLayer>> layers;
+    int ceiling = 0;
+};
+
 struct TerrainRegion {
     Region region{};
+    RockColumn rock{};
     SoilProfile soil;
     std::vector<SoilPlacement> soil_rules;
     // Cover of the region's own soil and climate; columns that take their
@@ -179,6 +185,10 @@ struct TerrainNeighborhood {
     bool wrapsZ() const {
         return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
     }
+    // A warped marine contact can select an adjoining rock stack. An empty
+    // result keeps the stack from the region that owns the column.
+    RockColumn rockAt(int64_t x, int64_t z) const;
+    bool depressionAt(int64_t x, int64_t z) const;
     // Soil quality reached this generator with the cover/growth baseline.
     bool usesSoilQuality() const {
         return generatorVersion >= WorldMeta::SoilQualityVersion;
@@ -209,10 +219,9 @@ struct TerrainNeighborhood {
             // caller samples a region at its outer edge.
             int64_t dx = width > 0 ? WorldWrap::delta(rx, center.x, width)
                                    : int64_t(rx) - center.x;
-            int64_t dz = wrapsZ()
-                             ? WorldWrap::delta(rz, center.y, height)
-                             : std::clamp<int64_t>(rz, 0, height - 1) -
-                                   center.y;
+            int64_t dz =
+                wrapsZ() ? WorldWrap::delta(rz, center.y, height)
+                         : std::clamp<int64_t>(rz, 0, height - 1) - center.y;
             dx = std::clamp<int64_t>(dx, -2, 2);
             dz = std::clamp<int64_t>(dz, -2, 2);
             return at(int64_t(center.x) + dx, int64_t(center.y) + dz).region;
@@ -384,6 +393,7 @@ struct ColumnGenerationInput {
     int roofUnderY = -1;
     // Substrate of the ordinary floor below a roof. Equal to soil elsewhere.
     SoilColumn floorSoil;
+    RockColumn rock{};
 
     // Water occupies the space above the floor, not above a projecting roof.
     int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }

@@ -50,11 +50,12 @@ constexpr uint32_t RavineSelectSalt = 0x52415653u;  // "RAVS"
 // about one in fifty carries one, so a desert usually has no water and its few
 // oases read as landmarks rather than scattered ponds.
 constexpr double OasisChance = .02;
-constexpr uint32_t OasisSalt = 0x4f415349u;  // "OASI"
+constexpr uint32_t OasisSalt = 0x4f415349u;       // "OASI"
+constexpr uint32_t DepressionSalt = 0x4453414cu;  // DSAL
 constexpr double BurnedAreaChance = .005;
 constexpr double DeadZoneChance = .005;
-constexpr uint32_t BurnedAreaSalt = 0x4255524eu;    // "BURN"
-constexpr uint32_t DeadZoneSalt = 0x44454144u;      // "DEAD"
+constexpr uint32_t BurnedAreaSalt = 0x4255524eu;  // "BURN"
+constexpr uint32_t DeadZoneSalt = 0x44454144u;    // "DEAD"
 
 Vec2i flowDelta(RiverFlowDirection flow) {
     switch (flow) {
@@ -107,6 +108,19 @@ double floodplainCrossSectionRelief(const World &world, const Region &region) {
     }
     return double(high - low);
 }
+// A small pan stays inside its depression region. Keep mapped water and
+// even the dry banks of refined channels out of that footprint.
+bool depressionPanIsDry(const World &world,
+                        std::span<const uint16_t> lakeCoverage, int x, int z) {
+    constexpr int Side = WorldWrap::RegionSize;
+    const auto &hydro = *world.hydrology;
+    const int i = z * world.width + x;
+    const int tx = x * Side, tz = z * Side;
+    return hydro.candidateBody(i) != GeneratedHydrology::Sea &&
+           lakeCoverage[i] == 0 && !hydro.regionHasOcean(i) &&
+           !hydro.hasChannel(tx, tz, tx + Side, tz + Side);
+}
+
 // A landmark may shape several regions. Keep its full cell dry and
 // leave a tile buffer around it, including across both wrapped map seams.
 bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
@@ -181,6 +195,14 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
             }
         }
         if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        if (region.land == LandType::DEPRESSION) {
+            if (!depressionPanIsDry(world, lakeCoverage, x, z)) {
+                region.removeFeature(FeatureMask::SALT_FLATS);
+                region.landform_level_m = INT_MIN;
+                removed = true;
+            }
+            continue;
+        }
         const auto cluster =
             landforms::clusterAt(landforms::ClusterFamily::SaltFlats, x, z,
                                  uint32_t(world.genSettings.feature_seed));
@@ -200,6 +222,66 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         removed = true;
     }
     return removed;
+}
+
+bool addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
+                           const std::function<bool()> &shouldCancel) {
+    constexpr int Side = WorldWrap::RegionSize;
+    bool added = false;
+    for (auto &region : world.regions) {
+        if (shouldCancel()) return false;
+        if (region.land_height_m >= SEA_LEVEL_Y ||
+            region.hasFeature(FeatureMask::ICE_GRAVE | FeatureMask::SEA_ICE |
+                              FeatureMask::ICE_SHEET | FeatureMask::GLACIER) ||
+            featureRoll(region.coord.x, region.coord.y,
+                        world.genSettings.feature_seed,
+                        DepressionSalt) >= 3 * landforms::SaltFlatsChance)
+            continue;
+        if (!depressionPanIsDry(world, lakeCoverage, region.coord.x,
+                                region.coord.y))
+            continue;
+
+        const int tx = region.coord.x * Side, tz = region.coord.y * Side;
+        // Leave the macro elevation alone. Flatten just the exposed basin
+        // floor, using a level shared by chunk sampling and hydrology replay.
+        const auto data =
+            TerrainNeighborhood::baseCapture(world, region.coord, false);
+        TerrainSampler base(data, false, true);
+        int lowest = region.land_height_m;
+        for (int z = tz + 8; z < tz + Side; z += 8)
+            for (int x = tx + 8; x < tx + Side; x += 8)
+                lowest = std::min(lowest, int(std::floor(base.surface(x, z))));
+        region.land = LandType::DEPRESSION;
+        region.addFeature(FeatureMask::SALT_FLATS);
+        region.landform_level_m = std::max(1, lowest - 2);
+        added = true;
+    }
+    return added;
+}
+
+void addRefinedRiverPreview(World &world, int x, int z,
+                            const GeneratedHydrology::RiverPreviewMask &mask) {
+    if (mask.none()) return;
+    auto &mesh = world.riverMesh;
+    auto &vertices =
+        mesh.getChunk(x / mesh.chunk_size.x, z / mesh.chunk_size.y).vertices;
+    constexpr int Side = GeneratedHydrology::RiverPreviewSide;
+    constexpr float Size = 1.f / Side;
+    const auto vertex = [](float x, float z) {
+        // The river shader normally fades coarse routes into the sea below
+        // sea level. These squares have verified river water on dry map land.
+        return RiverVertex(x, z, 0, 0, 0, 255, 0, .5f, .55f);
+    };
+    for (int dz = 0; dz < Side; ++dz)
+        for (int dx = 0; dx < Side; ++dx) {
+            if (!mask.test(dz * Side + dx)) continue;
+            const float left = x + dx * Size, top = z + dz * Size;
+            const auto a = vertex(left, top);
+            const auto b = vertex(left + Size, top);
+            const auto c = vertex(left + Size, top + Size);
+            const auto d = vertex(left, top + Size);
+            vertices.insert(vertices.end(), {a, b, c, a, c, d});
+        }
 }
 
 }  // namespace
@@ -235,15 +317,23 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         // Restoring a salt pan's original heights can move a shoreline or
         // change a spill saddle. Rebuild until the surviving flags and the
         // water geometry agree. Each retry removes at least one landmark.
-        do {
+        bool consideredDepressionPans = false;
+        for (;;) {
             world.hydrology.reset();
             world.hydrology = GeneratedHydrology::build(
                 world, shouldCancel, true, true, true, true, true, true, true,
                 &lakeCoverage);
             if (!world.hydrology || lakeCoverage.empty() || shouldCancel())
                 return {};
-        } while (removeWetLandmarks(world, lakeCoverage, shouldCancel) &&
-                 !shouldCancel());
+            if (removeWetLandmarks(world, lakeCoverage, shouldCancel)) {
+                if (shouldCancel()) return {};
+                continue;
+            }
+            if (consideredDepressionPans) break;
+            consideredDepressionPans = true;
+            if (!addDepressionSaltPans(world, lakeCoverage, shouldCancel))
+                break;
+        }
     }
     if (shouldCancel()) return {};
     // The river trace can touch the coast in several regions. Only a region
@@ -253,17 +343,30 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
     world.previewWater.resize(world.regions.size());
+    std::vector<GeneratedHydrology::RiverPreviewMask> refinedRivers(
+        world.regions.size());
     parallelRows(0, world.height, shouldCancel, [&](int z) {
         for (int x = 0; x < world.width; ++x) {
             const int i = z * world.width + x;
             const bool sea =
                 world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
             auto &region = world.regions[i];
-            if (region.land_height_m < SEA_LEVEL_Y && !sea &&
-                lakeCoverage[i] == 0 && !world.hydrology->regionHasOcean(i) &&
-                !world.hydrology->regionHasRiverWater(i)) {
+            const bool low = region.land_height_m < SEA_LEVEL_Y;
+            const bool river =
+                !sea && lakeCoverage[i] < RegionArea / 2 &&
+                (low || region.river.flow == RiverFlowDirection::NO) &&
+                world.hydrology->regionHasRiverWater(i, &refinedRivers[i]);
+            region.previewRiver =
+                river && region.river.flow == RiverFlowDirection::NO;
+            if (low && !sea && lakeCoverage[i] == 0 &&
+                !world.hydrology->regionHasOcean(i) && !river) {
                 region.land = LandType::DEPRESSION;
-                region.removeFeature(FeatureMask::CORAL_REEF);
+                region.vegetation = VegetationType::NONE;
+                region.removeFeature(FeatureMask::CORAL_REEF |
+                                     FeatureMask::SEA_ICE |
+                                     FeatureMask::ICE_SHEET);
+            } else if (region.land == LandType::DEPRESSION) {
+                region.land = elevationLandType(region.height);
             }
             if (!sea && lakeCoverage[i] >= RegionArea / 8) {
                 region.addFeature(FeatureMask::LAKE);
@@ -276,6 +379,29 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
             world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
         }
     });
+    for (int z = 0; z < world.height; ++z) {
+        if (shouldCancel()) return {};
+        for (int x = 0; x < world.width; ++x)
+            addRefinedRiverPreview(world, x, z,
+                                   refinedRivers[z * world.width + x]);
+    }
+    for (auto &chunk : world.riverMesh.chunks) {
+        if (chunk.vertices.empty()) continue;
+
+        float min_x = std::numeric_limits<float>::max();
+        float max_x = -std::numeric_limits<float>::max();
+        float min_y = std::numeric_limits<float>::max();
+        float max_y = -std::numeric_limits<float>::max();
+
+        for (const auto &v : chunk.vertices) {
+            min_x = std::min(min_x, v.x);
+            max_x = std::max(max_x, v.x);
+            min_y = std::min(min_y, v.y);
+            max_y = std::max(max_y, v.y);
+        }
+
+        chunk.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
+    }
     if (shouldCancel()) return {};
     return std::move(world);
 }
@@ -1040,7 +1166,7 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             // ── build triangles ──────────────────────────────────────
             auto makeVert = [&](const Vec2 &p, float flowVal, bool isLeft,
                                 float ht) -> RiverVertex {
-                return RiverVertex(p.x, p.y, 0, 0, 0, 255,
+                return RiverVertex(p.x + .5f, p.y + .5f, 0, 0, 0, 255,
                                    std::clamp(flowVal / 50.0f, 0.f, 1.f),
                                    isLeft ? 0.0f : 1.0f, ht);
             };
@@ -1118,24 +1244,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
         // are inputs to saves and detailed hydrology.
         std::vector<RiverVertex>().swap(river.mesh);
         world.rivers.push_back(std::move(river));
-    }
-
-    for (auto &chunk : world.riverMesh.chunks) {
-        if (chunk.vertices.empty()) continue;
-
-        float min_x = std::numeric_limits<float>::max();
-        float max_x = -std::numeric_limits<float>::max();
-        float min_y = std::numeric_limits<float>::max();
-        float max_y = -std::numeric_limits<float>::max();
-
-        for (const auto &v : chunk.vertices) {
-            min_x = std::min(min_x, v.x);
-            max_x = std::max(max_x, v.x);
-            min_y = std::min(min_y, v.y);
-            max_y = std::max(max_y, v.y);
-        }
-
-        chunk.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
     }
 }
 
@@ -1620,7 +1728,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // Selected after this pass; see below.
 
             // --- FOREST DENSITY ---
-            if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f && !r.hasFeature(FeatureMask::CLEARING)) {
+            if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f &&
+                !r.hasFeature(FeatureMask::CLEARING)) {
                 r.addFeature(FeatureMask::DENSE_FOREST);
             }
 
@@ -1744,14 +1853,12 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             if (anchor.vegetation == VegetationType::NONE) continue;
 
             if (featureRoll(x, z, vegetationSeed, BurnedAreaSalt) <
-                BurnedAreaChance)
-            {
+                BurnedAreaChance) {
                 anchor.addFeature(FeatureMask::BURNED_AREA);
                 anchor.removeFeature(FeatureMask::DENSE_FOREST);
             }
             if (featureRoll(x, z, vegetationSeed, DeadZoneSalt) <
-                DeadZoneChance)
-            {
+                DeadZoneChance) {
                 anchor.addFeature(FeatureMask::DEAD_ZONE);
                 anchor.removeFeature(FeatureMask::DENSE_FOREST);
             }

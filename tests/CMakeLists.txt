@@ -320,6 +320,7 @@ set(world_cases
     landform_natural_seed_probe
     landform_ravine_natural_seed_probe
     landform_dry_lowlands_clear_coral
+    landform_depression_salt_pan_replays_as_bare_crust
     landform_cliff_natural_seed_probe
     landform_floodplain_selection_is_rare_and_gentle
     landform_floodplain_joins_adjacent_regions
@@ -417,10 +418,10 @@ foreach(case IN LISTS world_cases)
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world" TIMEOUT 15)
 endforeach()
-# Natural worlds now carry full 3x3 cliff cells; these probes build more
-# terrain and chunk content than a single synthetic feature case.
+# These probes generate natural worlds and refine their water footprints.
 set_tests_properties(game.world.coral_natural_seed_probe
-    game.world.landform_natural_seed_probe PROPERTIES TIMEOUT 60)
+    game.world.landform_natural_seed_probe
+    game.world.landform_salt_clusters_form_a_flat_dent PROPERTIES TIMEOUT 60)
 add_test(NAME game.world.sunlight_generated_ocean
     COMMAND world_logic_tests sunlight_generated_ocean)
 set_tests_properties(game.world.sunlight_generated_ocean PROPERTIES
@@ -675,7 +676,8 @@ foreach(case terrain_caps_repeatability terrain_shared_edges_corners
              terrain_natural_diagonal_corner_ramp
              terrain_natural_shape_queries_are_order_independent
              terrain_natural_shapes_survive_chunk_codec
-             terrain_generation_and_lod_apply_natural_shapes)
+             terrain_generation_and_lod_apply_natural_shapes
+             terrain_marine_rock_contacts_match_chunks_and_lod)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;terrain" TIMEOUT 15)

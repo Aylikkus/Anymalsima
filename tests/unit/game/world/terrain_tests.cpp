@@ -9,6 +9,7 @@
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/natural_shape.hpp"
+#include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
@@ -1044,6 +1045,66 @@ TEST(terrain_geology_erosion) {
           "original deep rock elevation");
     EQUAL(int(lower.tiles[0][11][0].block_id), 2, "deep boundary preserved");
     CHECK(layers[0].aquifer_saturation == .7f);
+}
+
+TEST(terrain_marine_rock_contacts_match_chunks_and_lod) {
+    test::Assets assets;
+    auto inland = assets.getStorage<Rock>().get(1);
+    inland.placement.allowed_crust = {CrustType::CONTINENTAL};
+    auto oceanic = inland;
+    oceanic.id = 2;
+    oceanic.name = "oceanic_rock";
+    oceanic.block_name = "block2";
+    oceanic.category = RockType::IGNEOUS_EXTRUSIVE;
+    oceanic.placement.allowed_crust = {CrustType::OCEANIC};
+    assets.setData<Rock>({inland, oceanic});
+
+    auto world = terrainWorld(5, 5, 350, LandType::DEPRESSION);
+    world.genSettings.width = world.width;
+    world.genSettings.height = world.height;
+    world.generatorVersion = WorldMeta::DepressionTerrainVersion;
+    for (auto& region : world.regions) {
+        region.height = .4f;
+        if (region.coord.x == 4) {
+            region.land = LandType::WATER;
+            region.crust = CrustType::OCEANIC;
+        }
+    }
+
+    SurfaceSampler surface(world, assets);
+    const int period = world.width * TerrainTuning::RegionX;
+    constexpr int y = 273;
+    const auto& region = world.regions[2 * world.width];
+    const auto data = TerrainNeighborhood::capture(world, region.coord, assets);
+    const auto near = TerrainNeighborhood::capture(world, {4, 2}, assets);
+    TerrainSampler terrain(data);
+    const auto bedrock =
+        LayersGenerator(world.genSettings, &assets).get(region);
+    int borrowed = 0, native = 0;
+    for (unsigned z = 16; z < 24; ++z) {
+        const auto columns = terrain.columns(0, z);
+        const ChunkCoord coord{0, unsigned(y / Chunk::SIZE_Y), z};
+        Chunk chunk;
+        LocationGenerator{}.generateChunk(chunk, coord, {0, 0, 16}, region,
+                                          bedrock, {}, &columns);
+        for (int lz = 0; lz < Chunk::SIZE_Z; ++lz) {
+            const int tz = z * Chunk::SIZE_Z + lz;
+            const auto block = chunk.tiles[lz][y % Chunk::SIZE_Y][0].block_id;
+            borrowed += block == 2;
+            native += block == 1;
+            const int lod = surface.materialAt(0, y, tz);
+            EQUAL(lod, block == 1 ? 7 : 9, "LOD samples the same deep contact");
+            EQUAL(surface.materialAt(period, y, tz), lod, "contact wraps");
+            EQUAL(bool(near.rockAt(0, tz).layers),
+                  bool(data.rockAt(0, tz).layers), "adjacent halo agrees");
+        }
+    }
+    CHECK(borrowed > 0);
+    CHECK(native > 0);
+    world.generatorVersion = WorldMeta::CraterFrequencyVersion;
+    const auto legacy =
+        TerrainNeighborhood::capture(world, region.coord, assets);
+    CHECK(!legacy.rockAt(0, 320).layers);
 }
 
 TEST(terrain_soil_transition) {

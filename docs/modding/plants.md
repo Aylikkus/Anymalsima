@@ -268,7 +268,7 @@ plants and trees require full-height landings.
 | --- | --- | --- |
 | `soils.names`, `soils.fertility`, `soils.water_retention` | any | as for ground covers; by default plants need soil (never bare rock) |
 | `support` | `"soil"` | `"soil"`, `"rock"` or `"any"`; `"rock"`/`"any"` let a species settle on bare shelf or mountain rock too |
-| `salt_tolerant` | false | a halophyte may establish on exposed salt-flat crust; ordinary plants and trees are excluded there |
+| `salt_tolerant` | false | a halophyte may establish on exposed salt-flat crust outside depressions; depression basins are barren |
 | `ground_cover.required` | none | the tile must have one of these covers, with some density |
 | `ground_cover.forbidden` | none | the tile must not have these covers |
 | `climate` | required | at least one climate rule |

@@ -5,6 +5,7 @@
 #include "items/ground_cover.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/location_generator.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/surface_ice.hpp"
@@ -382,18 +383,14 @@ bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
 }
 
 uint16_t SurfaceSampler::material(const RegionInput& data,
-                                  const SurfaceColumn& column, int y) const {
+                                  const SurfaceColumn& column, int x, int y,
+                                  int z) const {
     const auto& region =
         data.terrain.at(data.terrain.center.x, data.terrain.center.y).region;
-    const RegionLayer* selected = &data.rocks.back();
-    // Beaches may rise above a water region's ceiling.
-    const int rockDepth = std::max(0, region.land_height_m - y);
-    for (const auto& layer : data.rocks)
-        if (rockDepth >= layer.depth_from_surface_m &&
-            rockDepth < layer.depth_from_surface_m + layer.thickness_m) {
-            selected = &layer;
-            break;
-        }
+    const auto rock = data.terrain.rockAt(x, z);
+    const int ceiling = rock.layers ? rock.ceiling : region.land_height_m;
+    const auto* selected = LocationGenerator::layerAtDepth(
+        rock.layers ? *rock.layers : data.rocks, std::max(0, ceiling - y));
     const int soilDepth = column.surfaceY - y;
     for (int i = 0; i < column.soil.count; ++i) {
         const auto& layer = column.soil.layers[i];
@@ -487,19 +484,19 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
         !result.groundShape.code())
         result.water = {};
     result.soil = sampler.soil(x, z, terrain, result.water);
-    result.material = material(data, result, result.surfaceY);
+    result.material = material(data, result, x, result.surfaceY, z);
     // The smooth LOD uses one side material per column. Use the sediment
     // below the surface here; stepped LODs sample the actual layers by Y.
     if (result.soil.riverSediment) {
-        result.rockMaterial =
-            material(data, result, result.surfaceY - result.soil.depth_m + 1);
+        result.rockMaterial = material(
+            data, result, x, result.surfaceY - result.soil.depth_m + 1, z);
     } else if (result.soil.rockExposed) {
         // Steep volcano faces must read as basalt from a distance too.
         result.rockMaterial = result.material;
     } else {
         auto rockOnly = result;
         rockOnly.soil = {};
-        result.rockMaterial = material(data, rockOnly, result.surfaceY);
+        result.rockMaterial = material(data, rockOnly, x, result.surfaceY, z);
     }
     columns[key] = result;
     return result;
@@ -742,7 +739,15 @@ WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
     // Volcano summit blocks own their water; the distant and unloaded query
     // must agree with detailed generation.
     if (landforms::dryAt(world, x, z)) return {};
-    if (!world.hydrology) return WaterSurface::sea(groundY);
+    if (!world.hydrology) {
+        const int rx = wrapX(x) / TerrainTuning::RegionX;
+        const int rz = wrapZ(z) / TerrainTuning::RegionZ;
+        if (world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
+            world.regions[size_t(rz) * world.width + rx].land ==
+                LandType::DEPRESSION)
+            return {};
+        return WaterSurface::sea(groundY);
+    }
     if (!provisionalWater()) return world.hydrology->waterAt(x, z, groundY);
     if (waterDetail == WaterDetail::Preview)
         return world.hydrology->previewWaterAt(x, z, groundY);
@@ -766,5 +771,5 @@ uint16_t SurfaceSampler::materialAt(int x, int y, int z) {
             value.soil = {};
         }
     }
-    return material(input(x, z), value, y);
+    return material(input(x, z), value, x, y, z);
 }

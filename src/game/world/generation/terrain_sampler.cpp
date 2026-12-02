@@ -3,6 +3,7 @@
 #include <limits>
 
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/layers_generator.hpp"
 #include "world/generation/natural_shape.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
@@ -75,6 +76,29 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.river = source.river;
     r.landform_level_m = source.landform_level_m;
     r.ravine = source.ravine;
+    if (world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
+        assets.hasStorage<Rock>() && assets.hasStorage<Block>()) {
+        // Only marine geology can change a column's rock source. Capture
+        // adjoining stacks too so the same contact crosses land and sea.
+        const auto wrap = world.wrap();
+        bool marine = false;
+        for (int dz = -1; dz <= 1 && !marine; ++dz)
+            for (int dx = -1; dx <= 1 && !marine; ++dx) {
+                const auto& neighbor =
+                    world.regions[size_t(wrap.wrapRegionZ(z + dz)) *
+                                      world.width +
+                                  wrap.wrapRegion(x + dx)];
+                marine = neighbor.land_height_m < SEA_LEVEL_Y;
+            }
+        if (marine) {
+            LayersGenerator layers(world.genSettings, &assets);
+            auto stack = layers.get(source, 0, true);
+            if (!stack.empty())
+                target.rock = {std::make_shared<const std::vector<RegionLayer>>(
+                                   std::move(stack)),
+                               source.land_height_m};
+        }
+    }
     target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
     target.volcanic_vent_block_id =
         namedBlock(assets, landforms::VolcanicVentBlockName);
@@ -276,6 +300,56 @@ double TerrainSampler::gradientField(double x, double z, size_t octave,
     const double value = std::lerp(std::lerp(dot(0), dot(1), u),
                                    std::lerp(dot(2), dot(3), u), v);
     return std::clamp(.5 + value * .7071, 0.0, 1.0);
+}
+
+bool TerrainNeighborhood::depressionAt(int64_t x, int64_t z) const {
+    if (generatorVersion < WorldMeta::DepressionTerrainVersion || width <= 0 ||
+        height <= 0)
+        return false;
+    return at(int(WorldWrap::mod(x, periodX()) / TerrainTuning::RegionX),
+              int(WorldWrap::mod(z, periodZ()) / TerrainTuning::RegionZ))
+               .region.land == LandType::DEPRESSION;
+}
+
+RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
+    if (generatorVersion < WorldMeta::DepressionTerrainVersion || width <= 0 ||
+        height <= 0)
+        return {};
+    x = WorldWrap::mod(x, periodX());
+    z = WorldWrap::mod(z, periodZ());
+    const int rx = int(x / TerrainTuning::RegionX);
+    const int rz = int(z / TerrainTuning::RegionZ);
+    const auto& owner = at(rx, rz);
+    if (!owner.rock.layers) return {};
+    // The warp moves the contact itself, giving both sides the same broad
+    // tongues of rock down through the strata and across wrapped seams.
+    const auto warped = [&](int64_t tile, uint32_t salt) {
+        const double broad = SoilGenerator::field(x, z, 41, feature_seed ^ salt,
+                                                  periodX(), periodZ()) -
+                             .5;
+        const double fine =
+            SoilGenerator::field(x, z, 13, feature_seed ^ (salt + 1), periodX(),
+                                 periodZ()) -
+            .5;
+        return int(std::floor(tile + 62 * broad + 14 * fine));
+    };
+    constexpr int Reach = 38;
+    const int lx = int(x % TerrainTuning::RegionX);
+    const int lz = int(z % TerrainTuning::RegionZ);
+    const int sx = lx < Reach || lx >= TerrainTuning::RegionX - Reach
+                       ? int(WorldWrap::mod(warped(x, 0x726f636bu), periodX()) /
+                             TerrainTuning::RegionX)
+                       : rx;
+    const int sz = lz < Reach || lz >= TerrainTuning::RegionZ - Reach
+                       ? int(WorldWrap::mod(warped(z, 0x73746f6eu), periodZ()) /
+                             TerrainTuning::RegionZ)
+                       : rz;
+    if (sx == rx && sz == rz) return {};
+    const auto& neighbor = at(sx, sz);
+    if (owner.region.land_height_m >= SEA_LEVEL_Y &&
+        neighbor.region.land_height_m >= SEA_LEVEL_Y)
+        return {};
+    return neighbor.rock;
 }
 
 bool TerrainNeighborhood::naturalShapes() const {
@@ -1153,6 +1227,7 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     }
     WaterSurface result;
     if (!data.hydrology) {
+        if (data.depressionAt(x, z)) return {};
         // Detached fixture samplers still see landmark pockets; a real world
         // routes them through the hydrology owner so reservoirs can lower
         // and reconnect them.
@@ -1261,6 +1336,20 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                                       const TerrainSample& terrain,
                                       WaterSurface surfaceWater,
                                       bool floorColumn) const {
+    if (data.depressionAt(x, z)) {
+        const auto& owner = data.at(
+            int(WorldWrap::mod(x, data.periodX()) / TerrainTuning::RegionX),
+            int(WorldWrap::mod(z, data.periodZ()) / TerrainTuning::RegionZ));
+        SoilColumn soil;
+        if (owner.salt_crust_block_id && !surfaceWater.wet() &&
+            landmarks.any() && landmarks.at(double(x), double(z)).salt) {
+            soil.layers[0] = {
+                RegionLayerType::Soil, owner.salt_crust_block_id, 1, 0, 0, 0};
+            soil.count = 1;
+            soil.depth_m = 1;
+        }
+        return soil;
+    }
     // Only the upper cone and summit bowl expose basalt. The broad lower
     // apron keeps the regional soil and vegetation, so the volcano rises out
     // of the surrounding forest instead of being a uniform rock tower.
@@ -1670,7 +1759,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 volcano.ventCenter ? terrain.surface_y : -1,
                 -1,
                 -1,
-                {}};
+                {},
+                data.rockAt(originX + x, originZ + z)};
             auto& column = out.columns[z * Chunk::SIZE_X + x];
             column.floor_y = floorY;
             column.roofUnderY =

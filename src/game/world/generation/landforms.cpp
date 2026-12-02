@@ -23,7 +23,6 @@ constexpr double RegionSize = WorldWrap::RegionSize;
 constexpr int BadlandsCellRegions = 20;
 constexpr int SaltFlatsCellRegions = 5;
 constexpr double BadlandsChance = .20;
-constexpr double SaltFlatsChance = .05;
 constexpr double BadlandsMinHalfRegions = 3.0;
 constexpr double BadlandsMaxHalfRegions = 10.0;
 
@@ -243,9 +242,13 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
                      int height, int generatorVersion, LandmarkOwner& out) {
     LandmarkKind kind;
     if (!landmarkKind(region, generatorVersion, kind)) return false;
+    const bool depressionSalt =
+        generatorVersion >= WorldMeta::DepressionTerrainVersion &&
+        region.land == LandType::DEPRESSION &&
+        kind == LandmarkKind::SaltFlats && region.landform_level_m > 0;
     if (!width || region.land == LandType::DEEP_WATER ||
         region.land == LandType::WATER || region.land == LandType::SHORE ||
-        region.land == LandType::DEPRESSION ||
+        (region.land == LandType::DEPRESSION && !depressionSalt) ||
         region.hasFeature(FeatureMask::VOLCANO))
         return false;
     // Older worlds keep their pre-revision crater guard. New worlds skip every
@@ -259,7 +262,8 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     // A clustered dry province owns its whole footprint. Older generator-40
     // worlds may still carry a competing oasis, marsh or plateau flag inside
     // it; the province must win or the cluster develops a region-sized hole.
-    if (generatorVersion >= WorldMeta::ClusteredLandformVersion) {
+    if (!depressionSalt &&
+        generatorVersion >= WorldMeta::ClusteredLandformVersion) {
         const bool checkWorld = height >= 0;
         const auto clustered = [&](ClusterFamily family, FeatureMask flag) {
             if (!region.hasFeature(flag)) return false;
@@ -286,6 +290,13 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     out.rimY = out.baseY + 1;
     out.floorY = out.baseY;
     out.seed = salt;
+    if (depressionSalt) {
+        // The warped rim stays inside the dry region, even at maximum jitter.
+        out.radius = std::min(out.radius, 44.0);
+        out.floorY = region.landform_level_m;
+        out.depressionSalt = true;
+        return true;
+    }
 
     // New worlds select dry landmarks as regional clusters. The cluster owns
     // every member region, so its footprint may be much wider than one
@@ -1583,7 +1594,7 @@ void LandmarkField::refineOwner(
         pocket.bedY = std::max(1, spill - depth);
         owner.rimY = pocket.levelY + 2;
         owner.floorY = pocket.bedY;
-    } else if (owner.kind == LandmarkKind::SaltFlats) {
+    } else if (owner.kind == LandmarkKind::SaltFlats && !owner.depressionSalt) {
         // The pan only ever cuts down. That keeps a level salt floor without
         // lifting it into a round plateau above the surrounding terrain.
         owner.floorY = std::max(1, std::min(center, edge) - 2);
@@ -2133,6 +2144,10 @@ double LandmarkField::shape(double x, double z, double terrain,
             break;
         }
         case LandmarkKind::SaltFlats: {
+            if (owner->depressionSalt) {
+                target = std::min(terrain, double(owner->floorY));
+                break;
+            }
             if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {
                 // A salt pan is a single flat plane, radial to its edge.
                 // Cluster members share this level, so the whole province

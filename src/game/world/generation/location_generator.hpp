@@ -25,7 +25,7 @@ class LocationGenerator {
                        uint8_t iceBlock = 0, uint8_t snowBlock = 0) const;
 
     // The generated substrate material at a solid terrain cell.
-    static uint8_t terrainBlock(const Region& region,
+    static uint8_t terrainBlock(int rockCeiling,
                                 const std::vector<RegionLayer>& layers,
                                 const SoilColumn& soil, int surfaceY, int y);
 
@@ -41,13 +41,12 @@ class LocationGenerator {
     bool isAirChunk(const ChunkCoord& coord, const ChunkColumnInputs& columns,
                     bool featureSnow = false) const;
 
-   private:
     static const RegionLayer* layerAtDepth(
         const std::vector<RegionLayer>& layers, int depth_m);
 
+   private:
     void generateColumn(Chunk& chunk, int localX, int localZ, int chunkBaseY,
-                        const Region& region,
-                        const std::vector<RegionLayer>& layers,
+                        int rockCeiling, const std::vector<RegionLayer>& layers,
                         const SoilColumn& soil, const SoilColumn& floorSoil,
                         int surfaceY, int floorY, int roofUnderY,
                         WaterSurface water, TileShape shape, uint8_t iceBlock,

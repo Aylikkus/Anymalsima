@@ -17,7 +17,7 @@ const RegionLayer* LocationGenerator::layerAtDepth(
     return &layers.back();
 }
 
-uint8_t LocationGenerator::terrainBlock(const Region& region,
+uint8_t LocationGenerator::terrainBlock(int rockCeiling,
                                         const std::vector<RegionLayer>& layers,
                                         const SoilColumn& soil, int surfaceY,
                                         int y) {
@@ -28,34 +28,36 @@ uint8_t LocationGenerator::terrainBlock(const Region& region,
             depth < horizon.depth_from_surface_m + horizon.thickness_m)
             return horizon.block_id;
     }
-    return layerAtDepth(layers, std::max(0, region.land_height_m - y))
-        ->block_id;
+    return layerAtDepth(layers, std::max(0, rockCeiling - y))->block_id;
 }
 
 uint8_t LocationGenerator::columnBlock(const Region& region,
                                        const std::vector<RegionLayer>& layers,
                                        const ColumnGenerationInput& column,
                                        int y) {
+    const auto& rocks = column.rock.layers ? *column.rock.layers : layers;
+    const int ceiling =
+        column.rock.layers ? column.rock.ceiling : region.land_height_m;
     const int bed = column.waterBedY();
     const SoilColumn& lower =
         column.overhang() ? column.floorSoil : column.soil;
     if (y <= bed) {
         const bool top = y == column.surface_y;
-        return terrainBlock(region, layers, top ? column.soil : lower,
+        return terrainBlock(ceiling, rocks, top ? column.soil : lower,
                             top ? column.surface_y : bed, y);
     }
     if (column.overhang() && y >= column.roofUnderY && y <= column.surface_y) {
         static const SoilColumn noSoil{};
         if (y == column.surface_y)
-            return terrainBlock(region, layers, column.soil, column.surface_y,
+            return terrainBlock(ceiling, rocks, column.soil, column.surface_y,
                                 y);
-        return terrainBlock(region, layers, noSoil, column.surface_y, y);
+        return terrainBlock(ceiling, rocks, noSoil, column.surface_y, y);
     }
     return 0;
 }
 
 void LocationGenerator::generateColumn(
-    Chunk& chunk, int localX, int localZ, int chunkBaseY, const Region& region,
+    Chunk& chunk, int localX, int localZ, int chunkBaseY, int rockCeiling,
     const std::vector<RegionLayer>& layers, const SoilColumn& soil,
     const SoilColumn& floorSoil, int surfaceY, int floorY, int roofUnderY,
     WaterSurface water, TileShape shape, uint8_t iceBlock, uint8_t snowBlock,
@@ -81,7 +83,7 @@ void LocationGenerator::generateColumn(
             const SoilColumn& profile = top ? soil : floorSoil;
             const int profileTop = top ? surfaceY : floorY;
             tile.block_id =
-                terrainBlock(region, layers, profile, profileTop, tileY);
+                terrainBlock(rockCeiling, layers, profile, profileTop, tileY);
             if (top && ventY == surfaceY && ventBlockId)
                 tile.block_id = ventBlockId;
             tile.liquid = LiquidType::None;
@@ -120,11 +122,11 @@ void LocationGenerator::generateColumn(
             // and core are bare regional rock.
             if (tileY == surfaceY) {
                 tile.block_id =
-                    terrainBlock(region, layers, soil, surfaceY, tileY);
+                    terrainBlock(rockCeiling, layers, soil, surfaceY, tileY);
                 if (soil.cover) tile.setCover(soil.cover, soil.coverDensity);
             } else {
                 tile.block_id =
-                    terrainBlock(region, layers, noSoil, surfaceY, tileY);
+                    terrainBlock(rockCeiling, layers, noSoil, surfaceY, tileY);
             }
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
@@ -188,9 +190,13 @@ void LocationGenerator::generateChunk(
                 column ? column->waterBedY() : region.land_height_m;
             const SoilColumn& floorCover =
                 column && column->overhang() ? column->floorSoil : cover;
+            const auto* rock =
+                column && column->rock.layers ? &column->rock : nullptr;
             generateColumn(
-                chunk, localX, localZ, chunkBaseY, region, layers, cover,
-                floorCover, ground, floor, column ? column->roofUnderY : -1,
+                chunk, localX, localZ, chunkBaseY,
+                rock ? rock->ceiling : region.land_height_m,
+                rock ? *rock->layers : layers, cover, floorCover, ground, floor,
+                column ? column->roofUnderY : -1,
                 column ? column->water : WaterSurface::sea(ground),
                 column ? column->groundShape : TileShape{}, iceBlock, snowBlock,
                 column && column->iceDepth >= 0 ? column->iceDepth

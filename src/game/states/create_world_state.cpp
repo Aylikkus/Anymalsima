@@ -115,6 +115,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                << "\n"
                << _("Flow Strength") << " "
                << fmt::format("{:.2f}", r.river.strength) << "\n\n";
+        } else if (r.previewRiver) {
+            ss << _("River") << "\n\n";
         }
 
         ss << _("Features") << "\n";

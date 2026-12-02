@@ -127,6 +127,10 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
             for (int rx = 0; rx < world.width; ++rx) {
                 const Region& region =
                     world.regions[size_t(rz) * world.width + rx];
+                if (world.generatorVersion >=
+                        WorldMeta::DepressionTerrainVersion &&
+                    region.land == LandType::DEPRESSION)
+                    continue;
                 const double density = r.site.density.sample(
                     SoilGenerator::unit(rx, rz, s ^ 0x31u));
                 if (SoilGenerator::unit(rx, rz, s ^ 0x32u) >=

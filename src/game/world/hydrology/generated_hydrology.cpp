@@ -98,7 +98,15 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                      WorldMeta::SparseDesertWaterVersion ||
                  SoilGenerator::unit(region.coord.x, region.coord.y,
                                      result->featureSeed ^ DesertLakeSalt) <
-                     DesertLakeChance});
+                     DesertLakeChance,
+             static_cast<int16_t>(
+                 world.generatorVersion >=
+                             WorldMeta::DepressionTerrainVersion &&
+                         region.land == LandType::DEPRESSION &&
+                         region.hasFeature(FeatureMask::SALT_FLATS) &&
+                         region.landform_level_m > 0
+                     ? region.landform_level_m
+                     : -1)});
     }
     if (!result->buildOcean(cancelled) || !result->buildBasins(cancelled) ||
         !result->buildRiverBeds(world, cancelled))
@@ -233,7 +241,10 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
             target.coord = {unsigned(rx), unsigned(cz)};
             target.land_height_m = source.y;
             target.features = source.features;
-            target.land = source.land;
+            target.land =
+                source.depressionSaltY > 0 ? LandType::DEPRESSION : source.land;
+            if (source.depressionSaltY > 0)
+                target.landform_level_m = source.depressionSaltY;
         }
     return data;
 }

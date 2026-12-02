@@ -367,20 +367,37 @@ bool GeneratedHydrology::springRockAt(int x, int y, int z) const {
     return it != springRock.end() && it->second == y;
 }
 
-bool GeneratedHydrology::regionHasRiverWater(int region) const {
+bool GeneratedHydrology::regionHasRiverWater(int region,
+                                             RiverPreviewMask* preview) const {
+    if (preview) preview->reset();
     if (!riverCeilings.contains(region)) return false;
     const int x0 = (region % width) * Side;
     const int z0 = (region / width) * Side;
     const auto data = terrain(region);
-    TerrainSampler sampler(data);
-    for (int z = z0; z < z0 + Side; ++z)
-        for (int x = x0; x < x0 + Side; ++x) {
-            if (!riverAt(x, z)) continue;
-            const int groundY =
-                int(std::floor(carve(x, z, sampler.surface(x, z))));
-            if (waterAt(x, z, groundY).wet()) return true;
+    TerrainSampler sampler(data, true);
+    const auto wetAt = [&](int x, int z) {
+        const auto channel = riverAt(x, z);
+        if (!channel ||
+            channel->distance > channel->radius + channel->floodWidth)
+            return false;
+        const int groundY = int(std::floor(carve(x, z, sampler.surface(x, z))));
+        return waterAt(x, z, groundY).reach != 0;
+    };
+    static_assert(RiverBucket % RiverPreviewStep == 0);
+    for (int dz = 0; dz < Side; dz += RiverPreviewStep)
+        for (int dx = 0; dx < Side; dx += RiverPreviewStep) {
+            const int left = x0 + dx, top = z0 + dz;
+            if (!spansAt(left, top)) continue;
+            bool wet = false;
+            for (int z = top; z < top + RiverPreviewStep && !wet; ++z)
+                for (int x = left; x < left + RiverPreviewStep && !wet; ++x)
+                    wet = wetAt(x, z);
+            if (!wet) continue;
+            if (!preview) return true;
+            preview->set(dz / RiverPreviewStep * RiverPreviewSide +
+                         dx / RiverPreviewStep);
         }
-    return false;
+    return preview && preview->any();
 }
 
 bool GeneratedHydrology::hasChannel(
@@ -1324,7 +1341,8 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
         }
         std::vector<DeltaFan> loadedDeltas;
         if (generatorVersion >= WorldMeta::DeltaVersion) {
-            loadedDeltas.resize(count(6 * sizeof(double) + 3 * sizeof(uint32_t)));
+            loadedDeltas.resize(
+                count(6 * sizeof(double) + 3 * sizeof(uint32_t)));
             for (auto& delta : loadedDeltas) {
                 delta.x = in.read<double>();
                 delta.z = in.read<double>();

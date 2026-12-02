@@ -924,3 +924,23 @@ before hydrology is rebuilt.
 Eligible regions roll a crater at 0.5%, the same rate as plateaus. If a
 world rolls no viable crater, the lowest seeded roll among eligible unused
 sites supplies one. The fallback keeps the river and overlap checks.
+
+### Barren depressions and marine bedrock (generator 53)
+
+A dry former seabed exposes its rock and has no generated ground cover,
+plants or tree anchors. Eligible dry regions roll a 15% chance for a small
+salt pan, three times the ordinary salt-pan roll. The pan cuts a flat floor
+into the basin and caps it with one block of salt crust. Its rim fits inside
+the region. Generation checks for ocean, lakes and channels before selecting
+a pan and again after rebuilding hydrology. The saved floor level is shared
+by terrain and hydrology when the world reloads.
+
+The map adds refined river coverage on low land and where the coarse route
+has no direction. A blue preview square contains at least one tile of actual
+river water. Hovering a region reached only by refined water shows the River
+label. A region carrying river water cannot become a depression.
+
+Marine rock contacts use periodic terrain noise to wind between regions,
+including across both map seams. The same neighboring strata determine
+exposed and buried rock, distant terrain materials and aquifer lookup.
+Worlds saved with earlier generator versions keep their original terrain.

@@ -19,7 +19,10 @@ class LayersGenerator {
         return waterInfluence(region) * pressureFactor(float(depth));
     }
 
-    std::vector<RegionLayer> get(const Region &region, int y_limit = 0) {
+    // A neighboring stack is optional when blending across a contact. The
+    // stack that owns the column still requires valid bedrock definitions.
+    std::vector<RegionLayer> get(const Region &region, int y_limit = 0,
+                                 bool allowMissing = false) {
         // Coordinate-local state: independent of streaming and worker order.
         std::seed_seq seed{uint32_t(settings.feature_seed), region.coord.x,
                            region.coord.y, uint32_t{0x726f636b}};
@@ -37,9 +40,11 @@ class LayersGenerator {
             if (isRockAllowed(rock, region)) candidates.push_back(&rock);
         });
 
-        if (candidates.empty())
+        if (candidates.empty()) {
+            if (allowMissing) return {};
             throw std::runtime_error(
                 "Can't place rocks on region. Please add more rocks!");
+        }
 
         // 2. pick base rock (bottom)
         std::vector<const Rock *> baseCandidates;
@@ -65,9 +70,11 @@ class LayersGenerator {
             settings.width * 0.01f, settings.height * 0.01f);
 
         const Rock *base = pickRock(baseCandidates, field, dist(rng));
-        if (!base)
+        if (!base) {
+            if (allowMissing) return {};
             throw std::runtime_error(
                 "Can't choose base rock on region! Please add more rocks!");
+        }
 
         int neededDepth;
         if (y_limit != 0) {

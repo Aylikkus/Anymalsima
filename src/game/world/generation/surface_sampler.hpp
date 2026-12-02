@@ -237,5 +237,5 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, RegionalIce> regionalIceTops;
     std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,
-                      int y) const;
+                      int x, int y, int z) const;
 };
