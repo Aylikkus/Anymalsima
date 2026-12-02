@@ -41,6 +41,9 @@ constexpr double CraterChance = .006;
 // passed.
 constexpr double CliffCellChance = .05;
 constexpr uint32_t CliffSalt = 0x434c4946u;  // "CLIF"
+// One ravine strip is chosen per active six-region cell from the layouts that
+// actually start in upland and end lower. This salt picks among valid layouts.
+constexpr uint32_t RavineSelectSalt = 0x52415653u;  // "RAVS"
 // A dune region with a saturated aquifer is not automatically an oasis. Only
 // about one in fifty carries one, so a desert usually has no water and its few
 // oases read as landmarks rather than scattered ponds.
@@ -1441,8 +1444,11 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                      : FeatureMask::CRATER);
             }
 
-            // --- RAVINE ---
-            if (!is_water(r) && r.land != LandType::PLAINS) {
+            // --- RAVINE (legacy) ---
+            // Before generator 48 a ravine lifted a region edge. New worlds
+            // select a bounded dent-line landmark after this pass.
+            if (world.generatorVersion < WorldMeta::RavineLandmarkVersion &&
+                !is_water(r) && r.land != LandType::PLAINS) {
                 float minNeighbor = r.height;
 
                 for (int dy = -1; dy <= 1; ++dy)
@@ -1595,10 +1601,90 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     });
     if (shouldCancel()) return;
 
+    // Ravines are bounded dent lines, not lifted region edges. One candidate
+    // occupies a six-region cell and crosses two to five of its regions in a
+    // single row. Every layout that starts in upland and ends on lower ground
+    // is eligible; one is chosen deterministically and its selector is stored
+    // on every member region. The sampler recovers the same strip from that
+    // code, so a hill-and-plain transition is not missed by a fixed roll.
+    const auto ravineRegionEligible = [](const Region &member) {
+        return landforms::siteEligible(member) &&
+               member.land_height_m > SEA_LEVEL_Y + 28 &&
+               member.water_distance > 1 &&
+               !member.hasFeature(FeatureMask::LAKE) &&
+               !member.hasFeature(FeatureMask::DELTA) &&
+               !member.hasFeature(FeatureMask::OASIS) &&
+               !member.hasFeature(FeatureMask::SWAMP) &&
+               !member.hasFeature(FeatureMask::MARSH) &&
+               !member.hasFeature(FeatureMask::FLOODPLAIN) &&
+               !member.hasFeature(FeatureMask::PLATEAU) &&
+               !member.hasFeature(FeatureMask::CRATER) &&
+               !member.hasFeature(FeatureMask::BADLANDS) &&
+               !member.hasFeature(FeatureMask::SALT_FLATS) &&
+               !member.hasFeature(FeatureMask::VOLCANO) &&
+               !member.hasFeature(FeatureMask::PERMAFROST) &&
+               !member.hasFeature(FeatureMask::DESERT_DUNES);
+    };
+    const auto ravineStripEligible = [&](const landforms::RavineStrip &strip) {
+        const Region &start =
+            world.regions[idx(strip.startRegionX, strip.startRegionZ)];
+        const Region &end =
+            world.regions[idx(strip.endRegionX, strip.endRegionZ)];
+        if (start.land != LandType::HILLS &&
+            start.land != LandType::MOUNTAINS && start.land != LandType::PEAK)
+            return false;
+        if (end.land != LandType::PLAINS && end.land != LandType::HILLS)
+            return false;
+        if (start.land_height_m - end.land_height_m < 24) return false;
+        const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+        const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+        const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+        const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x)
+                if (!ravineRegionEligible(world.regions[idx(x, z)]))
+                    return false;
+        return true;
+    };
+    for (int cz = 0; cz + landforms::RavineCellRegions <= h;
+         cz += landforms::RavineCellRegions)
+        for (int cx = 0; cx + landforms::RavineCellRegions <= w;
+             cx += landforms::RavineCellRegions) {
+            std::vector<landforms::RavineStrip> plains, lower;
+            for (uint16_t selector = 1;
+                 selector <= landforms::RavineSelectorMax; ++selector) {
+                const auto strip = landforms::ravineStripAtCellStart(
+                    cx, cz, uint32_t(settings.feature_seed), w, h, selector);
+                if (!strip.active || !ravineStripEligible(strip)) continue;
+                const Region &end =
+                    world.regions[idx(strip.endRegionX, strip.endRegionZ)];
+                (end.land == LandType::PLAINS ? plains : lower)
+                    .push_back(strip);
+            }
+            const auto &choices = !plains.empty() ? plains : lower;
+            if (choices.empty()) continue;
+            const double roll = featureRoll(
+                cx, cz, uint32_t(settings.feature_seed), RavineSelectSalt);
+            const size_t chosen = std::min(
+                choices.size() - 1, size_t(roll * double(choices.size())));
+            const auto &strip = choices[chosen];
+            const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+            const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+            const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+            const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    auto &member = world.regions[idx(x, z)];
+                    member.ravine = strip.selector;
+                    member.addFeature(FeatureMask::RAVINE);
+                }
+        }
+    if (shouldCancel()) return;
+
     // One cliff landmark per 3x3 region cell. The pass runs after every other
     // surface family, so a ridge never cuts a badlands dome, salt pan, bench,
-    // cone, river or wetland. A cell is either empty or owns the centre
-    // region; the sampler derives the same cell from the world seed.
+    // cone, river, wetland or ravine. A cell is either empty or owns the
+    // centre region; the sampler derives the same cell from the world seed.
     {
         for (int cz = 0; cz < h; cz += TerrainTuning::CliffCellRegions)
             for (int cx = 0; cx < w; cx += TerrainTuning::CliffCellRegions) {
@@ -1626,6 +1712,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                   region.hasFeature(FeatureMask::PLATEAU) ||
                                   region.hasFeature(FeatureMask::CRATER) ||
                                   region.hasFeature(FeatureMask::VOLCANO) ||
+                                  region.hasFeature(FeatureMask::RAVINE) ||
                                   region.hasFeature(FeatureMask::ICE_SHEET) ||
                                   region.hasFeature(FeatureMask::GLACIER);
                     }

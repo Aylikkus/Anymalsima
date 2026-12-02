@@ -1547,6 +1547,95 @@ TEST(landform_cliff_natural_seed_probe) {
     }
 }
 
+TEST(landform_ravine_natural_seed_probe) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(90);
+    settings.width = 48;
+    settings.height = 48;
+    WorldGenerator generator;
+    const World world =
+        generator.generate(settings, &assets, [] { return false; });
+    int regions = 0;
+    std::optional<Vec2u> first;
+    for (const auto& region : world.regions)
+        if (region.hasFeature(FeatureMask::RAVINE)) {
+            ++regions;
+            if (!first) first = region.coord;
+        }
+    std::cout << "ravine seed 90: regions=" << regions << "\n";
+    CHECK(regions > 0);
+    if (first) {
+        const auto& anchor =
+            world.regions[size_t(first->y) * world.width + first->x];
+        const auto strip = landforms::ravineStripForRegion(
+            first->x, first->y, uint32_t(world.genSettings.feature_seed),
+            world.width, world.height, anchor.ravine);
+        CHECK(strip.active);
+        if (strip.active) {
+            const auto& start =
+                world.regions[size_t(strip.startRegionZ) * world.width +
+                              strip.startRegionX];
+            const auto& end =
+                world.regions[size_t(strip.endRegionZ) * world.width +
+                              strip.endRegionX];
+            CHECK(start.land == LandType::HILLS ||
+                  start.land == LandType::MOUNTAINS ||
+                  start.land == LandType::PEAK);
+            CHECK(end.land == LandType::PLAINS);
+            CHECK(start.land_height_m > end.land_height_m);
+            int members = 0;
+            for (int z = std::min(strip.startRegionZ, strip.endRegionZ);
+                 z <= std::max(strip.startRegionZ, strip.endRegionZ); ++z)
+                for (int x = std::min(strip.startRegionX, strip.endRegionX);
+                     x <= std::max(strip.startRegionX, strip.endRegionX); ++x) {
+                    ++members;
+                    const auto& region =
+                        world.regions[size_t(z) * world.width + x];
+                    CHECK(region.hasFeature(FeatureMask::RAVINE));
+                    EQUAL(region.ravine, strip.selector, "ravine selector");
+                    CHECK(region.river.flow == RiverFlowDirection::NO);
+                    CHECK(region.land != LandType::WATER &&
+                          region.land != LandType::DEEP_WATER &&
+                          region.land != LandType::SHORE);
+                }
+            EQUAL(members, strip.regionCount, "ravine member count");
+            std::cout << "ravine seed 90: first=" << first->x << "," << first->y
+                      << " count=" << strip.regionCount
+                      << " start=" << strip.startRegionX << ","
+                      << strip.startRegionZ << " end=" << strip.endRegionX
+                      << "," << strip.endRegionZ << "\n";
+
+            // The sampled line is lower than the same world without the
+            // flags, and the surrounding ground is untouched.
+            World control = world;
+            for (auto& region : control.regions)
+                region.removeFeature(FeatureMask::RAVINE);
+            const double midX = strip.startX + strip.dirX * strip.length * .5;
+            const double midZ = strip.startZ + strip.dirZ * strip.length * .5;
+            const unsigned rx = unsigned(midX) / TerrainTuning::RegionX;
+            const unsigned rz = unsigned(midZ) / TerrainTuning::RegionZ;
+            const auto data =
+                TerrainNeighborhood::capture(world, {rx, rz}, assets);
+            const auto controlData =
+                TerrainNeighborhood::capture(control, {rx, rz}, assets);
+            TerrainSampler shaped(data), flat(controlData);
+            const double perpX = -strip.dirZ, perpZ = strip.dirX;
+            double deepest = 0, outside = 0;
+            for (int v = -40; v <= 40; ++v) {
+                const double depth =
+                    flat.surface(midX + perpX * v, midZ + perpZ * v) -
+                    shaped.surface(midX + perpX * v, midZ + perpZ * v);
+                deepest = std::max(deepest, depth);
+                if (std::abs(v) > strip.rimHalfWidth + 16)
+                    outside = std::max(outside, std::abs(depth));
+            }
+            CHECK(deepest > 15);
+            CHECK(outside < .01);
+        }
+    }
+}
+
 TEST(landform_natural_seed_probe) {
     test::FloraAssets assets;
     test::loadAllContent(assets);

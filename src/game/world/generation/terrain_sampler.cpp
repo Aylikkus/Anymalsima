@@ -74,6 +74,7 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.crust = source.crust;
     r.river = source.river;
     r.landform_level_m = source.landform_level_m;
+    r.ravine = source.ravine;
     target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
     target.volcanic_vent_block_id =
         namedBlock(assets, landforms::VolcanicVentBlockName);
@@ -157,6 +158,7 @@ TerrainNeighborhood TerrainNeighborhood::baseCapture(const World& world,
         r.crust = source.crust;
         r.river = source.river;
         r.landform_level_m = source.landform_level_m;
+        r.ravine = source.ravine;
         return target;
     });
 }
@@ -185,6 +187,7 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
     volcanoes.build(data);
     if (!baseOnly) {
         landmarks.build(data);
+        ravines.build(data);
         if (data.hydrology)
             landmarks.resolveReachStages(
                 [&](double x, double z) -> std::optional<WaterSurface> {
@@ -205,8 +208,10 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
             const auto& region = data.at(rx + dx - 1, rz + dz - 1).region;
             if (region.land_height_m >= SEA_LEVEL_Y)
                 controls.landMask |= 1u << i;
-            controls.cliffs |= region.hasFeature(FeatureMask::CLIFF) ||
-                               region.hasFeature(FeatureMask::RAVINE);
+            controls.cliffs |=
+                region.hasFeature(FeatureMask::CLIFF) ||
+                (data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
+                 region.hasFeature(FeatureMask::RAVINE));
         }
     const auto axis = [&](int scale) {
         return SoilGenerator::PeriodicAxis::of(scale, data.periodX());
@@ -331,9 +336,11 @@ double TerrainSampler::cliffLift(int rx, int rz, double x, double z) const {
         const bool cliff =
             !data.cliffLandmarks() && (owner.hasFeature(FeatureMask::CLIFF) ||
                                        other.hasFeature(FeatureMask::CLIFF));
-        const bool ravine = (owner.hasFeature(FeatureMask::RAVINE) ||
-                             other.hasFeature(FeatureMask::RAVINE)) &&
-                            drop >= TerrainTuning::RavineDrop;
+        const bool ravine =
+            data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
+            (owner.hasFeature(FeatureMask::RAVINE) ||
+             other.hasFeature(FeatureMask::RAVINE)) &&
+            drop >= TerrainTuning::RavineDrop;
         if (!cliff && !ravine) continue;
         const double distance = dx < 0   ? x - rx * sx
                                 : dx > 0 ? (rx + 1) * sx - x
@@ -598,6 +605,11 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
         }
         shaped = landmarks.shape(x, z, shaped, suppressWetland, this);
     }
+    // Ravines are narrow dents cut after the broad landforms but before the
+    // hydrology carve. Site selection keeps them away from rivers, pockets and
+    // lifted landmarks, so this pass only lowers ordinary dry ground.
+    if (!withoutLandforms && ravines.any())
+        shaped = ravines.shape(x, z, shaped);
     // The ceiling blends across region borders (as soil does): a low land
     // region caps its beach lower than the sea region beside it, and the
     // owner's ceiling alone would step the beach along the border.
@@ -1070,8 +1082,10 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         eligible = false;
     if (eligible) {
         const auto& region = data.at(rx, rz).region;
-        eligible = !region.hasFeature(FeatureMask::CLIFF) &&
-                   !region.hasFeature(FeatureMask::RAVINE);
+        const bool legacyRavine =
+            data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
+            region.hasFeature(FeatureMask::RAVINE);
+        eligible = !region.hasFeature(FeatureMask::CLIFF) && !legacyRavine;
     }
     if (shapeEligibleCache.size() >= (1u << 16)) shapeEligibleCache.clear();
     shapeEligibleCache.emplace(key, eligible);

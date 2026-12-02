@@ -736,6 +736,209 @@ bool VolcanoField::dryAt(double x, double z) const {
     return false;
 }
 
+namespace {
+constexpr uint32_t RavineSalt = 0x52415649u;  // "RAVI"
+
+// Curved centreline offset from the straight strip axis. The sine window keeps
+// both ends exactly on the axis, so the head and mouth never lean into a
+// neighbouring region row.
+double ravineOffset(const RavineStrip& strip, double along) {
+    if (strip.length <= 0 || along <= 0 || along >= strip.length) return 0;
+    const double t = along / strip.length;
+    return strip.curveAmplitude * std::sin(3.14159265358979323846 * t) *
+           (.35 + .65 * std::sin(2 * 3.14159265358979323846 * 1.35 * t +
+                                 strip.curvePhase));
+}
+}  // namespace
+
+bool RavineStrip::containsRegion(int64_t regionX, int64_t regionZ) const {
+    if (!active) return false;
+    if (axis == 0) {
+        if (regionZ != startRegionZ) return false;
+        const int64_t low = std::min(startRegionX, endRegionX);
+        const int64_t high = std::max(startRegionX, endRegionX);
+        return regionX >= low && regionX <= high;
+    }
+    if (regionX != startRegionX) return false;
+    const int64_t low = std::min(startRegionZ, endRegionZ);
+    const int64_t high = std::max(startRegionZ, endRegionZ);
+    return regionZ >= low && regionZ <= high;
+}
+
+RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
+                                   uint32_t featureSeed, int widthRegions,
+                                   int heightRegions, uint16_t selector) {
+    RavineStrip out;
+    if (selector == 0 || selector > RavineSelectorMax) return out;
+    if (widthRegions > 0 && (cellStartX < 0 || cellStartZ < 0 ||
+                             cellStartX + RavineCellRegions > widthRegions ||
+                             cellStartZ + RavineCellRegions > heightRegions))
+        return out;
+    const int cellX = cellStartX / RavineCellRegions;
+    const int cellZ = cellStartZ / RavineCellRegions;
+    out.cellX = cellX;
+    out.cellZ = cellZ;
+    out.key = (uint64_t(uint32_t(cellX)) << 32) | uint32_t(cellZ);
+    out.seed = featureSeed ^ RavineSalt;
+    const auto roll = [&](uint32_t salt) {
+        return unit(cellX, cellZ, out.seed ^ salt);
+    };
+    if (roll(0x11u) >= RavineCellChance) return out;
+    uint16_t code = uint16_t(selector - 1);
+    out.axis = code & 1;
+    const bool positive = (code >> 1) & 1;
+    const int count = 2 + ((code >> 2) & 3);
+    const int offset = (code >> 4) & 7;
+    const int row = (code >> 7) & 7;
+    if (offset > RavineCellRegions - count || row >= RavineCellRegions)
+        return out;
+    out.selector = selector;
+    out.regionCount = count;
+    out.curveAmplitude = 12.0 + 14.0 * roll(0x7du);
+    out.curvePhase = roll(0x8fu) * 6.28318530717958647692;
+    out.floorHalfWidth = 3.0 + 2.0 * roll(0xa1u);
+    out.wallWidth = 4.0 + 3.0 * roll(0xb3u);
+    out.rimHalfWidth = out.floorHalfWidth + out.wallWidth;
+    if (out.axis == 0) {
+        const int lowX = cellStartX + offset;
+        const int highX = lowX + count - 1;
+        const int regionZ = cellStartZ + row;
+        out.startRegionX = positive ? lowX : highX;
+        out.endRegionX = positive ? highX : lowX;
+        out.startRegionZ = regionZ;
+        out.endRegionZ = regionZ;
+        out.dirX = positive ? 1.0 : -1.0;
+        out.dirZ = 0.0;
+        out.startX =
+            (out.startRegionX + .5) * RegionSize - out.dirX * .25 * RegionSize;
+        out.startZ = (regionZ + .5) * RegionSize;
+    } else {
+        const int lowZ = cellStartZ + offset;
+        const int highZ = lowZ + count - 1;
+        const int regionX = cellStartX + row;
+        out.startRegionZ = positive ? lowZ : highZ;
+        out.endRegionZ = positive ? highZ : lowZ;
+        out.startRegionX = regionX;
+        out.endRegionX = regionX;
+        out.dirX = 0.0;
+        out.dirZ = positive ? 1.0 : -1.0;
+        out.startZ =
+            (out.startRegionZ + .5) * RegionSize - out.dirZ * .25 * RegionSize;
+        out.startX = (regionX + .5) * RegionSize;
+    }
+    out.length = (count - .5) * RegionSize;
+    // Head and mouth ramp lengths scale with the strip, but stay short enough
+    // that a two-region ravine still has a full-depth middle.
+    out.headFade = std::min(out.length * .25, 28.0 + 16.0 * roll(0xc5u));
+    out.mouthFade = std::min(out.length * .38, 48.0 + 24.0 * roll(0xd7u));
+    out.active = true;
+    return out;
+}
+
+RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
+                                 uint32_t featureSeed, int widthRegions,
+                                 int heightRegions, uint16_t selector) {
+    const int cellStartX =
+        int(floorDiv(regionX, RavineCellRegions) * RavineCellRegions);
+    const int cellStartZ =
+        int(floorDiv(regionZ, RavineCellRegions) * RavineCellRegions);
+    auto strip = ravineStripAtCellStart(cellStartX, cellStartZ, featureSeed,
+                                        widthRegions, heightRegions, selector);
+    if (!strip.active || !strip.containsRegion(regionX, regionZ)) return {};
+    return strip;
+}
+
+void RavineField::build(const TerrainNeighborhood& data) {
+    strips_.clear();
+    periodX_ = data.periodX();
+    periodZ_ = data.wrapsZ() ? data.periodZ() : 0;
+    if (data.generatorVersion < WorldMeta::RavineLandmarkVersion ||
+        data.width <= 0 || data.height <= 0)
+        return;
+    for (int dz = -2; dz <= 2; ++dz)
+        for (int dx = -2; dx <= 2; ++dx) {
+            const auto& region =
+                data.at(int(data.center.x) + dx, int(data.center.y) + dz)
+                    .region;
+            if (!region.hasFeature(FeatureMask::RAVINE) || !region.ravine)
+                continue;
+            const auto strip = ravineStripForRegion(
+                region.coord.x, region.coord.y, data.feature_seed, data.width,
+                data.height, region.ravine);
+            if (!strip.active) continue;
+            const bool duplicate = std::any_of(
+                strips_.begin(), strips_.end(),
+                [&](const auto& other) { return other.key == strip.key; });
+            if (!duplicate) strips_.push_back(strip);
+        }
+}
+
+bool RavineField::hit(const RavineStrip& strip, double x, double z,
+                      Hit& out) const {
+    const double dx = x - strip.startX;
+    const double dz = z - strip.startZ;
+    const double along = dx * strip.dirX + dz * strip.dirZ;
+    if (along < 0 || along > strip.length) return false;
+    const double perpX = -strip.dirZ;
+    const double perpZ = strip.dirX;
+    const double across = dx * perpX + dz * perpZ;
+    const double distance = std::abs(across - ravineOffset(strip, along));
+    if (distance >= strip.rimHalfWidth) return false;
+    out.strip = &strip;
+    out.along = along;
+    out.distance = distance;
+    return true;
+}
+
+bool RavineField::inside(double x, double z) const {
+    if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
+    if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    for (const auto& strip : strips_) {
+        Hit hitAt;
+        if (hit(strip, x, z, hitAt)) return true;
+    }
+    return false;
+}
+
+double RavineField::shape(double x, double z, double terrain) const {
+    if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
+    if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    double result = terrain;
+    for (const auto& strip : strips_) {
+        Hit hitAt;
+        if (!hit(strip, x, z, hitAt)) continue;
+        const double head = smooth(hitAt.along / std::max(1.0, strip.headFade));
+        const double mouth = smooth((strip.length - hitAt.along) /
+                                    std::max(1.0, strip.mouthFade));
+        const double envelope = std::min(head, mouth);
+        if (envelope <= 0) continue;
+        // A little horizontal warp keeps the walls from reading as a swept
+        // extrusion; the floor stays on the carved line.
+        const double warp = (SoilGenerator::field(x, z, 9, strip.seed ^ 0x2f17u,
+                                                  periodX_, periodZ_) -
+                             .5) *
+                            2.0;
+        const double across = std::max(0.0, hitAt.distance + warp);
+        double crossDepth = 0;
+        if (across <= strip.floorHalfWidth) {
+            crossDepth = 1.0;
+        } else if (across < strip.rimHalfWidth) {
+            crossDepth = 1.0 - smooth((across - strip.floorHalfWidth) /
+                                      std::max(1.0, strip.wallWidth));
+        }
+        if (crossDepth <= 0) continue;
+        const double roughness =
+            (SoilGenerator::field(x, z, 5, strip.seed ^ 0x4c8bu, periodX_,
+                                  periodZ_) -
+             .5) *
+            .8;
+        const double floor = terrain - RavineDepth * envelope * crossDepth +
+                             roughness * envelope * crossDepth;
+        result = std::min(result, std::max(double(SEA_LEVEL_Y + 1), floor));
+    }
+    return result;
+}
+
 void LandmarkField::build(const TerrainNeighborhood& data) {
     owners_.clear();
     regionOwners_.clear();

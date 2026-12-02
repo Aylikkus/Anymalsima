@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <chrono>
 #include <climits>
 #include <cmath>
@@ -53,6 +54,68 @@ void addProfiles(TerrainNeighborhood& data, bool restrictSecond = false) {
             value.soil_rules[0].priority = 10;
         }
     }
+}
+
+// Keep the cell away from the fixture edges. The test captures a fresh 5x5
+// halo around whichever member region it samples, so any member is safe.
+landforms::RavineStrip findRavineStrip(uint32_t& seedOut) {
+    for (uint32_t seed = 1; seed < 200000; ++seed) {
+        for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
+             ++selector) {
+            const auto strip =
+                landforms::ravineStripAtCellStart(6, 6, seed, 18, 18, selector);
+            if (!strip.active) continue;
+            seedOut = seed;
+            return strip;
+        }
+    }
+    return {};
+}
+
+World ravineWorld(const landforms::RavineStrip& strip, uint32_t seed,
+                  bool flagged) {
+    World world{};
+    world.width = 18;
+    world.height = 18;
+    world.genSettings.width = 18;
+    world.genSettings.height = 18;
+    world.genSettings.height_seed = 1234;
+    world.genSettings.humidity_seed = 1235;
+    world.genSettings.temperature_seed = 1236;
+    world.genSettings.feature_seed = int(seed);
+    world.generatorVersion = WorldMeta::RavineLandmarkVersion;
+    world.regions.resize(18 * 18);
+    for (int z = 0; z < 18; ++z)
+        for (int x = 0; x < 18; ++x) {
+            auto& region = world.regions[z * 18 + x];
+            region = test::regionAt(500);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            region.vegetation = VegetationType::GRASS;
+            region.humidity = .5f;
+            region.temperature_c = 15;
+            region.water_distance = 64;
+            region.crust = CrustType::CONTINENTAL;
+            region.river.flow = RiverFlowDirection::NO;
+        }
+    if (flagged) {
+        const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+        const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+        const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+        const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+        for (int z = z0; z <= z1; ++z)
+            for (int x = x0; x <= x1; ++x) {
+                auto& region = world.regions[z * 18 + x];
+                region.ravine = strip.selector;
+                region.addFeature(FeatureMask::RAVINE);
+            }
+    }
+    return world;
+}
+
+double ravineDepth(const TerrainSampler& flagged, const TerrainSampler& control,
+                   double x, double z) {
+    return control.surface(x, z) - flagged.surface(x, z);
 }
 }  // namespace
 
@@ -700,6 +763,170 @@ TEST(terrain_cliff_segments) {
     auto ravine = TerrainNeighborhood::capture(world, {2, 2}, assets);
     CHECK(TerrainSampler(ravine).surface(256, 320) >=
           smoothSurface.surface(256, 320));
+}
+
+TEST(terrain_ravine_version_gate_drops_legacy_lift) {
+    test::Assets assets;
+    auto legacyWorld = terrainWorld(5, 5, 420);
+    for (auto& region : legacyWorld.regions)
+        region.land_height_m = region.coord.x < 2 ? 400 : 448;
+    legacyWorld.regions[12].addFeature(FeatureMask::RAVINE);
+    legacyWorld.generatorVersion = WorldMeta::RavineLandmarkVersion - 1;
+    auto controlWorld = legacyWorld;
+    for (auto& region : controlWorld.regions)
+        region.removeFeature(FeatureMask::RAVINE);
+    const auto legacyData =
+        TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
+    const auto controlData =
+        TerrainNeighborhood::capture(controlWorld, {2, 2}, assets);
+    TerrainSampler legacy(legacyData), control(controlData);
+    int lifted = 0;
+    for (int z = 272; z < 368; ++z)
+        if (legacy.surface(256, z) > control.surface(256, z) + .5) ++lifted;
+    CHECK(lifted > 0);
+
+    // Generator 48 ignores the old edge lift. Without a stored selector the
+    // new field adds nothing either, so the surface matches the control.
+    legacyWorld.generatorVersion = WorldMeta::RavineLandmarkVersion;
+    controlWorld.generatorVersion = WorldMeta::RavineLandmarkVersion;
+    const auto currentData =
+        TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
+    const auto currentControl =
+        TerrainNeighborhood::capture(controlWorld, {2, 2}, assets);
+    TerrainSampler current(currentData), flat(currentControl);
+    for (int z = 272; z < 368; ++z)
+        for (int x : {255, 256, 257})
+            close(current.surface(x, z), flat.surface(x, z));
+}
+
+TEST(ravine_candidates_are_bounded_regions) {
+    int active = 0;
+    for (uint32_t seed = 1; seed < 500; ++seed)
+        for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
+             ++selector) {
+            const auto strip =
+                landforms::ravineStripAtCellStart(6, 6, seed, 18, 18, selector);
+            if (!strip.active) continue;
+            ++active;
+            CHECK(strip.regionCount >= 2);
+            CHECK(strip.regionCount <= 5);
+            CHECK(strip.length ==
+                  (strip.regionCount - .5) * WorldWrap::RegionSize);
+            CHECK(strip.containsRegion(strip.startRegionX, strip.startRegionZ));
+            CHECK(strip.containsRegion(strip.endRegionX, strip.endRegionZ));
+            int members = 0;
+            for (int z = 6; z < 12; ++z)
+                for (int x = 6; x < 12; ++x)
+                    members += strip.containsRegion(x, z);
+            EQUAL(members, strip.regionCount, "one region row");
+            // Any member reconstructs the identical strip.
+            const auto again = landforms::ravineStripForRegion(
+                strip.startRegionX, strip.startRegionZ, seed, 18, 18, selector);
+            CHECK(again.active);
+            EQUAL(again.key, strip.key, "cell key");
+            EQUAL(again.startRegionX, strip.startRegionX, "start region x");
+            EQUAL(again.startRegionZ, strip.startRegionZ, "start region z");
+            EQUAL(again.regionCount, strip.regionCount, "region count");
+        }
+    CHECK(active > 0);
+}
+
+TEST(terrain_ravine_dent_line_and_grade_exit) {
+    test::Assets assets;
+    uint32_t seed = 0;
+    const auto strip = findRavineStrip(seed);
+    CHECK(strip.active);
+    if (!strip.active) return;
+
+    const auto flaggedWorld = ravineWorld(strip, seed, true);
+    const auto controlWorld = ravineWorld(strip, seed, false);
+    const double perpX = -strip.dirZ;
+    const double perpZ = strip.dirX;
+    const auto xAt = [&](double along) {
+        return strip.startX + strip.dirX * along;
+    };
+    const auto zAt = [&](double along) {
+        return strip.startZ + strip.dirZ * along;
+    };
+    // A 5x5 halo is only safe around the sampled region. Capture afresh at
+    // the region under each probe so the full line can be checked.
+    const auto depthsAcross = [&](double along) {
+        const int rx = int(std::floor(xAt(along))) / TerrainTuning::RegionX;
+        const int rz = int(std::floor(zAt(along))) / TerrainTuning::RegionZ;
+        const auto flaggedData = TerrainNeighborhood::capture(
+            flaggedWorld, {unsigned(rx), unsigned(rz)}, assets);
+        const auto controlData = TerrainNeighborhood::capture(
+            controlWorld, {unsigned(rx), unsigned(rz)}, assets);
+        TerrainSampler flagged(flaggedData), control(controlData);
+        std::vector<double> out;
+        for (int v = -40; v <= 40; ++v)
+            out.push_back(ravineDepth(flagged, control, xAt(along) + perpX * v,
+                                      zAt(along) + perpZ * v));
+        return out;
+    };
+
+    // The dip is a narrow line, not a region-wide bowl. The scanned
+    // cross-section spans well past the rim.
+    const double middle = strip.length * .5;
+    const auto section = depthsAcross(middle);
+    double middleDepth = 0;
+    int wetWidth = 0;
+    for (size_t i = 0; i < section.size(); ++i) {
+        CHECK(section[i] >= -.001);
+        middleDepth = std::max(middleDepth, section[i]);
+        if (section[i] > 1.0) ++wetWidth;
+    }
+    CHECK(middleDepth > 15);
+    CHECK(middleDepth < 24);
+    CHECK(wetWidth > 5);
+    CHECK(wetWidth < 50);
+    // Beyond the rim the surface is exactly the control terrain.
+    CHECK(std::abs(section.front()) < .01);
+    CHECK(std::abs(section.back()) < .01);
+
+    // The middle keeps roughly the same twenty-metre depth while the ground
+    // descends; head and mouth return exactly to grade.
+    const double u1 = strip.headFade + 6;
+    const double u2 = strip.length - strip.mouthFade - 6;
+    CHECK(u2 > u1);
+    for (const double along : {u1, (u1 + u2) * .5, u2}) {
+        const auto values = depthsAcross(along);
+        const double depth = *std::max_element(values.begin(), values.end());
+        CHECK(depth > 15);
+        CHECK(depth < 24);
+    }
+    for (const double along : {0.0, strip.length}) {
+        const auto values = depthsAcross(along);
+        CHECK(std::abs(*std::max_element(values.begin(), values.end())) < .01);
+    }
+
+    // Batched columns and point samples see the same carved surface.
+    const int probeX = int(std::floor(xAt(middle)));
+    const int probeZ = int(std::floor(zAt(middle)));
+    const int rx = probeX / TerrainTuning::RegionX;
+    const int rz = probeZ / TerrainTuning::RegionZ;
+    const auto flaggedData = TerrainNeighborhood::capture(
+        flaggedWorld, {unsigned(rx), unsigned(rz)}, assets);
+    TerrainSampler flagged(flaggedData);
+    const auto columns = flagged.columns(unsigned(probeX / Chunk::SIZE_X),
+                                         unsigned(probeZ / Chunk::SIZE_Z));
+    const auto& column =
+        columns.columns[(probeZ % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                        probeX % Chunk::SIZE_X];
+    EQUAL(column.surface_y, flagged.sample(probeX, probeZ).surface_y,
+          "ravine column height");
+
+    // The field uses canonical wrapped coordinates, so a copy one world
+    // period away carves the same dent.
+    landforms::RavineField field;
+    field.build(flaggedData);
+    CHECK(field.any());
+    const double cx = xAt(middle), cz = zAt(middle);
+    const double base = 1000.0;
+    close(field.shape(cx, cz, base),
+          field.shape(cx - flaggedData.periodX(), cz, base));
+    close(field.shape(cx, cz, base),
+          field.shape(cx, cz - flaggedData.periodZ(), base));
 }
 
 TEST(terrain_coast_dry_inland) {

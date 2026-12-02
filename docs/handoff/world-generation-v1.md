@@ -113,8 +113,9 @@ Resolve overlap locally: dead core takes precedence, then burned scarcity, then 
 
 Status: slices 1–7 are implemented, including generated water in partial
 surface ramps, the generator-36 wetland/salt revision, the generator-42 river
-delta revision and the generator-46 cliff landmark (with the generator-44
-floor/roof column model retained for saved worlds). Slice 8 is untouched.
+delta revision, the generator-46 cliff landmark (with the generator-44
+floor/roof column model retained for saved worlds) and the generator-48
+ravine dent-line refinement. Slice 8 is untouched.
 
 - `src/game/world/generation/landforms.{hpp,cpp}` derives landmark owners from
   the canonical region coordinate, the world feature seed and a family salt.
@@ -712,7 +713,8 @@ spans and use the updated distant mesh.
 - `ChunkManager` adds `TerrainTuning::CliffMaxRise` to the slab bound of a
   region whose 3×3 neighbourhood carries the new centre flag, so the tip
   survives culling. Generator-45 worlds no longer apply the old CLIFF
-  `cliffLift`; `RAVINE` keeps its lift outside active cliff cells.
+  `cliffLift`; worlds saved before generator 48 keep the old `RAVINE` lift
+  outside active cliff cells.
 - Automated cases: `terrain_cliff_landmark_ridge` (a 6×6 cell rises gradually,
   has a solid support and a roof cap, and an unflagged control cell stays
   flat), `terrain_cliff_overhang_recess` (point versus chunk columns across an
@@ -737,6 +739,51 @@ spans and use the updated distant mesh.
   manual column with floor 400, roof underside 500, roof top 520 and waterline
   420.
 
+### Ravine landmarks (generator 48)
+
+`WorldMeta::RavineLandmarkVersion` (48) replaces the old RAVINE edge lift with
+a bounded dent line. Worlds saved at 47 keep their raised region border and
+generated chunks; generator 48 ignores that lift and never adds the old
+`RavineDrop` step.
+
+- One six-region cell is a ravine candidate with a 22% deterministic roll. The
+  candidate crosses two to five regions in a single row, along X or Z, in
+  either direction. The centreline curves by up to 26 tiles but stays inside
+  that row, so one captured halo always contains the whole strip.
+- A site is chosen only when its first region is hills, mountains or peak and
+  its last region is plains (preferred) or lower hills at least 24 m below the
+  start. Every member must be continental dry land above sea level, away from
+  the coast, rivers, lakes, deltas, wetlands, oases, dune fields, relief
+  landmarks, volcanoes, permafrost and ice. These checks scan every possible
+  row, direction and length in the cell, so a real upland-to-lowland
+  transition is not missed by a single random layout roll.
+- The chosen layout is stored as a compact selector in the new `Region::ravine`
+  field on every member region, next to `FeatureMask::RAVINE`. The sampler
+  decodes the same selector from any member in its halo; no world-wide owner
+  list is needed. `world_map.dat` `RGNS` v3 appends the selector, and v1/v2
+  still load with no ravine code.
+- The dent is 20 m deep below the *local* ground, so it keeps roughly the same
+  depth while the strip descends from upland into the plains. A cross-section
+  is a flat floor (3–5 tiles half-width), a steep wall band (4–7 tiles) and an
+  untouched rim. Both ends ramp back to grade: the head fades
+  in over 28–44 tiles and the plains mouth out over 48–72 tiles, so the mouth
+  exits cleanly instead of ending in a wall. Low noise breaks up the wall and
+  floor without moving the line.
+- The shape is applied in `TerrainSampler::normalHeightsAt` after volcanoes and
+  the bounded landforms but before hydrology carving. Point samples,
+  `columns()`, terrain LOD, collision and distant silhouette therefore agree.
+  A new world no longer excludes a whole RAVINE region from natural surface
+  ramps; the existing slope rule still keeps ramps off the steep walls.
+- The layout search runs once per six-region cell while the map is generated.
+  Sampling uses two bounded noise lookups only inside a strip and adds no
+  per-voxel field; unflagged worlds pay one version check.
+- Natural fixture: seed `90`, 48×48 regions, generator 48. It flags 13 ravine
+  regions. The first strip is `(19,14)` through `(22,14)`, four regions long.
+- Automated cases: `ravine_candidates_are_bounded_regions`,
+  `terrain_ravine_dent_line_and_grade_exit`,
+  `landform_ravine_natural_seed_probe` and the extended
+  `world_map_roundtrip` selector check.
+
 ### Still manual due to headless environment
 
 A display is unavailable here, so the horizon silhouette, summit detail/LOD
@@ -755,6 +802,11 @@ high tip, that the tip cap overhangs a visible support wall and underside, and
 that trees stand on the walkable crest; stand under the tip and look up, then
 mine the roof over the probe and confirm direct sky returns. The generator-45
 visual check and a side-on screenshot are still unverified.
+
+The ravine visual check is also unverified: on natural seed `90` (48×48) walk
+the strip from `(19,14)` to `(22,14)`, look along it from the high end, and
+confirm the floor stays a narrow line at a similar depth below the rim before
+it rises cleanly to grade at the plains mouth.
 
 ### Timing note
 

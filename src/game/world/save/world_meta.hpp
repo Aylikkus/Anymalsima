@@ -147,7 +147,12 @@ struct WorldMeta : ISerializable {
     static constexpr int CliffArrowVersion = 46;
     // 47 evaluates the soil at a cliff foot against the ground below the lip.
     static constexpr int CliffFootSoilVersion = 47;
-    static constexpr int GeneratorVersion = CliffFootSoilVersion;
+    // 48 turns RAVINE into a bounded landmark: a narrow, gently curved dent
+    // line spanning two to five regions. It starts in upland, keeps a roughly
+    // twenty-metre depth across descending ground, and fades back to grade at
+    // its plains mouth. Worlds saved at 47 keep the former region-edge lift.
+    static constexpr int RavineLandmarkVersion = 48;
+    static constexpr int GeneratorVersion = RavineLandmarkVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

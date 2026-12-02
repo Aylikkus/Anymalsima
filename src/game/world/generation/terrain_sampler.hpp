@@ -57,6 +57,8 @@ inline constexpr double SoilHalfWidth = 32;
 // The high side is pulled toward its regional ceiling over this many tiles;
 // the attached rock roof projects past the canonical edge from generator 44.
 inline constexpr double CliffWidth = 8;
+// Legacy RAVINE edge lift for worlds saved before generator 48. New worlds
+// use landforms::RavineField instead.
 inline constexpr int RavineDrop = 16;
 // Cliff overhang tuning. A site must drop at least MinDrop metres to read as
 // a face; the roof itself stays below MaxOverhangDrop metres so a project
@@ -490,4 +492,5 @@ class TerrainSampler {
     mutable std::unique_ptr<natural_shape::Field> shapeField;
     landforms::VolcanoField volcanoes;
     landforms::LandmarkField landmarks;
+    landforms::RavineField ravines;
 };

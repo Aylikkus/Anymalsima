@@ -312,6 +312,7 @@ set(world_cases
     landform_generated_ramp_shares_cell_with_water
     landform_wet_ground_generates_ramps_with_water
     landform_natural_seed_probe
+    landform_ravine_natural_seed_probe
     landform_cliff_natural_seed_probe
     landform_floodplain_selection_is_rare_and_gentle
     landform_floodplain_joins_adjacent_regions
@@ -643,6 +644,9 @@ set_tests_properties(game.save.cover_codec_versions PROPERTIES
 
 foreach(case terrain_caps_repeatability terrain_shared_edges_corners
              terrain_relief_strength terrain_cliff_segments
+             terrain_ravine_version_gate_drops_legacy_lift
+             ravine_candidates_are_bounded_regions
+             terrain_ravine_dent_line_and_grade_exit
              terrain_cliff_landmark_ridge
              terrain_cliff_arrow_attached
              terrain_cliff_overhang_recess

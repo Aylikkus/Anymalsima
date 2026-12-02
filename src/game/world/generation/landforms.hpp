@@ -88,6 +88,87 @@ class VolcanoField {
     int periodZ_ = 0;
 };
 
+// Ravines are narrow dents, not lifted region edges. One candidate occupies a
+// six-region square; an active strip crosses two to five of its regions in one
+// row, with a gently curved centreline. The path stays inside that row, so a
+// captured halo can recover its owner from any member region. The depth is
+// measured below the local ground, which keeps it constant while the strip
+// descends from upland to a plains mouth.
+inline constexpr int RavineCellRegions = 6;
+inline constexpr double RavineCellChance = .22;
+inline constexpr double RavineDepth = 20.0;
+// A selector packs axis, direction, region count, in-cell offset and row.
+// Codes above the range are inactive. Every member region stores the chosen
+// code, so the sampler recovers the strip from its own halo.
+inline constexpr uint16_t RavineSelectorMax = 1024;
+
+struct RavineStrip {
+    bool active = false;
+    uint64_t key = 0;
+    uint16_t selector = 0;
+    // Axis 0 = X, 1 = Z. The direction is the high-to-low travel direction.
+    int axis = 0;
+    int cellX = 0;
+    int cellZ = 0;
+    int startRegionX = 0;
+    int startRegionZ = 0;
+    int endRegionX = 0;
+    int endRegionZ = 0;
+    int regionCount = 0;
+    double startX = 0;
+    double startZ = 0;
+    double dirX = 1;
+    double dirZ = 0;
+    double length = 0;
+    double curveAmplitude = 0;
+    double curvePhase = 0;
+    double floorHalfWidth = 0;
+    double wallWidth = 0;
+    double rimHalfWidth = 0;
+    double headFade = 0;
+    double mouthFade = 0;
+    uint32_t seed = 0;
+    // True when the canonical region belongs to this strip's one-region row.
+    bool containsRegion(int64_t regionX, int64_t regionZ) const;
+};
+
+// A cell's deterministic ravine candidate. Terrain eligibility is decided by
+// the caller. The cell must fit completely inside the world, like the other
+// clustered landmarks.
+RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
+                                   uint32_t featureSeed, int widthRegions,
+                                   int heightRegions, uint16_t selector);
+// Recover the same candidate from any member region. Returns an inactive strip
+// for regions outside the candidate row.
+RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
+                                 uint32_t featureSeed, int widthRegions,
+                                 int heightRegions, uint16_t selector);
+
+// Shapes the ravine on top of the base landform. The field is built from the
+// flagged member regions in the captured halo, so every member can reconstruct
+// the one owner.
+class RavineField {
+   public:
+    void build(const TerrainNeighborhood& data);
+    bool any() const { return !strips_.empty(); }
+    // True inside the outer rim of a strip.
+    bool inside(double x, double z) const;
+    // Returns the original terrain outside the strip and a dented surface
+    // inside it. The head and mouth fade the depth to zero at grade.
+    double shape(double x, double z, double terrain) const;
+
+   private:
+    struct Hit {
+        const RavineStrip* strip = nullptr;
+        double along = 0;
+        double distance = 0;
+    };
+    bool hit(const RavineStrip& strip, double x, double z, Hit& out) const;
+    std::vector<RavineStrip> strips_;
+    int periodX_ = 0;
+    int periodZ_ = 0;
+};
+
 // Landmark water bodies live above the generated basin and reach IDs and
 // below the runtime edited-body range (0x80000000+). Each flagged region can
 // own a handful of pockets, so an index times four leaves room without

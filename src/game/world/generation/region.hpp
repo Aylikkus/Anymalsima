@@ -53,6 +53,11 @@ struct Region {
     // is not part of one. Terrain generation uses this instead of the
     // region's macro height so every chunk of the province sees one dent.
     int landform_level_m = INT_MIN;
+    // Chosen ravine strip code for every member region, or 0 when none. The
+    // code selects the axis, direction, length, in-cell offset and row; the
+    // remaining geometry comes from the cell seed. It is stored on every
+    // member so a sampler can recover the owner from its own captured halo.
+    uint16_t ravine = 0;
 
     std::vector<WorldEntity> entities;
 
