@@ -97,5 +97,26 @@
             "opacity": 15,
             "natural_growth": true
         }
+    },
+    {
+        "name": "blocks.mangrove_wood",
+        "material": "materials.mangrove_wood",
+        "render_category": "Vegetation",
+        "properties": {
+            "hardness": 3,
+            "flammable": true,
+            "opacity": 15,
+            "natural_growth": true
+        }
+    },
+    {
+        "name": "blocks.ash",
+        "material": "materials.ash",
+        "render_category": "Terrain Soil",
+        "properties": {
+            "hardness": 1,
+            "flammable": false,
+            "opacity": 15
+        }
     }
 ]
