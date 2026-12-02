@@ -399,11 +399,25 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                j1 = int64_t(std::floor(z1 / cellZ));
     // Expected plants per candidate = density * keep (at most 1 by the
     // choice of cell and perCell); large cells of rare species keep more.
-    const double keep = cellX * cellZ / Area / r.perCell;
+    const double keep = cellX * cellZ / Area;
     for (int64_t j = j0; j <= j1; ++j)
         for (int64_t i = i0; i <= i1; ++i) {
             const int64_t wi = axis.wrap(i);
-            for (int k = 0; k < r.perCell; ++k) {
+            // One local vegetation modifier per cell, so a dense stand gets
+            // extra candidate opportunities when its probability saturates.
+            const auto flags = in.terrain
+                                   ? in.terrain->vegetationAt(
+                                         int64_t(std::floor((i + .5) * cellX)),
+                                         int64_t(std::floor((j + .5) * cellZ)))
+                                   : vegetation::Weights{};
+            const double vegetation = vegetation::floraFactor(flags, r.large);
+            const int slots =
+                vegetation > 1
+                    ? std::max(r.perCell,
+                               int(std::ceil(r.perCell * vegetation)))
+                    : r.perCell;
+            const double chanceScale = vegetation / slots;
+            for (int k = 0; k < slots; ++k) {
                 const uint32_t base = r.persistentSites && in.clusterSeed
                                           ? in.clusterSeed
                                           : in.seed;
@@ -415,7 +429,7 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                 if (x < x0 || x >= x1 || z < z0 || z >= z1) continue;
                 const double density =
                     r.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
-                double chance = std::min(1.0, density * keep);
+                double chance = std::min(1.0, density * keep * chanceScale);
                 if (in.terrain)
                     chance *= 1.0 - in.terrain->iceGraveWeight(x, z);
                 chance *= floraClusterMask(
@@ -604,12 +618,17 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
     if (!e.soil && !r.allowRock) return false;
     if (e.submerged && !r.underwater && !r.water.required) return false;
     if (r.water.required) {
-        if (!e.submerged || e.frozen) return false;
+        if (e.frozen) return false;
+        // A depth band starting at zero admits a wet coastal margin as well
+        // as shallow water (the mangrove); bands that start at one keep the
+        // old strict-submersion rule (coral).
+        if (!e.submerged && r.water.depth_tiles.min > 0) return false;
+        if (!e.submerged && r.water.kind != FloraWaterKind::Any) return false;
         if (r.water.kind == FloraWaterKind::Sea && !e.sea) return false;
         if (r.water.kind == FloraWaterKind::Freshwater && e.sea) return false;
         if (!r.water.depth_tiles.contains(float(e.waterDepth))) return false;
         // The whole colony must stay below the actual waterline.
-        if (e.waterDepth < r.heightTiles) return false;
+        if (e.submerged && e.waterDepth < r.heightTiles) return false;
     }
     if (e.slope > r.maxSlope) return false;
     if (r.coverForbidden.test(e.cover)) return false;

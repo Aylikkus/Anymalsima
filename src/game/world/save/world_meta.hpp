@@ -152,7 +152,17 @@ struct WorldMeta : ISerializable {
     // twenty-metre depth across descending ground, and fades back to grade at
     // its plains mouth. Worlds saved at 47 keep the former region-edge lift.
     static constexpr int RavineLandmarkVersion = 48;
-    static constexpr int GeneratorVersion = RavineLandmarkVersion;
+    // 49 applies the four density flags as local vegetation modifiers:
+    // dense forest raises quality toward 100, clearing caps it at 50, dead
+    // cores collapse it to zero with sparse survivors, and burned areas keep
+    // their quality while sparse ash patches replace the surface. It also
+    // adds the coastal mangrove tree. Older saves keep their generated
+    // cover, candidates, growth and surface.
+    static constexpr int VegetationFlagsVersion = 49;
+    // 50 rolls for rare burned regions and square dead zones on vegetated
+    // land. Existing worlds retain the feature flags in their saved maps.
+    static constexpr int RareVegetationFeaturesVersion = 50;
+    static constexpr int GeneratorVersion = RareVegetationFeaturesVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

@@ -8,7 +8,9 @@
 #include "items/rock.hpp"
 #include "items/soil.hpp"
 #include "world/generation/ground_cover_generator.hpp"
+#include "world/generation/vegetation_flags.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 namespace {
@@ -71,6 +73,10 @@ TreeSpeciesTable::TreeSpeciesTable(const IAssets& assets) : siteTable(assets) {
         floraPlacementRule(tree.placement, assets, r.site);
         r.site.id = tree.id;
         r.site.seed = r.seed;
+        // The coastal mangrove is the first tree with its own water habitat;
+        // worlds before the vegetation-flag baseline keep their old trees.
+        if (r.site.water.required)
+            r.site.minimumGeneratorVersion = WorldMeta::VegetationFlagsVersion;
         // One candidate per cell, at most one tree per spacing.
         const double perTree = Area / std::max(1e-9f, r.site.density.max);
         r.cell = std::max({1, int(std::lround(std::sqrt(perTree))),
@@ -267,12 +273,19 @@ const RegionGenerator::Env& RegionGenerator::env(int64_t x, int64_t z) {
         try {
             const auto t = sampler.sample(cx, z);
             const auto soil = sampler.soil(cx, z, t);
+            const auto water = sampler.water(cx, z, t.surface_y);
             e.surfaceY = t.surface_y;
-            e.site.submerged = sampler.water(cx, z, t.surface_y).wet();
             e.slope = t.slope;
             e.shape = sampler.surfaceShape(cx, z);
             e.site.surfaceY = t.surface_y;
             e.site.slope = t.slope;
+            e.site.submerged = water.wet();
+            e.site.sea = water.wet() && !water.reach &&
+                         water.body <= GeneratedHydrology::Sea;
+            e.site.frozen =
+                water.wet() && sampler.featureIceDepth(cx, z, e.site.sea) > 0;
+            e.site.waterDepth =
+                water.wet() ? std::max(0, water.depth(t.surface_y)) : 0;
             e.site.cover = soil.cover;
             e.site.coverDensity = soil.coverDensity;
             if (soil.count > 0) {
@@ -298,12 +311,14 @@ const RegionGenerator::Env& RegionGenerator::env(int64_t x, int64_t z) {
 bool RegionGenerator::level(const TreeSpeciesRule& r, double x, double z,
                             int& anchorY) {
     const auto& p = r.species;
+    const bool aquatic = r.site.water.required || r.site.underwater;
     const double radius = std::min(12.0, double(p.size.trunk_radius_m.max) *
                                              (1 + p.form_params.root_flare)) +
                           0.5;
     const int64_t cx = int64_t(std::floor(x)), cz = int64_t(std::floor(z));
     const auto& centre = env(cx, cz);
     if (!centre.valid || centre.shape.code()) return false;
+    if (centre.site.submerged && !aquatic) return false;
     // Tree roots need solid substrate. The cantilevered cliff cap is a thin
     // roof over open air, so ordinary trees stay on its solid first half.
     if (sampler.cliff(cx, cz).present) return false;
@@ -314,8 +329,9 @@ bool RegionGenerator::level(const TreeSpeciesRule& r, double x, double z,
         const int64_t nz = int64_t(std::floor(z + std::sin(a) * radius));
         const auto& e = env(nx, nz);
         // Trees need full cube landings; natural ramps and the thin cliff
-        // cap stay clear of roots.
-        if (!e.valid || e.site.submerged || e.shape.code() ||
+        // cap stay clear of roots. A mangrove may stand in shallow water,
+        // but its dry-tree neighbours keep the old rule.
+        if (!e.valid || (e.site.submerged && !aquatic) || e.shape.code() ||
             sampler.cliff(nx, nz).present)
             return false;
         low = std::min(low, e.surfaceY);
@@ -355,16 +371,24 @@ void RegionGenerator::candidates(const TreeSpeciesRule& r, double ax0,
             if (x < ax0 || x >= ax1 || z < az0 || z >= az1) continue;
             const double density =
                 r.site.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
-            double chance = std::min(1.0, density * keep);
+            const auto flags = in.terrain->vegetationAt(int64_t(std::floor(x)),
+                                                        int64_t(std::floor(z)));
+            const double densityScale = vegetation::treeFactor(flags);
+            double chance = std::min(1.0, density * keep * densityScale);
             chance *= 1.0 - in.terrain->iceGraveWeight(x, z);
             chance *= floraClusterMask(r.site, in.seed, x, z, period);
             if (SoilGenerator::unit(wi, j, s ^ 0x44u) >= chance) continue;
+            // Dense forest is often already at saturated placement
+            // probability; tighten spacing deliberately so its extra trees
+            // actually appear instead of being lost to the 1.0 cap.
+            double spacing = r.species.spacing_m.sample(
+                SoilGenerator::unit(wi, j, s ^ 0x55u));
+            if (densityScale > 1) spacing /= std::sqrt(densityScale);
             Candidate c{&r,
                         std::floor(x) + 0.5,
                         std::floor(z) + 0.5,
                         0,
-                        r.species.spacing_m.sample(
-                            SoilGenerator::unit(wi, j, s ^ 0x55u)),
+                        spacing,
                         SoilGenerator::unit(wi, j, s ^ 0x66u),
                         hash32(SoilGenerator::unit(wi, j, s ^ 0x77u)),
                         (uint64_t(r.id) << 56) |

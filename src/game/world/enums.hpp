@@ -27,9 +27,8 @@ enum class FeatureMask {
     SALT_FLATS = 1 << 21,
     BADLANDS = 1 << 22,
     BEACH = 1 << 23,
-    ROCKY_SHORE = 1 << 24,
-    CORAL_REEF = 1 << 25,
-    ICE_GRAVE = 1 << 26
+    CORAL_REEF = 1 << 24,
+    ICE_GRAVE = 1 << 25
 };
 
 // Overload the OR operator so we can combine flags

@@ -33,13 +33,13 @@ constexpr double FloodplainCrossSectionLimit = 3.0;
 // Plateaus and craters are rare broad landmarks. Their footprint may
 // span a 3x3 region square, so a site is rejected when any region in that
 // square carries a river.
-constexpr double PlateauChance = .015;
-constexpr double CraterChance = .006;
+constexpr double PlateauChance = .005;
+constexpr double CraterChance = .001;
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
 // region border. A cell may be empty; the selected ridge fades before its
 // edges. The old normalized 0.25 height test (roughly 400 m) almost never
 // passed.
-constexpr double CliffCellChance = .05;
+constexpr double CliffCellChance = .010;
 constexpr uint32_t CliffSalt = 0x434c4946u;  // "CLIF"
 // One ravine strip is chosen per active six-region cell from the layouts that
 // actually start in upland and end lower. This salt picks among valid layouts.
@@ -49,6 +49,10 @@ constexpr uint32_t RavineSelectSalt = 0x52415653u;  // "RAVS"
 // oases read as landmarks rather than scattered ponds.
 constexpr double OasisChance = .02;
 constexpr uint32_t OasisSalt = 0x4f415349u;  // "OASI"
+constexpr double BurnedAreaChance = .005;
+constexpr double DeadZoneChance = .005;
+constexpr uint32_t BurnedAreaSalt = 0x4255524eu;    // "BURN"
+constexpr uint32_t DeadZoneSalt = 0x44454144u;      // "DEAD"
 
 Vec2i flowDelta(RiverFlowDirection flow) {
     switch (flow) {
@@ -1335,11 +1339,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.addFeature(FeatureMask::BEACH);
             }
 
-            // --- ROCKY SHORE ---
-            if (r.land == LandType::HILLS && r.water_distance == 1) {
-                r.addFeature(FeatureMask::ROCKY_SHORE);
-            }
-
             // --- FLOODPLAIN ---
             // Only a fraction of gentle lowland reaches get a floodplain, and
             // never one whose neighbours rise or fall steeply: the widened
@@ -1493,12 +1492,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.addFeature(FeatureMask::CLEARING);
             }
 
-            // --- BURNED AREA ---
-            if (r.temperature_c > 30 && r.humidity < 0.3f &&
-                r.vegetation != VegetationType::NONE && n > 0.7f) {
-                r.addFeature(FeatureMask::BURNED_AREA);
-            }
-
             // --- CORAL REEF ---
             // The reef flag describes warm water shelves. Final sea
             // connectivity, temperature and depth are still decided per
@@ -1512,13 +1505,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // Selected after this pass; see below.
 
             // --- FOREST DENSITY ---
-            if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f) {
+            if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f && !r.hasFeature(FeatureMask::CLEARING)) {
                 r.addFeature(FeatureMask::DENSE_FOREST);
-            }
-
-            // --- DEAD ZONE ---
-            if (r.temperature_c > 40 && r.humidity < 0.1f) {
-                r.addFeature(FeatureMask::DEAD_ZONE);
             }
 
             // OASIS, SWAMP, MARSH
@@ -1600,6 +1588,28 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         }
     });
     if (shouldCancel()) return;
+
+    const uint32_t vegetationSeed = settings.feature_seed;
+    for (int z = 0; z < h; ++z) {
+        if (shouldCancel()) return;
+        for (int x = 0; x < w; ++x) {
+            Region &anchor = world.regions[idx(x, z)];
+            if (anchor.vegetation == VegetationType::NONE) continue;
+
+            if (featureRoll(x, z, vegetationSeed, BurnedAreaSalt) <
+                BurnedAreaChance)
+            {
+                anchor.addFeature(FeatureMask::BURNED_AREA);
+                anchor.removeFeature(FeatureMask::DENSE_FOREST);
+            }
+            if (featureRoll(x, z, vegetationSeed, DeadZoneSalt) <
+                DeadZoneChance)
+            {
+                anchor.addFeature(FeatureMask::DEAD_ZONE);
+                anchor.removeFeature(FeatureMask::DENSE_FOREST);
+            }
+        }
+    }
 
     // Ravines are bounded dent lines, not lifted region edges. One candidate
     // occupies a six-region cell and crosses two to five of its regions in a

@@ -695,14 +695,6 @@
                 "weight": 0.3
             },
             {
-                "required_features": [
-                    "Rocky Shore"
-                ],
-                "allow_underwater": true,
-                "priority": 20,
-                "weight": 4
-            },
-            {
                 "allowed_land": [
                     "Shore",
                     "Water"

@@ -128,5 +128,10 @@
         "name": "materials.peat",
         "texture_albedo": "blocks.soils.peat",
         "texture_normal": "blocks.soils.peat_normal"
+    },
+    {
+        "name": "materials.ash",
+        "texture_albedo": "blocks.soils.ash",
+        "texture_normal": "blocks.soils.ash_normal"
     }
 ]

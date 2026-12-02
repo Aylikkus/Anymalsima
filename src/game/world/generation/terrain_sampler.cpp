@@ -82,6 +82,7 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
         namedBlock(assets, landforms::SaltCrustBlockName);
     target.permafrost_block_id =
         namedBlock(assets, landforms::PermafrostBlockName);
+    target.ash_block_id = namedBlock(assets, vegetation::AshBlockName);
     target.soil =
         SoilGenerator::select(r, assets, world.genSettings.feature_seed);
     if (!target.soil.soil_id) return target;
@@ -643,9 +644,25 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
         ceiling = landmark;
     const double original =
         std::clamp(shaped, 0.0, std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
-    const double ground = data.hydrology && !withoutLandforms
-                              ? data.hydrology->carve(int(x), int(z), original)
-                              : original;
+    double ground = data.hydrology && !withoutLandforms
+                        ? data.hydrology->carve(int(x), int(z), original)
+                        : original;
+    // Sparse ash piles inside a burned area raise the ground by one block.
+    // Keeping the bump in the height field makes chunks, the distant LOD,
+    // collision and edit baselines agree on where the ash sits.
+    if (!withoutLandforms && ground > SEA_LEVEL_Y + 1 &&
+        data.generatorVersion >= WorldMeta::VegetationFlagsVersion) {
+        const int64_t az =
+            data.wrapsZ() && data.periodZ() > 0
+                ? WorldWrap::mod(int64_t(std::floor(z)), data.periodZ())
+                : int64_t(std::floor(z));
+        const auto flags = data.vegetationAt(int64_t(std::floor(x)), az);
+        if (vegetation::ashBumpAt(flags, x, double(az), data.worldSeed,
+                                  data.periodX(),
+                                  data.wrapsZ() ? data.periodZ() : 0))
+            ground = std::min(ground + 1,
+                              std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
+    }
     return {ground, original, ground};
 }
 
@@ -1442,9 +1459,17 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     auto profile = selected->soil;
     if ((submerged || source.vegetation == VegetationType::NONE) && !oasisBank)
         profile.topsoil_block_id = 0;
-    auto cover = SoilGenerator::sample(profile, source, x, z, data.periodX(),
-                                       data.wrapsZ() ? data.periodZ() : 0,
-                                       wetlandEdge, wetlandCut);
+    const auto flags = data.vegetationAt(x, z);
+    const bool ash =
+        !submerged && !landmark.salt && !floorColumn &&
+        selected->ash_block_id &&
+        data.generatorVersion >= WorldMeta::VegetationFlagsVersion &&
+        vegetation::ashAt(flags, double(x), double(z), data.worldSeed,
+                          data.periodX(), data.wrapsZ() ? data.periodZ() : 0);
+    auto cover =
+        SoilGenerator::sample(profile, source, x, z, data.periodX(),
+                              data.wrapsZ() ? data.periodZ() : 0,
+                              wetlandEdge || ash, ash ? 1 : wetlandCut);
     // River cuts can create abrupt one-block steps on otherwise gentle land.
     double slope = riverSediment
                        ? std::min(terrain.slope, terrain.originalSlope)
@@ -1473,6 +1498,10 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         1 -
         smooth((slope - TerrainTuning::SoilSlopeStart) /
                (TerrainTuning::SoilSlopeEnd - TerrainTuning::SoilSlopeStart));
+    // One-block ash piles must not strip the burned ground bare. Ignore a
+    // one-block step in a burned area when computing soil retention; the
+    // bump still contributes to slope for ramps and collision elsewhere.
+    if (ash || (flags.burned > .45f && slope <= 1.0 + 1e-6)) retention = 1.0;
     // Real stratovolcano foot slopes carry forest even on fairly steep
     // ground. Keep the regional soil on the lower apron instead of stripping
     // it at the generic terrain slope limit.
@@ -1493,6 +1522,13 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         layer.thickness_m =
             std::min(layer.thickness_m, depth - layer.depth_from_surface_m);
         if (layer.thickness_m > 0) result.layers[result.count++] = layer;
+    }
+    // Sparse ash patches replace the exposed topsoil in a burned area. The
+    // layer below stays ordinary soil, and the quality field is untouched:
+    // ash is a surface change here, not a fertility change.
+    if (ash && result.count > 0 && result.layers[0].topsoil) {
+        result.layers[0].block_id = selected->ash_block_id;
+        result.layers[0].topsoil = false;
     }
     // A salt crust replaces the exposed top layer; frozen ground replaces
     // the substrate below the thin active surface layer. Both are material
@@ -1535,7 +1571,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                     : float(GroundCoverGenerator::density(
                           selected->cover, x, z, coverSlope, data.periodX(),
                           data.wrapsZ() ? data.periodZ() : 0));
-            result.coverDensity = uint8_t(std::lround(density * (1.f - grave)));
+            const float coverScale = float(vegetation::coverFactor(flags));
+            result.coverDensity = uint8_t(std::clamp(
+                int(std::lround(density * (1.f - grave) * coverScale)), 0, 15));
             if (!result.coverDensity) result.cover = 0;
         }
     }

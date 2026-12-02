@@ -38,6 +38,8 @@
     "blocks.landforms.permafrost_normal": "assets/materials/blocks/landforms/permafrost_normal.png",
     "blocks.landforms.salt": "assets/materials/blocks/landforms/salt.png",
     "blocks.landforms.salt_normal": "assets/materials/blocks/landforms/salt_normal.png",
+    "blocks.soils.ash": "assets/materials/blocks/soils/ash.png",
+    "blocks.soils.ash_normal": "assets/materials/blocks/soils/ash_normal.png",
     "blocks.soils.clay": "assets/materials/blocks/soils/clay.png",
     "blocks.soils.clay_loam": "assets/materials/blocks/soils/clay_loam.png",
     "blocks.soils.clay_loam_normal": "assets/materials/blocks/soils/clay_loam_normal.png",
@@ -144,6 +146,8 @@
     "blocks.wood.elder_bark_normal": "assets/materials/blocks/wood/elder_bark_normal.png",
     "blocks.wood.elder_inner_wood": "assets/materials/blocks/wood/elder_inner_wood.png",
     "blocks.wood.inner_wood_normal": "assets/materials/blocks/wood/inner_wood_normal.png",
+    "blocks.wood.mangrove_bark": "assets/materials/blocks/wood/mangrove_bark.png",
+    "blocks.wood.mangrove_bark_normal": "assets/materials/blocks/wood/mangrove_bark_normal.png",
     "blocks.wood.oak_bark": "assets/materials/blocks/wood/oak_bark.png",
     "blocks.wood.oak_bark_normal": "assets/materials/blocks/wood/oak_bark_normal.png",
     "blocks.wood.palm_bark": "assets/materials/blocks/wood/palm_bark.png",
@@ -174,6 +178,8 @@
     "foliage.frond_normal": "assets/materials/foliage/frond_normal.png",
     "foliage.leaf_broad": "assets/materials/foliage/leaf_broad.png",
     "foliage.leaf_broad_normal": "assets/materials/foliage/leaf_broad_normal.png",
+    "foliage.mangrove_leaf": "assets/materials/foliage/mangrove_leaf.png",
+    "foliage.mangrove_leaf_normal": "assets/materials/foliage/mangrove_leaf_normal.png",
     "foliage.needles": "assets/materials/foliage/needles.png",
     "foliage.needles_normal": "assets/materials/foliage/needles_normal.png",
     "foliage.palm_frond": "assets/materials/foliage/palm_frond.png",
@@ -248,7 +254,8 @@
         "assets/data/blocks/test_light.json",
         "assets/data/blocks/trees.json",
         "assets/data/blocks/timber.json",
-        "assets/data/blocks/weather.json"
+        "assets/data/blocks/weather.json",
+        "assets/data/blocks/vegetation_v2.json"
       ]
     },
     {

@@ -456,9 +456,15 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
                             double roll, double germination,
                             std::unordered_map<ChunkCoord, FloraLayer>& changed,
                             bool& skyPending) {
-    // Cheapest test first: most seeds fail on their own.
+    // Cheapest test first: most seeds fail on their own. The local density
+    // flag scales germination, so a dead core never fills again while a
+    // clearing still accepts grasses and low plants.
     if (roll >= germination) return false;
     if (world.regions.empty() || world.width <= 0) return false;
+    const auto flags =
+        world.vegetationAt(int64_t(std::floor(x)), int64_t(std::floor(z)));
+    germination *= vegetation::floraFactor(flags, rule.large);
+    if (germination <= 0 || roll >= germination) return false;
     const auto wrap = chunks.wrap();
     // Large plants take the footprint around the point, like generation.
     int64_t minX = int64_t(std::floor(x)), minZ = int64_t(std::floor(z));
@@ -756,9 +762,15 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                             chunks.coverProfileAt(worldX, worldZ, soilId);
                         if (!profile.cover_id) continue;
                         cover = profile.cover_id;
-                        target = GroundCoverGenerator::densityFromQuality(
-                            profile, chunks.soilQualityAt(worldX, worldZ),
-                            column.slope);
+                        target = std::clamp(
+                            int(std::lround(
+                                GroundCoverGenerator::densityFromQuality(
+                                    profile,
+                                    chunks.soilQualityAt(worldX, worldZ),
+                                    column.slope) *
+                                vegetation::coverFactor(
+                                    world.vegetationAt(worldX, worldZ)))),
+                            0, 15);
                     } else if (!cover || !target) {
                         continue;
                     }

@@ -180,5 +180,42 @@
             "priority": 100
         },
         "cut": { "stump_resprouts": true, "resprout_days": [200, 400], "fell": "settle" }
+    },
+    {
+        "name": "trees.mangrove",
+        "form": "mangrove",
+        "size": { "height_m": [6, 13], "trunk_radius_m": [0.5, 0.9],
+                  "crown_radius_m": [4, 7] },
+        "growth": { "maturity_days": [250, 420],
+                    "lifespan_days": [20000, 40000], "curve": 1.6 },
+        "form_params": { "branch_spacing_m": [2, 3.5],
+                         "branch_angle_deg": [35, 60],
+                         "branches_per_node": [5, 8],
+                         "crown_base": [0.22, 0.38],
+                         "lean_deg": [2, 8], "droop": 0.1, "taper": 0.55,
+                         "gnarl": 0.25, "root_flare": 0.4,
+                         "branch_orders": 2 },
+        "wood": { "block": "blocks.mangrove_wood",
+                  "bark": "foliage.bark_mangrove" },
+        "roots": { "depth_m": 5, "reach_m": 9, "branches": 6 },
+        "foliage": { "type": "leaf_clump",
+                     "material": "foliage.mangrove_leaf",
+                     "clump_size_m": [1.5, 2.6], "density": 1.6 },
+        "placement": {
+            "soils": { "fertility": [0.05, 1], "water_retention": [0.1, 1] },
+            "climate": [ { "allowed_land": ["Shore", "Plains", "Water"],
+                           "allowed_biomes": ["Subtropical", "Tropical", "Scorching"],
+                           "temperature_range_c": [18, 45],
+                           "humidity_range": [0.65, 1.0],
+                           "allow_underwater": true } ],
+            "max_slope": 0.9,
+            "water": { "required": true, "kind": "any",
+                       "depth_tiles": [0, 3] },
+            "density_per_100m2": [0.25, 0.7],
+            "cluster": { "scale_m": 40, "threshold": 0.35 },
+            "spacing_m": [4, 7],
+            "priority": 12
+        },
+        "cut": { "stump_resprouts": true, "resprout_days": [30, 60] }
     }
 ]

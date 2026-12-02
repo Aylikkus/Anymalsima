@@ -53,6 +53,7 @@ struct TreeSegment {
         CutEnd = 4,     // its end is a cut: the wood stops flat at it
         RootPlate = 8,  // flattened layers beneath the flared trunk
         RootCollar = 16,  // basal trunk sampled where uphill terrain buries it
+        StiltRoot = 32,   // arching mangrove root: keep it above the ground
     };
     TreeVec a, b;          // metres from the anchor point
     float r0 = 0, r1 = 0;  // full-grown radius at a and b

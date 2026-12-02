@@ -26,6 +26,10 @@ change its life policy.
 Use one lifecycle rule for growth age, foliage withering, billboards, cutting
 and support loss. The current lifespan clamp, root-cut death flag and
 last-support removal are distinct code paths. Test all of them for elders.
+When forest renewal adds recruitment and epoch regeneration, evaluate
+`vegetation::treeFactor` at the candidate site: dead cores must remain bare,
+burned areas stay sparse, clearings stay open and dense stands keep their
+extra opportunities. The generated baseline already uses that rule.
 Leave the resulting player cuts and excavations in place. The absence of an
 automatic death event keeps even very large trees outside the decay queue.
 

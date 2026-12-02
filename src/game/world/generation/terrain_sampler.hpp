@@ -13,6 +13,7 @@
 #include "world/generation/natural_shape.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/soil_quality.hpp"
+#include "world/generation/vegetation_flags.hpp"
 #include "world/hydrology/water_surface.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/world.hpp"
@@ -127,6 +128,7 @@ struct TerrainRegion {
     uint8_t volcanic_vent_block_id = 0;
     uint8_t salt_crust_block_id = 0;
     uint8_t permafrost_block_id = 0;
+    uint8_t ash_block_id = 0;
 };
 
 // A two-region halo is sufficient for sampling the adjacent column's surface,
@@ -189,8 +191,36 @@ struct TerrainNeighborhood {
     bool cliffLandmarks() const {
         return generatorVersion >= WorldMeta::CliffLandmarkVersion;
     }
-    // Pure 0-100 baseline for a column. Canonical X and (wrapped or clamped)
-    // Z keep unloaded, rock and air columns on the same field.
+    // Local density-flag strengths at a canonical column.
+    vegetation::Weights vegetationAt(int64_t x, int64_t z) const {
+        if (generatorVersion < WorldMeta::VegetationFlagsVersion) return {};
+        const int px = periodX();
+        const int pz = wrapsZ() ? periodZ() : 0;
+        const int64_t wx = px > 0 ? WorldWrap::mod(x, px) : x;
+        int64_t wz = z;
+        if (pz > 0) {
+            wz = WorldWrap::mod(z, pz);
+        } else if (height > 0) {
+            wz = std::clamp<int64_t>(
+                z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
+        }
+        const auto regionAt = [this](int rx, int rz) -> const Region& {
+            // Keep the lookup inside the captured 5x5 halo even when a
+            // caller samples a region at its outer edge.
+            int64_t dx = width > 0 ? WorldWrap::delta(rx, center.x, width)
+                                   : int64_t(rx) - center.x;
+            int64_t dz = wrapsZ()
+                             ? WorldWrap::delta(rz, center.y, height)
+                             : std::clamp<int64_t>(rz, 0, height - 1) -
+                                   center.y;
+            dx = std::clamp<int64_t>(dx, -2, 2);
+            dz = std::clamp<int64_t>(dz, -2, 2);
+            return at(int64_t(center.x) + dx, int64_t(center.y) + dz).region;
+        };
+        return vegetation::weightsAt(regionAt, double(wx), double(wz), px, pz,
+                                     worldSeed, generatorVersion);
+    }
+    // Effective 0-100 quality: the baseline field with local flag rules.
     int soilQuality(int64_t x, int64_t z) const {
         const int px = periodX();
         const int pz = wrapsZ() ? periodZ() : 0;
@@ -202,8 +232,11 @@ struct TerrainNeighborhood {
             wz = std::clamp<int64_t>(
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
-        return soil_quality::baseline(worldSeed, generatorVersion, wx, wz, px,
-                                      pz);
+        const int base =
+            soil_quality::baseline(worldSeed, generatorVersion, wx, wz, px, pz);
+        if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
+        return vegetation::applyQuality(base, vegetationAt(x, z), double(wx),
+                                        double(wz), worldSeed, px, pz);
     }
     double growthRate(int64_t x, int64_t z) const {
         return soil_quality::growthRate(soilQuality(x, z));

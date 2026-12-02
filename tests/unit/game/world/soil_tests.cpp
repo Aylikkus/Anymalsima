@@ -272,7 +272,7 @@ TEST(soil_runtime_content) {
     validateSoilReferences(assets);
     EQUAL(assets.getStorage<Soil>().items.size(), 14u, "profiles");
     EQUAL(assets.getStorage<Block>().items.size(), 26u, "blocks");
-    EQUAL(assets.getStorage<Material>().items.size(), 26u, "materials");
+    EQUAL(assets.getStorage<Material>().items.size(), 27u, "materials");
 }
 
 TEST(soil_streaming_profile) {

@@ -109,13 +109,14 @@ Resolve overlap locally: dead core takes precedence, then burned scarcity, then 
 - Record each feature's seed, coordinates, generator version and one observation from a natural world. Use repeatable fixtures for rare combinations. Capture the volcano and cliff both near and far, a submerged reef, and an oasis/wetland at bank height. Record unverified visual checks if a display is unavailable. Compare feature-heavy and unflagged timing against the starting baseline using the existing terrain/LOD, tree and flora benchmarks. Profile any regression before widening halos or adding a per-voxel field.
 - Close v1 once every named feature has a visible or excavatable result, streaming and saved edits agree with unloaded queries, and quality passes the persistence, distribution and growth checks. Future crop and fertilizer implementations should be able to call the quality API without changing terrain generation.
 
-## Progress: slices 1–7 (volcano, quality, reefs, wetlands, landforms, cliffs)
+## Progress: slices 1–8 (volcano, quality, reefs, wetlands, landforms, cliffs, vegetation)
 
-Status: slices 1–7 are implemented, including generated water in partial
+Status: slices 1–8 are implemented, including generated water in partial
 surface ramps, the generator-36 wetland/salt revision, the generator-42 river
 delta revision, the generator-46 cliff landmark (with the generator-44
-floor/roof column model retained for saved worlds) and the generator-48
-ravine dent-line refinement. Slice 8 is untouched.
+floor/roof column model retained for saved worlds), the generator-48
+ravine dent-line refinement and generator 49's vegetation flags and
+mangrove.
 
 - `src/game/world/generation/landforms.{hpp,cpp}` derives landmark owners from
   the canonical region coordinate, the world feature seed and a family salt.
@@ -784,6 +785,73 @@ generated chunks; generator 48 ignores that lift and never adds the old
   `landform_ravine_natural_seed_probe` and the extended
   `world_map_roundtrip` selector check.
 
+### Slice 8: vegetation flags and mangroves (generator 49)
+
+`WorldMeta::VegetationFlagsVersion` (49) is the gate for the four density
+flags and the coastal mangrove. Worlds saved at 48 keep their generated
+cover, plant/tree candidates, growth and surface.
+
+- Generator 50 gives each region with vegetation an independent 0.1% roll
+  for a burned area and for a dead-zone start. Dead zones form 1×1 to 3×3
+  squares of regions, wrapping across map seams. A square shrinks to fit
+  vegetated land and keep a one-region gap from other dead zones. A start
+  is skipped when even a 1×1 square cannot fit. Saved maps keep their flags.
+- `world/generation/vegetation_flags.hpp` turns `DENSE_FOREST`, `CLEARING`,
+  `BURNED_AREA` and `DEAD_ZONE` into continuous local weights. A flag is
+  still a region label, but its signed distance to the flagged set uses the
+  nearest wrapped image of the surrounding 3×3 regions, a 34–46-tile border
+  blend and a noise-warped edge. This is the same "one local modifier per
+  candidate site" rule for generated trees, ground cover, flora, germination,
+  background regrowth and effective soil quality.
+- `World::vegetationAt` and `TerrainNeighborhood::vegetationAt` are the
+  shared lookups. The effective column quality is the baseline field with:
+  dense forest raising it toward 100 (75 minimum); clearing capping it at 50;
+  a dead core collapsing almost every column to 0 with sparse high-frequency
+  survivors and a perimeter fade. Burned areas keep their natural quality:
+  ash is a surface change, not a fertility change.
+- Density modifiers are local and strongest by precedence: dead core, then
+  burned scarcity, then clearing restrictions, then dense forest. Dense
+  forest raises tree density and deliberately tightens spacing when the
+  candidate probability is already saturated. Clearing keeps grass and low
+  plants but strongly suppresses trees and woody flora. Burned areas keep
+  trees and foliage permanently sparse. Dead cores establish no ordinary
+  trees, understory or grass, while the stored quality baseline survives
+  underneath the suppressed cover.
+- Burned ground gets sparse ash patches (`blocks.ash`, a new data file
+  appended to the block manifest so existing ids stay put). Ash replaces the
+  exposed topsoil block; a subset of ash patches raises the ground by one
+  block. The bump is part of `heightsAt`, so chunks, distant LOD, collision
+  and generated edit baselines agree. Ash patches force a minimum one-metre
+  soil layer so their own one-block relief does not strip the burned ground
+  to rock.
+- `trees.mangrove` uses a new `mangrove` form: a low broadleaf crown on the
+  shared decurrent skeleton plus arching stilt roots that reach the bed. It
+  places on warm, humid coastal margins and shallow water (depth 0–3 tiles,
+  salt or fresh), with `water.required` and `allow_underwater` placement.
+  The tree anchor is the bed, water stays in the cells around the roots and
+  ordinary dry-tree rules are unchanged. The species is gated to generator
+  49, so older worlds do not grow mangroves in recreated chunks.
+- New assets: `foliage.mangrove_leaf`, `foliage.bark_mangrove`,
+  `materials.mangrove_wood`, `blocks.mangrove_wood` and `materials.ash`.
+  Their textures were generated once with a temporary Python script
+  (`mangrove_leaf*`, `mangrove_bark*`, `ash*`); the maintainer can replace
+  the images without touching definitions.
+- Automated cases: `vegetation_flags_quality_cap_floor_and_dead_core`,
+  `vegetation_flags_mangrove_water_habitat_and_roots`,
+  `vegetation_flags_burned_area_places_sparse_ash_and_bumps`,
+  `vegetation_flags_change_tree_candidate_counts` and
+  `vegetation_flags_natural_seed_mangrove`. The natural fixture is seed `90`
+  on a 24×24 map: it flags one mangrove region, `(7,12)`, which generates
+  27 mangrove trees. That region is hot and humid (`40.8 °C`, humidity
+  `0.78`) and is classed as Scorching, so the species accepts Scorching as
+  well as Tropical and Subtropical coasts.
+- Still to be done when the corresponding systems land: tree regeneration
+  and recruitment must call `vegetation::treeFactor` at the candidate site;
+  flora spread/germination already does. Canopy shade must keep the dense
+  forest's extra understory in suitable gaps and must not re-enable plants
+  in dead cores. The current code deliberately leaves both hooks visible
+  rather than inventing a second density rule.
+
 ### Still manual due to headless environment
 
 A display is unavailable here, so the horizon silhouette, summit detail/LOD
@@ -807,6 +875,16 @@ The ravine visual check is also unverified: on natural seed `90` (48×48) walk
 the strip from `(19,14)` to `(22,14)`, look along it from the high end, and
 confirm the floor stays a narrow line at a similar depth below the rim before
 it rises cleanly to grade at the plains mouth.
+
+The generator-49 vegetation visuals are unverified headlessly. On a new
+world, walk through a dense stand, a clearing, a burned patch and a dead
+core; confirm the dense understory is visibly thicker, the clearing stays
+open to grass, ash patches replace the burned topsoil with occasional
+one-block piles, and the dead core is bare while its perimeter thins out.
+At a warm coast or river mouth, check a mangrove from the bank and from
+shallow water: the low crown should sit above the waterline, the stilt roots
+should meet the bed, and the water should remain around them. Replace the
+temporary mangrove and ash textures with the maintainer's art when ready.
 
 ### Timing note
 

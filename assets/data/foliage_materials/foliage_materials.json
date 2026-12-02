@@ -261,5 +261,25 @@
         "hue_jitter": 0.05,
         "value_jitter": 0.1,
         "translucency": 0.12
+    },
+    {
+        "name": "foliage.mangrove_leaf",
+        "albedo": "foliage.mangrove_leaf",
+        "normal": "foliage.mangrove_leaf_normal",
+        "palette": {"base": "#4d7d35", "shade": "#294c2a", "tip": "#8fae4b", "dry": "#8a7a3a"},
+        "gradient": "center_to_edge",
+        "hue_jitter": 0.04,
+        "value_jitter": 0.11,
+        "translucency": 0.38,
+        "withered": ["#8a7a3a", "#5e4a2a"]
+    },
+    {
+        "name": "foliage.bark_mangrove",
+        "albedo": "foliage.blade",
+        "palette": {"base": "#6e5a44", "shade": "#3b2e24", "tip": "#83705a", "dry": "#3b2e24"},
+        "gradient": "root_to_tip",
+        "hue_jitter": 0.02,
+        "value_jitter": 0.08,
+        "translucency": 0.0
     }
 ]

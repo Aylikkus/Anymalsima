@@ -630,7 +630,10 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
 - Measured on the forest smoke view: 330 trees, 204 instanced draws, 0.35
   ms CPU per frame, up to about 3 ms in frames that build meshes.
 - Not done (step 8 or later): canopy darkening of distant terrain, mesh
-  builds on workers.
+  builds on workers. When canopy shade lands, keep the dense-forest
+  understory boost and dead-core suppression from
+  `world/generation/vegetation_flags.hpp`; shade should not re-enable plants
+  in a dead core or erase the extra gaps a dense stand keeps.
 
 ### Far billboards (done)
 

@@ -19,6 +19,7 @@ enum class TreeForm : uint8_t {
     Palm,       // a curved unbranched trunk with a crown of fronds
     Stunted,    // wind-bent and thin (mountain pine, krummholz)
     Giant,      // buttressed bole splitting into huge limbs (landmarks)
+    Mangrove,   // a low, spreading broadleaf crown on arching stilt roots
 };
 
 enum class TreeFoliageType : uint8_t { NeedleClump, LeafClump, Frond };
@@ -85,7 +86,7 @@ struct TreeWood {
     std::string block;        // outer living wood
     std::string inner_block;  // core living wood
     int shell_thickness = 1;  // blocks measured inward from the exterior
-    std::string bark;   // FoliageMaterial for branches thinner than blocks
+    std::string bark;  // FoliageMaterial for branches thinner than blocks
 };
 
 struct TreeRoots {
@@ -162,12 +163,13 @@ inline void from_json(const Json& j, Tree& t) {
     try {
         if (!j.contains("form")) fail("form", "missing tree form");
         t.form = keyword(j.at("form"), "form",
-                         std::array<std::pair<std::string_view, TreeForm>, 5>{
+                         std::array<std::pair<std::string_view, TreeForm>, 6>{
                              {{"excurrent", TreeForm::Excurrent},
                               {"decurrent", TreeForm::Decurrent},
                               {"palm", TreeForm::Palm},
                               {"stunted", TreeForm::Stunted},
-                              {"giant", TreeForm::Giant}}});
+                              {"giant", TreeForm::Giant},
+                              {"mangrove", TreeForm::Mangrove}}});
 
         if (!j.contains("size")) fail("size", "missing size");
         {

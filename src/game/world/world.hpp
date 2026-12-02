@@ -10,6 +10,8 @@
 #include "world/enums.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_quality.hpp"
+#include "world/generation/vegetation_flags.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/world_wrap.hpp"
 
 class GeneratedHydrology;
@@ -101,6 +103,35 @@ class World {
         const bool wrapZ = generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
         return WorldWrap::fromRegions(width, wrapZ ? height : 0);
     }
+    // Local density-flag strengths at a canonical column.
+    vegetation::Weights vegetationAt(int64_t x, int64_t z) const {
+        if (generatorVersion < WorldMeta::VegetationFlagsVersion ||
+            width <= 0 || height <= 0 || regions.empty())
+            return {};
+        const auto w = wrap();
+        const int64_t wx = w.enabled() ? w.wrapTile(x) : x;
+        int64_t wz = z;
+        if (w.wrapsZ()) {
+            wz = w.wrapTileZ(z);
+        } else {
+            wz = std::clamp<int64_t>(
+                z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
+        }
+        const auto regionAt = [&](int rx, int rz) -> const Region& {
+            if (w.enabled())
+                rx = int(w.wrapRegion(rx));
+            else
+                rx = std::clamp(rx, 0, width - 1);
+            if (w.wrapsZ())
+                rz = int(w.wrapRegionZ(rz));
+            else
+                rz = std::clamp(rz, 0, height - 1);
+            return regions[size_t(rz) * size_t(width) + size_t(rx)];
+        };
+        return vegetation::weightsAt(regionAt, double(wx), double(wz), w.tiles,
+                                     w.depth, genSettings.seed,
+                                     generatorVersion);
+    }
     // The one effective soil-quality lookup. Baseline-only columns need no
     // save bytes; a future sparse override can be consulted here before the
     // baseline is returned. (0-100)
@@ -114,8 +145,12 @@ class World {
             wz = std::clamp<int64_t>(
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
-        return soil_quality::baseline(genSettings.seed, generatorVersion, wx,
-                                      wz, w.tiles, w.depth);
+        const int base = soil_quality::baseline(
+            genSettings.seed, generatorVersion, wx, wz, w.tiles, w.depth);
+        if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
+        return vegetation::applyQuality(base, vegetationAt(x, z), double(wx),
+                                        double(wz), genSettings.seed, w.tiles,
+                                        w.depth);
     }
     // Growth multiplier of the soil-rooted plant or tree at a column.
     double growthRateAt(int64_t x, int64_t z) const {

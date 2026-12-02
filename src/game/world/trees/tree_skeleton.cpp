@@ -109,6 +109,9 @@ class Builder {
             case TreeForm::Giant:
                 giant();
                 break;
+            case TreeForm::Mangrove:
+                mangrove();
+                break;
         }
         fit(input.headroom);
         pruneByGround();
@@ -406,7 +409,7 @@ class Builder {
         }
     }
 
-    void decurrent(bool stunted) {
+    Chain decurrent(bool stunted) {
         const float h = skeleton.height, sink = 1;
         crownBase = std::max(0.3f, rng.sample(p.crown_base) * h);
         // The bole is the lower part of a virtual leader of height h: its tip
@@ -424,6 +427,43 @@ class Builder {
               maturity * ExtendShare, maturity, stunted);
         // Saplings carry leaves along the stem until the crown forms.
         addFoliage(boleChain, 0.2f, 1, bole.done + maturity * 0.2f);
+        return boleChain;
+    }
+
+    // A broadleaf crown on a short bole, with visible arching roots. The
+    // roots leave the lower trunk above the waterline and reach down to the
+    // bed, so a shallow coastal or estuarine tree keeps the water around it.
+    void mangrove() {
+        const auto bole = decurrent(false);
+        const int count = std::max(4, rng.sampleInt(p.branches_per_node));
+        const float attach = std::clamp(skeleton.height * .16f, 1.4f, 4.5f);
+        const float u = std::clamp((attach + 1) / (crownBase + 1), .05f, .95f);
+        const auto base = at(bole, u);
+        const float phase = rng.range(0, 2 * Pi);
+        const float reach = std::clamp(skeleton.crownRadius * .55f, 1.8f, 4.5f);
+        for (int i = 0; i < count; ++i) {
+            const float angle =
+                phase + 2 * Pi * float(i) / float(count) + rng.jitter(.18f);
+            Axis root;
+            root.start = base.position;
+            root.dir =
+                TreeVec{std::cos(angle) * .85f, -.45f, std::sin(angle) * .85f};
+            root.length = reach * rng.range(.85f, 1.15f);
+            root.r0 =
+                std::min(.38f, std::max(.16f, skeleton.trunkRadius * .32f));
+            root.r1 = .07f;
+            root.order = 1;
+            root.birth0 = base.birth;
+            root.done = maturity * ExtendShare;
+            root.mature = maturity;
+            root.parent = base.segment;
+            root.attachT = base.t;
+            root.tropism = -.22f;
+            root.gnarl = .18f;
+            root.steps = std::clamp(int(root.length / .8f), 3, 7);
+            root.flags = TreeSegment::StiltRoot;
+            grow(root);
+        }
     }
 
     void palm() {
@@ -640,6 +680,7 @@ class Builder {
             const bool parentGone =
                 seg.parent >= 0 && !s.segments[size_t(seg.parent)].live();
             const bool buried = seg.order > 0 &&
+                                !(seg.flags & TreeSegment::StiltRoot) &&
                                 seg.b.y < input.ground(seg.b.x, seg.b.z) - 0.3f;
             if (parentGone || buried) seg.flags |= TreeSegment::Pruned;
         }

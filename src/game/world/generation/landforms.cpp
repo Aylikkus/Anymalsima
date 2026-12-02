@@ -23,7 +23,7 @@ constexpr double RegionSize = WorldWrap::RegionSize;
 constexpr int BadlandsCellRegions = 20;
 constexpr int SaltFlatsCellRegions = 5;
 constexpr double BadlandsChance = .20;
-constexpr double SaltFlatsChance = .08;
+constexpr double SaltFlatsChance = .05;
 constexpr double BadlandsMinHalfRegions = 3.0;
 constexpr double BadlandsMaxHalfRegions = 10.0;
 

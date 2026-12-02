@@ -121,6 +121,7 @@ Wood blocks use the terrain material array: their textures are coloured
 | `palm` | a curved trunk without branches and a crown of fronds | palms; `branches_per_node` is the number of fronds |
 | `stunted` | short, leaning, gnarled | mountain pines, krummholz |
 | `giant` | a buttressed bole splitting low into a few huge limbs with tiered crowns | massive landmarks; the limbs are thick enough to walk and build on |
+| `mangrove` | a low, spreading decurrent crown on arching stilt roots | warm coastal margins and shallow water; the roots stay visible around the waterline |
 
 Beyond 600 m trees are billboards: the crown silhouette comes from the
 foliage material `foliage.billboard_conifer` (excurrent),
@@ -247,6 +248,14 @@ moist bank keeps eligible topsoil and bypasses the otherwise bare regional
 vegetation class. Palms and other warm-habitat species can therefore place
 on the bank without turning the surrounding dunes green. Placement beyond
 the bank still uses the region's own climate and vegetation.
+
+Trees may also use the plant water fields. A shallow-water or tidal species
+sets `water.required` with a `depth_tiles` band and `allow_underwater` in its
+climate rule; the anchor is the bed, so water stays around the trunk and
+stilt roots. `trees.mangrove` uses a depth band of `[0, 3]` to accept both a
+wet coastal margin and shallow water. A band starting at 1 keeps the strict
+submerged rule (as coral does). Deep water, freezing and inland lakes are
+rejected by the same habitat checks used for plants.
 
 ### `cut`
 

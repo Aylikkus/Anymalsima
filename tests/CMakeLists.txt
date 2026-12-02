@@ -100,6 +100,7 @@ add_executable(world_logic_tests
     unit/game/world/hydrology_tests.cpp
     unit/game/world/soil_tests.cpp
     unit/game/world/soil_quality_tests.cpp
+    unit/game/world/vegetation_tests.cpp
     unit/game/world/coral_tests.cpp
     unit/game/world/terrain_tests.cpp
     unit/game/world/lod_tests.cpp
@@ -289,6 +290,11 @@ set(world_cases
     soil_quality_growth_preserves_lifespan
     soil_quality_regrowth_rate
     soil_quality_generated_cover
+    vegetation_flags_quality_cap_floor_and_dead_core
+    vegetation_flags_mangrove_water_habitat_and_roots
+    vegetation_flags_burned_area_places_sparse_ash_and_bumps
+    vegetation_flags_change_tree_candidate_counts
+    vegetation_flags_natural_seed_mangrove
     coral_aquatic_site_rules
     coral_mesh_recipe
     coral_generation_accepts_shallow_sea_and_rejects_controls

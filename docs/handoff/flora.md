@@ -680,6 +680,14 @@ Tables, beds, torches: data-defined objects placed by the player.
   Aquatic species are gated to generator 33 so old worlds keep their plant
   candidates. The coral recipe and its two foliage materials draw through
   the ordinary flora path.
+- Generator 49 adds local vegetation modifiers from
+  `world/generation/vegetation_flags.hpp`. Generation, cover regrowth and
+  seed germination/background regeneration already scale by the same local
+  factor: dense forest encourages understory, clearing keeps low plants but
+  suppresses woody ones, burned areas stay sparse and dead cores establish
+  nothing while keeping the stored quality baseline. Tree recruitment and
+  canopy shade are still future work; when they land they must reuse this
+  lookup instead of adding another density rule.
 
 ### Trees and distant vegetation
 

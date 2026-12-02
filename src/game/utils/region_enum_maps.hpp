@@ -65,7 +65,6 @@ struct RegionEnumMaps {
             {__("Salt Flats"), FeatureMask::SALT_FLATS},
             {__("Badlands"), FeatureMask::BADLANDS},
             {__("Beach"), FeatureMask::BEACH},
-            {__("Rocky Shore"), FeatureMask::ROCKY_SHORE},
             {__("Coral Reef"), FeatureMask::CORAL_REEF},
             {__("Ice Grave"), FeatureMask::ICE_GRAVE}};
         return m;
