@@ -27,6 +27,17 @@ struct RegionLayer {
     bool topsoil = false;
 };
 
+// Shared by initial land classification and hydrology replay for depressions.
+inline LandType elevationLandType(float height) {
+    if (height < .33f) return LandType::DEEP_WATER;
+    if (height < .45f) return LandType::WATER;
+    if (height < .5f) return LandType::SHORE;
+    if (height < .65f) return LandType::PLAINS;
+    if (height < .7f) return LandType::HILLS;
+    if (height < .85f) return LandType::MOUNTAINS;
+    return LandType::PEAK;
+}
+
 struct Region {
     Vec2u coord;
 

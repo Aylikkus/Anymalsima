@@ -162,7 +162,10 @@ struct WorldMeta : ISerializable {
     // 50 rolls for rare burned regions and square dead zones on vegetated
     // land. Existing worlds retain the feature flags in their saved maps.
     static constexpr int RareVegetationFeaturesVersion = 50;
-    static constexpr int GeneratorVersion = RareVegetationFeaturesVersion;
+    // Final hydrology classifies dry lowlands and screens dry landmarks.
+    static constexpr int DryLowlandVersion = 51;
+    static constexpr int CraterFrequencyVersion = 52;
+    static constexpr int GeneratorVersion = CraterFrequencyVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

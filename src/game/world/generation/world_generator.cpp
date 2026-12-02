@@ -1,6 +1,7 @@
 #include "world/generation/world_generator.hpp"
 
 #include <iostream>
+#include <span>
 
 #include "core/geometry.hpp"
 #include "core/profiling.hpp"
@@ -34,7 +35,8 @@ constexpr double FloodplainCrossSectionLimit = 3.0;
 // span a 3x3 region square, so a site is rejected when any region in that
 // square carries a river.
 constexpr double PlateauChance = .005;
-constexpr double CraterChance = .001;
+constexpr double CraterChance = .005;
+constexpr uint32_t CraterSalt = 0x43524154u;
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
 // region border. A cell may be empty; the selected ridge fades before its
 // edges. The old normalized 0.25 height test (roughly 400 m) almost never
@@ -105,6 +107,101 @@ double floodplainCrossSectionRelief(const World &world, const Region &region) {
     }
     return double(high - low);
 }
+// A landmark may shape several regions. Keep its full cell dry and
+// leave a tile buffer around it, including across both wrapped map seams.
+bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
+                        const std::function<bool()> &shouldCancel) {
+    const auto wrap = world.wrap();
+    const int w = world.width, h = world.height;
+    const auto index = [&](int x, int z) {
+        return size_t(wrap.wrapRegionZ(z)) * w + wrap.wrapRegion(x);
+    };
+    const auto pocketFeatures = FeatureMask::FLOODPLAIN | FeatureMask::SWAMP |
+                                FeatureMask::MARSH | FeatureMask::OASIS;
+    const auto wetFeatures =
+        pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
+    constexpr int Side = WorldWrap::RegionSize;
+    constexpr int Clearance = 16;
+    std::vector<int8_t> wet(world.regions.size(), -1);
+    const auto wetAt = [&](int x, int z) {
+        const size_t i = index(x, z);
+        auto &cached = wet[i];
+        if (cached >= 0) return cached != 0;
+
+        const auto &region = world.regions[i];
+        const int tx = x * Side, tz = z * Side;
+        cached = region.land_height_m < SEA_LEVEL_Y ||
+                 region.river.flow != RiverFlowDirection::NO ||
+                 region.hasFeature(wetFeatures) ||
+                 (!lakeCoverage.empty() &&
+                  (lakeCoverage[i] != 0 ||
+                   world.hydrology->hasChannel(tx, tz, tx + Side, tz + Side) ||
+                   world.hydrology->regionHasOcean(int(i))));
+        return cached != 0;
+    };
+    const auto nearWater = [&](int x0, int z0, int x1, int z1) {
+        for (int z = z0; z < z1; ++z)
+            for (int x = x0; x < x1; ++x)
+                if (wetAt(x, z)) return true;
+        if (lakeCoverage.empty()) return false;
+        for (int z = z0 - 1; z <= z1; ++z)
+            for (int x = x0 - 1; x <= x1; ++x) {
+                if (x >= x0 && x < x1 && z >= z0 && z < z1) continue;
+                const auto &region = world.regions[index(x, z)];
+                // Clip the buffer to this region and query its canonical
+                // tile coordinates, even when the buffer crosses a seam.
+                const int tx = int(region.coord.x) * Side;
+                const int tz = int(region.coord.y) * Side;
+                const int left = tx + std::max(0, (x0 - x) * Side - Clearance);
+                const int top = tz + std::max(0, (z0 - z) * Side - Clearance);
+                const int right =
+                    tx + std::min(Side, (x1 - x) * Side + Clearance);
+                const int bottom =
+                    tz + std::min(Side, (z1 - z) * Side + Clearance);
+                if (!world.hydrology->uniformWater(left, top, right, bottom,
+                                                   0) ||
+                    world.hydrology->hasChannel(left, top, right, bottom) ||
+                    (region.hasFeature(pocketFeatures) &&
+                     world.hydrology->hasLandmarkWater(left, top, right,
+                                                       bottom)))
+                    return true;
+            }
+        return false;
+    };
+
+    bool removed = false;
+    for (auto &region : world.regions) {
+        if (shouldCancel()) break;
+        const int x = int(region.coord.x), z = int(region.coord.y);
+        if (region.hasFeature(FeatureMask::CLIFF)) {
+            const auto cell = landforms::cliffCellAt(x, z, w, h);
+            if (nearWater(cell.startX, cell.startZ, cell.endX, cell.endZ)) {
+                region.removeFeature(FeatureMask::CLIFF);
+                removed = true;
+            }
+        }
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        const auto cluster =
+            landforms::clusterAt(landforms::ClusterFamily::SaltFlats, x, z,
+                                 uint32_t(world.genSettings.feature_seed));
+        const int x0 = cluster.cellStartX, z0 = cluster.cellStartZ;
+        const int x1 = std::min(x0 + cluster.cellSize, w);
+        const int z1 = std::min(z0 + cluster.cellSize, h);
+        if (!nearWater(x0, z0, x1, z1)) continue;
+        for (int rz = z0; rz < z1; ++rz)
+            for (int rx = x0; rx < x1; ++rx) {
+                auto &member = world.regions[index(rx, rz)];
+                if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+                member.removeFeature(FeatureMask::SALT_FLATS);
+                member.landform_level_m = INT_MIN;
+                member.land_height_m = HeightProfile::heightToY(member.height);
+                member.land_height_sea_m = member.land_height_m - SEA_LEVEL_Y;
+            }
+        removed = true;
+    }
+    return removed;
+}
+
 }  // namespace
 
 World WorldGenerator::generate(const WorldGenSettings &settings,
@@ -132,19 +229,23 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     generateFeatures(settings, assets, shouldCancel);
 
     if (shouldCancel()) return {};
-    world.genSettings = settings;
-    // New worlds opt into the current surface rule through world.json. Loaded
-    // worlds keep the generator recorded in their save.
-    world.generatorVersion = WorldMeta::GeneratorVersion;
     std::vector<uint16_t> lakeCoverage;
     {
         ANYM_PROFILE_ZONE_NAMED("World generation/Hydrology");
-        world.hydrology =
-            GeneratedHydrology::build(world, shouldCancel, true, true, true,
-                                      true, true, true, true, &lakeCoverage);
+        // Restoring a salt pan's original heights can move a shoreline or
+        // change a spill saddle. Rebuild until the surviving flags and the
+        // water geometry agree. Each retry removes at least one landmark.
+        do {
+            world.hydrology.reset();
+            world.hydrology = GeneratedHydrology::build(
+                world, shouldCancel, true, true, true, true, true, true, true,
+                &lakeCoverage);
+            if (!world.hydrology || lakeCoverage.empty() || shouldCancel())
+                return {};
+        } while (removeWetLandmarks(world, lakeCoverage, shouldCancel) &&
+                 !shouldCancel());
     }
-    if (!world.hydrology) return {};
-    if (lakeCoverage.empty()) return {};
+    if (shouldCancel()) return {};
     // The river trace can touch the coast in several regions. Only a region
     // with a real fan may carry the Delta label on the map.
     landforms::relabelDeltas(world);
@@ -157,13 +258,20 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
             const int i = z * world.width + x;
             const bool sea =
                 world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
+            auto &region = world.regions[i];
+            if (region.land_height_m < SEA_LEVEL_Y && !sea &&
+                lakeCoverage[i] == 0 && !world.hydrology->regionHasOcean(i) &&
+                !world.hydrology->regionHasRiverWater(i)) {
+                region.land = LandType::DEPRESSION;
+                region.removeFeature(FeatureMask::CORAL_REEF);
+            }
             if (!sea && lakeCoverage[i] >= RegionArea / 8) {
-                world.regions[i].addFeature(FeatureMask::LAKE);
+                region.addFeature(FeatureMask::LAKE);
                 // A real lake inside desert dunes is an oasis even when the
                 // regional dune mask would have hidden its bank vegetation.
-                if (world.regions[i].hasFeature(FeatureMask::DESERT_DUNES) &&
-                    !world.regions[i].hasFeature(FeatureMask::OASIS))
-                    world.regions[i].addFeature(FeatureMask::OASIS);
+                if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
+                    !region.hasFeature(FeatureMask::OASIS))
+                    region.addFeature(FeatureMask::OASIS);
             }
             world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
         }
@@ -206,20 +314,7 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
                 r.height = (waterLevel + gap) + t * (1.0f - (waterLevel + gap));
             }
 
-            if (r.height < 0.33f)
-                r.land = LandType::DEEP_WATER;
-            else if (r.height < 0.45f)
-                r.land = LandType::WATER;
-            else if (r.height < 0.5f)
-                r.land = LandType::SHORE;
-            else if (r.height < 0.65f)
-                r.land = LandType::PLAINS;
-            else if (r.height < 0.7f)
-                r.land = LandType::HILLS;
-            else if (r.height < 0.85f)
-                r.land = LandType::MOUNTAINS;
-            else
-                r.land = LandType::PEAK;
+            r.land = elevationLandType(r.height);
 
             if (r.height < 0.45f) {
                 r.crust = CrustType::OCEANIC;
@@ -1208,6 +1303,14 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         return false;
     };
 
+    const auto craterLand = [](const Region &region) {
+        return region.land == LandType::PLAINS ||
+               region.land == LandType::HILLS;
+    };
+    const auto craterRoll = [&](int x, int z) {
+        return featureRoll(x, z, uint32_t(settings.feature_seed), CraterSalt);
+    };
+
     // The plateau or crater this region would select from its own rolls,
     // before the per-region feature vetoes. It is a pure function of the
     // generated region grid, so the overlap rule resolves identically on
@@ -1217,10 +1320,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                      landforms::LandmarkFootprint &footprint) {
         const Region &region = world.regions[idx(x, y)];
         if (region.river.flow != RiverFlowDirection::NO) return false;
-        const bool crater = (region.land == LandType::PLAINS ||
-                             region.land == LandType::HILLS) &&
-                            featureRoll(x, y, uint32_t(settings.feature_seed),
-                                        0x43524154u) < CraterChance;
+        const bool crater =
+            craterLand(region) && craterRoll(x, y) < CraterChance;
         const bool plateau = region.land == LandType::HILLS &&
                              region.height > .58f && region.height < .70f &&
                              featureRoll(x, y, uint32_t(settings.feature_seed),
@@ -1242,7 +1343,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // The scan reaches three regions: two 1.5-region footprints can touch
     // their neighbour's square at most that far away.
     const auto overlapsReliefSite =
-        [&](int x, int y, const landforms::LandmarkFootprint &self) {
+        [&](int x, int y, const landforms::LandmarkFootprint &self,
+            bool checkSelected = false) {
             const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
             const double periodX = double(w) * WorldWrap::RegionSize;
             const double periodZ = double(h) * WorldWrap::RegionSize;
@@ -1255,10 +1357,23 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     if (otherKey == key) continue;
                     // Only a higher-priority (lower key) site can suppress
                     // this one, so each pair is decided once.
-                    if (otherKey > key) continue;
+                    if (!checkSelected && otherKey > key) continue;
                     landforms::LandmarkKind otherKind;
                     landforms::LandmarkFootprint other;
-                    if (!reliefCandidate(nx, ny, otherKind, other)) continue;
+                    if (checkSelected) {
+                        const auto &neighbor = world.regions[idx(nx, ny)];
+                        if (neighbor.hasFeature(FeatureMask::CRATER))
+                            otherKind = landforms::LandmarkKind::Crater;
+                        else if (neighbor.hasFeature(FeatureMask::PLATEAU))
+                            otherKind = landforms::LandmarkKind::Plateau;
+                        else
+                            continue;
+                        other = landforms::landmarkFootprint(
+                            otherKind, nx, ny, uint32_t(settings.feature_seed),
+                            world.generatorVersion);
+                    } else if (!reliefCandidate(nx, ny, otherKind, other)) {
+                        continue;
+                    }
                     const double gapX = std::abs(WorldWrap::deltaf(
                         self.centerX, other.centerX, periodX));
                     const double gapZ = std::abs(WorldWrap::deltaf(
@@ -1589,6 +1704,38 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     });
     if (shouldCancel()) return;
 
+    // Small worlds can miss every rare crater roll. Take the best roll
+    // among eligible unused sites when the feature pass left no viable crater.
+    const auto craterConflicts =
+        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
+        FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
+    const auto hasCrater = [&](const Region &region) {
+        return region.hasFeature(FeatureMask::CRATER) &&
+               !region.hasFeature(craterConflicts);
+    };
+    if (std::none_of(world.regions.begin(), world.regions.end(), hasCrater)) {
+        Region *best = nullptr;
+        double bestRoll = 1.0;
+        for (int z = 0; z < h; ++z) {
+            if (shouldCancel()) return;
+            for (int x = 0; x < w; ++x) {
+                auto &region = world.regions[idx(x, z)];
+                if (!craterLand(region) ||
+                    region.hasFeature(craterConflicts | FeatureMask::PLATEAU))
+                    continue;
+                const double roll = craterRoll(x, z);
+                if (roll >= bestRoll || riverInLandmarkSquare(x, z)) continue;
+                const auto footprint = landforms::landmarkFootprint(
+                    landforms::LandmarkKind::Crater, x, z,
+                    uint32_t(settings.feature_seed), world.generatorVersion);
+                if (overlapsReliefSite(x, z, footprint, true)) continue;
+                best = &region;
+                bestRoll = roll;
+            }
+        }
+        if (best) best->addFeature(FeatureMask::CRATER);
+    }
+
     const uint32_t vegetationSeed = settings.feature_seed;
     for (int z = 0; z < h; ++z) {
         if (shouldCancel()) return;
@@ -1736,6 +1883,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
         if (shouldCancel()) return;
     }
+
+    removeWetLandmarks(world, {}, shouldCancel);
+    if (shouldCancel()) return;
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for
     // each province from the lowest actual base height in its cell (not the

@@ -897,3 +897,11 @@ depending on it for the first river. How custom liquids enter world
 generation remains open, including the rules for placing sources, forming
 basins and mixing with other liquids. Pressure, ice, and phase changes
 also remain later gameplay decisions.
+
+### River spans at wrapping seams
+
+River spans and delta branches start at canonical tile coordinates and end
+in the nearest wrapped image. The river profile cache stores that short
+offset and wraps the origin of the next span on both axes. Older caches
+with world-length offsets are rejected and rebuilt from the saved river
+routes.

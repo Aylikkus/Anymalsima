@@ -285,7 +285,8 @@ TEST(world_seed_derivation) {
 }
 
 TEST(world_map_roundtrip) {
-    const auto world = smallWorld();
+    auto world = smallWorld();
+    world.regions.front().land = LandType::DEPRESSION;
     const auto decoded =
         world_map_codec::decode(world_map_codec::encode(world));
     EQUAL(decoded.width, 3, "width");

@@ -9,6 +9,7 @@
 #include "world/climate/thermal_sources.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -23,6 +24,42 @@
 #include "world_fixture.hpp"
 
 namespace {
+void checkDryLandmarkCell(const World& world,
+                          const std::vector<uint16_t>& lakeCoverage, int x0,
+                          int z0, int x1, int z1) {
+    constexpr int Side = WorldWrap::RegionSize;
+    constexpr int Clearance = 16;
+    const auto wrap = world.wrap();
+    for (int z = z0 - 1; z <= z1; ++z)
+        for (int x = x0 - 1; x <= x1; ++x) {
+            const int rx = int(wrap.wrapRegion(x));
+            const int rz = int(wrap.wrapRegionZ(z));
+            if (x >= x0 && x < x1 && z >= z0 && z < z1) {
+                const int i = rz * world.width + rx;
+                const auto& region = world.regions[i];
+                CHECK(region.land_height_m >= SEA_LEVEL_Y);
+                CHECK(region.river.flow == RiverFlowDirection::NO);
+                CHECK(!region.hasFeature(
+                    FeatureMask::LAKE | FeatureMask::OASIS |
+                    FeatureMask::SWAMP | FeatureMask::MARSH |
+                    FeatureMask::FLOODPLAIN | FeatureMask::DELTA));
+                CHECK(lakeCoverage[i] == 0);
+                CHECK(!world.hydrology->regionHasOcean(i));
+            }
+            const int left =
+                std::max(x * Side, x0 * Side - Clearance) + (rx - x) * Side;
+            const int right = std::min((x + 1) * Side, x1 * Side + Clearance) +
+                              (rx - x) * Side;
+            const int top =
+                std::max(z * Side, z0 * Side - Clearance) + (rz - z) * Side;
+            const int bottom = std::min((z + 1) * Side, z1 * Side + Clearance) +
+                               (rz - z) * Side;
+            CHECK(world.hydrology->uniformWater(left, top, right, bottom, 0));
+            CHECK(!world.hydrology->hasChannel(left, top, right, bottom));
+            CHECK(!world.hydrology->hasLandmarkWater(left, top, right, bottom));
+        }
+}
+
 World volcanoWorld(bool flagged, int width = 5, int height = 5,
                    uint32_t featureSeed = 5678) {
     World world{};
@@ -1502,23 +1539,53 @@ TEST(landform_generated_ramp_shares_cell_with_water) {
     CHECK(cube.tiles[0][localY][0].liquid == LiquidType::None);
 }
 
-TEST(landform_cliff_natural_seed_probe) {
+TEST(landform_dry_lowlands_clear_coral) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     auto settings = WorldGenSettings::fromSeed(90);
-    settings.width = 24;
-    settings.height = 24;
+    settings.width = settings.height = 24;
+    WorldGenerator generator;
+    const auto world =
+        generator.generate(settings, &assets, [] { return false; });
+    const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
+    const Region* warmDepression = nullptr;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        const auto& region = world.regions[i];
+        if (region.land != LandType::DEPRESSION) continue;
+        CHECK(region.land_height_m < SEA_LEVEL_Y);
+        CHECK(!region.hasFeature(FeatureMask::CORAL_REEF));
+        CHECK(!world.previewWater[i]);
+        CHECK(lakeCoverage[i] == 0);
+        CHECK(!world.hydrology->regionHasOcean(int(i)));
+        CHECK(!world.hydrology->regionHasRiverWater(int(i)));
+        if (region.temperature_c > 20) warmDepression = &region;
+    }
+    CHECK(warmDepression != nullptr);
+    CHECK(!LayersGenerator(settings, &assets).get(*warmDepression, 20).empty());
+}
+
+TEST(landform_cliff_natural_seed_probe) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(7);
+    settings.width = settings.height = 128;
     WorldGenerator generator;
     const World world =
         generator.generate(settings, &assets, [] { return false; });
+    const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
     int cliffs = 0;
     std::optional<Vec2u> first;
     for (const auto& region : world.regions)
         if (region.hasFeature(FeatureMask::CLIFF)) {
+            const auto cell =
+                landforms::cliffCellAt(int(region.coord.x), int(region.coord.y),
+                                       world.width, world.height);
+            checkDryLandmarkCell(world, lakeCoverage, cell.startX, cell.startZ,
+                                 cell.endX, cell.endZ);
             ++cliffs;
             if (!first) first = region.coord;
         }
-    std::cout << "cliff seed 90: regions=" << cliffs << "\n";
+    std::cout << "cliff seed 7: regions=" << cliffs << "\n";
     CHECK(cliffs > 0);
     CHECK(first.has_value());
     if (first) {
@@ -1539,7 +1606,7 @@ TEST(landform_cliff_natural_seed_probe) {
                         overhangs += cliff.present;
                     }
             }
-        std::cout << "cliff seed 90: first region=" << first->x << ","
+        std::cout << "cliff seed 7: first region=" << first->x << ","
                   << first->y << " shaped columns=" << shaped
                   << " overhang columns=" << overhangs << "\n";
         CHECK(shaped > 0);
@@ -2290,12 +2357,13 @@ TEST(landform_badlands_cluster_meets_its_shore_smoothly) {
 TEST(landform_salt_clusters_form_a_flat_dent) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto settings = WorldGenSettings::fromSeed(7);
+    auto settings = WorldGenSettings::fromSeed(40);
     settings.width = 128;
     settings.height = 128;
     WorldGenerator generator;
     const World world =
         generator.generate(settings, &assets, [] { return false; });
+    const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
     bool checked = false;
     for (const auto& region : world.regions) {
         if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
@@ -2303,6 +2371,10 @@ TEST(landform_salt_clusters_form_a_flat_dent) {
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
             uint32_t(settings.feature_seed));
         if (!cluster.active) continue;
+        checkDryLandmarkCell(
+            world, lakeCoverage, cluster.cellStartX, cluster.cellStartZ,
+            std::min(cluster.cellStartX + cluster.cellSize, world.width),
+            std::min(cluster.cellStartZ + cluster.cellSize, world.height));
         const int level = region.landform_level_m;
         CHECK(level != INT_MIN);
         int internal = 0, edge = 0, edgeMin = INT_MAX;
@@ -2462,12 +2534,18 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const int width = 6, height = 5;
-    const auto make = [&](int version, bool delta, bool floodplain) {
+    const auto make = [&](int version, bool delta, bool floodplain,
+                          int shift = 0) {
         World world{};
-        world.width = width;
-        world.height = height;
-        world.genSettings.width = width;
-        world.genSettings.height = height;
+        world.genSettings.width = world.width = width;
+        world.genSettings.height = world.height = height;
+        const auto coord = [&](int x, int z) {
+            return Vec2i{(x + shift) % width, z};
+        };
+        const auto regionAt = [&](int x, int z) -> Region& {
+            const auto p = coord(x, z);
+            return world.regions[size_t(p.y) * world.width + p.x];
+        };
         world.genSettings.height_seed = 1234;
         world.genSettings.humidity_seed = 1235;
         world.genSettings.temperature_seed = 1236;
@@ -2476,27 +2554,31 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
         world.regions.resize(size_t(width) * size_t(height));
         for (int z = 0; z < height; ++z)
             for (int x = 0; x < width; ++x) {
-                auto& region = world.regions[size_t(z) * width + x];
+                auto& region = regionAt(x, z);
                 const bool sea = x == width - 1;
                 region =
                     test::regionAt(sea ? SEA_LEVEL_Y - 5 : SEA_LEVEL_Y + 55);
-                region.coord = {unsigned(x), unsigned(z)};
+                const auto p = coord(x, z);
+                region.coord = {unsigned(p.x), unsigned(p.y)};
                 region.land = sea ? LandType::DEEP_WATER : LandType::PLAINS;
                 region.vegetation = VegetationType::GRASS;
                 region.humidity = .55f;
                 region.temperature_c = 15;
                 region.water_distance = sea ? 0 : 3 - x;
-                region.river.flow = z == 2 && x < width - 1
-                                        ? RiverFlowDirection::E
-                                        : RiverFlowDirection::NO;
+                region.river.flow =
+                    z == 2 && x < width - 1
+                        ? RiverFlowDirection::E
+                        : RiverFlowDirection::NO;
             }
         // The last land region is the coast that owns the delta mouth.
-        auto& mouth = world.regions[size_t(2) * width + (width - 2)];
+        auto& mouth = regionAt(width - 2, 2);
         if (delta) mouth.addFeature(FeatureMask::DELTA);
         if (floodplain) mouth.addFeature(FeatureMask::FLOODPLAIN);
         auto& river = world.rivers.emplace_back();
-        river.path = {
-            {{1, 2}, 8}, {{2, 2}, 8}, {{3, 2}, 8}, {{4, 2}, 8}, {{5, 2}, 8}};
+        for (int x = 1; x < width; ++x) {
+            const auto p = coord(x, 2);
+            river.path.push_back({{float(p.x), float(p.y)}, 8});
+        }
         world.hydrology = GeneratedHydrology::build(world);
         return world;
     };
@@ -2582,6 +2664,45 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
                       current.hydrology->riverAt(x, z).has_value(),
                       "cached delta channels");
     }
+
+    const auto replayProfiles = [](World& world) {
+        const auto cached =
+            world.hydrology->encodeRiverProfiles(world.generatorVersion);
+        world.rivers.clear();
+        const auto replay =
+            GeneratedHydrology::build(world, {}, true, false, false, false,
+                                      false, false, false, nullptr, cached);
+        CHECK(replay->encodeRiverProfiles(world.generatorVersion) == cached);
+        return replay;
+    };
+
+    auto wrapped = make(WorldMeta::DeltaVersion, true, false, 1);
+    CHECK(!wrapped.hydrology->deltaFans().empty());
+    constexpr int Side = WorldWrap::RegionSize;
+    // The branches cross the X seam just past the shore. In the middle of
+    // the map, only the inland river should be present.
+    int branches = 0;
+    for (int z = 2 * Side + 30; z < 3 * Side - 30; ++z) {
+        const auto sea = wrapped.hydrology->riverAt(3, z);
+        if (sea && sea->distance <= sea->radius) ++branches;
+        const auto inland = wrapped.hydrology->riverAt(3 * Side, z);
+        CHECK(!inland || inland->water.surfaceY > SEA_LEVEL_Y);
+    }
+    CHECK(branches > 2);
+    replayProfiles(wrapped);
+
+    auto north = landmarkWorld(FeatureMask::None);
+    north.rivers.emplace_back().path =
+        {{{2, 4}, 8}, {{2, 0}, 8}, {{2, 1}, 8}};
+    north.hydrology = GeneratedHydrology::build(north);
+    const int midX = 2 * Side + Side / 2;
+    const auto northReplay = replayProfiles(north);
+    for (int z : {-1, 0, 1}) {
+        const auto channel = northReplay->riverAt(midX, z);
+        CHECK(channel && channel->distance <= channel->radius);
+        CHECK(channel->water.flow.y > .9f);
+    }
+    CHECK(!northReplay->riverAt(midX, 2 * Side));
 
     // Legacy worlds keep the old single mouth and profile cache.
     auto legacy = make(WorldMeta::DeltaVersion - 1, true, false);

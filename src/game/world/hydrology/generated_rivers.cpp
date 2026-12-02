@@ -367,6 +367,22 @@ bool GeneratedHydrology::springRockAt(int x, int y, int z) const {
     return it != springRock.end() && it->second == y;
 }
 
+bool GeneratedHydrology::regionHasRiverWater(int region) const {
+    if (!riverCeilings.contains(region)) return false;
+    const int x0 = (region % width) * Side;
+    const int z0 = (region / width) * Side;
+    const auto data = terrain(region);
+    TerrainSampler sampler(data);
+    for (int z = z0; z < z0 + Side; ++z)
+        for (int x = x0; x < x0 + Side; ++x) {
+            if (!riverAt(x, z)) continue;
+            const int groundY =
+                int(std::floor(carve(x, z, sampler.surface(x, z))));
+            if (waterAt(x, z, groundY).wet()) return true;
+        }
+    return false;
+}
+
 bool GeneratedHydrology::hasChannel(
     int x0, int z0, int x1, int z1,
     std::span<const uint32_t> reachFilter) const {
@@ -681,8 +697,14 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 // A distributary is shallower than the trunk. Keeping every
                 // branch at one metre of cut also stops the low plain from
                 // showing tall vertical water faces.
-                spans.emplace_back(points[i - 1], points[i], levels[i - 1],
-                                   levels[i], 1, 1, radius0, radius1, reach.id);
+                const auto from = points[i - 1];
+                const auto end = points[i];
+                const int dx = WorldWrap::delta(end.x, from.x, periodX());
+                const int dz =
+                    WorldWrap::delta(end.y, from.y, wrapZ ? periodZ() : 0);
+                const Vec2i to{from.x + dx, from.y + dz};
+                spans.emplace_back(from, to, levels[i - 1], levels[i], 1, 1,
+                                   radius0, radius1, reach.id);
                 indexSpan(uint32_t(spans.size() - 1));
             }
         }
@@ -1091,7 +1113,8 @@ Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
     const Span* previous = nullptr;
     for (const auto& span : spans) {
         if (!previous || span.reach != previous->reach ||
-            span.from.y != previous->to.y ||
+            span.from.y != (wrapZ ? WorldWrap::mod(previous->to.y, periodZ())
+                                  : previous->to.y) ||
             span.from.x != WorldWrap::mod(previous->to.x, periodX()) ||
             span.level0 != previous->level1 ||
             span.depth0 != previous->depth1 ||
@@ -1204,9 +1227,15 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
             }
             reach.falls.resize(count(28));
             for (auto& fall : reach.falls) {
-                fall = {point(), point(), in.read<int32_t>(),
+                fall = {point(), point(false), in.read<int32_t>(),
                         in.read<int32_t>(), in.read<float>()};
-                check(validLevel(fall.lipY) && validLevel(fall.landingY) &&
+                check(std::abs(int64_t(fall.landing.x) - fall.lip.x) <=
+                          RiverBucket &&
+                      std::abs(int64_t(fall.landing.y) - fall.lip.y) <=
+                          RiverBucket &&
+                      (wrapZ ||
+                       (fall.landing.y >= 0 && fall.landing.y < periodZ())) &&
+                      validLevel(fall.lipY) && validLevel(fall.landingY) &&
                       fall.lipY > fall.landingY && fall.width > 0 &&
                       fall.width <= 14.f);
             }
@@ -1245,15 +1274,17 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
             check((offset.x || offset.y) &&
                   std::abs(int64_t(offset.x)) <= RiverBucket &&
                   std::abs(int64_t(offset.y)) <= RiverBucket);
-            int toY = from.y + offset.y;
-            if (wrapZ) toY = int(WorldWrap::mod(toY, height * Side));
-            const Vec2i to{from.x + offset.x, toY};
-            check(to.y >= 0 && to.y < height * Side);
+            // The span uses a local, unwrapped endpoint. Only the next
+            // span's origin belongs in canonical map coordinates.
+            const Vec2i to{from.x + offset.x, from.y + offset.y};
+            const int nextZ =
+                wrapZ ? int(WorldWrap::mod(to.y, periodZ())) : to.y;
+            check(nextZ >= 0 && nextZ < height * Side);
             const auto end = profile();
             loadedSpans.emplace_back(from, to, start.level, end.level,
                                      start.depth, end.depth, start.radius,
                                      end.radius, reach);
-            from = {int(WorldWrap::mod(to.x, periodX())), to.y};
+            from = {int(WorldWrap::mod(to.x, periodX())), nextZ};
             start = end;
         }
         std::vector<LakeInflow> loadedInflows(count(38));
@@ -1293,7 +1324,7 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
         }
         std::vector<DeltaFan> loadedDeltas;
         if (generatorVersion >= WorldMeta::DeltaVersion) {
-            loadedDeltas.resize(count(64));
+            loadedDeltas.resize(count(6 * sizeof(double) + 3 * sizeof(uint32_t)));
             for (auto& delta : loadedDeltas) {
                 delta.x = in.read<double>();
                 delta.z = in.read<double>();

@@ -66,7 +66,8 @@ enum class LandType {
     PLAINS,
     HILLS,
     MOUNTAINS,
-    PEAK
+    PEAK,
+    DEPRESSION
 };
 
 enum class VegetationType {

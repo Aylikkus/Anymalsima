@@ -16,7 +16,8 @@ struct RegionEnumMaps {
             {__("Plains"), LandType::PLAINS},
             {__("Hills"), LandType::HILLS},
             {__("Mountains"), LandType::MOUNTAINS},
-            {__("Peak"), LandType::PEAK}};
+            {__("Peak"), LandType::PEAK},
+            {__("Depression"), LandType::DEPRESSION}};
         return m;
     }
 

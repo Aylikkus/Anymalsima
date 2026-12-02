@@ -221,9 +221,14 @@ class LayersGenerator {
         if (!rock.placement.allow_underwater && r.height < 0.5f) return false;
 
         if (!rock.placement.allowed_land.empty()) {
-            if (std::find(rock.placement.allowed_land.begin(),
-                          rock.placement.allowed_land.end(),
-                          r.land) == rock.placement.allowed_land.end())
+            const auto &allowed = rock.placement.allowed_land;
+            const auto includes = [&](LandType land) {
+                return std::find(allowed.begin(), allowed.end(), land) !=
+                       allowed.end();
+            };
+            // Draining a lowland leaves its original bedrock underneath.
+            if (!includes(r.land) && !(r.land == LandType::DEPRESSION &&
+                                       includes(elevationLandType(r.height))))
                 return false;
         }
 

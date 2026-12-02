@@ -905,3 +905,22 @@ actual, against about 3.0 s for the same scene forced through `--legacy`.
 Variance between runs was high, and the scene is not a natural cliff
 distribution; the difference is the per-column ridge/roof/floor sampling and
 the bounded LOD underside grid.
+
+### Dry lowlands and landmark clearance (generator 51)
+
+After hydrology, a region whose elevation is below sea level becomes a
+`Depression` if it contains no ocean, refined lake or river water. It loses
+its coral reef flag and appears sandy brown in the map preview. Save loading
+recovers the original elevation class for hydrology and bedrock placement.
+
+Salt pans and cliffs require their entire generation cell to be clear of
+mapped water, wetland features, refined lake footprints and channels. The
+water check extends 16 tiles past the cell and wraps across both map seams.
+A rejected pan loses all its member flags and restores their elevations
+before hydrology is rebuilt.
+
+### Crater frequency (generator 52)
+
+Eligible regions roll a crater at 0.5%, the same rate as plateaus. If a
+world rolls no viable crater, the lowest seeded roll among eligible unused
+sites supplies one. The fallback keeps the river and overlap checks.

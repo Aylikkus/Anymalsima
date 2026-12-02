@@ -245,6 +245,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     if (!landmarkKind(region, generatorVersion, kind)) return false;
     if (!width || region.land == LandType::DEEP_WATER ||
         region.land == LandType::WATER || region.land == LandType::SHORE ||
+        region.land == LandType::DEPRESSION ||
         region.hasFeature(FeatureMask::VOLCANO))
         return false;
     // Older worlds keep their pre-revision crater guard. New worlds skip every

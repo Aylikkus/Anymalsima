@@ -291,8 +291,9 @@ void WorldPreview::buildCache(RenderTarget& target) {
                           (fx - fz) * regionAt(x + 1, z).height + fz * diagonal
                     : (1 - fz) * region.height +
                           (fz - fx) * regionAt(x, z + 1).height + fx * diagonal;
-            const int biome = region.hasFeature(FeatureMask::ICE_SHEET) ? 250
-                              : region.hasFeature(FeatureMask::SEA_ICE) ? 220
+            const int biome = region.land == LandType::DEPRESSION         ? -255
+                              : region.hasFeature(FeatureMask::ICE_SHEET) ? 250
+                              : region.hasFeature(FeatureMask::SEA_ICE)   ? 220
                               : region.hasFeature(FeatureMask::DESERT_DUNES)
                                   ? 100
                                   : 0;

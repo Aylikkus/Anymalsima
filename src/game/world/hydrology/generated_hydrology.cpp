@@ -78,12 +78,17 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
     for (const auto& region : world.regions) {
-        const bool dryLand = !waterLand(region.land);
+        // DEPRESSION records the result of hydrology. Replay its elevation
+        // class when reconstructing the inputs that produced that result.
+        const auto land = region.land == LandType::DEPRESSION
+                              ? elevationLandType(region.height)
+                              : region.land;
+        const bool dryLand = !waterLand(land);
         const bool desert =
             dryLand && region.temperature_c >= 18.f && region.humidity < .3f;
         result->ground.push_back(
-            {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1),
-             region.land, region.features, desert,
+            {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1), land,
+             region.features, desert,
              // Most hot, dry regions refuse standing lake water. The rare
              // admitted region can hold a landmark lake; the flood fill
              // treats a refused region as a spill boundary, so water never
@@ -1420,6 +1425,26 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
 
 uint32_t GeneratedHydrology::candidateBody(int region) const {
     return regions[region].body;
+}
+
+bool GeneratedHydrology::regionHasOcean(int region) const {
+    const auto& water = regions[region];
+    if (water.oceanSource) return true;
+    if (!canProjectOcean(water)) return false;
+    const auto wet = footprint(oceanKey(region, SeaY));
+    const auto it = wet->masks.find(region);
+    return it != wet->masks.end() &&
+           std::any_of(it->second.bits.begin(), it->second.bits.end(),
+                       [](uint64_t word) { return word != 0; });
+}
+
+bool GeneratedHydrology::hasLandmarkWater(int x0, int z0, int x1,
+                                          int z1) const {
+    if (!landmarks.any()) return false;
+    for (int z = z0; z < z1; ++z)
+        for (int x = x0; x < x1; ++x)
+            if (landmarks.waterAt(x, z, -1, false).wet()) return true;
+    return false;
 }
 
 std::vector<uint16_t> GeneratedHydrology::refinedLakeCoverage(

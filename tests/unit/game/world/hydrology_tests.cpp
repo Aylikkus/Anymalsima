@@ -1245,6 +1245,8 @@ TEST(hydrology_ocean_crosses_the_coarse_shore_halo) {
     world.hydrology = GeneratedHydrology::build(world, {}, false, false, false,
                                                 false, false, true, true);
     const auto& hydro = *world.hydrology;
+    CHECK(hydro.regionHasOcean(3 * world.width));
+    CHECK(!hydro.regionHasOcean(6 * world.width + 1));
     CHECK(hydro.wetAtPoint(-1, 3 * Side + Side / 2));
     CHECK(!hydro.wetAtPoint(Side, 6 * Side + Side / 2));
     test::Assets assets;

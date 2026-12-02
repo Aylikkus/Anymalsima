@@ -346,7 +346,9 @@ void main() {
         col = waterColor(wp, h, temp, biome, tempC);
     }
     else {
-        col  = landColor(wp, h, temp, moisture, biome, tempC);
+        // Negative biome values mark dry ground below sea level.
+        col = mix(landColor(wp, h, temp, moisture, biome, tempC),
+                  vec3(0.58, 0.43, 0.28), smoothstep(0.0, 0.75, -biome));
     }
 
     // apply features AFTER base color

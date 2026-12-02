@@ -77,8 +77,8 @@ inline void loadAllContent(FloraAssets& a) {
          {"rocks/igneous_extrusive.json", "rocks/igneous_intrusive.json",
           "rocks/metamorphic.json", "rocks/sedimentary.json"})
         a.loadContent<Rock>(file);
-    for (const auto* file : {"blocks/rocks.json", "blocks/soils.json",
-                             "blocks/trees.json", "blocks/vegetation_v2.json"})
+    for (const auto* file :
+         {"blocks/rocks.json", "blocks/soils.json", "blocks/trees.json"})
         a.loadContent<Block>(file);
     a.loadContent<Soil>("soils/soils.json");
     a.loadContent<GroundCover>("ground_covers/ground_covers.json");

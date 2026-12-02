@@ -319,6 +319,7 @@ set(world_cases
     landform_wet_ground_generates_ramps_with_water
     landform_natural_seed_probe
     landform_ravine_natural_seed_probe
+    landform_dry_lowlands_clear_coral
     landform_cliff_natural_seed_probe
     landform_floodplain_selection_is_rare_and_gentle
     landform_floodplain_joins_adjacent_regions

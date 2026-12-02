@@ -126,6 +126,9 @@ class GeneratedHydrology {
     Bytes encodeRiverProfiles(int generatorVersion) const;
 
     uint32_t candidateBody(int region) const;
+    bool regionHasOcean(int region) const;
+    bool regionHasRiverWater(int region) const;
+    bool hasLandmarkWater(int x0, int z0, int x1, int z1) const;
     // Wet tiles per region from the refined lake footprints, the same masks
     // that chunks and terrain LOD use. Candidate basins often refine to a
     // smaller lake or none at all, so the map preview should not draw them.
