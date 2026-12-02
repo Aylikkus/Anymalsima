@@ -35,6 +35,12 @@ constexpr double FloodplainCrossSectionLimit = 3.0;
 // square carries a river.
 constexpr double PlateauChance = .015;
 constexpr double CraterChance = .006;
+// Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
+// region border. A cell may be empty; the selected ridge fades before its
+// edges. The old normalized 0.25 height test (roughly 400 m) almost never
+// passed.
+constexpr double CliffCellChance = .05;
+constexpr uint32_t CliffSalt = 0x434c4946u;  // "CLIF"
 // A dune region with a saturated aquifer is not automatically an oasis. Only
 // about one in fifty carries one, so a desert usually has no water and its few
 // oases read as landmarks rather than scattered ponds.
@@ -1470,7 +1476,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 for (const auto conflict :
                      {FeatureMask::CRATER, FeatureMask::DESERT_DUNES,
                       FeatureMask::SALT_FLATS, FeatureMask::BADLANDS,
-                      FeatureMask::PLATEAU, FeatureMask::RAVINE})
+                      FeatureMask::PLATEAU, FeatureMask::RAVINE,
+                      FeatureMask::CLIFF})
                     r.removeFeature(conflict);
             }
 
@@ -1496,21 +1503,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // --- CLIFF ---
-            if (!is_water(r)) {
-                float maxDiff = 0.0f;
-
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        int nx = (x + dx + w) % w;
-                        int ny = (y + dy + h) % h;
-
-                        float d = std::abs(r.height -
-                                           world.regions[idx(nx, ny)].height);
-                        maxDiff = std::max(maxDiff, d);
-                    }
-
-                if (maxDiff > 0.25f) r.addFeature(FeatureMask::CLIFF);
-            }
+            // Selected after this pass; see below.
 
             // --- FOREST DENSITY ---
             if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f) {
@@ -1601,6 +1594,51 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         }
     });
     if (shouldCancel()) return;
+
+    // One cliff landmark per 3x3 region cell. The pass runs after every other
+    // surface family, so a ridge never cuts a badlands dome, salt pan, bench,
+    // cone, river or wetland. A cell is either empty or owns the centre
+    // region; the sampler derives the same cell from the world seed.
+    {
+        for (int cz = 0; cz < h; cz += TerrainTuning::CliffCellRegions)
+            for (int cx = 0; cx < w; cx += TerrainTuning::CliffCellRegions) {
+                const auto cell = landforms::cliffCellAt(cx, cz, w, h);
+                if (!cell.valid()) continue;
+                const Region &center =
+                    world.regions[idx(cell.centerX, cell.centerZ)];
+                if (center.land == LandType::DEEP_WATER ||
+                    center.land == LandType::WATER ||
+                    center.land == LandType::SHORE ||
+                    center.river.flow != RiverFlowDirection::NO ||
+                    center.hasFeature(FeatureMask::SWAMP) ||
+                    center.hasFeature(FeatureMask::MARSH) ||
+                    center.hasFeature(FeatureMask::OASIS) ||
+                    center.hasFeature(FeatureMask::FLOODPLAIN) ||
+                    center.hasFeature(FeatureMask::LAKE) ||
+                    center.hasFeature(FeatureMask::DELTA))
+                    continue;
+                bool blocked = false;
+                for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
+                    for (int x = cell.startX; x < cell.endX && !blocked; ++x) {
+                        const Region &region = world.regions[idx(x, z)];
+                        blocked = region.hasFeature(FeatureMask::BADLANDS) ||
+                                  region.hasFeature(FeatureMask::SALT_FLATS) ||
+                                  region.hasFeature(FeatureMask::PLATEAU) ||
+                                  region.hasFeature(FeatureMask::CRATER) ||
+                                  region.hasFeature(FeatureMask::VOLCANO) ||
+                                  region.hasFeature(FeatureMask::ICE_SHEET) ||
+                                  region.hasFeature(FeatureMask::GLACIER);
+                    }
+                if (blocked) continue;
+                const double roll =
+                    featureRoll(cell.startX, cell.startZ,
+                                uint32_t(settings.feature_seed), CliffSalt);
+                if (roll < CliffCellChance)
+                    world.regions[idx(cell.centerX, cell.centerZ)].addFeature(
+                        FeatureMask::CLIFF);
+            }
+        if (shouldCancel()) return;
+    }
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for
     // each province from the lowest actual base height in its cell (not the

@@ -54,8 +54,30 @@ inline constexpr std::array<WarpOctave, 4> RidgeOctaves{
     {{.45, 173}, {.3, 89}, {.17, 41}, {.08, 19}}};
 inline constexpr double RidgeBlend = 64;
 inline constexpr double SoilHalfWidth = 32;
+// The high side is pulled toward its regional ceiling over this many tiles;
+// the attached rock roof projects past the canonical edge from generator 44.
 inline constexpr double CliffWidth = 8;
 inline constexpr int RavineDrop = 16;
+// Cliff overhang tuning. A site must drop at least MinDrop metres to read as
+// a face; the roof itself stays below MaxOverhangDrop metres so a project
+// over a very deep valley cannot turn into a floating slab kilometres up.
+inline constexpr double CliffMinDrop = 24;
+inline constexpr double CliffMaxOverhangDrop = 256;
+// Metres of bare rock between the walkable roof and the open recess. The tip
+// is thin, the attachment is thick.
+inline constexpr double CliffRoofTipThickness = 2;
+inline constexpr double CliffRoofRootThickness = 18;
+// A recess must fit a walking body: floor, gap, roof, sky.
+inline constexpr double CliffMinGap = 3;
+// Bounded horizontal projection of the lip into the lower region.
+inline constexpr double CliffProjection = 14;
+inline constexpr double CliffMinProjection = 3;
+// Generator 45 cliff landmark: one site per 3x3 region cell. The ridge rises
+// gradually along a rotated axis, narrows toward the tip, and its cap
+// overhangs a narrower solid support. Dimensions are initial tuning.
+inline constexpr int CliffCellRegions = 3;
+inline constexpr double CliffMaxRise = 256;
+inline constexpr double CliffTipLipTiles = 12;  // cantilever at the high end
 // coastDistance inspects only the 3x3 regions around the sample.
 static_assert(CoastWarpTotal + CoastCap + CoastJitter <= RegionX);
 
@@ -72,6 +94,22 @@ struct TerrainSample {
     int surface_y = 0;
     double slope = 0;
     double originalSlope = 0;
+};
+
+// Attached rock overhang at a cliff edge (generator 44). `floorY` is the
+// ordinary ground/seabed; `roofTopY` is the walkable top of the projecting
+// slab and `roofUnderY` its inclusive underside. `present` is false when the
+// column has no roof, in which case all three equal the ordinary ground.
+struct CliffSample {
+    bool present = false;
+    // Inside a generator-45 cliff footprint (including its solid support).
+    bool shaped = false;
+    int floorY = 0;
+    int roofTopY = 0;
+    int roofUnderY = -1;
+    int ownerRegionX = 0;
+    int ownerRegionZ = 0;
+    double weight = 0;
 };
 
 struct TerrainRegion {
@@ -140,6 +178,14 @@ struct TerrainNeighborhood {
     // Soil quality reached this generator with the cover/growth baseline.
     bool usesSoilQuality() const {
         return generatorVersion >= WorldMeta::SoilQualityVersion;
+    }
+    // Attached rock overhangs ship with generator 44.
+    bool cliffOverhangs() const {
+        return generatorVersion >= WorldMeta::CliffVersion;
+    }
+    // Generator 45 cliff landmarks replace the per-edge roof.
+    bool cliffLandmarks() const {
+        return generatorVersion >= WorldMeta::CliffLandmarkVersion;
     }
     // Pure 0-100 baseline for a column. Canonical X and (wrapped or clamped)
     // Z keep unloaded, rock and air columns on the same field.
@@ -295,6 +341,22 @@ struct ColumnGenerationInput {
     // The single thermal vent block at a volcano's pool bed.
     uint8_t ventBlockId = 0;
     int ventY = -1;
+    // Ordinary ground/seabed. Equal to surface_y unless an attached cliff
+    // overhang puts a walkable roof above this column.
+    int floor_y = -1;
+    // Inclusive underside of the attached roof slab, or -1 when the column
+    // has no overhang. The roof top is surface_y.
+    int roofUnderY = -1;
+    // Substrate of the ordinary floor below a roof. Equal to soil elsewhere.
+    SoilColumn floorSoil;
+
+    // Water occupies the space above the floor, not above a projecting roof.
+    int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }
+    bool overhang() const { return roofUnderY >= 0; }
+    bool solidAt(int y) const {
+        return y <= waterBedY() ||
+               (overhang() && y >= roofUnderY && y <= surface_y);
+    }
 };
 
 struct ChunkColumnInputs {
@@ -318,6 +380,12 @@ class TerrainSampler {
     // The same surface before bounded landforms and hydrology carving. Used
     // by the landform owner to choose a water datum that follows local relief.
     double baseHeight(double x, double z) const;
+    // Ordinary ground under a cliff roof, or the surface itself elsewhere.
+    int floorSurface(int64_t x, int64_t z) const;
+    // Attached cliff overhang at a column, using memoized shape heights.
+    CliffSample cliff(int64_t x, int64_t z) const;
+    // Conservative footprint test for a square within one landmark cell.
+    bool cliffIntersects(int x, int z, int size) const;
     // Floor of the generated surface at a whole tile, memoized with the
     // natural-shape rule's column heights.
     int tileSurface(int64_t x, int64_t z) const;
@@ -341,15 +409,32 @@ class TerrainSampler {
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
                     WaterSurface water) const;
+    SoilColumn floorSoil(int64_t x, int64_t z, WaterSurface water) const;
     ChunkColumnInputs columns(unsigned chunkX, unsigned chunkZ) const;
 
    private:
+    SoilColumn soilColumn(int64_t x, int64_t z, const TerrainSample& terrain,
+                          WaterSurface water, bool floor) const;
     struct Heights {
         double ground;
         double original;
+        double floor;
+        double roofUnder = -1;
+        bool cliffShaped = false;
+        int ownerRegionX = -1;
+        int ownerRegionZ = -1;
     };
     Heights heightsAt(double x, double z, std::optional<double> coast = {},
                       bool withoutLandforms = false) const;
+    // Terrain shape without the projecting cliff roof. The cliff field samples
+    // this for the attachment height, so it must never call back into
+    // heightsAt.
+    Heights normalHeightsAt(double x, double z, std::optional<double> coast,
+                            bool withoutLandforms) const;
+    // Roof candidate for a point, projecting from a higher flagged neighbour.
+    Heights cliffRoofAt(double x, double z, const Heights& normal) const;
+    // Cliff landmark (one rotated ridge per 3x3 region cell).
+    Heights cliffLandmarkAt(double x, double z, const Heights& normal) const;
     bool shapeEligible(int64_t x, int64_t z) const;
     // Memoized column heights for the pure shape rule. A region-wide sampler
     // reuses them across every query, including the terrain halo primed by
@@ -380,6 +465,16 @@ class TerrainSampler {
         int64_t x = -1, z = -1;
         std::array<std::pair<double, double>, 4> directions;
     };
+    // Generator-45 cliff owner derived from one 3x3 region cell.
+    struct CliffOwner {
+        bool active = false;
+        double centerX = 0, centerZ = 0;
+        double dirX = 1, dirZ = 0;
+        double halfLength = 0, halfWidth = 0;
+        double rise = 0;
+        int centerRegionX = 0, centerRegionZ = 0;
+    };
+    const CliffOwner& cliffOwner(int cellStartX, int cellStartZ) const;
     std::optional<CenterControls> centerControls;
     mutable std::array<GradientCell, TerrainTuning::RidgeOctaves.size()>
         gradients;
@@ -391,6 +486,7 @@ class TerrainSampler {
 
     mutable std::unordered_map<uint64_t, Heights> shapeHeightCache;
     mutable std::unordered_map<uint64_t, bool> shapeEligibleCache;
+    mutable std::unordered_map<uint64_t, CliffOwner> cliffOwnerCache;
     mutable std::unique_ptr<natural_shape::Field> shapeField;
     landforms::VolcanoField volcanoes;
     landforms::LandmarkField landmarks;

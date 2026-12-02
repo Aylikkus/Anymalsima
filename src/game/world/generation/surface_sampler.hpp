@@ -4,6 +4,7 @@
 #include <memory>
 #include <mutex>
 #include <unordered_map>
+#include <vector>
 
 #include "world/editing/terrain_edits.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -27,6 +28,9 @@ struct SurfaceColumn {
     uint16_t rockMaterial = 0;
     TileShape groundShape{};
     float snowTop = 0;
+    // Top tile of the lower ground and inclusive underside of the roof.
+    int floorY = 0;
+    int roofUnderY = -1;
 };
 
 // Per-region sampling inputs: captured terrain neighbourhood and rock layers.
@@ -150,6 +154,8 @@ class SurfaceSampler {
     void setSnow(std::shared_ptr<const snow::polar::SurfaceSnapshot> value);
     // Ground height after edits.
     int height(int x, int z);
+    // Lower ground below a cliff roof, or the exposed ground elsewhere.
+    int groundBed(int x, int z);
     // Surface profile after edits, at the column's ground tile.
     TileShape groundShape(int x, int z);
     WaterSurface waterAt(int x, int z);
@@ -164,6 +170,11 @@ class SurfaceSampler {
     CoverTexel cover(int x, int z);
     // Highest structure tile of the chunk column containing (x, z), or -1.
     int structureTop(int x, int z);
+    // Whether the tile belongs to a flagged 3x3 cliff landmark cell.
+    bool hasCliffCell(int x, int z) const;
+    bool hasCliffRoof(int x, int z);
+    // Bounds the area that needs stepped floor/roof geometry.
+    bool hasCliffGeometry(int x0, int z0, int x1, int z1);
     // Replaces the edits and drops the derived caches.
     void setReservoirs(std::shared_ptr<const ReservoirSnapshot> value);
     void setEdits(std::shared_ptr<const EditMap> value);
@@ -199,7 +210,7 @@ class SurfaceSampler {
     RegionalIce regionalIceAt(int x, int z);
     bool iceFeatureAt(int x, int z, bool sea) const;
     WaterSurface projectedWater(int x, int z, bool preview);
-    WaterSurface generatedWater(int x, int z, int groundY) const;
+    WaterSurface generatedWater(int x, int z, int groundY);
     WaterSurface generatedWaterUncached(int x, int z, int groundY) const;
     mutable std::unordered_map<uint64_t, std::pair<int, WaterSurface>>
         generatedSamples;
@@ -222,6 +233,7 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, int> heights;
     std::unordered_map<uint64_t, WaterSurface> waterSamples;
     std::unordered_map<uint64_t, SurfaceColumn> columns;
+    std::unordered_map<uint64_t, bool> cliffGeometry;
     std::unordered_map<uint64_t, RegionalIce> regionalIceTops;
     std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,

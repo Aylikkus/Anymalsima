@@ -133,6 +133,104 @@ TEST(lod_surface_matches_chunks) {
         CHECK(loaded == (eye < 400.f));
     }
 }
+TEST(lod_cliff_cap_has_underside) {
+    test::Assets assets;
+    auto world = worldForLod();
+    world.generatorVersion = WorldMeta::CliffFootSoilVersion;
+    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    for (auto& region : world.regions)
+        region.vegetation = VegetationType::GRASS;
+    Soil soil{};
+    soil.id = 1;
+    soil.name = "cliff_soil";
+    soil.block_name = "block2";
+    soil.topsoil_block_name = "block3";
+    soil.depth_m = {6, 6};
+    soil.placement = {SoilPlacement{}};
+    assets.setData<Soil>({soil});
+    const auto topsoil = assets.getMaterialAlbedoLayer("block3");
+    auto legacyWorld = worldForLod();
+    legacyWorld.generatorVersion = WorldMeta::CliffArrowVersion;
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        legacyWorld.regions[i] = world.regions[i];
+    SurfaceSampler legacy(legacyWorld, assets);
+    SurfaceSampler sampler(world, assets);
+    const auto findFront = [&](int step) {
+        const int half = step / 2;
+        for (int z = step; z < 384 - step; z += step)
+            for (int x = step; x < 384 - step; x += step) {
+                const auto c = sampler.column(x + half, z + half);
+                if (c.roofUnderY - c.floorY < 24) continue;
+                const int nx = x + half + step, nz = z + half;
+                const auto foot = sampler.column(nx, nz);
+                if (foot.surfaceY + 8 >= c.roofUnderY ||
+                    foot.material != topsoil ||
+                    sampler.materialAt(x + half, c.floorY, nz) != topsoil)
+                    continue;
+                if (step == 1 && legacy.column(nx, nz).material == topsoil)
+                    continue;
+                return Vec2i{x, z};
+            }
+        throw std::runtime_error("Missing front edge of the cliff roof");
+    };
+    for (int spacing : {1, 2, 16, TerrainLod::RootSpacing}) {
+        const int step = spacing == 1 ? 1 : 4;
+        const auto [x, z] = findFront(step);
+        const int size = TerrainLod::Cells * spacing;
+        const TerrainLod::Patch patch{x / size * size, z / size * size,
+                                      spacing};
+        const auto mesh =
+            TerrainLod::build(patch, sampler, running, 16, false, false, false);
+        const auto c = sampler.column(x + step / 2, z + step / 2);
+        const float gap = c.roofUnderY - 5;
+        if (spacing == 1) {
+            // This neighboring ground used to read the tall roof edge as
+            // an eroded hillside. Point and chunk generation must agree.
+            const int nx = x + 1;
+            const auto data = TerrainNeighborhood::capture(
+                world, {unsigned(nx / 128), unsigned(z / 128)}, assets);
+            TerrainSampler terrain(data);
+            const auto batch =
+                terrain.columns(nx / Chunk::SIZE_X, z / Chunk::SIZE_Z);
+            const auto& ground =
+                batch.columns[z % Chunk::SIZE_Z * Chunk::SIZE_X +
+                              nx % Chunk::SIZE_X];
+            CHECK(!ground.overhang());
+            CHECK(ground.soil.count > 0);
+            EQUAL(int(ground.soil.layers[0].block_id), 3, "soil at cliff foot");
+        }
+        bool floor = false, underside = false, top = false, wall = false;
+        for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+            const auto& a = mesh.vertices[mesh.indices[i]];
+            const auto& b = mesh.vertices[mesh.indices[i + 1]];
+            const auto& d = mesh.vertices[mesh.indices[i + 2]];
+            const bool inside = std::min({a.x, b.x, d.x}) == x &&
+                                std::max({a.x, b.x, d.x}) == x + step &&
+                                std::min({a.z, b.z, d.z}) == z &&
+                                std::max({a.z, b.z, d.z}) == z + step;
+            if (inside) {
+                floor |= a.ny > .9f && a.y == c.floorY + 1 &&
+                         a.layer == topsoil;
+                underside |= a.ny < -.9f && a.y == c.roofUnderY;
+                top |= a.ny > .9f && a.y == c.surfaceY + 1;
+            }
+            if (a.x != x + step || b.x != x + step || d.x != x + step ||
+                std::min({a.z, b.z, d.z}) >= z + step ||
+                std::max({a.z, b.z, d.z}) <= z)
+                continue;
+            const float bottom = std::min({a.y, b.y, d.y});
+            const float high = std::max({a.y, b.y, d.y});
+            CHECK(bottom >= gap || high <= gap);
+            wall |=
+                a.nx > .9f && bottom >= c.roofUnderY && high == c.surfaceY + 1;
+        }
+        CHECK(floor);
+        CHECK(underside);
+        CHECK(top);
+        CHECK(wall);
+    }
+}
+
 TEST(lod_natural_shape_geometry) {
     test::Assets assets;
     auto world = worldForLod();

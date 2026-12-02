@@ -132,7 +132,22 @@ struct WorldMeta : ISerializable {
     // no water at all and a real desert lake is a landmark. Worlds saved at 42
     // keep their generated oasis and lake flags, terrain and water baselines.
     static constexpr int SparseDesertWaterVersion = 43;
-    static constexpr int GeneratorVersion = SparseDesertWaterVersion;
+    // 44 turns CLIFF from a raised edge into an attached rock overhang: a
+    // bounded roof projects past the canonical high-side edge over a
+    // traversable recess, with bare rock underneath and walkable ground on
+    // top. Worlds saved at 43 keep their old cliff lift and generated chunks.
+    static constexpr int CliffVersion = 44;
+    // 45 replaces the per-edge roof with one cliff landmark per 3x3 region
+    // cell. A rotated ridge rises gradually from low ground to an overhanging
+    // tip, with a narrower support body and a walkable cap. Worlds saved at 44
+    // keep the generator-44 edge roof and generated chunks.
+    static constexpr int CliffLandmarkVersion = 45;
+    // 46 tapers the landmark to an arrowhead and raises the underside from
+    // mid-ridge onward. Saved landmarks retain their original voxel spans.
+    static constexpr int CliffArrowVersion = 46;
+    // 47 evaluates the soil at a cliff foot against the ground below the lip.
+    static constexpr int CliffFootSoilVersion = 47;
+    static constexpr int GeneratorVersion = CliffFootSoilVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

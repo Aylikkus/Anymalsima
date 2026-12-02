@@ -1,13 +1,16 @@
 #include <chrono>
 #include <climits>
+#include <cmath>
 #include <map>
 #include <vector>
 
 #include "world/chunk/location_manager.hpp"
+#include "world/generation/layers_generator.hpp"
+#include "world/generation/location_generator.hpp"
 #include "world/generation/natural_shape.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/generation/terrain_sampler.hpp"
 #include "world_fixture.hpp"
 
 namespace {
@@ -420,6 +423,257 @@ TEST(terrain_relief_strength) {
     const double hill = amplitude(LandType::HILLS, 12);
     const double mountain = amplitude(LandType::MOUNTAINS, 32);
     CHECK(hill > plain && mountain > hill);
+}
+
+TEST(terrain_cliff_overhang_water_gap) {
+    ChunkColumnInputs inputs;
+    for (auto& column : inputs.columns) {
+        column.surface_y = 520;
+        column.floor_y = 400;
+        column.roofUnderY = 500;
+        column.water = WaterSurface{420};
+    }
+    const auto region = test::regionAt(420);
+    const std::vector<RegionLayer> layers = {
+        {RegionLayerType::Rock, 1, 4, 0, .5f, 1},
+        {RegionLayerType::Rock, 2, 1000, 4, 0, 1}};
+    LocationGenerator generator;
+    Chunk floorSlab, waterSlab, airSlab, roofSlab, topSlab;
+    generator.generateChunk(floorSlab, {0, 25, 0}, {}, region, layers, {},
+                            &inputs);
+    generator.generateChunk(waterSlab, {0, 26, 0}, {}, region, layers, {},
+                            &inputs);
+    generator.generateChunk(airSlab, {0, 30, 0}, {}, region, layers, {},
+                            &inputs);
+    generator.generateChunk(roofSlab, {0, 31, 0}, {}, region, layers, {},
+                            &inputs);
+    generator.generateChunk(topSlab, {0, 32, 0}, {}, region, layers, {},
+                            &inputs);
+    // Floor -> water -> air -> rock roof -> sky at the probe column.
+    CHECK(floorSlab.tiles[0][0][0].isSolid());
+    CHECK(waterSlab.tiles[0][1][0].isLiquid());
+    CHECK(airSlab.tiles[0][0][0].isAir());
+    CHECK(roofSlab.tiles[0][4][0].isSolid());
+    CHECK(roofSlab.tiles[0][15][0].isSolid());
+    CHECK(topSlab.tiles[0][8][0].isSolid());
+    CHECK(topSlab.tiles[0][9][0].isAir());
+}
+
+TEST(terrain_cliff_version_gate_keeps_legacy_surface) {
+    test::Assets assets;
+    auto legacyWorld = terrainWorld(5, 5, 420);
+    for (auto& r : legacyWorld.regions) r.land_height_m = 420;
+    auto& legacyHigh = legacyWorld.regions[1 * 5 + 2];
+    legacyHigh.land_height_m = 620;
+    legacyHigh.addFeature(FeatureMask::CLIFF);
+    legacyWorld.generatorVersion = WorldMeta::CliffVersion - 1;
+    auto legacyData = TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
+    TerrainSampler legacy(legacyData);
+    CHECK(!legacy.cliff(255, 192).present);
+    const auto legacyColumns = legacy.columns(15, 12);
+    for (const auto& column : legacyColumns.columns) {
+        EQUAL(column.roofUnderY, -1, "legacy world has no roof span");
+        EQUAL(int(column.floor_y), column.surface_y,
+              "legacy floor is the surface");
+    }
+
+    legacyWorld.generatorVersion = WorldMeta::CliffVersion;
+    auto currentData =
+        TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
+    TerrainSampler current(currentData);
+    CHECK(current.cliff(255, 192).present);
+}
+
+TEST(terrain_cliff_landmark_ridge) {
+    test::Assets assets;
+    auto world = terrainWorld(6, 6, 420, LandType::HILLS);
+    world.generatorVersion = WorldMeta::CliffLandmarkVersion;
+    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    int shaped = 0, roofs = 0, supports = 0;
+    int lowTop = INT_MAX, highTop = INT_MIN;
+    for (int z = 0; z < 3 * TerrainTuning::RegionZ; z += 2)
+        for (int x = 0; x < 3 * TerrainTuning::RegionX; x += 2) {
+            const auto cliff = sampler.cliff(x, z);
+            if (!cliff.shaped) continue;
+            ++shaped;
+            lowTop = std::min(lowTop, cliff.roofTopY);
+            highTop = std::max(highTop, cliff.roofTopY);
+            if (cliff.present) {
+                ++roofs;
+                CHECK(cliff.floorY < cliff.roofUnderY);
+                CHECK(cliff.roofUnderY < cliff.roofTopY);
+                CHECK(cliff.roofUnderY - cliff.floorY >=
+                      int(TerrainTuning::CliffMinGap));
+            } else if (cliff.floorY == cliff.roofTopY) {
+                ++supports;
+            }
+        }
+    CHECK(shaped > 0);
+    CHECK(roofs > 0);
+    CHECK(supports > 0);
+    // The ridge climbs from the low start to the high tip instead of being a
+    // raised region-shaped box.
+    CHECK(highTop - lowTop > 40);
+
+    // The same cell without the centre flag is untouched.
+    auto control = terrainWorld(6, 6, 420, LandType::HILLS);
+    control.generatorVersion = WorldMeta::CliffLandmarkVersion;
+    const auto controlData =
+        TerrainNeighborhood::capture(control, {1, 1}, assets);
+    TerrainSampler flat(controlData);
+    int controlShaped = 0;
+    for (int z = 0; z < 3 * TerrainTuning::RegionZ; z += 8)
+        for (int x = 0; x < 3 * TerrainTuning::RegionX; x += 8)
+            controlShaped += flat.cliff(x, z).shaped;
+    EQUAL(controlShaped, 0, "unflagged cliff cell");
+}
+
+TEST(terrain_cliff_arrow_attached) {
+    test::Assets assets;
+    auto world = terrainWorld(6, 6, 420, LandType::HILLS);
+    world.generatorVersion = WorldMeta::CliffArrowVersion;
+    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    constexpr int side = 3 * TerrainTuning::RegionX;
+    const auto index = [](int x, int z) { return z * side + x; };
+    std::vector<CliffSample> columns(side * side);
+    std::vector<int> distance(columns.size(), -1), pending;
+    int roofs = 0;
+    for (int z = 0; z < side; ++z)
+        for (int x = 0; x < side; ++x) {
+            const int i = index(x, z);
+            const auto c = sampler.cliff(x, z);
+            columns[i] = c;
+            if (c.present) {
+                CHECK(c.roofUnderY - c.floorY >= TerrainTuning::CliffMinGap);
+                ++roofs;
+            } else if (c.shaped) {
+                distance[i] = 0;
+                pending.push_back(i);
+            }
+        }
+    // Walk the face-connected rock spans starting from grounded support.
+    // An isolated roof column or a tip touching only at a corner fails.
+    int connected = 0, reach = 0;
+    for (size_t cursor = 0; cursor < pending.size(); ++cursor) {
+        const int i = pending[cursor];
+        const auto& c = columns[i];
+        for (const auto& [dx, dz] :
+             std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
+            const int x = i % side + dx, z = i / side + dz;
+            if (x < 0 || x >= side || z < 0 || z >= side) continue;
+            const int j = index(x, z);
+            const auto& other = columns[j];
+            if (distance[j] >= 0 || !other.present) continue;
+            if (c.roofTopY < other.roofUnderY ||
+                (c.present && other.roofTopY < c.roofUnderY))
+                continue;
+            distance[j] = distance[i] + 1;
+            reach = std::max(reach, distance[j]);
+            pending.push_back(j);
+            ++connected;
+        }
+    }
+    EQUAL(connected, roofs, "all roof columns attach to the ridge");
+    CHECK(reach > 64);
+    const auto width = [&](int start) {
+        return std::count_if(distance.begin(), distance.end(), [&](int d) {
+            return d >= start && d < start + 8;
+        });
+    };
+    CHECK(width(reach - 7) * 2 < width(reach / 2));
+}
+
+TEST(terrain_cliff_overhang_recess) {
+    test::Assets assets;
+    auto world = terrainWorld(5, 5, 420);
+    world.generatorVersion = WorldMeta::CliffVersion;
+    for (auto& r : world.regions) r.land_height_m = 420;
+    auto& high = world.regions[1 * 5 + 2];
+    high.land_height_m = 620;
+    high.addFeature(FeatureMask::CLIFF);
+    auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
+    TerrainSampler sampler(data);
+    const int64_t z = 192;
+    int overhangs = 0;
+    for (int64_t x = 248; x < 256; ++x) {
+        const auto cliff = sampler.cliff(x, z);
+        if (!cliff.present) continue;
+        ++overhangs;
+        CHECK(cliff.floorY < cliff.roofUnderY);
+        CHECK(cliff.roofUnderY < cliff.roofTopY);
+        CHECK(cliff.roofUnderY - cliff.floorY >=
+              int(TerrainTuning::CliffMinGap));
+        CHECK(cliff.roofTopY - cliff.floorY <=
+              int(TerrainTuning::CliffMaxOverhangDrop));
+    }
+    CHECK(overhangs > 0);
+    // The high-side column just across the edge stays ordinary ground, and
+    // the roof reaches it so the slab is attached rather than floating.
+    const int highSurface = sampler.tileSurface(256, z);
+    CHECK(!sampler.cliff(256, z).present);
+    CHECK(std::abs(sampler.cliff(255, z).roofTopY - highSurface) <= 2);
+    // The walkable roof is dry even though a floor below it may hold water.
+    CHECK(!sampler.water(255, z, sampler.cliff(255, z).roofTopY).wet());
+
+    // Chunk columns on both sides of the vertical chunk seam agree with the
+    // point sampler, including the roof span crossing chunk-height seams.
+    for (const auto [cx, cz] :
+         std::array<std::pair<unsigned, unsigned>, 2>{{{15, 12}, {16, 12}}}) {
+        const auto columns = sampler.columns(cx, cz);
+        for (unsigned lz = 0; lz < Chunk::SIZE_Z; ++lz)
+            for (unsigned lx = 0; lx < Chunk::SIZE_X; ++lx) {
+                const int64_t x = int64_t(cx) * Chunk::SIZE_X + lx;
+                const int64_t zz = int64_t(cz) * Chunk::SIZE_Z + lz;
+                const auto cliff = sampler.cliff(x, zz);
+                const auto& column = columns.columns[lz * Chunk::SIZE_X + lx];
+                EQUAL(int(column.floor_y), cliff.floorY, "floor height");
+                EQUAL(int(column.roofUnderY), cliff.roofUnderY,
+                      "roof underside");
+                EQUAL(column.surface_y, cliff.roofTopY, "roof top");
+            }
+    }
+
+    // Fill the chunks that hold the floor and the roof. The recess must stay
+    // open between them even though both slabs belong to the same column.
+    const int probeX = 255, probeZ = 192;
+    const auto cliff = sampler.cliff(probeX, probeZ);
+    const auto columns = sampler.columns(15, 12);
+    const auto& region = world.regions[1 * 5 + 1];
+    LayersGenerator geology(world.genSettings, &assets);
+    const auto layers = geology.get(region);
+    LocationGenerator generator;
+    const int floorChunk = cliff.floorY / Chunk::SIZE_Y;
+    const int roofChunk = cliff.roofTopY / Chunk::SIZE_Y;
+    std::map<int, Chunk> slabs;
+    for (int y = floorChunk; y <= roofChunk; ++y) {
+        auto& slab = slabs[y];
+        generator.generateChunk(slab, {15, unsigned(y), 12}, {}, region, layers,
+                                {}, &columns);
+    }
+    const int lx = probeX % Chunk::SIZE_X;
+    const int lz = probeZ % Chunk::SIZE_Z;
+    const auto solidAt = [&](int y) {
+        const auto found = slabs.find(y / Chunk::SIZE_Y);
+        return found != slabs.end() &&
+               found->second.tiles[lz][y % Chunk::SIZE_Y][lx].isSolid();
+    };
+    const auto openAt = [&](int y) {
+        const auto found = slabs.find(y / Chunk::SIZE_Y);
+        if (found == slabs.end()) return false;
+        const auto& tile = found->second.tiles[lz][y % Chunk::SIZE_Y][lx];
+        return tile.isAir() || tile.isLiquid();
+    };
+    CHECK(floorChunk != roofChunk);
+    CHECK(solidAt(cliff.floorY));
+    CHECK(openAt(cliff.floorY + 1));
+    CHECK(openAt(cliff.roofUnderY - 1));
+    CHECK(solidAt(cliff.roofUnderY));
+    CHECK(solidAt(cliff.roofTopY));
+    CHECK(openAt(cliff.roofTopY + 1));
 }
 
 TEST(terrain_cliff_segments) {

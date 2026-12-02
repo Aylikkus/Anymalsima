@@ -236,6 +236,17 @@ struct LandmarkOwner {
     int pocketCount = 0;
 };
 
+// One 3x3-region cliff cell. The canonical region containing a point selects
+// the cell; the cell never overlaps its neighbours. Edge cells are clipped to
+// the world instead of wrapping, so a cliff fades before the seam.
+struct CliffCell {
+    int startX = 0, startZ = 0;
+    int endX = 0, endZ = 0;
+    int centerX = 0, centerZ = 0;
+    bool valid() const { return endX > startX && endZ > startZ; }
+};
+CliffCell cliffCellAt(int regionX, int regionZ, int width, int height);
+
 // A point sample of the bounded landform family.
 struct LandmarkSample {
     bool present = false;

@@ -29,6 +29,12 @@ class LocationGenerator {
                                 const std::vector<RegionLayer>& layers,
                                 const SoilColumn& soil, int surfaceY, int y);
 
+    // Solid terrain of one generated column, including an attached cliff
+    // floor and roof. 0 for the open recess and above the highest ground.
+    static uint8_t columnBlock(const Region& region,
+                               const std::vector<RegionLayer>& layers,
+                               const ColumnGenerationInput& column, int y);
+
     // True when generateChunk would leave every tile of the chunk as air, so
     // callers may skip the worker job. Keep every "is this chunk air?" rule
     // here (future sky islands and underworld layers must extend it).
@@ -42,7 +48,8 @@ class LocationGenerator {
     void generateColumn(Chunk& chunk, int localX, int localZ, int chunkBaseY,
                         const Region& region,
                         const std::vector<RegionLayer>& layers,
-                        const SoilColumn& soil, int surfaceY,
+                        const SoilColumn& soil, const SoilColumn& floorSoil,
+                        int surfaceY, int floorY, int roofUnderY,
                         WaterSurface water, TileShape shape, uint8_t iceBlock,
                         uint8_t snowBlock, int iceDepth,
                         bool featureSnowCap = true, int lavaTopY = -1,

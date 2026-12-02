@@ -304,13 +304,20 @@ bool RegionGenerator::level(const TreeSpeciesRule& r, double x, double z,
     const int64_t cx = int64_t(std::floor(x)), cz = int64_t(std::floor(z));
     const auto& centre = env(cx, cz);
     if (!centre.valid || centre.shape.code()) return false;
+    // Tree roots need solid substrate. The cantilevered cliff cap is a thin
+    // roof over open air, so ordinary trees stay on its solid first half.
+    if (sampler.cliff(cx, cz).present) return false;
     int low = centre.surfaceY, high = centre.surfaceY;
     for (int i = 0; i < 8; ++i) {
         const double a = i * 0.785398163397448;
-        const auto& e = env(int64_t(std::floor(x + std::cos(a) * radius)),
-                            int64_t(std::floor(z + std::sin(a) * radius)));
-        // Trees need full cube landings; natural ramps stay clear of roots.
-        if (!e.valid || e.site.submerged || e.shape.code()) return false;
+        const int64_t nx = int64_t(std::floor(x + std::cos(a) * radius));
+        const int64_t nz = int64_t(std::floor(z + std::sin(a) * radius));
+        const auto& e = env(nx, nz);
+        // Trees need full cube landings; natural ramps and the thin cliff
+        // cap stay clear of roots.
+        if (!e.valid || e.site.submerged || e.shape.code() ||
+            sampler.cliff(nx, nz).present)
+            return false;
         low = std::min(low, e.surfaceY);
         high = std::max(high, e.surfaceY);
     }

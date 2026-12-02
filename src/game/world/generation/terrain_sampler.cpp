@@ -313,11 +313,24 @@ double TerrainSampler::cliffLift(int rx, int rz, double x, double z) const {
     for (const auto& [dx, dz] : std::array<std::pair<int, int>, 4>{
              {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
         if (!data.wrapsZ() && (rz + dz < 0 || rz + dz >= data.height)) continue;
+        if (data.cliffLandmarks()) {
+            // A generator-45 cliff owns its cell; the old edge lift (CLIFF or
+            // RAVINE) must not add a second step inside the landmark.
+            const auto active = [&](int ax, int az) {
+                return cliffOwner((ax / TerrainTuning::CliffCellRegions) *
+                                      TerrainTuning::CliffCellRegions,
+                                  (az / TerrainTuning::CliffCellRegions) *
+                                      TerrainTuning::CliffCellRegions)
+                    .active;
+            };
+            if (active(rx, rz)) continue;
+        }
         const auto& other = data.at(rx + dx, rz + dz).region;
         const int drop = owner.land_height_m - other.land_height_m;
         if (drop <= 0) continue;
-        const bool cliff = owner.hasFeature(FeatureMask::CLIFF) ||
-                           other.hasFeature(FeatureMask::CLIFF);
+        const bool cliff =
+            !data.cliffLandmarks() && (owner.hasFeature(FeatureMask::CLIFF) ||
+                                       other.hasFeature(FeatureMask::CLIFF));
         const bool ravine = (owner.hasFeature(FeatureMask::RAVINE) ||
                              other.hasFeature(FeatureMask::RAVINE)) &&
                             drop >= TerrainTuning::RavineDrop;
@@ -447,11 +460,30 @@ double TerrainSampler::baseHeight(double x, double z) const {
     return heightsAt(x, z, {}, true).ground;
 }
 
+int TerrainSampler::floorSurface(int64_t x, int64_t z) const {
+    return int(std::floor(shapeHeights(x, z).floor));
+}
+
+CliffSample TerrainSampler::cliff(int64_t x, int64_t z) const {
+    const auto h = shapeHeights(x, z);
+    CliffSample result;
+    result.floorY = int(std::floor(h.floor));
+    result.roofTopY = int(std::floor(h.ground));
+    result.roofUnderY = h.roofUnder >= 0 ? int(std::floor(h.roofUnder)) : -1;
+    result.present = h.roofUnder >= 0;
+    result.shaped = h.cliffShaped;
+    result.ownerRegionX = h.ownerRegionX;
+    result.ownerRegionZ = h.ownerRegionZ;
+    return result;
+}
+
 int TerrainSampler::tileSurface(int64_t x, int64_t z) const {
     return int(std::floor(shapeHeights(x, z).ground));
 }
 
-TerrainSampler::Heights TerrainSampler::heightsAt(
+// The height field without the projecting cliff roof. Cliff sampling calls
+// this for the attachment height, so this body must never apply an overhang.
+TerrainSampler::Heights TerrainSampler::normalHeightsAt(
     double x, double z, std::optional<double> knownCoast,
     bool withoutLandforms) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
@@ -599,10 +631,338 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
         ceiling = landmark;
     const double original =
         std::clamp(shaped, 0.0, std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
-    return {data.hydrology && !withoutLandforms
-                ? data.hydrology->carve(int(x), int(z), original)
-                : original,
-            original};
+    const double ground = data.hydrology && !withoutLandforms
+                              ? data.hydrology->carve(int(x), int(z), original)
+                              : original;
+    return {ground, original, ground};
+}
+
+TerrainSampler::Heights TerrainSampler::heightsAt(
+    double x, double z, std::optional<double> knownCoast,
+    bool withoutLandforms) const {
+    const Heights normal = normalHeightsAt(x, z, knownCoast, withoutLandforms);
+    if (withoutLandforms || !data.cliffOverhangs()) return normal;
+    if (data.cliffLandmarks()) return cliffLandmarkAt(x, z, normal);
+    return cliffRoofAt(x, z, normal);
+}
+
+TerrainSampler::Heights TerrainSampler::cliffRoofAt(
+    double x, double z, const Heights& normal) const {
+    Heights result = normal;
+    if (normal.ground <= 0) return result;
+    constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
+    const int periodX = data.periodX();
+    if (periodX > 0) x = WorldWrap::modf(x, periodX);
+    if (!data.wrapsZ())
+        z = std::clamp(z, 0.0, double(data.height) * sz - 1.0);
+    else if (data.periodZ() > 0)
+        z = WorldWrap::modf(z, data.periodZ());
+    const int rx = int(x / sx), rz = int(z / sz);
+    const double localX = x - double(rx) * sx;
+    const double localZ = z - double(rz) * sz;
+    const auto& own = data.at(rx, rz).region;
+    struct Candidate {
+        double weight = 0;
+        double roofTop = 0;
+        double under = 0;
+        int ownerX = 0, ownerZ = 0;
+    } best;
+    // A roof only exists on the lower side of a flagged high neighbour. The
+    // high side keeps its ordinary walkable surface and the slab attaches to
+    // it across the canonical region edge.
+    for (const auto& [dx, dz] : std::array<std::pair<int, int>, 4>{
+             {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+        const int hx = rx + dx, hz = rz + dz;
+        if (!data.wrapsZ() && (hz < 0 || hz >= data.height)) continue;
+        const auto& high = data.at(hx, hz).region;
+        const int macroDrop = high.land_height_m - own.land_height_m;
+        if (macroDrop < TerrainTuning::CliffMinDrop) continue;
+        if (!high.hasFeature(FeatureMask::CLIFF) &&
+            !own.hasFeature(FeatureMask::CLIFF))
+            continue;
+        const double distance = dx < 0   ? localX
+                                : dx > 0 ? double(sx) - localX
+                                : dz < 0 ? localZ
+                                         : double(sz) - localZ;
+        if (distance < 0 || distance > TerrainTuning::CliffProjection) continue;
+        const double along = dx ? localZ : localX;
+        const double length = dx ? double(sz) : double(sx);
+        const int edgeX = dx ? rx + (dx > 0) : rx;
+        const int edgeZ = dz ? rz + (dz > 0) : rz;
+        const uint32_t salt = data.feature_seed ^ (dx ? 0x6791u : 0x9b23u);
+        const double segment = SoilGenerator::field(
+            dx ? edgeX * sx : x, dz ? edgeZ * sz : z, 32, salt, periodX,
+            data.wrapsZ() ? data.periodZ() : 0);
+        const double mask = smooth((segment - .25) / .35);
+        if (mask <= 0) continue;
+        // Continue a cliff run into the next region along the edge when that
+        // region also overlooks lower ground. Only a true end of the run
+        // tapers, so a 2- or 3-region face reads as one long lip.
+        const auto pairCliff = [&](int ox, int oz) {
+            if (!data.wrapsZ() && (oz < 0 || oz >= data.height)) return false;
+            const auto& low = data.at(ox, oz).region;
+            const auto& highAt = data.at(ox + dx, oz + dz).region;
+            return highAt.land_height_m - low.land_height_m >=
+                       TerrainTuning::CliffMinDrop &&
+                   (highAt.hasFeature(FeatureMask::CLIFF) ||
+                    low.hasFeature(FeatureMask::CLIFF));
+        };
+        const bool joinStart =
+            dx ? pairCliff(rx, rz - 1) : pairCliff(rx - 1, rz);
+        const bool joinEnd = dx ? pairCliff(rx, rz + 1) : pairCliff(rx + 1, rz);
+        const double ends = (joinStart ? 1.0 : smooth(along / 16)) *
+                            (joinEnd ? 1.0 : smooth((length - along) / 16));
+        if (ends <= 0) continue;
+        const double variation = SoilGenerator::field(
+            dx ? edgeX * sx : x, dz ? edgeZ * sz : z, 19, salt ^ 0x51a7u,
+            periodX, data.wrapsZ() ? data.periodZ() : 0);
+        const double projection = mask * ends *
+                                  (TerrainTuning::CliffMinProjection +
+                                   (TerrainTuning::CliffProjection -
+                                    TerrainTuning::CliffMinProjection) *
+                                       (.35 + .65 * variation));
+        if (distance > projection) continue;
+        // Sample the solid high side just inside the edge. Using the no-roof
+        // shape keeps the lookup acyclic.
+        const double ax =
+            dx ? (dx > 0 ? (rx + 1) * sx + 1.0 : rx * sx - 1.0) : x;
+        const double az =
+            dz ? (dz > 0 ? (rz + 1) * sz + 1.0 : rz * sz - 1.0) : z;
+        const auto attach = normalHeightsAt(ax, az, {}, false);
+        // A slight fall toward the lip reads as a projecting ledge instead of
+        // a copied plateau, but the top stays walkable.
+        const double roofTop = attach.ground - .10 * distance;
+        const double floorY = normal.ground;
+        if (roofTop - floorY > TerrainTuning::CliffMaxOverhangDrop) continue;
+        if (roofTop - floorY < 8) continue;
+        const double rootThickness =
+            std::clamp((roofTop - floorY) * .10, 3.0,
+                       TerrainTuning::CliffRoofRootThickness);
+        const double thickness =
+            std::lerp(rootThickness, TerrainTuning::CliffRoofTipThickness,
+                      smooth(distance / projection));
+        const double under = roofTop - thickness;
+        if (under - floorY < TerrainTuning::CliffMinGap) continue;
+        const double weight = mask * projection;
+        if (weight <= best.weight) continue;
+        best = {weight, roofTop, under, hx, hz};
+    }
+    if (best.weight <= 0) return result;
+    result.ground = std::max(normal.ground, best.roofTop);
+    result.original = std::max(normal.original, result.ground);
+    result.floor = normal.ground;
+    result.roofUnder = best.under;
+    result.ownerRegionX = best.ownerX;
+    result.ownerRegionZ = best.ownerZ;
+    return result;
+}
+
+const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
+    int cellStartX, int cellStartZ) const {
+    const uint64_t key =
+        (uint64_t(uint32_t(cellStartX)) << 32) | uint32_t(cellStartZ);
+    if (const auto found = cliffOwnerCache.find(key);
+        found != cliffOwnerCache.end())
+        return found->second;
+    if (cliffOwnerCache.size() >= (1u << 10)) cliffOwnerCache.clear();
+    CliffOwner owner;
+    const auto cell =
+        landforms::cliffCellAt(cellStartX, cellStartZ, data.width, data.height);
+    if (!cell.valid()) return cliffOwnerCache.emplace(key, owner).first->second;
+    const auto& center = data.at(cell.centerX, cell.centerZ).region;
+    if (!center.hasFeature(FeatureMask::CLIFF))
+        return cliffOwnerCache.emplace(key, owner).first->second;
+    constexpr double Region = WorldWrap::RegionSize;
+    const uint32_t seed = data.feature_seed ^ 0x434c4c46u;  // "CLCF"
+    const double centerRoll =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x11u);
+    const double centerRollZ =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x1bu);
+    const double heightRoll =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x27u);
+    const double sizeRoll =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x39u);
+    const double widthRoll =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x4du);
+    const double angleRoll =
+        SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x61u);
+    const double extentX = double(cell.endX - cell.startX) * Region;
+    const double extentZ = double(cell.endZ - cell.startZ) * Region;
+    owner.centerX = (double(cell.startX + cell.endX) * .5 * Region) +
+                    (centerRoll - .5) * .25 * Region;
+    owner.centerZ = (double(cell.startZ + cell.endZ) * .5 * Region) +
+                    (centerRollZ - .5) * .25 * Region;
+    const double angle = angleRoll * 6.283185307179586;
+    owner.dirX = std::cos(angle);
+    owner.dirZ = std::sin(angle);
+    owner.halfLength = std::min((.45 + .80 * sizeRoll) * Region,
+                                .40 * std::min(extentX, extentZ));
+    if (data.generatorVersion >= WorldMeta::CliffArrowVersion)
+        owner.halfLength = std::min((.92 + .28 * sizeRoll) * Region,
+                                    .40 * std::min(extentX, extentZ));
+    const double maxHalfWidth = .47 * std::min(extentX, extentZ);
+    owner.halfWidth = maxHalfWidth * (.85 + .15 * widthRoll);
+    double maxRise =
+        std::min(TerrainTuning::CliffMaxRise,
+                 double(WORLD_HEIGHT_Y - 1 - center.land_height_m));
+    if (maxRise < 24.0) maxRise = 0;
+    double rise = 0;
+    switch (center.land) {
+        case LandType::PLAINS:
+            rise = 45 + 90 * heightRoll;
+            break;
+        case LandType::HILLS:
+            rise = 75 + 150 * heightRoll;
+            break;
+        case LandType::MOUNTAINS:
+            rise = 110 + 146 * heightRoll;
+            break;
+        case LandType::PEAK:
+            rise = 140 + 116 * heightRoll;
+            break;
+        default:
+            rise = 45 + 90 * heightRoll;
+            break;
+    }
+    owner.rise = std::min(rise, maxRise);
+    owner.centerRegionX = cell.centerX;
+    owner.centerRegionZ = cell.centerZ;
+    owner.active = owner.rise >= 24.0 && owner.halfLength > Region * .2 &&
+                   owner.halfWidth > Region * .12;
+    return cliffOwnerCache.emplace(key, owner).first->second;
+}
+
+bool TerrainSampler::cliffIntersects(int x, int z, int size) const {
+    constexpr int cellTiles =
+        TerrainTuning::CliffCellRegions * TerrainTuning::RegionX;
+    const auto& owner =
+        cliffOwner(x / cellTiles * TerrainTuning::CliffCellRegions,
+                   z / cellTiles * TerrainTuning::CliffCellRegions);
+    if (!owner.active) return false;
+    // Include one proxy tile of ordinary ground around the projected ridge,
+    // so the joins to smooth terrain stay clear of its roof and walls.
+    const double radius = size * .5;
+    const double dx = x + radius - owner.centerX;
+    const double dz = z + radius - owner.centerZ;
+    const double projection =
+        (radius + 4) * (std::abs(owner.dirX) + std::abs(owner.dirZ));
+    const double along = dx * owner.dirX + dz * owner.dirZ;
+    if (std::abs(along) - projection >= owner.halfLength) return false;
+    const double start =
+        std::max(0.0, .5 * (1.0 + (along - projection) / owner.halfLength));
+    const double width = data.generatorVersion >= WorldMeta::CliffArrowVersion
+                             ? .035 + .965 * std::pow(1.0 - start, 1.25)
+                             : std::max(.02, 1.0 - .98 * start);
+    const double across = -dx * owner.dirZ + dz * owner.dirX;
+    return std::abs(across) - projection <= owner.halfWidth * width;
+}
+
+TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
+    double x, double z, const Heights& normal) const {
+    constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
+    const int periodX = data.periodX();
+    if (periodX > 0) x = WorldWrap::modf(x, periodX);
+    if (!data.wrapsZ())
+        z = std::clamp(z, 0.0, double(data.height) * sz - 1.0);
+    else if (data.periodZ() > 0)
+        z = WorldWrap::modf(z, data.periodZ());
+    const int rx = int(x / sx), rz = int(z / sz);
+    const int cellX = (rx / TerrainTuning::CliffCellRegions) *
+                      TerrainTuning::CliffCellRegions;
+    const int cellZ = (rz / TerrainTuning::CliffCellRegions) *
+                      TerrainTuning::CliffCellRegions;
+    const auto cell =
+        landforms::cliffCellAt(cellX, cellZ, data.width, data.height);
+    if (!cell.valid()) return normal;
+    const auto& owner = cliffOwner(cellX, cellZ);
+    if (!owner.active) return normal;
+    // Keep the ridge inside its cell: a small fade at the cell edge avoids a
+    // vertical wall against the neighbouring cell.
+    const double cellMinX = double(cell.startX) * TerrainTuning::RegionX;
+    const double cellMaxX = double(cell.endX) * TerrainTuning::RegionX;
+    const double cellMinZ = double(cell.startZ) * TerrainTuning::RegionZ;
+    const double cellMaxZ = double(cell.endZ) * TerrainTuning::RegionZ;
+    const double halfX = (cellMaxX - cellMinX) * .5;
+    const double halfZ = (cellMaxZ - cellMinZ) * .5;
+    if (halfX <= 0 || halfZ <= 0) return normal;
+    const double cellCenterX = (cellMinX + cellMaxX) * .5;
+    const double cellCenterZ = (cellMinZ + cellMaxZ) * .5;
+    const double edge = std::max(std::abs(x - cellCenterX) / halfX,
+                                 std::abs(z - cellCenterZ) / halfZ);
+    const double cellFade = smooth((1.0 - edge) / .18);
+    if (cellFade <= 0) return normal;
+    const double dx = x - owner.centerX, dz = z - owner.centerZ;
+    const double u = (dx * owner.dirX + dz * owner.dirZ) / owner.halfLength;
+    const double v = (-dx * owner.dirZ + dz * owner.dirX) / owner.halfWidth;
+    if (data.generatorVersion >= WorldMeta::CliffArrowVersion) {
+        if (std::abs(u) >= 1.0) return normal;
+        const double t = (u + 1.0) * .5;
+        const double width = .035 + .965 * std::pow(1.0 - t, 1.25);
+        const double shoulder = smooth((1.0 - std::abs(v) / width) / .24);
+        const double crest = owner.rise * std::pow(t, 1.35) * cellFade;
+        const double top = std::min(double(WORLD_HEIGHT_Y - 1),
+                                    normal.ground + crest * shoulder);
+        if (int(top) <= int(normal.ground)) return normal;
+
+        // Lift the whole underside across the width of the ridge. Where
+        // the shoulder drops below that plane the rock ends, so thin sides
+        // cannot turn into columns reaching back down to the ground.
+        const double clearance = crest * .93 * smooth((t - .47) / .53);
+        const double under = normal.ground + clearance;
+        if (clearance >= TerrainTuning::CliffMinGap && top - under < 2)
+            return normal;
+
+        Heights result = normal;
+        result.ground = top;
+        result.original = std::max(normal.original, top);
+        result.cliffShaped = true;
+        result.ownerRegionX = owner.centerRegionX;
+        result.ownerRegionZ = owner.centerRegionZ;
+        if (clearance >= TerrainTuning::CliffMinGap)
+            result.roofUnder = under;
+        else
+            result.floor = top;
+        return result;
+    }
+    const double alongFade = smooth((1.0 - std::abs(u)) / .06);
+    if (alongFade <= 0) return normal;
+    const double t = std::clamp((u + 1) * .5, 0.0, 1.0);
+    const double widthScale = std::max(.02, 1.0 - .98 * t);
+    const double vNorm = v / widthScale;
+    const double cross = smooth((1.0 - std::abs(vNorm)) / .12);
+    if (cross <= 0) return normal;
+    const double rise =
+        owner.rise * std::pow(t, 1.45) * cross * alongFade * cellFade;
+    if (rise <= .25) return normal;
+    Heights result = normal;
+    result.ground = std::min(double(WORLD_HEIGHT_Y - 1), normal.ground + rise);
+    result.original = std::max(normal.original, result.ground);
+    result.cliffShaped = true;
+    result.ownerRegionX = owner.centerRegionX;
+    result.ownerRegionZ = owner.centerRegionZ;
+    // The top cap is wider than the solid support; the difference is the
+    // projecting lip. Near the high tip the support ends entirely, so the
+    // cap becomes a cantilever.
+    const double uActual = dx * owner.dirX + dz * owner.dirZ;
+    const double vActual = std::abs(-dx * owner.dirZ + dz * owner.dirX);
+    const double topHalf = owner.halfWidth * widthScale;
+    const double supportHalf = topHalf;
+    const double supportEnd =
+        owner.halfLength - TerrainTuning::CliffTipLipTiles;
+    const bool supported = vActual <= supportHalf && uActual <= supportEnd;
+    const double thickness = std::clamp(2.0 + .08 * rise, 2.0, 16.0);
+    const double under = result.ground - thickness;
+    const double gap = under - normal.ground;
+    if (supported || gap < TerrainTuning::CliffMinGap ||
+        result.ground - normal.ground < 8) {
+        // Solid to the top: the fin body or a cap too low to walk under.
+        result.floor = result.ground;
+        result.roofUnder = -1;
+        return result;
+    }
+    result.floor = normal.ground;
+    result.roofUnder = under;
+    return result;
 }
 
 bool TerrainSampler::belowSea(int x, int z) const {
@@ -704,6 +1064,10 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
     if (eligible && data.hydrology &&
         !data.hydrology->containsColumn(wx, int(z)))
         eligible = false;
+    if (eligible && data.cliffOverhangs() && shapeHeights(x, z).roofUnder >= 0)
+        eligible = false;
+    if (eligible && data.cliffLandmarks() && shapeHeights(x, z).cliffShaped)
+        eligible = false;
     if (eligible) {
         const auto& region = data.at(rx, rz).region;
         eligible = !region.hasFeature(FeatureMask::CLIFF) &&
@@ -749,21 +1113,27 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     // The summit block owns its water: lava fills the vent and neither a
     // crater lake nor a nearby basin may cut it.
     if (volcanoDry(x, z)) return {};
+    // Water sits on the ordinary floor. A projecting cliff roof above the
+    // column must not lift the sea or a lake off that bed.
+    int bedY = groundY;
+    if (data.cliffOverhangs()) {
+        const auto h = shapeHeights(x, z);
+        if (h.roofUnder >= 0) bedY = int(std::floor(h.floor));
+    }
     WaterSurface result;
     if (!data.hydrology) {
         // Detached fixture samplers still see landmark pockets; a real world
         // routes them through the hydrology owner so reservoirs can lower
         // and reconnect them.
-        result = WaterSurface::sea(groundY);
+        result = WaterSurface::sea(bedY);
         if (landmarks.any()) {
-            const auto pocket =
-                landmarks.waterAt(double(x), double(z), groundY);
+            const auto pocket = landmarks.waterAt(double(x), double(z), bedY);
             if (pocket.wet() && pocket.surfaceY > result.surfaceY)
                 result = pocket;
         }
     } else {
         result = data.hydrology->waterAt(int(WorldWrap::mod(x, data.periodX())),
-                                         int(z), groundY);
+                                         int(z), bedY);
     }
     // A local wetland pool may not stand above an open downhill neighbour:
     // the surface would read as a one-metre waterfall or a floating sheet.
@@ -774,7 +1144,7 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
         // A pool whose shape was not carved owns no water. The rim or river
         // test skipped the scrape, so flooding it would leave a raised sheet
         // over untouched ground.
-        if (groundY >= int(std::floor(baseHeight(double(x), double(z)))))
+        if (bedY >= int(std::floor(baseHeight(double(x), double(z)))))
             return {};
         // The neighbour's own carved gate and one level of its spill rule
         // count as well. Otherwise a pool whose shape was skipped still
@@ -792,7 +1162,7 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
             for (const auto [dx, dz] : std::array<std::pair<int, int>, 4>{
                      {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
                 const int qx = nx + dx, qz = nz + dz;
-                const int qg = int(std::floor(shapeHeights(qx, qz).ground));
+                const int qg = int(std::floor(shapeHeights(qx, qz).floor));
                 auto neighbor = data.hydrology->waterAt(
                     int(WorldWrap::mod(qx, data.periodX())), qz, qg);
                 if (neighbor.wet() &&
@@ -809,11 +1179,11 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
         for (const auto [dx, dz] : std::array<std::pair<int, int>, 4>{
                  {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
             const int nx = int(x + dx), nz = int(z + dz);
-            const int ground = int(std::floor(shapeHeights(nx, nz).ground));
+            const int ground = int(std::floor(shapeHeights(nx, nz).floor));
             allowed = std::min(allowed, spillLevel(nx, nz, ground));
         }
         if (result.surfaceY > allowed) {
-            if (allowed <= groundY + 1) return {};
+            if (allowed <= bedY + 1) return {};
             result.surfaceY = allowed;
         }
     }
@@ -821,7 +1191,7 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     // or other partial solid leaves free volume. A whole cube at the same
     // level owns no water, so keep its cover, trees and ice dry.
     if (data.generatorVersion >= WorldMeta::LandformWetlandVersion &&
-        result.wet() && result.surfaceY <= groundY + 1 &&
+        result.wet() && result.surfaceY <= bedY + 1 &&
         !surfaceShape(x, z).code())
         return {};
     return result;
@@ -835,6 +1205,31 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
 SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
                                 const TerrainSample& terrain,
                                 WaterSurface surfaceWater) const {
+    return soilColumn(x, z, terrain, surfaceWater, false);
+}
+
+SoilColumn TerrainSampler::floorSoil(int64_t x, int64_t z,
+                                     WaterSurface water) const {
+    const auto center = shapeHeights(x, z);
+    TerrainSample terrain{int(std::floor(center.floor))};
+    for (const auto& [dx, dz] :
+         std::array<Vec2i, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+        const auto neighbor = shapeHeights(x + dx, z + dz);
+        terrain.slope =
+            std::max(terrain.slope, std::abs(neighbor.floor - center.floor));
+    }
+    auto soil = soilColumn(x, z, terrain, water, true);
+    // The recess keeps its local substrate. Directly under the roof, the
+    // floor has no ground cover or plant candidates.
+    soil.cover = 0;
+    soil.coverDensity = 0;
+    return soil;
+}
+
+SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
+                                      const TerrainSample& terrain,
+                                      WaterSurface surfaceWater,
+                                      bool floorColumn) const {
     // Only the upper cone and summit bowl expose basalt. The broad lower
     // apron keeps the regional soil and vegetation, so the volcano rises out
     // of the surrounding forest instead of being a uniform rock tower.
@@ -862,6 +1257,12 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     }
     const auto landmark = landmarks.any() ? landmarks.at(double(x), double(z))
                                           : landforms::LandmarkSample{};
+    const auto cliff =
+        data.cliffOverhangs() ? this->cliff(x, z) : CliffSample{};
+    const bool roof = !floorColumn &&
+                      ((data.cliffLandmarks() && cliff.shaped) ||
+                       (!data.cliffLandmarks() && cliff.present)) &&
+                      terrain.surface_y >= cliff.roofTopY;
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     const int rx = int(x / sx), rz = int(z / sz);
     const double lx = double(x) - rx * sx, lz = double(z) - rz * sz;
@@ -882,7 +1283,13 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
         double weight;
     };
     std::array<Choice, 4> choices{};
-    const bool submerged = surfaceWater.wet();
+    // A cliff roof belongs to the high side that built it. Its soil, cover and
+    // trees use that region's climate, not the low ground below the lip. The
+    // floor keeps the local low-side soil.
+    const bool submerged = roof
+                               ? surfaceWater.wet() && surfaceWater.surfaceY >
+                                                           terrain.surface_y + 1
+                               : surfaceWater.wet();
     // Wetland beds keep their soil even under the shallow pocket water, so
     // emergent reeds and sedges have a supporting sediment. The one-metre
     // scrape also reads as a slope to the generic soil-retention rule, which
@@ -915,32 +1322,53 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
          (!submerged && terrain.slope > terrain.originalSlope));
     double total = 0;
     int count = 0;
-    for (int iz = 0; iz < 2; ++iz)
-        for (int ix = 0; ix < 2; ++ix) {
-            const double weight = (ix ? wx : 1 - wx) * (iz ? wz : 1 - wz);
-            if (weight <= 0) continue;
-            const auto& candidate =
-                data.at(rx + (ix ? dx : 0), rz + (iz ? dz : 0));
-            if (!candidate.soil.block_id) continue;
-            // Each region already chose its soil (SoilGenerator::select, by
-            // priority). Its rules are checked against that region's own
-            // features and climate, at this column's height, so a soil
-            // blends across the border instead of stopping at it, while the
-            // underwater rule follows the shoreline of standing water.
-            // River deposits inherit the local soil of the surrounding land.
+    if (roof) {
+        const auto& candidate = data.at(cliff.ownerRegionX, cliff.ownerRegionZ);
+        if (candidate.soil.block_id) {
             Region source = candidate.region;
+            if (data.cliffLandmarks()) source.removeFeature(FeatureMask::CLIFF);
             source.land_height_m = terrain.surface_y;
-            const bool eligible =
-                std::any_of(candidate.soil_rules.begin(),
-                            candidate.soil_rules.end(), [&](const auto& rule) {
-                                return SoilGenerator::allowed(
-                                    rule, source,
-                                    submerged && !riverSediment && !wetlandBed);
-                            });
-            if (!eligible) continue;
-            choices[count++] = {&candidate, weight};
-            total += weight;
+            const bool eligible = std::any_of(
+                candidate.soil_rules.begin(), candidate.soil_rules.end(),
+                [&](const auto& rule) {
+                    return SoilGenerator::allowed(rule, source, submerged);
+                });
+            if (eligible) {
+                choices[count++] = {&candidate, 1.0};
+                total = 1.0;
+            }
         }
+    } else {
+        for (int iz = 0; iz < 2; ++iz)
+            for (int ix = 0; ix < 2; ++ix) {
+                const double weight = (ix ? wx : 1 - wx) * (iz ? wz : 1 - wz);
+                if (weight <= 0) continue;
+                const auto& candidate =
+                    data.at(rx + (ix ? dx : 0), rz + (iz ? dz : 0));
+                if (!candidate.soil.block_id) continue;
+                // Each region already chose its soil (SoilGenerator::select,
+                // by priority). Its rules are checked against that region's
+                // own features and climate, at this column's height, so a
+                // soil blends across the border instead of stopping at it,
+                // while the underwater rule follows the shoreline of standing
+                // water. River deposits inherit the local soil of the
+                // surrounding land.
+                Region source = candidate.region;
+                if (data.cliffLandmarks())
+                    source.removeFeature(FeatureMask::CLIFF);
+                source.land_height_m = terrain.surface_y;
+                const bool eligible = std::any_of(
+                    candidate.soil_rules.begin(), candidate.soil_rules.end(),
+                    [&](const auto& r) {
+                        return SoilGenerator::allowed(
+                            r, source,
+                            submerged && !riverSediment && !wetlandBed);
+                    });
+                if (!eligible) continue;
+                choices[count++] = {&candidate, weight};
+                total += weight;
+            }
+    }
     if (total <= 0) return {};
     // Canonical spatial ordering prevents a coin flip at the owning-region
     // boundary, where the same candidates would otherwise swap order.
@@ -989,6 +1417,7 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
     // otherwise they switch along the region border even when both sides
     // use the same soil (e.g. a bare beach next to a vegetated one).
     Region source = selected->region;
+    if (data.cliffLandmarks()) source.removeFeature(FeatureMask::CLIFF);
     source.land_height_m = terrain.surface_y;
     if (data.hydrology &&
         data.hydrology->springRockAt(int(x), terrain.surface_y, int(z)))
@@ -1003,9 +1432,29 @@ SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
                                        data.wrapsZ() ? data.periodZ() : 0,
                                        wetlandEdge, wetlandCut);
     // River cuts can create abrupt one-block steps on otherwise gentle land.
-    const double slope = riverSediment
-                             ? std::min(terrain.slope, terrain.originalSlope)
-                             : terrain.slope;
+    double slope = riverSediment
+                       ? std::min(terrain.slope, terrain.originalSlope)
+                       : terrain.slope;
+    if (!cliff.present && !floorColumn &&
+        data.generatorVersion >= WorldMeta::CliffFootSoilVersion &&
+        slope > TerrainTuning::SoilSlopeStart) {
+        const auto center = shapeHeights(x, z);
+        double groundSlope = 0;
+        bool belowRoof = false;
+        for (const auto& [dx, dz] :
+             std::array<Vec2i, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+            const auto neighbor = shapeHeights(x + dx, z + dz);
+            // Air separates the roof from this tile. The continuous ground
+            // below it determines soil retention at the foot of the cliff.
+            const bool under = neighbor.roofUnder >= 0 &&
+                               int(neighbor.roofUnder) > terrain.surface_y;
+            belowRoof |= under;
+            const double ground = under ? neighbor.floor : neighbor.ground;
+            groundSlope =
+                std::max(groundSlope, std::abs(ground - center.ground));
+        }
+        if (belowRoof) slope = std::min(slope, groundSlope);
+    }
     double retention =
         1 -
         smooth((slope - TerrainTuning::SoilSlopeStart) /
@@ -1116,8 +1565,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                     std::max(terrain.originalSlope,
                              std::abs(neighbor.original - center.original));
             }
-            const auto surfaceWater =
-                water(originX + x, originZ + z, terrain.surface_y);
+            const int floorY = int(std::floor(center.floor));
+            const auto surfaceWater = water(originX + x, originZ + z, floorY);
             const auto volcano =
                 volcanoes.any()
                     ? volcanoes.at(double(originX + x), double(originZ + z))
@@ -1137,10 +1586,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 // The available water column reaches from the first free
                 // cell above the bed to the waterline. Freeze all of it in
                 // the core and blend the ordinary feature thickness in.
-                if (surfaceWater.wet() &&
-                    surfaceWater.topTile() > terrain.surface_y) {
-                    const int available =
-                        surfaceWater.topTile() - terrain.surface_y;
+                if (surfaceWater.wet() && surfaceWater.topTile() > floorY) {
+                    const int available = surfaceWater.topTile() - floorY;
                     ice = int(std::lround(ordinaryIce +
                                           (available - ordinaryIce) * grave));
                 }
@@ -1168,7 +1615,25 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 legacyIceDepth,
                 volcano.lavaTopY > terrain.surface_y ? volcano.lavaTopY : -1,
                 volcano.ventCenter ? volcano.ventBlock : uint8_t(0),
-                volcano.ventCenter ? terrain.surface_y : -1};
+                volcano.ventCenter ? terrain.surface_y : -1,
+                -1,
+                -1,
+                {}};
+            auto& column = out.columns[z * Chunk::SIZE_X + x];
+            column.floor_y = floorY;
+            column.roofUnderY =
+                center.roofUnder >= 0 ? int(std::floor(center.roofUnder)) : -1;
+            if (column.overhang()) {
+                column.floorSoil =
+                    floorSoil(originX + x, originZ + z, surfaceWater);
+                // The roof top is the walkable surface; no lava or vent can
+                // occupy an overhang column.
+                column.lavaTopY = -1;
+                column.ventBlockId = 0;
+                column.ventY = -1;
+            } else {
+                column.floorSoil = column.soil;
+            }
         }
     return out;
 }

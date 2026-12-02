@@ -109,11 +109,12 @@ Resolve overlap locally: dead core takes precedence, then burned scarcity, then 
 - Record each feature's seed, coordinates, generator version and one observation from a natural world. Use repeatable fixtures for rare combinations. Capture the volcano and cliff both near and far, a submerged reef, and an oasis/wetland at bank height. Record unverified visual checks if a display is unavailable. Compare feature-heavy and unflagged timing against the starting baseline using the existing terrain/LOD, tree and flora benchmarks. Profile any regression before widening halos or adding a per-voxel field.
 - Close v1 once every named feature has a visible or excavatable result, streaming and saved edits agree with unloaded queries, and quality passes the persistence, distribution and growth checks. Future crop and fertilizer implementations should be able to call the quality API without changing terrain generation.
 
-## Progress: slices 1–6 (volcano, quality, reefs, wetlands, landforms)
+## Progress: slices 1–7 (volcano, quality, reefs, wetlands, landforms, cliffs)
 
-Status: slices 1–6 are implemented, including generated water in partial
-surface ramps, the generator-36 wetland/salt revision and the generator-42
-river delta revision. Slices 7–8 are untouched.
+Status: slices 1–7 are implemented, including generated water in partial
+surface ramps, the generator-36 wetland/salt revision, the generator-42 river
+delta revision and the generator-46 cliff landmark (with the generator-44
+floor/roof column model retained for saved worlds). Slice 8 is untouched.
 
 - `src/game/world/generation/landforms.{hpp,cpp}` derives landmark owners from
   the canonical region coordinate, the world feature seed and a family salt.
@@ -654,6 +655,88 @@ floodplain flags and saved river profiles.
   64×64 map: 170 river regions, 29 relabelled delta regions, at least one fan,
   one inland floodplain and zero overlap.
 
+### Cliff landmarks (generators 44–47)
+
+`WorldMeta::CliffVersion` (44) introduced the floor/roof column model and a
+first per-edge roof. `WorldMeta::CliffLandmarkVersion` (45) replaces that
+shape with one cliff landmark per 3×3 region cell: a rotated ridge that rises
+gradually from low ground to an overhanging tip instead of lifting a whole
+region edge into a box. Worlds saved at 43 keep the old cliff lift; worlds
+saved at 44 keep the per-edge roof and their generated chunks. Generator 46
+reshapes the cell landmark. Worlds saved at 45 keep their original cliff
+spans and use the updated distant mesh.
+
+- Cliff sites are chosen one per 3×3 region cell. The cell's centre region
+  carries `FeatureMask::CLIFF`; a 22% deterministic roll activates a cell. A
+  cell is skipped when its centre is water, shore, river, swamp, marsh, oasis,
+  floodplain, lake or delta, or when any region in the cell is badlands, salt
+  flat, plateau, crater, volcano, ice sheet or glacier. A ravine inside the
+  cell keeps its macro shape but its old edge lift is suppressed there. Edge water is
+  allowed: the ridge fades before the cell boundary, so it can stand beside a
+  coast or lake without damming it.
+- `TerrainSampler::cliffOwner` derives one owner from the cell's canonical
+  start: a jittered centre, a rotated axis, a half-length of about 0.45–1.25
+  regions, a half-width of about 0.40–0.47 of the cell span, and a rise of
+  75–225 m in hills, 110–256 m in mountains and 45–135 m in plains, capped by
+  the world band and a 256 m limit. The owner is cached per cell.
+- `TerrainSampler::cliffLandmarkAt` builds a wide grounded ridge that rises
+  and tapers along its axis inside the 3×3 cell. In generator 46 the axis is
+  about 1.8–2.4 regions long. The underside rises away from the floor around
+  the middle, and the shoulders end wherever they meet that underside.
+  The resulting overhang tapers to a narrow elevated point with ordinary
+  ground beneath it. Generator 45 uses its original 12-tile lip.
+- Stepped LOD draws the exposed faces of the same floor and roof intervals
+  as the chunks. Coarser patches share a four-tile grid around the cliff
+  footprint for the floor, roof and sides, with joins to the surrounding smooth
+  terrain. Comparing occupied intervals on both sides of each face keeps
+  the recess open from the front and below. LOD samples the floor's own
+  substrate beneath the lip. From generator 47, ground next to a suspended
+  roof uses the slope of the ground beneath it for soil retention, so a
+  roof edge does not strip a border of soil from the surrounding terrain.
+- Ordinary trees stay off the cantilevered cap: their roots need solid
+  substrate and would otherwise hang through the thin roof. Trees still grow
+  on the solid first half and the neighbouring ground.
+- The column model from generator 44 is unchanged:
+  `ColumnGenerationInput::surface_y` is the highest walkable ground,
+  `floor_y` the ordinary ground/seabed, `roofUnderY` the inclusive underside
+  and `waterBedY()` the single water/soil bed. `LocationGenerator` fills the
+  floor and solid support, leaves the tip recess open, fills water above the
+  floor to its real level and keeps air between that water and the roof.
+  `LocationGenerator::columnBlock` and `ColumnGenerationInput::solidAt` feed
+  chunk fill, edit baselines, meshing, collision and synthetic neighbours.
+- `TerrainSampler::heightsAt` reports the top surface, so `SurfaceSampler`,
+  terrain LOD and the far silhouette see the ridge. LOD water uses
+  `SurfaceSampler::groundBed`; the sky heightmap records the top as opaque, so
+  direct light is blocked under the tip and available beside it. A mined roof
+  lowers the edited ground and restores direct sky on reload.
+- `ChunkManager` adds `TerrainTuning::CliffMaxRise` to the slab bound of a
+  region whose 3×3 neighbourhood carries the new centre flag, so the tip
+  survives culling. Generator-45 worlds no longer apply the old CLIFF
+  `cliffLift`; `RAVINE` keeps its lift outside active cliff cells.
+- Automated cases: `terrain_cliff_landmark_ridge` (a 6×6 cell rises gradually,
+  has a solid support and a roof cap, and an unflagged control cell stays
+  flat), `terrain_cliff_overhang_recess` (point versus chunk columns across an
+  X seam and the vertical roof/floor seam),
+  `terrain_cliff_overhang_water_gap` (floor → water → air → roof → sky),
+  `terrain_cliff_version_gate_keeps_legacy_surface`,
+  `sky_cliff_roof_blocks_direct_below` and
+  `sunlight_cliff_roof_removal_restores_sky` (streamed roof removal with
+  lateral light from the opening). `landform_cliff_natural_seed_probe` checks
+  a natural seed. `terrain_cliff_arrow_attached` checks the new tip's taper
+  and face connectivity. `lod_cliff_cap_has_underside` checks floor, roof,
+  underside and an unobstructed front at spacings 1, 2, 16 and 64. It also
+  checks that the cliff foot keeps its soil in point and chunk generation
+  and that the LOD floor uses its own soil material.
+- Natural fixture: seed `90`, 24×24 regions, flags six CLIFF regions. The
+  first is `(1,7)`. Generator 45 gives it 145 overhang columns. In generator
+  46, all 7,078 overhang columns in that cell connect by faces to grounded
+  rock. Vulkan captures at the tip near `(149, 448, 827)` show the narrow
+  crest and exposed underside from 170 m in front and 175 m off to the side,
+  after the LOD queue drains. The synthetic ridge fixture is the 6×6 world
+  with the centre region `(1,1)` flagged. The floor/roof water fixture uses a
+  manual column with floor 400, roof underside 500, roof top 520 and waterline
+  420.
+
 ### Still manual due to headless environment
 
 A display is unavailable here, so the horizon silhouette, summit detail/LOD
@@ -666,7 +749,12 @@ a delta and look over several branch mouths from both sides to confirm the fan
 reads as one branching river mouth and that the delta immediately hands over
 to the inland floodplain. Also inspect a salt pan from its rim to confirm it
 reads as a lowered, irregular crust rather than a round plateau, and that no
-tree stands on the crust.
+tree stands on the crust. For a cliff, view it side-on from the low ground and
+across water to confirm the ridge rises gradually from the low start to the
+high tip, that the tip cap overhangs a visible support wall and underside, and
+that trees stand on the walkable crest; stand under the tip and look up, then
+mine the roof over the probe and confirm direct sky returns. The generator-45
+visual check and a side-on screenshot are still unverified.
 
 ### Timing note
 
@@ -680,4 +768,10 @@ the scene has no landform flags, so the wetland owner path only pays a version
 check there and the difference is the natural-shape baseline, not pocket
 refinement. These are the same synthetic control scenes,
 so they do not include volcano geometry; the volcano path only runs in
-flagged regions.
+flagged regions. The synthetic `lod_benchmark` scene still flags CLIFF every
+eleven regions; under generator 45 only cell-centre flags activate the new
+landmark. Repeated runs measured `build_seconds` around 5.1–6.6 and 57.3 MiB
+actual, against about 3.0 s for the same scene forced through `--legacy`.
+Variance between runs was high, and the scene is not a natural cliff
+distribution; the difference is the per-column ridge/roof/floor sampling and
+the bounded LOD underside grid.

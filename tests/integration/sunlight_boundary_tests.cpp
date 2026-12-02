@@ -280,6 +280,26 @@ TEST(sunlight_unknown_upper_slab_keeps_estimate) {
     f.expectSun(8, 15, 2, 9);  // 15 - 6: six tiles from the roof's edge
 }
 
+TEST(sunlight_cliff_roof_removal_restores_sky) {
+    test::SunlightFixture f;
+    f.load({0, 0, 0});
+    auto& roof = f.load({0, 1, 0});
+    // A solid roof over the lower half of the column, with open space below
+    // and sky beside the lip.
+    for (int z = 0; z < 8; ++z)
+        for (int x = 0; x < 16; ++x) roof.tiles[z][0][x].block_id = 1;
+    f.light();
+    // Direct sun is blocked under the roof; lateral light from the opening
+    // still reaches the recess, as it does below a real overhang.
+    CHECK(f.tile(8, 15, 2).lightLevel.sun_exposure < 15);
+    f.expectSun(8, 15, 12, 15);
+    // Mining the roof over the probe opens a direct sky column down to it.
+    for (int z = 0; z < 8; ++z) roof.tiles[z][0][8].block_id = 0;
+    f.sunlight.markColumnDirty(0, 0);
+    f.light();
+    f.expectSun(8, 15, 2, 15);
+}
+
 TEST(sunlight_ready_above_bound) {
     test::SunlightFixture f;
     f.load({0, 1, 0});

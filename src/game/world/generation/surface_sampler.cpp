@@ -107,7 +107,7 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
                 // A dry feature region has no surface ice to project.
                 const bool needsHeight = !hydro || hydro->riverAt(x, z);
                 const auto water =
-                    generatedWater(x, z, needsHeight ? height(x, z) : -1);
+                    generatedWater(x, z, needsHeight ? groundBed(x, z) : -1);
                 const bool sea =
                     !water.reach && water.body <= GeneratedHydrology::Sea;
                 ice.feature = water.wet() && (sea || iceFeatureAt(x, z, false));
@@ -141,7 +141,7 @@ float SurfaceSampler::iceTop(int x, int z) {
     // The Ice Grave freezes every occupied water cell to the bed, so distant
     // water is covered even when no runtime feature or ledger record names it.
     if (const float grave = ice_grave::weightAt(world, x, z); grave > 0.f) {
-        const auto water = generatedWater(x, z, height(x, z));
+        const auto water = generatedWater(x, z, groundBed(x, z));
         if (water.wet()) result = std::max(result, float(water.topTile() + 1));
     }
     return result;
@@ -231,7 +231,7 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     if (grave == 1.f) {
         // The core adds a fixed depth to the generated land or waterline.
         // Height-only LOD vertices need no slope, shape or soil sampling.
-        const int ground = samplerFor(x, z).tileSurface(x, z);
+        const int ground = groundBed(x, z);
         const auto water = generatedWater(x, z, ground);
         pack = snow::polar::Baselines::runAbove(
             (water.wet() ? water.topTile() : ground) + 1, depth);
@@ -239,7 +239,7 @@ float SurfaceSampler::seasonalTop(int x, int z) {
         auto& sampler = samplerFor(x, z);
         const auto ground = sampler.sample(x, z);
         // Use generated water before local reservoir and ice projection.
-        const auto water = generatedWater(x, z, ground.surface_y);
+        const auto water = generatedWater(x, z, groundBed(x, z));
         if (water.wet()) {
             if (grave > 0.f)
                 pack = snow::polar::Baselines::runAbove(
@@ -337,6 +337,50 @@ void SurfaceSampler::setEdits(std::shared_ptr<const EditMap> value) {
     regionalIceTops.clear();
 }
 
+bool SurfaceSampler::hasCliffCell(int x, int z) const {
+    if (world.generatorVersion < WorldMeta::CliffLandmarkVersion) return false;
+    constexpr int size = TerrainTuning::CliffCellRegions;
+    const int rx = wrapX(x) / TerrainTuning::RegionX;
+    const int rz = wrapZ(z) / TerrainTuning::RegionZ;
+    const auto cell = landforms::cliffCellAt(rx / size * size, rz / size * size,
+                                             world.width, world.height);
+    return cell.valid() &&
+           world.regions[size_t(cell.centerZ) * world.width + cell.centerX]
+               .hasFeature(FeatureMask::CLIFF);
+}
+
+bool SurfaceSampler::hasCliffRoof(int x, int z) {
+    if (world.generatorVersion < WorldMeta::CliffVersion ||
+        (world.generatorVersion >= WorldMeta::CliffLandmarkVersion &&
+         !hasCliffCell(x, z)))
+        return false;
+    const auto cliff = samplerFor(x, z).cliff(wrapX(x), wrapZ(z));
+    if (!cliff.present) return false;
+    const auto* edit = editAt(x, z);
+    if (!edit) return true;
+    const int i =
+        ColumnEdit::index(wrapX(x) % Chunk::SIZE_X, wrapZ(z) % Chunk::SIZE_Z);
+    return edit->groundY[i] == cliff.roofTopY;
+}
+
+bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
+    if (world.generatorVersion < WorldMeta::CliffLandmarkVersion) return false;
+    constexpr int side = 32;
+    const int firstX = x0 - WorldWrap::mod(x0, side);
+    const int firstZ = z0 - WorldWrap::mod(z0, side);
+    for (int z = firstZ; z < z1; z += side)
+        for (int x = firstX; x < x1; x += side) {
+            const int wx = wrapX(x), wz = wrapZ(z);
+            const uint64_t key = (uint64_t(wx) << 32) | unsigned(wz);
+            const auto [it, inserted] = cliffGeometry.try_emplace(key);
+            if (inserted)
+                it->second = hasCliffCell(wx, wz) &&
+                             samplerFor(wx, wz).cliffIntersects(wx, wz, side);
+            if (it->second) return true;
+        }
+    return false;
+}
+
 uint16_t SurfaceSampler::material(const RegionInput& data,
                                   const SurfaceColumn& column, int y) const {
     const auto& region =
@@ -380,6 +424,10 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
         const bool heightChanged = edit->groundY[i] != result.surfaceY;
         result.surfaceY = edit->groundY[i];
         result.groundShape = edit->groundShape[i];
+        if (heightChanged) {
+            result.roofUnderY = -1;
+            result.floorY = result.surfaceY;
+        }
         if (const auto block = edit->groundBlock[i]) {
             result.material = assets.getMaterialAlbedoLayer(
                 assets.getStorage<Block>().get(block).material);
@@ -392,7 +440,7 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
         // Both material channels describe the exposed surface of the smooth
         // patch. Stepped walls sample the actual substrate layers by height.
         result.material = frozenMaterial(x, z, top);
-        result.rockMaterial = result.material;
+        if (result.roofUnderY < 0) result.rockMaterial = result.material;
     }
     return result;
 }
@@ -428,10 +476,14 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     const auto terrain = sampler.sample(x, z);
     SurfaceColumn result;
     result.surfaceY = terrain.surface_y;
-    result.water = generatedWater(x, z, result.surfaceY);
+    const auto cliff = sampler.cliff(x, z);
+    result.roofUnderY = cliff.present ? cliff.roofUnderY : -1;
+    result.floorY = cliff.present ? cliff.floorY : result.surfaceY;
+    const int bed = groundBed(x, z);
+    result.water = generatedWater(x, z, bed);
     result.groundShape = sampler.surfaceShape(x, z);
     if (world.generatorVersion >= WorldMeta::LandformWetlandVersion &&
-        result.water.wet() && result.water.surfaceY <= result.surfaceY + 1 &&
+        result.water.wet() && result.water.surfaceY <= bed + 1 &&
         !result.groundShape.code())
         result.water = {};
     result.soil = sampler.soil(x, z, terrain, result.water);
@@ -486,7 +538,7 @@ bool SurfaceSampler::submerged(int x, int z, float y, bool preview) {
         if (y >= ceiling) return false;
     }
     const auto water = projectedWater(x, z, preview);
-    return water.wet() && water.submerged(y, height(x, z));
+    return water.wet() && water.submerged(y, groundBed(x, z));
 }
 
 bool SurfaceSampler::uniformWater(int x0, int z0, int x1, int z1,
@@ -545,7 +597,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     const bool needsHeight = !world.hydrology ||
                              world.hydrology->riverAt(x, z) ||
                              world.hydrology->needsLocalGround(x, z);
-    const int baseGround = needsHeight ? height(x, z) : -1;
+    const int baseGround = needsHeight ? groundBed(x, z) : -1;
     auto result = preview && world.hydrology
                       ? world.hydrology->previewWaterAt(x, z, baseGround)
                       : generatedWater(x, z, baseGround);
@@ -555,7 +607,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
         world.hydrology->needsLocalGround(x, z)) {
         // A pool whose shape was not carved owns no water; the detailed
         // sampler applies the same gate.
-        const int localGround = height(x, z);
+        const int localGround = groundBed(x, z);
         if (localGround >= int(std::floor(samplerFor(x, z).baseHeight(x, z))))
             result = {};
         if (result.wet()) {
@@ -563,7 +615,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
             for (const auto [dx, dz] : std::array<Vec2i, 4>{
                      Vec2i{-1, 0}, Vec2i{1, 0}, Vec2i{0, -1}, Vec2i{0, 1}}) {
                 const int nx = x + dx, nz = z + dz;
-                const int ground = height(nx, nz);
+                const int ground = groundBed(nx, nz);
                 const auto neighbor = world.hydrology->waterAt(nx, nz, ground);
                 allowed = std::min(
                     allowed, neighbor.wet() ? neighbor.surfaceY : ground + 1);
@@ -580,7 +632,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
         (reservoirs->levels.contains(result.body) ||
          reservoirs->riverStages.contains(result.reach) ||
          reservoirs->poolIntersects(x, z, x + 1, z + 1, width()))) {
-        const int ground = height(x, z);
+        const int ground = groundBed(x, z);
         // A provisional coastal sample does not prove membership as the
         // ocean recedes. Resolve the actual baseline before applying a level.
         if (!preview && provisionalWater() &&
@@ -613,7 +665,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
         (reservoirs->poolIntersects(x, z, x + 1, z + 1, width()) ||
          reservoirs->localTop(x, z) >= 0 ||
          reservoirs->streams.contains(key))) {
-        const int ground = height(x, z);
+        const int ground = groundBed(x, z);
         std::optional<uint8_t> localFill;
         const int local = reservoirs->localTop(x, z) - 1;
         if (local >= ground &&
@@ -656,7 +708,20 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     return result;
 }
 
-WaterSurface SurfaceSampler::generatedWater(int x, int z, int groundY) const {
+int SurfaceSampler::groundBed(int x, int z) {
+    x = wrapX(x);
+    z = wrapZ(z);
+    const auto& terrain = samplerFor(x, z);
+    if (const auto* edit = editAt(x, z)) {
+        const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
+        if (edit->groundY[i] >= 0 &&
+            edit->groundY[i] != terrain.tileSurface(x, z))
+            return edit->groundY[i];
+    }
+    return terrain.floorSurface(x, z);
+}
+
+WaterSurface SurfaceSampler::generatedWater(int x, int z, int groundY) {
     // Generated water is a pure function of the column and the sampled
     // ground, and every pass over a patch asks about the same tiles: the
     // surface pass, the ice projection and the material map. Cache it like
@@ -690,6 +755,16 @@ WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
 }
 
 uint16_t SurfaceSampler::materialAt(int x, int y, int z) {
-    const auto value = generatedColumn(x, z);
+    auto value = generatedColumn(x, z);
+    if (value.roofUnderY >= 0) {
+        if (y <= value.floorY) {
+            x = wrapX(x);
+            z = wrapZ(z);
+            value.soil = samplerFor(x, z).floorSoil(x, z, value.water);
+            value.surfaceY = value.floorY;
+        } else if (y < value.surfaceY) {
+            value.soil = {};
+        }
+    }
     return material(input(x, z), value, y);
 }

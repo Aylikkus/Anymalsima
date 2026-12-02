@@ -312,6 +312,7 @@ set(world_cases
     landform_generated_ramp_shares_cell_with_water
     landform_wet_ground_generates_ramps_with_water
     landform_natural_seed_probe
+    landform_cliff_natural_seed_probe
     landform_floodplain_selection_is_rare_and_gentle
     landform_floodplain_joins_adjacent_regions
     landform_wetland_pools_stay_shallow_on_relief
@@ -408,6 +409,10 @@ foreach(case IN LISTS world_cases)
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world" TIMEOUT 15)
 endforeach()
+# Natural worlds now carry full 3x3 cliff cells; these probes build more
+# terrain and chunk content than a single synthetic feature case.
+set_tests_properties(game.world.coral_natural_seed_probe
+    game.world.landform_natural_seed_probe PROPERTIES TIMEOUT 60)
 add_test(NAME game.world.sunlight_generated_ocean
     COMMAND world_logic_tests sunlight_generated_ocean)
 set_tests_properties(game.world.sunlight_generated_ocean PROPERTIES
@@ -422,6 +427,7 @@ set(boundary_cases
     sunlight_cross_late_neighbor sunlight_cross_load_order_workers
     sunlight_cross_source_unload sunlight_cross_stale_neighbor_result
     sunlight_missing_upper_slab sunlight_unknown_upper_slab
+    sunlight_cliff_roof_removal_restores_sky
     sunlight_ready_above_bound
     sunlight_raised_bound sunlight_teardown_pending chunk_negative_coordinates
 )
@@ -556,6 +562,7 @@ set_tests_properties(game.world.structure_chunk_stamping PROPERTIES
     LABELS "integration;gameplay;world;structures" TIMEOUT 10)
 # Sky heightmap (docs/handoff/sky-light.md).
 foreach(case sky_column_scan_and_direct sky_tile_build_sources
+             sky_cliff_roof_blocks_direct_below
              sky_tile_overrides sky_codec_roundtrip sky_shape_transmission_and_overrides tree_wood_tops_match_raster
              sky_heightmap_matches_chunks sky_queries_and_far_shade_without_chunks
              sky_snow_compound_lighting
@@ -636,6 +643,11 @@ set_tests_properties(game.save.cover_codec_versions PROPERTIES
 
 foreach(case terrain_caps_repeatability terrain_shared_edges_corners
              terrain_relief_strength terrain_cliff_segments
+             terrain_cliff_landmark_ridge
+             terrain_cliff_arrow_attached
+             terrain_cliff_overhang_recess
+             terrain_cliff_overhang_water_gap
+             terrain_cliff_version_gate_keeps_legacy_surface
              terrain_coast_dry_inland terrain_world_bounds
              terrain_surface_continuous_at_region_borders
              terrain_air_chunks_skip_jobs
@@ -676,7 +688,8 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_loaded_water_mesh lod_detail_survives_refresh
              lod_local_water_keeps_drawable_detail_during_remesh
              lod_detail_hysteresis lod_detail_low_handoff_wraps
-             lod_mesh_height_matches_triangles lod_natural_shape_geometry
+             lod_mesh_height_matches_triangles lod_cliff_cap_has_underside
+             lod_natural_shape_geometry
              lod_shape_cube_gap_closed
              lod_detail_coarse_joins)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})

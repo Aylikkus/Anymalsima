@@ -87,6 +87,29 @@ TEST(sky_column_scan_and_direct) {
         CHECK(capped.direct(y) <= sweep(many, y));
 }
 
+TEST(sky_cliff_roof_blocks_direct_below) {
+    const auto table = opacities();
+    auto in = flat(420);
+    // Column 0 is under a projecting cliff roof at 520; column 1 is open air
+    // beside the lip at the same height.
+    in.surface[0] = 520;
+    in.water[0] = WaterSurface{};
+    in.opacity = &table;
+    const auto roof = sky::build(in);
+    EQUAL(int(roof.direct(0, 519)), 0, "roof underside blocks sky");
+    EQUAL(int(roof.direct(0, 419)), 0, "recess floor dark");
+    EQUAL(int(roof.direct(0, 520)), 15, "roof top lit");
+    EQUAL(int(roof.direct(1, 520)), 15, "sky beside the lip");
+    EQUAL(int(roof.direct(1, 419)), 0, "low ground below its own top");
+    // Mining the whole roof over the probe lowers the column's ground to the
+    // floor. Direct sky returns down the newly opened column.
+    in.edit = edit(420, Stone, -1, {});
+    const auto opened = sky::build(in);
+    EQUAL(int(opened.direct(0, 450)), 15, "open recess catches sky");
+    EQUAL(int(opened.direct(0, 421)), 15, "floor surface lit again");
+    EQUAL(int(opened.direct(0, 419)), 0, "floor still blocks below");
+}
+
 TEST(sky_tile_build_sources) {
     const auto table = opacities();
     // Plain ground.

@@ -32,12 +32,38 @@ uint8_t LocationGenerator::terrainBlock(const Region& region,
         ->block_id;
 }
 
+uint8_t LocationGenerator::columnBlock(const Region& region,
+                                       const std::vector<RegionLayer>& layers,
+                                       const ColumnGenerationInput& column,
+                                       int y) {
+    const int bed = column.waterBedY();
+    const SoilColumn& lower =
+        column.overhang() ? column.floorSoil : column.soil;
+    if (y <= bed) {
+        const bool top = y == column.surface_y;
+        return terrainBlock(region, layers, top ? column.soil : lower,
+                            top ? column.surface_y : bed, y);
+    }
+    if (column.overhang() && y >= column.roofUnderY && y <= column.surface_y) {
+        static const SoilColumn noSoil{};
+        if (y == column.surface_y)
+            return terrainBlock(region, layers, column.soil, column.surface_y,
+                                y);
+        return terrainBlock(region, layers, noSoil, column.surface_y, y);
+    }
+    return 0;
+}
+
 void LocationGenerator::generateColumn(
     Chunk& chunk, int localX, int localZ, int chunkBaseY, const Region& region,
     const std::vector<RegionLayer>& layers, const SoilColumn& soil,
-    int surfaceY, WaterSurface water, TileShape shape, uint8_t iceBlock,
-    uint8_t snowBlock, int iceDepth, bool featureSnowCap, int lavaTopY,
-    uint8_t ventBlockId, int ventY) const {
+    const SoilColumn& floorSoil, int surfaceY, int floorY, int roofUnderY,
+    WaterSurface water, TileShape shape, uint8_t iceBlock, uint8_t snowBlock,
+    int iceDepth, bool featureSnowCap, int lavaTopY, uint8_t ventBlockId,
+    int ventY) const {
+    static const SoilColumn noSoil{};
+    const bool roof = roofUnderY >= 0 && roofUnderY <= surfaceY;
+    const int bedY = roof ? floorY : surfaceY;
     const bool feature = iceDepth > 0;
     const double waterline = water.height();
     const double iceBottom = waterline - iceDepth;
@@ -48,17 +74,22 @@ void LocationGenerator::generateColumn(
         tile.clearCover();
         tile.waterOrigin = WaterOrigin::Independent;
 
-        if (tileY <= surfaceY) {
-            tile.block_id = terrainBlock(region, layers, soil, surfaceY, tileY);
-            if (tileY == surfaceY && ventY == surfaceY && ventBlockId)
+        if (tileY <= floorY) {
+            // The ordinary ground/seabed. Under an overhang its top belongs to
+            // the floor substrate; elsewhere surfaceY and floorY coincide.
+            const bool top = tileY == surfaceY;
+            const SoilColumn& profile = top ? soil : floorSoil;
+            const int profileTop = top ? surfaceY : floorY;
+            tile.block_id =
+                terrainBlock(region, layers, profile, profileTop, tileY);
+            if (top && ventY == surfaceY && ventBlockId)
                 tile.block_id = ventBlockId;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
             // Only the surface tile carries cover (soil.cover is set only
             // when that tile is topsoil on dry land).
-            if (tileY == surfaceY && soil.cover)
-                tile.setCover(soil.cover, soil.coverDensity);
-            if (tileY == surfaceY && shape.code()) {
+            if (top && soil.cover) tile.setCover(soil.cover, soil.coverDensity);
+            if (top && shape.code()) {
                 // A ramped surface shares its cell with water. The partial
                 // solid supplies the free volume; the liquid head follows
                 // the shared waterline and is clipped to the solid's open
@@ -84,6 +115,20 @@ void LocationGenerator::generateColumn(
                 chunk.setCell(Chunk::cell(localX, localY, localZ), tile, shape);
             }
 
+        } else if (roof && tileY >= roofUnderY && tileY <= surfaceY) {
+            // Attached rock slab: the top is walkable ground, the underside
+            // and core are bare regional rock.
+            if (tileY == surfaceY) {
+                tile.block_id =
+                    terrainBlock(region, layers, soil, surfaceY, tileY);
+                if (soil.cover) tile.setCover(soil.cover, soil.coverDensity);
+            } else {
+                tile.block_id =
+                    terrainBlock(region, layers, noSoil, surfaceY, tileY);
+            }
+            tile.liquid = LiquidType::None;
+            tile.liquidLevel = 0;
+
         } else if (lavaTopY >= 0 && tileY > surfaceY && tileY <= lavaTopY) {
             // Lava owns the vent cells above the pool bed. It is an
             // independent liquid: no water body, freeze or reservoir path.
@@ -92,17 +137,17 @@ void LocationGenerator::generateColumn(
             tile.liquidLevel = 255;
 
         } else if (feature && iceBlock && water.wet() &&
-                   water.fills(tileY, surfaceY) && tileY + 1 > iceBottom &&
+                   water.fills(tileY, bedY) && tileY + 1 > iceBottom &&
                    tileY < waterline) {
             tile.block_id = iceBlock;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
-        } else if (water.fills(tileY, surfaceY)) {
+        } else if (water.fills(tileY, bedY)) {
             tile.block_id = 0;
             tile.liquid = water.kind();
-            tile.liquidLevel = water.fillAt(tileY, surfaceY);
+            tile.liquidLevel = water.fillAt(tileY, bedY);
         } else if (featureSnowCap && feature && snowBlock && water.wet() &&
-                   tileY == snowY && tileY > surfaceY) {
+                   tileY == snowY && tileY > bedY) {
             tile.block_id = snowBlock;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
@@ -139,9 +184,14 @@ void LocationGenerator::generateChunk(
                         : nullptr;
             const int ground =
                 column ? column->surface_y : region.land_height_m;
+            const int floor =
+                column ? column->waterBedY() : region.land_height_m;
+            const SoilColumn& floorCover =
+                column && column->overhang() ? column->floorSoil : cover;
             generateColumn(
                 chunk, localX, localZ, chunkBaseY, region, layers, cover,
-                ground, column ? column->water : WaterSurface::sea(ground),
+                floorCover, ground, floor, column ? column->roofUnderY : -1,
+                column ? column->water : WaterSurface::sea(ground),
                 column ? column->groundShape : TileShape{}, iceBlock, snowBlock,
                 column && column->iceDepth >= 0 ? column->iceDepth
                                                 : permanentIceDepth(region),

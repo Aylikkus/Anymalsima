@@ -117,19 +117,23 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
             const int previous = column.legacyIceDepth;
             if ((!target && !previous) || !column.water.wet()) continue;
             const double waterline = column.water.height();
+            const int bed = column.waterBedY();
             const double bottom =
                 std::max(0., waterline - std::max(target, previous));
-            const int first = std::max(
-                {baseY, column.surface_y + 1, int(std::floor(bottom))});
+            const int first =
+                std::max({baseY, bed + 1, int(std::floor(bottom))});
             const int end =
                 std::min(baseY + Chunk::SIZE_Y, column.water.topTile() + 2);
             for (int y = first; y < end; ++y) {
+                if (column.overhang() && y >= column.roofUnderY &&
+                    y <= column.surface_y)
+                    continue;
                 const int ly = y - baseY;
                 const auto index = Chunk::cell(x, ly, z);
                 if (chunk.rootEdited(index) || chunk.hasPieceEntry(index))
                     continue;
                 auto& tile = chunk.tiles[z][ly][x];
-                const bool inWater = column.water.fills(y, column.surface_y);
+                const bool inWater = column.water.fills(y, bed);
                 const bool cap = y == column.water.topTile() + 1;
                 const bool wasIce =
                     inWater && previous && y + 1 > waterline - previous;
@@ -143,8 +147,7 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
                         (!chunk.projectsWater ||
                          (!column.water.body && !column.water.reach))) {
                         tile.liquid = LiquidType::Water;
-                        tile.liquidLevel =
-                            column.water.fillAt(y, column.surface_y);
+                        tile.liquidLevel = column.water.fillAt(y, bed);
                     }
                     ++changed;
                     continue;
@@ -166,7 +169,9 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
             if (snowBlock && target && column.snowDepth == 0) {
                 const int snowY = column.water.topTile() + 1;
                 const int ly = snowY - baseY;
-                if (ly >= 0 && ly < Chunk::SIZE_Y) {
+                if (ly >= 0 && ly < Chunk::SIZE_Y &&
+                    !(column.overhang() && snowY >= column.roofUnderY &&
+                      snowY <= column.surface_y)) {
                     auto& tile = chunk.tiles[z][ly][x];
                     const auto index = Chunk::cell(x, ly, z);
                     if (!chunk.rootEdited(index) &&
@@ -184,13 +189,16 @@ size_t applyFeatureIce(Chunk& chunk, const ChunkCoord& coord,
 uint8_t featureIceBlock(const Region& region,
                         const ColumnGenerationInput& column, int y,
                         uint8_t iceBlock, uint8_t snowBlock) {
-    if (!column.water.wet() || y <= column.surface_y) return 0;
+    const int bed = column.waterBedY();
+    if (!column.water.wet() || y <= bed) return 0;
+    if (column.overhang() && y >= column.roofUnderY && y <= column.surface_y)
+        return 0;
     const int thickness =
         column.iceDepth < 0 ? permanentIceDepth(region) : column.iceDepth;
     if (!thickness) return 0;
     if (y == column.water.topTile() + 1)
         return column.snowDepth == 0 ? snowBlock : 0;
-    return column.water.fills(y, column.surface_y) &&
+    return column.water.fills(y, bed) &&
                    y + 1 > column.water.height() - thickness
                ? iceBlock
                : 0;
@@ -221,13 +229,16 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                 const auto shape = root    ? root->shape
                                    : block ? actual.shape
                                            : TileShape{};
-                const bool ground = worldY <= column.surface_y;
-                uint8_t expected = ground ? LocationGenerator::terrainBlock(
-                                                region, layers, column.soil,
-                                                column.surface_y, worldY)
+                const bool floorGround = worldY <= column.waterBedY();
+                const bool roof = column.overhang() &&
+                                  worldY >= column.roofUnderY &&
+                                  worldY <= column.surface_y;
+                const bool ground = floorGround || roof;
+                uint8_t expected = ground ? LocationGenerator::columnBlock(
+                                                region, layers, column, worldY)
                                    : structures ? structures->tileAt(cell)
                                                 : 0;
-                if (ground && worldY == column.surface_y &&
+                if (worldY == column.surface_y &&
                     column.ventY == column.surface_y && column.ventBlockId)
                     expected = column.ventBlockId;
                 if (!expected)
@@ -261,7 +272,7 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                     lava ? LiquidType::Lava
                     : (groundWater ||
                        (!expected &&
-                        column.water.fills(worldY, column.surface_y)))
+                        column.water.fills(worldY, column.waterBedY())))
                         ? column.water.kind()
                         : LiquidType::None;
                 // Projected water is derived from the separate water ledger.
@@ -517,12 +528,23 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                             x = wrapX.wrapRegion(x);
                         else if (x < 0 || x >= terrainWorld.width)
                             continue;
-                        ceiling = std::max(
-                            ceiling,
+                        const auto& neighbour =
+                            terrainWorld
+                                .regions[size_t(z) * terrainWorld.width + x];
+                        const int neighbourCeiling =
                             TerrainTuning::surfaceCeiling(
-                                terrainWorld
-                                    .regions[size_t(z) * terrainWorld.width + x]
-                                    .land_height_m));
+                                neighbour.land_height_m);
+                        ceiling = std::max(ceiling, neighbourCeiling);
+                        // A generator-45 cliff rises above its cell's macro
+                        // height; keep the slab bound above the tip.
+                        if (terrainWorld.generatorVersion >=
+                                WorldMeta::CliffLandmarkVersion &&
+                            neighbour.hasFeature(FeatureMask::CLIFF))
+                            ceiling = std::max(
+                                ceiling,
+                                std::min(WORLD_HEIGHT_Y - 1,
+                                         neighbourCeiling +
+                                             int(TerrainTuning::CliffMaxRise)));
                     }
             }
             if (terrainWorld.hydrology)
@@ -598,11 +620,12 @@ uint8_t ChunkManager::generatedTerrainBlock(unsigned chunkX, unsigned chunkZ,
     if (y == column.surface_y && column.ventY == column.surface_y &&
         column.ventBlockId)
         return column.ventBlockId;
+    if (const auto block = LocationGenerator::columnBlock(
+            region, regionLayers.at(region.coord), column, y))
+        return block;
     if (y > column.surface_y)
         return featureIceBlock(region, column, y, iceBlockId, snowBlockId);
-    return LocationGenerator::terrainBlock(region,
-                                           regionLayers.at(region.coord),
-                                           column.soil, column.surface_y, y);
+    return 0;
 }
 const structure_voxels::Slab* ChunkManager::structureBaseline(
     const ChunkCoord& coord) const {
@@ -705,41 +728,41 @@ ChunkManager::snapshotColumnSources(unsigned cx, unsigned cz) {
             else
                 inputs.push_back({q, {}, landmarksNear(q)});
         }
-    return
-        [world = &terrainWorld, assets = soilAssets, table = treeTable,
-         seed = treeSeed, overrides = overrides, inputs = std::move(inputs),
-         kinds = structureKinds, day = floraDay, region, cx, cz,
-         water = reservoirs() ? reservoirs()->snapshot() : nullptr]() mutable {
-            const auto terrain =
-                TerrainNeighborhood::capture(*world, region, *assets);
-            std::vector<const TreeSet*> sets;
-            for (auto& input : inputs) {
-                if (!input.set) {
-                    const auto halo = TerrainNeighborhood::capture(
-                        *world, input.region, *assets);
-                    const RegionTreesInput treeInput{
-                        table.get(),      &halo,          input.region, seed,
-                        &input.landmarks, overrides.get()};
-                    input.set = std::make_shared<const TreeSet>(
-                        generateRegionTrees(treeInput));
-                }
-                sets.push_back(input.set.get());
+    return [world = &terrainWorld, assets = soilAssets, table = treeTable,
+            seed = treeSeed, overrides = overrides, inputs = std::move(inputs),
+            kinds = structureKinds, day = floraDay, region, cx, cz,
+            water =
+                reservoirs() ? reservoirs()->snapshot() : nullptr]() mutable {
+        const auto terrain =
+            TerrainNeighborhood::capture(*world, region, *assets);
+        std::vector<const TreeSet*> sets;
+        for (auto& input : inputs) {
+            if (!input.set) {
+                const auto halo =
+                    TerrainNeighborhood::capture(*world, input.region, *assets);
+                const RegionTreesInput treeInput{
+                    table.get(),      &halo,          input.region, seed,
+                    &input.landmarks, overrides.get()};
+                input.set = std::make_shared<const TreeSet>(
+                    generateRegionTrees(treeInput));
             }
-            auto columns = TerrainSampler(terrain).columns(cx, cz);
-            if (water)
-                for (int z = 0; z < Chunk::SIZE_Z; ++z)
-                    for (int x = 0; x < Chunk::SIZE_X; ++x) {
-                        auto& c = columns.columns[z * Chunk::SIZE_X + x];
-                        c.water = water->project(
-                            world->hydrology.get(), int(cx) * Chunk::SIZE_X + x,
-                            int(cz) * Chunk::SIZE_Z + z, c.surface_y, c.water);
-                    }
-            return ColumnSources{
-                std::make_shared<const ChunkColumnInputs>(std::move(columns)),
-                tree_wood_lod::columnVoxels(
-                    cx, cz, makeTreeColumn(cx, cz, sets, world->wrap().tiles),
-                    *table, day, world->wrap(), *kinds)};
-        };
+            sets.push_back(input.set.get());
+        }
+        auto columns = TerrainSampler(terrain).columns(cx, cz);
+        if (water)
+            for (int z = 0; z < Chunk::SIZE_Z; ++z)
+                for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                    auto& c = columns.columns[z * Chunk::SIZE_X + x];
+                    c.water = water->project(
+                        world->hydrology.get(), int(cx) * Chunk::SIZE_X + x,
+                        int(cz) * Chunk::SIZE_Z + z, c.waterBedY(), c.water);
+                }
+        return ColumnSources{
+            std::make_shared<const ChunkColumnInputs>(std::move(columns)),
+            tree_wood_lod::columnVoxels(
+                cx, cz, makeTreeColumn(cx, cz, sets, world->wrap().tiles),
+                *table, day, world->wrap(), *kinds)};
+    };
 }
 
 std::shared_ptr<const ChunkColumnInputs> ChunkManager::generatedColumns(
@@ -847,18 +870,19 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
+    const int bed = column->waterBedY();
     const auto snapshot = reservoirs()->snapshot();
     auto surface = snapshot->project(
-        terrainWorld.hydrology.get(), x, z, column->surface_y, column->water,
+        terrainWorld.hydrology.get(), x, z, bed, column->water,
         column->groundShape.code() != 0 &&
             terrainWorld.generatorVersion >= WorldMeta::LandformWetlandVersion);
-    if (!surface.wet()) return std::pair{column->surface_y, surface};
+    if (!surface.wet()) return std::pair{bed, surface};
     const TilePos cell{x, surface.topTile(), z};
     const auto geometry = rawCellGeometryAt(cell);
     if (!geometry) return std::nullopt;
     // Use the raw cell so an existing projected lid does not hide its own
     // source. Generated solid ice and edits that block the water do.
-    if (geometry->isFull()) return std::pair{column->surface_y, WaterSurface{}};
+    if (geometry->isFull()) return std::pair{bed, WaterSurface{}};
     if (!geometry->empty()) {
         const auto profile = fluid::Profile::make(*geometry);
         float head = std::min(surface.topFill / 255.f, profile.ceiling);
@@ -867,7 +891,7 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
         surface.topFill = uint8_t(std::lround(head * 255));
         if (profile.unitsAt(head) == 0) surface = {};
     }
-    return std::pair{column->surface_y, surface};
+    return std::pair{bed, surface};
 }
 
 std::optional<std::pair<int, WaterSurface>> ChunkManager::waterSurfaceAt(
@@ -877,11 +901,12 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::waterSurfaceAt(
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
+    const int bed = column->waterBedY();
     auto surface = column->water;
     if (reservoirs())
         surface = reservoirs()->snapshot()->project(
-            terrainWorld.hydrology.get(), x, z, column->surface_y, surface);
-    return std::pair{column->surface_y, surface};
+            terrainWorld.hydrology.get(), x, z, bed, surface);
+    return std::pair{bed, surface};
 }
 
 bool ChunkManager::usesSoilQuality() const {
@@ -1642,12 +1667,12 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                     const int lx = x % Chunk::SIZE_X, lz = z % Chunk::SIZE_Z;
                     const auto& column =
                         terrain->columns[lz * Chunk::SIZE_X + lx];
-                    if (y <= column.surface_y) return &solid;
+                    if (column.solidAt(y)) return &solid;
                     if (above &&
                         above->tileAt(structure_voxels::cellIndex(lx, 0, lz)))
                         return &solid;
-                    return column.water.fills(y, column.surface_y) ? &water
-                                                                   : &air;
+                    return column.water.fills(y, column.waterBedY()) ? &water
+                                                                     : &air;
                 },
                 [&](int x, int z) -> std::pair<int, WaterSurface> {
                     const int lx = x - int(coord.x) * Chunk::SIZE_X;
@@ -1656,7 +1681,7 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                         lz < Chunk::SIZE_Z) {
                         const auto& column =
                             terrain->columns[lz * Chunk::SIZE_X + lx];
-                        return {column.surface_y, column.water};
+                        return {column.waterBedY(), column.water};
                     }
                     if (!hydrology) return {-1, {}};
                     x = int(wrapX.wrapTile(x));
@@ -1887,7 +1912,7 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
             const auto p = waterEditPosition(coord, cell);
             const auto* baseline = waterColumnAt(p);
             if (baseline && (baseline->water.reach || baseline->water.body) &&
-                baseline->water.fills(p.y, baseline->surface_y)) {
+                baseline->water.fills(p.y, baseline->waterBedY())) {
                 if (const auto* tile = tileAt(p.x, p.y, p.z);
                     tile && tile->isSolid())
                     waterTopologyEdits.insert(p);
@@ -2704,7 +2729,7 @@ WaterVolume ChunkManager::divertWater(uint32_t body, TilePos p,
     if (!columns) return 0;
     const auto& c = columns->columns[(p.z % Chunk::SIZE_Z) * Chunk::SIZE_X +
                                      p.x % Chunk::SIZE_X];
-    if (c.water.fills(p.y, c.surface_y)) return 0;
+    if (c.water.fills(p.y, c.waterBedY())) return 0;
     return terrainWorld.reservoirs->divert(body, p, amount);
 }
 
@@ -2805,20 +2830,20 @@ WaterSurface ChunkManager::waterSourceAt(TilePos p) {
     const auto snapshot = reservoirs()->snapshot();
     const auto* hydrology = terrainWorld.hydrology.get();
     auto surface = snapshot->projectStanding(
-        hydrology, p.x, p.z, baseline->surface_y, baseline->water, true,
+        hydrology, p.x, p.z, baseline->waterBedY(), baseline->water, true,
         baseline->groundShape.code() != 0 &&
             terrainWorld.generatorVersion >= WorldMeta::LandformWetlandVersion);
-    int floor = baseline->surface_y;
+    int floor = baseline->waterBedY();
     const auto pool = snapshot->projectLocal(p.x, p.z, floor, {}, &floor);
     if (pool.fills(p.y, floor))
         surface = pool;
-    else if (!surface.fills(p.y, baseline->surface_y))
+    else if (!surface.fills(p.y, baseline->waterBedY()))
         return {};
     else if (const auto stage = snapshot->riverStages.find(surface.reach);
              stage != snapshot->riverStages.end()) {
         uint32_t sourceReach = surface.reach;
         const int head = stage->second.backwaterAt(
-            p.x, p.z, (baseline->surface_y + 1) * 255,
+            p.x, p.z, (baseline->waterBedY() + 1) * 255,
             baseline->water.topTile() * 255 + baseline->water.topFill,
             &sourceReach);
         if (head > p.y * 255 &&
@@ -3056,7 +3081,7 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
         // entering the channel survey; it has no body or reach to drain.
         if (const auto* source = waterColumnAt(q)) {
             if ((source->water.body || source->water.reach) &&
-                source->water.fills(q.y, source->surface_y))
+                source->water.fills(q.y, source->waterBedY()))
                 return true;
         } else if (q.y < hydrology->waterCeilingAt(q.x, q.z)) {
             const auto [ground, water] = hydrology->sampleColumn(q.x, q.z);
@@ -3087,7 +3112,7 @@ bool ChunkManager::adoptWetlandWater(TilePos p, bool wake) {
         const auto* baseline = waterColumnAt(q);
         return baseline && terrainWorld.hydrology->needsLocalGround(q.x, q.z) &&
                baseline->water.wet() &&
-               baseline->water.fills(q.y, baseline->surface_y);
+               baseline->water.fills(q.y, baseline->waterBedY());
     };
     constexpr size_t MaxCells = 2048;
     std::vector<std::pair<TilePos, uint8_t>> cells;
@@ -3185,11 +3210,12 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
         const uint32_t parent = baseline->water.body;
         const auto snapshot = water.snapshot();
         const auto surface = snapshot->projectStanding(
-            &hydro, seed.x, seed.z, baseline->surface_y, baseline->water, true,
+            &hydro, seed.x, seed.z, baseline->waterBedY(), baseline->water,
+            true,
             baseline->groundShape.code() != 0 &&
                 terrainWorld.generatorVersion >=
                     WorldMeta::LandformWetlandVersion);
-        if (!surface.fills(seed.y, baseline->surface_y)) continue;
+        if (!surface.fills(seed.y, baseline->waterBedY())) continue;
         const auto* first = tileAt(seed.x, seed.y, seed.z);
         if (!first || first->waterOrigin != WaterOrigin::Reservoir ||
             first->liquid != LiquidType::Water)
@@ -3235,21 +3261,21 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
                 }
                 if (other->isSolid()) {
                     wall |= base->water.body == parent &&
-                            base->water.fills(q.y, base->surface_y);
+                            base->water.fills(q.y, base->waterBedY());
                     continue;
                 }
                 if (waterEdits.contains(q) &&
-                    !base->water.fills(q.y, base->surface_y))
+                    !base->water.fills(q.y, base->waterBedY()))
                     continue;  // another cut of this outlet bank
                 if (work.size() >= MaxPocketCells ||
                     !snapshot
                          ->projectStanding(
-                             &hydro, q.x, q.z, base->surface_y, base->water,
+                             &hydro, q.x, q.z, base->waterBedY(), base->water,
                              true,
                              base->groundShape.code() != 0 &&
                                  terrainWorld.generatorVersion >=
                                      WorldMeta::LandformWetlandVersion)
-                         .fills(q.y, base->surface_y) ||
+                         .fills(q.y, base->waterBedY()) ||
                     base->water.body != parent) {
                     verified = false;
                     break;
@@ -3291,7 +3317,7 @@ void ChunkManager::reconnectLakes(Reservoirs& water) {
             const TilePos p{int(key >> 32), bottom, int(uint32_t(key))};
             const auto* base = waterColumnAt(p);
             if (!base || base->water.body != pool.parent || base->water.reach ||
-                !base->water.fills(p.y, base->surface_y))
+                !base->water.fills(p.y, base->waterBedY()))
                 return false;  // Flooded valleys have their own storage.
             const auto* tile = tileAt(p.x, p.y, p.z);
             if (!tile || tile->isSolid() ||
@@ -3376,7 +3402,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             }
         const auto* baseline = waterColumnAt(p);
         const bool inRiver = baseline && baseline->water.reach &&
-                             baseline->water.fills(p.y, baseline->surface_y);
+                             baseline->water.fills(p.y, baseline->waterBedY());
         if (cell->isSolid()) {
             water.blockChannelCell(p);
             if (!inRiver || water.damAt(baseline->water.reach) != p)
@@ -3388,7 +3414,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                         installDam(reach, p, std::move(dam->second));
                 waterEdits.erase(p);
             } else if (baseline && baseline->water.body &&
-                       baseline->water.fills(p.y, baseline->surface_y)) {
+                       baseline->water.fills(p.y, baseline->waterBedY())) {
                 const auto body = baseline->water.body;
                 const auto surveyMouth = [&](const auto& reach, Vec2i mouth) {
                     if (!nearby(p, {mouth.x, p.y, mouth.y},
@@ -3414,7 +3440,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         }
         if (inRiver ||
             (baseline && baseline->water.body > GeneratedHydrology::Sea &&
-             baseline->water.fills(p.y, baseline->surface_y))) {
+             baseline->water.fills(p.y, baseline->waterBedY()))) {
             water.clearChannelMouth(p);
             // Restoring the generated cross-section is not a new diversion.
             waterEdits.erase(p);
@@ -3428,7 +3454,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             continue;
         }
         if (!baseline) continue;
-        if (p.y != baseline->surface_y || baseline->water.reach) continue;
+        if (p.y != baseline->waterBedY() || baseline->water.reach) continue;
         if (const auto* above = tileAt(p.x, p.y + 1, p.z);
             above && above->isSolid())
             continue;
@@ -3441,9 +3467,9 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             else if (q.z < 0 || q.z >= depth)
                 continue;
             const auto* inlet = waterColumnAt(q);
-            const auto source = inlet
-                                    ? std::pair{inlet->surface_y, inlet->water}
-                                    : hydro.sampleColumn(q.x, q.z);
+            const auto source =
+                inlet ? std::pair{inlet->waterBedY(), inlet->water}
+                      : hydro.sampleColumn(q.x, q.z);
             if (!source.second.fills(p.y, source.first)) continue;
             if (!source.second.reach && !source.second.body) continue;
             const auto* neighbor = tileAt(q.x, p.y, q.z);
@@ -3542,7 +3568,7 @@ std::vector<TilePos> ChunkManager::riverWallCandidates(TilePos source,
             TilePos q{int(wrap().wrapTile(source.x + dx)), 0, source.z + dz};
             const auto* column = waterColumnAt(q);
             if (!column || column->water.reach != reach) continue;
-            for (q.y = column->surface_y + 1; q.y < column->water.surfaceY;
+            for (q.y = column->waterBedY() + 1; q.y < column->water.surfaceY;
                  ++q.y)
                 if (const auto* tile = tileAt(q.x, q.y, q.z);
                     tile && tile->isSolid()) {
@@ -3558,7 +3584,7 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
     const auto& hydro = *terrainWorld.hydrology;
     const auto sample = [&](int x, int z) -> std::pair<int, WaterSurface> {
         if (const auto* column = waterColumnAt({x, 0, z}))
-            return {column->surface_y, column->water};
+            return {column->waterBedY(), column->water};
         if (hydro.containsColumn(x, z)) return hydro.sampleColumn(x, z);
         return {-1, {}};
     };
@@ -3881,7 +3907,8 @@ void ChunkManager::findShoreIntakes(ChunkCoord coord, const Reservoirs& water) {
         // The lake and its outlet already exchange water through the graph.
         // Only excavated passages should also draw from this connection.
         if (water.hasLakeOutletFlow(a->water)) return;
-        const int floor = std::max({y0, a->surface_y + 1, b->surface_y + 1});
+        const int floor =
+            std::max({y0, a->waterBedY() + 1, b->waterBedY() + 1});
         const int top = std::min(y0 + Chunk::SIZE_Y, a->water.surfaceY);
         for (int y = floor; y < top; ++y) {
             from.y = to.y = y;
@@ -3983,7 +4010,7 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
         if (access != Access::Open) continue;
         if (const auto* baseline = waterColumnAt(p);
             baseline && baseline->water.reach &&
-            baseline->water.fills(p.y, baseline->surface_y) &&
+            baseline->water.fills(p.y, baseline->waterBedY()) &&
             waterSourceAt(p).wet())
             continue;
         // A wet face above or beside a cut is evidence of a connection.
@@ -4052,7 +4079,7 @@ std::shared_ptr<const ChunkColumnInputs> ChunkManager::projectedColumns(
             auto& c = result->columns[z * Chunk::SIZE_X + x];
             c.water = snapshot.project(
                 terrainWorld.hydrology.get(), int(cx) * Chunk::SIZE_X + x,
-                int(cz) * Chunk::SIZE_Z + z, c.surface_y, c.water,
+                int(cz) * Chunk::SIZE_Z + z, c.waterBedY(), c.water,
                 c.groundShape.code() != 0 &&
                     terrainWorld.generatorVersion >=
                         WorldMeta::LandformWetlandVersion);
@@ -4076,19 +4103,19 @@ bool ChunkManager::reconcileWater(
             const int wz = int(coord.z) * Chunk::SIZE_Z + z;
             const bool hasReservoir =
                 chunk.projectsWater && (c.water.body || c.water.reach) &&
-                c.water.surfaceY > y0 && c.surface_y + 1 < y0 + Chunk::SIZE_Y;
+                c.water.surfaceY > y0 && c.waterBedY() + 1 < y0 + Chunk::SIZE_Y;
             // Generator-38 swamp/marsh water has no body. Old saves omitted
             // it as projected water; project the plain tiles back on load so
             // the refactor does not erase those puddles.
             const bool hasIndependent = chunk.projectsWater && !c.water.body &&
                                         !c.water.reach && c.water.wet() &&
                                         c.water.surfaceY > y0 &&
-                                        c.surface_y + 1 < y0 + Chunk::SIZE_Y;
-            int poolGround = c.surface_y;
+                                        c.waterBedY() + 1 < y0 + Chunk::SIZE_Y;
+            int poolGround = c.waterBedY();
             const auto pool = snapshot->pools.empty() || !chunk.projectsWater
                                   ? WaterSurface{}
-                                  : snapshot->projectLocal(wx, wz, c.surface_y,
-                                                           {}, &poolGround);
+                                  : snapshot->projectLocal(
+                                        wx, wz, c.waterBedY(), {}, &poolGround);
             const auto stream =
                 snapshot->streams.find(ReservoirSnapshot::columnKey(wx, wz));
             // A full-depth generated Ice Grave column has no water left for
@@ -4096,7 +4123,7 @@ bool ChunkManager::reconcileWater(
             // every cell through a fluid profile each frame.
             const bool frozenThrough =
                 c.iceDepth > 0 && c.water.wet() &&
-                c.iceDepth >= c.water.topTile() - c.surface_y;
+                c.iceDepth >= c.water.topTile() - c.waterBedY();
             if (frozenThrough && !refreshLocal &&
                 stream == snapshot->streams.end() && !pool.body &&
                 snapshot->localTop(wx, wz) <= y0)
@@ -4108,7 +4135,7 @@ bool ChunkManager::reconcileWater(
             auto standing = hasReservoir
                                 ? snapshot->projectStanding(
                                       terrainWorld.hydrology.get(), wx, wz,
-                                      c.surface_y, c.water, true,
+                                      c.waterBedY(), c.water, true,
                                       c.groundShape.code() != 0 &&
                                           terrainWorld.generatorVersion >=
                                               WorldMeta::LandformWetlandVersion)
@@ -4116,7 +4143,7 @@ bool ChunkManager::reconcileWater(
                                              : WaterSurface{};
             if (hasReservoir && !standing.wet())
                 standing = snapshot->projectLakeInflow(
-                    terrainWorld.hydrology.get(), wx, wz, c.surface_y,
+                    terrainWorld.hydrology.get(), wx, wz, c.waterBedY(),
                     c.water.body);
             for (int y = 0; y < Chunk::SIZE_Y; ++y) {
                 auto& tile = chunk.tiles[z][y][x];
@@ -4134,7 +4161,7 @@ bool ChunkManager::reconcileWater(
                                         chunk.shapeAt(index) != TileShape{}));
                 const bool oldProjectedRiver =
                     hasReservoir && c.water.reach &&
-                    c.water.fills(y0 + y, c.surface_y) &&
+                    c.water.fills(y0 + y, c.waterBedY()) &&
                     tile.liquid == LiquidType::Water &&
                     tile.liquidLevel == 255 && !chunk.rootEdited(index);
                 const auto local = snapshot->cells.fill({wx, y0 + y, wz});
@@ -4168,7 +4195,7 @@ bool ChunkManager::reconcileWater(
                 else if (c.water.reach ||
                          c.water.body > GeneratedHydrology::Sea ||
                          !chunk.rootEdited(index))
-                    level = standing.fillAt(y0 + y, c.surface_y) / 255.f;
+                    level = standing.fillAt(y0 + y, c.waterBedY()) / 255.f;
                 if (pool.body) {
                     // The pool's storage starts above the river's top
                     // voxel. Submerging it also covers its partial top.
@@ -4217,7 +4244,7 @@ void ChunkManager::indexWater(ChunkCoord coord,
     const int y0 = int(coord.y) * Chunk::SIZE_Y;
     for (const auto& c : columns.columns)
         if (c.water.body && !c.water.reach && c.water.surfaceY > y0 &&
-            c.surface_y + 1 < y0 + Chunk::SIZE_Y &&
+            c.waterBedY() + 1 < y0 + Chunk::SIZE_Y &&
             std::find(bodies.begin(), bodies.end(), c.water.body) ==
                 bodies.end())
             bodies.push_back(c.water.body);
@@ -4225,7 +4252,7 @@ void ChunkManager::indexWater(ChunkCoord coord,
     auto& reaches = chunks.at(coord).waterReaches;
     for (const auto& c : columns.columns)
         if (c.water.reach && c.water.surfaceY > y0 &&
-            c.surface_y + 1 < y0 + Chunk::SIZE_Y &&
+            c.waterBedY() + 1 < y0 + Chunk::SIZE_Y &&
             std::find(reaches.begin(), reaches.end(), c.water.reach) ==
                 reaches.end()) {
             reaches.push_back(c.water.reach);

@@ -1502,6 +1502,51 @@ TEST(landform_generated_ramp_shares_cell_with_water) {
     CHECK(cube.tiles[0][localY][0].liquid == LiquidType::None);
 }
 
+TEST(landform_cliff_natural_seed_probe) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(90);
+    settings.width = 24;
+    settings.height = 24;
+    WorldGenerator generator;
+    const World world =
+        generator.generate(settings, &assets, [] { return false; });
+    int cliffs = 0;
+    std::optional<Vec2u> first;
+    for (const auto& region : world.regions)
+        if (region.hasFeature(FeatureMask::CLIFF)) {
+            ++cliffs;
+            if (!first) first = region.coord;
+        }
+    std::cout << "cliff seed 90: regions=" << cliffs << "\n";
+    CHECK(cliffs > 0);
+    CHECK(first.has_value());
+    if (first) {
+        const auto cell = landforms::cliffCellAt(int(first->x), int(first->y),
+                                                 world.width, world.height);
+        int overhangs = 0, shaped = 0;
+        for (int rz = cell.startZ; rz < cell.endZ; ++rz)
+            for (int rx = cell.startX; rx < cell.endX; ++rx) {
+                const auto data = TerrainNeighborhood::capture(
+                    world, {unsigned(rx), unsigned(rz)}, assets);
+                TerrainSampler sampler(data);
+                for (int z = rz * TerrainTuning::RegionZ;
+                     z < (rz + 1) * TerrainTuning::RegionZ; ++z)
+                    for (int x = rx * TerrainTuning::RegionX;
+                         x < (rx + 1) * TerrainTuning::RegionX; ++x) {
+                        const auto cliff = sampler.cliff(x, z);
+                        shaped += cliff.shaped;
+                        overhangs += cliff.present;
+                    }
+            }
+        std::cout << "cliff seed 90: first region=" << first->x << ","
+                  << first->y << " shaped columns=" << shaped
+                  << " overhang columns=" << overhangs << "\n";
+        CHECK(shaped > 0);
+        CHECK(overhangs > 0);
+    }
+}
+
 TEST(landform_natural_seed_probe) {
     test::FloraAssets assets;
     test::loadAllContent(assets);

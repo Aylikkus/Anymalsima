@@ -400,6 +400,18 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
 
 }  // namespace
 
+CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
+    CliffCell cell;
+    if (width <= 0 || height <= 0) return cell;
+    cell.startX = (regionX / 3) * 3;
+    cell.startZ = (regionZ / 3) * 3;
+    cell.endX = std::min(cell.startX + 3, width);
+    cell.endZ = std::min(cell.startZ + 3, height);
+    cell.centerX = (cell.startX + cell.endX - 1) / 2;
+    cell.centerZ = (cell.startZ + cell.endZ - 1) / 2;
+    return cell;
+}
+
 LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
                                     int64_t regionZ, uint32_t featureSeed,
                                     int generatorVersion) {
