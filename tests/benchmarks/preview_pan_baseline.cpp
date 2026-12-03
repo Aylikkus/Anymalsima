@@ -71,6 +71,7 @@ preview_raster::Request makeRequest(
     request.minimumRiverPixels = 1.25;
     request.featureSeed = world.genSettings.feature_seed;
     request.symbols = &symbols;
+    request.spatialSymbols = true;
 
     const World* source = &world;
     const bool publishedWater =
@@ -198,14 +199,23 @@ int main(int argc, char** argv) {
 
     preview_symbols::Data symbols;
     if (world.hydrology) {
-        const auto spans = world.hydrology->previewRiverSegments();
-        std::vector<preview_symbols::RiverSegmentInput> segments;
-        segments.reserve(spans.size());
-        for (const auto& span : spans)
-            segments.push_back({span.fromX, span.fromZ, span.toX, span.toZ,
-                                span.radius0, span.radius1, span.reach});
+        const GeneratedHydrology* hydrology = world.hydrology.get();
+        const preview_symbols::RiverSegmentSource source =
+            [hydrology](const preview_symbols::RiverSegmentSink& sink) {
+                hydrology->forEachPreviewRiverSegment([&](const auto& span) {
+                    sink({span.fromX, span.fromZ, span.toX, span.toZ,
+                          span.radius0, span.radius1, span.reach});
+                });
+            };
         symbols.rivers =
-            preview_symbols::stitchRiverPaths(segments, world.wrap());
+            preview_symbols::stitchRiverPathsFrom(source, world.wrap());
+        {
+            anym::measure::ScopedPhase indexPhase("Preview atlas/river index");
+            symbols.buildSpatialIndex(world.wrap());
+        }
+        anym::measure::noteScalar(
+            "preview river index bytes",
+            double(symbols.riverIndex.bytes() + symbols.landmarkIndex.bytes()));
     }
 
     preview_regional::Config config;

@@ -17,6 +17,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_atlas.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
@@ -124,6 +125,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_raster_tests.cpp
     unit/game/world/preview_regional_tests.cpp
     unit/game/world/preview_site_tests.cpp
+    unit/game/world/preview_atlas_tests.cpp
     unit/game/world/world_dimensions_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
@@ -476,6 +478,15 @@ foreach(case preview_transform_fit_roundtrip
              preview_site_pin_mapping_is_independent_of_pending_refinement
              preview_site_draws_individual_tree_billboards
              preview_site_edges_and_wrapped_corners_stay_reachable
+             preview_river_stitch_indexes_open_endpoints
+             preview_river_stitch_preserves_forks_mouths_and_seams
+             preview_symbol_index_queries_only_the_visible_window
+             preview_raster_honours_worker_cancellation
+             preview_spatial_symbols_match_the_full_symbol_pass
+             preview_atlas_publishes_latest_and_reuses_symbols
+             preview_atlas_coalesces_rapid_size_changes
+             preview_atlas_failed_target_stays_terminal
+             preview_atlas_cancels_slow_worker_and_drops_late_frames
              dimension_settings_lattice_and_independent_axes
              dimension_pair_rule_matches_creation_gestures
              dimension_pair_rule_stays_legal_for_every_step

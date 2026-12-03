@@ -99,11 +99,17 @@ struct Recorder {
     Recorder() {
         const char* value = std::getenv("ANYM_MEASURE");
         enabled = value && value[0] && std::strcmp(value, "0") != 0;
-        if (enabled) std::atexit([] { Recorder::instance().dump(); });
     }
 
     static Recorder& instance() {
         static Recorder recorder;
+        // Registered after the recorder so its atexit handler runs before the
+        // recorder's destructor still owns the phase storage.
+        static const int dumpRegistered = [] {
+            std::atexit([] { Recorder::instance().dump(); });
+            return 0;
+        }();
+        (void)dumpRegistered;
         return recorder;
     }
 

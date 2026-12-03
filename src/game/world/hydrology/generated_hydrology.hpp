@@ -207,6 +207,16 @@ class GeneratedHydrology {
     };
     std::vector<RiverPreviewSegment> previewRiverSegments() const;
 
+    // Visit the published spans in storage order without copying them into an
+    // intermediate vector. The preview stitcher consumes this directly.
+    template <typename Visitor>
+    void forEachPreviewRiverSegment(Visitor&& visitor) const {
+        for (const Span& span : spans)
+            visitor(RiverPreviewSegment{span.from.x, span.from.y, span.to.x,
+                                        span.to.y, span.radius0(),
+                                        span.radius1(), span.reach});
+    }
+
     // Refinement bookkeeping for profiling and benchmarks. Each cache miss
     // runs a full survey (lake flood fill or ocean connectivity search), so a
     // miss that another thread is already computing is pure duplicated work.

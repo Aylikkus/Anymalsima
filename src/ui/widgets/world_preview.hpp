@@ -6,6 +6,7 @@
 #include "core/measurement.hpp"
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
+#include "world/preview/preview_atlas.hpp"
 #include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
@@ -65,7 +66,8 @@ class WorldPreview : public BaseWidget {
 
     void ensureRaster(const UIContext& context);
     void releaseRasterTexture();
-    bool buildRaster(int width, int height, const UIContext& context);
+    void ensureAtlas(const UIContext& context, int width, int height);
+    void uploadRaster(const UIContext& context);
     const preview_symbols::Data* worldSymbols(const UIContext& context);
     void resetRegional();
     void ensureRegional(const UIContext& context);
@@ -87,19 +89,18 @@ class WorldPreview : public BaseWidget {
                       const Color& color, float minimumSize);
 
     // The overview is a cached CPU raster uploaded to one reusable texture.
+    // The atlas worker owns the pixels; this widget only polls and uploads.
     bgfx::TextureHandle rasterTexture = BGFX_INVALID_HANDLE;
     Vec2u rasterTextureSize{};
-    preview_raster::Image rasterImage;
     uint64_t rasterSourceId = 0;
-    uint64_t rasterBuiltSource = 0;
-    bool rasterBuilt = false;
-    int rasterWidth = 0;
-    int rasterHeight = 0;
-    // World-anchored symbol geometry, rebuilt only when the map source changes.
+    uint64_t atlasUploadedSerial = 0;
+    uint64_t atlasSourceId = ~uint64_t(0);
+    bool atlasConfigured = false;
+    // World-anchored symbol geometry, published with the atlas frame.
     std::shared_ptr<const preview_symbols::Data> symbolData;
     std::shared_ptr<const TreeSpeciesTable> treeTable;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarkSites;
-    uint64_t symbolSourceId = ~uint64_t(0);
+    preview_atlas::Streamer atlas;
 
     // The regional view streams canonical CPU tiles and uploads each one once.
     struct RegionalTexture {
@@ -109,6 +110,7 @@ class WorldPreview : public BaseWidget {
     };
     preview_regional::Streamer regional;
     uint64_t regionalBuilderSource = ~uint64_t(0);
+    uint64_t regionalBuilderSymbols = ~uint64_t(0);
     std::unordered_map<preview_regional::TileId, RegionalTexture,
                        preview_regional::TileIdHash>
         regionalTextures;

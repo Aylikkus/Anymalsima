@@ -41,6 +41,10 @@ bool isIce(const PreviewCell& cell) {
            cellHas(cell, FeatureMask::SEA_ICE);
 }
 
+bool frameCancelled(const Request& request) {
+    return request.cancelled && request.cancelled();
+}
+
 }  // namespace
 
 SurfaceFamily classifySurface(const PreviewCell& cell) {
@@ -682,28 +686,74 @@ void drawRivers(Image& image, const Request& request,
     const double pixelsPerRegion =
         0.5 * (projection.pixelsPerRegionX + projection.pixelsPerRegionZ);
     const Color water = {54, 108, 162, 255};
+    const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
+                              const preview_symbols::RiverPoint& b,
+                              double shiftX, double shiftZ) {
+        const double widthTiles = 0.5 * (double(a.width) + double(b.width));
+        const double widthPixels = preview_symbols::riverWidthPixels(
+            float(widthTiles), pixelsPerRegion);
+        const double coverage = preview_symbols::riverCoverage(widthPixels);
+        if (coverage <= 0.0) return;
+        const double stroke =
+            std::max({0.8, widthPixels, request.minimumRiverPixels});
+        const double x0 = projection.screenX(double(a.x) + shiftX);
+        const double y0 = projection.screenZ(double(a.z) + shiftZ);
+        const double x1 = projection.screenX(double(b.x) + shiftX);
+        const double y1 = projection.screenZ(double(b.z) + shiftZ);
+        if (std::max(x0, x1) + stroke < 0.0 ||
+            std::min(x0, x1) - stroke > double(image.width) ||
+            std::max(y0, y1) + stroke < 0.0 ||
+            std::min(y0, y1) - stroke > double(image.height))
+            return;
+        drawSoftLine(image, &occupied, x0, y0, x1, y1, water,
+                     float(0.92 * coverage), stroke);
+    };
+
+    const auto& index = request.symbols->riverIndex;
+    if (request.spatialSymbols && index.valid()) {
+        std::vector<preview_symbols::RiverSpanRef> spans;
+        request.symbols->queryRivers(request.x0 * double(WorldWrap::RegionSize),
+                                     request.z0 * double(WorldWrap::RegionSize),
+                                     request.x1 * double(WorldWrap::RegionSize),
+                                     request.z1 * double(WorldWrap::RegionSize),
+                                     double(WorldWrap::RegionSize), spans);
+        const double referenceX =
+            0.5 * (request.x0 + request.x1) * double(WorldWrap::RegionSize);
+        const double referenceZ =
+            0.5 * (request.z0 + request.z1) * double(WorldWrap::RegionSize);
+        uint64_t processed = 0;
+        for (const auto& span : spans) {
+            if (span.path >= request.symbols->rivers.size()) continue;
+            const preview_symbols::RiverPath& path =
+                request.symbols->rivers[span.path];
+            if (size_t(span.segment) + 1 >= path.points.size()) continue;
+            const auto& a = path.points[span.segment];
+            const auto& b = path.points[span.segment + 1];
+            const double midX = 0.5 * (double(a.x) + double(b.x));
+            const double midZ = 0.5 * (double(a.z) + double(b.z));
+            const double shiftX =
+                request.wrap.enabled()
+                    ? request.wrap.imageX(midX, referenceX) - midX
+                    : 0.0;
+            const double shiftZ =
+                request.wrap.wrapsZ()
+                    ? request.wrap.imageZ(midZ, referenceZ) - midZ
+                    : 0.0;
+            drawSpan(a, b, shiftX, shiftZ);
+            if ((++processed & 1023u) == 0 && request.cancelled &&
+                request.cancelled())
+                return;
+        }
+        return;
+    }
+
+    uint64_t processed = 0;
     for (const auto& path : request.symbols->rivers) {
         for (size_t i = 1; i < path.points.size(); ++i) {
-            const auto& a = path.points[i - 1];
-            const auto& b = path.points[i];
-            const double widthTiles = 0.5 * (double(a.width) + double(b.width));
-            const double widthPixels = preview_symbols::riverWidthPixels(
-                float(widthTiles), pixelsPerRegion);
-            const double coverage = preview_symbols::riverCoverage(widthPixels);
-            if (coverage <= 0.0) continue;
-            const double stroke =
-                std::max({0.8, widthPixels, request.minimumRiverPixels});
-            const double x0 = projection.screenX(a.x);
-            const double y0 = projection.screenZ(a.z);
-            const double x1 = projection.screenX(b.x);
-            const double y1 = projection.screenZ(b.z);
-            if (std::max(x0, x1) + stroke < 0.0 ||
-                std::min(x0, x1) - stroke > double(image.width) ||
-                std::max(y0, y1) + stroke < 0.0 ||
-                std::min(y0, y1) - stroke > double(image.height))
-                continue;
-            drawSoftLine(image, &occupied, x0, y0, x1, y1, water,
-                         float(0.92 * coverage), stroke);
+            drawSpan(path.points[i - 1], path.points[i], 0.0, 0.0);
+            if ((++processed & 1023u) == 0 && request.cancelled &&
+                request.cancelled())
+                return;
         }
     }
 }
@@ -1020,10 +1070,10 @@ void drawLandmarkTrees(Image& image, const Request& request,
                        const Projection& projection,
                        std::vector<uint8_t>& occupied) {
     if (!request.symbols) return;
-    for (const auto& mark : request.symbols->landmarkTrees) {
+    const auto drawMark = [&](const preview_symbols::LandmarkTree& mark) {
         const double projectedRadius =
             double(mark.radius) * projection.tileScale();
-        if (projectedRadius < 2.5) continue;
+        if (projectedRadius < 2.5) return;
         const double radius = std::clamp(projectedRadius, 2.5, 42.0);
         const double x = projection.screenX(mark.x);
         const double y = projection.screenZ(mark.z);
@@ -1035,14 +1085,44 @@ void drawLandmarkTrees(Image& image, const Request& request,
         } else {
             drawLandmarkTree(image, occupied, x, y, radius, cell);
         }
+    };
+
+    const auto& index = request.symbols->landmarkIndex;
+    if (request.spatialSymbols && index.valid()) {
+        std::vector<uint32_t> marks;
+        index.query(request.x0 * double(WorldWrap::RegionSize),
+                    request.z0 * double(WorldWrap::RegionSize),
+                    request.x1 * double(WorldWrap::RegionSize),
+                    request.z1 * double(WorldWrap::RegionSize), marks);
+        const double referenceX =
+            0.5 * (request.x0 + request.x1) * double(WorldWrap::RegionSize);
+        const double referenceZ =
+            0.5 * (request.z0 + request.z1) * double(WorldWrap::RegionSize);
+        for (uint32_t markIndex : marks) {
+            if (markIndex >= request.symbols->landmarkTrees.size()) continue;
+            preview_symbols::LandmarkTree mark =
+                request.symbols->landmarkTrees[markIndex];
+            if (request.wrap.enabled())
+                mark.x = request.wrap.imageX(mark.x, referenceX);
+            if (request.wrap.wrapsZ())
+                mark.z = request.wrap.imageZ(mark.z, referenceZ);
+            drawMark(mark);
+        }
+        return;
     }
+
+    for (const auto& mark : request.symbols->landmarkTrees) drawMark(mark);
 }
 
 void drawIndividualTrees(Image& image, const Request& request,
                          const Projection& projection,
                          std::vector<uint8_t>& occupied) {
     if (!request.individualTrees || !request.symbols) return;
+    uint64_t processed = 0;
     for (const auto& mark : request.symbols->trees) {
+        if ((++processed & 1023u) == 0 && request.cancelled &&
+            request.cancelled())
+            return;
         const double projectedRadius =
             double(mark.radius) * projection.tileScale();
         if (projectedRadius < 1.1) continue;
@@ -1158,6 +1238,7 @@ Image rasterizeSampled(const Request& request) {
         anym::measure::ScopedPhase gridPhase("Preview raster/sample grid",
                                              grid.size());
         for (int64_t kz = firstKZ; kz <= lastKZ; ++kz) {
+            if (frameCancelled(request)) return Image{};
             for (int64_t kx = firstKX; kx <= lastKX; ++kx) {
                 const int64_t rawX =
                     int64_t(std::floor((double(kx) + 0.5) * sampleStep));
@@ -1381,6 +1462,7 @@ Image rasterizeSampled(const Request& request) {
             "Preview raster/pixels",
             size_t(image.width) * size_t(image.height));
         for (int py = 0; py < image.height; ++py) {
+            if (frameCancelled(request)) return Image{};
             for (int px = 0; px < image.width; ++px) {
                 int64_t ix = 0;
                 int64_t iz = 0;
@@ -1449,6 +1531,7 @@ Image rasterizeSampled(const Request& request) {
         // streamed tiles therefore meet with a continuous stroke instead of a
         // one-pixel gap at their shared edge.
         for (int py = 0; py < image.height; ++py) {
+            if (frameCancelled(request)) return Image{};
             for (int px = 0; px < image.width; ++px) {
                 const size_t index = size_t(py) * image.width + size_t(px);
                 const bool wet = image.wet[index] != 0;
@@ -1570,6 +1653,7 @@ Image rasterize(const Request& request) {
             size_t(std::max<int64_t>(0, lastRegionX - firstRegionX)) *
                 size_t(std::max<int64_t>(0, lastRegionZ - firstRegionZ)));
         for (int64_t regionZ = firstRegionZ; regionZ < lastRegionZ; ++regionZ) {
+            if (frameCancelled(request)) return Image{};
             const int64_t cz = canonicalRegionZ(regionZ);
             if (cz < 0) continue;
             const double regionZ0 = std::max(double(regionZ), request.z0);
@@ -1658,6 +1742,7 @@ Image rasterize(const Request& request) {
             "Preview raster/shoreline probes",
             size_t(image.width) * size_t(image.height));
         for (int py = 0; py < image.height; ++py) {
+            if (frameCancelled(request)) return Image{};
             for (int px = 0; px < image.width; ++px) {
                 const size_t index = size_t(py) * image.width + px;
                 Accum& target = accum[index];
@@ -1815,6 +1900,7 @@ Image rasterize(const Request& request) {
         };
 
         for (int py = 0; py < image.height; ++py) {
+            if (frameCancelled(request)) return Image{};
             for (int px = 0; px < image.width; ++px) {
                 const size_t index = size_t(py) * image.width + px;
                 if (image.rgba[index * 4 + 3] == 0) continue;

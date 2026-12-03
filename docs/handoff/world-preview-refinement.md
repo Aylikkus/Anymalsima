@@ -22,7 +22,7 @@ Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 
 | 0 | Review current source, seven screenshots and art references | Complete | Baselines and visual targets below |
 | 1 | Measure full-app time, peak memory and pan latency | Complete | [Step 1 evidence](#step-1-evidence-2026-12-03): 512² full app 93.1 s generation + 23.5 s atlas, peak 3,135.8 MiB; 128² full app 30.6 s, peak 1,743.6 MiB; pan p95 195 ms / max 920 ms at 512²; 1024² generator 311.7 s, 4.94 GiB |
 | 2 | Couple dimensions in the creation menu | Complete | [Step 2 evidence](#step-2-implementation-2026-12-03): pair rule and every gesture covered headlessly; Generate re-resolves and labels match; device drag and elongated-save check outstanding |
-| 3 | Move atlas work off the UI thread and index its inputs | Pending | — |
+| 3 | Move atlas work off the UI thread and index its inputs | Complete | [Step 3 evidence](#step-3-implementation-2026-12-04): async atlas worker + coalescing/cancel; stitch 23.1 s → 1.92 s at 512², 1.00 comparison/span at 128²; 50/50 preview cases pass; device Back/resize check outstanding |
 | 4 | Fit the generation working set within the process budget | Pending | — |
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Pending | — |
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Pending | — |
@@ -262,6 +262,105 @@ gesture table, release, switch axes, and reverse rapidly through 2:1 while
 confirming both labels and the dimensions in the run trace. Load a pre-change
 elongated save and confirm it opens with its stored width × height instead of
 being re-snapped.
+
+### Step 3 implementation (2026-12-04)
+
+The fitted atlas no longer builds inside `WorldPreview::draw`. A new
+`preview_atlas::Streamer` owns one worker, immutable inputs and the published
+`preview_raster::Image` plus world symbols. `WorldPreview` only requests a
+target (generation, width, height), polls for a result, and performs the bgfx
+upload and draw on the render thread. Only one build runs and only the latest
+request is retained, so a viewport change or regeneration coalesces instead of
+queueing old stages. The previous coherent texture stays on screen while the
+next frame runs. A run/width/height identity and serial reject late frames;
+`invalidate` joins the worker before the widget releases the world, stage or
+asset pointers.
+
+`preview_raster::Request` now carries an optional cancellation callback that
+the row, probe, outline and symbol loops honour. This lets `Back`, resizing,
+regeneration and widget destruction stop a large atlas promptly instead of
+joining it to completion.
+
+Landmark placement, river stitching and index construction run in the atlas
+worker. `GeneratedHydrology::forEachPreviewRiverSegment` visits the published
+spans directly, removing the two full span copies (`previewRiverSegments()`
+plus a `RiverSegmentInput` vector). `preview_symbols::stitchRiverPathsFrom`
+groups open endpoints by reach in canonical 8-tile buckets, searches only the
+three-by-three neighbourhood covering the join tolerance, and keeps the stable
+nearest/lowest-path tie break. Forks, delta mouths and wrapped seam joins keep
+their previous topology.
+
+Finished river paths and landmark anchors now carry a canonical region-bucket
+index. Regional tiles and the site view set `spatialSymbols`, query the visible
+region window plus a stroke/crown margin, then filter exact segment bounds with
+the nearest wrapped image. The site view assembles only this local subset
+instead of copying and re-anchoring the whole world collection. The fitted
+atlas keeps its full-frame pass, so its existing seam composition is unchanged.
+
+The measurement recorder also had a latent exit-order bug: its `atexit` dump
+ran after the function-local singleton had been destroyed and read freed phase
+records. The dump is now registered after the recorder, so it runs first.
+`ANYM_MEASURE=1` completes again.
+
+**Automated verification.** `RelWithDebInfo`, clang++, same machine and asset
+set as step 1; no display or GPU is exposed to this agent session, so the app
+was not driven.
+
+```bash
+cmake --build build --target world_logic_tests preview_pan_baseline app \
+    --parallel 8
+ctest --test-dir build -R 'preview_' --output-on-failure --no-tests=error
+ANYM_MEASURE=1 ./build/tests/world_logic_tests \
+    preview_river_stitch_indexes_open_endpoints
+ANYM_MEASURE=1 ./build/tests/preview_pan_baseline \
+    2296655828246361127 128 128
+ANYM_MEASURE=1 ./build/tests/preview_pan_baseline 90 512 512
+```
+
+All 50 cases in the preview run passed, including nine new ones. The wider
+focused run (`preview|dimension_|hydrology|river|lake|depression|start_tile`)
+passed **128/128**.
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_river_stitch_indexes_open_endpoints` | 1 vs 128 unrelated reaches; all endpoints join, and comparisons stay bounded per span |
+| `game.world.preview_river_stitch_preserves_forks_mouths_and_seams` | Trunk, two tributary reaches, split delta mouths and a wrapped seam join |
+| `game.world.preview_symbol_index_queries_only_the_visible_window` | River/landmark buckets, seam copies and exact nearest-image bounds |
+| `game.world.preview_raster_honours_worker_cancellation` | Sampled and atlas raster paths return immediately for a cancelled frame |
+| `game.world.preview_spatial_symbols_match_the_full_symbol_pass` | Indexed crop pixels match the full symbol pass |
+| `game.world.preview_atlas_publishes_latest_and_reuses_symbols` | Same-generation symbol reuse; new generation drops old inputs |
+| `game.world.preview_atlas_coalesces_rapid_size_changes` | Three queued sizes produce one build at the latest size |
+| `game.world.preview_atlas_failed_target_stays_terminal` | A failed run/size is not retried every frame; a new size is attempted once |
+| `game.world.preview_atlas_cancels_slow_worker_and_drops_late_frames` | Slow first build is cancelled, late frame dropped, latest size published, `invalidate` clears the result |
+
+**Join work.** `ANYM_MEASURE=1` on the stitch test reports 8,256 spans and
+8,127 endpoint comparisons over the one-reach and 128-reach runs combined,
+**0.98 comparisons per span**; bucket probes were 8,631. A full scan of the
+128-reach case would have compared each span with every accumulated path.
+
+**Pocket full-pipeline sample, seed `2296655828246361127`, 128 × 128**
+(`preview_pan_baseline`, synthetic assets): river stitching **0.054 s** over
+203,951 spans and 203,689 comparisons (**1.00 per span**), 1,382 stitched paths,
+1,864 index buckets; the spatial index took **0.006 s** and held **2.30 MiB**.
+Peak process RSS **161.7 MiB**; the pan replay remained at the step 1 level
+(p95 30.9 ms cold, 0 ms warm, max 201.5 ms for drag/reversal). Generator-only
+time was unchanged at **8.39 s**, **166,636 KiB** peak in the separate
+`preview_baseline` run.
+
+**512 × 512 sample, seed 90** (`preview_pan_baseline`): stitching **1.92 s**
+over 6,566,178 spans and 6,559,120 comparisons (**0.999 per span**), 22,770
+stitched paths, 47,643 index buckets and **0.224 s** for the spatial index. The
+step 1 implementation spent **23.1 s** in the same stitch pass. Peak process RSS
+for the benchmark was **1,503.6 MiB**. This is the symbol/index path only, not a
+full-menu app measurement. The index scales with published spans, so step 4's
+2048² working set must include it alongside the stitched points.
+
+**Outstanding device check:** in the Release game, inject a slow atlas build by
+building a large world, then exercise Back, window resize and regeneration while
+the worker runs. Confirm input and the last coherent image continue, late
+frames never replace the current run, and the finished atlas accepts its first
+click without a full-world job on the UI thread. Full-app Generate-to-click
+timing and peak RSS for 128², 512² and 2048² remain step 10 evidence.
 
 ## 3. Bound the work between generator completion and the first click
 

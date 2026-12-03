@@ -65,6 +65,10 @@ struct Request {
     // Closer maps read the same symbols from overhead: rounded rock, canopy,
     // snow and wetland shapes instead of the atlas's angled silhouettes.
     bool overheadSymbols = false;
+    // Query the river/landmark spatial indexes with the visible rectangle
+    // instead of walking every symbol in the world. The fitted atlas leaves
+    // this off so its full-frame pass keeps the existing seam composition.
+    bool spatialSymbols = false;
     // Minimum stroke for a verified reach in the closer maps. Zero keeps the
     // scale-dependent atlas width and cutoff.
     double minimumRiverPixels = 0.0;
@@ -81,6 +85,10 @@ struct Request {
     // Canonical terrain tile lookups. Optional; called only for the pixels
     // selected above.
     std::function<TileSample(int64_t, int64_t)> tileAt;
+    // Cooperative cancellation for worker-owned frames. Returning true stops
+    // within a row and returns the partially produced image, which the owner
+    // drops. Null keeps the synchronous paths unchanged.
+    std::function<bool()> cancelled;
 };
 
 struct Image {
