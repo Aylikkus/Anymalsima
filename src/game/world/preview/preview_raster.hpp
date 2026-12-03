@@ -23,6 +23,9 @@ struct TileSample {
     // Ordinary ground/seabed and the water surface when wet.
     int groundY = 0;
     int waterSurfaceY = -1;
+    // Optional smoothed seabed used only to pick the water depth colour.
+    // Negative falls back to groundY.
+    int depthGroundY = -1;
 };
 
 // A view footprint in region units, half-open. The overview uses
@@ -43,6 +46,10 @@ struct Request {
     // Additional exact samples per axis for an ambiguous pixel. 1 disables
     // refinement; odd counts put a sample on the pixel centre.
     int refineSamplesPerAxis = 3;
+    // Closer maps: probe each region at this many points per axis, then
+    // interpolate the surface and water coverage at display resolution. Zero
+    // keeps the fitted atlas's area-weighted broad pass.
+    int samplesPerRegion = 0;
     // Upper bound on refined pixels, so a long coastline cannot make one
     // frame unbounded. Zero keeps the cheap broad pass only.
     int maxRefinedPixels = 0;
@@ -55,6 +62,12 @@ struct Request {
     // Draw peaks, volcanoes, forests, wetlands, ice detail, massive-tree
     // marks and scale-dependent rivers on top of the surface pass.
     bool drawSymbols = false;
+    // Closer maps read the same symbols from overhead: rounded rock, canopy,
+    // snow and wetland shapes instead of the atlas's angled silhouettes.
+    bool overheadSymbols = false;
+    // Minimum stroke for a verified reach in the closer maps. Zero keeps the
+    // scale-dependent atlas width and cutoff.
+    double minimumRiverPixels = 0.0;
     // Optional world-anchored geometry (final reach centrelines and landmark
     // trees). Volcanoes are derived from cells and `featureSeed`.
     const preview_symbols::Data* symbols = nullptr;

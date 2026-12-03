@@ -39,9 +39,11 @@ class CreateWorldState : public IGameState {
     TextButton* backButton = nullptr;
     TextButton* generateButton = nullptr;
     WorldPreview* worldPreview = nullptr;
+    // The preview's regional worker borrows this world. Declare it before the
+    // UI manager so the widgets (and that worker) are destroyed first.
+    std::shared_ptr<World> world;
     std::unique_ptr<UIManager> ui_manager;
     Text* status = nullptr;
-    std::shared_ptr<World> world;
     WorldGenTask world_gen;
 
     bool generating = false;

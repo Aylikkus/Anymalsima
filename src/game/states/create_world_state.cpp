@@ -224,8 +224,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         generating = false;
         generateButton->setText(_("GENERATE"));
         status->setText("");
-        world = world_gen.takeResult();
-        preview->setWorld(world.get());
+        auto next = world_gen.takeResult();
+        // Stop the preview's regional worker before the old World is released.
+        preview->setWorld(next.get());
+        world = std::move(next);
         if (world) {
             preview->setInteractive(true);
         } else {

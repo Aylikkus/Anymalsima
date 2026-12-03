@@ -1,11 +1,13 @@
 #pragma once
 #include <memory>
+#include <unordered_map>
 
 #include "base_widget.hpp"
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
 #include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_raster.hpp"
+#include "world/preview/preview_regional.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/preview/preview_transform.hpp"
@@ -59,6 +61,12 @@ class WorldPreview : public BaseWidget {
     void releaseRasterTexture();
     bool buildRaster(int width, int height, const UIContext& context);
     const preview_symbols::Data* worldSymbols(const UIContext& context);
+    void resetRegional();
+    void ensureRegional(const UIContext& context);
+    void drawRegional(RenderTarget& target, const UIContext& context);
+    void ensureRegionalBase(const UIContext& context);
+    void releaseRegionalTextures();
+    void buildRegionalTextures(const UIContext& context);
     void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);
     void drawRegionHighlight(RenderTarget& target,
@@ -83,6 +91,32 @@ class WorldPreview : public BaseWidget {
     std::shared_ptr<const preview_symbols::Data> symbolData;
     std::shared_ptr<const TreeSpeciesTable> treeTable;
     uint64_t symbolSourceId = ~uint64_t(0);
+
+    // The regional view streams canonical CPU tiles and uploads each one once.
+    struct RegionalTexture {
+        bgfx::TextureHandle handle = BGFX_INVALID_HANDLE;
+        Vec2u size{};
+        uint64_t serial = 0;
+    };
+    preview_regional::Streamer regional;
+    uint64_t regionalBuilderSource = ~uint64_t(0);
+    std::unordered_map<preview_regional::TileId, RegionalTexture,
+                       preview_regional::TileIdHash>
+        regionalTextures;
+    std::vector<bgfx::TextureHandle> regionalTextureGarbage;
+    bgfx::TextureHandle regionalBaseTexture = BGFX_INVALID_HANDLE;
+    Vec2u regionalBaseTextureSize{};
+    preview_raster::Image regionalBaseImage;
+    uint64_t regionalBaseSource = ~uint64_t(0);
+    int regionalBaseScale = 0;
+    int regionalBaseWidth = 0;
+    int regionalBaseHeight = 0;
+    double regionalBaseCenterX = 0.0;
+    double regionalBaseCenterZ = 0.0;
+    double regionalBaseX0 = 0.0;
+    double regionalBaseZ0 = 0.0;
+    double regionalBaseX1 = 0.0;
+    double regionalBaseZ1 = 0.0;
 
     std::vector<TerrainVertex> terrain_verts;
     std::vector<uint32_t> terrain_indices;

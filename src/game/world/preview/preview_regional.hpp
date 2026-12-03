@@ -1,0 +1,217 @@
+#pragma once
+
+#include <condition_variable>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <set>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "world/preview/preview_raster.hpp"
+#include "world/world_wrap.hpp"
+
+// Streamed CPU tiles for the regional map.
+//
+// The regional view keeps one logical scale (24 pixels per region by default)
+// and draws square world units, so wide and tall panels resolve the same area
+// per pixel. The visible area is cut into canonical tiles: each tile owns an
+// immutable image that is built from the same 4 x 4 terrain samples per region
+// and composited at display resolution. A tile is cached by generation, its
+// canonical tile coordinates and its pixel scale, so panning across a seam or
+// returning after a full period reuses the same image.
+//
+// Visible tiles are requested before the prefetch ring and the ring is ordered
+// towards the direction of travel. The cache is byte-bounded and stale work for
+// a replaced generation is discarded. The owner supplies the rasterizer as a
+// builder callback, which lets this module stay free of bgfx and UI code and be
+// driven synchronously in headless tests.
+namespace preview_regional {
+
+struct TileId {
+    int64_t x = 0;  // canonical tile column
+    int64_t z = 0;  // canonical tile row
+    int scale = 1;  // pixels per region
+
+    bool operator==(const TileId& other) const {
+        return x == other.x && z == other.z && scale == other.scale;
+    }
+    bool operator<(const TileId& other) const {
+        if (x != other.x) return x < other.x;
+        if (z != other.z) return z < other.z;
+        return scale < other.scale;
+    }
+    bool operator>(const TileId& other) const { return other < *this; }
+};
+
+struct TileIdHash {
+    size_t operator()(const TileId& id) const noexcept {
+        uint64_t h = uint64_t(id.x) * 0x9e3779b97f4a7c15ULL;
+        h ^= uint64_t(id.z) * 0xbf58476d1ce4e5b9ULL;
+        h ^= uint64_t(uint32_t(id.scale)) << 32;
+        h ^= h >> 30;
+        h *= 0xbf58476d1ce4e5b9ULL;
+        h ^= h >> 27;
+        return size_t(h);
+    }
+};
+
+struct Config {
+    // A tile covers this many regions on each axis. World dimensions produced
+    // by the settings UI are multiples of eight, so the tile grid divides the
+    // map exactly and a full-period pan lands on the same canonical tiles.
+    int regionsPerTile = 8;
+    // Terrain probes per axis inside one region. 4 x 4 keeps narrow waterways
+    // and coasts legible without sampling every tile.
+    int samplesPerRegion = 4;
+    // Logical pixels per region at 1x UI scale.
+    int logicalPixelsPerRegion = 24;
+    // Cached RGBA + masks, including a little bookkeeping slack.
+    size_t maxCacheBytes = 48u << 20;
+    // Extra tile ring kept warm around the visible rectangle.
+    int prefetchRing = 1;
+    // Async workers are used by the menu. Headless tests set this false and
+    // call pump() to run the same plan on the calling thread.
+    bool async = true;
+};
+
+struct Source {
+    int regionsX = 0;
+    int regionsZ = 0;
+    WorldWrap wrap{};
+    uint64_t generation = 0;
+};
+
+// One cached image placed in the unwrapped view. `imageTileX/Z` may lie
+// outside the canonical range after a seam crossing; `id` stays canonical.
+struct Placement {
+    TileId id;
+    int64_t imageTileX = 0;
+    int64_t imageTileZ = 0;
+    double regionX = 0.0;
+    double regionZ = 0.0;
+    int regionsW = 0;
+    int regionsH = 0;
+    int pixelWidth = 0;
+    int pixelHeight = 0;
+    bool prefetch = false;
+};
+
+struct View {
+    double centerRegionX = 0.0;
+    double centerRegionZ = 0.0;
+    int viewportWidth = 0;
+    int viewportHeight = 0;
+    float uiScale = 1.0f;
+};
+
+struct Plan {
+    int scale = 1;
+    std::vector<Placement> visible;
+    std::vector<Placement> prefetch;
+};
+
+struct BuildRequest {
+    Placement placement;
+    int samplesPerRegion = 4;
+};
+
+struct Stats {
+    size_t cacheBytes = 0;
+    size_t cacheEntries = 0;
+    size_t highWaterBytes = 0;
+    uint64_t builtTiles = 0;
+    uint64_t visibleBuilt = 0;
+    uint64_t prefetchBuilt = 0;
+    uint64_t evictions = 0;
+    uint64_t staleDrops = 0;
+    uint64_t cacheHits = 0;
+};
+
+using Builder =
+    std::function<bool(const BuildRequest& request, preview_raster::Image&)>;
+
+class Streamer {
+   public:
+    Streamer();
+    ~Streamer();
+
+    Streamer(const Streamer&) = delete;
+    Streamer& operator=(const Streamer&) = delete;
+
+    // Replaces the cache policy. Stops any worker first; call before work.
+    void configure(const Config& config);
+
+    // Installs the rasterizer and restarts the worker. Safe across source
+    // changes: a running build finishes on the old builder before this returns.
+    void setBuilder(Builder builder);
+
+    // Starts a new generation. Stops the worker, clears the plan and cache, and
+    // returns once no old build can still be using the previous source.
+    void setSource(const Source& source);
+
+    // Stops all work and forgets the source and cache.
+    void clear();
+
+    // Recomputes the visible rectangle and prefetch ring. Returns true when the
+    // plan changed; repeat calls with the same quantized view are free.
+    bool requestView(const View& view);
+
+    // Runs the plan synchronously on the calling thread. Intended for tests and
+    // owners that opt out of async. Returns the number of built images.
+    int pump(int budget, const std::function<bool()>& cancelled = nullptr);
+
+    // Returns an immutable image and, optionally, its insertion serial.
+    std::shared_ptr<const preview_raster::Image> tile(
+        const TileId& id, uint64_t* serial = nullptr);
+    bool hasTile(const TileId& id) const;
+
+    const Plan& plan() const { return plan_; }
+    Stats stats() const;
+    bool async() const { return config_.async; }
+
+   private:
+    struct Entry {
+        std::shared_ptr<const preview_raster::Image> image;
+        size_t bytes = 0;
+        uint64_t serial = 0;
+        uint64_t lastUse = 0;
+    };
+
+    void startWorker();
+    void stopWorker();
+    void workerLoop();
+    bool nextBuildLocked(Placement& placement) const;
+    bool hasWorkLocked() const;
+    Placement placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
+                        bool prefetch) const;
+    bool insertLocked(const TileId& id, preview_raster::Image&& image);
+    void evictLocked();
+
+    mutable std::mutex mutex_;
+    std::condition_variable wake_;
+    std::thread worker_;
+    bool quit_ = false;
+
+    Config config_{};
+    Builder builder_;
+    Source source_{};
+    Plan plan_{};
+    std::set<TileId> visibleIds_;
+
+    View lastView_{};
+    bool hasView_ = false;
+    uint64_t planRevision_ = 0;
+    uint64_t sourceEpoch_ = 0;
+
+    std::unordered_map<TileId, Entry, TileIdHash> cache_;
+    std::set<TileId> failed_;
+    size_t cacheBytes_ = 0;
+    uint64_t useClock_ = 0;
+    uint64_t serialClock_ = 0;
+    Stats stats_{};
+};
+
+}  // namespace preview_regional

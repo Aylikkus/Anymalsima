@@ -14,7 +14,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 3 | Live generation milestones | Complete | `preview_stage_*` (6 cases) pass; see [Step 3 implementation](#step-3-implementation-2026-12-03). Device check outstanding. |
 | 4 | Raster drawing and final coastline | Complete | `preview_raster_*` (6 cases) pass; see [Step 4 implementation](#step-4-implementation-2026-12-03). Device check outstanding. |
 | 5 | Atlas symbols and river visibility | Complete | `preview_rivers_*` and `preview_symbols_*` (4 cases) pass; see [Step 5 implementation](#step-5-implementation-2026-12-03). Device check outstanding. |
-| 6 | Wrapped regional map | Pending | — |
+| 6 | Wrapped regional map | Complete | `preview_regional_*` (8 cases) and the tiled raster case pass; see [Step 6 implementation](#step-6-implementation-2026-12-03). Device check outstanding. |
 | 7 | Fixed neighborhood and point selection | Pending | — |
 | 8 | Exact start in gameplay and saves | Pending | — |
 | 9 | Independent world dimensions | Pending | — |
@@ -31,7 +31,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 
 Use the maintainer's `map-references/top-down (detailed map view)/preview.jpg` for the two closer views. Its broad color shapes, narrow outlines and discrete relief tones fit the game's cel-shaded art. The illustrated examples under `top down but with icons angled view/` guide atlas symbol perspective and spacing. Both folders are under `/home/alikku/Загрузки/map-references/` on the maintainer's machine. Use original game artwork for shipped pixels. The [old preview](../../screenshots/screen3.png) shows the angular shores and UI overlap this rework addresses.
 
-The fixed neighborhood and unrestricted choice of terrain are agreed. **4 × 4 regions** for its footprint, **4 × 4 samples per region** for the regional view and **16 × 16** for the first neighborhood pass are starting values to tune against captures. Keep the existing **Choose** action. Ocean, vents, ice, cliffs and dry ground are all selectable. Survival warnings are deferred to future gameplay work.
+The fixed neighborhood and unrestricted choice of terrain are agreed. **4 × 4 regions** for its footprint, **one terrain probe per two display pixels** for the regional view (tuned up from the initial 4 × 4 per region) and **16 × 16** for the first neighborhood pass are the current values. Keep the existing **Choose** action. Ocean, vents, ice, cliffs and dry ground are all selectable. Survival warnings are deferred to future gameplay work.
 
 ## 1. Establish a baseline and one coordinate transform
 
@@ -445,6 +445,92 @@ Anchor marks to stable world coordinates. Use projected spacing to thin dense gr
 - Rasterize visible tiles first, then prefetch a ring in the direction of travel. Cache by generation, canonical tile coordinates, scale and relevant appearance inputs. Bound cache bytes and in-flight work. Show a matching coarse base until a tile arrives. Start with direct drag speed and measure fast drags before adding a speed restriction. Finish a drag without triggering drill-down.
 
 **Verify.** Pan across east/west, north/south and a corner, then return after a full period. Compare the same canonical samples and adjoining edge pixels. Reverse direction rapidly under delayed jobs. Check for blank strips, stale tiles, duplicated trees and vanished rivers. Record worst observed frame time, visible tile latency and cache high-water mark.
+
+## Step 6 implementation (2026-12-03)
+
+`src/game/world/preview/preview_regional.*` owns the streamed regional
+view. It has no bgfx or UI dependency: the widget supplies a rasterizer
+callback, and headless tests drive the same plan synchronously.
+
+- The regional scale stays at `PreviewNavigation::RegionalPixelsPerRegion`
+  (24 logical pixels per region) and both axes use the same world unit, so
+  wide and tall panels cover the same area per pixel. A 768-pixel square
+  panel covers 32 × 32 regions at 1× UI scale.
+- `preview_raster::Request::samplesPerRegion` selects the closer-map path.
+  The streamed builder asks for one probe per two display pixels (at least
+  6 × 6 per region), so the exact published water mask follows the real
+  coastline and lakes instead of a 32-tile lattice. Surface colour and water
+  coverage interpolate at display resolution. The sample lattice is anchored
+  to world tile zero, so a streamed tile and a full-view render use identical
+  samples. Outlines follow the same interpolated coverage and ask the lattice
+  about neighbours outside the tile, closing the one-pixel gap that
+  independently clipped tiles would leave. Water depth interpolates the
+  regional seabed height, so shelves form smooth contours instead of
+  region-sized colour bands. A published-wet point whose cheap footprint is
+  still dry asks the exact hydrology query, which launches the shelf survey
+  instead of painting the whole region as water.
+- Wetland/lake regions still contain dry shoreline columns. Their dry
+  classification is bare soil, not a land palette, so the closer maps fill the
+  land side of the sample grid from the nearest published-land sample and blur
+  it across roughly a quarter region. Biomes therefore flow into one another
+  instead of showing the 128-tile generation grid, and a publication edge no
+  longer scatters yellow beach flecks along the water.
+- `preview_regional::Streamer` cuts the visible view into canonical 8-region
+  tiles. A tile image is cached by generation, canonical tile coordinates and
+  pixels per region. Panning across a seam or returning after a full period
+  reuses the same canonical image. Partial tiles at a map edge keep their
+  canonical width while the unwrapped placement keeps the world period.
+- Visible tiles are requested before a one-tile prefetch ring, and the ring
+  is ordered towards the direction of travel. One worker builds one tile at a
+  time; replacing the generation or the builder joins that work before the old
+  `World` can be released. The cache is byte-bounded (96 MiB in the menu);
+  evicted prefetch tiles are not rebuilt for the same view and become work
+  again after a pan clears the skip set. The widget keeps only visible and
+  prefetched RGBA textures on the GPU and releases evicted ones on the next
+  frame.
+- A matching coarse surface from the region cells is drawn first and remains
+  visible wherever a tile has not arrived. It uses the same palette but no
+  symbols, so a fast drag never leaves a blank strip.
+- Rivers come from `GeneratedHydrology::previewRiverSegments` (the published
+  reach spans) and keep a 1.25-pixel minimum stroke in this view, so a narrow
+  stream is not lost between 32-tile probe points. The pass culls each segment
+  against the tile before drawing. Two separated reaches stay distinct and a
+  mouth is drawn on the actual final span rather than at a region centre.
+- Closer maps set `Request::overheadSymbols`: volcanoes draw a ring and
+  caldera at the generated owner centre, peaks become rounded rock marks,
+  forest crowns use aggregated canopy ellipses, and landmark trees keep the
+  same generic crown. Local maxima and per-region forest candidates are not
+  thinned by the whole viewport, so the same mark appears from every tile that
+  covers it.
+
+### Step 6 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_regional_tiles_cover_the_view_across_both_seams` | 32 × 32 wrapped world at the X/Z corner: 5 × 5 visible tiles cover 32 regions with no gap, wrapped canonical ids, a full-period pan reuses the same ids, wide/tall panels keep square world units, and a bounded-Z world rejects tiles beyond its rows |
+| `game.world.preview_regional_cache_reuses_by_source_scale_and_bounds_bytes` | Same canonical tile returns the same image serial, a repeat view builds nothing, a new UI scale is a new key, a new generation clears the cache, and cache bytes/high-water stay within the 48 KiB test budget while prefetched tiles are evicted |
+| `game.world.preview_regional_visible_precedes_prefetch_and_reversal_reorders` | Visible tiles are built before the ring, the ring leads east when panning east and west after reversal, and a one-tile budget never starts with old prefetched work |
+| `game.world.preview_regional_samples_interpolate_a_continuous_coast` | 4 × 4 samples put every row's shoreline at the same display column; four 96 × 96 quadrant tiles match the full 192 × 192 render channel-for-channel (tolerance 1) including shared edges and water masks |
+| `game.world.preview_regional_narrow_rivers_stay_readable` | Two four-tile reaches that the 32-tile probe lattice cannot see remain distinct on the surface pass, keep at least a two-pixel visible stroke, and leave land between them |
+| `game.world.preview_regional_overhead_marks_center_on_terrain` | The overhead volcano puts its dark caldera on the generated owner centre while the atlas silhouette keeps the angled peak |
+| `game.world.preview_regional_dense_samples_round_lakes_without_beach_flecks` | A circular exact shoreline sampled per two display pixels stays round in sixteen directions (edge spread under 0.45 region) and the whole frame contains no yellow beach fleck |
+| `game.world.preview_regional_blurs_biome_boundaries` | A forest/desert boundary produces a broad intermediate colour band instead of a hard 128-tile region seam |
+
+The cases use synthetic 4 × 4 to 32 × 32 region worlds so tile planning,
+cache bounds and raster seams stay deterministic and headless. The generated
+shore test from step 4 continues to cover a real hydrological world.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: Generate seed 90 at 512 × 512, open the regional
+view and pan east/west, north/south and across the corner, then return after a
+full world period. Compare the coast around region 175, 273 and the volcano at
+239, 234 with the atlas. Reverse direction quickly and confirm no blank strip,
+stale tile or duplicated tree appears. Inspect two nearby rivers, a marshy
+pair and sea ice at 1× and high DPI. Record worst frame time, visible tile
+latency and the cache high-water mark from `Streamer::stats()` (or the texture
+count) on the named build.
 
 ## 7. Resolve the fixed neighborhood and exact pin
 
