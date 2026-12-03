@@ -1,0 +1,99 @@
+#pragma once
+
+#include <cstdint>
+#include <functional>
+#include <vector>
+
+#include "core/color.hpp"
+#include "world/preview/preview_stage.hpp"
+#include "world/world_wrap.hpp"
+
+// CPU rasterizer for the world-creation map.
+//
+// The same rules colour the fitted atlas and the closer maps that follow. It
+// has no bgfx, renderer or UI dependency: tests rasterize published stages and
+// finished worlds directly, and the widget uploads the resulting RGBA pixels.
+namespace preview_raster {
+
+// One exact terrain column, supplied by the owner only for pixels whose
+// reduced region data is ambiguous or may hide a small feature.
+struct TileSample {
+    bool wet = false;
+    // Ordinary ground/seabed and the water surface when wet.
+    int groundY = 0;
+    int waterSurfaceY = -1;
+};
+
+// A view footprint in region units, half-open. The overview uses
+// [0, regionsX) x [0, regionsZ); closer maps use an unwrapped window.
+struct Request {
+    int regionsX = 0;
+    int regionsZ = 0;
+    WorldWrap wrap{};
+
+    double x0 = 0.0;
+    double z0 = 0.0;
+    double x1 = 0.0;
+    double z1 = 0.0;
+
+    int pixelWidth = 0;
+    int pixelHeight = 0;
+
+    // Additional exact samples per axis for an ambiguous pixel. 1 disables
+    // refinement; odd counts put a sample on the pixel centre.
+    int refineSamplesPerAxis = 3;
+    // Upper bound on refined pixels, so a long coastline cannot make one
+    // frame unbounded. Zero keeps the cheap broad pass only.
+    int maxRefinedPixels = 0;
+    // Test/benchmark mode: refine every pixel, not just mixed or feature ones.
+    bool refineAll = false;
+
+    // Narrow dark boundary between water and land.
+    bool outline = true;
+
+    // Canonical region lookups (already wrapped/clamped by the rasterizer).
+    std::function<PreviewCell(int, int)> cellAt;
+    // Canonical terrain tile lookups. Optional; called only for the pixels
+    // selected above.
+    std::function<TileSample(int64_t, int64_t)> tileAt;
+};
+
+struct Image {
+    int width = 0;
+    int height = 0;
+    // Row-major RGBA8 pixels.
+    std::vector<uint8_t> rgba;
+    // Per-pixel water classification used for the outline and by tests.
+    std::vector<uint8_t> wet;
+
+    bool empty() const { return width <= 0 || height <= 0 || rgba.empty(); }
+};
+
+// Broad surface families shared by every preview scale.
+enum class SurfaceFamily : uint8_t {
+    DeepWater,
+    Water,
+    ShallowWater,
+    IceSheet,
+    SeaIce,
+    DryBasin,
+    Sand,
+    Soil,
+    Rock,
+    Peak,
+    Snow,
+    Grass,
+    Shrub,
+    Forest,
+    Rainforest,
+};
+
+SurfaceFamily classifySurface(const PreviewCell& cell);
+Color surfaceColor(SurfaceFamily family, float reliefTone = 0.0f);
+Color waterColor(int depthMetres);
+// Snow overlay uses the generated region climatology, not the animation time.
+Color applySnow(const Color& base, const PreviewCell& cell);
+
+Image rasterize(const Request& request);
+
+}  // namespace preview_raster

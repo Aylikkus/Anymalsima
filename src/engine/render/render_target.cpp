@@ -28,6 +28,18 @@ void RenderTarget::drawSprite(const Rect& r, const Rect& uv,
     commands.push_back(std::move(cmd));
 }
 
+void RenderTarget::drawTexture(const Rect& r, const Rect& uv,
+                               bgfx::TextureHandle texture, Vec2u textureSize,
+                               const Color& tint) {
+    Command cmd;
+    cmd.type = CommandType::Sprite;
+    DrawSpriteCmd draw(r, uv, nullptr, tint);
+    draw.runtimeTexture = texture;
+    draw.runtimeSize = textureSize;
+    cmd.data = std::move(draw);
+    commands.push_back(std::move(cmd));
+}
+
 void RenderTarget::pushClip(const Rect& r) {
     Command cmd;
     cmd.type = CommandType::PushClip;

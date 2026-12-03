@@ -1,15 +1,15 @@
 #pragma once
-#include "core/geometry.hpp"
-#include "text_layout_state.hpp"
-#include "core/color.hpp"
-#include <string>
-#include <cstdint>
 #include <SFML/Graphics.hpp>
-#include <variant>
+#include <cstdint>
+#include <string>
 #include <unordered_map>
-#include "renderer_api.hpp"
-#include "vertex.hpp"
 #include <variant>
+
+#include "core/color.hpp"
+#include "core/geometry.hpp"
+#include "renderer_api.hpp"
+#include "text_layout_state.hpp"
+#include "vertex.hpp"
 
 using FontId = uint32_t;
 
@@ -42,12 +42,16 @@ struct DrawTextCmd {
     Color color;
 };
 
-
 struct DrawSpriteCmd {
     Rect rect;
     Rect uv;
     const std::string* texture;
     Color tint;
+    // A runtime texture owned by the caller. When valid it replaces the
+    // resource key; the handle and pixels must stay alive until the frame is
+    // submitted.
+    bgfx::TextureHandle runtimeTexture = BGFX_INVALID_HANDLE;
+    Vec2u runtimeSize{};
 };
 
 struct DrawTextLayoutCmd {
@@ -59,11 +63,7 @@ struct ClipRectCmd {
     Rect rect;
 };
 
-enum class BufferType {
-    Triangles,
-    Lines,
-    TriangleStrip
-};
+enum class BufferType { Triangles, Lines, TriangleStrip };
 
 struct DrawVertexBufferCmd {
     MeshVariant mesh;
@@ -101,14 +101,10 @@ enum class CommandType {
     PopClip
 };
 
-using CommandVariant = std::variant<
-    DrawRectCmd,
-    DrawSpriteCmd,
-    DrawTextCmd,
-    DrawTextLayoutCmd,
-    DrawVertexBufferCmd,
-    ClipRectCmd  // PushClip/PopClip
->;
+using CommandVariant = std::variant<DrawRectCmd, DrawSpriteCmd, DrawTextCmd,
+                                    DrawTextLayoutCmd, DrawVertexBufferCmd,
+                                    ClipRectCmd  // PushClip/PopClip
+                                    >;
 
 struct Command {
     CommandType type;

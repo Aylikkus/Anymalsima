@@ -184,8 +184,14 @@ void Renderer::drawRect(const DrawRectCmd &cmd) {
 
 void Renderer::drawSprite(const DrawSpriteCmd &cmd) {
     auto program = resources.getProgram("sprite");
-    auto tex = resources.getTexture(*cmd.texture);
+    const bool runtime = bgfx::isValid(cmd.runtimeTexture);
+    bgfx::TextureHandle tex = BGFX_INVALID_HANDLE;
+    if (runtime)
+        tex = cmd.runtimeTexture;
+    else if (cmd.texture)
+        tex = resources.getTexture(*cmd.texture);
     auto mesh = std::get<StaticMesh>(uv_rect.get());
+    if (!bgfx::isValid(tex)) return;
 
     float mtx[16];
     float translate[16], scale[16];
@@ -205,7 +211,10 @@ void Renderer::drawSprite(const DrawSpriteCmd &cmd) {
 
     bgfx::setUniform(u_color, color);
 
-    auto texSize = resources.getTextureSize(*cmd.texture);  // need width/height
+    auto texSize =
+        runtime ? cmd.runtimeSize
+                : resources.getTextureSize(*cmd.texture);  // need width/height
+    if (texSize.x == 0 || texSize.y == 0) return;
     float invW = 1.0f / texSize.x;
     float invH = 1.0f / texSize.y;
 

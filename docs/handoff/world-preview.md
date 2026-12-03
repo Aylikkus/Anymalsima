@@ -12,7 +12,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 1 | Reproducible baseline and preview coordinates | Complete | Seed 90, 512×512, generator 53: 86.1 s, 1.44 GiB peak; sites and atlas in [Step 1 baseline](#step-1-baseline-2026-12-03). `preview_transform_*` (4 cases) pass. |
 | 2 | Three-view navigation and menu layout | Complete | `preview_navigation_*` (6 cases) pass; see [Step 2 implementation](#step-2-implementation-2026-12-03). Device check outstanding. |
 | 3 | Live generation milestones | Complete | `preview_stage_*` (6 cases) pass; see [Step 3 implementation](#step-3-implementation-2026-12-03). Device check outstanding. |
-| 4 | Raster drawing and final coastline | Pending | — |
+| 4 | Raster drawing and final coastline | Complete | `preview_raster_*` (6 cases) pass; see [Step 4 implementation](#step-4-implementation-2026-12-03). Device check outstanding. |
 | 5 | Atlas symbols and river visibility | Pending | — |
 | 6 | Wrapped regional map | Pending | — |
 | 7 | Fixed neighborhood and point selection | Pending | — |
@@ -295,6 +295,73 @@ current stage is rebuilt from the retained cells.
 - Upload changed RGBA pixels to a reusable texture on the render thread and draw one clipped quad for the overview. `RenderTarget::drawSprite` currently takes a resource key. Use the existing textured draw path or a narrow runtime-texture command with explicit ownership. CPU jobs own their pixel buffers through upload. Keep queued handles and shader properties valid through submission. Redraw an idle frame from the cached texture. A 1024² RGBA8 image is 4 MiB per copy, so account for CPU, staging and GPU copies separately.
 
 **Verify.** Compare a full raster with the same area assembled from tiles, including a seam. At a fixed seed compare exact column samples on both sides of shores, lake islands and dry depressions against the raster at its advertised scale. Inspect a shoreline at native panel resolution. Instrument an idle menu, resize repeatedly and exit mid-upload. Idle frames should cause zero terrain resampling or texture uploads.
+
+## Step 4 implementation (2026-12-03)
+
+`src/game/world/preview/preview_raster.*` is a CPU-only rasterizer. It takes a
+half-open region-space footprint, output pixel dimensions and an optional
+exact tile sampler. `WorldPreview` supplies the footprint and pixels; tests
+supply synthetic cells or a generated world. There is no bgfx or UI dependency
+in the sampling path.
+
+- The broad pass area-weights every region cell into the pixels it covers, so a
+  fitted atlas averages fractional coverage when regions share a pixel and
+  repeats a cell when a region spans several. Surface families, depth bands,
+  dry-basin and sand tones, snow tinting and three relief tones come from one
+  shared palette (`preview_raster::classifySurface` / `surfaceColor`), ready
+  for the closer maps in steps 6 and 7.
+- Ambiguous pixels and cells carrying `LAKE`, `OASIS`, `SWAMP`, `MARSH` or a
+  refined preview river spend additional exact samples. The request bounds the
+  refined-pixel count, and the result keeps the same sampled water mask for
+  both the fill and its one-pixel outline. Neighbour lookups cross X, and Z
+  when the world wraps, so the overview has no false seam line. A low elevation
+  stays dry when the region is a `DEPRESSION`; water is never inferred from
+  height alone.
+- For a finished world the production sampler uses the published connected
+  water (`GeneratedHydrology::previewWaterAt`) and the region's generated
+  ground height. This avoids a 5x5 `TerrainSampler` capture per probe. If the
+  exact mask is still missing, the region's published water wins, so a coast
+  cannot be erased by an uncached footprint. `SurfaceSampler` remains the
+  oracle in the generated test rather than a per-pixel UI dependency.
+- `WorldPreview` builds the World view once per generation stage or finished
+  world, and again only when the quantized long side changes (64–1024 pixels,
+  32-pixel steps). It uploads RGBA8 pixels to one reusable texture and draws a
+  single clipped quad; an idle frame does no terrain sampling or texture
+  upload. Hover and pin highlights are separate overlays. Regional and site
+  views keep the existing mesh path until steps 6 and 7 replace them. The
+  fitted image is built on the owning UI thread; the worker-owned tile buffers
+  described in the design belong to the streamed closer maps.
+- Polar snow uses the generated features and annual temperature; auditing the
+  tint against the initial gameplay day is left to step 5, which owns snow, ice
+  and atlas symbols.
+- `RenderTarget::drawTexture` carries a caller-owned `bgfx::TextureHandle` and
+  size through the existing sprite program, so no resource key is invented for
+  a runtime image. The widget owns the handle until the command is submitted
+  and destroys it with the widget.
+
+### Step 4 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_raster_matches_tiled_assembly` | A 12 × 10 synthetic world rasterized whole, in two halves, and shifted by half a period across the X seam matches channel-for-channel (tolerance 1) |
+| `game.world.preview_raster_refines_feature_areas` | A dry lake region with only a `LAKE` flag spends exact samples and paints the wet half and dry bank at the expected pixels |
+| `game.world.preview_raster_keeps_dry_depressions_dry` | A low `DEPRESSION` with an always-wet tile callback still produces no water and the dry-basin tone |
+| `game.world.preview_raster_keeps_published_water_when_exact_mask_is_missing` | A fully wet region whose exact callback returns dry keeps its published water |
+| `game.world.preview_raster_outlines_water_land_boundary` | Interior land keeps its flat tone; the water and land pixels on a shared boundary are darkened by the same sampled mask |
+| `game.world.preview_raster_generated_shores_match_exact_columns` | Seed 90, 8 × 8: a lake/river region is rasterized at 32 px and homogeneous 3 × 3 exact `SurfaceSampler` columns agree with the raster's water mask on both sides |
+
+The generated case runs a real hydrological world (about 10 s here), so it
+carries a 30 s CTest timeout instead of the 10 s synthetic budget.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: Generate a world, inspect a coast, lake island and
+dry depression at native panel size, then resize repeatedly and leave the menu
+while a raster is being uploaded. Confirm an idle menu performs no resampling
+or texture uploads (frame capture or Tracy), the overview has no vertical seam
+line, and the first regional/site view still draws correctly through the
+retained mesh path.
 
 ## 5. Add atlas symbols and scale-dependent rivers
 

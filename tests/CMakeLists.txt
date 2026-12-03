@@ -13,6 +13,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/terrain_lod.cpp
@@ -115,6 +116,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_stage_tests.cpp
+    unit/game/world/preview_raster_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -440,11 +442,22 @@ foreach(case preview_transform_fit_roundtrip
              preview_stage_cancels_during_hydrology
              preview_stage_generation_matches_without_sink
              preview_stage_task_delivers_on_the_update_thread
-             preview_stage_task_rejects_stale_run)
+             preview_stage_task_rejects_stale_run
+             preview_raster_matches_tiled_assembly
+             preview_raster_refines_feature_areas
+             preview_raster_keeps_dry_depressions_dry
+             preview_raster_keeps_published_water_when_exact_mask_is_missing
+             preview_raster_outlines_water_land_boundary
+             preview_raster_generated_shores_match_exact_columns)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)
 endforeach()
+# Generates a real 8x8 world with hydrology and probes exact shoreline
+# columns, so it needs more than the synthetic preview cases.
+set_tests_properties(
+    game.world.preview_raster_generated_shores_match_exact_columns
+    PROPERTIES TIMEOUT 30)
 # These probes generate natural worlds and refine their water footprints.
 set_tests_properties(game.world.coral_natural_seed_probe
     game.world.landform_natural_seed_probe

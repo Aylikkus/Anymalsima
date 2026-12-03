@@ -21,6 +21,12 @@ class RenderTarget {
     void drawSprite(const Rect& r, const Rect& uv, const std::string* texture,
                     const Color& tint = {255, 255, 255, 255});
 
+    // Draws a caller-owned runtime texture. The caller keeps the handle valid
+    // through submission and owns its lifetime.
+    void drawTexture(const Rect& r, const Rect& uv, bgfx::TextureHandle texture,
+                     Vec2u textureSize,
+                     const Color& tint = {255, 255, 255, 255});
+
     void drawTextLayout(const TextLayoutState& layout, const Color& textColor);
 
     void drawVertexBuffer(MeshVariant mesh, const std::string* shader,

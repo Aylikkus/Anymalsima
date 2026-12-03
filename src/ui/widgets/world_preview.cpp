@@ -7,6 +7,8 @@
 #include <cmath>
 #include <span>
 
+#include "world/hydrology/generated_hydrology.hpp"
+
 void WorldPreview::setWorld(const World* w) {
     world = w;
     stage.reset();
@@ -17,6 +19,8 @@ void WorldPreview::setWorld(const World* w) {
     river_verts.clear();
     builtRevision = 0;
     cacheDirty = true;
+    ++rasterSourceId;
+    rasterBuilt = false;
     if (!world) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -41,6 +45,8 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
     river_verts.clear();
     builtRevision = 0;
     cacheDirty = true;
+    ++rasterSourceId;
+    rasterBuilt = false;
     if (!stage) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -124,6 +130,26 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
     if (stage && stage->isWaterFrame()) {
         target.drawRect(navigation.mapRect(), {24, 57, 92, 255});
         return;
+    }
+
+    // The overview is one cached raster quad. Closer views keep the existing
+    // mesh path until their streamed rasters land (steps 6 and 7).
+    if (navigation.view() == PreviewView::World) {
+        ensureRaster(context);
+        if (bgfx::isValid(rasterTexture) && !rasterImage.empty()) {
+            target.pushClip(navigation.mapRect());
+            target.drawTexture(
+                navigation.mapRect(),
+                {0, 0, float(rasterTextureSize.x), float(rasterTextureSize.y)},
+                rasterTexture, rasterTextureSize);
+            if (debugHighlight && hoveredRegion) {
+                const PreviewTransform overview = navigation.regionTransform();
+                drawRegionHighlight(target, overview, hoveredX, hoveredY,
+                                    {255, 0, 0, 80});
+            }
+            target.popClip();
+            return;
+        }
     }
 
     const PreviewTransform region = navigation.regionTransform();
@@ -340,6 +366,153 @@ void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
     const float size = std::max(minimumSize, float(perTile));
     target.drawRect(
         {centre.x - size * 0.5f, centre.y - size * 0.5f, size, size}, color);
+}
+
+void WorldPreview::releaseRasterTexture() {
+    if (bgfx::isValid(rasterTexture)) bgfx::destroy(rasterTexture);
+    rasterTexture = BGFX_INVALID_HANDLE;
+    rasterTextureSize = {};
+}
+
+void WorldPreview::ensureRaster(const UIContext& context) {
+    if (!world && !stage) return;
+    if (stage && stage->isWaterFrame()) return;
+
+    const Rect rect = navigation.mapRect();
+    if (!(rect.width >= 1.0f) || !(rect.height >= 1.0f)) return;
+
+    // Keep the cached image stable across small resizes. The long side is
+    // quantized to 32 pixels so dragging a window does not resample terrain
+    // on every frame.
+    const float uiScale = std::max(1.0f, context.scale());
+    const float longest = std::max(rect.width, rect.height) * uiScale;
+    int target = std::clamp(int(std::lround(longest)), 64, 1024);
+    target = ((target + 31) / 32) * 32;
+    const float aspect = rect.width / std::max(rect.width, rect.height);
+    const float inverseAspect = rect.height / std::max(rect.width, rect.height);
+    const int width = std::max(1, int(std::lround(target * aspect)));
+    const int height = std::max(1, int(std::lround(target * inverseAspect)));
+
+    if (!rasterBuilt || rasterBuiltSource != rasterSourceId ||
+        width != rasterWidth || height != rasterHeight) {
+        buildRaster(width, height);
+    }
+}
+
+bool WorldPreview::buildRaster(int width, int height) {
+    if (width <= 0 || height <= 0) return false;
+    const int regionsX = mapWidth();
+    const int regionsZ = mapHeight();
+    if (regionsX <= 0 || regionsZ <= 0) return false;
+
+    preview_raster::Request request;
+    request.regionsX = regionsX;
+    request.regionsZ = regionsZ;
+    request.wrap = mapWrap();
+    request.x0 = 0.0;
+    request.z0 = 0.0;
+    request.x1 = double(regionsX);
+    request.z1 = double(regionsZ);
+    request.pixelWidth = width;
+    request.pixelHeight = height;
+    request.maxRefinedPixels = world ? 4096 : 0;
+    request.refineSamplesPerAxis = 3;
+
+    if (stage) {
+        if (!stage->hasCells() ||
+            stage->cells.size() != size_t(stage->width) * size_t(stage->height))
+            return false;
+        const PreviewStage* source = stage.get();
+        const int mapW = stage->width;
+        const int mapH = stage->height;
+        const bool wrapsZ = stage->wrapZ;
+        request.cellAt = [source, mapW, mapH, wrapsZ](int x, int z) {
+            const int cx = int(WorldWrap::mod(x, mapW));
+            const int cz = wrapsZ ? int(WorldWrap::mod(z, mapH))
+                                  : std::clamp(z, 0, mapH - 1);
+            return source->cells[size_t(cz) * size_t(mapW) + size_t(cx)];
+        };
+    } else {
+        if (!world || world->regions.size() !=
+                          size_t(world->width) * size_t(world->height))
+            return false;
+        const World* source = world;
+        const bool publishedWater =
+            world->previewWater.size() == world->regions.size();
+        request.cellAt = [source, publishedWater](int x, int z) {
+            PreviewCell cell;
+            const Region& region =
+                source->regions[size_t(z) * size_t(source->width) + size_t(x)];
+            cell.height = region.height;
+            cell.humidity = region.humidity;
+            cell.temperatureC = region.temperature_c;
+            cell.landHeightSeaM = region.land_height_sea_m;
+            cell.features = uint32_t(region.features);
+            cell.biome = int8_t(region.biome);
+            cell.land = int8_t(region.land);
+            cell.vegetation = int8_t(region.vegetation);
+            cell.riverFlow = int8_t(region.river.flow);
+            cell.riverStrength = region.river.strength;
+            if (region.previewRiver) cell.flags |= PreviewCell::PreviewRiver;
+            const bool wet =
+                publishedWater
+                    ? source->previewWater[size_t(z) * size_t(source->width) +
+                                           size_t(x)] != 0
+                    : region.land == LandType::DEEP_WATER ||
+                          region.land == LandType::WATER ||
+                          region.land == LandType::SHORE;
+            if (wet) cell.flags |= PreviewCell::Wet;
+            return cell;
+        };
+
+        // Exact shoreline probes use the generated region surface and the
+        // connected water masks the hydrology pass already published. This is
+        // cheap enough for the fitted atlas: no 5x5 terrain capture per probe.
+        if (world->hydrology) {
+            const World* source = world;
+            request.tileAt = [source](int64_t x, int64_t z) {
+                preview_raster::TileSample sample;
+                const int64_t regionX = x / WorldWrap::RegionSize;
+                const int64_t regionZ = z / WorldWrap::RegionSize;
+                const size_t index =
+                    size_t(regionZ) * size_t(source->width) + size_t(regionX);
+                if (index >= source->regions.size()) return sample;
+                const Region& region = source->regions[index];
+                sample.groundY = region.land_height_m;
+                const auto water = source->hydrology->previewWaterAt(
+                    int(x), int(z), sample.groundY);
+                sample.wet = water.wet();
+                sample.waterSurfaceY = water.wet() ? water.surfaceY : -1;
+                return sample;
+            };
+        }
+    }
+
+    preview_raster::Image image = preview_raster::rasterize(request);
+    rasterBuiltSource = rasterSourceId;
+    rasterWidth = width;
+    rasterHeight = height;
+    rasterBuilt = true;
+    rasterImage = std::move(image);
+    if (rasterImage.empty()) return false;
+
+    if (!bgfx::isValid(rasterTexture) ||
+        rasterTextureSize.x != uint32_t(width) ||
+        rasterTextureSize.y != uint32_t(height)) {
+        releaseRasterTexture();
+        rasterTexture =
+            bgfx::createTexture2D(uint16_t(width), uint16_t(height), false, 1,
+                                  bgfx::TextureFormat::RGBA8,
+                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        rasterTextureSize = {uint32_t(width), uint32_t(height)};
+    }
+    if (!bgfx::isValid(rasterTexture)) return false;
+
+    const uint32_t byteCount = uint32_t(rasterImage.rgba.size());
+    bgfx::updateTexture2D(rasterTexture, 0, 0, 0, 0, uint16_t(width),
+                          uint16_t(height),
+                          bgfx::copy(rasterImage.rgba.data(), byteCount));
+    return true;
 }
 
 void WorldPreview::buildCache(RenderTarget& target) {
@@ -614,7 +787,7 @@ void WorldPreview::buildCache(RenderTarget& target) {
     }
 }
 
-WorldPreview::~WorldPreview() {}
+WorldPreview::~WorldPreview() { releaseRasterTexture(); }
 
 WorldPreview::WorldPreview(const UIContext& context) {
     terrainMesh.initDynamic<TerrainVertex>(context.renderer, 2048, 2048 * 3);

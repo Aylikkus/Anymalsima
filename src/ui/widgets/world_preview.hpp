@@ -5,6 +5,7 @@
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
 #include "world/preview/preview_navigation.hpp"
+#include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_transform.hpp"
 #include "world/world.hpp"
@@ -51,6 +52,9 @@ class WorldPreview : public BaseWidget {
     float mapMinTemp() const;
     float mapMaxTemp() const;
 
+    void ensureRaster(const UIContext& context);
+    void releaseRasterTexture();
+    bool buildRaster(int width, int height);
     void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);
     void drawRegionHighlight(RenderTarget& target,
@@ -61,6 +65,16 @@ class WorldPreview : public BaseWidget {
 
     MeshHandle terrainMesh;
     MeshHandle riverMesh;
+
+    // The overview is a cached CPU raster uploaded to one reusable texture.
+    bgfx::TextureHandle rasterTexture = BGFX_INVALID_HANDLE;
+    Vec2u rasterTextureSize{};
+    preview_raster::Image rasterImage;
+    uint64_t rasterSourceId = 0;
+    uint64_t rasterBuiltSource = 0;
+    bool rasterBuilt = false;
+    int rasterWidth = 0;
+    int rasterHeight = 0;
 
     std::vector<TerrainVertex> terrain_verts;
     std::vector<uint32_t> terrain_indices;
