@@ -259,31 +259,6 @@ bool addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
     return added;
 }
 
-void addRefinedRiverPreview(World &world, int x, int z,
-                            const GeneratedHydrology::RiverPreviewMask &mask) {
-    if (mask.none()) return;
-    auto &mesh = world.riverMesh;
-    auto &vertices =
-        mesh.getChunk(x / mesh.chunk_size.x, z / mesh.chunk_size.y).vertices;
-    constexpr int Side = GeneratedHydrology::RiverPreviewSide;
-    constexpr float Size = 1.f / Side;
-    const auto vertex = [](float x, float z) {
-        // The river shader normally fades coarse routes into the sea below
-        // sea level. These squares have verified river water on dry map land.
-        return RiverVertex(x, z, 0, 0, 0, 255, 0, .5f, .55f);
-    };
-    for (int dz = 0; dz < Side; ++dz)
-        for (int dx = 0; dx < Side; ++dx) {
-            if (!mask.test(dz * Side + dx)) continue;
-            const float left = x + dx * Size, top = z + dz * Size;
-            const auto a = vertex(left, top);
-            const auto b = vertex(left + Size, top);
-            const auto c = vertex(left + Size, top + Size);
-            const auto d = vertex(left, top + Size);
-            vertices.insert(vertices.end(), {a, b, c, a, c, d});
-        }
-}
-
 }  // namespace
 
 World WorldGenerator::generate(const WorldGenSettings &settings,
@@ -304,7 +279,6 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     if (progress)
         progress(preview_stage::waterFrame(settings.width, settings.height));
 
-    std::shared_ptr<const RiverMesh> coarseRivers;
     generateHeight(settings, shouldCancel);
     if (shouldCancel()) return {};
     if (progress)
@@ -317,17 +291,13 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         progress(preview_stage::capture(world, PreviewStageKind::Climate));
     generateRivers(settings, shouldCancel);
     if (shouldCancel()) return {};
-    if (progress) {
-        auto stage = preview_stage::capture(world, PreviewStageKind::Waterways);
-        coarseRivers = stage.rivers;
-        progress(std::move(stage));
-    }
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Waterways));
     generateFeatures(settings, assets, shouldCancel);
 
     if (shouldCancel()) return {};
     if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Biomes,
-                                        coarseRivers));
+        progress(preview_stage::capture(world, PreviewStageKind::Biomes));
     // Keep the last coherent map visible while the long refinement pass runs;
     // this stage carries only its label.
     if (progress)
@@ -364,10 +334,6 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
     world.previewWater.resize(world.regions.size());
-    // Preview-only masks, 32 bytes per region (128 MiB at the 2048 x 2048
-    // maximum). They are built once and released with this generation pass.
-    std::vector<GeneratedHydrology::RiverPreviewMask> refinedRivers(
-        world.regions.size());
     parallelRows(0, world.height, shouldCancel, [&](int z) {
         for (int x = 0; x < world.width; ++x) {
             const int i = z * world.width + x;
@@ -375,12 +341,12 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                 world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
             auto &region = world.regions[i];
             const bool low = region.land_height_m < SEA_LEVEL_Y;
+            // A refined reach still owns water even when the coarse graph has
+            // no direction for this region; keep it out of the dry-basin label.
             const bool river =
                 !sea && lakeCoverage[i] < RegionArea / 2 &&
                 (low || region.river.flow == RiverFlowDirection::NO) &&
-                world.hydrology->regionHasRiverWater(i, &refinedRivers[i]);
-            region.previewRiver =
-                river && region.river.flow == RiverFlowDirection::NO;
+                world.hydrology->regionHasRiverWater(i);
             if (low && !sea && lakeCoverage[i] == 0 &&
                 !world.hydrology->regionHasOcean(i) && !river) {
                 region.land = LandType::DEPRESSION;
@@ -402,29 +368,6 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
             world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
         }
     });
-    for (int z = 0; z < world.height; ++z) {
-        if (shouldCancel()) return {};
-        for (int x = 0; x < world.width; ++x)
-            addRefinedRiverPreview(world, x, z,
-                                   refinedRivers[z * world.width + x]);
-    }
-    for (auto &chunk : world.riverMesh.chunks) {
-        if (chunk.vertices.empty()) continue;
-
-        float min_x = std::numeric_limits<float>::max();
-        float max_x = -std::numeric_limits<float>::max();
-        float min_y = std::numeric_limits<float>::max();
-        float max_y = -std::numeric_limits<float>::max();
-
-        for (const auto &v : chunk.vertices) {
-            min_x = std::min(min_x, v.x);
-            max_x = std::max(max_x, v.x);
-            min_y = std::min(min_y, v.y);
-            max_y = std::max(max_y, v.y);
-        }
-
-        chunk.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
-    }
     if (shouldCancel()) return {};
     if (progress)
         progress(preview_stage::capture(world, PreviewStageKind::Final));
@@ -881,19 +824,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                world.regions[i].temperature_c >= -15.f;
     };
 
-    world.riverMesh.chunks_x =
-        (w + world.riverMesh.chunk_size.x - 1) / world.riverMesh.chunk_size.x;
-    world.riverMesh.chunks_y =
-        (h + world.riverMesh.chunk_size.y - 1) / world.riverMesh.chunk_size.y;
-
-    world.riverMesh.chunks.clear();
-    world.riverMesh.chunks.resize(world.riverMesh.chunks_x *
-                                  world.riverMesh.chunks_y);
-
-    for (auto &c : world.riverMesh.chunks) {
-        c.vertices.clear();
-    }
-
     // ========================
     // 4. TRACE RIVERS
     // ========================
@@ -906,7 +836,7 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
         if (!isSource(i)) continue;
         // Keep independent tributaries and their mouths. Starting another
         // polyline at every eligible downstream cell duplicates the main
-        // channel, its preview mesh, and its detailed profile input.
+        // channel and its detailed profile input.
         bool hasUpstream = false;
         for (int source = upstream[i]; source >= 0; source = sibling[source])
             hasUpstream |= isSource(source);
@@ -955,8 +885,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
 
                     dir.x /= len;
                     dir.y /= len;
-
-                    Vec2 curPos = pos;
 
                     const int MAX_EXTEND_STEPS = 3;  // safety cap
                     int steps = 0;
@@ -1127,12 +1055,13 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             cur = flowTo[cur];
         }
 
-        // --- Build river mesh once (world space) ---
+        // Only the path and bounds survive: the atlas draws published reach
+        // spans and the detailed hydrology pass reads the path. Store the
+        // unwrapped extent so seam-crossing rivers keep a usable bound.
         {
             const auto &path = river.path;
             if (path.size() < 2) continue;
 
-            // ── UNWRAP PATH into continuous coordinates ──────────────
             std::vector<std::pair<Vec2, float>> unwrapped;
             unwrapped.reserve(path.size());
             unwrapped.push_back(path[0]);
@@ -1148,80 +1077,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
                     {{prev.x + dx, prev.y + dy}, path[i].second});
             }
 
-            // ── ONE continuous left/right edge — no segment splitting ──
-            std::vector<Vec2> leftPts;
-            std::vector<Vec2> rightPts;
-            leftPts.reserve(unwrapped.size());
-            rightPts.reserve(unwrapped.size());
-
-            Vec2 lastNormal{0.f, 0.f};
-
-            for (size_t i = 0; i < unwrapped.size(); ++i) {
-                const auto &[p, flowVal] = unwrapped[i];
-
-                Vec2 dir{0.f, 0.f};
-
-                if (i > 0) {
-                    Vec2 pp = unwrapped[i - 1].first;
-                    dir.x += p.x - pp.x;
-                    dir.y += p.y - pp.y;
-                }
-                if (i + 1 < unwrapped.size()) {
-                    Vec2 np = unwrapped[i + 1].first;
-                    dir.x += np.x - p.x;
-                    dir.y += np.y - p.y;
-                }
-
-                float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-                if (len >= 1e-4f) {
-                    dir.x /= len;
-                    dir.y /= len;
-                    lastNormal = {-dir.y, dir.x};
-                }
-
-                float flowQ = std::floor(flowVal * 8.0f) / 8.0f;
-                float width = flowQ * 0.005f;
-
-                leftPts.push_back(
-                    {p.x - lastNormal.x * width, p.y - lastNormal.y * width});
-                rightPts.push_back(
-                    {p.x + lastNormal.x * width, p.y + lastNormal.y * width});
-            }
-
-            // ── build triangles ──────────────────────────────────────
-            auto makeVert = [&](const Vec2 &p, float flowVal, bool isLeft,
-                                float ht) -> RiverVertex {
-                return RiverVertex(p.x + .5f, p.y + .5f, 0, 0, 0, 255,
-                                   std::clamp(flowVal / 50.0f, 0.f, 1.f),
-                                   isLeft ? 0.0f : 1.0f, ht);
-            };
-
-            const auto heightAt = [&](const Vec2 &p) {
-                return world.regions[int(p.y) * w + int(p.x)].height;
-            };
-            river.mesh.reserve((leftPts.size() - 1) * 6);
-            for (size_t i = 1; i < leftPts.size(); ++i) {
-                float fA = unwrapped[i - 1].second;
-                float fB = unwrapped[i].second;
-
-                float hA = heightAt(path[i - 1].first);
-                float hB = heightAt(path[i].first);
-
-                RiverVertex vL0 = makeVert(leftPts[i - 1], fA, true, hA);
-                RiverVertex vR0 = makeVert(rightPts[i - 1], fA, false, hA);
-                RiverVertex vL1 = makeVert(leftPts[i], fB, true, hB);
-                RiverVertex vR1 = makeVert(rightPts[i], fB, false, hB);
-
-                river.mesh.push_back(vL0);
-                river.mesh.push_back(vR0);
-                river.mesh.push_back(vR1);
-
-                river.mesh.push_back(vL0);
-                river.mesh.push_back(vR1);
-                river.mesh.push_back(vL1);
-            }
-
-            // ── bounds from unwrapped coords ─────────────────────────
             float min_x = std::numeric_limits<float>::max();
             float max_x = -std::numeric_limits<float>::max();
             float min_y = std::numeric_limits<float>::max();
@@ -1236,38 +1091,6 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
             river.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
         }
 
-        // NO clamp version (WRAPPING SAFE)
-        auto getChunkCoord = [&](const Vec2 &p, int &cx, int &cy) {
-            float x = std::fmod(p.x, float(w));
-            if (x < 0) x += w;
-
-            float y = std::fmod(p.y, float(h));
-            if (y < 0) y += h;
-
-            cx = int(x / world.riverMesh.chunk_size.x);
-            cy = int(y / world.riverMesh.chunk_size.y);
-        };
-
-        for (size_t i = 0; i + 2 < river.mesh.size(); i += 3) {
-            const RiverVertex &a = river.mesh[i + 0];
-            const RiverVertex &b = river.mesh[i + 1];
-            const RiverVertex &c = river.mesh[i + 2];
-
-            Vec2 centroid{(a.x + b.x + c.x) / 3.0f, (a.y + b.y + c.y) / 3.0f};
-
-            int cx, cy;
-            getChunkCoord(centroid, cx, cy);
-
-            auto &chunk = world.riverMesh.getChunk(cx, cy);
-
-            chunk.vertices.push_back(a);
-            chunk.vertices.push_back(b);
-            chunk.vertices.push_back(c);
-        }
-
-        // The visible copy is indexed by riverMesh. Only the path and bounds
-        // are inputs to saves and detailed hydrology.
-        std::vector<RiverVertex>().swap(river.mesh);
         world.rivers.push_back(std::move(river));
     }
 }

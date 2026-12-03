@@ -74,7 +74,6 @@ Site findRiverMouth(const World& world) {
             const Region& r =
                 world.regions[size_t(z) * world.width + size_t(x)];
             const bool flows = r.river.flow != RiverFlowDirection::NO ||
-                               r.previewRiver ||
                                r.hasFeature(FeatureMask::DELTA);
             if (!flows || r.land_height_m < SEA_LEVEL_Y) continue;
 
@@ -216,7 +215,7 @@ void writePpm(const World& world, const std::string& path) {
             green = 135 + 80 * t;
             blue = 65 + 170 * t * t;
         }
-        if (r.river.flow != RiverFlowDirection::NO || r.previewRiver) {
+        if (r.river.flow != RiverFlowDirection::NO) {
             red = 70, green = 190, blue = 235;
         }
         const unsigned char pixel[3] = {channel(red), channel(green),

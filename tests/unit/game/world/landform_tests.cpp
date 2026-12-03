@@ -1555,7 +1555,6 @@ TEST(landform_dry_lowlands_clear_coral) {
         const auto& region = world.regions[i];
         if (region.land != LandType::DEPRESSION) continue;
         CHECK(region.vegetation == VegetationType::NONE);
-        CHECK(!region.previewRiver);
         if (region.hasFeature(FeatureMask::SALT_FLATS)) {
             ++saltPans;
             CHECK(region.landform_level_m > 0);

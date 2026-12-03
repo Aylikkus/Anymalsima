@@ -10,7 +10,6 @@
 #include "world/enums.hpp"
 #include "world/world_wrap.hpp"
 
-struct RiverMesh;
 class World;
 struct WorldGenSettings;
 
@@ -30,7 +29,7 @@ enum class PreviewStageKind : uint8_t {
 // One region of the reduced preview. Only fields the map draws or reports are
 // copied; entities, layers and other generator scratch stay with the World.
 struct PreviewCell {
-    enum Flags : uint8_t { Wet = 1u << 0, PreviewRiver = 1u << 1 };
+    enum Flags : uint8_t { Wet = 1u << 0 };
 
     float height = 0.0f;
     float humidity = 0.0f;
@@ -46,7 +45,6 @@ struct PreviewCell {
     float riverStrength = 0.0f;
 
     bool wet() const { return (flags & Wet) != 0; }
-    bool previewRiver() const { return (flags & PreviewRiver) != 0; }
     bool hasFeature(FeatureMask feature) const {
         return (features & uint32_t(feature)) != 0;
     }
@@ -64,9 +62,6 @@ struct PreviewStage {
     float minTempC = -40.0f;
     float maxTempC = 50.0f;
     std::vector<PreviewCell> cells;
-    // Coarse routes at Waterways, refined reaches at Final. Shared between
-    // stages published from the same run so ownership does not multiply.
-    std::shared_ptr<const RiverMesh> rivers;
 
     bool hasCells() const { return !cells.empty(); }
     bool isWaterFrame() const {
@@ -76,7 +71,7 @@ struct PreviewStage {
     WorldWrap wrap() const {
         return WorldWrap::fromRegions(width, wrapZ ? height : 0);
     }
-    // Approximate resident bytes, including a shared river mesh's vertices.
+    // Approximate resident bytes of the reduced cell array.
     size_t byteSize() const;
 };
 
@@ -97,8 +92,7 @@ struct PreviewStageSink {
 namespace preview_stage {
 
 PreviewStage waterFrame(int width, int height, uint64_t generationId = 0);
-PreviewStage capture(const World& world, PreviewStageKind kind,
-                     std::shared_ptr<const RiverMesh> rivers = {});
+PreviewStage capture(const World& world, PreviewStageKind kind);
 // A label-only event for a long pass that has no new map pixels yet.
 PreviewStage milestone(PreviewStageKind kind);
 

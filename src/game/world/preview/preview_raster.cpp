@@ -1628,8 +1628,7 @@ Image rasterize(const Request& request) {
             const bool feature = cellHas(centerCell, FeatureMask::LAKE) ||
                                  cellHas(centerCell, FeatureMask::OASIS) ||
                                  cellHas(centerCell, FeatureMask::SWAMP) ||
-                                 cellHas(centerCell, FeatureMask::MARSH) ||
-                                 centerCell.previewRiver();
+                                 cellHas(centerCell, FeatureMask::MARSH);
 
             if (!canRefine || (!request.refineAll && !mixed && !feature) ||
                 refinedPixels >= request.maxRefinedPixels)

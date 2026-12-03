@@ -17,26 +17,6 @@
 class GeneratedHydrology;
 class Reservoirs;
 
-struct RiverChunk {
-    std::vector<RiverVertex> vertices;
-    Rect bounds;
-};
-
-struct RiverMesh {
-    Vec2i chunk_size = {32, 32};
-
-    int chunks_x;
-    int chunks_y;
-
-    std::vector<RiverChunk> chunks;
-
-    const RiverChunk& getChunk(int cx, int cy) const {
-        return chunks[cy * chunks_x + cx];
-    }
-
-    RiverChunk& getChunk(int cx, int cy) { return chunks[cy * chunks_x + cx]; }
-};
-
 struct RiverPolyline {
     std::vector<std::pair<Vec2, float>> path;
     std::vector<RiverVertex> mesh;  // replaces std::vector<Vec2>
@@ -98,10 +78,11 @@ struct WorldGenSettings {
 class World {
    public:
     std::vector<Region> regions;
-    // One byte of land/water classification per region for the map preview.
+    // One byte of majority land/water classification per region. The map
+    // raster keeps this compact mask after generation so a coast or lake can
+    // trigger exact shoreline probes without surveying every tile again.
     std::vector<uint8_t> previewWater;
     std::vector<RiverPolyline> rivers;
-    RiverMesh riverMesh;
     WorldGenSettings genSettings;
     // Saved generator that produced this map. Zero is an unversioned
     // fixture and keeps the legacy cube-only surface rule.

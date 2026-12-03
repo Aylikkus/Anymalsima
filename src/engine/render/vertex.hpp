@@ -26,25 +26,8 @@ struct PosUvColorVertex {
     }
 };
 
-// Terrain vertex is for preview only
-struct TerrainVertex {
-    float x, y, z;  // position
-    float u, v;     // world uv
-    float biome;
-    float moisture;
-    float temperature;
-    float height;
-
-    static void init(bgfx::VertexLayout& layout) {
-        layout.begin()
-            .add(bgfx::Attrib::Position, 3, bgfx::AttribType::Float)
-            .add(bgfx::Attrib::TexCoord0, 2, bgfx::AttribType::Float)
-            .add(bgfx::Attrib::TexCoord1, 4,
-                 bgfx::AttribType::Float)  // biome/moist/temp/height
-            .end();
-    }
-};
-
+// River preview vertices are kept only for the legacy RIVR save field; the
+// atlas draws published reach spans instead of a stored mesh.
 struct RiverVertex {
     float x, y, z;
     float u, v;
@@ -63,8 +46,8 @@ struct RiverVertex {
     }
 };
 
-// Plant meshes (game/world/flora/flora_mesh_builder.hpp), drawn instanced by the
-// foliage program. Positions are plant-local (base at the origin, +Y up).
+// Plant meshes (game/world/flora/flora_mesh_builder.hpp), drawn instanced by
+// the foliage program. Positions are plant-local (base at the origin, +Y up).
 struct FoliageVertex {
     float x, y, z;
     float nx, ny, nz;

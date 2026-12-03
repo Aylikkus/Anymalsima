@@ -43,8 +43,6 @@ void compareRegionToCell(const Region& region, const PreviewCell& cell,
           cellContext(index, "vegetation"));
     EQUAL(cell.riverFlow, int8_t(region.river.flow),
           cellContext(index, "river flow"));
-    EQUAL(cell.previewRiver(), region.previewRiver,
-          cellContext(index, "preview river"));
     if (publishedWater) {
         EQUAL(cell.wet(),
               region.land == LandType::DEEP_WATER ||
@@ -116,7 +114,6 @@ TEST(preview_stage_publishes_coherent_milestones) {
 
     const PreviewStage& finalStage = stages.back();
     CHECK(finalStage.kind == PreviewStageKind::Final);
-    CHECK(finalStage.rivers != nullptr);
     for (size_t i = 0; i < world.regions.size(); ++i) {
         compareRegionToCell(world.regions[i], finalStage.cells[i], i, false);
         EQUAL(finalStage.cells[i].wet(), world.previewWater[i] != 0,
@@ -223,8 +220,6 @@ TEST(preview_stage_generation_matches_without_sink) {
     EQUAL(plain.regions.size(), observed.regions.size(), "region count");
     CHECK(plain.previewWater == observed.previewWater);
     EQUAL(plain.rivers.size(), observed.rivers.size(), "river count");
-    EQUAL(plain.riverMesh.chunks.size(), observed.riverMesh.chunks.size(),
-          "river mesh chunks");
     for (size_t i = 0; i < observed.regions.size(); ++i) {
         const Region& a = observed.regions[i];
         const Region& b = plain.regions[i];
@@ -235,8 +230,6 @@ TEST(preview_stage_generation_matches_without_sink) {
         EQUAL(uint32_t(a.features), uint32_t(b.features),
               cellContext(i, "features parity"));
         EQUAL(int(a.land), int(b.land), cellContext(i, "land parity"));
-        EQUAL(a.previewRiver, b.previewRiver,
-              cellContext(i, "preview river parity"));
     }
     CHECK(!stages.empty());
 }

@@ -204,8 +204,6 @@
     "foliage": "assets/shaders/foliage",
     "light_glare": "assets/shaders/light_glare",
     "light_shadow": "assets/shaders/light_shadow",
-    "map_preview": "assets/shaders/map_preview",
-    "river_preview": "assets/shaders/river_preview",
     "sprite": "assets/shaders/sprite",
     "terrain_lod": "assets/shaders/terrain_lod",
     "terrain_sky": "assets/shaders/terrain_sky",

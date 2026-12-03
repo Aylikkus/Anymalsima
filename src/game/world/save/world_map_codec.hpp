@@ -7,9 +7,9 @@
 //   "GENS" v1: WorldGenSettings
 //   "RGNS" v2: u32 width, u32 height, then every Region field in row order.
 //              v1 (no clustered salt level) is still read.
-//   "RIVR" v1: river polylines (path, preview mesh, bounds)
-// previewWater/riverMesh are preview-only and are not stored; a decoded
-// world leaves them empty.
+//   "RIVR" v1: river polylines (path, legacy mesh field, bounds)
+// The compact previewWater mask and per-visit map rasters are derived and are
+// not stored; a decoded world leaves previewWater empty.
 namespace world_map_codec {
 
 Bytes encode(const World& world);

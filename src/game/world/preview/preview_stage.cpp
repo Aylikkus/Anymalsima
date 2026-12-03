@@ -7,20 +7,10 @@ bool landIsWet(LandType land) {
     return land == LandType::DEEP_WATER || land == LandType::WATER ||
            land == LandType::SHORE;
 }
-
-size_t riverMeshBytes(const RiverMesh* mesh) {
-    if (!mesh) return 0;
-    size_t bytes = sizeof(RiverMesh);
-    for (const auto& chunk : mesh->chunks)
-        bytes += sizeof(RiverChunk) +
-                 chunk.vertices.capacity() * sizeof(RiverVertex);
-    return bytes;
-}
 }  // namespace
 
 size_t PreviewStage::byteSize() const {
-    return sizeof(PreviewStage) + cells.capacity() * sizeof(PreviewCell) +
-           riverMeshBytes(rivers.get());
+    return sizeof(PreviewStage) + cells.capacity() * sizeof(PreviewCell);
 }
 
 namespace preview_stage {
@@ -41,8 +31,7 @@ PreviewStage milestone(PreviewStageKind kind) {
     return stage;
 }
 
-PreviewStage capture(const World& world, PreviewStageKind kind,
-                     std::shared_ptr<const RiverMesh> rivers) {
+PreviewStage capture(const World& world, PreviewStageKind kind) {
     PreviewStage stage;
     stage.kind = kind;
     stage.width = world.width;
@@ -71,17 +60,9 @@ PreviewStage capture(const World& world, PreviewStageKind kind,
         cell.vegetation = int8_t(region.vegetation);
         cell.riverFlow = int8_t(region.river.flow);
         cell.riverStrength = region.river.strength;
-        if (region.previewRiver) cell.flags |= PreviewCell::PreviewRiver;
         const bool wet = hasPublishedWater ? world.previewWater[i] != 0
                                            : landIsWet(region.land);
         if (wet) cell.flags |= PreviewCell::Wet;
-    }
-
-    if (kind == PreviewStageKind::Waterways ||
-        kind == PreviewStageKind::Biomes || kind == PreviewStageKind::Final) {
-        stage.rivers = rivers
-                           ? std::move(rivers)
-                           : std::make_shared<const RiverMesh>(world.riverMesh);
     }
     return stage;
 }

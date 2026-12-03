@@ -411,8 +411,7 @@ TEST(preview_raster_generated_shores_match_exact_columns) {
             const bool feature = region.hasFeature(FeatureMask::LAKE) ||
                                  region.hasFeature(FeatureMask::OASIS) ||
                                  region.hasFeature(FeatureMask::SWAMP) ||
-                                 region.hasFeature(FeatureMask::MARSH) ||
-                                 region.previewRiver;
+                                 region.hasFeature(FeatureMask::MARSH);
             if (!feature) continue;
             if (fallbackX < 0) {
                 fallbackX = x;
@@ -474,7 +473,6 @@ TEST(preview_raster_generated_shores_match_exact_columns) {
         cell.vegetation = int8_t(region.vegetation);
         cell.riverFlow = int8_t(region.river.flow);
         cell.riverStrength = region.river.strength;
-        if (region.previewRiver) cell.flags |= PreviewCell::PreviewRiver;
         const size_t index = size_t(z) * size_t(world.width) + size_t(x);
         const bool wet = world.previewWater.size() == world.regions.size()
                              ? world.previewWater[index] != 0

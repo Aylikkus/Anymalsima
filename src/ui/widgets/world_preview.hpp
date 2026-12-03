@@ -49,17 +49,12 @@ class WorldPreview : public BaseWidget {
    private:
     const World* world = nullptr;
     std::shared_ptr<const PreviewStage> stage;
-    std::string preview_shader = "map_preview";
-    std::string river_shader = "river_preview";
 
     PreviewNavigation navigation;
-    bool cacheDirty = true;
 
     int mapWidth() const;
     int mapHeight() const;
     WorldWrap mapWrap() const;
-    float mapMinTemp() const;
-    float mapMaxTemp() const;
 
     void ensureRaster(const UIContext& context);
     void releaseRasterTexture();
@@ -77,16 +72,12 @@ class WorldPreview : public BaseWidget {
     void releaseSiteTexture();
     void buildSiteTexture(const UIContext& context);
     const preview_symbols::Data* siteSymbols(const UIContext& context);
-    void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);
     void drawRegionHighlight(RenderTarget& target,
                              const PreviewTransform& transform, int regionX,
                              int regionZ, const Color& color);
     void drawSiteTile(RenderTarget& target, int tileX, int tileZ,
                       const Color& color, float minimumSize);
-
-    MeshHandle terrainMesh;
-    MeshHandle riverMesh;
 
     // The overview is a cached CPU raster uploaded to one reusable texture.
     bgfx::TextureHandle rasterTexture = BGFX_INVALID_HANDLE;
@@ -142,25 +133,9 @@ class WorldPreview : public BaseWidget {
     double siteSymbolCenterZ = 0.0;
     int siteSymbolFootprint = 0;
 
-    std::vector<TerrainVertex> terrain_verts;
-    std::vector<uint32_t> terrain_indices;
-
-    std::vector<RiverVertex> river_verts;
-    std::vector<uint32_t> river_indices;
-
-    ShaderProperty u_time;
-    ShaderProperty u_zoom;
-    ShaderProperty u_min_temp_c;
-    ShaderProperty u_max_temp_c;
-    ShaderProperty u_world_width;
-
     const Region* hoveredRegion = nullptr;
     int hoveredX = -1;
     int hoveredY = -1;
 
     bool debugHighlight = true;
-
-    uint64_t lastRebuildTime = 0;
-    uint64_t builtRevision = 0;
-    Rect builtViewport{};
 };

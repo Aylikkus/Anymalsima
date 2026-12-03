@@ -19,7 +19,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 8 | Exact start in gameplay and saves | Complete | `start_tile_*` (4 cases) pass; see [Step 8 implementation](#step-8-implementation-2026-12-03). Device check outstanding. |
 | 9 | Independent world dimensions | Complete | `dimension_*` (4 cases) pass; rectangular generation measurements and the seed field in [Step 9 implementation](#step-9-implementation-2026-12-03). Maximum 2048 × 2048 run and device check outstanding. |
 | 10 | Third-party attribution and thanks | Complete | Independent implementations traced to upstream files and revisions; acknowledgements in [Step 10 implementation](#step-10-implementation-2026-12-03) and [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md#inspiration-and-acknowledgements) |
-| 11 | Retire the old preview and validate the full flow | Pending | — |
+| 11 | Retire the old preview and validate the full flow | Complete | Old shaders, mesh cache and preview-only river mesh removed; all preview cases, `start_tile`, `world_entry`, app build and 696 gameplay cases pass (one flaky physics case passed on rerun). Seed 90, 512×512 generation now 81.4 s and 1.33 GiB peak; see [Step 11 implementation](#step-11-implementation-2026-12-03). Maintainer ran the full menu flow in game; maximum 2048 × 2048 run remains open from step 9. |
 
 ## Player-facing design
 
@@ -829,3 +829,61 @@ already recorded as outstanding for steps 4–7 remain open.
 
 - On a device, capture the generation sequence, final atlas and both closer views of the same recognizable site. Repeat at a small window size and high DPI. Check both seam crossings, drag/back behavior, rectangular extremes, regeneration during pending work, exact ocean and land starts, leaving the menu and loading a legacy save.
 - Record measurements beside step 1's baseline with the same build configuration, seed and hardware. Include time to first relief, final atlas, first regional image and resolved site, frame times during pan, CPU/GPU cache peaks and total generation/entry time. If final coastline surveys dominate, measure ambiguous samples and refinement cache misses before increasing detail. If a device check or maximum-size run is unavailable, record the missing evidence and leave that check open.
+
+## Step 11 implementation (2026-12-03)
+
+The raster views are now the only map renderer. The old region mesh, its
+zoom-dependent stride cache and both preview shaders were deleted, so the menu
+no longer uploads or submits preview geometry. The authoritative
+`World::rivers` paths and bounds, the generated hydrology, region relabeling
+and the `RIVR` save section are unchanged; in-world terrain LOD was not touched.
+
+### What was removed and why
+
+| Removed | Callers traced | Replacement |
+| --- | --- | --- |
+| `shaders/map_preview/` and `shaders/river_preview/` source plus compiled `assets/shaders/*_preview.*.bin` | Only `WorldPreview` named `map_preview` / `river_preview` | Deleted; `generate_assets.py` removed both entries from `assets/definitions.json` |
+| `WorldPreview::buildCache`, `terrainMesh`, `riverMesh`, terrain/river vertex and index arrays, `u_time`, `u_zoom`, `u_min_temp_c`, `u_max_temp_c`, `u_world_width`, `cacheDirty`, `builtRevision`, `builtViewport` | The widget's fallback mesh path after the three raster views | Deleted; World/Regional/Site each draw their cached raster and return |
+| `World::riverMesh` (`RiverChunk`/`RiverMesh`) and the per-triangle chunk distribution in `generateRivers` | Old atlas river mesh, `addRefinedRiverPreview`, `preview_stage::capture` | Deleted; river tracing still stores `path` and the unwrapped `bounds` used by `RIVR` and hydrology |
+| `Region::previewRiver`, `PreviewCell::PreviewRiver`, the per-region `RiverPreviewMask` array (32 bytes/region) and the refined-mask river preview squares | Old refine trigger, hover label, stage snapshots and benchmark atlas | Deleted; `regionHasRiverWater` is still consulted once per region to keep a refined river out of the dry-basin label |
+| Legacy `TerrainVertex` and the preview mesh's `world_preview` draw-uniform setup | Only the deleted mesh path | Deleted; `RiverVertex` survives solely as the legacy `RIVR` mesh field |
+
+`World::previewWater` was deliberately kept. It is not superseded: the new
+raster uses this one-byte-per-region majority-water mask to trigger exact
+shoreline surveys (`previewWaterAt` then `waterAt`) without surveying every
+tile of a large world. Its comment now states that role. The entry path still
+clears it before gameplay, since the map is not drawn there; it no longer
+clears any river mesh.
+
+### Step 11 verification
+
+`cmake --build build --target world_logic_tests app --parallel 8` succeeded.
+`ctest --test-dir build -R 'preview|world_entry|start_tile'
+--output-on-failure --no-tests=error` passed all 46 cases (40 preview,
+4 `start_tile`, 2 hydrology preview cases). `ctest --test-dir build -L gameplay
+--output-on-failure --no-tests=error` passed 695 of 696 cases;
+`game.physics.falling_settlement_is_budgeted_and_resumes_after_reload` reported
+8000 vs 8015 cells and passed immediately when rerun alone, so it is an unrelated
+flake rather than a preview regression.
+
+The same `RelWithDebInfo` clang build, seed 90 and machine as the step 1
+baseline produced:
+
+| Quantity | Step 1 | Step 11 |
+| --- | --- | --- |
+| Dimensions | 512 × 512 regions | 512 × 512 regions |
+| Generator | 53 | 53 |
+| `preview_baseline` wall time | 86.12 s | 81.44 s |
+| Peak resident (process `VmHWM`) | 1,440,136 KiB | 1,364,732 KiB |
+| `/usr/bin/time -v` maximum RSS | 1,438,836 KiB | 1,363,008 KiB |
+| Atlas | `build/preview-baseline/seed90-512.ppm` | `/tmp/opencode/step11-seed90-512.ppm` |
+
+The removed river mesh and refinement mask account for the lower peak; the
+step 1 representative sites (coast/river mouth 175,273; dry basin 255,255;
+swamp/marsh 252,238–239; polar 154,482; volcano 239,234; sea ice 287,46) were
+found unchanged by the benchmark.
+
+**Device check:** the maintainer ran the complete menu flow in the running
+game. This environment has no display or GPU, so no automated capture or frame
+timing is attached. The maximum 2048 × 2048 generation and memory measurement
+from step 9 remains open; it is unrelated to the old preview code removed here.
