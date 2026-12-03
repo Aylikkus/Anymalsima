@@ -10,7 +10,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | --- | --- | --- | --- |
 | 0 | Interaction, art direction, generator and reference review | Complete | Decisions and source findings below |
 | 1 | Reproducible baseline and preview coordinates | Complete | Seed 90, 512×512, generator 53: 86.1 s, 1.44 GiB peak; sites and atlas in [Step 1 baseline](#step-1-baseline-2026-12-03). `preview_transform_*` (4 cases) pass. |
-| 2 | Three-view navigation and menu layout | Pending | — |
+| 2 | Three-view navigation and menu layout | Complete | `preview_navigation_*` (6 cases) pass; see [Step 2 implementation](#step-2-implementation-2026-12-03). Device check outstanding. |
 | 3 | Live generation milestones | Pending | — |
 | 4 | Raster drawing and final coastline | Pending | — |
 | 5 | Atlas symbols and river visibility | Pending | — |
@@ -142,9 +142,9 @@ drawing, hover and click:
 frame and uses it for the terrain/river matrix, hover, click, debug highlights
 and cache culling. The old drawing path added half a region to the translation
 while hover floored the unshifted coordinate; both now use the same origin, so
-a drawn cell covers exactly the pixels that select it. The existing widget
-still normalizes its scroll offset each frame; step 2 replaces that navigation
-with the transform's unwrapped regional centre.
+a drawn cell covers exactly the pixels that select it. Step 2 replaced the old
+widget's per-frame scroll normalization and zoom bands with the navigation
+state below.
 
 ### Verification
 
@@ -161,6 +161,59 @@ with the transform's unwrapped regional centre.
 the menu itself was not captured. Manual check: launch the app, Generate, then
 compare the hover/selection highlight with the coast around region 175, 273 at
 1× and high DPI. The CPU cases above cover the coordinate contract.
+
+## Step 2 implementation (2026-12-03)
+
+`src/game/world/preview/preview_navigation.hpp` owns the three views and their
+transitions without a UI, renderer or platform dependency. `WorldPreview` only
+feeds it pointer events and draws its resulting transforms.
+
+- **World** is fitted with `PreviewTransform::fitWorld` and a UI-scaled margin,
+  so it can no longer scroll or zoom. **Regional** is centred on an unwrapped
+  region coordinate at 24 logical pixels per region. **Site** holds a fixed
+  4 × 4-region footprint centred on an unwrapped terrain tile and owns the one
+  canonical pin. Mesh drawing and regional hover use region columns; the site
+  pin and hover use terrain tiles. The closer views still draw the existing
+  region mesh at their new scales; steps 4–7 replace it with the raster maps.
+- A left press starts a click-release gesture. A release within
+  `4 × uiScale` pixels of the press advances exactly one view (World → Regional
+  → Site) and is consumed; a new press is required for the next step. Crossing
+  the threshold pans only the regional view, cancels a world/site click, and
+  ends a drag without drilling down. Wheel input is consumed inside the map but
+  changes no scale.
+- Right click in the site clears the pin and restores the regional centre the
+  player was examining; right click again returns to the fixed world frame. The
+  side-panel **BACK** button follows the same path. Entering site always opens
+  with no pin; a click inside that neighbourhood places or replaces it.
+- `CreateWorldState` reserves a 6-column settings panel, the remaining
+  13-column map viewport and a 5-column contextual panel, with the root grid
+  highlight off. The map is the first child so a drag that starts on it keeps
+  receiving moves across the side panels, while clicks outside its rectangle
+  fall through to the controls. The side panel still reports the hovered
+  region. `Generate` resets the whole selection and gates the map; `Choose` is
+  enabled only while the current finished world has a pin and entry is not
+  already running.
+
+### Step 2 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_navigation_click_advances_one_view_per_gesture` | One click advances one view; the completing release is consumed; site pin placement and replacement |
+| `game.world.preview_navigation_drag_pans_only_regional` | World/site drags cancel drill-down; regional drag pans and ends without entering a site; wheel leaves all three scales fixed |
+| `game.world.preview_navigation_scales_the_drag_threshold` | The drag threshold follows UI scale (6 px is a click at 2×, 12 px pans) |
+| `game.world.preview_navigation_right_click_and_back_restore` | Right-click twice restores site → regional → world; Back keeps the regional centre and clears the pin |
+| `game.world.preview_navigation_pin_and_hover_wrap_at_the_seam` | Regional near the seam, wrapped hover and a negative tile pin canonicalise through `WorldWrap` |
+| `game.world.preview_navigation_resize_reset_and_interaction_gate` | Side-panel/margin clicks are outside the map, resize keeps view/centre/pin, the entry gate blocks input, and regeneration resets the selection |
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment, so the assembled menu was not captured. Manual check: at 1× and
+high DPI, click the overview, drag and release the regional map, click twice
+into one site, replace the pin, right-click twice, use Back, resize the window
+and press Generate during a selection. Confirm the settings/info panels never
+take the map's clicks, the map never takes theirs, and Back restores the region
+being examined.
 
 ## 2. Give the preview its own viewport and navigation state
 

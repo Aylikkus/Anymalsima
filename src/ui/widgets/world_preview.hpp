@@ -2,6 +2,7 @@
 #include "base_widget.hpp"
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
+#include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_transform.hpp"
 #include "world/world.hpp"
 
@@ -12,10 +13,18 @@ class WorldPreview : public BaseWidget {
 
     Signal<const Region&> onRegionHovered;
     Signal<const Region&> onRegionSelected;
+    // The view, pin or interaction state changed; actions may need resyncing.
+    Signal<> onSelectionChanged;
 
     std::optional<const Region*> getSelectedRegion();
 
     void setWorld(const World* w);
+    void resetSelection();
+    void setInteractive(bool value);
+    bool canChoose() const;
+    PreviewView view() const;
+    // Restores the previous view, like a right click.
+    bool back();
 
     virtual void draw(RenderTarget& target, const UIContext& context) override;
     virtual bool handleInput(const InputEvent& e,
@@ -26,24 +35,16 @@ class WorldPreview : public BaseWidget {
     std::string preview_shader = "map_preview";
     std::string river_shader = "river_preview";
 
-    // камера
-    float offsetX = 0.0f;
-    float offsetY = 0.0f;
-
-    float zoom = 1.0f;
-
-    // input
-    bool dragging = false;
-    int lastMouseX = 0;
-    int lastMouseY = 0;
-
-    // настройки
-    float minZoom = 1.0f;
-    float maxZoom = 100.0f;
-
+    PreviewNavigation navigation;
     bool cacheDirty = true;
 
     void buildCache(RenderTarget& target);
+    void updateHover(int mx, int my);
+    void drawRegionHighlight(RenderTarget& target,
+                             const PreviewTransform& transform, int regionX,
+                             int regionZ, const Color& color);
+    void drawSiteTile(RenderTarget& target, int tileX, int tileZ,
+                      const Color& color, float minimumSize);
 
     MeshHandle terrainMesh;
     MeshHandle riverMesh;
@@ -61,21 +62,12 @@ class WorldPreview : public BaseWidget {
     ShaderProperty u_world_width;
 
     const Region* hoveredRegion = nullptr;
-    const Region* selectedRegion = nullptr;
-
-    bool debugHighlight = true;
     int hoveredX = -1;
     int hoveredY = -1;
-    int selectedX = -1;
-    int selectedY = -1;
 
-    void wrapOffset();
-    // The one projection shared by draw, hover and click. Coordinates are
-    // region columns; the regional centre stays unwrapped.
-    PreviewTransform projection() const;
-    std::optional<Vec2i> screenToRegion(int mx, int my) const;
+    bool debugHighlight = true;
 
     uint64_t lastRebuildTime = 0;
-
-    Vec2 prevWindowSize;
+    uint64_t builtRevision = 0;
+    Rect builtViewport{};
 };

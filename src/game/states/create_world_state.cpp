@@ -11,20 +11,39 @@
 #include "widgets/world_preview.hpp"
 #include "world/save/save_catalog.hpp"
 
+namespace {
+// Disables the inner Button so it consumes no click, while leaving the
+// TextButton itself drawn and dimming its label.
+void setActionAvailable(TextButton *button, bool available) {
+    if (!button) return;
+    button->getButton()->setEnabled(available);
+    button->setTextColor(available ? Color{255, 255, 255, 255}
+                                   : Color{132, 132, 132, 255});
+}
+}  // namespace
+
 CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     : context(context) {
     ui_manager = std::make_unique<UIManager>(context);
 
     auto root = std::make_unique<Panel>();
-    auto *root_ptr = root.get();
     root->setBackgroundColor({0, 0, 0, 255});
     root->setAnchor({0, 0, 1, 1});
     root->setGrid({24, 16});
-    root->setGridHighlight(true);
+    root->setGridHighlight(false);
+
+    // The map is the first child so a drag that starts on it keeps receiving
+    // moves even when the pointer crosses a side panel. Its rectangle does not
+    // overlap those panels, so drawing order is unaffected.
+    auto preview = ui_manager->createWidget(
+        std::make_unique<WorldPreview>(context), root.get());
+    worldPreview = preview;
+    preview->setGridPlacement({6, 0, 13, 16});
+    preview->setBackgroundColor({20, 20, 20, 255});
 
     auto settings_panel =
         ui_manager->createWidget(std::make_unique<Panel>(), root.get());
-    settings_panel->setGridPlacement({0, 0, 9, 16});
+    settings_panel->setGridPlacement({0, 0, 6, 16});
     settings_panel->setBackgroundColor({64, 64, 64, 224});
     settings_panel->setGrid({9, 16});
 
@@ -43,15 +62,21 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     auto generate_btn = ui_manager->createWidget(
         std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
         settings_panel);
+    generateButton = generate_btn;
     generate_btn->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
     generate_btn->setText(_("GENERATE"));
     generate_btn->setFontRole(FontRole::Bold);
     generate_btn->setGridPlacement({5, 14, 3, 1});
-    generate_btn->onClick.connect([&context, this, generate_btn]() {
+    generate_btn->onClick.connect([&context, this]() {
         if (generating || entering.valid()) return;
         status->setText("");
-        generate_btn->setText(_("Loading..."));
+        generateButton->setText(_("Loading..."));
         generating = true;
+        // A new generation replaces the whole selection even while the old
+        // finished map stays visible until the new one arrives.
+        worldPreview->resetSelection();
+        worldPreview->setInteractive(false);
+        refreshActions();
         std::random_device rd;
         std::mt19937_64 gen((uint64_t(rd()) << 32) ^ rd());
         auto settings = WorldGenSettings::fromSeed(gen());
@@ -67,23 +92,30 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     choose_btn->setFontRole(FontRole::Bold);
     choose_btn->setGridPlacement({5, 12, 3, 1});
 
+    auto back_btn = ui_manager->createWidget(
+        std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
+        settings_panel);
+    backButton = back_btn;
+    back_btn->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
+    back_btn->setText(_("BACK"));
+    back_btn->setFontRole(FontRole::Bold);
+    back_btn->setGridPlacement({1, 12, 3, 1});
+    back_btn->onClick.connect([this]() {
+        if (generating || entering.valid()) return;
+        if (worldPreview->back()) status->setText("");
+    });
+
     status = ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
     status->setGridPlacement({1, 11, 7, 1});
 
     auto cell_info_container = ui_manager->createWidget(
         std::make_unique<ScrollContainer>(), root.get());
-    cell_info_container->setGridPlacement({19, 5, 4, 10});
+    cell_info_container->setGridPlacement({19, 0, 5, 16});
     cell_info_container->setBackgroundColor({64, 64, 64, 224});
 
     auto cell_info_text =
         ui_manager->createWidget(std::make_unique<Text>(), cell_info_container);
     cell_info_text->setAnchor({0, 0, 1, 1});
-
-    auto preview = ui_manager->createWidget(
-        std::make_unique<WorldPreview>(context), root.get());
-    worldPreview = preview;
-    preview->setAnchor({0, 0, 1, 1});
-    preview->setBackgroundColor({0, 0, 0, 0});
 
     preview->onRegionHovered.connect([cell_info_text](const Region &r) {
         std::stringstream ss;
@@ -151,16 +183,24 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         cell_info_text->setText(ss.str());
     });
 
-    world_gen.onFinished.connect([preview, this, generate_btn]() {
+    world_gen.onFinished.connect([preview, this]() {
         generating = false;
-        generate_btn->setText(_("GENERATE"));
+        generateButton->setText(_("GENERATE"));
         world = world_gen.takeResult();
         preview->setWorld(world.get());
-        if (!world) status->setText(_("This world could not be loaded"));
+        if (world) {
+            preview->setInteractive(true);
+        } else {
+            status->setText(_("This world could not be loaded"));
+        }
+        refreshActions();
     });
+
+    preview->onSelectionChanged.connect([this]() { refreshActions(); });
 
     choose_btn->onClick.connect([this, preview]() {
         if (generating || entering.valid()) return;
+        if (!preview->canChoose()) return;
         auto r = preview->getSelectedRegion();
         if (!r || !world) return;
         status->setText("");
@@ -177,12 +217,17 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                     return PreparedWorld{std::move(slot), std::move(entry)};
                 });
             chooseButton->setText(_("Loading..."));
+            preview->setInteractive(false);
+            refreshActions();
         } catch (const std::exception &e) {
             status->setText(_("This world could not be loaded"));
             std::cerr << "Creating world failed: " << e.what() << '\n';
+            preview->setInteractive(true);
+            refreshActions();
         }
     });
 
+    refreshActions();
     ui_manager->setRoot(std::move(root));
 }
 
@@ -219,8 +264,20 @@ void CreateWorldState::update(Game &game, float dt) {
     } catch (const std::exception &e) {
         chooseButton->setText(_("CHOOSE"));
         status->setText(_("This world could not be loaded"));
+        worldPreview->setInteractive(true);
+        refreshActions();
         std::cerr << "Creating world failed: " << e.what() << '\n';
     }
+}
+
+void CreateWorldState::refreshActions() {
+    const bool busy = generating || entering.valid();
+    const bool canChoose = !busy && worldPreview && worldPreview->canChoose();
+    const bool canGoBack =
+        !busy && worldPreview && worldPreview->view() != PreviewView::World;
+    setActionAvailable(chooseButton, canChoose);
+    setActionAvailable(backButton, canGoBack);
+    setActionAvailable(generateButton, !busy);
 }
 
 void CreateWorldState::render(RenderTarget &target, UIContext &context) {

@@ -111,6 +111,7 @@ add_executable(world_logic_tests
     unit/game/world/world_tests.cpp
     unit/game/world/world_wrap_tests.cpp
     unit/game/world/preview_transform_tests.cpp
+    unit/game/world/preview_navigation_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -424,7 +425,13 @@ endforeach()
 foreach(case preview_transform_fit_roundtrip
              preview_transform_high_dpi_matches_logical
              preview_transform_canonical_axes
-             preview_transform_regional_center_stays_unwrapped)
+             preview_transform_regional_center_stays_unwrapped
+             preview_navigation_click_advances_one_view_per_gesture
+             preview_navigation_drag_pans_only_regional
+             preview_navigation_scales_the_drag_threshold
+             preview_navigation_right_click_and_back_restore
+             preview_navigation_pin_and_hover_wrap_at_the_seam
+             preview_navigation_resize_reset_and_interaction_gate)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)

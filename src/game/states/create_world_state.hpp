@@ -14,8 +14,8 @@
 #include "widgets/slider.hpp"
 #include "widgets/text.hpp"
 #include "widgets/text_box.hpp"
-#include "world/save/save_catalog.hpp"
 #include "world/generation/world_generation_task.hpp"
+#include "world/save/save_catalog.hpp"
 #include "world_entry.hpp"
 
 class WorldPreview;
@@ -36,6 +36,8 @@ class CreateWorldState : public IGameState {
     };
     UIContext& context;
     TextButton* chooseButton = nullptr;
+    TextButton* backButton = nullptr;
+    TextButton* generateButton = nullptr;
     WorldPreview* worldPreview = nullptr;
     std::unique_ptr<UIManager> ui_manager;
     Text* status = nullptr;
@@ -45,4 +47,6 @@ class CreateWorldState : public IGameState {
     bool generating = false;
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
+
+    void refreshActions();
 };
