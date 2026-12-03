@@ -66,7 +66,7 @@ World smallWorld() {
         r.landform_level_m = 300 + i;
         r.ravine = uint16_t(100 + i);
     }
-    world.regions[4].entities.push_back({12, 3.5f, -1.f});
+    world.entitiesFor(4).push_back({12, 3.5f, -1.f});
     RiverPolyline river;
     river.path = {{{1, 2}, 0.5f}, {{3, 4}, 0.75f}};
     RiverVertex v{};
@@ -307,9 +307,16 @@ TEST(world_map_roundtrip) {
         CHECK(a.biome == b.biome && a.land == b.land &&
               a.vegetation == b.vegetation && a.features == b.features &&
               a.crust == b.crust && a.river.flow == b.river.flow);
-        EQUAL(a.entities.size(), b.entities.size(), "entities");
+        const auto* aEntities = static_cast<const World&>(world).entitiesFor(i);
+        const auto* bEntities =
+            static_cast<const World&>(decoded).entitiesFor(i);
+        EQUAL(aEntities ? aEntities->size() : 0,
+              bEntities ? bEntities->size() : 0, "entities");
     }
-    EQUAL(decoded.regions[4].entities[0].size, 12, "entity size");
+    const auto* decodedEntities =
+        static_cast<const World&>(decoded).entitiesFor(4);
+    CHECK(decodedEntities && !decodedEntities->empty());
+    EQUAL(decodedEntities->front().size, 12, "entity size");
     EQUAL(decoded.rivers.size(), size_t(1), "rivers");
     EQUAL(decoded.rivers[0].path[1].second, 0.75f, "river width");
     EQUAL(decoded.rivers[0].mesh[0].flow, 2.f, "river mesh");

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
@@ -129,6 +130,56 @@ TEST(preview_stage_publishes_coherent_milestones) {
     CHECK(!again.regions.empty());
     EQUAL(relief.cells.front().height, savedHeight,
           "earlier relief stays immutable");
+}
+
+TEST(preview_stage_screen_bounded_summary_keeps_world_coordinates) {
+    test::Assets assets;
+    const auto settings = previewSettings(97);
+    constexpr int maxX = 3;
+    constexpr int maxY = 2;
+    std::vector<PreviewStage> stages;
+    PreviewStageSink sink;
+    sink.generationId = 12;
+    sink.maxCellsX = maxX;
+    sink.maxCellsY = maxY;
+    sink.publish = [&](PreviewStage&& stage) {
+        stages.push_back(std::move(stage));
+    };
+
+    WorldGenerator generator;
+    const World world = generator.generate(
+        settings, &assets, [] { return false; }, std::move(sink));
+    CHECK(!world.regions.empty());
+
+    for (const auto& stage : stages) {
+        if (!stage.hasCells()) continue;
+        EQUAL(stage.width, settings.width, "world width stays exact");
+        EQUAL(stage.height, settings.height, "world height stays exact");
+        CHECK(stage.sampleWidth <= maxX);
+        CHECK(stage.sampleHeight <= maxY);
+        EQUAL(stage.cells.size(),
+              size_t(stage.sampleWidth) * size_t(stage.sampleHeight),
+              "bounded cell grid");
+        // Every published sample maps back to the canonical region it was
+        // copied from, and the accessor accepts full world coordinates.
+        for (int sz = 0; sz < stage.sampleHeight; ++sz) {
+            const int rz = stage.regionZForSample(sz);
+            for (int sx = 0; sx < stage.sampleWidth; ++sx) {
+                const int rx = stage.regionXForSample(sx);
+                const PreviewCell& cell = stage.cellAt(rx, rz);
+                const Region& region =
+                    world.regions[size_t(rz) * size_t(settings.width) +
+                                  size_t(rx)];
+                EQUAL(cell.landHeightM, region.land_height_m,
+                      cellContext(size_t(rz) * settings.width + rx,
+                                  "bounded land height"));
+            }
+        }
+    }
+
+    const PreviewStage& finalStage = stages.back();
+    CHECK(finalStage.hasCells());
+    CHECK(finalStage.cells.size() < world.regions.size());
 }
 
 TEST(preview_stage_barrier_pauses_and_resumes) {

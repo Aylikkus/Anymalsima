@@ -449,6 +449,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_navigation_pin_and_hover_wrap_at_the_seam
              preview_navigation_resize_reset_and_interaction_gate
              preview_stage_publishes_coherent_milestones
+             preview_stage_screen_bounded_summary_keeps_world_coordinates
              preview_stage_barrier_pauses_and_resumes
              preview_stage_cancels_during_hydrology
              preview_stage_generation_matches_without_sink

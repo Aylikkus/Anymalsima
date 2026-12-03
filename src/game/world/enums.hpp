@@ -1,4 +1,5 @@
 #pragma once
+#include <cstdint>
 #include <type_traits>
 
 enum class FeatureMask {
@@ -50,7 +51,9 @@ inline FeatureMask operator~(FeatureMask m) {
         ~static_cast<std::underlying_type_t<FeatureMask>>(m));
 }
 
-enum class BiomeType {
+// Per-region classifications stay one byte wide: a 2048 x 2048 world holds
+// 4,194,304 regions, so every byte in the dense array costs 4 MiB.
+enum class BiomeType : uint8_t {
     POLAR,
     TUNDRA,
     TEMPERATE,
@@ -59,7 +62,7 @@ enum class BiomeType {
     SCORCHING
 };
 
-enum class LandType {
+enum class LandType : uint8_t {
     DEEP_WATER,
     WATER,
     SHORE,
@@ -70,7 +73,7 @@ enum class LandType {
     DEPRESSION
 };
 
-enum class VegetationType {
+enum class VegetationType : uint8_t {
     NONE,
     GRASS,
     SHRUB,
@@ -78,9 +81,9 @@ enum class VegetationType {
     RAINFOREST,
 };
 
-enum class RiverFlowDirection { NO, NW, N, NE, E, SE, S, SW, W };
+enum class RiverFlowDirection : uint8_t { NO, NW, N, NE, E, SE, S, SW, W };
 
-enum class CrustType {
+enum class CrustType : uint8_t {
     CONTINENTAL,
     OCEANIC,
     TRANSITIONAL  // coasts, shelves

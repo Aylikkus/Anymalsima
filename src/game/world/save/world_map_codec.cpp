@@ -56,7 +56,8 @@ WorldGenSettings decodeSettings(ByteView bytes) {
     return s;
 }
 
-void writeRegion(BinaryWriter& out, const Region& r) {
+void writeRegion(BinaryWriter& out, const Region& r,
+                 const std::vector<WorldEntity>* entities) {
     out.write(r.height);
     out.write(int32_t(r.land_height_m));
     out.write(int32_t(r.land_height_sea_m));
@@ -74,16 +75,18 @@ void writeRegion(BinaryWriter& out, const Region& r) {
     writeEnum(out, r.crust);
     out.write(int32_t(r.landform_level_m));
     out.write(uint16_t(r.ravine));
-    out.writeVarint(r.entities.size());
-    for (const auto& e : r.entities) {
-        out.write(int32_t(e.size));
-        out.write(e.strength);
-        out.write(e.temperatureResistance);
-    }
+    const size_t count = entities ? entities->size() : 0;
+    out.writeVarint(count);
+    if (entities)
+        for (const auto& e : *entities) {
+            out.write(int32_t(e.size));
+            out.write(e.strength);
+            out.write(e.temperatureResistance);
+        }
 }
 
 void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
-                bool hasRavine) {
+                bool hasRavine, std::vector<WorldEntity>& entities) {
     r.height = in.read<float>();
     r.land_height_m = in.read<int32_t>();
     r.land_height_sea_m = in.read<int32_t>();
@@ -101,10 +104,10 @@ void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
     r.crust = readEnum<CrustType>(in);
     if (hasLandformLevel) r.landform_level_m = in.read<int32_t>();
     if (hasRavine) r.ravine = in.read<uint16_t>();
-    const auto entities = in.readVarint();
-    if (entities > in.remaining()) throw SerializationError("bad entities");
-    r.entities.resize(size_t(entities));
-    for (auto& e : r.entities) {
+    const auto count = in.readVarint();
+    if (count > in.remaining()) throw SerializationError("bad entities");
+    entities.resize(size_t(count));
+    for (auto& e : entities) {
         e.size = in.read<int32_t>();
         e.strength = in.read<float>();
         e.temperatureResistance = in.read<float>();
@@ -184,7 +187,8 @@ Bytes encode(const World& world) {
     BinaryWriter regions;
     regions.write(uint32_t(world.width));
     regions.write(uint32_t(world.height));
-    for (const auto& region : world.regions) writeRegion(regions, region);
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        writeRegion(regions, world.regions[i], world.entitiesFor(i));
     container.put("RGNS", RegionsVersion, regions.take());
 
     container.put("RIVR", RiversVersion, encodeRivers(world.rivers));
@@ -213,11 +217,16 @@ World decode(ByteView bytes) {
     world.min_temp_c = world.genSettings.min_temp_c;
     world.max_temp_c = world.genSettings.max_temp_c;
     world.regions.resize(size_t(width) * height);
+    std::vector<WorldEntity> entities;
     for (uint32_t y = 0; y < height; ++y)
         for (uint32_t x = 0; x < width; ++x) {
-            auto& region = world.regions[size_t(y) * width + x];
+            const size_t index = size_t(y) * width + x;
+            auto& region = world.regions[index];
             region.coord = {x, y};
-            readRegion(in, region, hasLandformLevel, hasRavine);
+            entities.clear();
+            readRegion(in, region, hasLandformLevel, hasRavine, entities);
+            if (!entities.empty())
+                world.regionEntities.emplace(index, entities);
         }
     if (!in.atEnd()) throw SerializationError("trailing region data");
 

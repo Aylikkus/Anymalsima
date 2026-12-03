@@ -1,7 +1,9 @@
 #pragma once
 
 #include <algorithm>
+#include <cstddef>
 #include <memory>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -13,6 +15,7 @@
 #include "world/generation/soil_quality.hpp"
 #include "world/generation/vegetation_flags.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/world_entity.hpp"
 #include "world/world_wrap.hpp"
 
 class GeneratedHydrology;
@@ -112,6 +115,9 @@ struct WorldGenSettings {
 class World {
    public:
     std::vector<Region> regions;
+    // Entities are rare, so they live outside the dense per-region array.
+    // The key is the canonical row-major region slot; absent means none.
+    std::unordered_map<size_t, std::vector<WorldEntity>> regionEntities;
     // One byte of majority land/water classification per region. The map
     // raster keeps this compact mask after generation so a coast or lake can
     // trigger exact shoreline probes without surveying every tile again.
@@ -124,6 +130,15 @@ class World {
     std::shared_ptr<const GeneratedHydrology> hydrology;
     std::shared_ptr<Reservoirs> reservoirs;
     void update();
+    // Sparse entity access. The mutable overload creates an entry only when
+    // the caller actually stores an entity.
+    const std::vector<WorldEntity>* entitiesFor(size_t region) const {
+        const auto it = regionEntities.find(region);
+        return it == regionEntities.end() ? nullptr : &it->second;
+    }
+    std::vector<WorldEntity>& entitiesFor(size_t region) {
+        return regionEntities[region];
+    }
     // New worlds wrap on both horizontal axes; saves recorded before the
     // Z-wrap generator keep their bounded Z. Map-less fixtures disable both.
     WorldWrap wrap() const {
@@ -197,9 +212,12 @@ class World {
     // this world. Hydrology is a separate owner (`memoryUsage()` there).
     struct MemoryUsage {
         uint64_t regions = 0;
+        uint64_t regionEntities = 0;
         uint64_t previewWater = 0;
         uint64_t rivers = 0;
-        uint64_t total() const { return regions + previewWater + rivers; }
+        uint64_t total() const {
+            return regions + regionEntities + previewWater + rivers;
+        }
     };
     MemoryUsage memoryUsage() const;
 

@@ -36,6 +36,62 @@ Projection project(double x, double z, Vec2i from, Vec2i to, int periodX,
         std::clamp((dx * px + dz * pz) / (dx * dx + dz * dz), 0.f, 1.f);
     return {t, std::hypot(px - dx * t, pz - dz * t)};
 }
+
+double pointSegmentDistanceSq(double px, double pz, double ax, double az,
+                              double bx, double bz) {
+    const double dx = bx - ax, dz = bz - az;
+    const double length2 = dx * dx + dz * dz;
+    const double t =
+        length2 > 0
+            ? std::clamp(((px - ax) * dx + (pz - az) * dz) / length2, 0.0, 1.0)
+            : 0.0;
+    const double qx = ax + t * dx - px;
+    const double qz = az + t * dz - pz;
+    return qx * qx + qz * qz;
+}
+
+double pointRectDistanceSq(double px, double pz, double x0, double z0,
+                           double x1, double z1) {
+    const double dx = px < x0 ? x0 - px : (px > x1 ? px - x1 : 0.0);
+    const double dz = pz < z0 ? z0 - pz : (pz > z1 ? pz - z1 : 0.0);
+    return dx * dx + dz * dz;
+}
+
+bool segmentIntersectsRect(double ax, double az, double bx, double bz,
+                           double x0, double z0, double x1, double z1) {
+    double t0 = 0.0, t1 = 1.0;
+    const double dx = bx - ax, dz = bz - az;
+    const auto clip = [&](double p, double q) {
+        if (p == 0.0) return q >= 0.0;
+        const double r = q / p;
+        if (p < 0.0) {
+            if (r > t1) return false;
+            if (r > t0) t0 = r;
+        } else {
+            if (r < t0) return false;
+            if (r < t1) t1 = r;
+        }
+        return true;
+    };
+    return clip(-dx, ax - x0) && clip(dx, x1 - ax) && clip(-dz, az - z0) &&
+           clip(dz, z1 - az);
+}
+
+// Squared distance between a segment and an axis-aligned rectangle. The river
+// index only needs buckets whose rectangle comes within the span's query
+// reach; keeping every corner of the padded bounding box multiplied the index
+// entries by three to six on large worlds.
+double segmentRectDistanceSq(double ax, double az, double bx, double bz,
+                             double x0, double z0, double x1, double z1) {
+    if (segmentIntersectsRect(ax, az, bx, bz, x0, z0, x1, z1)) return 0.0;
+    double best = std::min(pointRectDistanceSq(ax, az, x0, z0, x1, z1),
+                           pointRectDistanceSq(bx, bz, x0, z0, x1, z1));
+    for (const double cx : {x0, x1})
+        for (const double cz : {z0, z1})
+            best =
+                std::min(best, pointSegmentDistanceSq(cx, cz, ax, az, bx, bz));
+    return best;
+}
 }  // namespace
 
 void GeneratedHydrology::indexDeltas() {
@@ -63,13 +119,15 @@ void GeneratedHydrology::indexDeltas() {
             z1 = std::min(height * Side - 1, z1);
         }
         for (int z = z0; z <= z1;
-             z += RiverBucket - int(WorldWrap::mod(z, RiverBucket)))
+             z += RiverIndexBucket - int(WorldWrap::mod(z, RiverIndexBucket)))
             for (int x = x0; x <= x1;
-                 x += RiverBucket - int(WorldWrap::mod(x, RiverBucket))) {
-                const int bx = int(WorldWrap::mod(x, periodX())) / RiverBucket;
-                const int bz =
-                    wrapZ ? int(WorldWrap::mod(z, height * Side)) / RiverBucket
-                          : z / RiverBucket;
+                 x +=
+                 RiverIndexBucket - int(WorldWrap::mod(x, RiverIndexBucket))) {
+                const int bx =
+                    int(WorldWrap::mod(x, periodX())) / RiverIndexBucket;
+                const int bz = wrapZ ? int(WorldWrap::mod(z, height * Side)) /
+                                           RiverIndexBucket
+                                     : z / RiverIndexBucket;
                 deltaIndex[bucketKey(bx, bz)].push_back(i);
             }
     }
@@ -88,8 +146,9 @@ const std::vector<uint32_t>* GeneratedHydrology::deltasAt(int x, int z) const {
         z = int(WorldWrap::mod(z, height * Side));
     else if (z < 0 || z >= height * Side)
         return nullptr;
-    const auto key = bucketKey(int(WorldWrap::mod(x, periodX())) / RiverBucket,
-                               z / RiverBucket);
+    const auto key =
+        bucketKey(int(WorldWrap::mod(x, periodX())) / RiverIndexBucket,
+                  z / RiverIndexBucket);
     const auto it = deltaIndex.find(key);
     return it == deltaIndex.end() ? nullptr : &it->second;
 }
@@ -101,8 +160,9 @@ const std::vector<uint32_t>* GeneratedHydrology::spansAt(int x, int z) const {
     } else if (z < 0 || z >= height * Side) {
         return nullptr;
     }
-    const auto key = bucketKey(
-        int(WorldWrap::mod(x, width * Side)) / RiverBucket, z / RiverBucket);
+    const auto key =
+        bucketKey(int(WorldWrap::mod(x, width * Side)) / RiverIndexBucket,
+                  z / RiverIndexBucket);
     const auto it = riverIndex.find(key);
     return it == riverIndex.end() ? nullptr : &it->second;
 }
@@ -112,8 +172,10 @@ GeneratedHydrology::previewRiverSegments() const {
     std::vector<RiverPreviewSegment> out;
     out.reserve(spans.size());
     for (const auto& span : spans) {
-        out.push_back({span.from.x, span.from.y, span.to.x, span.to.y,
-                       span.radius0(), span.radius1(), span.reach});
+        const Vec2i from = span.from();
+        const Vec2i to = span.to();
+        out.push_back({from.x, from.y, to.x, to.y, span.radius0(),
+                       span.radius1(), span.reach});
     }
     return out;
 }
@@ -132,8 +194,9 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     const bool deltaArea = !deltas.empty() && inDeltaRegion(x, z);
     for (uint32_t i : *candidates) {
         const auto& span = spans[i];
-        const auto p =
-            project(x, z, span.from, span.to, width * Side, height * Side);
+        const Vec2i from = span.from();
+        const Vec2i to = span.to();
+        const auto p = project(x, z, from, to, width * Side, height * Side);
         const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
         if (p.distance > radius + BankWidth + floodWidth) continue;
         // Wet channel cores take precedence over another channel's bank.
@@ -157,7 +220,7 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
         // A delta is shallow throughout, including the trunk where it starts
         // to split; a deep parent cut would stand as a tall water column.
         if (deltaSurface >= 0 || deltaArea) depth = 1;
-        const float dx = span.to.x - span.from.x, dz = span.to.y - span.from.y;
+        const float dx = to.x - from.x, dz = to.y - from.y;
         const float length = std::hypot(dx, dz);
         result = Channel{{level, 0, span.reach, {dx / length, dz / length}},
                          level - depth - 1,
@@ -420,16 +483,18 @@ bool GeneratedHydrology::hasChannel(
     const double cz = (double(z0) + z1 - 1) * .5;
     const double half = std::hypot(x1 - x0 - 1, z1 - z0 - 1) * .5;
     for (int rz = z0; rz < z1;) {
-        const int stepZ = RiverBucket - int(WorldWrap::mod(rz, RiverBucket));
+        const int stepZ =
+            RiverIndexBucket - int(WorldWrap::mod(rz, RiverIndexBucket));
         const int zLimit = std::min(z1, rz + stepZ);
         for (int rx = x0; rx < x1;) {
             const int stepX =
-                RiverBucket - int(WorldWrap::mod(rx, RiverBucket));
+                RiverIndexBucket - int(WorldWrap::mod(rx, RiverIndexBucket));
             const int xLimit = std::min(x1, rx + stepX);
             if (riverCeilings.contains(regionAt(rx, rz)))
                 for (int z = rz; z < zLimit; z += stepZ)
                     for (int x = rx; x < xLimit;
-                         x += RiverBucket - WorldWrap::mod(x, RiverBucket))
+                         x +=
+                         RiverIndexBucket - WorldWrap::mod(x, RiverIndexBucket))
                         if (const auto* candidates = spansAt(x, z))
                             for (uint32_t i : *candidates) {
                                 const auto& s = spans[i];
@@ -438,8 +503,8 @@ bool GeneratedHydrology::hasChannel(
                                               reachFilter.end(),
                                               s.reach) == reachFilter.end())
                                     continue;
-                                if (project(cx, cz, s.from, s.to, width * Side,
-                                            height * Side)
+                                if (project(cx, cz, s.from(), s.to(),
+                                            width * Side, height * Side)
                                         .distance <=
                                     std::max(s.radius0(), s.radius1()) +
                                         BankWidth + half)
@@ -457,14 +522,15 @@ int GeneratedHydrology::channelFloorLevel(int x, int z, int radius) const {
     // Work scales with indexed segments, independent of the number of
     // terrain columns this coarse vertex represents.
     for (int rz = z - radius; rz < z + radius;
-         rz += RiverBucket - int(WorldWrap::mod(rz, RiverBucket)))
+         rz += RiverIndexBucket - int(WorldWrap::mod(rz, RiverIndexBucket)))
         for (int rx = x - radius; rx < x + radius;
-             rx += RiverBucket - WorldWrap::mod(rx, RiverBucket))
+             rx += RiverIndexBucket - WorldWrap::mod(rx, RiverIndexBucket))
             if (const auto* entries = spansAt(rx, rz))
                 for (uint32_t id : *entries) {
                     const auto& span = spans[id];
-                    const auto p = project(x - .5, z - .5, span.from, span.to,
-                                           width * Side, height * Side);
+                    const auto p =
+                        project(x - .5, z - .5, span.from(), span.to(),
+                                width * Side, height * Side);
                     if (p.distance <= std::max(span.radius0(), span.radius1()) +
                                           (radius - .5f) * 1.414214f)
                         level = std::min(level, int(span.level1));
@@ -474,16 +540,21 @@ int GeneratedHydrology::channelFloorLevel(int x, int z, int radius) const {
 
 void GeneratedHydrology::indexSpan(uint32_t id) {
     const auto& span = spans[id];
+    const Vec2i from = span.from();
+    const Vec2i to = span.to();
     int pad =
         int(std::ceil(std::max(span.radius0(), span.radius1()) + BankWidth));
     // A floodplain widens the wetted reach beyond the bank. Index the span in
     // every bucket a widened query can reach, or a distant query would see a
-    // normal channel and stop the bench at a bucket edge.
-    if (generatorVersion >= WorldMeta::LandformWetlandVersion) pad += 20;
-    const int x0 = std::min(span.from.x, span.to.x) - pad;
-    int z0 = std::min(span.from.y, span.to.y) - pad;
-    const int x1 = std::max(span.from.x, span.to.x) + pad;
-    int z1 = std::max(span.from.y, span.to.y) + pad;
+    // normal channel and stop the bench at a bucket edge. The revised
+    // floodplain caps its width at 9 tiles; older worlds keep the old 20.
+    if (generatorVersion >= WorldMeta::LandformWetlandVersion)
+        pad +=
+            generatorVersion >= WorldMeta::FloodplainRevisionVersion ? 9 : 20;
+    const int x0 = std::min(from.x, to.x) - pad;
+    int z0 = std::min(from.y, to.y) - pad;
+    const int x1 = std::max(from.x, to.x) + pad;
+    int z1 = std::max(from.y, to.y) + pad;
     if (!wrapZ) {
         z0 = std::max(0, z0);
         z1 = std::min(height * Side - 1, z1);
@@ -496,11 +567,25 @@ void GeneratedHydrology::indexSpan(uint32_t id) {
     const auto wrapY = [this](int z) {
         return wrapZ ? int(WorldWrap::mod(z, periodZ())) : z;
     };
-    for (int z = z0; z <= z1; z += RiverBucket - wrapY(z) % RiverBucket)
-        for (int x = x0; x <= x1;
-             x += RiverBucket - WorldWrap::mod(x, RiverBucket))
-            riverIndex[bucketKey(wrap(x) / RiverBucket, wrapY(z) / RiverBucket)]
+    const double reachSq = double(pad) * double(pad);
+    const int bx0 = int(std::floor(double(x0) / RiverIndexBucket));
+    const int bx1 = int(std::floor(double(x1) / RiverIndexBucket));
+    const int bz0 = int(std::floor(double(z0) / RiverIndexBucket));
+    const int bz1 = int(std::floor(double(z1) / RiverIndexBucket));
+    for (int bz = bz0; bz <= bz1; ++bz) {
+        const double rz0 = double(bz) * RiverIndexBucket;
+        const double rz1 = rz0 + RiverIndexBucket;
+        for (int bx = bx0; bx <= bx1; ++bx) {
+            const double rx0 = double(bx) * RiverIndexBucket;
+            const double rx1 = rx0 + RiverIndexBucket;
+            if (segmentRectDistanceSq(from.x, from.y, to.x, to.y, rx0, rz0, rx1,
+                                      rz1) > reachSq)
+                continue;
+            riverIndex[bucketKey(wrap(int(rx0)) / RiverIndexBucket,
+                                 wrapY(int(rz0)) / RiverIndexBucket)]
                 .push_back(id);
+        }
+    }
 
     for (int z = z0; z <= z1; z += Side - wrapY(z) % Side)
         for (int x = x0; x <= x1; x += Side - WorldWrap::mod(x, Side)) {
@@ -1162,20 +1247,22 @@ Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
     out.writeVarint(spans.size());
     const Span* previous = nullptr;
     for (const auto& span : spans) {
+        const Vec2i from = span.from();
+        const Vec2i to = span.to();
         if (!previous || span.reach != previous->reach ||
-            span.from.y != (wrapZ ? WorldWrap::mod(previous->to.y, periodZ())
-                                  : previous->to.y) ||
-            span.from.x != WorldWrap::mod(previous->to.x, periodX()) ||
+            from.y != (wrapZ ? WorldWrap::mod(previous->to().y, periodZ())
+                             : previous->to().y) ||
+            from.x != WorldWrap::mod(previous->to().x, periodX()) ||
             span.level0 != previous->level1 ||
             span.depth0 != previous->depth1 ||
             span.radiusQ0 != previous->radiusQ1) {
             out.write(NewChain);
-            point(span.from);
+            point(from);
             out.write(span.reach);
             profile(span.level0, span.depth0, span.radiusQ0);
         }
-        const int dx = span.to.x - span.from.x;
-        const int dz = span.to.y - span.from.y;
+        const int dx = to.x - from.x;
+        const int dz = to.y - from.y;
         if (std::abs(dx) <= 7 && std::abs(dz) <= 7) {
             out.write(uint8_t((dz + 7) * 15 + dx + 7));
         } else {

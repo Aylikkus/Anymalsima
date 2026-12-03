@@ -1,14 +1,13 @@
 #pragma once
 
 #include <climits>
+#include <cstdint>
 #include <type_traits>
 #include <variant>
-#include <vector>
 
 #include "core/geometry.hpp"
 #include "items/rock.hpp"
 #include "world/enums.hpp"
-#include "world/world_entity.hpp"
 
 struct RiverInfo {
     RiverFlowDirection flow = RiverFlowDirection::NO;
@@ -41,36 +40,39 @@ inline LandType elevationLandType(float height) {
 struct Region {
     Vec2u coord;
 
-    float height;           // высота
-    int land_height_m;      // высота суши в метрах - 256 = 0, 512 = 1
-    int land_height_sea_m;  // высота земли отн. уровня моря 0 = 0.5, -256 = 0,
-                            // 256 = 1
+    float height;  // высота
     float temperature;
     float temperature_c;  // конвертируется автоматически из temperature
     float humidity;
-
-    int water_distance = INT_MAX;
-
     float energy;  // потом
 
-    BiomeType biome;
-    LandType land;
-    VegetationType vegetation;
-    FeatureMask features;
-    RiverInfo river;
-    CrustType crust;
+    int land_height_m;      // высота суши в метрах - 256 = 0, 512 = 1
+    int land_height_sea_m;  // высота земли отн. уровня моря 0 = 0.5, -256 = 0,
+                            // 256 = 1
+    int water_distance = INT_MAX;
 
     // Shared flat level of a clustered salt pan, or INT_MIN when the region
     // is not part of one. Terrain generation uses this instead of the
     // region's macro height so every chunk of the province sees one dent.
     int landform_level_m = INT_MIN;
+
+    FeatureMask features;
+    RiverInfo river;
+
+    BiomeType biome;
+    LandType land;
+    VegetationType vegetation;
+    CrustType crust;
+
     // Chosen ravine strip code for every member region, or 0 when none. The
     // code selects the axis, direction, length, in-cell offset and row; the
     // remaining geometry comes from the cell seed. It is stored on every
     // member so a sampler can recover the owner from its own captured halo.
     uint16_t ravine = 0;
 
-    std::vector<WorldEntity> entities;
+    // Entities are rare in generated worlds and were the largest dense
+    // per-region allocation. World owns them in a sparse map indexed by the
+    // canonical region slot; see World::entitiesFor.
 
     bool hasFeature(FeatureMask f) const {
         return (features & f) != FeatureMask::None;
@@ -80,3 +82,7 @@ struct Region {
 
     void removeFeature(FeatureMask f) { features = features & ~f; }
 };
+
+// The dense region array is the largest always-resident owner. Keep its
+// accidental growth visible: entities moved out to sparse World storage.
+static_assert(sizeof(Region) <= 64, "Region is too large for a 2048^2 world");

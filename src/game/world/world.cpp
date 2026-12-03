@@ -3,6 +3,14 @@
 World::MemoryUsage World::memoryUsage() const {
     MemoryUsage usage;
     usage.regions = uint64_t(regions.capacity()) * sizeof(Region);
+    usage.regionEntities =
+        uint64_t(regionEntities.size()) *
+        (sizeof(std::vector<WorldEntity>) + sizeof(void*) * 2 + 32);
+    for (const auto& [key, entities] : regionEntities) {
+        (void)key;
+        usage.regionEntities +=
+            uint64_t(entities.capacity()) * sizeof(WorldEntity);
+    }
     usage.previewWater = uint64_t(previewWater.capacity()) * sizeof(uint8_t);
     usage.rivers = uint64_t(rivers.capacity()) * sizeof(RiverPolyline);
     for (const auto& river : rivers) {

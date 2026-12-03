@@ -42,7 +42,7 @@ void configureCellSource(preview_raster::Request& request,
             const int cx = int(WorldWrap::mod(x, mapW));
             const int cz = wrapsZ ? int(WorldWrap::mod(z, mapH))
                                   : std::clamp(z, 0, mapH - 1);
-            return source->cells[size_t(cz) * size_t(mapW) + size_t(cx)];
+            return source->cellAt(cx, cz);
         };
         return;
     }

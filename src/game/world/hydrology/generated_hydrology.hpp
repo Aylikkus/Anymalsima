@@ -3,6 +3,8 @@
 #include <array>
 #include <atomic>
 #include <bitset>
+#include <cassert>
+#include <cstdint>
 #include <deque>
 #include <functional>
 #include <future>
@@ -211,10 +213,13 @@ class GeneratedHydrology {
     // intermediate vector. The preview stitcher consumes this directly.
     template <typename Visitor>
     void forEachPreviewRiverSegment(Visitor&& visitor) const {
-        for (const Span& span : spans)
-            visitor(RiverPreviewSegment{span.from.x, span.from.y, span.to.x,
-                                        span.to.y, span.radius0(),
-                                        span.radius1(), span.reach});
+        for (const Span& span : spans) {
+            const Vec2i from = span.from();
+            const Vec2i to = span.to();
+            visitor(RiverPreviewSegment{from.x, from.y, to.x, to.y,
+                                        span.radius0(), span.radius1(),
+                                        span.reach});
+        }
     }
 
     // Refinement bookkeeping for profiling and benchmarks. Each cache miss
@@ -274,25 +279,27 @@ class GeneratedHydrology {
     static constexpr size_t OutletLakeBudget = 16u << 20;
 
     struct Ground {
-        int y;
-        LandType land;
-        FeatureMask features;
+        FeatureMask features = FeatureMask::None;
+        int16_t y = 0;
+        int16_t depressionSaltY = -1;
+        LandType land = LandType::PLAINS;
         // Hot, dry land. Generator 43 keeps standing water out of most of it.
         bool desert = false;
         // False where a desert region rejects lake water outright.
         bool desertWater = true;
-        int16_t depressionSaltY = -1;
     };
+    static_assert(sizeof(Ground) <= 16);
     struct RegionWater {
         uint32_t body = 0;
         uint32_t catchment = 0;
         int shore = -1;  // basin seed, or SharedShore for competing candidates
-        bool ocean = false;
-        bool deep = false;
-        bool oceanSource = false;
-        bool nearOcean = false;
-        bool possibleOcean = false;
+        bool ocean : 1 = false;
+        bool deep : 1 = false;
+        bool oceanSource : 1 = false;
+        bool nearOcean : 1 = false;
+        bool possibleOcean : 1 = false;
     };
+    static_assert(sizeof(RegionWater) <= 16);
     bool canCrossOcean(const RegionWater& region) const {
         return oceanAcrossBasins || region.body <= Sea;
     }
@@ -338,28 +345,41 @@ class GeneratedHydrology {
         int x, int z, int groundY,
         OceanQuery query = OceanQuery::Footprint) const;
     bool oceanConnectedAt(int region, Vec2i tile) const;
+    // One carved span as published to the map preview. Coordinates stay in
+    // the unwrapped shortest image, but the end offset is only a few tiles
+    // because profiles are built station by station. Storing that offset as
+    // int16 and packing the profile bytes keeps a span at 24 bytes; 2048^2
+    // worlds publish hundreds of millions of them.
     struct Span {
-        Vec2i from, to;  // unwrapped shortest image for this span
-        uint32_t reach;
-        int16_t level0, level1;
-        uint8_t depth0, depth1;
-        uint8_t radiusQ0, radiusQ1;  // quarter metres
+        int32_t fromX = 0, fromZ = 0;
+        int16_t deltaX = 0, deltaZ = 0;  // to - from, unwrapped
+        uint32_t reach = 0;
+        int16_t level0 = 0, level1 = 0;
+        uint8_t depth0 = 0, depth1 = 0;
+        uint8_t radiusQ0 = 0, radiusQ1 = 0;  // quarter metres
 
         Span() = default;
         Span(Vec2i from, Vec2i to, int level0, int level1, int depth0,
              int depth1, float radius0, float radius1, uint32_t reach)
-            : from(from),
-              to(to),
+            : fromX(from.x),
+              fromZ(from.y),
+              deltaX(int16_t(to.x - from.x)),
+              deltaZ(int16_t(to.y - from.y)),
               reach(reach),
               level0(int16_t(level0)),
               level1(int16_t(level1)),
               depth0(uint8_t(depth0)),
               depth1(uint8_t(depth1)),
               radiusQ0(uint8_t(radius0 * 4)),
-              radiusQ1(uint8_t(radius1 * 4)) {}
+              radiusQ1(uint8_t(radius1 * 4)) {
+            assert(to.x - from.x == deltaX && to.y - from.y == deltaZ);
+        }
+        Vec2i from() const { return {fromX, fromZ}; }
+        Vec2i to() const { return {fromX + deltaX, fromZ + deltaZ}; }
         float radius0() const { return .25f * radiusQ0; }
         float radius1() const { return .25f * radiusQ1; }
     };
+    static_assert(sizeof(Span) <= 24);
     int bankTop(int x, int z) const;
     void indexSpan(uint32_t index);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
@@ -380,6 +400,11 @@ class GeneratedHydrology {
     // Region ceilings and a finer sparse index, both including the banks.
     std::unordered_map<int, int> riverCeilings;
     static constexpr int RiverBucket = 16;
+    // Query buckets are coarser than the span merge length. Total index
+    // entries scale with bucket area, while a point query still finds the
+    // same capsule of spans and scans the same average candidates per bucket.
+    // At 1024^2 this quarters the largest hydrology owner.
+    static constexpr int RiverIndexBucket = 32;
     std::unordered_map<uint64_t, std::vector<uint32_t>> riverIndex;
     std::unordered_map<uint64_t, std::vector<uint32_t>> deltaIndex;
     std::vector<uint8_t> deltaRegions;

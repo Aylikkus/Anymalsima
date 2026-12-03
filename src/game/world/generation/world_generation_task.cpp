@@ -29,8 +29,8 @@ float stageProgress(PreviewStageKind kind) {
 }
 }  // namespace
 
-uint64_t WorldGenTask::start(const WorldGenSettings& settings,
-                             IAssets* assets) {
+uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
+                             int stageCellsX, int stageCellsY) {
     if (worker.joinable()) {
         cancel = true;
         worker.join();
@@ -52,52 +52,56 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings,
     id.store(run);
     progress.store(stageProgress(PreviewStageKind::Water));
 
-    worker = std::thread([this, settings, assets, run]() {
-        anym::measure::ScopedPhase totalPhase(
-            "World generation/worker total",
-            size_t(settings.width) * size_t(settings.height));
-        ANYM_PROFILE_THREAD_NAME("World generation");
-        ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
-        bool runFailed = false;
-        std::string message;
-        try {
-            WorldGenerator gen;
-            PreviewStageSink sink;
-            sink.generationId = run;
-            sink.publish = [this](PreviewStage&& stage) {
-                publishStage(std::move(stage));
-            };
-            auto localResult = gen.generate(
-                settings, assets,
-                [this]() { return cancel.load(std::memory_order_relaxed); },
-                std::move(sink));
+    worker =
+        std::thread([this, settings, assets, run, stageCellsX, stageCellsY]() {
+            anym::measure::ScopedPhase totalPhase(
+                "World generation/worker total",
+                size_t(settings.width) * size_t(settings.height));
+            ANYM_PROFILE_THREAD_NAME("World generation");
+            ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
+            bool runFailed = false;
+            std::string message;
+            try {
+                WorldGenerator gen;
+                PreviewStageSink sink;
+                sink.generationId = run;
+                sink.maxCellsX = stageCellsX;
+                sink.maxCellsY = stageCellsY;
+                sink.publish = [this](PreviewStage&& stage) {
+                    publishStage(std::move(stage));
+                };
+                auto localResult = gen.generate(
+                    settings, assets,
+                    [this]() { return cancel.load(std::memory_order_relaxed); },
+                    std::move(sink));
 
-            if (!cancel.load(std::memory_order_relaxed)) {
-                if (!localResult.regions.empty()) {
-                    std::lock_guard lock(mtx);
-                    result = std::make_unique<World>(std::move(localResult));
-                } else {
-                    runFailed = true;
-                    message = "World generation produced no regions";
+                if (!cancel.load(std::memory_order_relaxed)) {
+                    if (!localResult.regions.empty()) {
+                        std::lock_guard lock(mtx);
+                        result =
+                            std::make_unique<World>(std::move(localResult));
+                    } else {
+                        runFailed = true;
+                        message = "World generation produced no regions";
+                    }
+                }
+            } catch (const std::exception& error) {
+                runFailed = true;
+                message = error.what();
+            } catch (...) {
+                runFailed = true;
+                message = "World generation failed";
+            }
+
+            if (runFailed) {
+                std::lock_guard lock(mtx);
+                if (run == id.load()) {
+                    failure = message;
+                    failed = true;
                 }
             }
-        } catch (const std::exception& error) {
-            runFailed = true;
-            message = error.what();
-        } catch (...) {
-            runFailed = true;
-            message = "World generation failed";
-        }
-
-        if (runFailed) {
-            std::lock_guard lock(mtx);
-            if (run == id.load()) {
-                failure = message;
-                failed = true;
-            }
-        }
-        finished.store(true, std::memory_order_release);
-    });
+            finished.store(true, std::memory_order_release);
+        });
     return run;
 }
 
@@ -117,6 +121,7 @@ uint64_t WorldGenTask::generationId() const { return id; }
 void WorldGenTask::publishStage(PreviewStage&& stage) {
     auto owned = std::make_shared<const PreviewStage>(std::move(stage));
     const size_t bytes = owned->byteSize();
+    anym::measure::noteScalar("stage cells", double(owned->cells.size()));
     std::lock_guard lock(mtx);
     if (owned->generationId == 0 || owned->generationId != id.load()) return;
 

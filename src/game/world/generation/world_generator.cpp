@@ -295,7 +295,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/stage capture");
         if (progress)
-            progress(preview_stage::capture(world, PreviewStageKind::Relief));
+            progress(preview_stage::capture(world, PreviewStageKind::Relief,
+                                            progress.maxCellsX,
+                                            progress.maxCellsY));
     }
     anym::measure::snapshot("after height", world.memoryUsage().total());
     {
@@ -313,7 +315,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/stage capture");
         if (progress)
-            progress(preview_stage::capture(world, PreviewStageKind::Climate));
+            progress(preview_stage::capture(world, PreviewStageKind::Climate,
+                                            progress.maxCellsX,
+                                            progress.maxCellsY));
     }
     anym::measure::snapshot("after climate", world.memoryUsage().total());
     {
@@ -325,8 +329,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/stage capture");
         if (progress)
-            progress(
-                preview_stage::capture(world, PreviewStageKind::Waterways));
+            progress(preview_stage::capture(world, PreviewStageKind::Waterways,
+                                            progress.maxCellsX,
+                                            progress.maxCellsY));
     }
     {
         anym::measure::ScopedPhase phase("World generation/features",
@@ -338,7 +343,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/stage capture");
         if (progress)
-            progress(preview_stage::capture(world, PreviewStageKind::Biomes));
+            progress(preview_stage::capture(world, PreviewStageKind::Biomes,
+                                            progress.maxCellsX,
+                                            progress.maxCellsY));
     }
     anym::measure::snapshot("after features", world.memoryUsage().total());
     // Keep the last coherent map visible while the long refinement pass runs;
@@ -436,7 +443,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/stage capture");
         if (progress)
-            progress(preview_stage::capture(world, PreviewStageKind::Final));
+            progress(preview_stage::capture(world, PreviewStageKind::Final,
+                                            progress.maxCellsX,
+                                            progress.maxCellsY));
     }
     anym::measure::snapshot(
         "generate complete",

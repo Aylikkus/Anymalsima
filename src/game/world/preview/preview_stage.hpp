@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -55,8 +56,14 @@ struct PreviewCell {
 struct PreviewStage {
     PreviewStageKind kind = PreviewStageKind::Water;
     uint64_t generationId = 0;
+    // World dimensions in regions.
     int width = 0;
     int height = 0;
+    // Published cell grid. Full resolution until the creation menu asks for a
+    // screen-bounded summary; regional coordinates still come from width and
+    // height, so orbits, wrap and labels stay exact.
+    int sampleWidth = 0;
+    int sampleHeight = 0;
     bool wrapZ = true;
     uint32_t featureSeed = 0;
     float minTempC = -40.0f;
@@ -68,6 +75,32 @@ struct PreviewStage {
         return kind == PreviewStageKind::Water && cells.empty();
     }
     bool isMilestoneOnly() const { return kind == PreviewStageKind::Hydrology; }
+    // Maps a canonical region coordinate onto the published summary. Full
+    // stages return the exact same cell; bounded stages use the nearest
+    // sampled region.
+    const PreviewCell& cellAt(int regionX, int regionZ) const {
+        if (sampleWidth <= 0)
+            return cells[size_t(regionZ) * size_t(width) + size_t(regionX)];
+        const int sx = std::min(sampleWidth - 1,
+                                regionX * sampleWidth / std::max(1, width));
+        const int sz = std::min(sampleHeight - 1,
+                                regionZ * sampleHeight / std::max(1, height));
+        return cells[size_t(sz) * size_t(sampleWidth) + size_t(sx)];
+    }
+    // Region represented by one published sample. The sample is taken at the
+    // centre of its bin, which is also the region cellAt maps back to it.
+    int regionXForSample(int sampleX) const {
+        if (sampleWidth <= 0) return sampleX;
+        return std::min(std::max(0, width - 1),
+                        int((int64_t(sampleX) * 2 + 1) * width /
+                            std::max(1, sampleWidth * 2)));
+    }
+    int regionZForSample(int sampleZ) const {
+        if (sampleHeight <= 0) return sampleZ;
+        return std::min(std::max(0, height - 1),
+                        int((int64_t(sampleZ) * 2 + 1) * height /
+                            std::max(1, sampleHeight * 2)));
+    }
     WorldWrap wrap() const {
         return WorldWrap::fromRegions(width, wrapZ ? height : 0);
     }
@@ -79,6 +112,11 @@ struct PreviewStage {
 // Generation itself never keeps a pointer into the generator's live World.
 struct PreviewStageSink {
     uint64_t generationId = 0;
+    // Zero means full per-region resolution. The creation menu fills these
+    // with its map widget's pixel extent so a large world publishes a
+    // screen-sized summary instead of one 36-byte cell per region.
+    int maxCellsX = 0;
+    int maxCellsY = 0;
     std::function<void(PreviewStage&&)> publish;
 
     explicit operator bool() const { return bool(publish); }
@@ -92,7 +130,8 @@ struct PreviewStageSink {
 namespace preview_stage {
 
 PreviewStage waterFrame(int width, int height, uint64_t generationId = 0);
-PreviewStage capture(const World& world, PreviewStageKind kind);
+PreviewStage capture(const World& world, PreviewStageKind kind,
+                     int maxCellsX = 0, int maxCellsY = 0);
 // A label-only event for a long pass that has no new map pixels yet.
 PreviewStage milestone(PreviewStageKind kind);
 

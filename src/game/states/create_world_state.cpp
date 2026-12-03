@@ -224,7 +224,12 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         } else {
             anym::measure::snapshot("generate pressed");
         }
-        const uint64_t generation = world_gen.start(settings, context.assets);
+        const uint64_t generation = world_gen.start(
+            settings, context.assets,
+            std::max(1,
+                     int(std::lround(worldPreview->getComputedRect().width))),
+            std::max(1,
+                     int(std::lround(worldPreview->getComputedRect().height))));
         // The first frame is immediate: generation only publishes further
         // milestones behind this one.
         worldPreview->setStage(

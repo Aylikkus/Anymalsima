@@ -23,7 +23,7 @@ Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 
 | 1 | Measure full-app time, peak memory and pan latency | Complete | [Step 1 evidence](#step-1-evidence-2026-12-03): 512² full app 93.1 s generation + 23.5 s atlas, peak 3,135.8 MiB; 128² full app 30.6 s, peak 1,743.6 MiB; pan p95 195 ms / max 920 ms at 512²; 1024² generator 311.7 s, 4.94 GiB |
 | 2 | Couple dimensions in the creation menu | Complete | [Step 2 evidence](#step-2-implementation-2026-12-03): pair rule and every gesture covered headlessly; Generate re-resolves and labels match; device drag and elongated-save check outstanding |
 | 3 | Move atlas work off the UI thread and index its inputs | Complete | [Step 3 evidence](#step-3-implementation-2026-12-04): async atlas worker + coalescing/cancel; stitch 23.1 s → 1.92 s at 512², 1.00 comparison/span at 128²; 50/50 preview cases pass; device Back/resize check outstanding |
-| 4 | Fit the generation working set within the process budget | Pending | — |
+| 4 | Fit the generation working set within the process budget | Complete (2048² over budget) | [Step 4 implementation](#step-4-implementation-2026-12-04): dense region/hydrology/span/index storage compacted; 512² generator peak 1.305 → 0.636 GiB, 1024² 4.711 → 1.782 GiB; 2048² 4.015 GiB / 681 s, still 1.22 GiB over the 3 GB ceiling until step 5 thins rivers |
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Pending | — |
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Pending | — |
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Pending | — |
@@ -379,6 +379,109 @@ At 2048² there are 4,194,304 regions. **Every additional 32 bytes per region co
 - Give parallel surveys a shared **byte budget** for queued results, in-flight scratch and retained masks. Publish compact counts or outlet records as each batch completes. Admit jobs by estimated footprint, with a bounded path for one large basin. Use on-disk blocks only for a measured, cold or sequentially consumed owner still preventing the target. Measure read/write latency, resident mapped pages, cancellation cleanup and save/load behavior if this is needed.
 
 **Verify:** Show before/after bytes for the largest simultaneous owners and a whole-process RSS timeline. Check deterministic output after eviction and retry. Run regeneration and cancellation at peak allocation. Repeat some seeds with one worker and several workers. More workers must fit the same memory budget. Record gaps against 3 GB even if the generator-only benchmark passes.
+
+### Step 4 implementation (2026-12-04)
+
+The step 1 owner ranking put two dense arrays and the river index first.
+`Region` was 104 bytes because every one of up to 4,194,304 regions carried an
+empty `std::vector<WorldEntity>`; generation places no entities, so the vector
+was pure overhead. Regions now carry scalar fields only (64 bytes) and the
+sparse `World::regionEntities` map owns the rare payload. The biome, land,
+vegetation, crust and flow enums are one byte wide, and the region fields are
+ordered to remove padding. The save codec keeps the same `RGNS` byte layout.
+
+Hydrology is the other dense owner. `Ground` and `RegionWater` now pack their
+classification flags and saturate heights at `int16`, and `Span` stores an
+`int16` end offset plus its profile bytes instead of two full `Vec2i`
+endpoints. The river index only inserts a span into bucket rectangles that
+actually intersect the span's query capsule, uses 32-tile query buckets while
+keeping the 16-tile span merge length, and adds the floodplain reach only at
+the generator-version maximum (9 tiles after the revised floodplain, 20 for
+older worlds). This cut the index entries by roughly five times without
+changing point-query results.
+
+Lake preparation publishes `Survey` results in batches of 64. The existing
+64 MiB prepared-lake and 96 MiB reach-mask budgets stay in force, but queued
+counts and compact masks no longer accumulate for every basin before the last
+worker finishes. The creation menu also passes the map widget's pixel extent
+into `PreviewStageSink`; stages from the app are sampled at screen resolution
+while headless callers and tests still receive one exact cell per region.
+`PreviewStage` keeps the world width and height for navigation, wrap and
+labels, and maps a canonical region through `cellAt`.
+
+The measurement table now reports river-index buckets, entries and bytes,
+survey-batch count and the largest published stage. The 128² pocket run
+produced the same sites, lake/delta/feature counts and 203,951 spans as step 3,
+so the storage changes did not alter generated geography.
+
+**Run conditions.** AMD Ryzen 7 3700X (8C/16T), 28 GiB RAM, Linux,
+clang++, `RelWithDebInfo` (`-O2 -g -DNDEBUG`, not a pristine `Release`),
+synthetic test assets for the generator-only benchmarks. GPU memory is not
+included.
+
+**Generator-only memory and time** (`preview_baseline`, same seed 90 for the
+two larger sizes; step 1 values from the corresponding table above):
+
+| World | Step 1 peak RSS | Step 4 peak RSS | Change | Step 1 time | Step 4 time |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128² seed `2296655828246361127` | 174,668 KiB (0.167 GiB) | **145,376 KiB (148,865,024 B, 0.139 GiB)** | −16.8% | 8.26 s | 8.57 s |
+| 512² seed 90 | 1,368,348 KiB (1.305 GiB) | **666,548 KiB (682,545,152 B, 0.636 GiB)** | −51.3% | 82.79 s | 85.71 s |
+| 1024² seed 90 | 4,939,632 KiB (4.711 GiB) | **1,868,616 KiB (1,913,462,784 B, 1.782 GiB)** | −62.2% | 311.66 s | 386.87 s |
+
+At 512² the completed world owned **419.7 MiB** (step 1 hydrology alone owned
+921.6 MiB) and the river index was **173.0 MB**; step 1 did not isolate that
+owner separately. At 1024² the completed world owned **1,632.0 MiB** and the
+river index was **738.5 MB**. Peak process memory stayed under the 3 GB
+working ceiling at 512² and 1024². The 1024² time is slower than the step 1
+run; that seed performs three full hydrology rebuilds, which step 5 addresses,
+and step 1 did not record the rebuild count for this generator-only run.
+
+The dense-array reductions alone save about 160 MiB (168 MB) at 2048² from
+`Region` (104 → 64 bytes) and about 32 MiB from the packed hydrology
+ground/region arrays. The river index is now the largest non-span allocation,
+so step 5's river thinning and step 6's atlas work remain the levers for the
+2048² working set.
+
+**2048², seed `6497486282703712928`** (the reported large-world case):
+generation took **681.31 s** and peaked at **4,209,780 KiB
+(4,310,814,720 bytes, 4.015 GiB)**. The completed world owned **3,411.5 MiB**;
+the river index alone was **1,460.2 MB**, and the three hydrology builds held
+**11.4 million** query buckets and **844.9 million** entries in total. This is
+a reduction from the maintainer's roughly 13 GB / 40 min observation, but it
+is still **1,310,814,720 bytes (1.22 GiB) over the 3,000,000,000-byte
+ceiling** and **381.3 s over the 300 s target** (the 60 s stretch goal remains
+separate). The remaining excess is the fine river span/index working set, not
+the dense region arrays or stage snapshots; step 5 is the next lever.
+
+**Automated verification.** `RelWithDebInfo`, clang++, same machine and
+synthetic asset set as step 1; no display or GPU is exposed to this session,
+so the app was not driven.
+
+```bash
+cmake --build build --target app world_logic_tests preview_baseline --parallel 8
+ctest --test-dir build \
+    -R 'preview|dimension_|hydrology|river|lake|depression|start_tile|save' \
+    --output-on-failure --no-tests=error
+ANYM_MEASURE=1 ./build/tests/preview_baseline 2296655828246361127 128 128
+ANYM_MEASURE=1 ./build/tests/preview_baseline 90 512 512
+ANYM_MEASURE=1 ./build/tests/preview_baseline 90 1024 1024
+ANYM_MEASURE=1 ./build/tests/preview_baseline 6497486282703712928 2048 2048
+```
+
+All **171** focused cases passed. New coverage:
+`preview_stage_screen_bounded_summary_keeps_world_coordinates` checks that a
+bounded stage keeps the exact world dimensions, publishes only its sampled
+grid, and maps every sample back to the canonical region it was copied from.
+`save.world_map_roundtrip` now exercises the sparse entity map. Static
+assertions pin `Region` at 64 bytes or less, `Ground` and `RegionWater` at 16
+bytes or less, and `Span` at 24 bytes or less.
+
+**Outstanding.** This run covers the generator-only process, not the full app
+base or GPU allocations. Regeneration with the previous world retained was not
+driven in the app; the previous world remains a full owner until the new result
+arrives, so its cost must be added to these peaks. The 2048² result and the
+remaining gap to 3 GB are recorded above; the device Back/resize and
+first-click checks remain step 10 evidence.
 
 ## 5. Generate major river systems, preserve lakes and dry depressions
 

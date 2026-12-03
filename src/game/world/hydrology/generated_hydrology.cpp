@@ -91,8 +91,18 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
             const bool desert = dryLand && region.temperature_c >= 18.f &&
                                 region.humidity < .3f;
             result->ground.push_back(
-                {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1), land,
-                 region.features, desert,
+                {region.features,
+                 int16_t(
+                     std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1)),
+                 static_cast<int16_t>(
+                     world.generatorVersion >=
+                                 WorldMeta::DepressionTerrainVersion &&
+                             region.land == LandType::DEPRESSION &&
+                             region.hasFeature(FeatureMask::SALT_FLATS) &&
+                             region.landform_level_m > 0
+                         ? region.landform_level_m
+                         : -1),
+                 land, desert,
                  // Most hot, dry regions refuse standing lake water. The rare
                  // admitted region can hold a landmark lake; the flood fill
                  // treats a refused region as a spill boundary, so water never
@@ -102,15 +112,7 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                          WorldMeta::SparseDesertWaterVersion ||
                      SoilGenerator::unit(region.coord.x, region.coord.y,
                                          result->featureSeed ^ DesertLakeSalt) <
-                         DesertLakeChance,
-                 static_cast<int16_t>(
-                     world.generatorVersion >=
-                                 WorldMeta::DepressionTerrainVersion &&
-                             region.land == LandType::DEPRESSION &&
-                             region.hasFeature(FeatureMask::SALT_FLATS) &&
-                             region.landform_level_m > 0
-                         ? region.landform_level_m
-                         : -1)});
+                         DesertLakeChance});
         }
     }
     {
@@ -153,6 +155,18 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     {
         anym::measure::ScopedPhase phase("Hydrology/index deltas");
         result->indexDeltas();
+    }
+    if (anym::measure::enabled()) {
+        uint64_t entries = 0;
+        for (const auto& [key, list] : result->riverIndex) {
+            (void)key;
+            entries += list.capacity();
+        }
+        anym::measure::count("hydrology river index buckets",
+                             result->riverIndex.size());
+        anym::measure::count("hydrology river index entries", entries);
+        anym::measure::noteScalar("hydrology river index bytes",
+                                  double(result->memoryUsage().indexes));
     }
     // Floodplain side pools follow the nearby reach stage rather than a
     // separate static level. This happens once, after spans exist, so
@@ -1470,63 +1484,75 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
         std::optional<ReachLakeMask> compact;
         std::vector<std::pair<int, uint16_t>> counts;
     };
-    std::vector<Survey> surveys(ids.size());
     std::atomic<size_t> fullBytes = 0;
     std::atomic<size_t> maskBytes = 0;
     auto count = std::min<size_t>(
         ids.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
     BS::thread_pool workers(count);
-    auto jobs = workers.submit_loop(
-        size_t{0}, ids.size(),
-        [&](size_t k) {
-            if (stopped(cancelled)) return;
-            const auto id = ids[k];
-            auto lake = refineLake(id, cancelled);
-            auto& survey = surveys[k];
-            if (coverage) {
-                for (const auto& [region, mask] : lake.masks) {
-                    uint16_t wet = 0;
-                    for (const auto word : mask.bits)
-                        wet += std::popcount(word);
-                    survey.counts.emplace_back(region, wet);
+    // Publish a bounded batch at a time. A large world can have thousands of
+    // basins; keeping every survey's counts and compact mask alive until the
+    // last job finishes made queued results a whole-world allocation even
+    // though only the retained budgets below are allowed to persist.
+    constexpr size_t Batch = 64;
+    for (size_t first = 0; first < ids.size(); first += Batch) {
+        if (stopped(cancelled)) return false;
+        const size_t last = std::min(ids.size(), first + Batch);
+        std::vector<Survey> surveys(last - first);
+        auto jobs = workers.submit_loop(
+            first, last,
+            [&](size_t k) {
+                if (stopped(cancelled)) return;
+                const auto id = ids[k];
+                auto lake = refineLake(id, cancelled);
+                auto& survey = surveys[k - first];
+                if (coverage) {
+                    for (const auto& [region, mask] : lake.masks) {
+                        uint16_t wet = 0;
+                        for (const auto word : mask.bits)
+                            wet += std::popcount(word);
+                        survey.counts.emplace_back(region, wet);
+                    }
                 }
+                if (!nearRoutes.contains(id)) return;
+                const size_t masks = lake.masks.size() * (sizeof(Mask) + 64);
+                const size_t full =
+                    sizeof(Footprint) + masks +
+                    lake.thresholds.size() * Area * sizeof(int16_t);
+                if (fullBytes.fetch_add(full, std::memory_order_relaxed) +
+                        full <=
+                    PreparedLakeBudget) {
+                    survey.full =
+                        std::make_shared<const Footprint>(std::move(lake));
+                } else {
+                    const size_t bytes = sizeof(ReachLakeMask) + masks;
+                    if (maskBytes.fetch_add(bytes, std::memory_order_relaxed) +
+                            bytes <=
+                        ReachLakeMaskBudget)
+                        survey.compact.emplace(lake.lake.surfaceY, lake.ocean,
+                                               std::move(lake.masks));
+                }
+            },
+            count * 16);
+        jobs.wait();
+        jobs.get();
+        if (stopped(cancelled)) return false;
+        anym::measure::count("hydrology survey batches");
+        for (size_t k = first; k < last; ++k) {
+            auto& survey = surveys[k - first];
+            if (survey.full) {
+                preparedLakes.emplace(ids[k], std::move(survey.full));
+            } else if (survey.compact) {
+                reachLakeMaskBytes +=
+                    sizeof(ReachLakeMask) +
+                    survey.compact->masks.size() * (sizeof(Mask) + 64);
+                reachLakeMasks.emplace(ids[k], std::move(*survey.compact));
             }
-            if (!nearRoutes.contains(id)) return;
-            const size_t masks = lake.masks.size() * (sizeof(Mask) + 64);
-            const size_t full = sizeof(Footprint) + masks +
-                                lake.thresholds.size() * Area * sizeof(int16_t);
-            if (fullBytes.fetch_add(full, std::memory_order_relaxed) + full <=
-                PreparedLakeBudget) {
-                survey.full =
-                    std::make_shared<const Footprint>(std::move(lake));
-            } else {
-                const size_t bytes = sizeof(ReachLakeMask) + masks;
-                if (maskBytes.fetch_add(bytes, std::memory_order_relaxed) +
-                        bytes <=
-                    ReachLakeMaskBudget)
-                    survey.compact.emplace(lake.lake.surfaceY, lake.ocean,
-                                           std::move(lake.masks));
-            }
-        },
-        count * 16);
-    jobs.wait();
-    jobs.get();
-    if (stopped(cancelled)) return false;
-    for (size_t k = 0; k < ids.size(); ++k) {
-        auto& survey = surveys[k];
-        if (survey.full) {
-            preparedLakes.emplace(ids[k], std::move(survey.full));
-        } else if (survey.compact) {
-            reachLakeMaskBytes +=
-                sizeof(ReachLakeMask) +
-                survey.compact->masks.size() * (sizeof(Mask) + 64);
-            reachLakeMasks.emplace(ids[k], std::move(*survey.compact));
+            if (coverage)
+                for (const auto& [region, wet] : survey.counts) {
+                    auto& total = (*coverage)[region];
+                    total = uint16_t(std::min<int>(total + wet, Area));
+                }
         }
-        if (coverage)
-            for (const auto& [region, wet] : survey.counts) {
-                auto& total = (*coverage)[region];
-                total = uint16_t(std::min<int>(total + wet, Area));
-            }
     }
     return true;
 }

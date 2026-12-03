@@ -31,7 +31,8 @@ PreviewStage milestone(PreviewStageKind kind) {
     return stage;
 }
 
-PreviewStage capture(const World& world, PreviewStageKind kind) {
+PreviewStage capture(const World& world, PreviewStageKind kind, int maxCellsX,
+                     int maxCellsY) {
     PreviewStage stage;
     stage.kind = kind;
     stage.width = world.width;
@@ -43,26 +44,40 @@ PreviewStage capture(const World& world, PreviewStageKind kind) {
 
     if (kind == PreviewStageKind::Water) return stage;
 
-    const size_t count = world.regions.size();
+    const int regionsX = std::max(1, world.width);
+    const int regionsZ = std::max(1, world.height);
+    stage.sampleWidth =
+        maxCellsX > 0 ? std::clamp(maxCellsX, 1, regionsX) : regionsX;
+    stage.sampleHeight =
+        maxCellsY > 0 ? std::clamp(maxCellsY, 1, regionsZ) : regionsZ;
+    const size_t count = size_t(stage.sampleWidth) * size_t(stage.sampleHeight);
     stage.cells.resize(count);
-    const bool hasPublishedWater = world.previewWater.size() == count;
-    for (size_t i = 0; i < count; ++i) {
-        const Region& region = world.regions[i];
-        PreviewCell& cell = stage.cells[i];
-        cell.height = region.height;
-        cell.humidity = region.humidity;
-        cell.temperatureC = region.temperature_c;
-        cell.landHeightSeaM = region.land_height_sea_m;
-        cell.landHeightM = region.land_height_m;
-        cell.features = uint32_t(region.features);
-        cell.biome = int8_t(region.biome);
-        cell.land = int8_t(region.land);
-        cell.vegetation = int8_t(region.vegetation);
-        cell.riverFlow = int8_t(region.river.flow);
-        cell.riverStrength = region.river.strength;
-        const bool wet = hasPublishedWater ? world.previewWater[i] != 0
-                                           : landIsWet(region.land);
-        if (wet) cell.flags |= PreviewCell::Wet;
+    const bool hasPublishedWater =
+        world.previewWater.size() == world.regions.size();
+    for (int sz = 0; sz < stage.sampleHeight; ++sz) {
+        const int rz = stage.regionZForSample(sz);
+        for (int sx = 0; sx < stage.sampleWidth; ++sx) {
+            const int rx = stage.regionXForSample(sx);
+            const size_t source = size_t(rz) * size_t(world.width) + size_t(rx);
+            const Region& region = world.regions[source];
+            PreviewCell& cell =
+                stage
+                    .cells[size_t(sz) * size_t(stage.sampleWidth) + size_t(sx)];
+            cell.height = region.height;
+            cell.humidity = region.humidity;
+            cell.temperatureC = region.temperature_c;
+            cell.landHeightSeaM = region.land_height_sea_m;
+            cell.landHeightM = region.land_height_m;
+            cell.features = uint32_t(region.features);
+            cell.biome = int8_t(region.biome);
+            cell.land = int8_t(region.land);
+            cell.vegetation = int8_t(region.vegetation);
+            cell.riverFlow = int8_t(region.river.flow);
+            cell.riverStrength = region.river.strength;
+            const bool wet = hasPublishedWater ? world.previewWater[source] != 0
+                                               : landIsWet(region.land);
+            if (wet) cell.flags |= PreviewCell::Wet;
+        }
     }
     return stage;
 }
