@@ -96,10 +96,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                           WorldGenSettings::MaxRegions);
     widthSlider->setStep(WorldGenSettings::RegionStep);
     widthSlider->setGridPlacement({1, 2, 7, 1});
-    widthSlider->onValueChanged.connect([this](float value) {
-        widthLabel->setText(_F("Width: {0} regions", int(std::lround(value))));
-    });
-    widthSlider->setValue(WorldGenSettings::DefaultWidth);
+    widthSlider->onValueChanged.connect(
+        [this](float) { onDimensionEdited(true); });
 
     heightLabel =
         ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
@@ -118,11 +116,11 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                            WorldGenSettings::MaxRegions);
     heightSlider->setStep(WorldGenSettings::RegionStep);
     heightSlider->setGridPlacement({1, 4, 7, 1});
-    heightSlider->onValueChanged.connect([this](float value) {
-        heightLabel->setText(
-            _F("Height: {0} regions", int(std::lround(value))));
-    });
-    heightSlider->setValue(WorldGenSettings::DefaultHeight);
+    heightSlider->onValueChanged.connect(
+        [this](float) { onDimensionEdited(false); });
+
+    setDimensionValues(WorldGenSettings::DefaultWidth,
+                       WorldGenSettings::DefaultHeight);
 
     auto seed_label =
         ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
@@ -196,10 +194,14 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         worldPreview->setInteractive(false);
         refreshActions();
         auto settings = WorldGenSettings::fromSeed(seed);
-        settings.width = WorldGenSettings::snapRegions(
-            int(std::lround(widthSlider->getValue())));
-        settings.height = WorldGenSettings::snapRegions(
-            int(std::lround(heightSlider->getValue())));
+        // Re-resolve the pair from the axis the player last touched, then
+        // write it back so the generated world matches the visible labels.
+        const auto [width, height] = WorldGenSettings::resolveRegions(
+            int(std::lround(widthSlider->getValue())),
+            int(std::lround(heightSlider->getValue())), dimensionsWidthActive);
+        settings.width = width;
+        settings.height = height;
+        setDimensionValues(width, height);
         runTrace = std::make_shared<anym::measure::Trace>(
             fmt::format("create world {}x{} seed {}", settings.width,
                         settings.height, seed));
@@ -442,6 +444,40 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
 
     refreshActions();
     ui_manager->setRoot(std::move(root));
+}
+
+void CreateWorldState::updateDimensionLabels() {
+    if (widthLabel && widthSlider) {
+        widthLabel->setText(_F("Width: {0} regions",
+                               int(std::lround(widthSlider->getValue()))));
+    }
+    if (heightLabel && heightSlider) {
+        heightLabel->setText(_F("Height: {0} regions",
+                                int(std::lround(heightSlider->getValue()))));
+    }
+}
+
+void CreateWorldState::setDimensionValues(int width, int height) {
+    if (!widthSlider || !heightSlider) return;
+    const bool wasSyncing = syncingDimensions;
+    syncingDimensions = true;
+    widthSlider->setValue(float(width));
+    heightSlider->setValue(float(height));
+    updateDimensionLabels();
+    syncingDimensions = wasSyncing;
+}
+
+void CreateWorldState::onDimensionEdited(bool widthActive) {
+    if (syncingDimensions || !widthSlider || !heightSlider) return;
+    dimensionsWidthActive = widthActive;
+
+    // Both sliders stay on the same global 128-2048 track so their thumbs
+    // never rescale while the other axis moves. The pair rule only changes the
+    // companion's value, which lands exactly on that track.
+    const auto [width, height] = WorldGenSettings::resolveRegions(
+        int(std::lround(widthSlider->getValue())),
+        int(std::lround(heightSlider->getValue())), widthActive);
+    setDimensionValues(width, height);
 }
 
 void CreateWorldState::handleInput(Game &game, const InputEvent &e,

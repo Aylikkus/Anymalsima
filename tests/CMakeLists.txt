@@ -477,6 +477,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_site_draws_individual_tree_billboards
              preview_site_edges_and_wrapped_corners_stay_reachable
              dimension_settings_lattice_and_independent_axes
+             dimension_pair_rule_matches_creation_gestures
+             dimension_pair_rule_stays_legal_for_every_step
              dimension_seed_field_parses_reproducible_values
              dimension_generation_keeps_both_axes_independent
              dimension_world_map_round_trips_rectangular)

@@ -21,7 +21,7 @@ Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 
 | --- | --- | --- | --- |
 | 0 | Review current source, seven screenshots and art references | Complete | Baselines and visual targets below |
 | 1 | Measure full-app time, peak memory and pan latency | Complete | [Step 1 evidence](#step-1-evidence-2026-12-03): 512² full app 93.1 s generation + 23.5 s atlas, peak 3,135.8 MiB; 128² full app 30.6 s, peak 1,743.6 MiB; pan p95 195 ms / max 920 ms at 512²; 1024² generator 311.7 s, 4.94 GiB |
-| 2 | Couple dimensions in the creation menu | Pending | — |
+| 2 | Couple dimensions in the creation menu | Complete | [Step 2 evidence](#step-2-implementation-2026-12-03): pair rule and every gesture covered headlessly; Generate re-resolves and labels match; device drag and elongated-save check outstanding |
 | 3 | Move atlas work off the UI thread and index its inputs | Pending | — |
 | 4 | Fit the generation working set within the process budget | Pending | — |
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Pending | — |
@@ -211,6 +211,57 @@ Use integer arithmetic. Update both thumbs and numeric labels from the resolved 
 | From 512 × 512 drag width down to 128 | 128 × 256 |
 
 **Verify:** Test every legal active-axis step against representative companion values and repeat with axes reversed. Exercise drag, release, switching axes and rapid reversal through 2:1. Confirm seed and settings passed to generation match the labels. Load a pre-change elongated save. Replace only the creation-control expectations in the `dimension_*` tests that conflict with the new rule.
+
+### Step 2 implementation (2026-12-03)
+
+`WorldGenSettings` now owns the pair rule beside `snapRegions`:
+`companionRange(edited)` returns
+`[max(128, ceil16(edited / 2)), min(2048, 2 * edited)]`,
+`companionRegions(edited, previousOther)` clamps a previous value into that
+interval, and `resolveRegions(width, height, widthEdited)` resolves both axes
+from the axis the player last touched. All three use integer arithmetic and
+return values on the existing 128–2048 / 16 lattice; the edited axis keeps its
+snapped value.
+
+`CreateWorldState` tracks the last touched axis and guards programmatic slider
+updates with `syncingDimensions`, so `setValue` → `onValueChanged` cannot
+recurse or oscillate. Both sliders always stay on the same global 128–2048
+track: the active axis determines the pair, and only the companion's *value* is
+clamped to its legal interval. Narrowing the companion's slider bounds was
+rejected because it rescaled that thumb between drag steps, making a correct
+value appear to wander on the track. With a shared track the companion thumb
+moves only when its clamped value actually changes, and either thumb can cross
+1024 from 512. Every edit updates both thumbs and both numeric labels from the
+resolved pair in one guarded operation. Generate re-resolves the pair from the
+last touched axis, writes it back to the controls, and passes those labels to
+`WorldGenSettings::fromSeed`. Loading a save and the small generator fixtures
+still use their stored dimensions.
+
+**Automated verification.** Build `RelWithDebInfo`, clang++, same machine and
+commit tree as the step 1 runs. No display or GPU is available in the agent
+environment, so the pointer gestures and the elongated-save load remain manual.
+
+```bash
+cmake --build build --target world_logic_tests app --parallel 4
+ctest --test-dir build -R 'dimension_' --output-on-failure --no-tests=error
+```
+
+All six `dimension_*` cases passed:
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.dimension_settings_lattice_and_independent_axes` | Lattice endpoints and rounding; companion interval endpoints at 128, 1040 and 2048; a legal 144 × 272 pair survives; derived seeds are untouched |
+| `game.world.dimension_pair_rule_matches_creation_gestures` | Every row of the gesture table, including 1040 → 528, 1504 → 752, 1512 → 1520 × 768, height 512 → width 1024 and width 128 → height 256, then the same gestures with axes reversed |
+| `game.world.dimension_pair_rule_stays_legal_for_every_step` | 121 active-axis steps × seven representative companions × both axes: active value kept, lattice and global bounds, 2:1 ratio, companion interval, idempotent re-resolution and symmetric reversal; plus rapid 512/2048/128 reversals |
+| `game.world.dimension_seed_field_parses_reproducible_values` | Seed parsing still round-trips |
+| `game.world.dimension_generation_keeps_both_axes_independent` | The 8 × 12 small fixture still generates with its stored dimensions and X/Z periods |
+| `game.world.dimension_world_map_round_trips_rectangular` | The 17 × 5 rectangular save still round-trips |
+
+**Outstanding device check:** in the Release game, drag every row of the
+gesture table, release, switch axes, and reverse rapidly through 2:1 while
+confirming both labels and the dimensions in the run trace. Load a pre-change
+elongated save and confirm it opens with its stored width × height instead of
+being re-snapped.
 
 ## 3. Bound the work between generator completion and the first click
 

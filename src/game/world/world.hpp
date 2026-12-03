@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <memory>
+#include <utility>
 #include <vector>
 
 #include "core/assets_api.hpp"
@@ -27,9 +28,9 @@ struct WorldGenSettings {
     // Master seed identifying the world; the sub-seeds below derive from it.
     uint64_t seed = 0;
     // Regions per axis. The creation menu offers every multiple of RegionStep
-    // between MinRegions and MaxRegions, so one axis never constrains the
-    // other. Keep X aligned to the 16-region terrain LOD roots for seam
-    // wrapping.
+    // between MinRegions and MaxRegions, but couples the pair to at most a 2:1
+    // aspect ratio (max(width, height) <= 2 * min(width, height)). Keep X
+    // aligned to the 16-region terrain LOD roots for seam wrapping.
     static constexpr int MinRegions = 128;
     static constexpr int MaxRegions = 2048;
     static constexpr int RegionStep = 16;
@@ -43,6 +44,39 @@ struct WorldGenSettings {
         value = std::clamp(value, MinRegions, MaxRegions);
         const int steps = (value - MinRegions + RegionStep / 2) / RegionStep;
         return std::min(MaxRegions, MinRegions + steps * RegionStep);
+    }
+
+    // Legal companion interval for one edited axis, rounded up to the shared
+    // lattice. The edited axis is snapped first, so integer arithmetic keeps
+    // both ends on the slider lattice.
+    static std::pair<int, int> companionRange(int edited) {
+        edited = snapRegions(edited);
+        const int halfSteps = (edited / 2 + RegionStep - 1) / RegionStep;
+        const int otherMin = std::max(MinRegions, halfSteps * RegionStep);
+        const int otherMax = std::min(MaxRegions, 2 * edited);
+        return {otherMin, otherMax};
+    }
+
+    // Resolves the companion axis after the player edits one axis. The edited
+    // value sets the companion's legal interval and the previous companion is
+    // clamped into it. This never changes the edited axis.
+    static int companionRegions(int edited, int previousOther) {
+        const auto [otherMin, otherMax] = companionRange(edited);
+        return std::clamp(snapRegions(previousOther), otherMin, otherMax);
+    }
+
+    // Resolves a whole pair from the axis the player last edited. Used both by
+    // the creation sliders and when Generate captures its settings.
+    static std::pair<int, int> resolveRegions(int width, int height,
+                                              bool widthEdited) {
+        if (widthEdited) {
+            width = snapRegions(width);
+            height = companionRegions(width, height);
+        } else {
+            height = snapRegions(height);
+            width = companionRegions(height, width);
+        }
+        return {width, height};
     }
 
     int height_seed;

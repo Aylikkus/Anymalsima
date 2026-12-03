@@ -57,9 +57,17 @@ class CreateWorldState : public IGameState {
     bool generating = false;
     std::shared_ptr<anym::measure::Trace> runTrace;
     bool firstReliefMarked = false;
+    // Width and height thumb values are coupled: the axis last touched is the
+    // one whose value drives the other. Programmatic slider updates must not
+    // re-enter the snapping handler.
+    bool syncingDimensions = false;
+    bool dimensionsWidthActive = true;
     std::chrono::steady_clock::time_point chooseStart{};
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
 
+    void onDimensionEdited(bool widthActive);
+    void setDimensionValues(int width, int height);
+    void updateDimensionLabels();
     void refreshActions();
 };
