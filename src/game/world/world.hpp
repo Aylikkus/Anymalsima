@@ -46,11 +46,24 @@ struct RiverPolyline {
 struct WorldGenSettings {
     // Master seed identifying the world; the sub-seeds below derive from it.
     uint64_t seed = 0;
-    // Keep X aligned to the 16-region terrain LOD roots for seam wrapping.
+    // Regions per axis. The creation menu offers every multiple of RegionStep
+    // between MinRegions and MaxRegions, so one axis never constrains the
+    // other. Keep X aligned to the 16-region terrain LOD roots for seam
+    // wrapping.
+    static constexpr int MinRegions = 128;
+    static constexpr int MaxRegions = 2048;
+    static constexpr int RegionStep = 16;
     static constexpr int DefaultWidth = 2048 / 4;
     static constexpr int DefaultHeight = 2048 / 4;
     int width = DefaultWidth;
     int height = DefaultHeight;
+
+    // Snaps a region count to the supported slider lattice.
+    static int snapRegions(int value) {
+        value = std::clamp(value, MinRegions, MaxRegions);
+        const int steps = (value - MinRegions + RegionStep / 2) / RegionStep;
+        return std::min(MaxRegions, MinRegions + steps * RegionStep);
+    }
 
     int height_seed;
     int humidity_seed;

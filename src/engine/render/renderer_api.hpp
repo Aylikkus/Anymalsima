@@ -217,6 +217,11 @@ class IRenderer {
     virtual void buildSelectionRects(TextLayoutState& state, size_t selStart,
                                      size_t selEnd) const = 0;
 
+    // Advance width of one unwrapped UTF-8 line. Used by simple controls that
+    // place a caret without building a full TextLayoutState.
+    virtual float measureText(const std::string& text, FontRole font,
+                              uint32_t size) = 0;
+
     void setCamera(const Camera& newCamera) { camera = newCamera; }
 
     virtual const float* getViewMatrix() = 0;

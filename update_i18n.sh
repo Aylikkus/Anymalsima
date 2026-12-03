@@ -1,6 +1,6 @@
 #!/bin/bash
 
-xgettext -k_ -k__ -o translations/game.pot src/**/**/*.cpp src/**/*.cpp src/**/**/*.hpp src/**/*.hpp
+xgettext -k_ -k__ -k_F -o translations/game.pot src/**/**/*.cpp src/**/*.cpp src/**/**/*.hpp src/**/*.hpp
 
 # msginit --input=translations/game.pot --locale=en_EN --output-file=en.po --no-translator
 # msginit --input=translations/game.pot --locale=ru_RU --output-file=ru.po --no-translator

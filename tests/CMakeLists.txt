@@ -123,6 +123,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_raster_tests.cpp
     unit/game/world/preview_regional_tests.cpp
     unit/game/world/preview_site_tests.cpp
+    unit/game/world/world_dimensions_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -473,11 +474,19 @@ foreach(case preview_transform_fit_roundtrip
              preview_site_streamer_publishes_progressive_levels
              preview_site_pin_mapping_is_independent_of_pending_refinement
              preview_site_draws_individual_tree_billboards
-             preview_site_edges_and_wrapped_corners_stay_reachable)
+             preview_site_edges_and_wrapped_corners_stay_reachable
+             dimension_settings_lattice_and_independent_axes
+             dimension_seed_field_parses_reproducible_values
+             dimension_generation_keeps_both_axes_independent
+             dimension_world_map_round_trips_rectangular)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)
 endforeach()
+# The rectangular generation case runs a real small world through hydrology.
+set_tests_properties(
+    game.world.dimension_generation_keeps_both_axes_independent
+    PROPERTIES TIMEOUT 30)
 # Generates a real 8x8 world with hydrology and probes exact shoreline
 # columns, so it needs more than the synthetic preview cases.
 set_tests_properties(

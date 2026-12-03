@@ -571,6 +571,25 @@ float Renderer::measureTextWidth(const std::vector<int32_t> &codepoints,
     return width;
 }
 
+float Renderer::measureText(const std::string &text, FontRole font,
+                            uint32_t size) {
+    const auto codepoints = utf8ToCodepoints(text);
+
+    std::array<std::vector<int32_t>, size_t(FontRole::Count)> toWarm;
+    for (int32_t cp : codepoints) {
+        if (cp == '\n') continue;
+        const auto glyphFont = resources.fontHasGlyph(font, cp)
+                                   ? font
+                                   : FontResolver::fallbackFontFor(cp, font);
+        toWarm[size_t(glyphFont)].push_back(cp);
+    }
+    for (size_t i = 0; i < toWarm.size(); ++i)
+        if (!toWarm[i].empty())
+            resources.warmupGlyphs(FontRole(i), size, toWarm[i]);
+
+    return measureTextWidth(codepoints, font, size);
+}
+
 void Renderer::drawTextLayout(const DrawTextLayoutCmd &cmd) {
     // const TextLayoutState &state = cmd.layout;
 

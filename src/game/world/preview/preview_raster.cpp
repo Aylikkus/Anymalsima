@@ -143,7 +143,10 @@ Color surfaceColor(SurfaceFamily family, float reliefTone) {
         family == SurfaceFamily::IceSheet || family == SurfaceFamily::SeaIce)
         return color;
 
-    // Three discrete relief tones from the neighbouring region heights.
+    // Three discrete relief tones from the neighbouring region heights. The
+    // slope-to-relief idea was inspired by _getSlopeSegments in Ryan L. Guy's
+    // FantasyMapGenerator (revision 8539eab); this is an independent
+    // implementation and no upstream code is copied. See THIRD-PARTY-NOTICES.
     const int step = reliefTone < -0.35f ? -8 : reliefTone > 0.35f ? 8 : 0;
     return {std::clamp(color.r + step, 0, 255),
             std::clamp(color.g + step, 0, 255),
@@ -258,6 +261,11 @@ bool pixelWet(const Image& image, int x, int y) {
     return image.wet[size_t(y) * size_t(image.width) + size_t(x)] != 0;
 }
 
+// Symbol clearance against water and earlier marks. The idea of scoring a
+// candidate footprint by the features it would overlap was inspired by
+// _computeContourScores in Ryan L. Guy's FantasyMapGenerator (revision
+// 8539eab); this occupancy test is independent and no upstream code is copied.
+// See THIRD-PARTY-NOTICES.md.
 bool bboxFits(const Image& image, const std::vector<uint8_t>& occupied, int x0,
               int y0, int x1, int y1, bool requireLand) {
     x0 = std::max(x0, 0);
@@ -781,6 +789,8 @@ void drawVolcanoes(Image& image, const Request& request,
     }
 }
 
+// Sparse ridge accents ranked by local relief. The slope-direction emphasis
+// follows the independently implemented relief idea noted beside surfaceColor.
 void drawPeaks(Image& image, const Request& request,
                const Projection& projection, std::vector<uint8_t>& occupied) {
     struct Candidate {

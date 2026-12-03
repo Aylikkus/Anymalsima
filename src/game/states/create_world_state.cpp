@@ -2,17 +2,25 @@
 
 #include <fmt/xchar.h>
 
+#include <cmath>
 #include <iostream>
+#include <random>
 
 #include "gameplay_state.hpp"
 #include "gettext_wrapper.hpp"
 #include "utils/enum_parser.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
+#include "world/generation/world_seed.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/save/save_catalog.hpp"
 
 namespace {
+uint64_t randomSeed() {
+    std::random_device rd;
+    return (uint64_t(rd()) << 32) ^ uint64_t(rd());
+}
+
 // Disables the inner Button so it consumes no click, while leaving the
 // TextButton itself drawn and dimming its label.
 void setActionAvailable(TextButton *button, bool available) {
@@ -68,6 +76,83 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     settings_panel->setBackgroundColor({64, 64, 64, 224});
     settings_panel->setGrid({9, 16});
 
+    // The size sliders describe the next run, not the world currently on the
+    // map. Generate reads both values into WorldGenSettings at click time.
+    widthLabel =
+        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
+    widthLabel->setFontSizeRole(FontSizeRole::Large);
+    widthLabel->setFontRole(FontRole::Bold);
+    widthLabel->setVerticalAlign(VerticalAlign::Middle);
+    widthLabel->setGridPlacement({1, 1, 7, 1});
+
+    auto width_slider = ui_manager->createWidget(
+        std::make_unique<Slider>(context, "ui.white.track_horizontal",
+                                 "ui.white.thumb_circle"),
+        settings_panel);
+    widthSlider = width_slider;
+    widthSlider->setAxis(ScrollAxis::Horizontal);
+    widthSlider->setRange(WorldGenSettings::MinRegions,
+                          WorldGenSettings::MaxRegions);
+    widthSlider->setStep(WorldGenSettings::RegionStep);
+    widthSlider->setGridPlacement({1, 2, 7, 1});
+    widthSlider->onValueChanged.connect([this](float value) {
+        widthLabel->setText(_F("Width: {0} regions", int(std::lround(value))));
+    });
+    widthSlider->setValue(WorldGenSettings::DefaultWidth);
+
+    heightLabel =
+        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
+    heightLabel->setFontSizeRole(FontSizeRole::Large);
+    heightLabel->setFontRole(FontRole::Bold);
+    heightLabel->setVerticalAlign(VerticalAlign::Middle);
+    heightLabel->setGridPlacement({1, 3, 7, 1});
+
+    auto height_slider = ui_manager->createWidget(
+        std::make_unique<Slider>(context, "ui.white.track_horizontal",
+                                 "ui.white.thumb_circle"),
+        settings_panel);
+    heightSlider = height_slider;
+    heightSlider->setAxis(ScrollAxis::Horizontal);
+    heightSlider->setRange(WorldGenSettings::MinRegions,
+                           WorldGenSettings::MaxRegions);
+    heightSlider->setStep(WorldGenSettings::RegionStep);
+    heightSlider->setGridPlacement({1, 4, 7, 1});
+    heightSlider->onValueChanged.connect([this](float value) {
+        heightLabel->setText(
+            _F("Height: {0} regions", int(std::lround(value))));
+    });
+    heightSlider->setValue(WorldGenSettings::DefaultHeight);
+
+    auto seed_label =
+        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
+    seed_label->setText(_("Seed"));
+    seed_label->setFontSizeRole(FontSizeRole::Large);
+    seed_label->setFontRole(FontRole::Bold);
+    seed_label->setVerticalAlign(VerticalAlign::Middle);
+    seed_label->setGridPlacement({1, 5, 7, 1});
+
+    auto seed_box = ui_manager->createWidget(
+        std::make_unique<TextBox>(context, "ui.black.9slice_thin"),
+        settings_panel);
+    seedBox = seed_box;
+    seedBox->setGridPlacement({1, 6, 5, 1});
+    seedBox->setFontSize(FontSizeRole::Large);
+    seedBox->setMaxLength(20);
+    seedBox->setText(world_seed::format(randomSeed()));
+
+    auto seed_btn = ui_manager->createWidget(
+        std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
+        settings_panel);
+    seed_btn->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
+    seed_btn->setText(_("RANDOM"));
+    seed_btn->setFontRole(FontRole::Bold);
+    seed_btn->setGridPlacement({6, 6, 3, 1});
+    seed_btn->onClick.connect([this]() {
+        if (generating || entering.valid()) return;
+        seedBox->setText(world_seed::format(randomSeed()));
+        status->setText("");
+    });
+
     auto return_btn = ui_manager->createWidget(
         std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
         settings_panel);
@@ -90,6 +175,17 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     generate_btn->setGridPlacement({5, 14, 3, 1});
     generate_btn->onClick.connect([&context, this]() {
         if (generating || entering.valid()) return;
+        const std::string seedText = seedBox ? seedBox->getText() : "";
+        uint64_t seed;
+        if (seedText.empty()) {
+            seed = randomSeed();
+            seedBox->setText(world_seed::format(seed));
+        } else if (const auto parsed = world_seed::parse(seedText)) {
+            seed = *parsed;
+        } else {
+            status->setText(_("Seed must be a whole number"));
+            return;
+        }
         status->setText("");
         generateButton->setText(_("Loading..."));
         generating = true;
@@ -98,9 +194,11 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         worldPreview->resetSelection();
         worldPreview->setInteractive(false);
         refreshActions();
-        std::random_device rd;
-        std::mt19937_64 gen((uint64_t(rd()) << 32) ^ rd());
-        auto settings = WorldGenSettings::fromSeed(gen());
+        auto settings = WorldGenSettings::fromSeed(seed);
+        settings.width = WorldGenSettings::snapRegions(
+            int(std::lround(widthSlider->getValue())));
+        settings.height = WorldGenSettings::snapRegions(
+            int(std::lround(heightSlider->getValue())));
         const uint64_t generation = world_gen.start(settings, context.assets);
         // The first frame is immediate: generation only publishes further
         // milestones behind this one.

@@ -15,6 +15,10 @@ bool samePoint(const RiverPoint& point, double x, double z) {
 
 }  // namespace
 
+// Independent path joining for published reach spans. Joining boundary or
+// river segments into continuous paths while preserving branches and endpoints
+// was inspired by Choochoo's FantasyMapGenerator (Terrain/Terrain.cs, revision
+// ddc5305); no upstream code is copied. See THIRD-PARTY-NOTICES.md.
 std::vector<RiverPath> stitchRiverPaths(
     std::span<const RiverSegmentInput> segments, WorldWrap wrap) {
     std::vector<RiverPath> paths;

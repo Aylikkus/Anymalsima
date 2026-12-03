@@ -364,6 +364,8 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
     world.previewWater.resize(world.regions.size());
+    // Preview-only masks, 32 bytes per region (128 MiB at the 2048 x 2048
+    // maximum). They are built once and released with this generation pass.
     std::vector<GeneratedHydrology::RiverPreviewMask> refinedRivers(
         world.regions.size());
     parallelRows(0, world.height, shouldCancel, [&](int z) {
@@ -436,7 +438,7 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
     world.width = settings.width;
     world.height = settings.height;
 
-    world.regions.resize(settings.width * settings.height);
+    world.regions.resize(size_t(settings.width) * size_t(settings.height));
 
     const PerlinNoise noise(settings.height_seed);
 

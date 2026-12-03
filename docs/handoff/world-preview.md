@@ -17,8 +17,8 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 6 | Wrapped regional map | Complete | `preview_regional_*` (8 cases) and the tiled raster case pass; see [Step 6 implementation](#step-6-implementation-2026-12-03). Device check outstanding. |
 | 7 | Fixed neighborhood and point selection | Complete | `preview_site_*` (6 cases) pass; see [Step 7 implementation](#step-7-implementation-2026-12-03). Device check outstanding. |
 | 8 | Exact start in gameplay and saves | Complete | `start_tile_*` (4 cases) pass; see [Step 8 implementation](#step-8-implementation-2026-12-03). Device check outstanding. |
-| 9 | Independent world dimensions | Pending | — |
-| 10 | Third-party attribution and thanks | Pending | Complete alongside the first adopted technique |
+| 9 | Independent world dimensions | Complete | `dimension_*` (4 cases) pass; rectangular generation measurements and the seed field in [Step 9 implementation](#step-9-implementation-2026-12-03). Maximum 2048 × 2048 run and device check outstanding. |
+| 10 | Third-party attribution and thanks | Complete | Independent implementations traced to upstream files and revisions; acknowledgements in [Step 10 implementation](#step-10-implementation-2026-12-03) and [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md#inspiration-and-acknowledgements) |
 | 11 | Retire the old preview and validate the full flow | Pending | — |
 
 ## Player-facing design
@@ -669,6 +669,80 @@ duplicate slot, creation screen still usable).
 
 **Verify.** Test endpoints, adjacent steps, independent axes and default. Generate 128 × 128, 512 × 512, 2048 × 128, 128 × 2048 and 2048 × 2048. Include a non-power-of-two pair such as 144 × 272. Check the fit and click mapping, enter play, save, reload and inspect resulting dimensions. Record elapsed time and peak memory for the largest run on named hardware. The roughly two-minute experience discussed in design is a workload to measure.
 
+## Step 9 implementation (2026-12-03)
+
+`WorldGenSettings` now owns the shared region lattice
+(`MinRegions` 128, `MaxRegions` 2048, `RegionStep` 16 and
+`snapRegions`). `CreateWorldState` adds one horizontal `Slider` per axis, a
+numeric label in regions for each, and a bounded single-line seed field.
+Generate copies both slider values into `WorldGenSettings::fromSeed`'s result
+at click time, so the sliders describe the next run while the displayed map
+keeps the dimensions it was generated with.
+
+- Each slider runs from 128 through 2048 in steps of 16 (121 values). The
+  default remains 512 × 512, and moving one slider never changes the other.
+- The seed field shows the seed that Generate will use. It accepts decimal or
+  `0x` hexadecimal text, a blank field rolls a fresh seed, and malformed text
+  leaves the menu usable with a status message instead of silently generating
+  another world. **RANDOM** rolls a new value into the field. The same seed and
+  dimensions reproduce the same world inputs.
+- `TextBox` was reduced to the short single-line control this needs. It draws
+  through the existing bgfx text command, measures caret positions through
+  `IRenderer::measureText`, and keeps editing to ASCII/max-length text.
+  Multiline layout and the old `TextLayoutState` caret contract are left for a
+  later control; the field is capped at 20 bytes for a 64-bit seed.
+- Both axes already flow separately through `World`/`WorldWrap`, generation,
+  hydrology and `world_map.dat` (`GENS` and `RGNS` store width and height).
+  The region allocation now multiplies in `size_t`. Tile/column keys already
+  use 64-bit packing, so no flattened tile key is subject to the 262,144-tile
+  axis limit.
+- Temporary per-region arrays scale as expected: preview water takes one byte per
+  region (4 MiB at maximum), lake coverage two bytes (8 MiB), and the refined
+  river preview mask 32 bytes (128 MiB at maximum) for the preview pass only.
+  A square maximum also holds 4,194,304 `Region` records in the finished world;
+  save/load memory follows that dominant array.
+
+### Step 9 verification
+
+`ctest --test-dir build -R 'preview|dimension' --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.dimension_settings_lattice_and_independent_axes` | Endpoints, adjacent steps, a non-power-of-two value, clamping, the 512 × 512 default, and changing one axis without touching the other or the derived seeds |
+| `game.world.dimension_seed_field_parses_reproducible_values` | Decimal and hex parsing, whitespace, `uint64_t` maximum and overflow, blank/malformed rejection, and round-trip formatting |
+| `game.world.dimension_generation_keeps_both_axes_independent` | A deliberately rectangular 8 × 12-region world with every crust family: row-major coordinates, preview cells, hydrology X/Z periods and both wrapped tile periods |
+| `game.world.dimension_world_map_round_trips_rectangular` | `GENS`/`RGNS` preserve a 17 × 5 world, its rectangular settings and its row-major region coordinates |
+
+The four dimension cases and the existing preview selection pass on the same
+`RelWithDebInfo` clang build. `tests/benchmarks/preview_baseline.cpp` (seed 90,
+synthetic CPU definitions, synthetic asset fixture) produced:
+
+| Dimensions | Regions | Wall time | Peak resident |
+| --- | --- | --- | --- |
+| 128 × 128 | 16,384 | 15.49 s | 1,511 MiB |
+| 144 × 272 | 39,168 | 32.80 s | 318 MiB |
+| 2048 × 128 | 262,144 | 93.60 s | 1,278 MiB |
+| 128 × 2048 | 262,144 | 74.30 s | 1,201 MiB |
+| 512 × 512 (step 1 baseline) | 262,144 | 86.12 s | 1,406 MiB |
+
+The wide and tall cases confirm that generation cost tracks region count, not
+a square assumption; the peak-memory spread matches the step 1 temporary
+hydrology path rather than map area.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: move each slider independently, confirm the labels
+read the value in regions, press RANDOM, type a seed, generate 128 × 128,
+2048 × 128 and 128 × 2048, then confirm the atlas fit and click mapping on each
+rectangle. Enter play, save, reload and check the loaded dimensions match.
+Resize at 1× and high DPI, verify the seed field's caret and clipped text, and
+confirm malformed seed text leaves the previous map usable.
+
+**Outstanding maximum-size run:** 2048 × 2048 was not attempted here because
+the measured 262,144-region cases already take 74–94 s and peak around 1.2–1.3
+GiB; a linear 16× projection at 4,194,304 regions is near 20 GiB on this 27 GiB
+machine. Record time, peak memory and save size on the named machine before
+closing this check.
+
 ## 10. Attribute the techniques adopted from the reference projects
 
 Carry out this step with the relevant drawing change. Both references build their own geography. The useful parts here concern the presentation of Anymalsima's existing geography.
@@ -684,6 +758,62 @@ Carry out this step with the relevant drawing change. Both references build thei
 - Include a short thank-you in the notices for the approaches actually used, including conceptual inspiration. For example, credit Choochoo for the contour example, Ryan L. Guy for symbol clearance inspired by his label placement, and Martin O'Leary for the terrain-map work credited by the projects. Distinguish inspiration from adapted code in that entry.
 
 **Verify.** Trace each attribution from the shipped implementation to the named upstream file and revision. For adapted source compare the reproduced notice with that revision, inspect its modification marker and check that the distributed notices include the entry. For an independently implemented idea, record the acknowledgment and the behavior it inspired.
+
+## Step 10 implementation (2026-12-03)
+
+The preview's drawing code is independently written. No source from any
+reference project was copied or translated, so there is no adapted-source
+modification marker and no third-party dependency notice to reproduce. No
+upstream data, art or dependency was imported; shipped pixels remain original
+game artwork. The acknowledgements instead distinguish inspiration from adapted
+code, pin the inspected revision, and trace each behaviour to its local
+destination.
+
+### What actually shipped
+
+| Reference idea | Local destination | Independent behaviour |
+| --- | --- | --- |
+| Choochoo, `Terrain/Terrain.cs`: join contour and river segments into paths, keep branches apart, smooth only interior points. | `preview_symbols::stitchRiverPaths` in `src/game/world/preview/preview_symbols.cpp` | Published reach spans are stitched into continuous polylines across both seams. Confluences and delta distributaries remain separate paths and reach endpoints do not move. The atlas shoreline is still sampled per pixel from the wet/dry mask rather than traced as a path, so no smoothing was adopted. |
+| Ryan L. Guy, `_initializeLabelContourScores` / `_computeContourScores`: index contour points spatially and score a candidate label rectangle by overlap. | `preview_raster::bboxFits` and the shared `occupied` grid in `src/game/world/preview/preview_raster.cpp` | A symbol footprint is rejected when it would cover water or an earlier accepted mark. Volcanoes, peaks, forest clusters, wetlands, landmarks, trees and rivers share the same grid. |
+| Ryan L. Guy, `_getSlopeSegments`: threshold slope on land and use direction and strength to place relief marks. | `preview_raster::surfaceColor` and `drawPeaks` in `src/game/world/preview/preview_raster.cpp` | Neighbouring generated heights produce three discrete relief tones; ridge maxima ranked by height plus local relief become sparse angled peak accents (rounded rock marks in the closer views). |
+| Martin O'Leary, terrain-map presentation credited by both projects. | Shared palette and raster rules in `src/game/world/preview/preview_raster.*` | Broad surface families, depth bands, restrained relief tones and narrow shore outlines keep the atlas, regional and start-site views readable without dense hatching. |
+
+### Upstream revisions and terms
+
+- **Choochoo FantasyMapGenerator**, revision
+  `ddc5305cb29521d6987234dd88d2327fc7ba2e80` (2025-05-30), file
+  `Terrain/Terrain.cs`, methods `Contour`, `MergeSegments`, `GetRivers` and
+  `RelaxPath`. The README states MIT, but no `LICENSE` file exists at that
+  revision; the idea was used as inspiration only.
+- **Ryan L. Guy FantasyMapGenerator**, revision
+  `8539eab56b188b4b546b9ab00ca04fded82e9a56` (2017-02-26), file
+  `src/mapgenerator.cpp`, methods `_initializeLabelContourScores`,
+  `_computeContourScores` and `_getSlopeSegments`. The project carries a
+  zlib-style notice, copyright 2016 Ryan L. Guy. Because no code was copied,
+  the notice is not required here and is not reproduced; the entry is an
+  acknowledgement.
+- **Martin O'Leary (mewo2/terrain)**, revision
+  `a2511d6b673ae92f5983f3343365ba9326c03b63` (2016-08-15), `LICENSE.md`:
+  MIT, copyright (c) 2016 Martin O'Leary. Both projects above credit this
+  terrain-map work. No code was copied.
+
+The full acknowledgements, including the thank-you, are in
+[THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md#inspiration-and-acknowledgements).
+The functions above carry short source comments pointing back to the upstream
+revision and that section.
+
+### Step 10 verification
+
+| Entry | Shipped trace |
+| --- | --- |
+| Choochoo contour/path joining | `stitchRiverPaths` at `preview_symbols.cpp`; exercised by `game.world.preview_rivers_project_and_fade_with_scale` and `game.world.preview_regional_narrow_rivers_stay_readable` |
+| Guy label-footprint clearance | `bboxFits` and `occupied` at `preview_raster.cpp`; exercised by `game.world.preview_symbols_anchor_to_terrain_and_avoid_water` and the regional overhead-mark case |
+| Guy slope relief | `surfaceColor` relief tones and `drawPeaks`; exercised by `game.world.preview_raster_generated_shores_match_exact_columns` and `game.world.preview_symbols_anchor_to_terrain_and_avoid_water` |
+| O'Leary terrain-map presentation | Shared `classifySurface` / `surfaceColor` rules; exercised by the raster and regional coastline cases |
+
+**No device check:** this step changes documentation and source comments only.
+The drawing behaviour is covered by the preview cases above; the device checks
+already recorded as outstanding for steps 4–7 remain open.
 
 ## 11. Remove superseded preview work and verify the full flow
 

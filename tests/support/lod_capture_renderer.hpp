@@ -29,6 +29,9 @@ class LodCaptureRenderer final : public IRenderer {
         return 0;
     }
     void buildSelectionRects(TextLayoutState&, size_t, size_t) const override {}
+    float measureText(const std::string&, FontRole, uint32_t) override {
+        return 0.f;
+    }
     const float* getViewMatrix() override { return nullptr; }
     const float* getProjMatrix() override { return nullptr; }
 };

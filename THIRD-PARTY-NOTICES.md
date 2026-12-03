@@ -17,6 +17,11 @@ Nothing in this file changes the terms of any third-party license. If this
 summary conflicts with an upstream license, the upstream license controls.
 Third-party code is not covered by the project's GPLv3 licensing.
 
+The world-creation preview also thanks the projects whose map-drawing
+approaches inspired independently written code. Those acknowledgements are in
+[Inspiration and acknowledgements](#inspiration-and-acknowledgements); they are
+not bundled components and no source code from them is compiled into the game.
+
 ## Summary
 
 | Component | Version | License | Used for |
@@ -178,6 +183,84 @@ covered by the same dual license.
 - **License:** BSD-3-Clause or GPL-2.0, at the user's choice. This project
   relies on the BSD-3-Clause alternative.
 - **Local sources:** `external/zstd-1.5.7/`
+
+## Inspiration and acknowledgements
+
+The world-creation preview's surface palette, shore outline, river paths and
+atlas symbols were written for Anymalsima. The projects below inspired parts of
+that approach. **No source code from any of them is copied, translated or
+compiled into the game, and none of their data or art is shipped**, so their
+license texts are not reproduced in the component sections above. Each entry
+records the upstream file and revision that was inspected, the local behaviour
+that was independently implemented, and the thanks owed to the authors.
+
+### Choochoo FantasyMapGenerator
+
+- **Upstream:** <https://github.com/Choochoo/FantasyMapGenerator>
+- **Revision inspected:**
+  `ddc5305cb29521d6987234dd88d2327fc7ba2e80` (2025-05-30)
+- **Source inspected:**
+  <https://github.com/Choochoo/FantasyMapGenerator/blob/ddc5305cb29521d6987234dd88d2327fc7ba2e80/Terrain/Terrain.cs>
+  (`Terrain/Terrain.cs`), methods `Contour`, `MergeSegments`, `GetRivers` and
+  `RelaxPath`
+- **License:** the `README.md` at that revision states the MIT License. No
+  `LICENSE` file exists at that revision, so this project treats the code as
+  inspiration only.
+- **Inspiration:** finding connected boundary and river segments, joining
+  them into continuous paths, keeping separate branches separate, and smoothing
+  only interior points while pinning the endpoints.
+- **Independent implementation:** `preview_symbols::stitchRiverPaths`
+  (`src/game/world/preview/preview_symbols.cpp`) joins published hydrology
+  reach spans into continuous polylines across both world seams. A reach's
+  confluences and delta distributaries remain separate paths, and reach
+  endpoints are not moved. The atlas shoreline is drawn from the sampled
+  wet/dry mask in `preview_raster` instead of traced as a path.
+- **Thanks:** to Choochoo, and to Martin O'Leary for the terrain work the
+  project credits.
+
+### Ryan L. Guy FantasyMapGenerator
+
+- **Upstream:** <https://github.com/rlguy/FantasyMapGenerator>
+- **Revision inspected:**
+  `8539eab56b188b4b546b9ab00ca04fded82e9a56` (2017-02-26)
+- **Source inspected:**
+  <https://github.com/rlguy/FantasyMapGenerator/blob/8539eab56b188b4b546b9ab00ca04fded82e9a56/src/mapgenerator.cpp>
+  (`src/mapgenerator.cpp`), methods `_initializeLabelContourScores`,
+  `_computeContourScores` and `_getSlopeSegments`
+- **License:** the zlib-style notice with copyright 2016 Ryan L. Guy. It
+  requires preserving the notice only when source is adapted or redistributed.
+  Anymalsima copies no code from this project, so the notice is not reproduced
+  here; this entry is a conceptual acknowledgement.
+- **Inspiration:** indexing contour points spatially and scoring a
+  candidate label rectangle by the features it would overlap; and reading
+  slope direction and strength to place discrete relief marks.
+- **Independent implementation:** `preview_raster::bboxFits` and the shared
+  `occupied` grid (`src/game/world/preview/preview_raster.cpp`) reject an atlas
+  symbol whose footprint would cover water or an earlier mark. Three discrete
+  relief tones in `preview_raster::surfaceColor` and the ridge-maximum accents
+  in `drawPeaks` come from neighbouring generated heights.
+- **Thanks:** to Ryan L. Guy for publishing the map generator and its label
+  placement notes.
+
+### Martin O'Leary (mewo2/terrain)
+
+- **Upstream:** <https://github.com/mewo2/terrain>
+- **Revision inspected:**
+  `a2511d6b673ae92f5983f3343365ba9326c03b63` (2016-08-15)
+- **Source inspected:**
+  <https://github.com/mewo2/terrain/blob/a2511d6b673ae92f5983f3343365ba9326c03b63/LICENSE.md>
+  and the README's description of the fantasy-map algorithm and its credits;
+  both projects above credit this work.
+- **License:** MIT. The `LICENSE.md` at that revision carries
+  "Copyright (c) 2016: Martin O'Leary". No code from it is copied or compiled
+  into Anymalsima, so the full text is not reproduced.
+- **Inspiration:** presenting generated geography as a readable map with
+  broad colour shapes and restrained relief marks instead of dense hatching.
+- **Independent implementation:** the shared palette and raster rules in
+  `src/game/world/preview/preview_raster.*`, used by the atlas, regional and
+  start-site views.
+- **Thanks:** to Martin O'Leary for the terrain-map work that both reference
+  projects build on.
 
 ## Bundled assets
 

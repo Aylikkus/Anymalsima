@@ -52,6 +52,8 @@ class Renderer : public IRenderer {
     size_t caretAtPoint(const TextLayoutState& state, Vec2 point) const;
     void buildSelectionRects(TextLayoutState& state, size_t selStart,
                              size_t selEnd) const;
+    float measureText(const std::string& text, FontRole font,
+                      uint32_t size) override;
 
    private:
     Platform& platform;

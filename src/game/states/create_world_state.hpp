@@ -38,6 +38,11 @@ class CreateWorldState : public IGameState {
     TextButton* chooseButton = nullptr;
     TextButton* backButton = nullptr;
     TextButton* generateButton = nullptr;
+    Slider* widthSlider = nullptr;
+    Slider* heightSlider = nullptr;
+    TextBox* seedBox = nullptr;
+    Text* widthLabel = nullptr;
+    Text* heightLabel = nullptr;
     WorldPreview* worldPreview = nullptr;
     // The preview's regional worker borrows this world. Declare it before the
     // UI manager so the widgets (and that worker) are destroyed first.
