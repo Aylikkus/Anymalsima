@@ -67,6 +67,13 @@ struct VolcanoOwner {
     uint8_t ventBlock = 0;
 };
 
+// Deterministic centre, extent and summit form for a region that already
+// carries FeatureMask::VOLCANO. Shared by terrain shaping, column sampling and
+// the map preview, so an atlas cone sits on the generated edifice. `baseY` is
+// the region's land height in metres.
+bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
+                         uint32_t featureSeed, VolcanoOwner& out);
+
 class VolcanoField {
    public:
     void build(const TerrainNeighborhood& data);

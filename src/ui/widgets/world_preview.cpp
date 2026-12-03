@@ -8,6 +8,7 @@
 #include <span>
 
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/trees/tree_generator.hpp"
 
 void WorldPreview::setWorld(const World* w) {
     world = w;
@@ -395,11 +396,50 @@ void WorldPreview::ensureRaster(const UIContext& context) {
 
     if (!rasterBuilt || rasterBuiltSource != rasterSourceId ||
         width != rasterWidth || height != rasterHeight) {
-        buildRaster(width, height);
+        buildRaster(width, height, context);
     }
 }
 
-bool WorldPreview::buildRaster(int width, int height) {
+const preview_symbols::Data* WorldPreview::worldSymbols(
+    const UIContext& context) {
+    if (!world) return nullptr;
+    if (symbolSourceId == rasterSourceId) return symbolData.get();
+    if (!context.assets) return nullptr;
+    symbolSourceId = rasterSourceId;
+
+    auto data = std::make_shared<preview_symbols::Data>();
+    if (!treeTable)
+        treeTable = std::make_shared<const TreeSpeciesTable>(*context.assets);
+
+    // Massive trees have no billboards; the atlas gives them one generic
+    // world-anchored silhouette sized from the species' ground footprint.
+    if (treeTable && !treeTable->empty() && world->hydrology) {
+        for (const auto& site : placeTreeLandmarks(
+                 *treeTable, *world, treeGenerationSeed(*world))) {
+            const TreeSpeciesRule* rule = treeTable->find(site.species);
+            if (!rule) continue;
+            data->landmarkTrees.push_back(
+                {double(site.x), double(site.z), rule->species.extent()});
+        }
+    }
+
+    if (world->hydrology) {
+        const auto spans = world->hydrology->previewRiverSegments();
+        std::vector<preview_symbols::RiverSegmentInput> segments;
+        segments.reserve(spans.size());
+        for (const auto& span : spans)
+            segments.push_back({span.fromX, span.fromZ, span.toX, span.toZ,
+                                span.radius0, span.radius1, span.reach});
+        data->rivers =
+            preview_symbols::stitchRiverPaths(segments, world->wrap());
+    }
+
+    symbolData = std::move(data);
+    return symbolData.get();
+}
+
+bool WorldPreview::buildRaster(int width, int height,
+                               const UIContext& context) {
     if (width <= 0 || height <= 0) return false;
     const int regionsX = mapWidth();
     const int regionsZ = mapHeight();
@@ -417,6 +457,13 @@ bool WorldPreview::buildRaster(int width, int height) {
     request.pixelHeight = height;
     request.maxRefinedPixels = world ? 4096 : 0;
     request.refineSamplesPerAxis = 3;
+    request.drawSymbols = true;
+    if (stage) {
+        request.featureSeed = stage->featureSeed;
+    } else if (world) {
+        request.featureSeed = world->genSettings.feature_seed;
+        request.symbols = worldSymbols(context);
+    }
 
     if (stage) {
         if (!stage->hasCells() ||
@@ -447,6 +494,7 @@ bool WorldPreview::buildRaster(int width, int height) {
             cell.humidity = region.humidity;
             cell.temperatureC = region.temperature_c;
             cell.landHeightSeaM = region.land_height_sea_m;
+            cell.landHeightM = region.land_height_m;
             cell.features = uint32_t(region.features);
             cell.biome = int8_t(region.biome);
             cell.land = int8_t(region.land);

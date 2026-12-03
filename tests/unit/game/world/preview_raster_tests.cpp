@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
@@ -9,9 +10,11 @@
 #include "items/rock.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/preview/preview_raster.hpp"
+#include "world/preview/preview_symbols.hpp"
 
 namespace {
 
@@ -53,6 +56,45 @@ void expectPixelNear(const Image& image, int x, int y, const Color& expected,
             throw std::runtime_error(where + " differs by " +
                                      std::to_string(actual - target));
     }
+}
+
+Color pixelColor(const Image& image, int x, int y) {
+    const size_t index = size_t(y) * image.width + x;
+    return {image.rgba[index * 4 + 0], image.rgba[index * 4 + 1],
+            image.rgba[index * 4 + 2], image.rgba[index * 4 + 3]};
+}
+
+struct PixelCount {
+    int changed = 0;
+    double centerX = 0.0;
+    double centerY = 0.0;
+};
+
+// Counts pixels in a box that differ from one flat base colour, and their
+// centroid. Used to prove a symbol landed on a world anchor.
+PixelCount countChanged(const Image& image, int x0, int y0, int x1, int y1,
+                        const Color& base, int tolerance) {
+    PixelCount out;
+    x0 = std::max(x0, 0);
+    y0 = std::max(y0, 0);
+    x1 = std::min(x1, image.width - 1);
+    y1 = std::min(y1, image.height - 1);
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const Color pixel = pixelColor(image, x, y);
+            if (std::abs(pixel.r - base.r) <= tolerance &&
+                std::abs(pixel.g - base.g) <= tolerance &&
+                std::abs(pixel.b - base.b) <= tolerance)
+                continue;
+            ++out.changed;
+            out.centerX += x;
+            out.centerY += y;
+        }
+    if (out.changed) {
+        out.centerX /= out.changed;
+        out.centerY /= out.changed;
+    }
+    return out;
 }
 
 PreviewCell cellAtCanonical(const std::vector<PreviewCell>& cells, int width,
@@ -506,4 +548,266 @@ TEST(preview_raster_generated_shores_match_exact_columns) {
     CHECK(sawLand);
     CHECK(sawWater);
     CHECK(sawMixed);
+}
+
+TEST(preview_rivers_project_and_fade_with_scale) {
+    using preview_symbols::riverCoverage;
+    using preview_symbols::riverWidthPixels;
+
+    // The handoff's worked example: a 16-tile reach on a 768-pixel atlas.
+    const double visible = riverWidthPixels(16.0f, 768.0 / 128.0);
+    const double omitted = riverWidthPixels(16.0f, 768.0 / 2048.0);
+    CHECK(std::abs(visible - 0.75) < 1e-9);
+    CHECK(std::abs(omitted - 0.046875) < 1e-9);
+    CHECK(riverCoverage(visible) > 0.0);
+    CHECK(riverCoverage(omitted) == 0.0);
+    CHECK(riverCoverage(riverWidthPixels(4.0f, 768.0 / 128.0)) == 0.0);
+
+    // Spans of one reach join into a continuous polyline, and a span pair
+    // across the X seam stays continuous instead of jumping a whole period.
+    const std::array<preview_symbols::RiverSegmentInput, 2> joined{
+        preview_symbols::RiverSegmentInput{0, 0, 128, 0, 2.0f, 2.0f, 7},
+        preview_symbols::RiverSegmentInput{128, 0, 256, 0, 2.0f, 2.0f, 7}};
+    const auto joinedPath =
+        preview_symbols::stitchRiverPaths(joined, WorldWrap::fromRegions(4, 4));
+    CHECK(joinedPath.size() == 1);
+    CHECK(joinedPath[0].points.size() == 3);
+    CHECK(joinedPath[0].points[2].x == 256.0f);
+    CHECK(joinedPath[0].points[2].width == 4.0f);
+
+    const std::array<preview_symbols::RiverSegmentInput, 2> seam{
+        preview_symbols::RiverSegmentInput{510, 0, 512, 0, 1.0f, 1.0f, 9},
+        preview_symbols::RiverSegmentInput{0, 0, 2, 0, 1.0f, 1.0f, 9}};
+    const auto seamPath =
+        preview_symbols::stitchRiverPaths(seam, WorldWrap::fromRegions(4, 4));
+    CHECK(seamPath.size() == 1);
+    CHECK(seamPath[0].points.size() == 3);
+    CHECK(seamPath[0].points[2].x == 514.0f);
+
+    const PreviewCell land = landCell();
+    const auto cellAt = [land](int, int) { return land; };
+    preview_symbols::Data data;
+    preview_symbols::RiverPath path;
+    path.reach = 1;
+    path.points = {{128.0f * 64.0f, 128.0f * 64.0f, 16.0f},
+                   {128.0f * 65.0f, 128.0f * 64.0f, 16.0f}};
+    data.rivers.push_back(path);
+
+    const auto render = [&](int regions) {
+        Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                      768, 768, cellAt);
+        request.outline = false;
+        request.drawSymbols = true;
+        request.symbols = &data;
+        request.featureSeed = 90;
+        return preview_raster::rasterize(request);
+    };
+
+    // 128 regions at 768 pixels: 6 pixels per region, so the reach is a
+    // visible subpixel stroke blended into the land.
+    const Image dense = render(128);
+    CHECK(!dense.empty());
+    bool riverStroke = false;
+    for (int y = 382; y <= 387; ++y)
+        for (int x = 384; x <= 390; ++x) {
+            const Color pixel = pixelColor(dense, x, y);
+            if (pixel.b > pixel.r + 10) riverStroke = true;
+        }
+    CHECK(riverStroke);
+
+    // The same reach on a full 2048-region atlas projects below the cutoff
+    // and leaves the land untouched.
+    const Image sparse = render(2048);
+    CHECK(!sparse.empty());
+    const Color omittedPixel = pixelColor(sparse, 24, 24);
+    const Color base =
+        preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
+    CHECK(std::abs(omittedPixel.r - base.r) <= 2);
+    CHECK(std::abs(omittedPixel.g - base.g) <= 2);
+    CHECK(std::abs(omittedPixel.b - base.b) <= 2);
+}
+
+TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
+    constexpr int regions = 16;
+    constexpr int pixels = 512;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.6f));
+    for (int z = 0; z < regions; ++z) {
+        // One dry volcano and one strait that also carries the flag: the
+        // strait's cone must be suppressed instead of bridging the water.
+        PreviewCell& dryVolcano = cells[size_t(z) * regions + 6];
+        dryVolcano.features = uint32_t(FeatureMask::VOLCANO);
+        dryVolcano.landHeightM = 420;
+        PreviewCell& wet = cells[size_t(z) * regions + 10];
+        wet = waterCell(0.35f);
+        wet.features = uint32_t(FeatureMask::VOLCANO);
+        wet.landHeightM = 420;
+    }
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.outline = false;
+    request.drawSymbols = true;
+    request.featureSeed = 90;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    landforms::VolcanoOwner owner;
+    CHECK(landforms::volcanoOwnerForCell(6, 6, 420, 90, owner));
+    const double scale = double(pixels) / regions;
+    const int cx =
+        int(std::lround(owner.centerX / WorldWrap::RegionSize * scale));
+    const int cy =
+        int(std::lround(owner.centerZ / WorldWrap::RegionSize * scale));
+    const Color grass =
+        preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
+    const PixelCount dry =
+        countChanged(image, cx - 22, cy - 22, cx + 22, cy + 22, grass, 3);
+    CHECK(dry.changed > 20);
+    // The symbol's centroid stays on the generated summit, not on the
+    // surrounding region centre.
+    CHECK(std::abs(dry.centerX - cx) < 4.0);
+    CHECK(std::abs(dry.centerY - cy) < 4.0);
+
+    const int straitX0 = 10 * pixels / regions + 2;
+    const int straitX1 = 11 * pixels / regions - 2;
+    const int straitY0 = 6 * pixels / regions + 2;
+    const int straitY1 = 7 * pixels / regions - 2;
+    for (int y = straitY0; y <= straitY1; ++y)
+        for (int x = straitX0; x <= straitX1; ++x) {
+            CHECK(image.wet[size_t(y) * image.width + size_t(x)] != 0);
+            const Color pixel = pixelColor(image, x, y);
+            // The wet column keeps the water palette; no cone was drawn over
+            // the strait.
+            CHECK(pixel.b > pixel.r);
+        }
+}
+
+TEST(preview_landmark_trees_share_a_large_generic_symbol) {
+    constexpr int regions = 32;
+    constexpr int pixels = 768;
+    const PreviewCell land = landCell(0.6f);
+    const auto cellAt = [land](int, int) { return land; };
+    preview_symbols::Data data;
+    data.landmarkTrees.push_back({128.0 * 8.0, 128.0 * 16.0, 900.0f});
+    data.landmarkTrees.push_back({128.0 * 24.0, 128.0 * 16.0, 100.0f});
+
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.outline = false;
+    request.drawSymbols = true;
+    request.symbols = &data;
+    request.featureSeed = 90;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    // The elder's crown reads as a large silhouette, and the same generic
+    // mark scales with the species radius instead of being scattered dots.
+    const Color grass =
+        preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
+    const int bigX = int(8.5 / regions * pixels);
+    const int bigY = int(16.5 / regions * pixels);
+    const int smallX = int(24.5 / regions * pixels);
+    const int smallY = int(16.5 / regions * pixels);
+    const PixelCount big = countChanged(image, bigX - 80, bigY - 110, bigX + 80,
+                                        bigY + 40, grass, 3);
+    const PixelCount small = countChanged(image, smallX - 45, smallY - 55,
+                                          smallX + 45, smallY + 25, grass, 3);
+    CHECK(big.changed > 800);
+    CHECK(small.changed > 60);
+    CHECK(big.changed > small.changed);
+
+    // A second render at half the frame keeps the same world anchor and the
+    // same generic silhouette, scaled with the projected radius.
+    Request half = request;
+    half.pixelWidth = pixels / 2;
+    half.pixelHeight = pixels / 2;
+    const Image shrunk = preview_raster::rasterize(half);
+    CHECK(!shrunk.empty());
+    const int halfSmallX = smallX / 2;
+    const int halfSmallY = smallY / 2;
+    const PixelCount stable =
+        countChanged(shrunk, halfSmallX - 24, halfSmallY - 28, halfSmallX + 24,
+                     halfSmallY + 14, grass, 3);
+    CHECK(stable.changed > 30);
+    CHECK(std::abs(stable.centerX - small.centerX / 2.0) < 3.0);
+    CHECK(std::abs(stable.centerY - small.centerY / 2.0) < 4.0);
+}
+
+TEST(preview_wetlands_and_ice_draw_readable_marks) {
+    constexpr int regions = 8;
+    constexpr int pixels = 512;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.6f));
+    PreviewCell marsh = landCell(0.55f);
+    marsh.features = uint32_t(FeatureMask::MARSH);
+    cells[size_t(2) * regions + 2] = marsh;
+    PreviewCell swamp = landCell(0.55f);
+    swamp.features = uint32_t(FeatureMask::SWAMP);
+    cells[size_t(2) * regions + 4] = swamp;
+    PreviewCell seaIce = waterCell(0.3f);
+    seaIce.features = uint32_t(FeatureMask::SEA_ICE);
+    cells[size_t(1) * regions + 1] = seaIce;
+    PreviewCell iceSheet = landCell(0.55f);
+    iceSheet.features = uint32_t(FeatureMask::ICE_SHEET);
+    iceSheet.temperatureC = -20.0f;
+    cells[size_t(1) * regions + 5] = iceSheet;
+    PreviewCell snowyPeak = landCell(0.92f);
+    snowyPeak.land = int8_t(LandType::PEAK);
+    snowyPeak.temperatureC = -18.0f;
+    snowyPeak.humidity = 0.8f;
+    cells[size_t(6) * regions + 6] = snowyPeak;
+
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.outline = false;
+    request.drawSymbols = true;
+    request.featureSeed = 90;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    const auto regionRect = [&](int rx, int rz, int inset) {
+        return std::array<int, 4>{rx * pixels / regions + inset,
+                                  rz * pixels / regions + inset,
+                                  (rx + 1) * pixels / regions - inset,
+                                  (rz + 1) * pixels / regions - inset};
+    };
+
+    // Sea ice carries at least one dark crack over the pale floe.
+    const auto sea = regionRect(1, 1, 10);
+    bool crack = false;
+    for (int y = sea[1]; y < sea[3]; ++y)
+        for (int x = sea[0]; x < sea[2]; ++x) {
+            const Color pixel = pixelColor(image, x, y);
+            if (pixel.r < 110 && pixel.b > pixel.g) crack = true;
+        }
+    CHECK(crack);
+
+    // Marsh and swamp leave grouped vegetation/water marks on their cells.
+    const Color grass =
+        preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
+    const auto marshRect = regionRect(2, 2, 8);
+    const auto swampRect = regionRect(4, 2, 8);
+    const PixelCount marshMark =
+        countChanged(image, marshRect[0], marshRect[1], marshRect[2],
+                     marshRect[3], grass, 3);
+    const PixelCount swampMark =
+        countChanged(image, swampRect[0], swampRect[1], swampRect[2],
+                     swampRect[3], grass, 3);
+    CHECK(marshMark.changed > 5);
+    CHECK(swampMark.changed > 5);
+
+    // A cold summit keeps a pale snow cap.
+    const auto peak = regionRect(6, 6, 12);
+    bool snow = false;
+    for (int y = peak[1]; y < peak[3]; ++y)
+        for (int x = peak[0]; x < peak[2]; ++x) {
+            const Color pixel = pixelColor(image, x, y);
+            if (pixel.r > 205 && pixel.g > 210 && pixel.b > 210) snow = true;
+        }
+    CHECK(snow);
 }

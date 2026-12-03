@@ -89,9 +89,9 @@ bool insideRegionSquare(const LandmarkOwner& owner, double x, double z,
     return std::abs(dx) <= RegionSize * .5 && std::abs(dz) <= RegionSize * .5;
 }
 
-bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
-    if (!siteEligible(region)) return false;
-    const int64_t rx = region.coord.x, rz = region.coord.y;
+bool volcanoOwnerGeometry(int regionX, int regionZ, int baseY,
+                          uint32_t featureSeed, VolcanoOwner& out) {
+    const int64_t rx = regionX, rz = regionZ;
     const uint32_t salt = featureSeed ^ VolcanoSalt;
     // A wide stratovolcano spans its centre region and the surrounding ring.
     const double radius = std::lerp(170.0, 190.0, unit(rx, rz, salt));
@@ -103,7 +103,6 @@ bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
     const double centerZ = (rz + .5) * RegionSize + jitterZ;
     const double ventRadius = std::lerp(6.0, 8.0, unit(rx, rz, salt ^ 0x33c1u));
 
-    const int baseY = region.land_height_m;
     const VolcanoSize size = volcanoSizeAt(int(rx), int(rz), featureSeed);
     const double variation = unit(rx, rz, salt ^ 0x3f2du);
     const double desired =
@@ -125,7 +124,7 @@ bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
     const int lavaY = bedY + 4;
 
     out.key = (uint64_t(rx) << 32) | uint32_t(rz);
-    out.region = region.coord;
+    out.region = {unsigned(rx), unsigned(rz)};
     out.centerX = centerX;
     out.centerZ = centerZ;
     out.outerRadius = radius;
@@ -137,6 +136,12 @@ bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
     out.bedY = bedY;
     out.lavaY = lavaY;
     return true;
+}
+
+bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
+    if (!siteEligible(region)) return false;
+    return volcanoOwnerGeometry(int(region.coord.x), int(region.coord.y),
+                                region.land_height_m, featureSeed, out);
 }
 
 VolcanoOwner makeOwner(const TerrainRegion& region, uint32_t featureSeed) {
@@ -411,6 +416,11 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
 }
 
 }  // namespace
+
+bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
+                         uint32_t featureSeed, VolcanoOwner& out) {
+    return volcanoOwnerGeometry(regionX, regionZ, baseY, featureSeed, out);
+}
 
 CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
     CliffCell cell;

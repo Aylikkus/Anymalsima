@@ -7,8 +7,11 @@
 #include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_stage.hpp"
+#include "world/preview/preview_symbols.hpp"
 #include "world/preview/preview_transform.hpp"
 #include "world/world.hpp"
+
+class TreeSpeciesTable;
 
 class WorldPreview : public BaseWidget {
    public:
@@ -54,7 +57,8 @@ class WorldPreview : public BaseWidget {
 
     void ensureRaster(const UIContext& context);
     void releaseRasterTexture();
-    bool buildRaster(int width, int height);
+    bool buildRaster(int width, int height, const UIContext& context);
+    const preview_symbols::Data* worldSymbols(const UIContext& context);
     void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);
     void drawRegionHighlight(RenderTarget& target,
@@ -75,6 +79,10 @@ class WorldPreview : public BaseWidget {
     bool rasterBuilt = false;
     int rasterWidth = 0;
     int rasterHeight = 0;
+    // World-anchored symbol geometry, rebuilt only when the map source changes.
+    std::shared_ptr<const preview_symbols::Data> symbolData;
+    std::shared_ptr<const TreeSpeciesTable> treeTable;
+    uint64_t symbolSourceId = ~uint64_t(0);
 
     std::vector<TerrainVertex> terrain_verts;
     std::vector<uint32_t> terrain_indices;

@@ -48,6 +48,7 @@ PreviewStage capture(const World& world, PreviewStageKind kind,
     stage.width = world.width;
     stage.height = world.height;
     stage.wrapZ = world.wrap().wrapsZ();
+    stage.featureSeed = world.genSettings.feature_seed;
     stage.minTempC = world.min_temp_c;
     stage.maxTempC = world.max_temp_c;
 
@@ -63,6 +64,7 @@ PreviewStage capture(const World& world, PreviewStageKind kind,
         cell.humidity = region.humidity;
         cell.temperatureC = region.temperature_c;
         cell.landHeightSeaM = region.land_height_sea_m;
+        cell.landHeightM = region.land_height_m;
         cell.features = uint32_t(region.features);
         cell.biome = int8_t(region.biome);
         cell.land = int8_t(region.land);

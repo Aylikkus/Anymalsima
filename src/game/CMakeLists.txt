@@ -12,6 +12,7 @@ add_library(game
     world/generation/world_generation_task.cpp
     world/preview/preview_stage.cpp
     world/preview/preview_raster.cpp
+    world/preview/preview_symbols.cpp
     world/generation/location_generator.cpp
     world/generation/terrain_sampler.cpp
     world/generation/soil_quality.cpp

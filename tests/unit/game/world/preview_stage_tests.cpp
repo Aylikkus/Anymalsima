@@ -33,6 +33,8 @@ void compareRegionToCell(const Region& region, const PreviewCell& cell,
           cellContext(index, "temperature"));
     EQUAL(cell.landHeightSeaM, region.land_height_sea_m,
           cellContext(index, "land height"));
+    EQUAL(cell.landHeightM, region.land_height_m,
+          cellContext(index, "land height metres"));
     EQUAL(cell.features, uint32_t(region.features),
           cellContext(index, "features"));
     EQUAL(cell.biome, int8_t(region.biome), cellContext(index, "biome"));
@@ -94,6 +96,9 @@ TEST(preview_stage_publishes_coherent_milestones) {
             EQUAL(stage.width, settings.width, "stage width");
             EQUAL(stage.height, settings.height, "stage height");
         }
+        if (stage.hasCells())
+            EQUAL(stage.featureSeed, uint32_t(settings.feature_seed),
+                  "stage feature seed");
     }
     EQUAL(kinds.size(), expectedStages().size(), "stage count");
     for (size_t i = 0; i < kinds.size(); ++i)

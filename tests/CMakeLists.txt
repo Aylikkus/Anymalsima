@@ -14,6 +14,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/terrain_lod.cpp
@@ -448,7 +449,11 @@ foreach(case preview_transform_fit_roundtrip
              preview_raster_keeps_dry_depressions_dry
              preview_raster_keeps_published_water_when_exact_mask_is_missing
              preview_raster_outlines_water_land_boundary
-             preview_raster_generated_shores_match_exact_columns)
+             preview_raster_generated_shores_match_exact_columns
+             preview_rivers_project_and_fade_with_scale
+             preview_symbols_anchor_to_terrain_and_avoid_water
+             preview_landmark_trees_share_a_large_generic_symbol
+             preview_wetlands_and_ice_draw_readable_marks)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)

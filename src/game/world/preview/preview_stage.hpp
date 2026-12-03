@@ -36,6 +36,7 @@ struct PreviewCell {
     float humidity = 0.0f;
     float temperatureC = 0.0f;
     int32_t landHeightSeaM = 0;
+    int32_t landHeightM = 0;
     uint32_t features = 0;
     int8_t biome = 0;
     int8_t land = 0;
@@ -59,6 +60,7 @@ struct PreviewStage {
     int width = 0;
     int height = 0;
     bool wrapZ = true;
+    uint32_t featureSeed = 0;
     float minTempC = -40.0f;
     float maxTempC = 50.0f;
     std::vector<PreviewCell> cells;

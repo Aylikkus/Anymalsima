@@ -106,6 +106,17 @@ const std::vector<uint32_t>* GeneratedHydrology::spansAt(int x, int z) const {
     return it == riverIndex.end() ? nullptr : &it->second;
 }
 
+std::vector<GeneratedHydrology::RiverPreviewSegment>
+GeneratedHydrology::previewRiverSegments() const {
+    std::vector<RiverPreviewSegment> out;
+    out.reserve(spans.size());
+    for (const auto& span : spans) {
+        out.push_back({span.from.x, span.from.y, span.to.x, span.to.y,
+                       span.radius0(), span.radius1(), span.reach});
+    }
+    return out;
+}
+
 std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     int x, int z) const {
     const auto* candidates = spansAt(x, z);

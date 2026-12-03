@@ -1,9 +1,15 @@
 #include "world/preview/preview_raster.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <limits>
+#include <utility>
+#include <vector>
+
+#include "world/generation/landforms.hpp"
 
 namespace preview_raster {
 namespace {
@@ -144,15 +150,760 @@ Color surfaceColor(SurfaceFamily family, float reliefTone) {
             std::clamp(color.b + step, 0, 255), 255};
 }
 
-Color applySnow(const Color& base, const PreviewCell& cell) {
-    if (cell.wet() || cell.land == int8_t(LandType::DEPRESSION)) return base;
-    if (cell.height < 0.5f) return base;
+float snowCover(const PreviewCell& cell) {
+    if (cell.wet() || cell.land == int8_t(LandType::DEPRESSION)) return 0.0f;
+    if (cell.height < 0.5f) return 0.0f;
     const float cold = smoothstep(2.0f, -15.0f, cell.temperatureC);
     const float humid = smoothstep(0.1f, 0.6f, cell.humidity);
     const float high = smoothstep(0.55f, 0.78f, cell.height);
-    const float cover = cold * humid * high;
+    return cold * humid * high;
+}
+
+Color applySnow(const Color& base, const PreviewCell& cell) {
+    const float cover = snowCover(cell);
     if (cover <= 0.01f) return base;
     return mix(base, {228, 236, 243, 255}, cover * 0.85f);
+}
+
+// ---------------------------------------------------------------------------
+// Atlas symbols
+// ---------------------------------------------------------------------------
+
+struct Projection {
+    const Request& request;
+    int width = 0;
+    int height = 0;
+    double spanX = 1.0;
+    double spanZ = 1.0;
+    double pixelsPerRegionX = 1.0;
+    double pixelsPerRegionZ = 1.0;
+    double pixelsPerTileX = 1.0;
+    double pixelsPerTileZ = 1.0;
+
+    Projection(const Request& value, int pixelWidth, int pixelHeight)
+        : request(value), width(pixelWidth), height(pixelHeight) {
+        spanX = std::max(request.x1 - request.x0, 1e-9);
+        spanZ = std::max(request.z1 - request.z0, 1e-9);
+        pixelsPerRegionX = double(width) / spanX;
+        pixelsPerRegionZ = double(height) / spanZ;
+        pixelsPerTileX = pixelsPerRegionX / double(WorldWrap::RegionSize);
+        pixelsPerTileZ = pixelsPerRegionZ / double(WorldWrap::RegionSize);
+    }
+
+    double screenX(double tileX) const {
+        return (tileX / double(WorldWrap::RegionSize) - request.x0) *
+               pixelsPerRegionX;
+    }
+    double screenZ(double tileZ) const {
+        return (tileZ / double(WorldWrap::RegionSize) - request.z0) *
+               pixelsPerRegionZ;
+    }
+    double tileScale() const {
+        return std::min(pixelsPerTileX, pixelsPerTileZ);
+    }
+    double regionScale() const {
+        return std::min(pixelsPerRegionX, pixelsPerRegionZ);
+    }
+};
+
+int64_t canonicalSymbolX(const Request& request, int64_t x) {
+    if (request.wrap.enabled()) return WorldWrap::mod(x, request.regionsX);
+    if (x < 0 || x >= request.regionsX) return -1;
+    return x;
+}
+
+int64_t canonicalSymbolZ(const Request& request, int64_t z) {
+    if (request.wrap.wrapsZ()) return WorldWrap::mod(z, request.regionsZ);
+    if (z < 0 || z >= request.regionsZ) return -1;
+    return z;
+}
+
+PreviewCell symbolCell(const Request& request, int64_t x, int64_t z) {
+    const int64_t cx = canonicalSymbolX(request, x);
+    const int64_t cz = canonicalSymbolZ(request, z);
+    if (cx < 0 || cz < 0) return PreviewCell{};
+    return request.cellAt(int(cx), int(cz));
+}
+
+double hashUnit(int64_t x, int64_t z, uint32_t seed) {
+    uint64_t h = uint64_t(x) * 0x9e3779b97f4a7c15ULL;
+    h ^= uint64_t(z) * 0xbf58476d1ce4e5b9ULL;
+    h ^= seed;
+    h ^= h >> 30;
+    h *= 0xbf58476d1ce4e5b9ULL;
+    h ^= h >> 27;
+    h *= 0x94d049bb133111ebULL;
+    h ^= h >> 31;
+    return double(h >> 11) * 0x1.0p-53;
+}
+
+void blendPixel(Image& image, std::vector<uint8_t>* occupied, int x, int y,
+                const Color& color, float alpha) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return;
+    if (alpha <= 0.002f) return;
+    alpha = std::clamp(alpha, 0.0f, 1.0f);
+    const size_t index = size_t(y) * size_t(image.width) + size_t(x);
+    uint8_t* pixel = image.rgba.data() + index * 4;
+    const int channels[3] = {color.r, color.g, color.b};
+    for (int channel = 0; channel < 3; ++channel) {
+        const float base = pixel[channel];
+        pixel[channel] =
+            uint8_t(clampByte(base + (channels[channel] - base) * alpha));
+    }
+    if (occupied) (*occupied)[index] = 1;
+}
+
+bool pixelWet(const Image& image, int x, int y) {
+    if (x < 0 || y < 0 || x >= image.width || y >= image.height) return false;
+    return image.wet[size_t(y) * size_t(image.width) + size_t(x)] != 0;
+}
+
+bool bboxFits(const Image& image, const std::vector<uint8_t>& occupied, int x0,
+              int y0, int x1, int y1, bool requireLand) {
+    x0 = std::max(x0, 0);
+    y0 = std::max(y0, 0);
+    x1 = std::min(x1, image.width - 1);
+    y1 = std::min(y1, image.height - 1);
+    if (x1 < x0 || y1 < y0) return false;
+    for (int y = y0; y <= y1; ++y)
+        for (int x = x0; x <= x1; ++x) {
+            const size_t index = size_t(y) * size_t(image.width) + size_t(x);
+            if (occupied[index]) return false;
+            if (requireLand && image.wet[index]) return false;
+        }
+    return true;
+}
+
+double distanceToSegment(double px, double py, double x0, double y0, double x1,
+                         double y1) {
+    const double dx = x1 - x0;
+    const double dz = y1 - y0;
+    const double lengthSquared = dx * dx + dz * dz;
+    if (lengthSquared <= 1e-9) return std::hypot(px - x0, py - y0);
+    const double t =
+        std::clamp(((px - x0) * dx + (py - y0) * dz) / lengthSquared, 0.0, 1.0);
+    return std::hypot(px - (x0 + dx * t), py - (y0 + dz * t));
+}
+
+void drawSoftLine(Image& image, std::vector<uint8_t>* occupied, double x0,
+                  double y0, double x1, double y1, const Color& color,
+                  float alpha, double stroke) {
+    const double radius = std::max(0.5, stroke * 0.5);
+    const int minX = int(std::floor(std::min(x0, x1) - radius)) - 1;
+    const int maxX = int(std::ceil(std::max(x0, x1) + radius)) + 1;
+    const int minY = int(std::floor(std::min(y0, y1) - radius)) - 1;
+    const int maxY = int(std::ceil(std::max(y0, y1) + radius)) + 1;
+    for (int y = minY; y <= maxY; ++y)
+        for (int x = minX; x <= maxX; ++x) {
+            const double distance =
+                distanceToSegment(x + 0.5, y + 0.5, x0, y0, x1, y1);
+            const double coverage =
+                std::clamp(radius + 0.5 - distance, 0.0, 1.0);
+            if (coverage <= 0.0) continue;
+            blendPixel(image, occupied, x, y, color, float(alpha * coverage));
+        }
+}
+
+void fillTriangle(Image& image, std::vector<uint8_t>* occupied, double ax,
+                  double ay, double bx, double by, double cx, double cy,
+                  const Color& color, float alpha) {
+    const double area = (bx - ax) * (cy - ay) - (by - ay) * (cx - ax);
+    if (std::abs(area) < 1e-6) return;
+    const int minX = int(std::floor(std::min({ax, bx, cx}))) - 1;
+    const int maxX = int(std::ceil(std::max({ax, bx, cx}))) + 1;
+    const int minY = int(std::floor(std::min({ay, by, cy}))) - 1;
+    const int maxY = int(std::ceil(std::max({ay, by, cy}))) + 1;
+    const double sign = area > 0 ? 1.0 : -1.0;
+    for (int y = minY; y <= maxY; ++y)
+        for (int x = minX; x <= maxX; ++x) {
+            const double px = x + 0.5, py = y + 0.5;
+            const double w0 =
+                ((bx - ax) * (py - ay) - (by - ay) * (px - ax)) * sign;
+            const double w1 =
+                ((cx - bx) * (py - by) - (cy - by) * (px - bx)) * sign;
+            const double w2 =
+                ((ax - cx) * (py - cy) - (ay - cy) * (px - cx)) * sign;
+            if (w0 < 0.0 || w1 < 0.0 || w2 < 0.0) continue;
+            blendPixel(image, occupied, x, y, color, alpha);
+        }
+}
+
+void fillEllipse(Image& image, std::vector<uint8_t>* occupied, double cx,
+                 double cy, double rx, double ry, const Color& color,
+                 float alpha) {
+    if (rx <= 0.0 || ry <= 0.0) return;
+    const int minX = int(std::floor(cx - rx)) - 1;
+    const int maxX = int(std::ceil(cx + rx)) + 1;
+    const int minY = int(std::floor(cy - ry)) - 1;
+    const int maxY = int(std::ceil(cy + ry)) + 1;
+    const double edge = std::min(rx, ry);
+    for (int y = minY; y <= maxY; ++y)
+        for (int x = minX; x <= maxX; ++x) {
+            const double nx = (x + 0.5 - cx) / rx;
+            const double ny = (y + 0.5 - cy) / ry;
+            const double distance = std::sqrt(nx * nx + ny * ny);
+            const double coverage =
+                std::clamp((1.0 - distance) * edge + 0.5, 0.0, 1.0);
+            if (coverage <= 0.0) continue;
+            blendPixel(image, occupied, x, y, color, float(alpha * coverage));
+        }
+}
+
+struct SymbolAnchor {
+    double x = 0.0;
+    double y = 0.0;
+};
+
+bool farEnough(const std::vector<SymbolAnchor>& anchors, double x, double y,
+               double minimumDistance) {
+    const double squared = minimumDistance * minimumDistance;
+    for (const auto& anchor : anchors) {
+        const double dx = anchor.x - x;
+        const double dy = anchor.y - y;
+        if (dx * dx + dy * dy < squared) return false;
+    }
+    return true;
+}
+
+// Distinguish a snow-free crown from one that keeps a pale cap in the atlas.
+bool snowyCrown(const PreviewCell& cell) { return snowCover(cell) > 0.15f; }
+
+Color crownColor(const PreviewCell& cell) {
+    const Color green = surfaceColor(classifySurface(cell));
+    if (snowyCrown(cell)) return mix(green, {222, 232, 238, 255}, 0.72f);
+    return green;
+}
+
+void drawEllipseShadow(Image& image, std::vector<uint8_t>* occupied, double cx,
+                       double cy, double rx, double ry);
+
+void drawConifer(Image& image, std::vector<uint8_t>& occupied, double x,
+                 double y, double size, const PreviewCell& cell,
+                 bool requireLand) {
+    const double half = std::max(1.0, size * 0.5);
+    const int x0 = int(std::floor(x - half)) - 1;
+    const int x1 = int(std::ceil(x + half)) + 1;
+    const int y0 = int(std::floor(y - size * 1.15)) - 1;
+    const int y1 = int(std::ceil(y + size * 0.25)) + 1;
+    if (!bboxFits(image, occupied, x0, y0, x1, y1, requireLand)) return;
+    const Color body = crownColor(cell);
+    const Color shade = snowyCrown(cell) ? mix(body, {150, 168, 176, 255}, 0.4f)
+                                         : mix(body, {15, 40, 24, 255}, 0.45f);
+    fillTriangle(image, &occupied, x, y - size * 1.15, x - half,
+                 y - size * 0.15, x + half, y - size * 0.15, shade, 0.95f);
+    fillTriangle(image, &occupied, x, y - size * 0.9, x - half * 0.72,
+                 y + size * 0.05, x + half * 0.72, y + size * 0.05, body,
+                 0.95f);
+    drawSoftLine(image, &occupied, x, y - size * 0.05, x, y + size * 0.22,
+                 {74, 52, 32, 255}, 0.9f, std::max(1.0, size * 0.12));
+}
+
+void drawBroadleaf(Image& image, std::vector<uint8_t>& occupied, double x,
+                   double y, double size, const PreviewCell& cell,
+                   bool requireLand) {
+    const double radius = std::max(1.0, size * 0.5);
+    const int x0 = int(std::floor(x - radius * 1.3)) - 1;
+    const int x1 = int(std::ceil(x + radius * 1.3)) + 1;
+    const int y0 = int(std::floor(y - radius * 1.9)) - 1;
+    const int y1 = int(std::ceil(y + radius * 0.35)) + 1;
+    if (!bboxFits(image, occupied, x0, y0, x1, y1, requireLand)) return;
+    const Color body = crownColor(cell);
+    const Color shade = snowyCrown(cell) ? mix(body, {160, 176, 184, 255}, 0.4f)
+                                         : mix(body, {18, 40, 22, 255}, 0.4f);
+    drawSoftLine(image, &occupied, x, y + radius * 0.1, x, y + radius * 0.35,
+                 {74, 52, 32, 255}, 0.9f, std::max(1.0, size * 0.12));
+    fillEllipse(image, &occupied, x, y - radius * 0.75, radius * 0.9,
+                radius * 0.85, shade, 0.92f);
+    fillEllipse(image, &occupied, x - radius * 0.45, y - radius * 0.45,
+                radius * 0.62, radius * 0.58, body, 0.95f);
+    fillEllipse(image, &occupied, x + radius * 0.42, y - radius * 0.42,
+                radius * 0.66, radius * 0.6, body, 0.95f);
+    fillEllipse(image, &occupied, x, y - radius * 0.25, radius * 0.55,
+                radius * 0.48, body, 0.9f);
+}
+
+void drawMarsh(Image& image, std::vector<uint8_t>& occupied, double x, double y,
+               double size, const PreviewCell& cell) {
+    (void)cell;
+    const double half = std::max(1.0, size * 0.55);
+    const int x0 = int(std::floor(x - half)) - 1;
+    const int x1 = int(std::ceil(x + half)) + 1;
+    const int y0 = int(std::floor(y - size)) - 1;
+    const int y1 = int(std::ceil(y + size * 0.5)) + 1;
+    if (!bboxFits(image, occupied, x0, y0, x1, y1, false)) return;
+    const Color water = {58, 101, 132, 255};
+    const Color reed =
+        mix(surfaceColor(SurfaceFamily::Shrub), {70, 112, 54, 255}, 0.45f);
+    drawSoftLine(image, &occupied, x - half, y + size * 0.2, x + half,
+                 y - size * 0.15, water, 0.85f, std::max(1.0, size * 0.22));
+    for (int i = -1; i <= 1; ++i) {
+        const double px = x + i * half * 0.55;
+        drawSoftLine(image, &occupied, px, y + size * 0.15, px + size * 0.05,
+                     y - size * 0.55, reed, 0.9f, std::max(1.0, size * 0.16));
+    }
+    drawEllipseShadow(image, &occupied, x, y + size * 0.35, half * 0.6,
+                      size * 0.12);
+}
+
+void drawSwamp(Image& image, std::vector<uint8_t>& occupied, double x, double y,
+               double size, const PreviewCell& cell) {
+    (void)cell;
+    const double radius = std::max(1.0, size * 0.45);
+    const int x0 = int(std::floor(x - radius * 1.3)) - 1;
+    const int x1 = int(std::ceil(x + radius * 1.3)) + 1;
+    const int y0 = int(std::floor(y - radius * 1.7)) - 1;
+    const int y1 = int(std::ceil(y + radius * 0.4)) + 1;
+    if (!bboxFits(image, occupied, x0, y0, x1, y1, false)) return;
+    const Color water = {44, 82, 96, 255};
+    const Color crown =
+        mix(surfaceColor(SurfaceFamily::Forest), {20, 52, 38, 255}, 0.4f);
+    drawSoftLine(image, &occupied, x - radius, y + radius * 0.15, x + radius,
+                 y - radius * 0.05, water, 0.8f, std::max(1.0, size * 0.18));
+    fillEllipse(image, &occupied, x - radius * 0.45, y - radius * 0.55,
+                radius * 0.62, radius * 0.55, crown, 0.95f);
+    fillEllipse(image, &occupied, x + radius * 0.4, y - radius * 0.4,
+                radius * 0.58, radius * 0.52, crown, 0.95f);
+    fillEllipse(image, &occupied, x, y - radius * 0.1, radius * 0.55,
+                radius * 0.45, crown, 0.9f);
+}
+
+void drawLandmarkTree(Image& image, std::vector<uint8_t>& occupied, double x,
+                      double y, double radius, const PreviewCell& cell) {
+    // The crown may overhang a river or a coast, but the trunk's footing must
+    // belong to this feature. Checking only the base keeps an elder visible
+    // where its wide canopy crosses a bank.
+    const double baseHalf = radius * 0.7;
+    const int baseX0 = int(std::floor(x - baseHalf)) - 1;
+    const int baseX1 = int(std::ceil(x + baseHalf)) + 1;
+    const int baseY0 = int(std::floor(y - radius * 0.15)) - 1;
+    const int baseY1 = int(std::ceil(y + radius * 0.4)) + 1;
+    if (!bboxFits(image, occupied, baseX0, baseY0, baseX1, baseY1, true))
+        return;
+
+    const Color body = snowyCrown(cell)
+                           ? mix({40, 78, 46, 255}, {220, 231, 236, 255}, 0.7f)
+                           : Color{40, 78, 46, 255};
+    const Color shade = snowyCrown(cell)
+                            ? mix(body, {120, 144, 150, 255}, 0.35f)
+                            : Color{25, 54, 34, 255};
+    drawEllipseShadow(image, &occupied, x, y + radius * 0.3, radius * 0.85,
+                      radius * 0.2);
+    drawSoftLine(image, &occupied, x, y + radius * 0.2, x, y - radius * 0.35,
+                 {82, 58, 36, 255}, 0.95f, std::max(1.0, radius * 0.2));
+    fillEllipse(image, &occupied, x, y - radius * 1.0, radius * 0.82,
+                radius * 0.72, shade, 0.95f);
+    fillEllipse(image, &occupied, x - radius * 0.55, y - radius * 0.72,
+                radius * 0.55, radius * 0.5, body, 0.95f);
+    fillEllipse(image, &occupied, x + radius * 0.55, y - radius * 0.72,
+                radius * 0.58, radius * 0.52, body, 0.95f);
+    fillEllipse(image, &occupied, x - radius * 0.3, y - radius * 1.3,
+                radius * 0.48, radius * 0.42, body, 0.9f);
+    fillEllipse(image, &occupied, x + radius * 0.32, y - radius * 1.28,
+                radius * 0.45, radius * 0.4, body, 0.9f);
+}
+
+void drawEllipseShadow(Image& image, std::vector<uint8_t>* occupied, double cx,
+                       double cy, double rx, double ry) {
+    fillEllipse(image, occupied, cx, cy, rx, ry, {18, 30, 22, 255}, 0.35f);
+}
+
+void drawSeaIceCracks(Image& image, const Request& request,
+                      const Projection& projection) {
+    const int64_t firstX = int64_t(std::floor(request.x0)) - 1;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + 1;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - 1;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 1;
+    const Color water = {48, 94, 138, 255};
+    for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        const int64_t cz = canonicalSymbolZ(request, rz);
+        if (cz < 0) continue;
+        for (int64_t rx = firstX; rx < lastX; ++rx) {
+            const int64_t cx = canonicalSymbolX(request, rx);
+            if (cx < 0) continue;
+            const PreviewCell cell = request.cellAt(int(cx), int(cz));
+            if (!cell.hasFeature(FeatureMask::SEA_ICE)) continue;
+            const double left =
+                projection.screenX(double(rx) * WorldWrap::RegionSize);
+            const double top =
+                projection.screenZ(double(rz) * WorldWrap::RegionSize);
+            const double right =
+                projection.screenX(double(rx + 1) * WorldWrap::RegionSize);
+            const double bottom =
+                projection.screenZ(double(rz + 1) * WorldWrap::RegionSize);
+            const double width = right - left;
+            const double height = bottom - top;
+            if (width < 3.0 || height < 3.0) continue;
+            const uint32_t seed = request.featureSeed ^ 0x5ea1ceu;
+            for (int crack = 0; crack < 2; ++crack) {
+                const double u = hashUnit(cx, cz, seed + uint32_t(crack) * 17u);
+                const double v =
+                    hashUnit(cx, cz, seed ^ (0x91u + uint32_t(crack) * 31u));
+                const double x0 = left + width * (0.1 + u * 0.35);
+                const double y0 = top + height * (0.15 + v * 0.7);
+                const double x1 = left + width * (0.55 + v * 0.35);
+                const double y1 = top + height * (0.15 + u * 0.7);
+                drawSoftLine(image, nullptr, x0, y0, x1, y1, water, 0.62f, 1.0);
+            }
+        }
+    }
+}
+
+void drawIceSheetEdges(Image& image) {
+    if (image.families.size() < image.rgba.size() / 4) return;
+    const Color edge = {105, 128, 147, 255};
+    std::vector<uint8_t> edgeMask(image.families.size(), 0);
+    for (int y = 0; y < image.height; ++y)
+        for (int x = 0; x < image.width; ++x) {
+            const size_t index = size_t(y) * image.width + size_t(x);
+            if (image.families[index] != uint8_t(SurfaceFamily::IceSheet))
+                continue;
+            const auto solid = [&](int nx, int nz) {
+                if (nx < 0 || nz < 0 || nx >= image.width || nz >= image.height)
+                    return true;
+                const size_t n = size_t(nz) * image.width + size_t(nx);
+                return image.families[n] == uint8_t(SurfaceFamily::IceSheet);
+            };
+            if (!solid(x - 1, y) || !solid(x + 1, y) || !solid(x, y - 1) ||
+                !solid(x, y + 1))
+                edgeMask[index] = 1;
+        }
+    for (size_t i = 0; i < edgeMask.size(); ++i)
+        if (edgeMask[i])
+            blendPixel(image, nullptr, int(i % image.width),
+                       int(i / image.width), edge, 0.45f);
+}
+
+void drawRivers(Image& image, const Request& request,
+                const Projection& projection, std::vector<uint8_t>& occupied) {
+    if (!request.symbols) return;
+    const double pixelsPerRegion =
+        0.5 * (projection.pixelsPerRegionX + projection.pixelsPerRegionZ);
+    const Color water = {54, 108, 162, 255};
+    for (const auto& path : request.symbols->rivers) {
+        for (size_t i = 1; i < path.points.size(); ++i) {
+            const auto& a = path.points[i - 1];
+            const auto& b = path.points[i];
+            const double widthTiles = 0.5 * (double(a.width) + double(b.width));
+            const double widthPixels = preview_symbols::riverWidthPixels(
+                float(widthTiles), pixelsPerRegion);
+            const double coverage = preview_symbols::riverCoverage(widthPixels);
+            if (coverage <= 0.0) continue;
+            drawSoftLine(image, &occupied, projection.screenX(a.x),
+                         projection.screenZ(a.z), projection.screenX(b.x),
+                         projection.screenZ(b.z), water, float(0.92 * coverage),
+                         std::max(0.8, widthPixels));
+        }
+    }
+}
+
+void drawVolcanoes(Image& image, const Request& request,
+                   const Projection& projection,
+                   std::vector<uint8_t>& occupied) {
+    if (request.regionsX <= 0 || request.regionsZ <= 0) return;
+    const int64_t firstX = int64_t(std::floor(request.x0)) - 2;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + 2;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - 2;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 2;
+    std::vector<landforms::VolcanoOwner> volcanoes;
+    for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        const int64_t cz = canonicalSymbolZ(request, rz);
+        if (cz < 0) continue;
+        for (int64_t rx = firstX; rx < lastX; ++rx) {
+            const int64_t cx = canonicalSymbolX(request, rx);
+            if (cx < 0) continue;
+            const PreviewCell cell = request.cellAt(int(cx), int(cz));
+            if (!cell.hasFeature(FeatureMask::VOLCANO)) continue;
+            landforms::VolcanoOwner owner;
+            if (!landforms::volcanoOwnerForCell(int(cx), int(cz),
+                                                cell.landHeightM,
+                                                request.featureSeed, owner))
+                continue;
+            volcanoes.push_back(owner);
+        }
+    }
+    std::sort(volcanoes.begin(), volcanoes.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.peakY != b.peakY) return a.peakY > b.peakY;
+                  if (a.centerX != b.centerX) return a.centerX < b.centerX;
+                  return a.centerZ < b.centerZ;
+              });
+    const double scale = projection.tileScale();
+    for (const auto& volcano : volcanoes) {
+        const double projectedWidth = volcano.outerRadius * 2.0 * scale;
+        if (projectedWidth < 2.5) continue;
+        const double widthPixels = std::clamp(projectedWidth, 6.0, 30.0);
+        const double heightPixels =
+            std::clamp(double(volcano.peakY - volcano.baseY) * scale, 4.0,
+                       widthPixels * 0.85 + 6.0);
+        const double cx = projection.screenX(volcano.centerX);
+        const double cy = projection.screenZ(volcano.centerZ);
+        const double half = widthPixels * 0.5;
+        const int x0 = int(std::floor(cx - half)) - 1;
+        const int x1 = int(std::ceil(cx + half)) + 1;
+        const int y0 = int(std::floor(cy - heightPixels * 0.7)) - 1;
+        const int y1 = int(std::ceil(cy + heightPixels * 0.45)) + 1;
+        if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) continue;
+
+        const PreviewCell cell = symbolCell(
+            request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
+            int64_t(volcano.centerZ) / WorldWrap::RegionSize);
+        const double apexX = cx;
+        const double apexY = cy - heightPixels * 0.62;
+        const double baseY = cy + heightPixels * 0.38;
+        const Color rock = {92, 84, 77, 255};
+        const Color shade = {58, 50, 46, 255};
+        fillTriangle(image, &occupied, apexX, apexY, cx - half, baseY, cx,
+                     baseY, shade, 0.96f);
+        fillTriangle(image, &occupied, apexX, apexY, cx, baseY, cx + half,
+                     baseY, rock, 0.96f);
+        const Color caldera = {42, 34, 32, 255};
+        fillEllipse(image, &occupied, cx, apexY + heightPixels * 0.12,
+                    std::max(1.0, widthPixels * 0.11),
+                    std::max(0.7, heightPixels * 0.07), caldera, 0.95f);
+        if (snowCover(cell) > 0.12f) {
+            const Color snow = {232, 239, 244, 255};
+            fillTriangle(image, &occupied, apexX, apexY - 0.5, cx - half * 0.34,
+                         apexY + heightPixels * 0.28, cx,
+                         apexY + heightPixels * 0.24, snow, 0.85f);
+            fillTriangle(image, &occupied, apexX, apexY - 0.5, cx,
+                         apexY + heightPixels * 0.24, cx + half * 0.34,
+                         apexY + heightPixels * 0.28, snow, 0.8f);
+        }
+    }
+}
+
+void drawPeaks(Image& image, const Request& request,
+               const Projection& projection, std::vector<uint8_t>& occupied) {
+    struct Candidate {
+        int64_t regionX = 0;
+        int64_t regionZ = 0;
+        double x = 0.0;
+        double y = 0.0;
+        double score = 0.0;
+        PreviewCell cell;
+    };
+    const int64_t firstX = int64_t(std::floor(request.x0)) - 1;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + 1;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - 1;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 1;
+    std::vector<Candidate> candidates;
+    for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        const int64_t cz = canonicalSymbolZ(request, rz);
+        if (cz < 0) continue;
+        for (int64_t rx = firstX; rx < lastX; ++rx) {
+            const int64_t cx = canonicalSymbolX(request, rx);
+            if (cx < 0) continue;
+            const PreviewCell cell = request.cellAt(int(cx), int(cz));
+            if (cell.wet() || isIce(cell) ||
+                cell.land == int8_t(LandType::DEPRESSION))
+                continue;
+            const SurfaceFamily family = classifySurface(cell);
+            if (family != SurfaceFamily::Rock && family != SurfaceFamily::Peak)
+                continue;
+            if (cell.height < 0.62f) continue;
+
+            float maximum = cell.height;
+            float sum = 0.0f;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    if (dx == 0 && dz == 0) continue;
+                    const float h =
+                        symbolCell(request, cx + dx, cz + dz).height;
+                    maximum = std::max(maximum, h);
+                    sum += h;
+                }
+            const float average = sum / 8.0f;
+            const float relief = cell.height - average;
+            if (cell.height + 1e-4f < maximum && relief < 0.012f) continue;
+            if (relief < 0.003f && cell.height < 0.8f) continue;
+            const uint32_t seed = request.featureSeed ^ 0xbeefu;
+            const double jitterX = (hashUnit(cx, cz, seed) * 2.0 - 1.0) * 0.32;
+            const double jitterZ =
+                (hashUnit(cx, cz, seed ^ 0x71u) * 2.0 - 1.0) * 0.32;
+            Candidate candidate;
+            candidate.regionX = cx;
+            candidate.regionZ = cz;
+            candidate.x = projection.screenX((double(cx) + 0.5 + jitterX) *
+                                             WorldWrap::RegionSize);
+            candidate.y = projection.screenZ((double(cz) + 0.5 + jitterZ) *
+                                             WorldWrap::RegionSize);
+            candidate.score = double(cell.height) + double(relief) * 2.0;
+            candidate.cell = cell;
+            candidates.push_back(candidate);
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.score != b.score) return a.score > b.score;
+                  if (a.regionX != b.regionX) return a.regionX < b.regionX;
+                  return a.regionZ < b.regionZ;
+              });
+    const double minimumDistance =
+        std::clamp(projection.regionScale() * 0.9, 4.0, 10.0);
+    std::vector<SymbolAnchor> anchors;
+    for (const auto& candidate : candidates) {
+        if (!farEnough(anchors, candidate.x, candidate.y, minimumDistance))
+            continue;
+        if (!bboxFits(image, occupied, int(candidate.x) - 1,
+                      int(candidate.y) - 1, int(candidate.x) + 1,
+                      int(candidate.y) + 1, true))
+            continue;
+        const double size =
+            std::clamp(projection.regionScale() *
+                           (0.8 + double(candidate.cell.height) * 0.55),
+                       2.2, 11.0);
+        const double half = size * 0.46;
+        const double apexY = candidate.y - size * 0.62;
+        const double baseY = candidate.y + size * 0.34;
+        const Color light = {146, 140, 130, 255};
+        const Color shade = {92, 88, 82, 255};
+        fillTriangle(image, &occupied, candidate.x, apexY, candidate.x - half,
+                     baseY, candidate.x, baseY, shade, 0.95f);
+        fillTriangle(image, &occupied, candidate.x, apexY, candidate.x, baseY,
+                     candidate.x + half, baseY, light, 0.95f);
+        if (snowyCrown(candidate.cell)) {
+            fillTriangle(image, &occupied, candidate.x, apexY - 0.4,
+                         candidate.x - half * 0.38, apexY + size * 0.3,
+                         candidate.x, apexY + size * 0.25, {232, 239, 244, 255},
+                         0.88f);
+            fillTriangle(image, &occupied, candidate.x, apexY - 0.4,
+                         candidate.x, apexY + size * 0.25,
+                         candidate.x + half * 0.38, apexY + size * 0.3,
+                         {232, 239, 244, 255}, 0.85f);
+        }
+        anchors.push_back({candidate.x, candidate.y});
+    }
+}
+
+void drawForestAndWetlands(Image& image, const Request& request,
+                           const Projection& projection,
+                           std::vector<uint8_t>& occupied) {
+    struct Candidate {
+        int64_t regionX = 0;
+        int64_t regionZ = 0;
+        double x = 0.0;
+        double y = 0.0;
+        uint32_t order = 0;
+        bool marsh = false;
+        bool swamp = false;
+        bool conifer = false;
+        PreviewCell cell;
+    };
+    const int64_t firstX = int64_t(std::floor(request.x0)) - 1;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + 1;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - 1;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 1;
+    std::vector<Candidate> candidates;
+    for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        const int64_t cz = canonicalSymbolZ(request, rz);
+        if (cz < 0) continue;
+        for (int64_t rx = firstX; rx < lastX; ++rx) {
+            const int64_t cx = canonicalSymbolX(request, rx);
+            if (cx < 0) continue;
+            const PreviewCell cell = request.cellAt(int(cx), int(cz));
+            const bool marsh = cell.hasFeature(FeatureMask::MARSH);
+            const bool swamp = cell.hasFeature(FeatureMask::SWAMP);
+            const bool forest =
+                cell.vegetation == int8_t(VegetationType::FOREST) ||
+                cell.vegetation == int8_t(VegetationType::RAINFOREST) ||
+                cell.hasFeature(FeatureMask::DENSE_FOREST) ||
+                cell.hasFeature(FeatureMask::MANGROVE);
+            if (!marsh && !swamp && !forest) continue;
+            if (cell.wet() && !marsh && !swamp) continue;
+            const uint32_t seed = request.featureSeed ^ 0x7ee5u;
+            const int count = 1 + int(hashUnit(cx, cz, seed) * 2.0);
+            for (int i = 0; i < count; ++i) {
+                const double jitterX =
+                    hashUnit(cx, cz, seed + uint32_t(i) * 2u + 1u) - 0.5;
+                const double jitterZ =
+                    hashUnit(cx, cz, seed + uint32_t(i) * 2u + 2u) - 0.5;
+                Candidate candidate;
+                candidate.regionX = cx;
+                candidate.regionZ = cz;
+                candidate.x =
+                    projection.screenX((double(cx) + 0.5 + jitterX * 0.62) *
+                                       WorldWrap::RegionSize);
+                candidate.y =
+                    projection.screenZ((double(cz) + 0.5 + jitterZ * 0.62) *
+                                       WorldWrap::RegionSize);
+                candidate.order = uint32_t(
+                    hashUnit(cx, cz, seed ^ (uint32_t(i) * 0x9e37u + 3u)) *
+                    4294967295.0);
+                candidate.marsh = marsh;
+                candidate.swamp = swamp;
+                candidate.conifer = cell.biome == int8_t(BiomeType::POLAR) ||
+                                    cell.biome == int8_t(BiomeType::TUNDRA) ||
+                                    cell.temperatureC < 5.0f ||
+                                    cell.height > 0.68f;
+                candidate.cell = cell;
+                candidates.push_back(candidate);
+            }
+        }
+    }
+    std::sort(candidates.begin(), candidates.end(),
+              [](const auto& a, const auto& b) {
+                  if (a.order != b.order) return a.order < b.order;
+                  if (a.regionX != b.regionX) return a.regionX < b.regionX;
+                  return a.regionZ < b.regionZ;
+              });
+    const double minimumDistance =
+        std::clamp(projection.regionScale() * 1.15, 4.5, 12.0);
+    std::vector<SymbolAnchor> anchors;
+    for (const auto& candidate : candidates) {
+        if (!farEnough(anchors, candidate.x, candidate.y, minimumDistance))
+            continue;
+        const double size = std::clamp(
+            projection.regionScale() * (candidate.swamp ? 1.15
+                                        : candidate.marsh
+                                            ? 0.95
+                                            : 1.0 + candidate.order % 7 * 0.06),
+            2.4, 14.0);
+        if (candidate.marsh) {
+            drawMarsh(image, occupied, candidate.x, candidate.y, size,
+                      candidate.cell);
+        } else if (candidate.swamp) {
+            drawSwamp(image, occupied, candidate.x, candidate.y, size,
+                      candidate.cell);
+        } else if (candidate.conifer) {
+            drawConifer(image, occupied, candidate.x, candidate.y, size,
+                        candidate.cell, true);
+        } else {
+            drawBroadleaf(image, occupied, candidate.x, candidate.y, size,
+                          candidate.cell, true);
+        }
+        anchors.push_back({candidate.x, candidate.y});
+    }
+}
+
+void drawLandmarkTrees(Image& image, const Request& request,
+                       const Projection& projection,
+                       std::vector<uint8_t>& occupied) {
+    if (!request.symbols) return;
+    for (const auto& mark : request.symbols->landmarkTrees) {
+        const double projectedRadius =
+            double(mark.radius) * projection.tileScale();
+        if (projectedRadius < 2.5) continue;
+        const double radius = std::clamp(projectedRadius, 2.5, 42.0);
+        const double x = projection.screenX(mark.x);
+        const double y = projection.screenZ(mark.z);
+        const PreviewCell cell =
+            symbolCell(request, int64_t(mark.x) / WorldWrap::RegionSize,
+                       int64_t(mark.z) / WorldWrap::RegionSize);
+        drawLandmarkTree(image, occupied, x, y, radius, cell);
+    }
+}
+
+void drawSymbols(Image& image, const Request& request,
+                 const Projection& projection) {
+    std::vector<uint8_t> occupied(size_t(image.width) * size_t(image.height),
+                                  0);
+    drawIceSheetEdges(image);
+    drawSeaIceCracks(image, request, projection);
+    drawRivers(image, request, projection, occupied);
+    drawVolcanoes(image, request, projection, occupied);
+    drawLandmarkTrees(image, request, projection, occupied);
+    drawPeaks(image, request, projection, occupied);
+    drawForestAndWetlands(image, request, projection, occupied);
 }
 
 Image rasterize(const Request& request) {
@@ -167,6 +918,7 @@ Image rasterize(const Request& request) {
     const size_t count = size_t(image.width) * size_t(image.height);
     image.rgba.assign(count * 4, 0);
     image.wet.assign(count, 0);
+    image.families.assign(count, 0);
 
     struct Accum {
         float r = 0;
@@ -318,6 +1070,7 @@ Image rasterize(const Request& request) {
                 centerX >= 0 && centerZ >= 0
                     ? request.cellAt(int(centerX), int(centerZ))
                     : PreviewCell{};
+            image.families[index] = uint8_t(classifySurface(centerCell));
 
             const float wetFraction = target.wet / target.weight;
             const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
@@ -410,75 +1163,81 @@ Image rasterize(const Request& request) {
         image.wet[i] = target.wet * 2.0f >= target.weight ? 1 : 0;
     }
 
-    if (!request.outline) return image;
-
-    // Narrow outline on the same sampled water/land boundary. Neighbour
-    // lookups cross the X seam when the footprint covers exactly one period,
-    // so a wrapped world has no false vertical line at the seam.
-    const bool seamX =
-        request.wrap.enabled() && std::abs(spanX - double(regionsX)) < 1e-6;
-    const bool seamZ =
-        request.wrap.wrapsZ() && std::abs(spanZ - double(regionsZ)) < 1e-6;
-    const auto neighbourWet = [&](int x, int z, bool& valid) -> bool {
-        if (x < 0) {
-            if (!seamX) {
-                valid = false;
-                return false;
-            }
-            x += image.width;
-        } else if (x >= image.width) {
-            if (!seamX) {
-                valid = false;
-                return false;
-            }
-            x -= image.width;
-        }
-        if (z < 0) {
-            if (!seamZ) {
-                valid = false;
-                return false;
-            }
-            z += image.height;
-        } else if (z >= image.height) {
-            if (!seamZ) {
-                valid = false;
-                return false;
-            }
-            z -= image.height;
-        }
-        valid = true;
-        return image.wet[size_t(z) * image.width + x] != 0;
-    };
-
-    for (int py = 0; py < image.height; ++py) {
-        for (int px = 0; px < image.width; ++px) {
-            const size_t index = size_t(py) * image.width + px;
-            if (image.rgba[index * 4 + 3] == 0) continue;
-            const bool wet = image.wet[index] != 0;
-            bool edge = false;
-            for (const auto [dx, dz] : {std::pair{1, 0}, std::pair{-1, 0},
-                                        std::pair{0, 1}, std::pair{0, -1}}) {
-                bool valid = false;
-                const bool neighbour = neighbourWet(px + dx, py + dz, valid);
-                if (valid && neighbour != wet) {
-                    edge = true;
-                    break;
+    if (request.outline) {
+        // Narrow outline on the same sampled water/land boundary. Neighbour
+        // lookups cross the X seam when the footprint covers exactly one
+        // period, so a wrapped world has no false vertical line at the seam.
+        const bool seamX =
+            request.wrap.enabled() && std::abs(spanX - double(regionsX)) < 1e-6;
+        const bool seamZ =
+            request.wrap.wrapsZ() && std::abs(spanZ - double(regionsZ)) < 1e-6;
+        const auto neighbourWet = [&](int x, int z, bool& valid) -> bool {
+            if (x < 0) {
+                if (!seamX) {
+                    valid = false;
+                    return false;
                 }
+                x += image.width;
+            } else if (x >= image.width) {
+                if (!seamX) {
+                    valid = false;
+                    return false;
+                }
+                x -= image.width;
             }
-            if (!edge) continue;
+            if (z < 0) {
+                if (!seamZ) {
+                    valid = false;
+                    return false;
+                }
+                z += image.height;
+            } else if (z >= image.height) {
+                if (!seamZ) {
+                    valid = false;
+                    return false;
+                }
+                z -= image.height;
+            }
+            valid = true;
+            return image.wet[size_t(z) * image.width + x] != 0;
+        };
 
-            const Color outline =
-                wet ? Color{14, 32, 54, 255} : Color{32, 46, 44, 255};
-            for (int channel = 0; channel < 3; ++channel) {
-                const int base = image.rgba[index * 4 + channel];
-                const int target = channel == 0   ? outline.r
-                                   : channel == 1 ? outline.g
-                                                  : outline.b;
-                image.rgba[index * 4 + channel] =
-                    uint8_t((base * 2 + target) / 3);
+        for (int py = 0; py < image.height; ++py) {
+            for (int px = 0; px < image.width; ++px) {
+                const size_t index = size_t(py) * image.width + px;
+                if (image.rgba[index * 4 + 3] == 0) continue;
+                const bool wet = image.wet[index] != 0;
+                bool edge = false;
+                for (const auto [dx, dz] :
+                     {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1},
+                      std::pair{0, -1}}) {
+                    bool valid = false;
+                    const bool neighbour =
+                        neighbourWet(px + dx, py + dz, valid);
+                    if (valid && neighbour != wet) {
+                        edge = true;
+                        break;
+                    }
+                }
+                if (!edge) continue;
+
+                const Color outline =
+                    wet ? Color{14, 32, 54, 255} : Color{32, 46, 44, 255};
+                for (int channel = 0; channel < 3; ++channel) {
+                    const int base = image.rgba[index * 4 + channel];
+                    const int target = channel == 0   ? outline.r
+                                       : channel == 1 ? outline.g
+                                                      : outline.b;
+                    image.rgba[index * 4 + channel] =
+                        uint8_t((base * 2 + target) / 3);
+                }
             }
         }
     }
+
+    if (request.drawSymbols)
+        drawSymbols(image, request,
+                    Projection(request, image.width, image.height));
     return image;
 }
 

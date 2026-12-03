@@ -193,6 +193,20 @@ class GeneratedHydrology {
 
     const std::vector<std::vector<RiverBed>>& riverBeds() const { return beds; }
 
+    // One carved span as published to the map preview. The coordinates keep
+    // the shortest unwrapped step between `from` and `to`; widths are the full
+    // wetted width in tiles.
+    struct RiverPreviewSegment {
+        int fromX = 0;
+        int fromZ = 0;
+        int toX = 0;
+        int toZ = 0;
+        float radius0 = 0.0f;
+        float radius1 = 0.0f;
+        uint32_t reach = 0;
+    };
+    std::vector<RiverPreviewSegment> previewRiverSegments() const;
+
     // Refinement bookkeeping for profiling and benchmarks. Each cache miss
     // runs a full survey (lake flood fill or ocean connectivity search), so a
     // miss that another thread is already computing is pure duplicated work.

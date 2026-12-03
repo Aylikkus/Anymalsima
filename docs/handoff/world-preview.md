@@ -13,7 +13,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 2 | Three-view navigation and menu layout | Complete | `preview_navigation_*` (6 cases) pass; see [Step 2 implementation](#step-2-implementation-2026-12-03). Device check outstanding. |
 | 3 | Live generation milestones | Complete | `preview_stage_*` (6 cases) pass; see [Step 3 implementation](#step-3-implementation-2026-12-03). Device check outstanding. |
 | 4 | Raster drawing and final coastline | Complete | `preview_raster_*` (6 cases) pass; see [Step 4 implementation](#step-4-implementation-2026-12-03). Device check outstanding. |
-| 5 | Atlas symbols and river visibility | Pending | — |
+| 5 | Atlas symbols and river visibility | Complete | `preview_rivers_*` and `preview_symbols_*` (4 cases) pass; see [Step 5 implementation](#step-5-implementation-2026-12-03). Device check outstanding. |
 | 6 | Wrapped regional map | Pending | — |
 | 7 | Fixed neighborhood and point selection | Pending | — |
 | 8 | Exact start in gameplay and saves | Pending | — |
@@ -362,6 +362,67 @@ while a raster is being uploaded. Confirm an idle menu performs no resampling
 or texture uploads (frame capture or Tracy), the overview has no vertical seam
 line, and the first regional/site view still draws correctly through the
 retained mesh path.
+
+## Step 5 implementation (2026-12-03)
+
+`src/game/world/preview/preview_symbols.*` names the world-anchored geometry;
+`preview_raster` projects and draws it on top of the surface pass. The new
+`rasterize` switch (`Request::drawSymbols`) is off for the synthetic raster
+cases and on for `WorldPreview`, so the existing tiled-assembly guarantees are
+unchanged.
+
+- Volcanoes use `landforms::volcanoOwnerForCell`, the same deterministic
+  centre, outer radius, rim and summit form that shapes terrain. The cone is
+  sorted before other marks by summit height, drawn as two shaded facets with a
+  caldera, and gains a snow cap from the region's generated climate.
+- Ridge maxima are sampled from the local 3 × 3 region heights. Candidates are
+  ranked by height plus local relief, then thinned by projected spacing so the
+  tallest peaks survive at every frame size. Each mark is an angled two-facet
+  peak with an optional snow cap.
+- Forests use deterministic per-region candidates thinned by projected
+  spacing. Cold/high forest draws conifer clusters and warm/rainforest draws
+  broadleaf clusters; marsh draws an open-water stroke with reeds, and swamp
+  draws a wetter understory with grouped crowns.
+- Sea ice gets deterministic open-water cracks when a region projects to at
+  least 3 × 3 pixels. Ice sheets keep their continuous pale fill and receive a
+  distinct blue-grey edge against the neighbouring surface.
+- Landmark trees (massive species such as the elder) have no billboards, so
+  `WorldPreview` places them with `placeTreeLandmarks` and gives them one
+  generic world-anchored silhouette. The mark is sized from the species' crown
+  radius and drawn identically for every landmark, as agreed for this step.
+- Final reaches are copied from `GeneratedHydrology::previewRiverSegments` and
+  stitched into continuous polylines across both seams. A reach's full width in
+  tiles projects as `width × pixelsPerRegion ÷ 128`. `preview_symbols` fades a
+  reach in from `0.35` pixels and treats it as solid from `1.25` pixels; below
+  the cutoff it is omitted. Confluences and delta distributaries stay separate
+  connected paths.
+- Every symbol checks its projected bounds against `image.wet` and an
+  occupancy grid shared by all earlier marks. A cone, peak or tree cluster that
+  would cover water or an accepted mark is skipped. Rivers populate the same
+  grid, so land marks do not cover a river mouth.
+
+### Step 5 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_rivers_project_and_fade_with_scale` | Records the 16-tile example: `0.75` px at 128 regions (visible subpixel stroke) and `0.046875` px at 2048 regions (omitted); a 4-tile reach at 128 regions is also omitted. A synthetic 768-pixel render shows the visible stroke and leaves the omitted land untouched. |
+| `game.world.preview_symbols_anchor_to_terrain_and_avoid_water` | A dry volcano mark lands on the generated owner centre through `volcanoOwnerForCell`; a volcano flag on a one-region strait is suppressed and the water pixels stay in the water palette. |
+| `game.world.preview_landmark_trees_share_a_large_generic_symbol` | Two massive-tree marks use the same silhouette; the larger crown covers more pixels, and a half-size frame keeps the same world anchor and projected centroid. |
+| `game.world.preview_wetlands_and_ice_draw_readable_marks` | Sea ice carries dark open-water cracks, marsh and swamp leave grouped marks, and a cold summit keeps a pale snow cap. |
+
+The synthetic cases use flat region cells; no generated world is needed. The
+generated shore case from step 4 still runs, so exact shoreline sampling and
+the new symbol pass are exercised together.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: Generate seed 90 at 512 × 512 and inspect region
+175, 273 (river mouth) and 239, 234 (volcano) at pocket, default and maximum
+frame sizes. Resize the menu and use Back to confirm symbols stay on the same
+world anchors; check a marsh/swamp pair, sea ice and an ice sheet together at
+native size; and confirm a narrow reach fades out at the recorded cutoff rather
+than turning into a false continuous line.
 
 ## 5. Add atlas symbols and scale-dependent rivers
 

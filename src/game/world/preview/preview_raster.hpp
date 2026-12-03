@@ -6,6 +6,7 @@
 
 #include "core/color.hpp"
 #include "world/preview/preview_stage.hpp"
+#include "world/preview/preview_symbols.hpp"
 #include "world/world_wrap.hpp"
 
 // CPU rasterizer for the world-creation map.
@@ -51,6 +52,14 @@ struct Request {
     // Narrow dark boundary between water and land.
     bool outline = true;
 
+    // Draw peaks, volcanoes, forests, wetlands, ice detail, massive-tree
+    // marks and scale-dependent rivers on top of the surface pass.
+    bool drawSymbols = false;
+    // Optional world-anchored geometry (final reach centrelines and landmark
+    // trees). Volcanoes are derived from cells and `featureSeed`.
+    const preview_symbols::Data* symbols = nullptr;
+    uint32_t featureSeed = 0;
+
     // Canonical region lookups (already wrapped/clamped by the rasterizer).
     std::function<PreviewCell(int, int)> cellAt;
     // Canonical terrain tile lookups. Optional; called only for the pixels
@@ -65,6 +74,8 @@ struct Image {
     std::vector<uint8_t> rgba;
     // Per-pixel water classification used for the outline and by tests.
     std::vector<uint8_t> wet;
+    // Dominant SurfaceFamily per pixel, for ice and symbol edges.
+    std::vector<uint8_t> families;
 
     bool empty() const { return width <= 0 || height <= 0 || rgba.empty(); }
 };
