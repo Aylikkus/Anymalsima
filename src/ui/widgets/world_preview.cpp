@@ -56,15 +56,19 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
         std::vector<ShaderProperty*> u1{&u_time, &u_zoom, &u_min_temp_c,
                                         &u_max_temp_c, &u_world_width};
 
-        std::array<float, 16> transform;
-        float tx = computedRect.x - offsetX + 0.5f * zoom;
-        float ty = computedRect.y - offsetY + 0.5f * zoom;
+        // Draw through the same projection hover and click use, so a region
+        // cell covers exactly the pixel range that selects it.
+        const PreviewTransform p = projection();
+        const float scale = float(p.pixelsPerUnit());
+        const float originX = float(p.originX());
+        const float originY = float(p.originZ());
 
+        std::array<float, 16> transform;
         bx::mtxIdentity(transform.data());
-        transform[0] = zoom;  // scale X
-        transform[5] = zoom;  // scale Y
-        transform[12] = tx;   // translate X
-        transform[13] = ty;   // translate Y
+        transform[0] = scale;     // scale X
+        transform[5] = scale;     // scale Y
+        transform[12] = originX;  // translate X
+        transform[13] = originY;  // translate Y
 
         if (!terrain_verts.empty())
             target.drawVertexBuffer(terrainMesh.get(), &preview_shader,
@@ -75,68 +79,43 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
         std::array<float, 16> transform_r;
 
         bx::mtxIdentity(transform_r.data());
-        transform_r[0] = zoom;  // scale X
-        transform_r[5] = zoom;  // scale Y
-        transform_r[12] = tx;   // translate X
-        transform_r[13] = ty;   // translate Y
+        transform_r[0] = scale;     // scale X
+        transform_r[5] = scale;     // scale Y
+        transform_r[12] = originX;  // translate X
+        transform_r[13] = originY;  // translate Y
         if (!river_verts.empty())
             target.drawVertexBuffer(riverMesh.get(), &river_shader,
                                     std::move(u2), false,
                                     std::move(transform_r));
     }
 
-    if (debugHighlight && hoveredRegion) {
-        float worldW = float(world->width);
+    const PreviewTransform p = projection();
+    const float worldW = world ? float(world->width) : 0.0f;
 
-        // determine visible repeats
-        float viewL = (offsetX - computedRect.x) / zoom;
-        float viewR = viewL + computedRect.width / zoom;
+    if (debugHighlight && hoveredRegion) {
+        // Draw the hovered cell for every visible copy of the wrapped map.
+        float viewL = float((computedRect.x - p.originX()) / p.pixelsPerUnit());
+        float viewR = viewL + computedRect.width / float(p.pixelsPerUnit());
 
         int repeatMin = int(std::floor(viewL / worldW)) - 1;
         int repeatMax = int(std::floor(viewR / worldW)) + 1;
 
-        for (int k = repeatMin; k <= repeatMax; ++k) {
-            float offsetXWorld = k * worldW;
-
-            float sx =
-                computedRect.x + (hoveredX + offsetXWorld) * zoom - offsetX;
-            float sy = computedRect.y + hoveredY * zoom - offsetY;
-
-            Rect r;
-            r.x = sx;
-            r.y = sy;
-            r.width = zoom;
-            r.height = zoom;
-
-            target.drawRect(r, {255, 0, 0, 80});
-        }
+        for (int k = repeatMin; k <= repeatMax; ++k)
+            target.drawRect(p.toScreenRect(hoveredX + k * worldW, hoveredY),
+                            {255, 0, 0, 80});
     }
 
     if (debugHighlight && selectedRegion) {
-        float worldW = float(world->width);
-
-        // determine visible repeats
-        float viewL = (offsetX - computedRect.x) / zoom;
-        float viewR = viewL + computedRect.width / zoom;
+        // Draw the selected cell for every visible copy of the wrapped map.
+        float viewL = float((computedRect.x - p.originX()) / p.pixelsPerUnit());
+        float viewR = viewL + computedRect.width / float(p.pixelsPerUnit());
 
         int repeatMin = int(std::floor(viewL / worldW)) - 1;
         int repeatMax = int(std::floor(viewR / worldW)) + 1;
 
-        for (int k = repeatMin; k <= repeatMax; ++k) {
-            float offsetXWorld = k * worldW;
-
-            float sx =
-                computedRect.x + (selectedX + offsetXWorld) * zoom - offsetX;
-            float sy = computedRect.y + selectedY * zoom - offsetY;
-
-            Rect r;
-            r.x = sx;
-            r.y = sy;
-            r.width = zoom;
-            r.height = zoom;
-
-            target.drawRect(r, {0, 255, 0, 80});
-        }
+        for (int k = repeatMin; k <= repeatMax; ++k)
+            target.drawRect(p.toScreenRect(selectedX + k * worldW, selectedY),
+                            {0, 255, 0, 80});
     }
 
     target.popClip();
@@ -145,15 +124,23 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
 bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
     if (!enabled || !visible) return false;
 
+    const PreviewTransform p = projection();
+
     if (e.type == InputEvent::MouseClick && e.pressed) {
-        if (!contains(e.x, e.y)) return false;
+        if (!p.contains(e.x, e.y)) return false;
 
         if (e.button == InputEvent::MouseButton::LEFT_BUTTON) {
-            if (hoveredRegion && selectedRegion != hoveredRegion) {
-                selectedRegion = hoveredRegion;
-                selectedX = hoveredX;
-                selectedY = hoveredY;
-                onRegionSelected.emit(*selectedRegion);
+            // Select the region under the click itself, not a stale hover
+            // position from before the pointer moved.
+            if (auto region = screenToRegion(e.x, e.y)) {
+                const Region& current =
+                    world->regions[region->y * world->width + region->x];
+                if (&current != selectedRegion) {
+                    selectedRegion = &current;
+                    selectedX = region->x;
+                    selectedY = region->y;
+                    onRegionSelected.emit(current);
+                }
             }
             dragging = true;
             lastMouseX = e.x;
@@ -181,7 +168,7 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
         cacheDirty = true;
         return true;
     }
-    if (e.type == InputEvent::MouseWheel && contains(e.x, e.y)) {
+    if (e.type == InputEvent::MouseWheel && p.contains(e.x, e.y)) {
         float oldZoom = zoom;
 
         zoom += e.delta * 0.5f;
@@ -200,22 +187,15 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
         return true;
     }
 
-    if (e.type == InputEvent::MouseMove && contains(e.x, e.y)) {
+    if (e.type == InputEvent::MouseMove && p.contains(e.x, e.y)) {
         if (!world) return false;
-        wp = screenToWorld(e.x, e.y);
+        if (auto region = screenToRegion(e.x, e.y)) {
+            if (region->x != hoveredX || region->y != hoveredY) {
+                hoveredX = region->x;
+                hoveredY = region->y;
 
-        int gx = (int)std::floor(wp.x);
-        int gy = (int)std::floor(wp.y);
-
-        gx %= world->width;
-        if (gx < 0) gx += world->width;
-
-        if (gy >= 0 && gy < world->height) {
-            if (gx != hoveredX || gy != hoveredY) {
-                hoveredX = gx;
-                hoveredY = gy;
-
-                hoveredRegion = &world->regions[gy * world->width + gx];
+                hoveredRegion =
+                    &world->regions[region->y * world->width + region->x];
 
                 onRegionHovered.emit(*hoveredRegion);
             }
@@ -239,14 +219,17 @@ void WorldPreview::wrapOffset() {
 void WorldPreview::buildCache(RenderTarget& target) {
     if (!world || world->previewWater.size() != world->regions.size()) return;
 
-    const float scale = zoom;
+    const PreviewTransform p = projection();
+    const float scale = float(p.pixelsPerUnit());
 
     terrain_verts.resize(0);
     terrain_indices.resize(0);
 
     const float margin = 2.0f;
-    const float viewL = (offsetX - computedRect.x) / scale - margin;
-    const float viewT = (offsetY - computedRect.y) / scale - margin;
+    const float viewL =
+        float((computedRect.x - p.originX()) / p.pixelsPerUnit()) - margin;
+    const float viewT =
+        float((computedRect.y - p.originZ()) / p.pixelsPerUnit()) - margin;
     const float viewR = viewL + computedRect.width / scale + margin * 2.0f;
     const float viewB = viewT + computedRect.height / scale + margin * 2.0f;
 
@@ -490,17 +473,22 @@ WorldPreview::WorldPreview(const UIContext& context) {
     river_indices.reserve(500);
 }
 
-Vec2 WorldPreview::screenToWorld(int mx, int my) const {
-    float x = (mx - computedRect.x + offsetX) / zoom;
-    float y = (my - computedRect.y + offsetY) / zoom;
+PreviewTransform WorldPreview::projection() const {
+    if (!world) return PreviewTransform::centered(computedRect, 0, 0, 0, 0, 0);
 
-    float worldW = float(world->width);
+    // offsetX/offsetY are the scrolled pixel offsets. The equivalent unwrapped
+    // centre keeps regional navigation continuous across the X seam.
+    const double centerX =
+        (double(offsetX) + double(computedRect.width) * 0.5) / zoom;
+    const double centerZ =
+        (double(offsetY) + double(computedRect.height) * 0.5) / zoom;
+    return PreviewTransform::centered(computedRect, centerX, centerZ, zoom,
+                                      world->width, world->height);
+}
 
-    // wrap X into [0, worldW)
-    x = std::fmod(x, worldW);
-    if (x < 0) x += worldW;
-
-    return {x, y};
+std::optional<Vec2i> WorldPreview::screenToRegion(int mx, int my) const {
+    if (!world) return std::nullopt;
+    return projection().canonicalRegionAt(float(mx), float(my), world->wrap());
 }
 
 std::optional<const Region*> WorldPreview::getSelectedRegion() {

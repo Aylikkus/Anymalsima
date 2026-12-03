@@ -346,6 +346,22 @@ SMOKE_CAMERA="5857 6484 1.5708 -0.5 1000 0" SMOKE_TERRAIN=2 SMOKE_FOREST=elder \
   SMOKE_RADIUS=4 build/tests/lod_render_smoke /tmp/shade 3000 lights
 ```
 
+## World-creation preview baseline
+
+`preview_baseline` generates a complete world through the production CPU path
+and reports elapsed time, peak resident memory, representative sites and an
+optional region-atlas PPM. It uses the synthetic test asset definitions, so it
+does not need a device or runtime assets.
+
+```bash
+cmake --build build --target preview_baseline --parallel 4
+./build/tests/preview_baseline 90 512 512 build/preview-baseline/seed90-512.ppm
+```
+
+The [world preview handoff](../docs/handoff/world-preview.md#step-1-baseline-2026-12-03)
+records the current seed, dimensions and measurements. Manual tool; no CTest
+threshold.
+
 ## Camera priority and streaming
 
 Gameplay updates both schedulers' focus from the current camera position every

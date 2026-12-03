@@ -110,6 +110,7 @@ add_executable(world_logic_tests
     unit/game/world/world_editor_tests.cpp
     unit/game/world/world_tests.cpp
     unit/game/world/world_wrap_tests.cpp
+    unit/game/world/preview_transform_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -417,6 +418,16 @@ foreach(case IN LISTS world_cases)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world" TIMEOUT 15)
+endforeach()
+# Preview projection shared by drawing, hover and click
+# (docs/handoff/world-preview.md, step 1).
+foreach(case preview_transform_fit_roundtrip
+             preview_transform_high_dpi_matches_logical
+             preview_transform_canonical_axes
+             preview_transform_regional_center_stays_unwrapped)
+    add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.world.${case} PROPERTIES
+        LABELS "unit;gameplay;world;preview" TIMEOUT 10)
 endforeach()
 # These probes generate natural worlds and refine their water footprints.
 set_tests_properties(game.world.coral_natural_seed_probe
@@ -755,6 +766,12 @@ target_include_directories(lod_render_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/
 add_executable(terrain_heightmap EXCLUDE_FROM_ALL benchmarks/terrain_heightmap.cpp)
 target_link_libraries(terrain_heightmap PRIVATE world_logic_cpu)
 target_include_directories(terrain_heightmap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+
+# Dev tool: reproducible generation baseline and representative sites for the
+# world-creation preview (docs/handoff/world-preview.md, step 1).
+add_executable(preview_baseline EXCLUDE_FROM_ALL benchmarks/preview_baseline.cpp)
+target_link_libraries(preview_baseline PRIVATE world_logic_cpu)
+target_include_directories(preview_baseline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
 foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
              wrap_chunks_tiles_ray_editor wrap_sunlight_crosses_seam

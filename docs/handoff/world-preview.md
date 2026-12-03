@@ -9,7 +9,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | Step | Deliverable | State | Evidence |
 | --- | --- | --- | --- |
 | 0 | Interaction, art direction, generator and reference review | Complete | Decisions and source findings below |
-| 1 | Reproducible baseline and preview coordinates | Pending | — |
+| 1 | Reproducible baseline and preview coordinates | Complete | Seed 90, 512×512, generator 53: 86.1 s, 1.44 GiB peak; sites and atlas in [Step 1 baseline](#step-1-baseline-2026-12-03). `preview_transform_*` (4 cases) pass. |
 | 2 | Three-view navigation and menu layout | Pending | — |
 | 3 | Live generation milestones | Pending | — |
 | 4 | Raster drawing and final coastline | Pending | — |
@@ -41,6 +41,126 @@ The fixed neighborhood and unrestricted choice of terrain are agreed. **4 × 4 r
 - Implement/test a CPU transform shared by drawing, hover and click. Fit the overview with `min(availableWidth / worldWidth, availableHeight / worldHeight)` after subtracting margins, then center the resulting rectangle. Treat its right and bottom edges as exclusive. Inverse-project a pointer through the actual draw rectangle to a tile column, using floor before canonicalizing. Regional navigation keeps an unwrapped center. Lookups and stored positions use `world.wrap()`.
 
 **Verify.** Round-trip tile centers, corner pixels and a point just outside each margin on square, wide and tall worlds. Check a translated panel and a high-DPI window. For both axes test negative positions, one full period and a diagonal seam crossing. Assert a margin click has no target.
+
+## Step 1 baseline (2026-12-03)
+
+### Reproducible world
+
+Recorded with `tests/benchmarks/preview_baseline.cpp`:
+
+```bash
+cmake --build build --target preview_baseline --parallel 4
+./build/tests/preview_baseline 90 512 512 build/preview-baseline/seed90-512.ppm
+```
+
+| Quantity | Value |
+| --- | --- |
+| Master seed | `90` (`WorldGenSettings::fromSeed`) |
+| Derived seeds | height `-431370554`, humidity `-118505135`, temperature `1333512713`, features `363981782` |
+| Dimensions | 512 × 512 regions, 65,536 × 65,536 tiles |
+| Generator | `WorldMeta::GeneratorVersion` 53 (`DepressionTerrainVersion`) |
+| Starting day | `save_catalog::NewWorldStartDay` = 8/24 = 0.3333 day |
+| Machine | AMD Ryzen 7 3700X (8 cores/16 threads), 27 GiB RAM, Fedora 44, Linux 7.2.10 |
+| Build | `RelWithDebInfo`, clang 22.1.8, 12 generation workers |
+| Full generation | 86.12 s wall time |
+| Peak resident memory | 1,440,136 KiB (process `VmHWM`); `/usr/bin/time -v` reports 1,438,836 KiB |
+| Generate to first usable map | 86.12 s. `WorldGenTask` currently publishes only the finished `World`, so there is no earlier map until step 3. |
+| Atlas capture | `build/preview-baseline/seed90-512.ppm` (and `.png`) |
+
+The benchmark uses `tests/support/test_assets.hpp` rather than runtime
+definitions. Its synthetic blocks and sedimentary/aquifer-bearing rocks run the
+same CPU generation path (height, climate, rivers, features, hydrology) without
+a device. Foliage and shipped-art comparisons still need the app or a real save.
+
+Peak memory is not monotonic in map area on this build. The same seed and asset
+fixture measured 15.0–15.7 s and 1.50–1.54 GiB at 128 × 128, then 54.7 s and
+0.49 GiB at 256 × 256. The 128 × 128 case appears to hit a temporary hydrology
+allocation path that the larger run does not. Keep it as a lead for the step 9
+temporary-array audit rather than assuming a fixed bytes-per-region figure.
+
+### Distinct preview quantities
+
+Recorded before the step 2 layout change:
+
+| Quantity | Current value |
+| --- | --- |
+| World regions | 512 × 512 |
+| Tiles per region | 128 × 128 (`WorldWrap::RegionSize`) |
+| Preview widget | Full root anchor, 1280 × 720 logical pixels at 1× UI scale (the current settings and info panels draw over it) |
+| Drawable pixels | 1280 × 720 (default `Platform` window, no high-DPI scale) |
+| Overview sampling | The widget's current stride table selects one sample per 7 region columns at zoom 1, about 74 × 74 samples |
+
+These are deliberately separate numbers: panel size, drawable pixels, region
+count, terrain tiles and sampling density must not be conflated in the rework.
+
+The current selection is region-only. `WorldPreview::getSelectedRegion` returns
+a `Region`, `CreateWorldState` copies its `coord` into `WorldMeta::startRegion`,
+and both `prepareWorldEntry` and the initial gameplay camera add half a region
+(`RegionSize / 2`) to that coordinate. Step 8 replaces this with the exact
+canonical tile without changing legacy region-only saves.
+
+### Representative sites
+
+Chosen near the map centre where possible so later captures can reuse one
+recognizable area. Tile positions are the centre of the region.
+
+| Feature | Region | Tile centre | Detail |
+| --- | --- | --- | --- |
+| Coast with river mouth | 175, 273 | 22464, 35008 | delta mouth |
+| Dry depression | 255, 255 | 32704, 32704 | dry basin, no salt pan |
+| Swamp | 252, 238 | 32320, 30528 | wet core of a wetland province |
+| Marsh | 252, 239 | 32320, 30656 | adjacent fringe of the same province |
+| Polar site | 154, 482 | 19776, 61760 | −40 °C, ice grave |
+| Volcano | 239, 234 | 30656, 30016 | exposed cone and vent |
+| Sea ice | 287, 46 | 36800, 5952 | northern shelf |
+
+The atlas at `build/preview-baseline/seed90-512.png` marks water, land relief,
+rivers, wetlands, sea ice and volcanoes per region. It is a diagnostic image,
+not shipped art. 24 × 24 and 64 × 64 worlds were used for fast seed and feature
+selection before the 512 run. Rare-feature control worlds and recorded fixtures
+remain the ones in [Terrain fixtures and field observations](world-generation-v1.md);
+world-seam behavior is covered by the existing `wrap_*` generation tests and by
+the transform's canonical-axis cases.
+
+### One CPU projection
+
+`src/game/world/preview/preview_transform.hpp` now owns the projection used by
+drawing, hover and click:
+
+- `fitWorld(panel, margin, mapWidth, mapHeight)` subtracts the margin on every
+  side, uses `min(availableWidth / mapWidth, availableHeight / mapHeight)`, and
+  centres the resulting rectangle inside the panel.
+- `centered(panel, centreX, centreZ, pixelsPerUnit, …)` keeps an unwrapped
+  centre so regional navigation can cross either seam.
+- `unitAt` inverse-projects through the actual draw rectangle and floors the
+  result. Right and bottom edges are exclusive, so a margin click has no
+  target.
+- `canonicalRegionAt` and `canonicalTileAt` wrap with `WorldWrap` for lookup and
+  storage. A zero-period axis stays bounded and rejects an outside column.
+
+`WorldPreview` builds the projection from its current scroll and zoom each
+frame and uses it for the terrain/river matrix, hover, click, debug highlights
+and cache culling. The old drawing path added half a region to the translation
+while hover floored the unshifted coordinate; both now use the same origin, so
+a drawn cell covers exactly the pixels that select it. The existing widget
+still normalizes its scroll offset each frame; step 2 replaces that navigation
+with the transform's unwrapped regional centre.
+
+### Verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_transform_fit_roundtrip` | Square, wide and tall worlds; tile-centre round trips; corner pixels; exclusive right/bottom edges; margin clicks; translated panels; high-DPI drawables |
+| `game.world.preview_transform_high_dpi_matches_logical` | A 2× drawable preserves the same normalized mapping |
+| `game.world.preview_transform_canonical_axes` | Negative columns, one full period, diagonal seam crossing, and a legacy bounded-Z world |
+| `game.world.preview_transform_regional_center_stays_unwrapped` | Regional centre, one-period translation, panel clipping and floored selection |
+
+**Outstanding device check:** the agent environment has no display or GPU, so
+the menu itself was not captured. Manual check: launch the app, Generate, then
+compare the hover/selection highlight with the coast around region 175, 273 at
+1× and high DPI. The CPU cases above cover the coordinate contract.
 
 ## 2. Give the preview its own viewport and navigation state
 
