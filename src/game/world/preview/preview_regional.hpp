@@ -204,6 +204,7 @@ class Streamer {
     View lastView_{};
     bool hasView_ = false;
     uint64_t planRevision_ = 0;
+    uint64_t planStartNanos_ = 0;
     uint64_t sourceEpoch_ = 0;
 
     std::unordered_map<TileId, Entry, TileIdHash> cache_;

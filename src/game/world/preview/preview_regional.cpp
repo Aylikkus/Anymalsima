@@ -4,6 +4,8 @@
 #include <cmath>
 #include <utility>
 
+#include "core/measurement.hpp"
+
 namespace preview_regional {
 namespace {
 
@@ -125,6 +127,11 @@ void Streamer::workerLoop() {
         preview_raster::Image image;
         bool built = false;
         if (builder) {
+            anym::measure::ScopedPhase buildPhase(
+                placement.prefetch ? "Regional/prefetch tile build"
+                                   : "Regional/visible tile build",
+                size_t(std::max(placement.pixelWidth, 0)) *
+                    size_t(std::max(placement.pixelHeight, 0)));
             try {
                 built =
                     builder(BuildRequest{placement, samplesPerRegion}, image);
@@ -146,6 +153,7 @@ void Streamer::workerLoop() {
             }
             if (insertLocked(placement.id, std::move(image))) {
                 ++stats_.builtTiles;
+                anym::measure::count("regional tiles built");
                 if (placement.prefetch)
                     ++stats_.prefetchBuilt;
                 else
@@ -253,6 +261,7 @@ bool Streamer::requestView(const View& view) {
     }
 
     plan_ = std::move(plan);
+    planStartNanos_ = anym::measure::nowNanos();
     ++planRevision_;
     wake_.notify_all();
     return true;
@@ -377,6 +386,7 @@ int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
                     ++stats_.prefetchBuilt;
                 else
                     ++stats_.visibleBuilt;
+                anym::measure::count("regional tiles built");
                 ++built;
             }
         }
@@ -402,6 +412,16 @@ bool Streamer::insertLocked(const TileId& id, preview_raster::Image&& image) {
     cache_.emplace(id, std::move(entry));
     evictLocked();
     stats_.highWaterBytes = std::max(stats_.highWaterBytes, cacheBytes_);
+    anym::measure::noteScalar("regional cache bytes", double(cacheBytes_));
+    anym::measure::noteScalar("regional cache high water",
+                              double(stats_.highWaterBytes));
+    if (visibleIds_.count(id)) {
+        const double latencyMs =
+            double(anym::measure::nowNanos() - planStartNanos_) / 1e6;
+        anym::measure::noteScalar("regional visible tile latency ms",
+                                  latencyMs);
+        anym::measure::count("regional visible tiles ready");
+    }
     return true;
 }
 
@@ -440,6 +460,7 @@ std::shared_ptr<const preview_raster::Image> Streamer::tile(const TileId& id,
     if (it == cache_.end()) return {};
     it->second.lastUse = ++useClock_;
     ++stats_.cacheHits;
+    anym::measure::count("regional cache hits");
     if (serial) *serial = it->second.serial;
     return it->second.image;
 }

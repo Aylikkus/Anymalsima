@@ -1,8 +1,11 @@
 #pragma once
+#include <chrono>
 #include <future>
+#include <memory>
 
 #include "composite/dropdown.hpp"
 #include "composite/text_button.hpp"
+#include "core/measurement.hpp"
 #include "game.hpp"
 #include "game_state.hpp"
 #include "main_menu_state.hpp"
@@ -52,6 +55,9 @@ class CreateWorldState : public IGameState {
     WorldGenTask world_gen;
 
     bool generating = false;
+    std::shared_ptr<anym::measure::Trace> runTrace;
+    bool firstReliefMarked = false;
+    std::chrono::steady_clock::time_point chooseStart{};
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
 

@@ -215,6 +215,12 @@ bool buildSiteImage(const RegionalInput& input,
 
 }  // namespace
 
+void WorldPreview::setRunTrace(std::shared_ptr<anym::measure::Trace> trace) {
+    runTrace = std::move(trace);
+    firstRegionalFrameMarked = false;
+    firstSiteFrameMarked = false;
+}
+
 void WorldPreview::setWorld(const World* w) {
     resetRegional();
     resetSite();
@@ -239,6 +245,8 @@ void WorldPreview::setWorld(const World* w) {
 
 void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
     if (next && (!next->hasCells() && !next->isWaterFrame())) return;
+    if (next)
+        anym::measure::noteScalar("stage UI bytes", double(next->byteSize()));
     resetRegional();
     resetSite();
     world = nullptr;
@@ -311,6 +319,7 @@ bool WorldPreview::back() {
 void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
     if (!visible || !enabled) return;
     if (!world && !stage) return;
+    anym::measure::ScopedPhase drawPhase("Preview/presentation");
 
     navigation.setViewport(computedRect, context.scale());
     target.drawRect(computedRect, background);
@@ -385,6 +394,17 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
             hoveredRegion = nullptr;
             hoveredX = -1;
             hoveredY = -1;
+        }
+        if (runTrace) {
+            if (action == PreviewAction::EnteredRegional) {
+                firstRegionalFrameMarked = false;
+                runTrace->mark("regional drill-down accepted");
+            } else if (action == PreviewAction::EnteredSite) {
+                firstSiteFrameMarked = false;
+                runTrace->mark("site drill-down accepted");
+            } else if (action == PreviewAction::Panned) {
+                runTrace->mark("regional pan input");
+            }
         }
         updateHover(e.x, e.y);
         onSelectionChanged.emit();
@@ -694,6 +714,7 @@ void WorldPreview::buildRegionalTextures(const UIContext& context) {
 
 void WorldPreview::drawRegional(RenderTarget& target,
                                 const UIContext& context) {
+    anym::measure::ScopedPhase phase("Regional/draw");
     ensureRegional(context);
     ensureRegionalBase(context);
     buildRegionalTextures(context);
@@ -714,16 +735,22 @@ void WorldPreview::drawRegional(RenderTarget& target,
     }
 
     const preview_regional::Plan& plan = regional.plan();
+    bool drewVisibleTile = false;
     for (const auto& placement : plan.visible) {
         const auto it = regionalTextures.find(placement.id);
         if (it == regionalTextures.end() || !bgfx::isValid(it->second.handle))
             continue;
+        drewVisibleTile = true;
         const Rect rect = region.toScreenRect(
             placement.regionX, placement.regionZ, double(placement.regionsW),
             double(placement.regionsH));
         target.drawTexture(
             rect, {0, 0, float(it->second.size.x), float(it->second.size.y)},
             it->second.handle, it->second.size);
+    }
+    if (runTrace && drewVisibleTile && !firstRegionalFrameMarked) {
+        firstRegionalFrameMarked = true;
+        runTrace->mark("first regional frame");
     }
 
     if (debugHighlight && hoveredRegion) {
@@ -954,6 +981,7 @@ void WorldPreview::buildSiteTexture(const UIContext& context) {
 }
 
 void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
+    anym::measure::ScopedPhase phase("Site/draw");
     ensureSite(context);
     buildSiteTexture(context);
 
@@ -965,6 +993,10 @@ void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
         target.drawTexture(
             map, {0, 0, float(siteTextureSize.x), float(siteTextureSize.y)},
             siteTexture, siteTextureSize);
+        if (runTrace && !firstSiteFrameMarked) {
+            firstSiteFrameMarked = true;
+            runTrace->mark("first site frame");
+        }
     }
 
     if (debugHighlight) {
@@ -1017,6 +1049,7 @@ const preview_symbols::Data* WorldPreview::worldSymbols(
     if (!world) return nullptr;
     if (symbolSourceId == rasterSourceId) return symbolData.get();
     if (!context.assets) return nullptr;
+    anym::measure::ScopedPhase symbolsPhase("Preview atlas/world symbols");
     symbolSourceId = rasterSourceId;
 
     auto data = std::make_shared<preview_symbols::Data>();
@@ -1027,10 +1060,13 @@ const preview_symbols::Data* WorldPreview::worldSymbols(
     // world-anchored silhouette sized from the species' ground footprint.
     landmarkSites.reset();
     if (treeTable && !treeTable->empty() && world->hydrology) {
+        anym::measure::ScopedPhase landmarkPhase(
+            "Preview atlas/landmark placement");
         auto sites =
             placeTreeLandmarks(*treeTable, *world, treeGenerationSeed(*world));
         landmarkSites =
             std::make_shared<const std::vector<TreeLandmark>>(std::move(sites));
+        anym::measure::count("preview landmark trees", landmarkSites->size());
         for (const auto& site : *landmarkSites) {
             const TreeSpeciesRule* rule = treeTable->find(site.species);
             if (!rule) continue;
@@ -1040,7 +1076,9 @@ const preview_symbols::Data* WorldPreview::worldSymbols(
     }
 
     if (world->hydrology) {
+        anym::measure::ScopedPhase stitchPhase("Preview atlas/river stitching");
         const auto spans = world->hydrology->previewRiverSegments();
+        anym::measure::count("preview river spans", spans.size());
         std::vector<preview_symbols::RiverSegmentInput> segments;
         segments.reserve(spans.size());
         for (const auto& span : spans)
@@ -1048,6 +1086,7 @@ const preview_symbols::Data* WorldPreview::worldSymbols(
                                 span.radius0, span.radius1, span.reach});
         data->rivers =
             preview_symbols::stitchRiverPaths(segments, world->wrap());
+        anym::measure::count("preview river paths", data->rivers.size());
     }
 
     symbolData = std::move(data);
@@ -1060,6 +1099,8 @@ bool WorldPreview::buildRaster(int width, int height,
     const int regionsX = mapWidth();
     const int regionsZ = mapHeight();
     if (regionsX <= 0 || regionsZ <= 0) return false;
+    anym::measure::ScopedPhase buildPhase("Preview atlas/build",
+                                          size_t(width) * size_t(height));
 
     preview_raster::Request request;
     request.regionsX = regionsX;
@@ -1151,13 +1192,25 @@ bool WorldPreview::buildRaster(int width, int height,
         }
     }
 
-    preview_raster::Image image = preview_raster::rasterize(request);
+    preview_raster::Image image;
+    {
+        anym::measure::ScopedPhase rasterPhase("Preview atlas/rasterize",
+                                               size_t(width) * height);
+        image = preview_raster::rasterize(request);
+    }
+    if (runTrace)
+        runTrace->mark(world ? "final atlas raster finished"
+                             : "stage atlas raster finished");
     rasterBuiltSource = rasterSourceId;
     rasterWidth = width;
     rasterHeight = height;
     rasterBuilt = true;
     rasterImage = std::move(image);
     if (rasterImage.empty()) return false;
+    anym::measure::noteScalar(
+        "atlas raster bytes",
+        double(rasterImage.rgba.capacity() + rasterImage.wet.capacity() +
+               rasterImage.families.capacity()));
 
     if (!bgfx::isValid(rasterTexture) ||
         rasterTextureSize.x != uint32_t(width) ||
@@ -1175,6 +1228,10 @@ bool WorldPreview::buildRaster(int width, int height,
     bgfx::updateTexture2D(rasterTexture, 0, 0, 0, 0, uint16_t(width),
                           uint16_t(height),
                           bgfx::copy(rasterImage.rgba.data(), byteCount));
+    if (runTrace)
+        runTrace->mark(world ? "final atlas uploaded" : "stage atlas uploaded");
+    anym::measure::count("atlas uploads");
+    anym::measure::noteScalar("atlas upload bytes", byteCount);
     return true;
 }
 

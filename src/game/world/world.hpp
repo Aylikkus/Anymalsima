@@ -159,6 +159,16 @@ class World {
     float min_temp_c = -40.0f;
     float max_temp_c = 50.0f;
 
+    // Approximate resident bytes of the long-lived arrays owned directly by
+    // this world. Hydrology is a separate owner (`memoryUsage()` there).
+    struct MemoryUsage {
+        uint64_t regions = 0;
+        uint64_t previewWater = 0;
+        uint64_t rivers = 0;
+        uint64_t total() const { return regions + previewWater + rivers; }
+    };
+    MemoryUsage memoryUsage() const;
+
    private:
     int64_t makeKey(int x, int y);
 };

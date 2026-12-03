@@ -226,6 +226,27 @@ class GeneratedHydrology {
     };
     FootprintStats footprintStats() const;
 
+    // Approximate resident bytes of the long-lived hydrology arrays and
+    // indexes. `scratch` is populated for transient survey structures.
+    struct MemoryUsage {
+        uint64_t ground = 0;
+        uint64_t regions = 0;
+        uint64_t basins = 0;
+        uint64_t beds = 0;
+        uint64_t reaches = 0;
+        uint64_t spans = 0;
+        uint64_t deltas = 0;
+        uint64_t indexes = 0;
+        uint64_t lakeInflows = 0;
+        uint64_t preparedLakes = 0;
+        uint64_t cache = 0;
+        uint64_t total() const {
+            return ground + regions + basins + beds + reaches + spans + deltas +
+                   indexes + lakeInflows + preparedLakes + cache;
+        }
+    };
+    MemoryUsage memoryUsage() const;
+
    private:
     static constexpr int Side = WorldWrap::RegionSize;
     static constexpr int Area = Side * Side;

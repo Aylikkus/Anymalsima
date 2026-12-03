@@ -5,6 +5,7 @@
 #include <numeric>
 #include <unordered_set>
 
+#include "core/measurement.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
@@ -835,189 +836,210 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
     std::unordered_map<int, GroundSamples> terrainCache;
     GroundSamples* active = nullptr;
     int lastRegion = -1;
-    for (size_t route : order) {
-        if (cancelled && cancelled()) return false;
-        const auto& candidate = beds[route];
-        if (candidate.size() < 2) continue;
-        const auto start = candidate.front().tile;
-        if (const auto channel = riverAt(start.x, start.y);
-            channel && channel->distance <= channel->radius)
-            continue;
-
-        // Path order is part of the saved generation inputs. Longer paths
-        // establish the downstream profile first, with saved order as a tie.
-        Reach reach{
-            uint32_t(route + 1), {}, RiverEnd::ClosedBasin, start, 0, {}};
-        std::vector<Station> profile;
-        const auto startLakeOutlet = [&](WaterSurface lake, Vec2i tile,
-                                         int ground, float radius) {
-            profile.clear();
-            if (lakeOutlets.contains(lake.body)) return false;
-            reach = {nextOutlet++, {}, RiverEnd::ClosedBasin, tile, 0, {}};
-            reach.lakeSource = LakeOutlet{lake.body, tile};
-            profile.push_back({tile, ground, lake.surfaceY, 1, radius});
-            return true;
-        };
-        bool ended = false;
-        for (size_t i = 1; i < candidate.size() && !ended; ++i) {
-            const auto a = candidate[i - 1].tile, b = candidate[i].tile;
-            const int dx = WorldWrap::delta(b.x, a.x, period),
-                      dz = WorldWrap::delta(b.y, a.y, height * Side);
-            const int steps = std::max(std::abs(dx), std::abs(dz));
-            // Saved preview routes use adjacent region centers (with short
-            // fractional steps at mouths). Bound malformed route segments.
-            if (steps == 0) continue;
-            if (steps > 2 * Side) break;
-            const float from = discharge(candidate[i - 1].strength);
-            const float to = discharge(candidate[i].strength);
-            const auto previousPoint = i >= 2 ? candidate[i - 2].tile : a;
-            const auto nextPoint =
-                i + 1 < candidate.size() ? candidate[i + 1].tile : b;
-            const double tangentX0 =
-                i >= 2
-                    ? .5 * (dx - WorldWrap::delta(previousPoint.x, a.x, period))
-                    : dx;
-            const double tangentZ0 =
-                i >= 2 ? .5 * (dz - WorldWrap::delta(previousPoint.y, a.y,
-                                                     height * Side))
-                       : dz;
-            const double tangentX1 =
-                i + 1 < candidate.size()
-                    ? .5 * (dx + WorldWrap::delta(nextPoint.x, b.x, period))
-                    : dx;
-            const double tangentZ1 =
-                i + 1 < candidate.size()
-                    ? .5 * (dz +
-                            WorldWrap::delta(nextPoint.y, b.y, height * Side))
-                    : dz;
-            const int subdivisions = naturalRivers ? 2 * steps : steps;
-            const double phase = SoilGenerator::unit(a.x, a.y, featureSeed) *
-                                 2 * std::numbers::pi;
-            for (int step = 0; step <= subdivisions; ++step) {
-                if ((step % 32 == 0) && cancelled && cancelled()) return false;
-                const double t = double(step) / subdivisions;
-                const float scale = std::sqrt(std::lerp(from, to, float(t)));
-                double px = dx * t, pz = dz * t;
-                float widthVariation = 0.f;
-                if (naturalRivers) {
-                    const double t2 = t * t;
-                    const double ease = t2 * (3 - 2 * t);
-                    const double h0 = t * (1 - t) * (1 - t);
-                    const double h1 = -t2 * (1 - t);
-                    const double wave =
-                        .085 * std::sin(2 * std::numbers::pi * t + phase) * 16 *
-                        t2 * (1 - t) * (1 - t);
-                    px =
-                        ease * dx + h0 * tangentX0 + h1 * tangentX1 - dz * wave;
-                    pz =
-                        ease * dz + h0 * tangentZ0 + h1 * tangentZ1 + dx * wave;
-                    widthVariation =
-                        .55f * float(std::sin(phase + t * 9) * 4 * t * (1 - t));
-                }
-                const float radius = std::clamp(
-                    std::round((1.25f + .24f * scale + widthVariation) * 4) / 4,
-                    1.25f, 7.f);
-                int tileY =
-                    int(WorldWrap::mod(a.y + std::lround(pz), height * Side));
-                const Vec2i tile{
-                    int(WorldWrap::mod(a.x + std::lround(px), period)), tileY};
-                if (!profile.empty() && tile == profile.back().tile) continue;
-                const int region = regionAt(tile.x, tile.y);
-                if (lastRegion != region) {
-                    auto it = terrainCache.find(region);
-                    if (it == terrainCache.end()) {
-                        if (terrainCache.size() == 64) terrainCache.clear();
-                        it = terrainCache.try_emplace(region, terrain(region))
-                                 .first;
-                    }
-                    active = &it->second;
-                    lastRegion = region;
-                }
-                auto& ground =
-                    active->heights[tile.y % Side * Side + tile.x % Side];
-                if (ground < 0)
-                    ground = int16_t(
-                        std::floor(active->sampler.surface(tile.x, tile.y)));
-                const auto channel = riverAt(tile.x, tile.y);
-                const auto standing =
-                    standingWaterAt(tile.x, tile.y, ground, OceanQuery::Outlet);
-                const bool lake = connectLakeOutlets && standing.body > Sea;
-                // At a lake shore the standing body owns the connection,
-                // including tiles shared with an already indexed inlet.
-                const bool junction =
-                    !lake && channel && channel->distance <= .75f;
-                if (lake && reach.lakeSource &&
-                    standing.body == reach.lakeSource->body) {
-                    // The route can briefly leave and re-enter a lake.
-                    // Keep the last wet station as the outlet's anchor.
-                    reach.lakeSource->tile = tile;
-                    profile.resize(1);
-                    profile.front() = {tile, ground, standing.surfaceY, 1,
-                                       radius};
-                    continue;
-                }
-                if (lake && profile.empty()) {
-                    if (startLakeOutlet(standing, tile, ground, radius))
-                        continue;
-                    ended = true;
-                    break;
-                }
-                const int previous =
-                    profile.empty() ? WORLD_HEIGHT_Y : profile.back().level;
-                int level = std::min(previous, ground + 1);
-                if (reach.lakeSource && profile.size() == 1) level = previous;
-                int depth = std::clamp(
-                    int(std::round(1 +
-                                   1.5f * scale *
-                                       std::min(1.f, profile.size() / 48.f))),
-                    1, MaxRiverDepth);
-                if (junction || standing.wet()) {
-                    const auto receiver = junction ? channel->water : standing;
-                    if (profile.empty()) {
-                        ended = true;
-                        break;
-                    }
-                    if (receiver.surfaceY > previous ||
-                        (reach.lakeSource && (lake || junction) &&
-                         receiver.surfaceY >= profile.front().level)) {
-                        reach.end = RiverEnd::Plateau;
-                        ended = true;
-                        break;
-                    }
-                    level = receiver.surfaceY;
-                    if (junction) depth = level - channel->bedY - 1;
-                    reach.end = junction               ? RiverEnd::Confluence
-                                : standing.body == Sea ? RiverEnd::Sea
-                                                       : RiverEnd::Lake;
-                    reach.receiver = junction ? receiver.reach : receiver.body;
-                    ended = true;
-                }
-                depth = std::min(
-                    {depth, MaxRiverCut + level - ground - 1, level - 1});
-                if (depth < 1 ||
-                    (previous != WORLD_HEIGHT_Y &&
-                     previous - level >
-                         (naturalRivers ? MaxRiverCut : MaxFallDrop))) {
-                    reach.end = RiverEnd::Plateau;
-                    reach.receiver = 0;
-                    ended = true;
-                    break;
-                }
-                profile.push_back({tile, ground, level, depth, radius});
-                if (lake) {
-                    publish(profile, reach);
-                    ended = !startLakeOutlet(standing, tile, ground, radius);
-                }
-                if (ended && (lake || reach.lakeSource)) break;
-            }
-        }
-        publish(profile, reach);
-    }
-    for (const auto& reach : reaches)
-        if (reach.end == RiverEnd::Lake) {
+    {
+        anym::measure::ScopedPhase tracePhase("Hydrology/reach trace",
+                                              order.size());
+        for (size_t route : order) {
             if (cancelled && cancelled()) return false;
-            buildLakeInflow(reach);
+            const auto& candidate = beds[route];
+            if (candidate.size() < 2) continue;
+            const auto start = candidate.front().tile;
+            if (const auto channel = riverAt(start.x, start.y);
+                channel && channel->distance <= channel->radius)
+                continue;
+
+            // Path order is part of the saved generation inputs. Longer paths
+            // establish the downstream profile first, with saved order as a
+            // tie.
+            Reach reach{
+                uint32_t(route + 1), {}, RiverEnd::ClosedBasin, start, 0, {}};
+            std::vector<Station> profile;
+            const auto startLakeOutlet = [&](WaterSurface lake, Vec2i tile,
+                                             int ground, float radius) {
+                profile.clear();
+                if (lakeOutlets.contains(lake.body)) return false;
+                reach = {nextOutlet++, {}, RiverEnd::ClosedBasin, tile, 0, {}};
+                reach.lakeSource = LakeOutlet{lake.body, tile};
+                profile.push_back({tile, ground, lake.surfaceY, 1, radius});
+                return true;
+            };
+            bool ended = false;
+            for (size_t i = 1; i < candidate.size() && !ended; ++i) {
+                const auto a = candidate[i - 1].tile, b = candidate[i].tile;
+                const int dx = WorldWrap::delta(b.x, a.x, period),
+                          dz = WorldWrap::delta(b.y, a.y, height * Side);
+                const int steps = std::max(std::abs(dx), std::abs(dz));
+                // Saved preview routes use adjacent region centers (with short
+                // fractional steps at mouths). Bound malformed route segments.
+                if (steps == 0) continue;
+                if (steps > 2 * Side) break;
+                const float from = discharge(candidate[i - 1].strength);
+                const float to = discharge(candidate[i].strength);
+                const auto previousPoint = i >= 2 ? candidate[i - 2].tile : a;
+                const auto nextPoint =
+                    i + 1 < candidate.size() ? candidate[i + 1].tile : b;
+                const double tangentX0 =
+                    i >= 2 ? .5 * (dx - WorldWrap::delta(previousPoint.x, a.x,
+                                                         period))
+                           : dx;
+                const double tangentZ0 =
+                    i >= 2 ? .5 * (dz - WorldWrap::delta(previousPoint.y, a.y,
+                                                         height * Side))
+                           : dz;
+                const double tangentX1 =
+                    i + 1 < candidate.size()
+                        ? .5 * (dx + WorldWrap::delta(nextPoint.x, b.x, period))
+                        : dx;
+                const double tangentZ1 =
+                    i + 1 < candidate.size()
+                        ? .5 * (dz + WorldWrap::delta(nextPoint.y, b.y,
+                                                      height * Side))
+                        : dz;
+                const int subdivisions = naturalRivers ? 2 * steps : steps;
+                const double phase =
+                    SoilGenerator::unit(a.x, a.y, featureSeed) * 2 *
+                    std::numbers::pi;
+                for (int step = 0; step <= subdivisions; ++step) {
+                    if ((step % 32 == 0) && cancelled && cancelled())
+                        return false;
+                    const double t = double(step) / subdivisions;
+                    const float scale =
+                        std::sqrt(std::lerp(from, to, float(t)));
+                    double px = dx * t, pz = dz * t;
+                    float widthVariation = 0.f;
+                    if (naturalRivers) {
+                        const double t2 = t * t;
+                        const double ease = t2 * (3 - 2 * t);
+                        const double h0 = t * (1 - t) * (1 - t);
+                        const double h1 = -t2 * (1 - t);
+                        const double wave =
+                            .085 * std::sin(2 * std::numbers::pi * t + phase) *
+                            16 * t2 * (1 - t) * (1 - t);
+                        px = ease * dx + h0 * tangentX0 + h1 * tangentX1 -
+                             dz * wave;
+                        pz = ease * dz + h0 * tangentZ0 + h1 * tangentZ1 +
+                             dx * wave;
+                        widthVariation = .55f * float(std::sin(phase + t * 9) *
+                                                      4 * t * (1 - t));
+                    }
+                    const float radius = std::clamp(
+                        std::round((1.25f + .24f * scale + widthVariation) *
+                                   4) /
+                            4,
+                        1.25f, 7.f);
+                    int tileY = int(
+                        WorldWrap::mod(a.y + std::lround(pz), height * Side));
+                    const Vec2i tile{
+                        int(WorldWrap::mod(a.x + std::lround(px), period)),
+                        tileY};
+                    if (!profile.empty() && tile == profile.back().tile)
+                        continue;
+                    const int region = regionAt(tile.x, tile.y);
+                    if (lastRegion != region) {
+                        auto it = terrainCache.find(region);
+                        if (it == terrainCache.end()) {
+                            if (terrainCache.size() == 64) terrainCache.clear();
+                            it = terrainCache
+                                     .try_emplace(region, terrain(region))
+                                     .first;
+                        }
+                        active = &it->second;
+                        lastRegion = region;
+                    }
+                    auto& ground =
+                        active->heights[tile.y % Side * Side + tile.x % Side];
+                    if (ground < 0)
+                        ground = int16_t(std::floor(
+                            active->sampler.surface(tile.x, tile.y)));
+                    const auto channel = riverAt(tile.x, tile.y);
+                    const auto standing = standingWaterAt(
+                        tile.x, tile.y, ground, OceanQuery::Outlet);
+                    const bool lake = connectLakeOutlets && standing.body > Sea;
+                    // At a lake shore the standing body owns the connection,
+                    // including tiles shared with an already indexed inlet.
+                    const bool junction =
+                        !lake && channel && channel->distance <= .75f;
+                    if (lake && reach.lakeSource &&
+                        standing.body == reach.lakeSource->body) {
+                        // The route can briefly leave and re-enter a lake.
+                        // Keep the last wet station as the outlet's anchor.
+                        reach.lakeSource->tile = tile;
+                        profile.resize(1);
+                        profile.front() = {tile, ground, standing.surfaceY, 1,
+                                           radius};
+                        continue;
+                    }
+                    if (lake && profile.empty()) {
+                        if (startLakeOutlet(standing, tile, ground, radius))
+                            continue;
+                        ended = true;
+                        break;
+                    }
+                    const int previous =
+                        profile.empty() ? WORLD_HEIGHT_Y : profile.back().level;
+                    int level = std::min(previous, ground + 1);
+                    if (reach.lakeSource && profile.size() == 1)
+                        level = previous;
+                    int depth = std::clamp(
+                        int(std::round(
+                            1 + 1.5f * scale *
+                                    std::min(1.f, profile.size() / 48.f))),
+                        1, MaxRiverDepth);
+                    if (junction || standing.wet()) {
+                        const auto receiver =
+                            junction ? channel->water : standing;
+                        if (profile.empty()) {
+                            ended = true;
+                            break;
+                        }
+                        if (receiver.surfaceY > previous ||
+                            (reach.lakeSource && (lake || junction) &&
+                             receiver.surfaceY >= profile.front().level)) {
+                            reach.end = RiverEnd::Plateau;
+                            ended = true;
+                            break;
+                        }
+                        level = receiver.surfaceY;
+                        if (junction) depth = level - channel->bedY - 1;
+                        reach.end = junction ? RiverEnd::Confluence
+                                    : standing.body == Sea ? RiverEnd::Sea
+                                                           : RiverEnd::Lake;
+                        reach.receiver =
+                            junction ? receiver.reach : receiver.body;
+                        ended = true;
+                    }
+                    depth = std::min(
+                        {depth, MaxRiverCut + level - ground - 1, level - 1});
+                    if (depth < 1 ||
+                        (previous != WORLD_HEIGHT_Y &&
+                         previous - level >
+                             (naturalRivers ? MaxRiverCut : MaxFallDrop))) {
+                        reach.end = RiverEnd::Plateau;
+                        reach.receiver = 0;
+                        ended = true;
+                        break;
+                    }
+                    profile.push_back({tile, ground, level, depth, radius});
+                    if (lake) {
+                        publish(profile, reach);
+                        ended =
+                            !startLakeOutlet(standing, tile, ground, radius);
+                    }
+                    if (ended && (lake || reach.lakeSource)) break;
+                }
+            }
+            publish(profile, reach);
         }
+    }
+    {
+        anym::measure::ScopedPhase inflowPhase("Hydrology/lake inflow",
+                                               reaches.size());
+        for (const auto& reach : reaches)
+            if (reach.end == RiverEnd::Lake) {
+                if (cancelled && cancelled()) return false;
+                buildLakeInflow(reach);
+            }
+    }
     return true;
 }
 

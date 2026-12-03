@@ -19,6 +19,7 @@
 #include <string>
 #include <vector>
 
+#include "core/measurement.hpp"
 #include "test_assets.hpp"
 #include "world/consts.hpp"
 #include "world/generation/height_profile.hpp"
@@ -278,8 +279,16 @@ int main(int argc, char** argv) {
     World world = generator.generate(settings, &assets, [] { return false; });
     const auto stop = std::chrono::steady_clock::now();
     const double seconds = std::chrono::duration<double>(stop - start).count();
+    const uint64_t peakBytes = peakResidentKb() * 1024ull;
     std::cout << "generate seconds " << seconds << '\n';
-    std::cout << "peak resident memory " << peakResidentKb() << " KiB\n";
+    std::cout << "peak resident memory " << peakResidentKb() << " KiB ("
+              << peakBytes << " bytes, "
+              << (double(peakBytes) / (1024.0 * 1024.0 * 1024.0)) << " GiB)\n";
+    if (world.hydrology) {
+        anym::measure::snapshot("baseline complete",
+                                world.memoryUsage().total() +
+                                    world.hydrology->memoryUsage().total());
+    }
     if (world.regions.empty()) {
         std::cerr << "generation produced no world\n";
         return 1;
@@ -322,5 +331,6 @@ int main(int argc, char** argv) {
     }
 
     if (!atlas.empty()) writePpm(world, atlas);
+    anym::measure::dump();
     return 0;
 }

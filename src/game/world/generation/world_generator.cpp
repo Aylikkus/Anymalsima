@@ -4,6 +4,7 @@
 #include <span>
 
 #include "core/geometry.hpp"
+#include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "generation/perlin_noise.hpp"
 #include "serialization/data_storage_api.hpp"
@@ -275,41 +276,89 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     world.generatorVersion = WorldMeta::GeneratorVersion;
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
+    anym::measure::noteScalar("generation workers",
+                              workers->get_thread_count());
+    anym::measure::snapshot("generate start", world.memoryUsage().total());
+    anym::measure::count("generation requested regions",
+                         size_t(settings.width) * size_t(settings.height));
 
     if (progress)
         progress(preview_stage::waterFrame(settings.width, settings.height));
 
-    generateHeight(settings, shouldCancel);
+    {
+        anym::measure::ScopedPhase phase("World generation/height",
+                                         world.regions.size());
+        generateHeight(settings, shouldCancel);
+    }
+    anym::measure::count("generation regions", world.regions.size());
     if (shouldCancel()) return {};
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Relief));
-    generateHumidity(settings, shouldCancel);
+    {
+        anym::measure::ScopedPhase phase("World generation/stage capture");
+        if (progress)
+            progress(preview_stage::capture(world, PreviewStageKind::Relief));
+    }
+    anym::measure::snapshot("after height", world.memoryUsage().total());
+    {
+        anym::measure::ScopedPhase phase("World generation/humidity",
+                                         world.regions.size());
+        generateHumidity(settings, shouldCancel);
+    }
     if (shouldCancel()) return {};
-    generateTemperature(settings, shouldCancel);
+    {
+        anym::measure::ScopedPhase phase("World generation/temperature",
+                                         world.regions.size());
+        generateTemperature(settings, shouldCancel);
+    }
     if (shouldCancel()) return {};
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Climate));
-    generateRivers(settings, shouldCancel);
+    {
+        anym::measure::ScopedPhase phase("World generation/stage capture");
+        if (progress)
+            progress(preview_stage::capture(world, PreviewStageKind::Climate));
+    }
+    anym::measure::snapshot("after climate", world.memoryUsage().total());
+    {
+        anym::measure::ScopedPhase phase("World generation/rivers",
+                                         world.regions.size());
+        generateRivers(settings, shouldCancel);
+    }
     if (shouldCancel()) return {};
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Waterways));
-    generateFeatures(settings, assets, shouldCancel);
+    {
+        anym::measure::ScopedPhase phase("World generation/stage capture");
+        if (progress)
+            progress(
+                preview_stage::capture(world, PreviewStageKind::Waterways));
+    }
+    {
+        anym::measure::ScopedPhase phase("World generation/features",
+                                         world.regions.size());
+        generateFeatures(settings, assets, shouldCancel);
+    }
 
     if (shouldCancel()) return {};
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Biomes));
+    {
+        anym::measure::ScopedPhase phase("World generation/stage capture");
+        if (progress)
+            progress(preview_stage::capture(world, PreviewStageKind::Biomes));
+    }
+    anym::measure::snapshot("after features", world.memoryUsage().total());
     // Keep the last coherent map visible while the long refinement pass runs;
     // this stage carries only its label.
     if (progress)
         progress(preview_stage::milestone(PreviewStageKind::Hydrology));
     std::vector<uint16_t> lakeCoverage;
     {
+        anym::measure::ScopedPhase phase("World generation/hydrology total",
+                                         world.regions.size());
         ANYM_PROFILE_ZONE_NAMED("World generation/Hydrology");
         // Restoring a salt pan's original heights can move a shoreline or
         // change a spill saddle. Rebuild until the surviving flags and the
         // water geometry agree. Each retry removes at least one landmark.
         bool consideredDepressionPans = false;
+        int rebuilds = 0;
         for (;;) {
+            anym::measure::ScopedPhase build("World generation/hydrology build",
+                                             world.regions.size());
+            ++rebuilds;
             world.hydrology.reset();
             world.hydrology = GeneratedHydrology::build(
                 world, shouldCancel, true, true, true, true, true, true, true,
@@ -318,59 +367,81 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                 return {};
             if (removeWetLandmarks(world, lakeCoverage, shouldCancel)) {
                 if (shouldCancel()) return {};
+                anym::measure::count("hydrology rebuilds");
                 continue;
             }
             if (consideredDepressionPans) break;
             consideredDepressionPans = true;
             if (!addDepressionSaltPans(world, lakeCoverage, shouldCancel))
                 break;
+            anym::measure::count("hydrology rebuilds");
         }
+        anym::measure::count("hydrology rebuilds total", rebuilds);
     }
     if (shouldCancel()) return {};
-    // The river trace can touch the coast in several regions. Only a region
-    // with a real fan may carry the Delta label on the map.
-    landforms::relabelDeltas(world);
-    // Candidate basins often refine to a smaller lake or none at all. Label
-    // the regions holding a meaningful part of an actual lake.
-    constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
-    world.previewWater.resize(world.regions.size());
-    parallelRows(0, world.height, shouldCancel, [&](int z) {
-        for (int x = 0; x < world.width; ++x) {
-            const int i = z * world.width + x;
-            const bool sea =
-                world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
-            auto &region = world.regions[i];
-            const bool low = region.land_height_m < SEA_LEVEL_Y;
-            // A refined reach still owns water even when the coarse graph has
-            // no direction for this region; keep it out of the dry-basin label.
-            const bool river =
-                !sea && lakeCoverage[i] < RegionArea / 2 &&
-                (low || region.river.flow == RiverFlowDirection::NO) &&
-                world.hydrology->regionHasRiverWater(i);
-            if (low && !sea && lakeCoverage[i] == 0 &&
-                !world.hydrology->regionHasOcean(i) && !river) {
-                region.land = LandType::DEPRESSION;
-                region.vegetation = VegetationType::NONE;
-                region.removeFeature(FeatureMask::CORAL_REEF |
-                                     FeatureMask::SEA_ICE |
-                                     FeatureMask::ICE_SHEET);
-            } else if (region.land == LandType::DEPRESSION) {
-                region.land = elevationLandType(region.height);
+    anym::measure::snapshot(
+        "after hydrology",
+        world.memoryUsage().total() +
+            (world.hydrology ? world.hydrology->memoryUsage().total() : 0));
+    {
+        anym::measure::ScopedPhase phase("World generation/relabel water",
+                                         world.regions.size());
+        // The river trace can touch the coast in several regions. Only a
+        // region with a real fan may carry the Delta label on the map.
+        landforms::relabelDeltas(world);
+        // Candidate basins often refine to a smaller lake or none at all.
+        // Label the regions holding a meaningful part of an actual lake.
+        constexpr int RegionArea =
+            WorldWrap::RegionSize * WorldWrap::RegionSize;
+        world.previewWater.resize(world.regions.size());
+        parallelRows(0, world.height, shouldCancel, [&](int z) {
+            for (int x = 0; x < world.width; ++x) {
+                const int i = z * world.width + x;
+                const bool sea = world.hydrology->candidateBody(i) ==
+                                 GeneratedHydrology::Sea;
+                auto &region = world.regions[i];
+                const bool low = region.land_height_m < SEA_LEVEL_Y;
+                // A refined reach still owns water even when the coarse graph
+                // has no direction for this region; keep it out of the
+                // dry-basin label.
+                const bool river =
+                    !sea && lakeCoverage[i] < RegionArea / 2 &&
+                    (low || region.river.flow == RiverFlowDirection::NO) &&
+                    world.hydrology->regionHasRiverWater(i);
+                if (low && !sea && lakeCoverage[i] == 0 &&
+                    !world.hydrology->regionHasOcean(i) && !river) {
+                    region.land = LandType::DEPRESSION;
+                    region.vegetation = VegetationType::NONE;
+                    region.removeFeature(FeatureMask::CORAL_REEF |
+                                         FeatureMask::SEA_ICE |
+                                         FeatureMask::ICE_SHEET);
+                } else if (region.land == LandType::DEPRESSION) {
+                    region.land = elevationLandType(region.height);
+                }
+                if (!sea && lakeCoverage[i] >= RegionArea / 8) {
+                    region.addFeature(FeatureMask::LAKE);
+                    // A real lake inside desert dunes is an oasis even when
+                    // the regional dune mask would have hidden its bank
+                    // vegetation.
+                    if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
+                        !region.hasFeature(FeatureMask::OASIS))
+                        region.addFeature(FeatureMask::OASIS);
+                }
+                world.previewWater[i] =
+                    sea || lakeCoverage[i] >= RegionArea / 2;
             }
-            if (!sea && lakeCoverage[i] >= RegionArea / 8) {
-                region.addFeature(FeatureMask::LAKE);
-                // A real lake inside desert dunes is an oasis even when the
-                // regional dune mask would have hidden its bank vegetation.
-                if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
-                    !region.hasFeature(FeatureMask::OASIS))
-                    region.addFeature(FeatureMask::OASIS);
-            }
-            world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
-        }
-    });
+        });
+    }
     if (shouldCancel()) return {};
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Final));
+    {
+        anym::measure::ScopedPhase phase("World generation/stage capture");
+        if (progress)
+            progress(preview_stage::capture(world, PreviewStageKind::Final));
+    }
+    anym::measure::snapshot(
+        "generate complete",
+        world.memoryUsage().total() +
+            (world.hydrology ? world.hydrology->memoryUsage().total() : 0));
     return std::move(world);
 }
 
@@ -733,58 +804,66 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
     // ========================
     // 1. FLOW DIRECTION
     // ========================
-    parallelRows(0, h, shouldCancel, [&](int y) {
-        for (int x = 0; x < w; ++x) {
-            int i = y * w + x;
-            Region &r = world.regions[i];
+    {
+        anym::measure::ScopedPhase phase(
+            "World generation/river flow direction", size_t(w) * size_t(h));
+        parallelRows(0, h, shouldCancel, [&](int y) {
+            for (int x = 0; x < w; ++x) {
+                int i = y * w + x;
+                Region &r = world.regions[i];
 
-            float bestScore = 1e9f;
-            int best = -1;
+                float bestScore = 1e9f;
+                int best = -1;
 
-            for (int dy = -1; dy <= 1; ++dy)
-                for (int dx = -1; dx <= 1; ++dx) {
-                    if (dx == 0 && dy == 0) continue;
+                for (int dy = -1; dy <= 1; ++dy)
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dy == 0) continue;
 
-                    int nx = wrapX(x + dx);
-                    int ny = wrapY(y + dy);
+                        int nx = wrapX(x + dx);
+                        int ny = wrapY(y + dy);
 
-                    int ni = ny * w + nx;
+                        int ni = ny * w + nx;
 
-                    float dh = world.regions[ni].height - r.height;
+                        float dh = world.regions[ni].height - r.height;
 
-                    float cost = dh + 0.002f;
+                        float cost = dh + 0.002f;
 
-                    if (cost < bestScore) {
-                        bestScore = cost;
-                        best = ni;
+                        if (cost < bestScore) {
+                            bestScore = cost;
+                            best = ni;
+                        }
                     }
-                }
 
-            flowTo[i] = best;
+                flowTo[i] = best;
 
-            // итоговый поток
-            flow[i] = (0.5f + r.humidity * 2.0f);
+                // итоговый поток
+                flow[i] = (0.5f + r.humidity * 2.0f);
 
-            order[i] = i;
-        }
-    });
+                order[i] = i;
+            }
+        });
+    }
     if (shouldCancel()) return;
 
     // ========================
     // 2. SORT (high → low)
     // ========================
-    std::sort(order.begin(), order.end(), [&](int a, int b) {
-        return world.regions[a].height > world.regions[b].height;
-    });
+    {
+        anym::measure::ScopedPhase phase("World generation/river accumulation",
+                                         size_t(w) * size_t(h));
+        std::sort(order.begin(), order.end(), [&](int a, int b) {
+            return world.regions[a].height > world.regions[b].height;
+        });
 
-    // ========================
-    // 3. FLOW ACCUMULATION
-    // ========================
-    for (int i : order) {
-        int to = flowTo[i];
-        if (to >= 0) {
-            flow[to] += flow[i];
-            flow[to] = std::min(flow[to], 50.0f);
+        // ========================
+        // 3. FLOW ACCUMULATION
+        // ========================
+        for (int i : order) {
+            int to = flowTo[i];
+            if (to >= 0) {
+                flow[to] += flow[i];
+                flow[to] = std::min(flow[to], 50.0f);
+            }
         }
     }
 
@@ -827,272 +906,280 @@ void WorldGenerator::generateRivers(const WorldGenSettings &settings,
     // ========================
     // 4. TRACE RIVERS
     // ========================
-    for (int i = 0; i < w * h; ++i) {
-        if (shouldCancel()) {
-            tempWorld = World();
-            return;
-        }
+    {
+        anym::measure::ScopedPhase phase("World generation/river trace",
+                                         size_t(w) * size_t(h));
+        for (int i = 0; i < w * h; ++i) {
+            if (shouldCancel()) {
+                tempWorld = World();
+                return;
+            }
 
-        if (!isSource(i)) continue;
-        // Keep independent tributaries and their mouths. Starting another
-        // polyline at every eligible downstream cell duplicates the main
-        // channel and its detailed profile input.
-        bool hasUpstream = false;
-        for (int source = upstream[i]; source >= 0; source = sibling[source])
-            hasUpstream |= isSource(source);
-        if (hasUpstream) continue;
+            if (!isSource(i)) continue;
+            // Keep independent tributaries and their mouths. Starting another
+            // polyline at every eligible downstream cell duplicates the main
+            // channel and its detailed profile input.
+            bool hasUpstream = false;
+            for (int source = upstream[i]; source >= 0;
+                 source = sibling[source])
+                hasUpstream |= isSource(source);
+            if (hasUpstream) continue;
 
-        int cur = i;
-        RiverPolyline river;
-        river.path.reserve(distanceToWater[i] + 1);
+            int cur = i;
+            RiverPolyline river;
+            river.path.reserve(distanceToWater[i] + 1);
 
-        // --- трассировка
-        while (cur != -1) {
-            auto toFlowDir = [](const Vec2 &d) -> RiverFlowDirection {
-                int dx = (int)std::round(d.x);
-                int dy = (int)std::round(d.y);
+            // --- трассировка
+            while (cur != -1) {
+                auto toFlowDir = [](const Vec2 &d) -> RiverFlowDirection {
+                    int dx = (int)std::round(d.x);
+                    int dy = (int)std::round(d.y);
 
-                if (dx == 0 && dy == 0) return RiverFlowDirection::NO;
-                if (dx == -1 && dy == -1) return RiverFlowDirection::NW;
-                if (dx == 0 && dy == -1) return RiverFlowDirection::N;
-                if (dx == 1 && dy == -1) return RiverFlowDirection::NE;
-                if (dx == 1 && dy == 0) return RiverFlowDirection::E;
-                if (dx == 1 && dy == 1) return RiverFlowDirection::SE;
-                if (dx == 0 && dy == 1) return RiverFlowDirection::S;
-                if (dx == -1 && dy == 1) return RiverFlowDirection::SW;
-                if (dx == -1 && dy == 0) return RiverFlowDirection::W;
+                    if (dx == 0 && dy == 0) return RiverFlowDirection::NO;
+                    if (dx == -1 && dy == -1) return RiverFlowDirection::NW;
+                    if (dx == 0 && dy == -1) return RiverFlowDirection::N;
+                    if (dx == 1 && dy == -1) return RiverFlowDirection::NE;
+                    if (dx == 1 && dy == 0) return RiverFlowDirection::E;
+                    if (dx == 1 && dy == 1) return RiverFlowDirection::SE;
+                    if (dx == 0 && dy == 1) return RiverFlowDirection::S;
+                    if (dx == -1 && dy == 1) return RiverFlowDirection::SW;
+                    if (dx == -1 && dy == 0) return RiverFlowDirection::W;
 
-                return RiverFlowDirection::NO;
-            };
+                    return RiverFlowDirection::NO;
+                };
 
-            Region &r = world.regions[cur];
+                Region &r = world.regions[cur];
 
-            if (is_water(r)) {
-                if (river.path.size() >= 2) {
-                    Vec2 pos = {(float)(cur % w), (float)(cur / w)};
-                    float strength = flow[cur];
+                if (is_water(r)) {
+                    if (river.path.size() >= 2) {
+                        Vec2 pos = {(float)(cur % w), (float)(cur / w)};
+                        float strength = flow[cur];
 
-                    river.path.push_back({pos, strength});
+                        river.path.push_back({pos, strength});
 
-                    // direction from previous segment
-                    Vec2 prev = river.path[river.path.size() - 2].first;
-                    Vec2 dir{
-                        float(WorldWrap::delta(int(pos.x), int(prev.x), w)),
-                        float(WorldWrap::delta(int(pos.y), int(prev.y), h))};
+                        // direction from previous segment
+                        Vec2 prev = river.path[river.path.size() - 2].first;
+                        Vec2 dir{
+                            float(WorldWrap::delta(int(pos.x), int(prev.x), w)),
+                            float(
+                                WorldWrap::delta(int(pos.y), int(prev.y), h))};
+
+                        float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
+                        if (len < 1e-4f) break;
+
+                        dir.x /= len;
+                        dir.y /= len;
+
+                        const int MAX_EXTEND_STEPS = 3;  // safety cap
+                        int steps = 0;
+                        bool candidate_found = false;
+
+                        while (steps < MAX_EXTEND_STEPS) {
+                            if (candidate_found) break;
+                            int stepsCandidates = 0;
+
+                            Vec2 curPos = pos;
+
+                            auto isBlocked = [&](const Region &r) {
+                                // define what counts as obstacle
+                                return r.land == LandType::PLAINS ||
+                                       r.land == LandType::HILLS ||
+                                       r.land == LandType::MOUNTAINS ||
+                                       r.land == LandType::PEAK;
+                            };
+
+                            auto scoreDir = [&](const Vec2 &candidateDir,
+                                                const Vec2 &curPos) {
+                                Vec2 next{curPos.x + candidateDir.x,
+                                          curPos.y + candidateDir.y};
+
+                                int xi = (int)std::round(next.x);
+                                int yi = (int)std::round(next.y);
+
+                                xi = wrapX(xi);
+                                yi = wrapY(yi);
+
+                                Region &rr = world.regions[yi * w + xi];
+
+                                if (isBlocked(rr)) return -1e6f;
+
+                                // prefer forward direction
+                                float forwardScore = candidateDir.x * dir.x +
+                                                     candidateDir.y * dir.y;
+
+                                // optional: prefer water proximity
+                                float waterBias =
+                                    (rr.land == LandType::WATER) ? 2.0f : 0.0f;
+
+                                return forwardScore + waterBias;
+                            };
+
+                            while (stepsCandidates < MAX_EXTEND_STEPS) {
+                                // generate candidate directions (forward +
+                                // slight turns)
+                                std::array<Vec2, 5> candidates;
+
+                                // forward
+                                candidates[0] = dir;
+
+                                // slight left/right
+                                candidates[1] = {dir.x * 0.8f - dir.y * 0.6f,
+                                                 dir.y * 0.8f + dir.x * 0.6f};
+                                candidates[2] = {dir.x * 0.8f + dir.y * 0.6f,
+                                                 dir.y * 0.8f - dir.x * 0.6f};
+
+                                // stronger turns
+                                candidates[3] = {-dir.y, dir.x};
+                                candidates[4] = {dir.y, -dir.x};
+
+                                // normalize candidatescandidate_found = true;
+                                for (auto &c : candidates) {
+                                    float l = std::sqrt(c.x * c.x + c.y * c.y);
+                                    if (l > 1e-4f) {
+                                        c.x /= l;
+                                        c.y /= l;
+                                    }
+                                }
+
+                                // pick best direction
+                                float bestScore = -1e9f;
+                                Vec2 bestDir = dir;
+
+                                for (const auto &c : candidates) {
+                                    float s = scoreDir(c, curPos);
+                                    if (s > bestScore) {
+                                        bestScore = s;
+                                        bestDir = c;
+                                    }
+                                }
+
+                                if (bestScore < -1e5f) {
+                                    candidate_found = true;
+                                    break;
+                                }
+
+                                // move
+                                curPos.x += bestDir.x;
+                                curPos.y += bestDir.y;
+
+                                int xi = (int)std::round(curPos.x);
+                                int yi = (int)std::round(curPos.y);
+
+                                xi = wrapX(xi);
+                                yi = wrapY(yi);
+                                curPos = {float(xi), float(yi)};
+
+                                Region &rr = world.regions[yi * w + xi];
+
+                                // stop when reaching valid terrain
+                                if (rr.land != LandType::SHORE) {
+                                    candidate_found = true;
+                                    break;
+                                }
+
+                                river.path.push_back({curPos, strength});
+                                // update direction (smooth turning)
+                                dir = bestDir;
+
+                                stepsCandidates++;
+                            }
+                            steps++;
+                        }
+                    }
+
+                    break;
+                }
+
+                if (r.temperature_c < -15.0f) {
+                    r.addFeature(FeatureMask::GLACIER);
+                    break;
+                }
+
+                Vec2 pos = {(float)(cur % w), (float)(cur / w)};
+                float strength = flow[cur];
+                river.path.push_back({pos, strength});
+
+                int next = flowTo[cur];
+                if (next != -1) {
+                    int x0 = cur % w;
+                    int y0 = cur / w;
+
+                    int x1 = next % w;
+                    int y1 = next / w;
+
+                    Vec2 dir{float(WorldWrap::delta(x1, x0, w)),
+                             float(WorldWrap::delta(y1, y0, h))};
 
                     float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-                    if (len < 1e-4f) break;
+                    if (len > 1e-4f) {
+                        dir.x /= len;
+                        dir.y /= len;
+                    }
 
-                    dir.x /= len;
-                    dir.y /= len;
-
-                    const int MAX_EXTEND_STEPS = 3;  // safety cap
-                    int steps = 0;
-                    bool candidate_found = false;
-
-                    while (steps < MAX_EXTEND_STEPS) {
-                        if (candidate_found) break;
-                        int stepsCandidates = 0;
-
-                        Vec2 curPos = pos;
-
-                        auto isBlocked = [&](const Region &r) {
-                            // define what counts as obstacle
-                            return r.land == LandType::PLAINS ||
-                                   r.land == LandType::HILLS ||
-                                   r.land == LandType::MOUNTAINS ||
-                                   r.land == LandType::PEAK;
-                        };
-
-                        auto scoreDir = [&](const Vec2 &candidateDir,
-                                            const Vec2 &curPos) {
-                            Vec2 next{curPos.x + candidateDir.x,
-                                      curPos.y + candidateDir.y};
-
-                            int xi = (int)std::round(next.x);
-                            int yi = (int)std::round(next.y);
-
-                            xi = wrapX(xi);
-                            yi = wrapY(yi);
-
-                            Region &rr = world.regions[yi * w + xi];
-
-                            if (isBlocked(rr)) return -1e6f;
-
-                            // prefer forward direction
-                            float forwardScore =
-                                candidateDir.x * dir.x + candidateDir.y * dir.y;
-
-                            // optional: prefer water proximity
-                            float waterBias =
-                                (rr.land == LandType::WATER) ? 2.0f : 0.0f;
-
-                            return forwardScore + waterBias;
-                        };
-
-                        while (stepsCandidates < MAX_EXTEND_STEPS) {
-                            // generate candidate directions (forward + slight
-                            // turns)
-                            std::array<Vec2, 5> candidates;
-
-                            // forward
-                            candidates[0] = dir;
-
-                            // slight left/right
-                            candidates[1] = {dir.x * 0.8f - dir.y * 0.6f,
-                                             dir.y * 0.8f + dir.x * 0.6f};
-                            candidates[2] = {dir.x * 0.8f + dir.y * 0.6f,
-                                             dir.y * 0.8f - dir.x * 0.6f};
-
-                            // stronger turns
-                            candidates[3] = {-dir.y, dir.x};
-                            candidates[4] = {dir.y, -dir.x};
-
-                            // normalize candidatescandidate_found = true;
-                            for (auto &c : candidates) {
-                                float l = std::sqrt(c.x * c.x + c.y * c.y);
-                                if (l > 1e-4f) {
-                                    c.x /= l;
-                                    c.y /= l;
-                                }
-                            }
-
-                            // pick best direction
-                            float bestScore = -1e9f;
-                            Vec2 bestDir = dir;
-
-                            for (const auto &c : candidates) {
-                                float s = scoreDir(c, curPos);
-                                if (s > bestScore) {
-                                    bestScore = s;
-                                    bestDir = c;
-                                }
-                            }
-
-                            if (bestScore < -1e5f) {
-                                candidate_found = true;
-                                break;
-                            }
-
-                            // move
-                            curPos.x += bestDir.x;
-                            curPos.y += bestDir.y;
-
-                            int xi = (int)std::round(curPos.x);
-                            int yi = (int)std::round(curPos.y);
-
-                            xi = wrapX(xi);
-                            yi = wrapY(yi);
-                            curPos = {float(xi), float(yi)};
-
-                            Region &rr = world.regions[yi * w + xi];
-
-                            // stop when reaching valid terrain
-                            if (rr.land != LandType::SHORE) {
-                                candidate_found = true;
-                                break;
-                            }
-
-                            river.path.push_back({curPos, strength});
-                            // update direction (smooth turning)
-                            dir = bestDir;
-
-                            stepsCandidates++;
-                        }
-                        steps++;
+                    if (strength > r.river.strength) {
+                        r.river.flow = toFlowDir(dir);
+                        r.river.strength = strength;
                     }
                 }
 
-                break;
+                // The coastal end of a river builds a delta. The old 20-unit
+                // strength cap only caught the largest systems; from the delta
+                // baseline a moderate reach can spread a small fan, while a
+                // stronger trunk is more likely to build one. A roll keeps most
+                // mouths a single channel instead of every coast turning into a
+                // fan.
+                const bool deltaMouth =
+                    world.generatorVersion >= WorldMeta::DeltaVersion
+                        ? r.water_distance == 1 && flow[cur] > 3.0f &&
+                              featureRoll(cur % w, cur / w,
+                                          settings.feature_seed, DeltaSalt) <
+                                  std::clamp(.25f + flow[cur] / 50.0f, .25f,
+                                             .75f)
+                        : r.water_distance == 1 && flow[cur] > 20.0f;
+                if (deltaMouth) r.addFeature(FeatureMask::DELTA);
+                cur = flowTo[cur];
             }
 
-            if (r.temperature_c < -15.0f) {
-                r.addFeature(FeatureMask::GLACIER);
-                break;
-            }
+            // Only the path and bounds survive: the atlas draws published reach
+            // spans and the detailed hydrology pass reads the path. Store the
+            // unwrapped extent so seam-crossing rivers keep a usable bound.
+            {
+                const auto &path = river.path;
+                if (path.size() < 2) continue;
 
-            Vec2 pos = {(float)(cur % w), (float)(cur / w)};
-            float strength = flow[cur];
-            river.path.push_back({pos, strength});
+                std::vector<std::pair<Vec2, float>> unwrapped;
+                unwrapped.reserve(path.size());
+                unwrapped.push_back(path[0]);
 
-            int next = flowTo[cur];
-            if (next != -1) {
-                int x0 = cur % w;
-                int y0 = cur / w;
+                for (size_t i = 1; i < path.size(); ++i) {
+                    Vec2 prev = unwrapped[i - 1].first;
+                    Vec2 cur = path[i].first;
 
-                int x1 = next % w;
-                int y1 = next / w;
+                    float dx = WorldWrap::deltaf(cur.x, prev.x, w);
+                    float dy = WorldWrap::deltaf(cur.y, prev.y, h);
 
-                Vec2 dir{float(WorldWrap::delta(x1, x0, w)),
-                         float(WorldWrap::delta(y1, y0, h))};
-
-                float len = std::sqrt(dir.x * dir.x + dir.y * dir.y);
-                if (len > 1e-4f) {
-                    dir.x /= len;
-                    dir.y /= len;
+                    unwrapped.push_back(
+                        {{prev.x + dx, prev.y + dy}, path[i].second});
                 }
 
-                if (strength > r.river.strength) {
-                    r.river.flow = toFlowDir(dir);
-                    r.river.strength = strength;
+                float min_x = std::numeric_limits<float>::max();
+                float max_x = -std::numeric_limits<float>::max();
+                float min_y = std::numeric_limits<float>::max();
+                float max_y = -std::numeric_limits<float>::max();
+
+                for (const auto &[p, _] : unwrapped) {
+                    if (p.x < min_x) min_x = p.x;
+                    if (p.x > max_x) max_x = p.x;
+                    if (p.y < min_y) min_y = p.y;
+                    if (p.y > max_y) max_y = p.y;
                 }
+                river.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
             }
 
-            // The coastal end of a river builds a delta. The old 20-unit
-            // strength cap only caught the largest systems; from the delta
-            // baseline a moderate reach can spread a small fan, while a
-            // stronger trunk is more likely to build one. A roll keeps most
-            // mouths a single channel instead of every coast turning into a
-            // fan.
-            const bool deltaMouth =
-                world.generatorVersion >= WorldMeta::DeltaVersion
-                    ? r.water_distance == 1 && flow[cur] > 3.0f &&
-                          featureRoll(cur % w, cur / w, settings.feature_seed,
-                                      DeltaSalt) <
-                              std::clamp(.25f + flow[cur] / 50.0f, .25f, .75f)
-                    : r.water_distance == 1 && flow[cur] > 20.0f;
-            if (deltaMouth) r.addFeature(FeatureMask::DELTA);
-            cur = flowTo[cur];
+            world.rivers.push_back(std::move(river));
         }
-
-        // Only the path and bounds survive: the atlas draws published reach
-        // spans and the detailed hydrology pass reads the path. Store the
-        // unwrapped extent so seam-crossing rivers keep a usable bound.
-        {
-            const auto &path = river.path;
-            if (path.size() < 2) continue;
-
-            std::vector<std::pair<Vec2, float>> unwrapped;
-            unwrapped.reserve(path.size());
-            unwrapped.push_back(path[0]);
-
-            for (size_t i = 1; i < path.size(); ++i) {
-                Vec2 prev = unwrapped[i - 1].first;
-                Vec2 cur = path[i].first;
-
-                float dx = WorldWrap::deltaf(cur.x, prev.x, w);
-                float dy = WorldWrap::deltaf(cur.y, prev.y, h);
-
-                unwrapped.push_back(
-                    {{prev.x + dx, prev.y + dy}, path[i].second});
-            }
-
-            float min_x = std::numeric_limits<float>::max();
-            float max_x = -std::numeric_limits<float>::max();
-            float min_y = std::numeric_limits<float>::max();
-            float max_y = -std::numeric_limits<float>::max();
-
-            for (const auto &[p, _] : unwrapped) {
-                if (p.x < min_x) min_x = p.x;
-                if (p.x > max_x) max_x = p.x;
-                if (p.y < min_y) min_y = p.y;
-                if (p.y > max_y) max_y = p.y;
-            }
-            river.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
-        }
-
-        world.rivers.push_back(std::move(river));
     }
+    anym::measure::count("coarse river polylines", world.rivers.size());
 }
 
 void WorldGenerator::generateTemperature(const WorldGenSettings &settings,

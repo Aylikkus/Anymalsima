@@ -2,6 +2,7 @@
 
 #include <iostream>
 
+#include "core/measurement.hpp"
 #include "core/profiling.hpp"
 
 std::atomic<uint64_t> WorldGenTask::nextId{0};
@@ -52,6 +53,9 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings,
     progress.store(stageProgress(PreviewStageKind::Water));
 
     worker = std::thread([this, settings, assets, run]() {
+        anym::measure::ScopedPhase totalPhase(
+            "World generation/worker total",
+            size_t(settings.width) * size_t(settings.height));
         ANYM_PROFILE_THREAD_NAME("World generation");
         ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
         bool runFailed = false;
@@ -130,6 +134,7 @@ void WorldGenTask::publishStage(PreviewStage&& stage) {
     }
     pendingStageBytes += bytes;
     pendingStages.push_back(std::move(owned));
+    anym::measure::noteScalar("stage queue bytes", double(pendingStageBytes));
     progress.store(stageProgress(pendingStages.back()->kind));
 }
 

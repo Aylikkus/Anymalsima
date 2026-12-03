@@ -12,6 +12,7 @@
 #include <stdexcept>
 #include <thread>
 
+#include "core/measurement.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/save/world_meta.hpp"
 
@@ -77,60 +78,94 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->landmarks.buildWater(world);
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
-    for (const auto& region : world.regions) {
-        // DEPRESSION records the result of hydrology. Replay its elevation
-        // class when reconstructing the inputs that produced that result.
-        const auto land = region.land == LandType::DEPRESSION
-                              ? elevationLandType(region.height)
-                              : region.land;
-        const bool dryLand = !waterLand(land);
-        const bool desert =
-            dryLand && region.temperature_c >= 18.f && region.humidity < .3f;
-        result->ground.push_back(
-            {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1), land,
-             region.features, desert,
-             // Most hot, dry regions refuse standing lake water. The rare
-             // admitted region can hold a landmark lake; the flood fill
-             // treats a refused region as a spill boundary, so water never
-             // enters it and the lake surface stays below its bank.
-             !desert ||
-                 result->generatorVersion <
-                     WorldMeta::SparseDesertWaterVersion ||
-                 SoilGenerator::unit(region.coord.x, region.coord.y,
-                                     result->featureSeed ^ DesertLakeSalt) <
-                     DesertLakeChance,
-             static_cast<int16_t>(
-                 world.generatorVersion >=
-                             WorldMeta::DepressionTerrainVersion &&
-                         region.land == LandType::DEPRESSION &&
-                         region.hasFeature(FeatureMask::SALT_FLATS) &&
-                         region.landform_level_m > 0
-                     ? region.landform_level_m
-                     : -1)});
+    {
+        anym::measure::ScopedPhase phase("Hydrology/prepare ground",
+                                         world.regions.size());
+        for (const auto& region : world.regions) {
+            // DEPRESSION records the result of hydrology. Replay its elevation
+            // class when reconstructing the inputs that produced that result.
+            const auto land = region.land == LandType::DEPRESSION
+                                  ? elevationLandType(region.height)
+                                  : region.land;
+            const bool dryLand = !waterLand(land);
+            const bool desert = dryLand && region.temperature_c >= 18.f &&
+                                region.humidity < .3f;
+            result->ground.push_back(
+                {std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1), land,
+                 region.features, desert,
+                 // Most hot, dry regions refuse standing lake water. The rare
+                 // admitted region can hold a landmark lake; the flood fill
+                 // treats a refused region as a spill boundary, so water never
+                 // enters it and the lake surface stays below its bank.
+                 !desert ||
+                     result->generatorVersion <
+                         WorldMeta::SparseDesertWaterVersion ||
+                     SoilGenerator::unit(region.coord.x, region.coord.y,
+                                         result->featureSeed ^ DesertLakeSalt) <
+                         DesertLakeChance,
+                 static_cast<int16_t>(
+                     world.generatorVersion >=
+                                 WorldMeta::DepressionTerrainVersion &&
+                             region.land == LandType::DEPRESSION &&
+                             region.hasFeature(FeatureMask::SALT_FLATS) &&
+                             region.landform_level_m > 0
+                         ? region.landform_level_m
+                         : -1)});
+        }
     }
-    if (!result->buildOcean(cancelled) || !result->buildBasins(cancelled) ||
-        !result->buildRiverBeds(world, cancelled))
-        return {};
-    const bool restored =
-        carveRivers && !riverProfiles.empty() &&
-        result->restoreRiverProfiles(riverProfiles, world.generatorVersion);
+    {
+        anym::measure::ScopedPhase phase("Hydrology/ocean",
+                                         world.regions.size());
+        if (!result->buildOcean(cancelled)) return {};
+    }
+    {
+        anym::measure::ScopedPhase phase("Hydrology/basins",
+                                         world.regions.size());
+        if (!result->buildBasins(cancelled)) return {};
+    }
+    {
+        anym::measure::ScopedPhase phase("Hydrology/river beds",
+                                         world.rivers.size());
+        if (!result->buildRiverBeds(world, cancelled)) return {};
+    }
+    bool restored = false;
+    {
+        anym::measure::ScopedPhase phase("Hydrology/restore profiles");
+        restored =
+            carveRivers && !riverProfiles.empty() &&
+            result->restoreRiverProfiles(riverProfiles, world.generatorVersion);
+    }
     const bool buildRivers = carveRivers && !restored;
-    if (((previewLakeCoverage || (buildRivers && !result->beds.empty() &&
-                                  world.regions.size() >= 4096)) &&
-         !result->prepareLakes(cancelled, previewLakeCoverage, buildRivers)) ||
-        (buildRivers &&
-         !result->buildReaches(cancelled, naturalRivers, connectLakeOutlets)))
-        return {};
-    result->indexDeltas();
+    {
+        anym::measure::ScopedPhase phase("Hydrology/lake surveys",
+                                         result->basins.size());
+        if ((previewLakeCoverage || (buildRivers && !result->beds.empty() &&
+                                     world.regions.size() >= 4096)) &&
+            !result->prepareLakes(cancelled, previewLakeCoverage, buildRivers))
+            return {};
+    }
+    if (buildRivers) {
+        anym::measure::ScopedPhase phase("Hydrology/reach profiles",
+                                         result->beds.size());
+        if (!result->buildReaches(cancelled, naturalRivers, connectLakeOutlets))
+            return {};
+    }
+    {
+        anym::measure::ScopedPhase phase("Hydrology/index deltas");
+        result->indexDeltas();
+    }
     // Floodplain side pools follow the nearby reach stage rather than a
     // separate static level. This happens once, after spans exist, so
     // detailed chunks and unloaded queries share the same datum.
-    result->landmarks.resolveReachStages(
-        [&](double x, double z) -> std::optional<WaterSurface> {
-            if (const auto channel = result->riverAt(int(x), int(z)))
-                return channel->water;
-            return std::nullopt;
-        });
+    {
+        anym::measure::ScopedPhase phase("Hydrology/landmark water");
+        result->landmarks.resolveReachStages(
+            [&](double x, double z) -> std::optional<WaterSurface> {
+                if (const auto channel = result->riverAt(int(x), int(z)))
+                    return channel->water;
+                return std::nullopt;
+            });
+    }
     result->preparedLakes.clear();
     result->preparedLakes.rehash(0);
     result->reachOceanPaths.clear();
@@ -138,6 +173,23 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->reachLakeMasks.clear();
     result->reachLakeMasks.rehash(0);
     result->reachLakeMaskBytes = 0;
+    if (anym::measure::enabled()) {
+        const auto stats = result->footprintStats();
+        anym::measure::count("hydrology footprint hits", stats.hits);
+        anym::measure::count("hydrology footprint shared", stats.shared);
+        anym::measure::count("hydrology footprint produced", stats.produced);
+        anym::measure::count("hydrology footprint evictions", stats.evictions);
+        anym::measure::count("hydrology lake surveys", stats.lakeSurveys);
+        anym::measure::count("hydrology ocean surveys", stats.oceanSurveys);
+        anym::measure::count("hydrology connected surveys",
+                             stats.connectedSurveys);
+        anym::measure::count("hydrology distinct reaches",
+                             result->reaches.size());
+        anym::measure::count("hydrology distinct spans", result->spans.size());
+        anym::measure::count("hydrology basins", result->basins.size());
+        anym::measure::snapshot("hydrology built",
+                                result->memoryUsage().total());
+    }
     return result;
 }
 
@@ -1218,6 +1270,51 @@ GeneratedHydrology::FootprintStats GeneratedHydrology::footprintStats() const {
     stats.cacheEntries = cache.size();
     stats.cacheBytes = cacheBytes;
     return stats;
+}
+
+GeneratedHydrology::MemoryUsage GeneratedHydrology::memoryUsage() const {
+    MemoryUsage usage;
+    usage.ground = uint64_t(ground.capacity()) * sizeof(Ground);
+    usage.regions = uint64_t(regions.capacity()) * sizeof(RegionWater);
+    usage.basins =
+        uint64_t(basins.size()) * (sizeof(Basin) + sizeof(void*) * 2 + 32);
+    usage.beds = uint64_t(beds.capacity()) * sizeof(std::vector<RiverBed>);
+    for (const auto& bed : beds)
+        usage.beds += uint64_t(bed.capacity()) * sizeof(RiverBed);
+    usage.reaches = uint64_t(reaches.capacity()) * sizeof(Reach);
+    for (const auto& reach : reaches)
+        usage.reaches += uint64_t(reach.falls.capacity()) * sizeof(Waterfall);
+    usage.spans = uint64_t(spans.capacity()) * sizeof(Span);
+    usage.deltas = uint64_t(deltas.capacity()) * sizeof(DeltaFan);
+    const auto mapBytes = [](size_t entries, size_t valueSize) {
+        return uint64_t(entries) * (valueSize + sizeof(void*) * 2 + 32);
+    };
+    usage.indexes = mapBytes(springRock.size(), sizeof(int)) +
+                    mapBytes(riverCeilings.size(), sizeof(int)) +
+                    mapBytes(deltaIndex.size(), sizeof(std::vector<uint32_t>)) +
+                    mapBytes(riverIndex.size(), sizeof(std::vector<uint32_t>)) +
+                    uint64_t(deltaRegions.capacity()) * sizeof(uint8_t);
+    for (const auto& [key, list] : riverIndex) {
+        (void)key;
+        usage.indexes += uint64_t(list.capacity()) * sizeof(uint32_t);
+    }
+    for (const auto& [key, list] : deltaIndex) {
+        (void)key;
+        usage.indexes += uint64_t(list.capacity()) * sizeof(uint32_t);
+    }
+    usage.lakeInflows = uint64_t(lakeInflows.capacity()) * sizeof(LakeInflow) +
+                        mapBytes(lakeInflowTiles.size(), sizeof(size_t));
+    usage.preparedLakes = mapBytes(preparedLakes.size(),
+                                   sizeof(std::shared_ptr<const Footprint>));
+    {
+        std::lock_guard lock(cacheMutex);
+        usage.cache = mapBytes(cache.size(), sizeof(CacheEntry)) + cacheBytes;
+    }
+    usage.cache += mapBytes(reachLakeMasks.size(), sizeof(ReachLakeMask)) +
+                   mapBytes(reachOceanPaths.size(), sizeof(Mask)) +
+                   reachLakeMaskBytes + outletLakeBytes +
+                   uint64_t(oceanThreshold.capacity()) * sizeof(int16_t);
+    return usage;
 }
 
 // Evicts published surveys oldest first until the cache fits its budget. An

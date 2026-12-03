@@ -3,6 +3,7 @@
 #include <unordered_map>
 
 #include "base_widget.hpp"
+#include "core/measurement.hpp"
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
 #include "world/preview/preview_navigation.hpp"
@@ -32,6 +33,9 @@ class WorldPreview : public BaseWidget {
     std::optional<Vec2u> getSelectedTile() const;
 
     void setWorld(const World* w);
+    // Associates player-interaction marks (atlas, first drill-down) with the
+    // generation run started from the creation menu.
+    void setRunTrace(std::shared_ptr<anym::measure::Trace> trace);
     // Shows an owned generation milestone. The widget keeps the stage alive
     // and never reads the generator's mutable World.
     void setStage(std::shared_ptr<const PreviewStage> stage);
@@ -49,6 +53,9 @@ class WorldPreview : public BaseWidget {
    private:
     const World* world = nullptr;
     std::shared_ptr<const PreviewStage> stage;
+    std::shared_ptr<anym::measure::Trace> runTrace;
+    bool firstRegionalFrameMarked = false;
+    bool firstSiteFrameMarked = false;
 
     PreviewNavigation navigation;
 

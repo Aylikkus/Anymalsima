@@ -15,12 +15,12 @@ The three-view workflow from the [first preview handoff](world-preview.md) is in
 
 ## Progress and evidence
 
-Design and source review completed 2026-12-03. All implementation steps below are pending. Update a row when its verification has been run. Record build, hardware, seed, dimensions, command and evidence. Use visual captures at native size alongside timing data.
+Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 remain pending. Update a row when its verification has been run. Record build, hardware, seed, dimensions, command and evidence. Use visual captures at native size alongside timing data.
 
 | Step | Work | State | Evidence |
 | --- | --- | --- | --- |
 | 0 | Review current source, seven screenshots and art references | Complete | Baselines and visual targets below |
-| 1 | Measure full-app time, peak memory and pan latency | Pending | — |
+| 1 | Measure full-app time, peak memory and pan latency | Complete | [Step 1 evidence](#step-1-evidence-2026-12-03): 512² full app 93.1 s generation + 23.5 s atlas, peak 3,135.8 MiB; 128² full app 30.6 s, peak 1,743.6 MiB; pan p95 195 ms / max 920 ms at 512²; 1024² generator 311.7 s, 4.94 GiB |
 | 2 | Couple dimensions in the creation menu | Pending | — |
 | 3 | Move atlas work off the UI thread and index its inputs | Pending | — |
 | 4 | Fit the generation working set within the process budget | Pending | — |
@@ -46,6 +46,149 @@ Design and source review completed 2026-12-03. All implementation steps below ar
 4. On the current regional map, record frame times and request-to-visible-tile latency during a repeatable drag, reversal, and seam crossing. Compare warm-cache and cold-cache movement. Keep map size, DPI, route and pointer speed with the capture.
 
 **Verify:** Produce a phase table with wall time, total CPU time, worker counts, RSS and the largest simultaneous owners. Reconcile the visible final label with the actual last generator pass and subsequent UI work. Capture the expensive large-world baseline once where hardware permits, then iterate on pocket, 512² and 1024² before repeating the full-size run. The maintainer's observation remains the baseline until replaced by like-for-like measurements.
+
+### Step 1 evidence (2026-12-03)
+
+**Instrumentation added.** `src/engine/core/measurement.hpp` is an opt-in
+(`ANYM_MEASURE=1`) recorder for aggregate wall/process-CPU time, call and work
+counts, named counters/scalars, RSS snapshots and per-run wall-clock traces. It
+is wired into `CreateWorldState` (Generate, first relief, result delivery,
+drill-down, site entry, Choose, generation frame gaps), `WorldPreview` (world
+symbols, landmark placement, river stitching, atlas raster/upload, first
+regional/site frame), `WorldGenerator` and `GeneratedHydrology` (every pass,
+each hydrology rebuild, flow accumulation/tracing, lake surveys, reaches,
+relabeling, stage captures) and `preview_regional` (tile builds, cache bytes,
+request-to-visible latency). Owner estimates are `World::memoryUsage()` and
+`GeneratedHydrology::memoryUsage()`; they count container capacity, not only
+size. The existing `preview_baseline` remains the synthetic-asset CPU baseline
+and now prints the same table. A new `preview_pan_baseline` replays a drag,
+reversal and wrapped seam crossing against the production `preview_regional`
+streamer.
+
+**Run conditions.** AMD Ryzen 7 3700X (8C/16T), 28 GiB RAM, Radeon RX 6600,
+Linux 7.2.10, clang++, `RelWithDebInfo` (`-O2 -g -DNDEBUG`, not a pristine
+`Release`), commit `4ec7203`, Vulkan renderer, X11 1280 × 720, shipped assets.
+The app was driven at native size; captures are
+[`preview-refinement-step1-512-atlas.png`](../../screenshots/preview-refinement-step1-512-atlas.png),
+[`-regional`](../../screenshots/preview-refinement-step1-512-regional.png),
+[`-site`](../../screenshots/preview-refinement-step1-512-site.png) and
+[`-gameplay`](../../screenshots/preview-refinement-step1-512-gameplay.png).
+
+**Full-app 512 × 512, seed `10535562060576218256`** (random seed shown by the
+menu; `ANYM_MEASURE=1 ./build/src/app/app`):
+
+| Event | Time from Generate |
+| --- | ---: |
+| First visible relief | 113.8 ms |
+| Final preview stage delivered (label *Finalizing shores*) | 93,030.2 ms |
+| Generator result delivered | 93,142.2 ms |
+| Final atlas raster finished | 116,669.6 ms |
+| Final atlas uploaded | 116,669.8 ms |
+| Regional drill-down accepted → first regional frame | 201,387.3 → 201,421.3 ms (+34.0 ms) |
+| Site drill-down accepted → first site frame | 233,773.2 → 234,912.1 ms (+1,138.9 ms) |
+| Choose → world entry prepared → gameplay | +155.4 ms |
+| Generation frame gap | max 108.0 ms; none over 500 ms |
+
+| Phase | Wall s | CPU s | Calls | Work |
+| --- | ---: | ---: | ---: | ---: |
+| World generation/worker total | 93.142 | 431.021 | 1 | 262,144 regions |
+| Hydrology build (including 3 salt-pan rebuilds) | 87.916 | 389.263 | 4 | 262,144 |
+| Lake surveys | 22.704 | 223.839 | 4 | 6,552 basins |
+| Reach profiles | 44.939 | 113.641 | 4 | 34,008 beds |
+| Relabel water | 4.314 | 34.782 | 1 | 262,144 |
+| Stage capture | 0.028 | 0.069 | 5 | — |
+| Preview atlas/build | 23.825 | 26.042 | 6 | 2,973,696 px |
+| Atlas rasterize | 0.521 | 2.732 | 6 | 2,973,696 px |
+| World symbols | 23.302 | 23.307 | 1 | 72 landmarks |
+| River stitching | 23.124 | 23.128 | 1 | 5,509,651 spans |
+| Stitch river paths | 22.945 | 22.949 | 1 | 11,877,381 endpoint comparisons |
+| Preview raster/symbols | 2.331 | 6.363 | 75 | 4,325,062 px |
+| Shoreline probes | 0.087 | 0.455 | 6 | 2,973,696 px |
+| Regional visible tile build | 2.509 | 6.567 | 36 | 589,824 px |
+| Regional/draw | 1.635 | 3.072 | 109,275 | — |
+| Site/draw | 1.538 | 1.957 | 226,228 | — |
+
+**Full-app 128 × 128, seed `17382393559150061498`:** first relief 9.6 ms,
+final stage 30,642.6 ms, generator result 30,675.0 ms, final atlas 30,763.6 ms;
+Choose-to-gameplay 17.5 ms; maximum frame gap 40.0 ms. Generation was dominated
+by hydrology (30.010 s wall / 99.389 s CPU over 3 builds, of which lake surveys
+28.365 s / 95.241 s CPU). The first regional frame took 51.9 ms after the
+drill-down; the first site frame 915 ms later. This seed rebuilt hydrology twice
+and is much slower than the 8.44 s generator-only pocket benchmark, so rebuild
+count — not dimensions alone — drives the small-world spike.
+
+**Generator-only CPU baselines** (`preview_baseline`, synthetic assets,
+generator 53):
+
+| World | Generate | Peak RSS |
+| --- | ---: | ---: |
+| 128² seed 2296655828246361127 | 8.26 s | 174,668 KiB (0.167 GiB) |
+| 512² seed 90 | 82.79 s | 1,368,348 KiB (1.305 GiB) |
+| 1024² seed 90 | 311.66 s | 4,939,632 KiB (4.711 GiB) |
+
+The 512² result reproduces the historical 81.44 s within 1.7%, so the added
+instrumentation is not measurably distorting that path. The 1024² run owns
+4,600.6 MiB after generation.
+
+**Memory, 512 × 512.** Process peak was **3,135.8 MiB (3,288,109,056 bytes,
+3.06 GiB)**. Generation peaked at 1,315.6 MiB; the delivered world owned
+981.9 MiB, of which hydrology owned 921.6 MiB. During generation the largest
+simultaneous owners were hydrology ground/body arrays, river beds and reaches,
+22,038,604 distinct spans and their indexes; the atlas cached only 2.8 MiB of
+RGBA and uploaded 1.9 MiB. The regional streamer high-water mark was 6.0 MiB
+and the stage queue 9.4 MiB. Snapshots:
+
+| Boundary | RSS MiB | Peak MiB | Owner MiB |
+| --- | ---: | ---: | ---: |
+| Generate pressed | 163.9 | 164.8 | 0.0 |
+| After height | 200.0 | 200.0 | 26.0 |
+| After features | 227.6 | 227.6 | 28.6 |
+| Hydrology built (last of 4) | 1,239.6 | 1,315.6 | 921.6 |
+| Generate complete | 1,304.1 | 1,315.6 | 981.9 |
+| World delivered | 1,302.9 | 1,315.6 | 981.9 |
+| Entry ready | 1,473.1 | 1,646.4 | — |
+
+The **128 × 128** app peaked at 1,743.6 MiB (1,828,331,520 bytes, 1.70 GiB).
+The **1024 × 1024** generator-only run
+(`ANYM_MEASURE=1 ./build/tests/preview_baseline 90 1024 1024`) took
+**311.657 s** and peaked at **4.94 GiB (5,058,183,168 bytes)**, owning
+4,600.6 MiB after generation. The 512² app exceeded the 3 GB ceiling by about
+136 MiB; the 1024² generator alone already exceeds it. GPU allocations are
+**not** included in these numbers.
+
+**Reconciling the label.** The menu shows *Finalizing shores* when the Final
+stage is captured (93.03 s). The generator returns 112 ms later and
+`onFinished` clears the status, but the final atlas is not uploaded until
+116.67 s. The player therefore sees a blank status for **23.5 s** while the UI
+thread runs landmark placement plus river stitching (23.3 s of the 23.8 s atlas
+build). Landmark placement itself is 0.18 s; stitching is 23.1 s. This is the
+step 3 target, now measured rather than inferred.
+
+**Pan latency.** `preview_pan_baseline [seed] [width] [height]` replays ten
+2-region steps right, ten back, then an 8-step wrap crossing from both sides,
+cold and warm. It measures the time from `requestView` until every newly
+exposed visible tile is present; steps where no new tile is exposed report 0.
+
+| World | Route | Cold p50 | p95 | p99 | Max | Warm max |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 128² seed 2296655828246361127 | drag/reversal | 0.0 | 33.8 | 33.8 | 201.5 ms | 0.0 |
+| 128² seed 2296655828246361127 | seam crossing | 0.0 | 41.9 | 41.9 | 198.1 ms | 0.0 |
+| 512² seed 90 | drag/reversal | 0.0 | 194.6 | 194.6 | 920.1 ms | 0.0 |
+| 512² seed 90 | seam crossing | 0.0 | 174.4 | 174.4 | 997.0 ms | 0.0 |
+
+The live 128² app additionally recorded a worst visible-tile latency of
+**12,706 ms** while panning; the streamer built 128 tiles and the visible
+batch took 14.9 s wall (59 builds, 38.3 s CPU). Regional cache high-water was
+12.0 MiB in the app and 13.3 MiB in the benchmark. Warm-cache movement is
+immediate. Cold movement and seam crossing can stall for 0.2–1.0 s at 512²,
+and the app showed a multi-second outlier under load.
+
+**Outstanding.** The reported 2048 × 2048 / 13 GB / 40 min baseline was not
+rerun here; 1024² is the largest measured size. These are `RelWithDebInfo`
+results, and GPU memory is separate. The app run used random seeds rather than
+the named reproduction seeds because the menu drove the run; the 1024²
+generator run used seed 90. The next steps should repeat the 2048² case in a
+Release build with GPU allocation reporting.
 
 ## 2. Constrain the creation sliders as a pair
 

@@ -362,6 +362,22 @@ The [world preview handoff](../docs/handoff/world-preview.md#step-1-baseline-202
 records the current seed, dimensions and measurements. Manual tool; no CTest
 threshold.
 
+`preview_pan_baseline` generates the same world and replays a regional drag,
+reversal and wrapped seam crossing through the production
+`preview_regional` streamer. It reports cold/warm p50/p95/p99/max time until
+the newly exposed visible tiles are ready.
+
+```bash
+cmake --build build --target preview_pan_baseline --parallel 4
+./build/tests/preview_pan_baseline 90 512 512
+```
+
+Set `ANYM_MEASURE=1` on either benchmark or the app to print the phase table
+(wall/CPU time, calls, work, counters, RSS snapshots) and the per-run creation
+trace at exit. `anym::measure` is a no-op unless that variable is set. The
+[world preview refinement handoff](../docs/handoff/world-preview-refinement.md#step-1-evidence-2026-12-03)
+records the current results.
+
 ## Camera priority and streaming
 
 Gameplay updates both schedulers' focus from the current camera position every

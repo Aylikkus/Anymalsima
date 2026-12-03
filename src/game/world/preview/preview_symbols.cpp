@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cmath>
 
+#include "core/measurement.hpp"
+
 namespace preview_symbols {
 namespace {
 
@@ -21,6 +23,9 @@ bool samePoint(const RiverPoint& point, double x, double z) {
 // ddc5305); no upstream code is copied. See THIRD-PARTY-NOTICES.md.
 std::vector<RiverPath> stitchRiverPaths(
     std::span<const RiverSegmentInput> segments, WorldWrap wrap) {
+    anym::measure::ScopedPhase phase("Preview symbols/stitch rivers",
+                                     segments.size());
+    uint64_t endpointComparisons = 0;
     std::vector<RiverPath> paths;
     for (const auto& segment : segments) {
         if (segment.reach == 0) continue;
@@ -31,6 +36,7 @@ std::vector<RiverPath> stitchRiverPaths(
         double best = JoinDistance;
         for (auto& path : paths) {
             if (path.reach != segment.reach || path.points.empty()) continue;
+            ++endpointComparisons;
             const RiverPoint& end = path.points.back();
             const double dx = wrap.enabled() ? wrap.deltaX(fromX, double(end.x))
                                              : fromX - double(end.x);
@@ -82,6 +88,10 @@ std::vector<RiverPath> stitchRiverPaths(
             target->points.push_back(
                 {float(x), float(z), segment.radius1 * 2.0f});
     }
+    phase.addWork(endpointComparisons);
+    anym::measure::count("river stitch endpoint comparisons",
+                         endpointComparisons);
+    anym::measure::count("river stitch paths", paths.size());
     return paths;
 }
 

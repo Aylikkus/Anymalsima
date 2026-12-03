@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "core/measurement.hpp"
 #include "world/generation/landforms.hpp"
 
 namespace preview_raster {
@@ -1082,6 +1083,10 @@ Image rasterizeSampled(const Request& request) {
         !(request.x1 > request.x0) || !(request.z1 > request.z0) ||
         !request.cellAt)
         return image;
+    anym::measure::ScopedPhase totalPhase(
+        "Preview raster/sampled total",
+        size_t(std::max(request.pixelWidth, 0)) *
+            size_t(std::max(request.pixelHeight, 0)));
     image.width = request.pixelWidth;
     image.height = request.pixelHeight;
     const size_t count = size_t(image.width) * size_t(image.height);
@@ -1149,68 +1154,76 @@ Image rasterizeSampled(const Request& request) {
         uint8_t family = 0;
     };
     std::vector<Sample> grid(size_t(gridWidth) * size_t(gridHeight));
-    for (int64_t kz = firstKZ; kz <= lastKZ; ++kz) {
-        for (int64_t kx = firstKX; kx <= lastKX; ++kx) {
-            const int64_t rawX =
-                int64_t(std::floor((double(kx) + 0.5) * sampleStep));
-            const int64_t rawZ =
-                int64_t(std::floor((double(kz) + 0.5) * sampleStep));
-            const int64_t tileX = canonicalTileX(rawX);
-            const int64_t tileZ = canonicalTileZ(rawZ);
+    {
+        anym::measure::ScopedPhase gridPhase("Preview raster/sample grid",
+                                             grid.size());
+        for (int64_t kz = firstKZ; kz <= lastKZ; ++kz) {
+            for (int64_t kx = firstKX; kx <= lastKX; ++kx) {
+                const int64_t rawX =
+                    int64_t(std::floor((double(kx) + 0.5) * sampleStep));
+                const int64_t rawZ =
+                    int64_t(std::floor((double(kz) + 0.5) * sampleStep));
+                const int64_t tileX = canonicalTileX(rawX);
+                const int64_t tileZ = canonicalTileZ(rawZ);
 
-            Sample sample;
-            if (tileX < 0 || tileZ < 0) {
+                Sample sample;
+                if (tileX < 0 || tileZ < 0) {
+                    grid[size_t(kz - firstKZ) * gridWidth + (kx - firstKX)] =
+                        sample;
+                    continue;
+                }
+                const int64_t regionX =
+                    canonicalRegionX(tileX / WorldWrap::RegionSize);
+                const int64_t regionZ =
+                    canonicalRegionZ(tileZ / WorldWrap::RegionSize);
+                if (regionX < 0 || regionZ < 0) {
+                    grid[size_t(kz - firstKZ) * gridWidth + (kx - firstKX)] =
+                        sample;
+                    continue;
+                }
+                const PreviewCell cell =
+                    request.cellAt(int(regionX), int(regionZ));
+                PreviewCell dry = cell;
+                dry.flags &= uint8_t(~PreviewCell::Wet);
+                const float tone = std::clamp((heightAt(regionX + 1, regionZ) -
+                                               heightAt(regionX - 1, regionZ) +
+                                               heightAt(regionX, regionZ + 1) -
+                                               heightAt(regionX, regionZ - 1)) *
+                                                  3.0f,
+                                              -1.0f, 1.0f);
+
+                const bool ice = isIce(cell);
+                // The land side of a mixed pixel is the dry surface palette. A
+                // wet sample's land colour is unused because the blend weights
+                // it by (1 - coverage); using a beach tone there used to leave
+                // yellow flecks inside open water.
+                sample.land =
+                    ice ? surfaceColor(classifySurface(cell))
+                        : applySnow(surfaceColor(classifySurface(dry), tone),
+                                    dry);
+                sample.family = uint8_t(classifySurface(cell));
+
+                bool wet = cell.wet();
+                int depth = 6;
+                if (request.tileAt) {
+                    const TileSample exact = request.tileAt(tileX, tileZ);
+                    wet = exact.wet;
+                    const int depthGround = exact.depthGroundY >= 0
+                                                ? exact.depthGroundY
+                                                : exact.groundY;
+                    depth = std::max(0, exact.waterSurfaceY - depthGround);
+                } else if (cell.wet()) {
+                    depth = std::max(0, cell.landHeightSeaM);
+                }
+                sample.wet = wet ? 1.0f : 0.0f;
+                sample.publishedWet = cell.wet() ? 1.0f : 0.0f;
+                sample.water = ice ? sample.land : waterColor(depth);
                 grid[size_t(kz - firstKZ) * gridWidth + (kx - firstKX)] =
                     sample;
-                continue;
             }
-            const int64_t regionX =
-                canonicalRegionX(tileX / WorldWrap::RegionSize);
-            const int64_t regionZ =
-                canonicalRegionZ(tileZ / WorldWrap::RegionSize);
-            if (regionX < 0 || regionZ < 0) {
-                grid[size_t(kz - firstKZ) * gridWidth + (kx - firstKX)] =
-                    sample;
-                continue;
-            }
-            const PreviewCell cell = request.cellAt(int(regionX), int(regionZ));
-            PreviewCell dry = cell;
-            dry.flags &= uint8_t(~PreviewCell::Wet);
-            const float tone = std::clamp((heightAt(regionX + 1, regionZ) -
-                                           heightAt(regionX - 1, regionZ) +
-                                           heightAt(regionX, regionZ + 1) -
-                                           heightAt(regionX, regionZ - 1)) *
-                                              3.0f,
-                                          -1.0f, 1.0f);
-
-            const bool ice = isIce(cell);
-            // The land side of a mixed pixel is the dry surface palette. A wet
-            // sample's land colour is unused because the blend weights it by
-            // (1 - coverage); using a beach tone there used to leave yellow
-            // flecks inside open water.
-            sample.land =
-                ice ? surfaceColor(classifySurface(cell))
-                    : applySnow(surfaceColor(classifySurface(dry), tone), dry);
-            sample.family = uint8_t(classifySurface(cell));
-
-            bool wet = cell.wet();
-            int depth = 6;
-            if (request.tileAt) {
-                const TileSample exact = request.tileAt(tileX, tileZ);
-                wet = exact.wet;
-                const int depthGround = exact.depthGroundY >= 0
-                                            ? exact.depthGroundY
-                                            : exact.groundY;
-                depth = std::max(0, exact.waterSurfaceY - depthGround);
-            } else if (cell.wet()) {
-                depth = std::max(0, cell.landHeightSeaM);
-            }
-            sample.wet = wet ? 1.0f : 0.0f;
-            sample.publishedWet = cell.wet() ? 1.0f : 0.0f;
-            sample.water = ice ? sample.land : waterColor(depth);
-            grid[size_t(kz - firstKZ) * gridWidth + (kx - firstKX)] = sample;
         }
     }
+    anym::measure::count("preview raster samples", grid.size());
 
     // Published water cells still contain dry shoreline columns; their dry
     // classification is not a land palette (it would read as bare soil). Fill
@@ -1218,82 +1231,89 @@ Image rasterizeSampled(const Request& request) {
     // so a lake edge blends into the surrounding biome instead of drawing a
     // ring of yellow beach flecks.
     std::vector<Color> landFill(grid.size());
-    for (size_t i = 0; i < grid.size(); ++i)
-        if (grid[i].publishedWet < 0.5f) landFill[i] = grid[i].land;
-    const auto fillLand = [&](int64_t ix, int64_t iz) {
-        Color best{};
-        double bestDistance = 1e30;
-        for (int radius = 1; radius <= 3 && bestDistance > 1e29; ++radius) {
-            for (int dz = -radius; dz <= radius; ++dz) {
-                for (int dx = -radius; dx <= radius; ++dx) {
-                    if (dx == 0 && dz == 0) continue;
-                    const int64_t nx = ix + dx;
-                    const int64_t nz = iz + dz;
-                    if (nx < 0 || nz < 0 || nx >= gridWidth || nz >= gridHeight)
-                        continue;
-                    const size_t ni =
-                        size_t(nz) * size_t(gridWidth) + size_t(nx);
-                    if (grid[ni].publishedWet >= 0.5f) continue;
-                    const double distance = double(dx * dx + dz * dz);
-                    if (distance < bestDistance) {
-                        bestDistance = distance;
-                        best = grid[ni].land;
+    {
+        anym::measure::ScopedPhase fillPhase("Preview raster/land fill");
+        for (size_t i = 0; i < grid.size(); ++i)
+            if (grid[i].publishedWet < 0.5f) landFill[i] = grid[i].land;
+        const auto fillLand = [&](int64_t ix, int64_t iz) {
+            Color best{};
+            double bestDistance = 1e30;
+            for (int radius = 1; radius <= 3 && bestDistance > 1e29; ++radius) {
+                for (int dz = -radius; dz <= radius; ++dz) {
+                    for (int dx = -radius; dx <= radius; ++dx) {
+                        if (dx == 0 && dz == 0) continue;
+                        const int64_t nx = ix + dx;
+                        const int64_t nz = iz + dz;
+                        if (nx < 0 || nz < 0 || nx >= gridWidth ||
+                            nz >= gridHeight)
+                            continue;
+                        const size_t ni =
+                            size_t(nz) * size_t(gridWidth) + size_t(nx);
+                        if (grid[ni].publishedWet >= 0.5f) continue;
+                        const double distance = double(dx * dx + dz * dz);
+                        if (distance < bestDistance) {
+                            bestDistance = distance;
+                            best = grid[ni].land;
+                        }
                     }
                 }
             }
-        }
-        return bestDistance > 1e29 ? surfaceColor(SurfaceFamily::Sand) : best;
-    };
-    for (int64_t iz = 0; iz < gridHeight; ++iz)
-        for (int64_t ix = 0; ix < gridWidth; ++ix) {
-            const size_t i = size_t(iz) * size_t(gridWidth) + size_t(ix);
-            if (grid[i].publishedWet >= 0.5f) landFill[i] = fillLand(ix, iz);
-        }
-
-    // A region is a generation unit, not an art unit. Blur the land palette
-    // across roughly half a region at sample resolution so adjacent biomes
-    // flow into each other instead of showing the 128-tile grid.
-    const int blurRadius = std::clamp(sampleAxis / 4, 1, 12);
-    if (blurRadius > 0) {
-        std::vector<Color> horizontal(landFill.size());
-        const auto add = [](Color& sum, const Color& color) {
-            sum.r += color.r;
-            sum.g += color.g;
-            sum.b += color.b;
+            return bestDistance > 1e29 ? surfaceColor(SurfaceFamily::Sand)
+                                       : best;
         };
-        for (int64_t iz = 0; iz < gridHeight; ++iz) {
+        for (int64_t iz = 0; iz < gridHeight; ++iz)
             for (int64_t ix = 0; ix < gridWidth; ++ix) {
-                Color sum{};
-                int count = 0;
-                for (int d = -blurRadius; d <= blurRadius; ++d) {
-                    const int64_t x =
-                        std::clamp<int64_t>(ix + d, 0, gridWidth - 1);
-                    add(sum,
-                        landFill[size_t(iz) * size_t(gridWidth) + size_t(x)]);
-                    ++count;
-                }
-                Color& out =
-                    horizontal[size_t(iz) * size_t(gridWidth) + size_t(ix)];
-                out = {sum.r / count, sum.g / count, sum.b / count, 255};
+                const size_t i = size_t(iz) * size_t(gridWidth) + size_t(ix);
+                if (grid[i].publishedWet >= 0.5f)
+                    landFill[i] = fillLand(ix, iz);
             }
-        }
-        for (int64_t iz = 0; iz < gridHeight; ++iz) {
-            for (int64_t ix = 0; ix < gridWidth; ++ix) {
-                Color sum{};
-                int count = 0;
-                for (int d = -blurRadius; d <= blurRadius; ++d) {
-                    const int64_t z =
-                        std::clamp<int64_t>(iz + d, 0, gridHeight - 1);
-                    add(sum,
-                        horizontal[size_t(z) * size_t(gridWidth) + size_t(ix)]);
-                    ++count;
+
+        // A region is a generation unit, not an art unit. Blur the land palette
+        // across roughly half a region at sample resolution so adjacent biomes
+        // flow into each other instead of showing the 128-tile grid.
+        const int blurRadius = std::clamp(sampleAxis / 4, 1, 12);
+        if (blurRadius > 0) {
+            std::vector<Color> horizontal(landFill.size());
+            const auto add = [](Color& sum, const Color& color) {
+                sum.r += color.r;
+                sum.g += color.g;
+                sum.b += color.b;
+            };
+            for (int64_t iz = 0; iz < gridHeight; ++iz) {
+                for (int64_t ix = 0; ix < gridWidth; ++ix) {
+                    Color sum{};
+                    int count = 0;
+                    for (int d = -blurRadius; d <= blurRadius; ++d) {
+                        const int64_t x =
+                            std::clamp<int64_t>(ix + d, 0, gridWidth - 1);
+                        add(sum, landFill[size_t(iz) * size_t(gridWidth) +
+                                          size_t(x)]);
+                        ++count;
+                    }
+                    Color& out =
+                        horizontal[size_t(iz) * size_t(gridWidth) + size_t(ix)];
+                    out = {sum.r / count, sum.g / count, sum.b / count, 255};
                 }
-                Color& out =
-                    landFill[size_t(iz) * size_t(gridWidth) + size_t(ix)];
-                out = {sum.r / count, sum.g / count, sum.b / count, 255};
+            }
+            for (int64_t iz = 0; iz < gridHeight; ++iz) {
+                for (int64_t ix = 0; ix < gridWidth; ++ix) {
+                    Color sum{};
+                    int count = 0;
+                    for (int d = -blurRadius; d <= blurRadius; ++d) {
+                        const int64_t z =
+                            std::clamp<int64_t>(iz + d, 0, gridHeight - 1);
+                        add(sum, horizontal[size_t(z) * size_t(gridWidth) +
+                                            size_t(ix)]);
+                        ++count;
+                    }
+                    Color& out =
+                        landFill[size_t(iz) * size_t(gridWidth) + size_t(ix)];
+                    out = {sum.r / count, sum.g / count, sum.b / count, 255};
+                }
             }
         }
     }
+    anym::measure::count("preview raster land samples", landFill.size());
 
     const double pixelsPerRegionX =
         double(image.width) / (request.x1 - request.x0);
@@ -1356,19 +1376,24 @@ Image rasterizeSampled(const Request& request) {
                      255};
     };
 
-    for (int py = 0; py < image.height; ++py) {
-        for (int px = 0; px < image.width; ++px) {
-            int64_t ix = 0;
-            int64_t iz = 0;
-            double fx = 0.0;
-            double fz = 0.0;
-            sampleCoord(double(px) + 0.5, double(py) + 0.5, ix, iz, fx, fz);
-            const Sample& a = sampleAt(ix, iz);
-            const Sample& b = sampleAt(ix + 1, iz);
-            const Sample& c = sampleAt(ix, iz + 1);
-            const Sample& d = sampleAt(ix + 1, iz + 1);
-            const auto bilinearWeightedColor =
-                [&](Color Sample::* member, float Sample::* mask, bool invert) {
+    {
+        anym::measure::ScopedPhase pixelPhase(
+            "Preview raster/pixels",
+            size_t(image.width) * size_t(image.height));
+        for (int py = 0; py < image.height; ++py) {
+            for (int px = 0; px < image.width; ++px) {
+                int64_t ix = 0;
+                int64_t iz = 0;
+                double fx = 0.0;
+                double fz = 0.0;
+                sampleCoord(double(px) + 0.5, double(py) + 0.5, ix, iz, fx, fz);
+                const Sample& a = sampleAt(ix, iz);
+                const Sample& b = sampleAt(ix + 1, iz);
+                const Sample& c = sampleAt(ix, iz + 1);
+                const Sample& d = sampleAt(ix + 1, iz + 1);
+                const auto bilinearWeightedColor = [&](Color Sample::* member,
+                                                       float Sample::* mask,
+                                                       bool invert) {
                     double totalWeight = 0.0;
                     double red = 0.0;
                     double green = 0.0;
@@ -1392,29 +1417,33 @@ Image rasterizeSampled(const Request& request) {
                                  clampByte(green / totalWeight),
                                  clampByte(blue / totalWeight), 255};
                 };
-            const double topWet = a.wet + (b.wet - a.wet) * fx;
-            const double bottomWet = c.wet + (d.wet - c.wet) * fx;
-            float coverage =
-                float(std::clamp(topWet + (bottomWet - topWet) * fz, 0.0, 1.0));
-            Color land = bilinearLand(ix, iz, fx, fz);
-            Color water =
-                bilinearWeightedColor(&Sample::water, &Sample::wet, false);
-            if (water.r == 0 && water.g == 0 && water.b == 0) water = land;
-            const Color color = mix(land, water, coverage);
-            const size_t index = size_t(py) * image.width + size_t(px);
-            image.rgba[index * 4 + 0] = uint8_t(color.r);
-            image.rgba[index * 4 + 1] = uint8_t(color.g);
-            image.rgba[index * 4 + 2] = uint8_t(color.b);
-            image.rgba[index * 4 + 3] = 255;
-            image.wet[index] = coverage >= 0.5f ? 1 : 0;
-            const Sample& nearest =
-                sampleAt(int64_t(std::llround(double(ix) + fx)),
-                         int64_t(std::llround(double(iz) + fz)));
-            image.families[index] = nearest.family;
+                const double topWet = a.wet + (b.wet - a.wet) * fx;
+                const double bottomWet = c.wet + (d.wet - c.wet) * fx;
+                float coverage = float(
+                    std::clamp(topWet + (bottomWet - topWet) * fz, 0.0, 1.0));
+                Color land = bilinearLand(ix, iz, fx, fz);
+                Color water =
+                    bilinearWeightedColor(&Sample::water, &Sample::wet, false);
+                if (water.r == 0 && water.g == 0 && water.b == 0) water = land;
+                const Color color = mix(land, water, coverage);
+                const size_t index = size_t(py) * image.width + size_t(px);
+                image.rgba[index * 4 + 0] = uint8_t(color.r);
+                image.rgba[index * 4 + 1] = uint8_t(color.g);
+                image.rgba[index * 4 + 2] = uint8_t(color.b);
+                image.rgba[index * 4 + 3] = 255;
+                image.wet[index] = coverage >= 0.5f ? 1 : 0;
+                const Sample& nearest =
+                    sampleAt(int64_t(std::llround(double(ix) + fx)),
+                             int64_t(std::llround(double(iz) + fz)));
+                image.families[index] = nearest.family;
+            }
         }
     }
 
     if (request.outline) {
+        anym::measure::ScopedPhase outlinePhase(
+            "Preview raster/outline",
+            size_t(image.width) * size_t(image.height));
         // The outline follows the same interpolated coverage and asks the
         // sample grid about neighbours just outside the image. Adjacent
         // streamed tiles therefore meet with a continuous stroke instead of a
@@ -1450,9 +1479,13 @@ Image rasterizeSampled(const Request& request) {
         }
     }
 
-    if (request.drawSymbols)
+    if (request.drawSymbols) {
+        anym::measure::ScopedPhase symbolPhase(
+            "Preview raster/symbols",
+            size_t(image.width) * size_t(image.height));
         drawSymbols(image, request,
                     Projection(request, image.width, image.height));
+    }
     return image;
 }
 
@@ -1463,6 +1496,10 @@ Image rasterize(const Request& request) {
         !(request.x1 > request.x0) || !(request.z1 > request.z0) ||
         !request.cellAt)
         return image;
+    anym::measure::ScopedPhase totalPhase(
+        "Preview raster/atlas total",
+        size_t(std::max(request.pixelWidth, 0)) *
+            size_t(std::max(request.pixelHeight, 0)));
 
     image.width = request.pixelWidth;
     image.height = request.pixelHeight;
@@ -1527,66 +1564,80 @@ Image rasterize(const Request& request) {
     // Cheap broad pass: area-weight each region's colour into the pixels it
     // covers. When the image is larger than the region grid one cell covers
     // several pixels; when it is smaller, several cells share one pixel.
-    for (int64_t regionZ = firstRegionZ; regionZ < lastRegionZ; ++regionZ) {
-        const int64_t cz = canonicalRegionZ(regionZ);
-        if (cz < 0) continue;
-        const double regionZ0 = std::max(double(regionZ), request.z0);
-        const double regionZ1 = std::min(double(regionZ + 1), request.z1);
-        if (!(regionZ1 > regionZ0)) continue;
-        const int pixelZ0 = std::clamp(
-            int(std::floor((regionZ0 - request.z0) * pixelsPerRegionZ)), 0,
-            image.height - 1);
-        const int pixelZ1 = std::clamp(
-            int(std::ceil((regionZ1 - request.z0) * pixelsPerRegionZ)), 1,
-            image.height);
+    {
+        anym::measure::ScopedPhase broadPhase(
+            "Preview raster/broad fill",
+            size_t(std::max<int64_t>(0, lastRegionX - firstRegionX)) *
+                size_t(std::max<int64_t>(0, lastRegionZ - firstRegionZ)));
+        for (int64_t regionZ = firstRegionZ; regionZ < lastRegionZ; ++regionZ) {
+            const int64_t cz = canonicalRegionZ(regionZ);
+            if (cz < 0) continue;
+            const double regionZ0 = std::max(double(regionZ), request.z0);
+            const double regionZ1 = std::min(double(regionZ + 1), request.z1);
+            if (!(regionZ1 > regionZ0)) continue;
+            const int pixelZ0 = std::clamp(
+                int(std::floor((regionZ0 - request.z0) * pixelsPerRegionZ)), 0,
+                image.height - 1);
+            const int pixelZ1 = std::clamp(
+                int(std::ceil((regionZ1 - request.z0) * pixelsPerRegionZ)), 1,
+                image.height);
 
-        for (int64_t regionX = firstRegionX; regionX < lastRegionX; ++regionX) {
-            const int64_t cx = canonicalRegionX(regionX);
-            if (cx < 0) continue;
-            const double regionX0 = std::max(double(regionX), request.x0);
-            const double regionX1 = std::min(double(regionX + 1), request.x1);
-            if (!(regionX1 > regionX0)) continue;
-            const int pixelX0 = std::clamp(
-                int(std::floor((regionX0 - request.x0) * pixelsPerRegionX)), 0,
-                image.width - 1);
-            const int pixelX1 = std::clamp(
-                int(std::ceil((regionX1 - request.x0) * pixelsPerRegionX)), 1,
-                image.width);
+            for (int64_t regionX = firstRegionX; regionX < lastRegionX;
+                 ++regionX) {
+                const int64_t cx = canonicalRegionX(regionX);
+                if (cx < 0) continue;
+                const double regionX0 = std::max(double(regionX), request.x0);
+                const double regionX1 =
+                    std::min(double(regionX + 1), request.x1);
+                if (!(regionX1 > regionX0)) continue;
+                const int pixelX0 = std::clamp(
+                    int(std::floor((regionX0 - request.x0) * pixelsPerRegionX)),
+                    0, image.width - 1);
+                const int pixelX1 = std::clamp(
+                    int(std::ceil((regionX1 - request.x0) * pixelsPerRegionX)),
+                    1, image.width);
 
-            const PreviewCell cell = request.cellAt(int(cx), int(cz));
-            float tone = 0.0f;
-            if (!cell.wet() && !isIce(cell)) {
-                const float west = heightAt(regionX - 1, regionZ, cell.height);
-                const float east = heightAt(regionX + 1, regionZ, cell.height);
-                const float north = heightAt(regionX, regionZ - 1, cell.height);
-                const float south = heightAt(regionX, regionZ + 1, cell.height);
-                tone = std::clamp((east - west + south - north) * 3.0f, -1.0f,
-                                  1.0f);
-            }
-            const Color color =
-                applySnow(surfaceColor(classifySurface(cell), tone), cell);
+                const PreviewCell cell = request.cellAt(int(cx), int(cz));
+                float tone = 0.0f;
+                if (!cell.wet() && !isIce(cell)) {
+                    const float west =
+                        heightAt(regionX - 1, regionZ, cell.height);
+                    const float east =
+                        heightAt(regionX + 1, regionZ, cell.height);
+                    const float north =
+                        heightAt(regionX, regionZ - 1, cell.height);
+                    const float south =
+                        heightAt(regionX, regionZ + 1, cell.height);
+                    tone = std::clamp((east - west + south - north) * 3.0f,
+                                      -1.0f, 1.0f);
+                }
+                const Color color =
+                    applySnow(surfaceColor(classifySurface(cell), tone), cell);
 
-            for (int py = pixelZ0; py < pixelZ1; ++py) {
-                const double overlapZ =
-                    std::min(regionZ1,
-                             request.z0 + double(py + 1) / pixelsPerRegionZ) -
-                    std::max(regionZ0,
-                             request.z0 + double(py) / pixelsPerRegionZ);
-                if (!(overlapZ > 0.0)) continue;
-                for (int px = pixelX0; px < pixelX1; ++px) {
-                    const double overlapX =
-                        std::min(regionX1, request.x0 + double(px + 1) /
-                                                            pixelsPerRegionX) -
-                        std::max(regionX0,
-                                 request.x0 + double(px) / pixelsPerRegionX);
-                    if (!(overlapX > 0.0)) continue;
-                    const float area = float(overlapX * overlapZ);
-                    Accum& target = accum[size_t(py) * image.width + px];
-                    target.r += color.r * area;
-                    target.g += color.g * area;
-                    target.b += color.b * area;
-                    target.weight += area;
-                    if (cell.wet()) target.wet += area;
+                for (int py = pixelZ0; py < pixelZ1; ++py) {
+                    const double overlapZ =
+                        std::min(regionZ1, request.z0 + double(py + 1) /
+                                                            pixelsPerRegionZ) -
+                        std::max(regionZ0,
+                                 request.z0 + double(py) / pixelsPerRegionZ);
+                    if (!(overlapZ > 0.0)) continue;
+                    for (int px = pixelX0; px < pixelX1; ++px) {
+                        const double overlapX =
+                            std::min(regionX1,
+                                     request.x0 +
+                                         double(px + 1) / pixelsPerRegionX) -
+                            std::max(
+                                regionX0,
+                                request.x0 + double(px) / pixelsPerRegionX);
+                        if (!(overlapX > 0.0)) continue;
+                        const float area = float(overlapX * overlapZ);
+                        Accum& target = accum[size_t(py) * image.width + px];
+                        target.r += color.r * area;
+                        target.g += color.g * area;
+                        target.b += color.b * area;
+                        target.weight += area;
+                        if (cell.wet()) target.wet += area;
+                    }
                 }
             }
         }
@@ -1602,102 +1653,110 @@ Image rasterize(const Request& request) {
     int refinedPixels = 0;
     const bool canRefine =
         request.tileAt && sampleAxis > 1 && request.maxRefinedPixels > 0;
+    {
+        anym::measure::ScopedPhase probePhase(
+            "Preview raster/shoreline probes",
+            size_t(image.width) * size_t(image.height));
+        for (int py = 0; py < image.height; ++py) {
+            for (int px = 0; px < image.width; ++px) {
+                const size_t index = size_t(py) * image.width + px;
+                Accum& target = accum[index];
+                if (target.weight <= 0.0f) continue;
 
-    for (int py = 0; py < image.height; ++py) {
-        for (int px = 0; px < image.width; ++px) {
-            const size_t index = size_t(py) * image.width + px;
-            Accum& target = accum[index];
-            if (target.weight <= 0.0f) continue;
+                const double unitX =
+                    request.x0 + (double(px) + 0.5) / pixelsPerRegionX;
+                const double unitZ =
+                    request.z0 + (double(py) + 0.5) / pixelsPerRegionZ;
+                const int64_t centerX =
+                    canonicalRegionX(int64_t(std::floor(unitX)));
+                const int64_t centerZ =
+                    canonicalRegionZ(int64_t(std::floor(unitZ)));
+                const PreviewCell centerCell =
+                    centerX >= 0 && centerZ >= 0
+                        ? request.cellAt(int(centerX), int(centerZ))
+                        : PreviewCell{};
+                image.families[index] = uint8_t(classifySurface(centerCell));
 
-            const double unitX =
-                request.x0 + (double(px) + 0.5) / pixelsPerRegionX;
-            const double unitZ =
-                request.z0 + (double(py) + 0.5) / pixelsPerRegionZ;
-            const int64_t centerX =
-                canonicalRegionX(int64_t(std::floor(unitX)));
-            const int64_t centerZ =
-                canonicalRegionZ(int64_t(std::floor(unitZ)));
-            const PreviewCell centerCell =
-                centerX >= 0 && centerZ >= 0
-                    ? request.cellAt(int(centerX), int(centerZ))
-                    : PreviewCell{};
-            image.families[index] = uint8_t(classifySurface(centerCell));
+                const float wetFraction = target.wet / target.weight;
+                const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
+                const bool feature = cellHas(centerCell, FeatureMask::LAKE) ||
+                                     cellHas(centerCell, FeatureMask::OASIS) ||
+                                     cellHas(centerCell, FeatureMask::SWAMP) ||
+                                     cellHas(centerCell, FeatureMask::MARSH);
 
-            const float wetFraction = target.wet / target.weight;
-            const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
-            const bool feature = cellHas(centerCell, FeatureMask::LAKE) ||
-                                 cellHas(centerCell, FeatureMask::OASIS) ||
-                                 cellHas(centerCell, FeatureMask::SWAMP) ||
-                                 cellHas(centerCell, FeatureMask::MARSH);
+                if (!canRefine || (!request.refineAll && !mixed && !feature) ||
+                    refinedPixels >= request.maxRefinedPixels)
+                    continue;
 
-            if (!canRefine || (!request.refineAll && !mixed && !feature) ||
-                refinedPixels >= request.maxRefinedPixels)
-                continue;
+                const double regionX0 =
+                    request.x0 + double(px) / pixelsPerRegionX;
+                const double regionX1 =
+                    request.x0 + double(px + 1) / pixelsPerRegionX;
+                const double regionZ0 =
+                    request.z0 + double(py) / pixelsPerRegionZ;
+                const double regionZ1 =
+                    request.z0 + double(py + 1) / pixelsPerRegionZ;
+                const double tileX0 = regionX0 * double(WorldWrap::RegionSize);
+                const double tileX1 = regionX1 * double(WorldWrap::RegionSize);
+                const double tileZ0 = regionZ0 * double(WorldWrap::RegionSize);
+                const double tileZ1 = regionZ1 * double(WorldWrap::RegionSize);
 
-            const double regionX0 = request.x0 + double(px) / pixelsPerRegionX;
-            const double regionX1 =
-                request.x0 + double(px + 1) / pixelsPerRegionX;
-            const double regionZ0 = request.z0 + double(py) / pixelsPerRegionZ;
-            const double regionZ1 =
-                request.z0 + double(py + 1) / pixelsPerRegionZ;
-            const double tileX0 = regionX0 * double(WorldWrap::RegionSize);
-            const double tileX1 = regionX1 * double(WorldWrap::RegionSize);
-            const double tileZ0 = regionZ0 * double(WorldWrap::RegionSize);
-            const double tileZ1 = regionZ1 * double(WorldWrap::RegionSize);
+                double red = 0.0;
+                double green = 0.0;
+                double blue = 0.0;
+                int wetSamples = 0;
+                for (int sy = 0; sy < sampleAxis; ++sy) {
+                    const double fz = (double(sy) + 0.5) / sampleAxis;
+                    int64_t tileZ =
+                        int64_t(std::floor(tileZ0 + fz * (tileZ1 - tileZ0)));
+                    tileZ = canonicalTileZ(tileZ);
+                    const int64_t sampleRegionZ =
+                        canonicalRegionZ(tileZ / WorldWrap::RegionSize);
+                    for (int sx = 0; sx < sampleAxis; ++sx) {
+                        const double fx = (double(sx) + 0.5) / sampleAxis;
+                        int64_t tileX = int64_t(
+                            std::floor(tileX0 + fx * (tileX1 - tileX0)));
+                        tileX = canonicalTileX(tileX);
+                        const int64_t sampleRegionX =
+                            canonicalRegionX(tileX / WorldWrap::RegionSize);
+                        const PreviewCell sampleCell =
+                            sampleRegionX >= 0 && sampleRegionZ >= 0
+                                ? request.cellAt(int(sampleRegionX),
+                                                 int(sampleRegionZ))
+                                : centerCell;
 
-            double red = 0.0;
-            double green = 0.0;
-            double blue = 0.0;
-            int wetSamples = 0;
-            for (int sy = 0; sy < sampleAxis; ++sy) {
-                const double fz = (double(sy) + 0.5) / sampleAxis;
-                int64_t tileZ =
-                    int64_t(std::floor(tileZ0 + fz * (tileZ1 - tileZ0)));
-                tileZ = canonicalTileZ(tileZ);
-                const int64_t sampleRegionZ =
-                    canonicalRegionZ(tileZ / WorldWrap::RegionSize);
-                for (int sx = 0; sx < sampleAxis; ++sx) {
-                    const double fx = (double(sx) + 0.5) / sampleAxis;
-                    int64_t tileX =
-                        int64_t(std::floor(tileX0 + fx * (tileX1 - tileX0)));
-                    tileX = canonicalTileX(tileX);
-                    const int64_t sampleRegionX =
-                        canonicalRegionX(tileX / WorldWrap::RegionSize);
-                    const PreviewCell sampleCell =
-                        sampleRegionX >= 0 && sampleRegionZ >= 0
-                            ? request.cellAt(int(sampleRegionX),
-                                             int(sampleRegionZ))
-                            : centerCell;
-
-                    const TileSample sample = request.tileAt(tileX, tileZ);
-                    Color color;
-                    if (sample.wet) {
-                        ++wetSamples;
-                        color = waterColor(
-                            std::max(0, sample.waterSurfaceY - sample.groundY));
-                    } else {
-                        color = applySnow(
-                            surfaceColor(classifySurface(sampleCell), 0.0f),
-                            sampleCell);
+                        const TileSample sample = request.tileAt(tileX, tileZ);
+                        Color color;
+                        if (sample.wet) {
+                            ++wetSamples;
+                            color = waterColor(std::max(
+                                0, sample.waterSurfaceY - sample.groundY));
+                        } else {
+                            color = applySnow(
+                                surfaceColor(classifySurface(sampleCell), 0.0f),
+                                sampleCell);
+                        }
+                        red += color.r;
+                        green += color.g;
+                        blue += color.b;
                     }
-                    red += color.r;
-                    green += color.g;
-                    blue += color.b;
                 }
+                if (wetSamples == 0 && wetFraction > 0.5f) {
+                    // The published region map already proves connected water
+                    // here; a missing exact mask must not erase the coast.
+                    continue;
+                }
+                target.r = float(red);
+                target.g = float(green);
+                target.b = float(blue);
+                target.weight = float(sampleCount);
+                target.wet = float(wetSamples);
+                ++refinedPixels;
             }
-            if (wetSamples == 0 && wetFraction > 0.5f) {
-                // The published region map already proves connected water
-                // here; a missing exact mask must not erase the coast.
-                continue;
-            }
-            target.r = float(red);
-            target.g = float(green);
-            target.b = float(blue);
-            target.weight = float(sampleCount);
-            target.wet = float(wetSamples);
-            ++refinedPixels;
         }
+        anym::measure::count("preview refined pixels", refinedPixels);
     }
+    anym::measure::count("preview raster pixels", count);
 
     for (size_t i = 0; i < count; ++i) {
         const Accum& target = accum[i];
@@ -1714,6 +1773,9 @@ Image rasterize(const Request& request) {
     }
 
     if (request.outline) {
+        anym::measure::ScopedPhase outlinePhase(
+            "Preview raster/outline",
+            size_t(image.width) * size_t(image.height));
         // Narrow outline on the same sampled water/land boundary. Neighbour
         // lookups cross the X seam when the footprint covers exactly one
         // period, so a wrapped world has no false vertical line at the seam.
@@ -1785,9 +1847,13 @@ Image rasterize(const Request& request) {
         }
     }
 
-    if (request.drawSymbols)
+    if (request.drawSymbols) {
+        anym::measure::ScopedPhase symbolPhase(
+            "Preview raster/symbols",
+            size_t(image.width) * size_t(image.height));
         drawSymbols(image, request,
                     Projection(request, image.width, image.height));
+    }
     return image;
 }
 

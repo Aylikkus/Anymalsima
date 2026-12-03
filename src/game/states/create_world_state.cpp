@@ -12,6 +12,7 @@
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
 #include "world/generation/world_seed.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/save/save_catalog.hpp"
 
@@ -199,6 +200,28 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             int(std::lround(widthSlider->getValue())));
         settings.height = WorldGenSettings::snapRegions(
             int(std::lround(heightSlider->getValue())));
+        runTrace = std::make_shared<anym::measure::Trace>(
+            fmt::format("create world {}x{} seed {}", settings.width,
+                        settings.height, seed));
+        runTrace->mark("generate pressed");
+        worldPreview->setRunTrace(runTrace);
+        firstReliefMarked = false;
+        anym::measure::count("generation runs");
+        anym::measure::count("generation UI requested regions",
+                             size_t(settings.width) * size_t(settings.height));
+        const uint64_t retained =
+            world ? world->memoryUsage().total() +
+                        (world->hydrology
+                             ? world->hydrology->memoryUsage().total()
+                             : 0)
+                  : 0;
+        if (retained) {
+            anym::measure::count("regenerations with previous world");
+            anym::measure::snapshot("generate pressed (old world retained)",
+                                    retained);
+        } else {
+            anym::measure::snapshot("generate pressed");
+        }
         const uint64_t generation = world_gen.start(settings, context.assets);
         // The first frame is immediate: generation only publishes further
         // milestones behind this one.
@@ -306,28 +329,45 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         cell_info_text->setText(ss.str());
     });
 
-    world_gen.onStage.connect(
-        [preview, this](std::shared_ptr<const PreviewStage> stage) {
-            if (!stage) return;
-            status->setText(_(previewStageLabel(stage->kind)));
-            // The hydrology milestone only labels the long pass; keep the last
-            // coherent map on screen.
-            if (stage->kind == PreviewStageKind::Hydrology) return;
-            preview->setStage(std::move(stage));
-        });
+    world_gen.onStage.connect([preview, this](
+                                  std::shared_ptr<const PreviewStage> stage) {
+        if (!stage) return;
+        status->setText(_(previewStageLabel(stage->kind)));
+        anym::measure::count("preview stages delivered");
+        if (runTrace) {
+            if (stage->kind == PreviewStageKind::Relief && !firstReliefMarked) {
+                firstReliefMarked = true;
+                runTrace->mark("first visible relief");
+            } else if (stage->kind == PreviewStageKind::Final) {
+                runTrace->mark("final preview stage delivered");
+            }
+        }
+        // The hydrology milestone only labels the long pass; keep the last
+        // coherent map on screen.
+        if (stage->kind == PreviewStageKind::Hydrology) return;
+        preview->setStage(std::move(stage));
+    });
 
     world_gen.onFinished.connect([preview, this]() {
         generating = false;
         generateButton->setText(_("GENERATE"));
         status->setText("");
         auto next = world_gen.takeResult();
+        if (runTrace) runTrace->mark("generator result delivered");
         // Stop the preview's regional worker before the old World is released.
         preview->setWorld(next.get());
         world = std::move(next);
         if (world) {
+            if (runTrace) runTrace->mark("world published to preview");
+            anym::measure::snapshot(
+                "world delivered",
+                world->memoryUsage().total() +
+                    (world->hydrology ? world->hydrology->memoryUsage().total()
+                                      : 0));
             preview->setInteractive(true);
         } else {
             status->setText(_("This world could not be loaded"));
+            if (runTrace) runTrace->mark("generation failed: empty world");
         }
         refreshActions();
     });
@@ -338,6 +378,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         status->setText(_("This world could not be loaded"));
         std::cerr << "World generation failed: " << world_gen.failureMessage()
                   << '\n';
+        if (runTrace) {
+            runTrace->mark("generation failed");
+            runTrace->publish();
+        }
         preview->setWorld(world.get());
         if (world) preview->setInteractive(true);
         refreshActions();
@@ -347,6 +391,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         generating = false;
         generateButton->setText(_("GENERATE"));
         status->setText("");
+        if (runTrace) {
+            runTrace->mark("generation cancelled");
+            runTrace->publish();
+        }
         preview->setWorld(world.get());
         if (world) preview->setInteractive(true);
         refreshActions();
@@ -360,6 +408,13 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         const auto tile = preview->getSelectedTile();
         if (!tile || !world) return;
         status->setText("");
+        if (runTrace) runTrace->mark("choose pressed");
+        chooseStart = std::chrono::steady_clock::now();
+        anym::measure::snapshot(
+            "choose pressed",
+            world->memoryUsage().total() +
+                (world->hydrology ? world->hydrology->memoryUsage().total()
+                                  : 0));
         try {
             // The slot, the prepared entry and the initial camera all read
             // this one metadata value, so the pin is the exact start.
@@ -395,12 +450,27 @@ void CreateWorldState::handleInput(Game &game, const InputEvent &e,
 }
 
 void CreateWorldState::update(Game &game, float dt) {
-    if (generating) world_gen.update();
+    if (generating) {
+        world_gen.update();
+        if (runTrace) runTrace->noteFrame(dt);
+    }
     using namespace std::chrono_literals;
     if (!entering.valid() || entering.wait_for(0s) != std::future_status::ready)
         return;
     try {
         auto ready = entering.get();
+        if (runTrace) {
+            const double elapsed =
+                std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - chooseStart)
+                    .count();
+            runTrace->note("world entry prepared", elapsed);
+            runTrace->mark("enter gameplay");
+            runTrace->publish();
+        }
+        anym::measure::snapshot(
+            "entry ready",
+            uint64_t(ready.entry.landmarks.capacity()) * sizeof(TreeLandmark));
         const auto slot = ready.slot;
         game.changeState<GameplayState>(game, context, world,
                                         std::move(ready.slot),

@@ -2,6 +2,7 @@
 # any devices. The asset API exposes bgfx handles, so headers are still needed.
 find_package(Threads REQUIRED)
 add_library(world_logic_cpu STATIC
+    ${PROJECT_SOURCE_DIR}/src/game/world/world.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -841,6 +842,11 @@ target_include_directories(terrain_heightmap PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}
 add_executable(preview_baseline EXCLUDE_FROM_ALL benchmarks/preview_baseline.cpp)
 target_link_libraries(preview_baseline PRIVATE world_logic_cpu)
 target_include_directories(preview_baseline PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+add_executable(preview_pan_baseline EXCLUDE_FROM_ALL
+    benchmarks/preview_pan_baseline.cpp)
+target_link_libraries(preview_pan_baseline PRIVATE world_logic_cpu)
+target_include_directories(preview_pan_baseline PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
 foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
              wrap_chunks_tiles_ray_editor wrap_sunlight_crosses_seam
