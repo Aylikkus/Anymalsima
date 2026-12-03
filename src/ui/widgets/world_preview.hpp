@@ -28,6 +28,8 @@ class WorldPreview : public BaseWidget {
     Signal<> onSelectionChanged;
 
     std::optional<const Region*> getSelectedRegion();
+    // The canonical terrain tile under the site pin, when one is placed.
+    std::optional<Vec2u> getSelectedTile() const;
 
     void setWorld(const World* w);
     // Shows an owned generation milestone. The widget keeps the stage alive

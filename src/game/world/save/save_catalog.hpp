@@ -2,6 +2,7 @@
 
 #include <filesystem>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "world/save/light_sources_codec.hpp"
@@ -9,8 +10,8 @@
 #include "world/save/structures_codec.hpp"
 #include "world/save/terrain_edits_codec.hpp"
 #include "world/save/thermal_sources_codec.hpp"
-#include "world/world.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/world.hpp"
 
 // One world folder on disk.
 struct SaveSlot {
@@ -38,6 +39,11 @@ inline const std::filesystem::path DefaultRoot = "saves";
 std::vector<SaveSlot> list(const std::filesystem::path& root = DefaultRoot);
 // Creates a unique folder for a new world and fills createdAt/lastPlayed.
 SaveSlot create(const World& world, Vec2u startRegion,
+                const std::filesystem::path& root = DefaultRoot);
+// Creates a new world at the exact preview pin. startRegion is derived from
+// startTile so the slot and the prepared entry describe the same start.
+SaveSlot create(const World& world, Vec2u startRegion,
+                std::optional<Vec2u> startTile,
                 const std::filesystem::path& root = DefaultRoot);
 void writeMeta(const SaveSlot& slot);
 void readReservoirs(const SaveSlot& slot, Reservoirs& reservoirs);

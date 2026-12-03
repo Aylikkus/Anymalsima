@@ -7,6 +7,7 @@ add_library(game
     states/create_world_state.cpp
     states/gameplay_state.cpp
     states/load_world_state.cpp
+    states/world_entry.cpp
     world/world.cpp
     world/generation/world_generator.cpp
     world/generation/world_generation_task.cpp

@@ -48,8 +48,9 @@ class DevPanel;
 
 class GameplayState : public IGameState {
    public:
-    // The camera starts from slot.meta.camera, or above slot.meta.startRegion
-    // for a world that has never been played.
+    // The camera starts from slot.meta.camera, or above the world's start
+    // column (the selected tile, or a legacy region centre) for a world that
+    // has never been played.
     GameplayState(Game& game, UIContext& context, std::shared_ptr<World> world,
                   SaveSlot slot,
                   std::optional<WorldEntry> entry = std::nullopt);

@@ -292,28 +292,6 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
     std::optional<TilePos> fixture;
 };
 
-WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
-                             const WorldMeta& meta) {
-    WorldEntry result;
-    const TreeSpeciesTable species(assets);
-    result.landmarks =
-        placeTreeLandmarks(species, world, treeGenerationSeed(world));
-    result.ice = std::make_unique<surface_ice::Regional>(world);
-    result.ice->update(meta.worldDays);
-    if (!meta.camera) {
-        const Vec2u start = meta.startRegion;
-        const auto terrain = TerrainNeighborhood::capture(world, start, assets);
-        const TerrainSampler sampler(terrain);
-        constexpr int size = WorldWrap::RegionSize;
-        const int x = int(start.x) * size + size / 2;
-        const int z = int(start.y) * size + size / 2;
-        const int ground = sampler.tileSurface(x, z);
-        result.startSurface =
-            std::max(ground, sampler.water(x, z, ground).surfaceY);
-    }
-    return result;
-}
-
 GameplayState::GameplayState(Game& game, UIContext& context,
                              std::shared_ptr<World> world, SaveSlot saveSlot,
                              std::optional<WorldEntry> entry)
@@ -743,12 +721,9 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         camera.pitch = saved.pitch;
         camera.distance = saved.distance;
     } else {
-        const Vec2u initial = slot.meta.startRegion;
-        const float regionTiles =
-            CHUNKS_PER_REGION * (Chunk::SIZE_X + Chunk::SIZE_Z) / 2;
-
-        float centerX = (float(initial.x) * regionTiles + regionTiles * 0.5f);
-        float centerZ = (float(initial.y) * regionTiles + regionTiles * 0.5f);
+        const Vec2 start = startCameraXZ(slot.meta);
+        const float centerX = start.x;
+        const float centerZ = start.y;
 
         const int surface =
             entry && entry->startSurface
@@ -788,8 +763,9 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         });
     removedConnection = chunkManager->removed.connect(chunkChanged);
 
-    const Vec2u startRegion{unsigned(camera.position.x) / 128,
-                            unsigned(camera.position.z) / 128};
+    const Vec2u startRegion{
+        unsigned(camera.position.x) / unsigned(WorldWrap::RegionSize),
+        unsigned(camera.position.z) / unsigned(WorldWrap::RegionSize)};
     locationMgr->loadRegion(startRegion, 2);
     focusRegion = startRegion;
 

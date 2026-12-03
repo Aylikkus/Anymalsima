@@ -261,19 +261,21 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     choose_btn->onClick.connect([this, preview]() {
         if (generating || entering.valid()) return;
         if (!preview->canChoose()) return;
-        auto r = preview->getSelectedRegion();
-        if (!r || !world) return;
+        const auto tile = preview->getSelectedTile();
+        if (!tile || !world) return;
         status->setText("");
         try {
-            entering =
-                std::async(std::launch::async, [source = world,
-                                                assets = this->context.assets,
-                                                start = r.value()->coord]() {
-                    WorldMeta meta;
-                    meta.startRegion = start;
-                    meta.worldDays = save_catalog::NewWorldStartDay;
+            // The slot, the prepared entry and the initial camera all read
+            // this one metadata value, so the pin is the exact start.
+            WorldMeta meta;
+            meta.setStartTile(*tile);
+            meta.worldDays = save_catalog::NewWorldStartDay;
+            entering = std::async(
+                std::launch::async,
+                [source = world, assets = this->context.assets, meta]() {
                     auto entry = prepareWorldEntry(*source, *assets, meta);
-                    auto slot = save_catalog::create(*source, start);
+                    auto slot = save_catalog::create(*source, meta.startRegion,
+                                                     meta.startTile);
                     return PreparedWorld{std::move(slot), std::move(entry)};
                 });
             chooseButton->setText(_("Loading..."));

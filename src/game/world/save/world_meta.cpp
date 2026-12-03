@@ -7,8 +7,9 @@
 
 namespace {
 const char* const KnownKeys[] = {
-    "formatVersion", "generatorVersion", "seed",        "width",  "height",
-    "createdAt",     "lastPlayed",       "startRegion", "camera", "worldDays"};
+    "formatVersion", "generatorVersion", "seed",       "width",
+    "height",        "createdAt",        "lastPlayed", "startRegion",
+    "startTile",     "camera",           "worldDays"};
 }
 
 Json WorldMeta::serialize() const {
@@ -22,6 +23,8 @@ Json WorldMeta::serialize() const {
     j["createdAt"] = createdAt;
     j["lastPlayed"] = lastPlayed;
     j["startRegion"] = {startRegion.x, startRegion.y};
+    j.erase("startTile");
+    if (startTile) j["startTile"] = {startTile->x, startTile->y};
     j["worldDays"] = worldDays;
     if (camera)
         j["camera"] = {
@@ -48,6 +51,23 @@ void WorldMeta::deserialize(const Json& j) {
     lastPlayed = j.value("lastPlayed", createdAt);
     if (auto it = j.find("startRegion"); it != j.end() && it->size() == 2)
         startRegion = {(*it)[0].get<uint32_t>(), (*it)[1].get<uint32_t>()};
+    startTile.reset();
+    if (auto it = j.find("startTile"); it != j.end() && it->size() == 2) {
+        Vec2u tile{(*it)[0].get<uint32_t>(), (*it)[1].get<uint32_t>()};
+        // Stored columns are canonical; keep a hand-edited or older value
+        // inside this world so the tile provides a safe region.
+        if (width > 0) {
+            const uint64_t periodX = uint64_t(width) * WorldWrap::RegionSize;
+            tile.x = uint32_t(tile.x % periodX);
+        }
+        if (height > 0) {
+            const uint64_t periodZ = uint64_t(height) * WorldWrap::RegionSize;
+            tile.y = uint32_t(tile.y % periodZ);
+        }
+        startTile = tile;
+        startRegion = {tile.x / WorldWrap::RegionSize,
+                       tile.y / WorldWrap::RegionSize};
+    }
     worldDays = 0;
     if (auto it = j.find("worldDays"); it != j.end() && it->is_number()) {
         worldDays = it->get<double>();

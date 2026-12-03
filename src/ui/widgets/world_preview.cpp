@@ -1590,3 +1590,13 @@ std::optional<const Region*> WorldPreview::getSelectedRegion() {
     return &world
                 ->regions[size_t(region->y) * world->width + size_t(region->x)];
 }
+
+std::optional<Vec2u> WorldPreview::getSelectedTile() const {
+    if (!world || !navigation.hasPin()) return std::nullopt;
+    Vec2i tile = navigation.pinTile();
+    const WorldWrap wrap = mapWrap();
+    if (wrap.enabled()) tile.x = int(wrap.wrapTile(tile.x));
+    if (wrap.wrapsZ()) tile.y = int(wrap.wrapTileZ(tile.y));
+    if (tile.x < 0 || tile.y < 0) return std::nullopt;
+    return Vec2u{uint32_t(tile.x), uint32_t(tile.y)};
+}

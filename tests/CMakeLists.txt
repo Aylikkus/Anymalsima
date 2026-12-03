@@ -66,6 +66,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/world_map_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/world_meta.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/save_catalog.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/states/world_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -132,6 +133,7 @@ add_executable(world_logic_tests
     unit/game/world/light_shadow_tests.cpp
     unit/engine/serialization/binary_stream_tests.cpp
     unit/game/world/save_codec_tests.cpp
+    unit/game/world/start_tile_tests.cpp
     unit/game/world/ground_cover_tests.cpp
     unit/game/world/flora_tests.cpp
     unit/game/items/flora_data_tests.cpp
@@ -567,6 +569,9 @@ foreach(case chunk_codec_uniform chunk_codec_shapes chunk_codec_pieces chunk_cod
              chunk_codec_wide_palette chunk_codec_rejects_corrupt
              region_file_roundtrip world_seed_derivation world_map_roundtrip
              save_generator_version_gate save_catalog_slots
+             start_tile_metadata_roundtrip start_tile_seams_share_the_camera_column
+             start_tile_save_catalog_keeps_the_pin
+             start_tile_generated_entry_samples_the_pin
              region_index_covers_world_height
              terrain_edits_roundtrip terrain_edits_rejects_corrupt
              structure_save_migrates_trees structure_override_codec_versions
@@ -577,6 +582,9 @@ foreach(case chunk_codec_uniform chunk_codec_shapes chunk_codec_pieces chunk_cod
     set_tests_properties(game.save.${case} PROPERTIES
         LABELS "unit;gameplay;save" TIMEOUT 10)
 endforeach()
+# The generated pin case builds a real hydrological world with landmarks.
+set_tests_properties(game.save.start_tile_generated_entry_samples_the_pin
+    PROPERTIES TIMEOUT 60)
 foreach(case region_save_and_reload region_edit_persists region_shapes_persist
              region_reload_while_writing region_corrupt_file_regenerates
              region_unload_while_opening region_gradual_unload

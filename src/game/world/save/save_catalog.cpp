@@ -90,6 +90,12 @@ std::vector<SaveSlot> list(const std::filesystem::path& root) {
 
 SaveSlot create(const World& world, Vec2u startRegion,
                 const std::filesystem::path& root) {
+    return create(world, startRegion, std::nullopt, root);
+}
+
+SaveSlot create(const World& world, Vec2u startRegion,
+                std::optional<Vec2u> startTile,
+                const std::filesystem::path& root) {
     SaveSlot slot;
     if (world.generatorVersion > 0)
         slot.meta.generatorVersion = world.generatorVersion;
@@ -99,6 +105,7 @@ SaveSlot create(const World& world, Vec2u startRegion,
     slot.meta.createdAt = WorldMeta::now();
     slot.meta.lastPlayed = slot.meta.createdAt;
     slot.meta.startRegion = startRegion;
+    if (startTile) slot.meta.setStartTile(*startTile);
     slot.meta.worldDays = NewWorldStartDay;
 
     const auto base = folderName(slot.meta.seed, slot.meta.createdAt);

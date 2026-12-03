@@ -16,7 +16,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 5 | Atlas symbols and river visibility | Complete | `preview_rivers_*` and `preview_symbols_*` (4 cases) pass; see [Step 5 implementation](#step-5-implementation-2026-12-03). Device check outstanding. |
 | 6 | Wrapped regional map | Complete | `preview_regional_*` (8 cases) and the tiled raster case pass; see [Step 6 implementation](#step-6-implementation-2026-12-03). Device check outstanding. |
 | 7 | Fixed neighborhood and point selection | Complete | `preview_site_*` (6 cases) pass; see [Step 7 implementation](#step-7-implementation-2026-12-03). Device check outstanding. |
-| 8 | Exact start in gameplay and saves | Pending | — |
+| 8 | Exact start in gameplay and saves | Complete | `start_tile_*` (4 cases) pass; see [Step 8 implementation](#step-8-implementation-2026-12-03). Device check outstanding. |
 | 9 | Independent world dimensions | Pending | — |
 | 10 | Third-party attribution and thanks | Pending | Complete alongside the first adopted technique |
 | 11 | Retire the old preview and validate the full flow | Pending | — |
@@ -612,6 +612,55 @@ then move the pin and use Back to restore the regional centre.
 - Share the initial horizontal position between entry preparation, the initial camera, and the region/chunk focus. Sample surface height at the selected column and keep the existing vertical camera clearance and water/ice/snow conventions. All surfaces accept confirmation at the chosen coordinates. Saved camera position retains priority on resume. A region-only save with no camera still opens at its region center. Check development fixtures that intentionally use region centers separately from production entry.
 
 **Verify.** Round-trip a noncentral tile in metadata. Exercise a legacy region-only save, a save with a camera, both seams, open sea and a volcano. From the menu choose a known off-center bank, enter gameplay and verify the camera's starting X/Z and sampled surface against the pin. Travel, save and reload to verify the resumed position. A failed or repeated confirmation must leave the creation screen recoverable and avoid duplicate slots.
+
+## Step 8 implementation (2026-12-03)
+
+`WorldMeta` now carries an optional canonical `startTile` and derives
+`startRegion` from it for every existing region consumer. The chosen site pin
+is passed by value into the Choose worker, so the slot metadata, the prepared
+entry and the initial camera all describe the same column.
+
+- `WorldPreview::getSelectedTile` returns the canonical tile under the pin.
+  Choose copies it into a local `WorldMeta`, prepares the entry from that value
+  and calls `save_catalog::create` with the same start region and tile.
+  `create` derives the region from the tile, so the two cannot disagree.
+- `WorldMeta::startTile` is written only when present. Legacy region-only
+  worlds keep their `startRegion` and serialize without the new key; unknown
+  keys still round-trip through `extra`. A stored tile is reduced into the
+  world period on load and then supplies `startRegion`.
+- `WorldMeta::startColumn()` is the single horizontal start authority: the
+  selected tile, or the centre tile of `startRegion` for a legacy save.
+  `prepareWorldEntry` samples that column's generated ground and water surface,
+  and `startCameraXZ` puts the camera at the centre of the same column. The
+  camera keeps the existing `surface + 10` clearance, polar snow depth,
+  water/ice surface convention and saved-camera priority. Region and chunk
+  focus follow the same camera position.
+- The entry preparation moved to `states/world_entry.cpp` so the CPU-only
+  sample path can be driven headlessly with the same production function.
+  Development fixtures that deliberately use a region centre are unchanged.
+
+### Step 8 verification
+
+`ctest --test-dir build -R 'preview|start_tile' --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.save.start_tile_metadata_roundtrip` | A noncentral tile survives JSON, `startRegion` is derived from it, a saved camera survives, and a legacy region-only file has no tile and falls back to the region centre |
+| `game.save.start_tile_seams_share_the_camera_column` | Tiles on the west/east and north/south seams stay canonical and the camera sits on the same column; a legacy region-only meta uses its centre |
+| `game.save.start_tile_save_catalog_keeps_the_pin` | `save_catalog::create` stores the tile and derives the region from it even when the caller passes a different region; listing reloads both; a region-only create stores no tile |
+| `game.save.start_tile_generated_entry_samples_the_pin` | Seed 90, 6 × 6: an open-sea pin and a volcano pin sample the exact selected column, a legacy region centre uses the centre column, a saved camera suppresses the start surface, and the wrapped far corner samples correctly |
+
+The generated case uses the shipped definitions and needs more time than the
+synthetic metadata cases, so it carries a 60 s CTest timeout.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: Generate seed 90, open the site around region 175,
+273 (river mouth), put the pin on a known off-center bank, choose, and confirm
+the camera starts on that tile and just above its surface. Repeat with an open
+sea tile and the volcano at 239, 234. Save, travel, reload and confirm the saved
+camera wins; then create a region-only fixture world and confirm it opens at the
+region centre. Check both seams, a failed Choose and a repeated Choose (no
+duplicate slot, creation screen still usable).
 
 ## 9. Add independent width and height controls
 

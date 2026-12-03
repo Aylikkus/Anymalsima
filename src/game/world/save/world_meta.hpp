@@ -197,7 +197,25 @@ struct WorldMeta : ISerializable {
     std::string createdAt;   // local time, ISO 8601 "YYYY-MM-DDTHH:MM:SS"
     std::string lastPlayed;  // same format
     Vec2u startRegion{0, 0};
+    // Canonical terrain tile (X/Z) chosen on the world-creation map. Absent in
+    // legacy region-only saves. When present it is authoritative and
+    // startRegion is derived from it for existing region consumers.
+    std::optional<Vec2u> startTile;
     std::optional<CameraState> camera;  // absent until first save in play
+    // The column play starts at: the selected tile, or the centre tile of
+    // startRegion for a legacy region-only save.
+    Vec2u startColumn() const {
+        if (startTile) return *startTile;
+        return {
+            startRegion.x * WorldWrap::RegionSize + WorldWrap::RegionSize / 2,
+            startRegion.y * WorldWrap::RegionSize + WorldWrap::RegionSize / 2};
+    }
+    // Selects an exact column and keeps the region consumers in step.
+    void setStartTile(Vec2u tile) {
+        startTile = tile;
+        startRegion = {tile.x / WorldWrap::RegionSize,
+                       tile.y / WorldWrap::RegionSize};
+    }
     // Game time (WorldClock): days since the world began. Absent in older
     // saves (day 0).
     double worldDays = 0;
