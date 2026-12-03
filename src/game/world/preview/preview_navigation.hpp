@@ -46,6 +46,8 @@ class PreviewNavigation {
     // step 7 the site footprint against captures.
     static constexpr double RegionalPixelsPerRegion = 24.0;
     static constexpr int SiteFootprintRegions = 4;
+    static constexpr int SiteFootprintTiles =
+        SiteFootprintRegions * WorldWrap::RegionSize;
     static constexpr float DragThresholdLogical = 4.0f;
     static constexpr float WorldMarginLogical = 12.0f;
 
@@ -64,6 +66,7 @@ class PreviewNavigation {
         regionalCenterZ_ = double(regionsZ_) * 0.5;
         siteCenterTileX_ = regionalCenterX_ * double(WorldWrap::RegionSize);
         siteCenterTileZ_ = regionalCenterZ_ * double(WorldWrap::RegionSize);
+        siteFootprintTiles_ = SiteFootprintTiles;
         hasPin_ = false;
         pinTile_ = {};
         hoverTileValid_ = false;
@@ -99,12 +102,24 @@ class PreviewNavigation {
     double regionalCenterZ() const { return regionalCenterZ_; }
     double siteCenterTileX() const { return siteCenterTileX_; }
     double siteCenterTileZ() const { return siteCenterTileZ_; }
+    // The footprint side chosen when this site visit opened. It is four
+    // regions (512 tiles) unless the panel is smaller than that in logical
+    // pixels; then it shrinks so one tile still owns at least one pointer
+    // unit. The extent stays fixed until the visit ends.
+    int siteFootprintTiles() const { return siteFootprintTiles_; }
 
     double sitePixelsPerTile() const {
         const double side = std::min(double(area_.width), double(area_.height));
-        if (!(side > 0.0)) return 0.0;
-        return side /
-               (double(SiteFootprintRegions) * double(WorldWrap::RegionSize));
+        if (!(side > 0.0) || siteFootprintTiles_ <= 0) return 0.0;
+        return side / double(siteFootprintTiles_);
+    }
+
+    // The square the site footprint occupies inside the map panel. A
+    // rectangular panel leaves letterboxed margins that are outside the map.
+    Rect siteRect() const {
+        const float side = std::min(area_.width, area_.height);
+        return {area_.x + (area_.width - side) * 0.5f,
+                area_.y + (area_.height - side) * 0.5f, side, side};
     }
 
     // Mesh drawing and regional hover use region columns.
@@ -121,10 +136,12 @@ class PreviewNavigation {
                     double(regionsX_), double(regionsZ_));
             case PreviewView::Site:
                 return PreviewTransform::centered(
-                    area_, siteCenterTileX_ / double(WorldWrap::RegionSize),
-                    siteCenterTileZ_ / double(WorldWrap::RegionSize),
-                    sitePixelsPerTile() * double(WorldWrap::RegionSize),
-                    double(regionsX_), double(regionsZ_));
+                           area_,
+                           siteCenterTileX_ / double(WorldWrap::RegionSize),
+                           siteCenterTileZ_ / double(WorldWrap::RegionSize),
+                           sitePixelsPerTile() * double(WorldWrap::RegionSize),
+                           double(regionsX_), double(regionsZ_))
+                    .withClip(siteRect());
         }
         return {};
     }
@@ -132,9 +149,11 @@ class PreviewNavigation {
     // Exact pin hit-testing uses terrain tiles.
     PreviewTransform tileTransform() const {
         return PreviewTransform::centered(
-            area_, siteCenterTileX_, siteCenterTileZ_, sitePixelsPerTile(),
-            double(regionsX_) * double(WorldWrap::RegionSize),
-            double(regionsZ_) * double(WorldWrap::RegionSize));
+                   area_, siteCenterTileX_, siteCenterTileZ_,
+                   sitePixelsPerTile(),
+                   double(regionsX_) * double(WorldWrap::RegionSize),
+                   double(regionsZ_) * double(WorldWrap::RegionSize))
+            .withClip(siteRect());
     }
 
     // The map rectangle for the current view. The overview leaves a margin on
@@ -267,6 +286,7 @@ class PreviewNavigation {
                 if (continuousUnitAt(regionTransform(), x, y, unitX, unitZ)) {
                     siteCenterTileX_ = unitX * double(WorldWrap::RegionSize);
                     siteCenterTileZ_ = unitZ * double(WorldWrap::RegionSize);
+                    chooseSiteFootprint();
                     clampSiteCenter();
                     view_ = PreviewView::Site;
                     hasPin_ = false;
@@ -407,17 +427,40 @@ class PreviewNavigation {
                 std::clamp(regionalCenterZ_, 0.0, double(regionsZ_));
     }
 
+    // Four regions normally; a smaller panel shrinks the square so every
+    // tile still has a pickable pointer unit. The choice is made once per
+    // visit; resizing keeps the same world footprint.
+    void chooseSiteFootprint() {
+        const double maxTiles = double(SiteFootprintTiles);
+        const double side = std::min(double(area_.width), double(area_.height));
+        if (!(side >= 1.0)) {
+            siteFootprintTiles_ = SiteFootprintTiles;
+            return;
+        }
+        siteFootprintTiles_ =
+            std::clamp(int(std::floor(side)), 1, int(maxTiles));
+    }
+
     void clampSiteCenter() {
+        const double half = double(siteFootprintTiles_) * 0.5;
         const double periodX =
             wrap_.enabled() ? double(wrap_.tiles)
                             : double(regionsX_) * double(WorldWrap::RegionSize);
-        if (!wrap_.enabled() && periodX > 0.0)
-            siteCenterTileX_ = std::clamp(siteCenterTileX_, 0.0, periodX);
+        if (!wrap_.enabled() && periodX > 0.0) {
+            siteCenterTileX_ =
+                periodX <= half * 2.0
+                    ? periodX * 0.5
+                    : std::clamp(siteCenterTileX_, half, periodX - half);
+        }
         const double periodZ =
             wrap_.wrapsZ() ? double(wrap_.depth)
                            : double(regionsZ_) * double(WorldWrap::RegionSize);
-        if (!wrap_.wrapsZ() && periodZ > 0.0)
-            siteCenterTileZ_ = std::clamp(siteCenterTileZ_, 0.0, periodZ);
+        if (!wrap_.wrapsZ() && periodZ > 0.0) {
+            siteCenterTileZ_ =
+                periodZ <= half * 2.0
+                    ? periodZ * 0.5
+                    : std::clamp(siteCenterTileZ_, half, periodZ - half);
+        }
     }
 
     Rect area_{};
@@ -431,6 +474,7 @@ class PreviewNavigation {
     double regionalCenterZ_ = 0.0;
     double siteCenterTileX_ = 0.0;
     double siteCenterTileZ_ = 0.0;
+    int siteFootprintTiles_ = SiteFootprintTiles;
 
     bool interactive_ = true;
     bool hasPin_ = false;

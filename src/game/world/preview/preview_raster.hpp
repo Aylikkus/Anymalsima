@@ -68,6 +68,9 @@ struct Request {
     // Minimum stroke for a verified reach in the closer maps. Zero keeps the
     // scale-dependent atlas width and cutoff.
     double minimumRiverPixels = 0.0;
+    // The start site draws the generated ordinary-tree billboards instead of
+    // the atlas's per-region canopy clusters.
+    bool individualTrees = false;
     // Optional world-anchored geometry (final reach centrelines and landmark
     // trees). Volcanoes are derived from cells and `featureSeed`.
     const preview_symbols::Data* symbols = nullptr;

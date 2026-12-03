@@ -74,9 +74,19 @@ class PreviewTransform {
         return result;
     }
 
-    // The fitted world rectangle (overview) or the clipped panel (closer
-    // views). Right and bottom edges are exclusive for hit testing.
+    // The fitted world rectangle (overview), the clipped panel (regional) or
+    // the fitted square inside the panel (site). Right and bottom edges are
+    // exclusive for hit testing and drawing.
     const Rect& drawRect() const { return mapRect; }
+
+    // Narrows drawing and hit testing to a rectangle while keeping the same
+    // world origin and scale. The fixed site footprint uses this to leave
+    // letterboxed margins outside the square untouchable.
+    PreviewTransform withClip(Rect clip) const {
+        PreviewTransform result = *this;
+        result.mapRect = clip;
+        return result;
+    }
     double pixelsPerUnit() const { return scale; }
     bool valid() const { return scale > 0.0; }
     bool fitted() const { return fit; }

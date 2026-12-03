@@ -15,6 +15,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_regional.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
@@ -120,6 +121,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_stage_tests.cpp
     unit/game/world/preview_raster_tests.cpp
     unit/game/world/preview_regional_tests.cpp
+    unit/game/world/preview_site_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -463,7 +465,13 @@ foreach(case preview_transform_fit_roundtrip
              preview_regional_narrow_rivers_stay_readable
              preview_regional_overhead_marks_center_on_terrain
              preview_regional_dense_samples_round_lakes_without_beach_flecks
-             preview_regional_blurs_biome_boundaries)
+             preview_regional_blurs_biome_boundaries
+             preview_site_footprint_fits_panel_and_shrinks_on_small_windows
+             preview_site_plan_refines_from_coarse_to_display_resolution
+             preview_site_streamer_publishes_progressive_levels
+             preview_site_pin_mapping_is_independent_of_pending_refinement
+             preview_site_draws_individual_tree_billboards
+             preview_site_edges_and_wrapped_corners_stay_reachable)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)

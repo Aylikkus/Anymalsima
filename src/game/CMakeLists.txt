@@ -13,6 +13,7 @@ add_library(game
     world/preview/preview_stage.cpp
     world/preview/preview_raster.cpp
     world/preview/preview_regional.cpp
+    world/preview/preview_site.cpp
     world/preview/preview_symbols.cpp
     world/generation/location_generator.cpp
     world/generation/terrain_sampler.cpp

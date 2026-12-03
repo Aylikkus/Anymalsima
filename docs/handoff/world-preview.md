@@ -15,7 +15,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 4 | Raster drawing and final coastline | Complete | `preview_raster_*` (6 cases) pass; see [Step 4 implementation](#step-4-implementation-2026-12-03). Device check outstanding. |
 | 5 | Atlas symbols and river visibility | Complete | `preview_rivers_*` and `preview_symbols_*` (4 cases) pass; see [Step 5 implementation](#step-5-implementation-2026-12-03). Device check outstanding. |
 | 6 | Wrapped regional map | Complete | `preview_regional_*` (8 cases) and the tiled raster case pass; see [Step 6 implementation](#step-6-implementation-2026-12-03). Device check outstanding. |
-| 7 | Fixed neighborhood and point selection | Pending | — |
+| 7 | Fixed neighborhood and point selection | Complete | `preview_site_*` (6 cases) pass; see [Step 7 implementation](#step-7-implementation-2026-12-03). Device check outstanding. |
 | 8 | Exact start in gameplay and saves | Pending | — |
 | 9 | Independent world dimensions | Pending | — |
 | 10 | Third-party attribution and thanks | Pending | Complete alongside the first adopted technique |
@@ -539,6 +539,72 @@ count) on the named build.
 - Preserve access to every tile even when the drawable is smaller than the patch in one dimension. For example, shrink the initial footprint to fit one pickable tile per logical pointer unit on small windows, then keep it fixed for that visit. Verify edge tiles remain reachable after resize, using precise pin nudging if the resized viewport needs it.
 
 **Verify.** Put a one-tile bank beside water, choose either side and compare pin coordinates with exact columns. Click multiple tiles that share one coarse texel while refinement is pending. Check all four edges, wrapped corners, an exposed vent and sea ice. A second click moves the pin, drag never moves the neighborhood, and Back restores the previous regional center.
+
+## Step 7 implementation (2026-12-03)
+
+`src/game/world/preview/preview_site.*` owns the progressive, bounded site
+raster; `PreviewNavigation` owns the fixed footprint and exact pin. The module
+has no bgfx or UI dependency: the widget supplies the rasterizer, and headless
+tests drive the same plan synchronously.
+
+- The site footprint is four regions (512 × 512 tiles) when the map panel is
+  at least 512 logical pixels on its shorter side. On a smaller window it
+  shrinks once, when the visit opens, to `floor(min(panelWidth, panelHeight))`
+  tiles so every tile still owns at least one logical pointer unit. The
+  centre and extent then stay fixed for that visit, including across resizes;
+  a rectangular panel letterboxes the square and its margins are outside the
+  map for drawing and hit testing.
+- The tile transform is the only pin authority. A click inverse-projects
+  through the actual square at terrain-tile resolution, independent of the
+  raster grid, floors the unwrapped column and canonicalises it through
+  `WorldWrap`. The pin is drawn at that canonical tile's projected centre, so
+  several tiles that share a coarse texel still select their own columns while
+  refinement is pending. Dragging never moves the footprint; the next click
+  moves the single pin.
+- `preview_site::makePlan` starts at 16 samples per region (64 × 64 pixels for
+  four regions), then doubles the sample lattice and image side until the
+  drawable resolution or one probe per terrain tile, capped at 128 samples per
+  region. The coarse level is built immediately on the calling thread; the
+  remaining levels run on one worker and replace the immutable image as they
+  finish. Wide views keep square world units and high-DPI scaling raises the
+  texture size without spending probes below one per tile.
+- Each level uses the shared sampled rasterizer, so the site shows the real
+  local material, exact published water and coastline, snow and ice, river
+  reaches and wetland marks. `Request::individualTrees` replaces the atlas's
+  per-region canopy clusters with the generated ordinary-tree billboards.
+  `WorldPreview` builds those billboards lazily for the visible site (and one
+  region of crown overhang) with `TerrainNeighborhood::capture` and
+  `regionBillboards`, scales each crown to `save_catalog::NewWorldStartDay`
+  with the same soil growth rate as world entry, and keeps the massive-tree
+  landmarks from `placeTreeLandmarks`. River paths, landmark crowns and tree
+  anchors are re-anchored to the copy nearest the site centre, so a visit
+  across either seam shows the same geography as the regional view.
+
+### Step 7 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_site_footprint_fits_panel_and_shrinks_on_small_windows` | Four-region footprint and scale on a 600-pixel panel; resize keeps the visit extent and centre; a 300-pixel visit shrinks to 300 tiles at one pixel per tile; growth keeps that extent; a rectangular panel letterboxes the square and rejects margin clicks |
+| `game.world.preview_site_plan_refines_from_coarse_to_display_resolution` | 16 → 32 → 64 → 128 samples and 64 → 512 pixel levels for a four-region site; high DPI raises the image to 1024 without exceeding one probe per tile; a 256-pixel panel stops at 64 samples; a tiny footprint still starts at the 16-sample pass |
+| `game.world.preview_site_streamer_publishes_progressive_levels` | The coarse level is immediate; the worker/pump publishes each later level with matching sizes; a new centre restarts at the coarse pass and rejects the old serial; a source replacement clears the image until the next view |
+| `game.world.preview_site_pin_mapping_is_independent_of_pending_refinement` | A site centred between regions; ten consecutive tiles inside one coarse texel each select their exact column before refinement; a bank and the adjacent water column differ by one canonical tile; the second click moves the one pin |
+| `game.world.preview_site_draws_individual_tree_billboards` | One initial-day tree mark changes a small canopy footprint and the atlas cluster pass does not also draw the surrounding forest cell |
+| `game.world.preview_site_edges_and_wrapped_corners_stay_reachable` | A 300-tile visit opened near the corner; all four just-inside edge pixels select the expected wrapped column and row; letterbox clicks outside a wide panel's square are not consumed and cannot move the pin |
+
+The cases use synthetic cells and plans, so no device or generated world is
+needed. The generated shore, symbol and regional cases from steps 4–6 continue
+to cover the shared raster path.
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: Generate seed 90 at 512 × 512, open region 175, 273
+(river mouth) and click into the site; confirm the coarse image appears at once
+and sharpens without delaying clicks, the pin stays on the exact bank column
+while levels arrive, and the tree crowns match the world-entry placement.
+Repeat at a small window (footprint shrinks) and high DPI, click all four
+edges, a wrapped corner, an exposed vent at 239, 234 and sea ice at 287, 46,
+then move the pin and use Back to restore the regional centre.
 
 ## 8. Carry the selected tile through world entry and saving
 

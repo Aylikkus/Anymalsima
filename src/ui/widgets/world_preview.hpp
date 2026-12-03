@@ -8,12 +8,14 @@
 #include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
+#include "world/preview/preview_site.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/preview/preview_transform.hpp"
 #include "world/world.hpp"
 
 class TreeSpeciesTable;
+struct TreeLandmark;
 
 class WorldPreview : public BaseWidget {
    public:
@@ -67,6 +69,12 @@ class WorldPreview : public BaseWidget {
     void ensureRegionalBase(const UIContext& context);
     void releaseRegionalTextures();
     void buildRegionalTextures(const UIContext& context);
+    void resetSite();
+    void ensureSite(const UIContext& context);
+    void drawSite(RenderTarget& target, const UIContext& context);
+    void releaseSiteTexture();
+    void buildSiteTexture(const UIContext& context);
+    const preview_symbols::Data* siteSymbols(const UIContext& context);
     void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);
     void drawRegionHighlight(RenderTarget& target,
@@ -90,6 +98,7 @@ class WorldPreview : public BaseWidget {
     // World-anchored symbol geometry, rebuilt only when the map source changes.
     std::shared_ptr<const preview_symbols::Data> symbolData;
     std::shared_ptr<const TreeSpeciesTable> treeTable;
+    std::shared_ptr<const std::vector<TreeLandmark>> landmarkSites;
     uint64_t symbolSourceId = ~uint64_t(0);
 
     // The regional view streams canonical CPU tiles and uploads each one once.
@@ -117,6 +126,19 @@ class WorldPreview : public BaseWidget {
     double regionalBaseZ0 = 0.0;
     double regionalBaseX1 = 0.0;
     double regionalBaseZ1 = 0.0;
+
+    // The fixed site neighborhood rebuilds a coarse-to-fine raster in place.
+    preview_site::Streamer site;
+    uint64_t siteBuilderSource = ~uint64_t(0);
+    uint64_t siteBuilderSymbols = ~uint64_t(0);
+    bgfx::TextureHandle siteTexture = BGFX_INVALID_HANDLE;
+    Vec2u siteTextureSize{};
+    uint64_t siteTextureSerial = 0;
+    std::shared_ptr<const preview_symbols::Data> siteSymbolData;
+    uint64_t siteSymbolSource = ~uint64_t(0);
+    double siteSymbolCenterX = 0.0;
+    double siteSymbolCenterZ = 0.0;
+    int siteSymbolFootprint = 0;
 
     std::vector<TerrainVertex> terrain_verts;
     std::vector<uint32_t> terrain_indices;

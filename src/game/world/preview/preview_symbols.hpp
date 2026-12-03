@@ -34,9 +34,20 @@ struct LandmarkTree {
     float radius = 0.0f;
 };
 
+// One ordinary tree at the start site, using the same generated anchor, age
+// and crown as the far billboards of world entry. `radius` is the current
+// initial-day crown radius in tiles; the rasterizer draws it overhead.
+struct TreeMark {
+    double x = 0.0;
+    double z = 0.0;
+    float radius = 0.0f;
+    bool conifer = false;
+};
+
 struct Data {
     std::vector<RiverPath> rivers;
     std::vector<LandmarkTree> landmarkTrees;
+    std::vector<TreeMark> trees;
 };
 
 // One published hydrology span, copied out of the generator for preview use.

@@ -445,6 +445,31 @@ void drawCanopyOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
                 radius * 0.44, radius * 0.40, body, 0.88f);
 }
 
+void drawConiferOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
+                         double y, double size, const PreviewCell& cell) {
+    const double radius = std::max(1.0, size * 0.55);
+    const int x0 = int(std::floor(x - radius * 1.25)) - 1;
+    const int x1 = int(std::ceil(x + radius * 1.25)) + 1;
+    const int y0 = int(std::floor(y - radius * 1.25)) - 1;
+    const int y1 = int(std::ceil(y + radius * 1.25)) + 1;
+    if (!bboxFits(image, occupied, x0, y0, x1, y1, false)) return;
+
+    const Color body = crownColor(cell);
+    const Color shade = mix(body, {16, 38, 24, 255}, 0.45f);
+    fillEllipse(image, &occupied, x, y, radius, radius * 0.92, shade, 0.92f);
+    // Needle spokes make a conifer read differently from a broad crown when
+    // the site is zoomed in to a few pixels per tree.
+    for (int i = 0; i < 8; ++i) {
+        const double angle = double(i) * 0.7853981634;
+        const double dx = std::cos(angle) * radius;
+        const double dy = std::sin(angle) * radius;
+        drawSoftLine(image, &occupied, x, y, x + dx, y + dy, body, 0.75f,
+                     std::max(1.0, radius * 0.28));
+    }
+    fillEllipse(image, &occupied, x, y, radius * 0.38, radius * 0.34, body,
+                0.95f);
+}
+
 void drawVolcanoOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
                          double y, double radius, const PreviewCell& cell) {
     const int x0 = int(std::floor(x - radius * 1.25)) - 1;
@@ -903,6 +928,13 @@ void drawForestAndWetlands(Image& image, const Request& request,
                 cell.hasFeature(FeatureMask::DENSE_FOREST) ||
                 cell.hasFeature(FeatureMask::MANGROVE);
             if (!marsh && !swamp && !forest) continue;
+            // The start site already has the generated tree billboards, so
+            // only keep the open-water wetland marks here. Generation stages
+            // have no tree table yet and keep the aggregated canopy marks.
+            const bool hasIndividualTrees = request.individualTrees &&
+                                            request.symbols &&
+                                            !request.symbols->trees.empty();
+            if (hasIndividualTrees && !marsh && !swamp) continue;
             if (cell.wet() && !marsh && !swamp) continue;
             const uint32_t seed = request.featureSeed ^ 0x7ee5u;
             const int count = 1 + int(hashUnit(cx, cz, seed) * 2.0);
@@ -984,13 +1016,35 @@ void drawLandmarkTrees(Image& image, const Request& request,
         const double radius = std::clamp(projectedRadius, 2.5, 42.0);
         const double x = projection.screenX(mark.x);
         const double y = projection.screenZ(mark.z);
-        const PreviewCell cell =
-            symbolCell(request, int64_t(mark.x) / WorldWrap::RegionSize,
-                       int64_t(mark.z) / WorldWrap::RegionSize);
+        const PreviewCell cell = symbolCell(
+            request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
+            int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
         if (request.overheadSymbols) {
             drawCanopyOverhead(image, occupied, x, y, radius * 1.2, cell);
         } else {
             drawLandmarkTree(image, occupied, x, y, radius, cell);
+        }
+    }
+}
+
+void drawIndividualTrees(Image& image, const Request& request,
+                         const Projection& projection,
+                         std::vector<uint8_t>& occupied) {
+    if (!request.individualTrees || !request.symbols) return;
+    for (const auto& mark : request.symbols->trees) {
+        const double projectedRadius =
+            double(mark.radius) * projection.tileScale();
+        if (projectedRadius < 1.1) continue;
+        const double radius = std::clamp(projectedRadius, 1.1, 34.0);
+        const double x = projection.screenX(mark.x);
+        const double y = projection.screenZ(mark.z);
+        const PreviewCell cell = symbolCell(
+            request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
+            int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
+        if (mark.conifer) {
+            drawConiferOverhead(image, occupied, x, y, radius / 0.55, cell);
+        } else {
+            drawCanopyOverhead(image, occupied, x, y, radius / 0.62, cell);
         }
     }
 }
@@ -1005,6 +1059,7 @@ void drawSymbols(Image& image, const Request& request,
     drawVolcanoes(image, request, projection, occupied);
     drawLandmarkTrees(image, request, projection, occupied);
     drawPeaks(image, request, projection, occupied);
+    drawIndividualTrees(image, request, projection, occupied);
     drawForestAndWetlands(image, request, projection, occupied);
 }
 
