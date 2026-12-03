@@ -1,35 +1,60 @@
 #pragma once
 
+#include <atomic>
+#include <deque>
+#include <memory>
 #include <mutex>
+#include <string>
 #include <thread>
 
 #include "core/signal.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/preview/preview_stage.hpp"
 
 class WorldGenTask {
    public:
-    void start(const WorldGenSettings& settings, IAssets* assets);
+    // Assigns a new run identity, clears earlier pending stages and starts the
+    // worker. Returns the identity used to tag that run's stages.
+    uint64_t start(const WorldGenSettings& settings, IAssets* assets);
 
     ~WorldGenTask();
 
     bool isFinished() const;
     float getProgress() const;
+    uint64_t generationId() const;
 
+    // Drains published stages and completion on the owning (UI) thread.
     void update();
     void cancelTask();
 
+    Signal<std::shared_ptr<const PreviewStage>> onStage;
     Signal<> onFinished;
+    Signal<> onFailed;
+    Signal<> onCancelled;
 
     std::unique_ptr<World> takeResult();
+    // Only meaningful after onFailed. Guarded by the task mutex.
+    std::string failureMessage() const;
 
    private:
+    static constexpr size_t MaxPendingStageBytes = 64u << 20;
+
+    void publishStage(PreviewStage&& stage);
+
     std::thread worker;
-    std::mutex mtx;
+    mutable std::mutex mtx;
+
+    std::deque<std::shared_ptr<const PreviewStage>> pendingStages;
+    size_t pendingStageBytes = 0;
+    std::string failure;
+    std::unique_ptr<World> result = nullptr;
 
     std::atomic<bool> finished = false;
-    std::atomic<float> progress = 0.0f;
-
+    std::atomic<bool> failed = false;
+    std::atomic<bool> cancelled = false;
     std::atomic<bool> cancel = false;
+    std::atomic<float> progress = 0.0f;
+    std::atomic<uint64_t> id = 0;
 
-    std::unique_ptr<World> result = nullptr;
+    static std::atomic<uint64_t> nextId;
 };

@@ -9,6 +9,7 @@
 #include "utils/enum_parser.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
+#include "world/preview/preview_stage.hpp"
 #include "world/save/save_catalog.hpp"
 
 namespace {
@@ -19,6 +20,26 @@ void setActionAvailable(TextButton *button, bool available) {
     button->getButton()->setEnabled(available);
     button->setTextColor(available ? Color{255, 255, 255, 255}
                                    : Color{132, 132, 132, 255});
+}
+
+const char *previewStageLabel(PreviewStageKind kind) {
+    switch (kind) {
+        case PreviewStageKind::Water:
+            return __("Preparing the sea");
+        case PreviewStageKind::Relief:
+            return __("Shaping relief");
+        case PreviewStageKind::Climate:
+            return __("Building climate");
+        case PreviewStageKind::Waterways:
+            return __("Tracing waterways");
+        case PreviewStageKind::Biomes:
+            return __("Classifying biomes");
+        case PreviewStageKind::Hydrology:
+            return __("Carving rivers and lakes");
+        case PreviewStageKind::Final:
+            return __("Finalizing shores");
+    }
+    return "";
 }
 }  // namespace
 
@@ -80,7 +101,13 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         std::random_device rd;
         std::mt19937_64 gen((uint64_t(rd()) << 32) ^ rd());
         auto settings = WorldGenSettings::fromSeed(gen());
-        world_gen.start(settings, context.assets);
+        const uint64_t generation = world_gen.start(settings, context.assets);
+        // The first frame is immediate: generation only publishes further
+        // milestones behind this one.
+        worldPreview->setStage(
+            std::make_shared<PreviewStage>(preview_stage::waterFrame(
+                settings.width, settings.height, generation)));
+        status->setText(_("Preparing the sea"));
     });
 
     auto choose_btn = ui_manager->createWidget(
@@ -183,9 +210,20 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         cell_info_text->setText(ss.str());
     });
 
+    world_gen.onStage.connect(
+        [preview, this](std::shared_ptr<const PreviewStage> stage) {
+            if (!stage) return;
+            status->setText(_(previewStageLabel(stage->kind)));
+            // The hydrology milestone only labels the long pass; keep the last
+            // coherent map on screen.
+            if (stage->kind == PreviewStageKind::Hydrology) return;
+            preview->setStage(std::move(stage));
+        });
+
     world_gen.onFinished.connect([preview, this]() {
         generating = false;
         generateButton->setText(_("GENERATE"));
+        status->setText("");
         world = world_gen.takeResult();
         preview->setWorld(world.get());
         if (world) {
@@ -193,6 +231,26 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         } else {
             status->setText(_("This world could not be loaded"));
         }
+        refreshActions();
+    });
+
+    world_gen.onFailed.connect([preview, this]() {
+        generating = false;
+        generateButton->setText(_("GENERATE"));
+        status->setText(_("This world could not be loaded"));
+        std::cerr << "World generation failed: " << world_gen.failureMessage()
+                  << '\n';
+        preview->setWorld(world.get());
+        if (world) preview->setInteractive(true);
+        refreshActions();
+    });
+
+    world_gen.onCancelled.connect([preview, this]() {
+        generating = false;
+        generateButton->setText(_("GENERATE"));
+        status->setText("");
+        preview->setWorld(world.get());
+        if (world) preview->setInteractive(true);
         refreshActions();
     });
 

@@ -288,7 +288,8 @@ void addRefinedRiverPreview(World &world, int x, int z,
 
 World WorldGenerator::generate(const WorldGenSettings &settings,
                                IAssets *assets,
-                               std::function<bool()> shouldCancel) {
+                               std::function<bool()> shouldCancel,
+                               PreviewStageSink progress) {
     ANYM_PROFILE_ZONE_NAMED("World generation/Generate");
     World &world = tempWorld;
     // The topology and generator version must be known before any pass runs:
@@ -300,17 +301,37 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
 
+    if (progress)
+        progress(preview_stage::waterFrame(settings.width, settings.height));
+
+    std::shared_ptr<const RiverMesh> coarseRivers;
     generateHeight(settings, shouldCancel);
     if (shouldCancel()) return {};
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Relief));
     generateHumidity(settings, shouldCancel);
     if (shouldCancel()) return {};
     generateTemperature(settings, shouldCancel);
     if (shouldCancel()) return {};
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Climate));
     generateRivers(settings, shouldCancel);
     if (shouldCancel()) return {};
+    if (progress) {
+        auto stage = preview_stage::capture(world, PreviewStageKind::Waterways);
+        coarseRivers = stage.rivers;
+        progress(std::move(stage));
+    }
     generateFeatures(settings, assets, shouldCancel);
 
     if (shouldCancel()) return {};
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Biomes,
+                                        coarseRivers));
+    // Keep the last coherent map visible while the long refinement pass runs;
+    // this stage carries only its label.
+    if (progress)
+        progress(preview_stage::milestone(PreviewStageKind::Hydrology));
     std::vector<uint16_t> lakeCoverage;
     {
         ANYM_PROFILE_ZONE_NAMED("World generation/Hydrology");
@@ -403,6 +424,8 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         chunk.bounds = {min_x, min_y, max_x - min_x, max_y - min_y};
     }
     if (shouldCancel()) return {};
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Final));
     return std::move(world);
 }
 

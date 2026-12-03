@@ -11,7 +11,7 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 0 | Interaction, art direction, generator and reference review | Complete | Decisions and source findings below |
 | 1 | Reproducible baseline and preview coordinates | Complete | Seed 90, 512×512, generator 53: 86.1 s, 1.44 GiB peak; sites and atlas in [Step 1 baseline](#step-1-baseline-2026-12-03). `preview_transform_*` (4 cases) pass. |
 | 2 | Three-view navigation and menu layout | Complete | `preview_navigation_*` (6 cases) pass; see [Step 2 implementation](#step-2-implementation-2026-12-03). Device check outstanding. |
-| 3 | Live generation milestones | Pending | — |
+| 3 | Live generation milestones | Complete | `preview_stage_*` (6 cases) pass; see [Step 3 implementation](#step-3-implementation-2026-12-03). Device check outstanding. |
 | 4 | Raster drawing and final coastline | Pending | — |
 | 5 | Atlas symbols and river visibility | Pending | — |
 | 6 | Wrapped regional map | Pending | — |
@@ -231,6 +231,61 @@ being examined.
 - Make completion, failure and cancellation observable. On exit or restart cancel the owner's jobs, retire their callbacks and release their inputs after their workers finish. Keep completion delivery and GPU work on the owning UI/render thread.
 
 **Verify.** Use a synchronized test sink to stop the worker at a milestone, consume it, then resume. Assert stage order, initial water, immutable earlier pixels and agreement of final classifications with the completed world. Exercise cancellation during hydrology, a second generation, resize with a late image, failure and leaving the menu. Compare fixed-seed generation output with progress enabled and disabled.
+
+## Step 3 implementation (2026-12-03)
+
+`src/game/world/preview/preview_stage.*` owns the published stages and
+`world_generation_task.*` owns their delivery. The generator still has no UI
+dependency, and callers that pass only settings, assets and a cancellation
+predicate keep the previous synchronous behavior.
+
+- `WorldGenerator::generate` takes an optional `PreviewStageSink`. The sink
+  stamps a run identity and receives `PreviewStage` by value, so no stage can
+  point into `tempWorld` or a `Region` that a later pass mutates.
+- `PreviewStage` stores one compact `PreviewCell` per region (height, humidity,
+  temperature, land height, biome/land/vegetation, feature mask, river flow and
+  water flags) plus an optional shared `RiverMesh`. Hydrology is a label-only
+  milestone. Water is a plain frame with only dimensions.
+- Stages are published at real barriers: Water before any pass, Relief after
+  `generateHeight` and its worker jobs, Climate after humidity and temperature,
+  Waterways after coarse river routing, Biomes after feature classification,
+  Hydrology before the refinement loop, and Final after retries, relabeling and
+  refined river previews. Coarse and biome stages share one river mesh.
+- `WorldGenTask::start` returns a monotonically increasing run identity, clears
+  earlier pending stages and joins any previous worker. The worker enqueues
+  `shared_ptr<const PreviewStage>` results; `update` drains them and emits
+  `onStage` on the calling UI thread, then `onFinished`, `onFailed` or
+  `onCancelled`. Failure text and the finished `World` stay mutex-protected.
+- Pending stages are bounded to 64 MiB. Overflow drops the oldest queued stage;
+  a Final stage clears the queue so an obsolete frame cannot win. Stages from a
+  replaced run are rejected by identity.
+- `CreateWorldState` shows the water frame in the Generate click itself, then
+  updates the localized status label from each milestone. Hydrology keeps the
+  last coherent map visible; completion installs the finished `World`.
+  `WorldPreview` draws the owned reduced cells through its existing mesh path,
+  rebuilding from the retained stage on resize instead of touching generator
+  state. The session's existing cleanup joins the worker and retires its sink.
+
+### Step 3 verification
+
+`ctest --test-dir build -R preview --output-on-failure --no-tests=error`
+
+| Case | Coverage |
+| --- | --- |
+| `game.world.preview_stage_publishes_coherent_milestones` | Seed 90, 4 × 4: exact stage order, initial water, run identity, cell count per stage, final classifications against the completed world, and immutability of earlier relief |
+| `game.world.preview_stage_barrier_pauses_and_resumes` | A synchronized sink stops the worker at Relief, the test consumes the owned stage, then resumes through Final |
+| `game.world.preview_stage_cancels_during_hydrology` | Cancellation at the hydrology milestone returns no world and never publishes Final |
+| `game.world.preview_stage_generation_matches_without_sink` | Seed 93, 4 × 4: regions, water and rivers are identical with progress enabled and disabled |
+| `game.world.preview_stage_task_delivers_on_the_update_thread` | Stage delivery and completion run on the calling thread, with the run identity and final result intact |
+| `game.world.preview_stage_task_rejects_stale_run` | A second start clears the first run's queue and no stale stage is delivered |
+
+**Outstanding device check:** no display or GPU is available in the agent
+environment. Manual check: press Generate on a large world and confirm the
+water frame is immediate, relief and climate appear before the long hydrology
+label, Generate stays disabled until the finished map arrives, a failed world
+restores the previous map with a readable message, and leaving the menu during
+generation returns without stalling. Resize during generation to confirm the
+current stage is rebuilt from the retained cells.
 
 ## 4. Draw cached rasters from the generated terrain
 

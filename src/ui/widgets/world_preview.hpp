@@ -1,8 +1,11 @@
 #pragma once
+#include <memory>
+
 #include "base_widget.hpp"
 #include "render/renderer_api.hpp"
 #include "render/vertex.hpp"
 #include "world/preview/preview_navigation.hpp"
+#include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_transform.hpp"
 #include "world/world.hpp"
 
@@ -19,6 +22,9 @@ class WorldPreview : public BaseWidget {
     std::optional<const Region*> getSelectedRegion();
 
     void setWorld(const World* w);
+    // Shows an owned generation milestone. The widget keeps the stage alive
+    // and never reads the generator's mutable World.
+    void setStage(std::shared_ptr<const PreviewStage> stage);
     void resetSelection();
     void setInteractive(bool value);
     bool canChoose() const;
@@ -32,11 +38,18 @@ class WorldPreview : public BaseWidget {
 
    private:
     const World* world = nullptr;
+    std::shared_ptr<const PreviewStage> stage;
     std::string preview_shader = "map_preview";
     std::string river_shader = "river_preview";
 
     PreviewNavigation navigation;
     bool cacheDirty = true;
+
+    int mapWidth() const;
+    int mapHeight() const;
+    WorldWrap mapWrap() const;
+    float mapMinTemp() const;
+    float mapMaxTemp() const;
 
     void buildCache(RenderTarget& target);
     void updateHover(int mx, int my);

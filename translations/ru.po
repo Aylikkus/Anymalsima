@@ -550,3 +550,31 @@ msgstr ""
 #, c++-format
 #~ msgid "Text Scale {:.0f}%"
 #~ msgstr "Масштаб текста {:.0f}%"
+
+#: src/game/states/create_world_state.cpp
+msgid "Preparing the sea"
+msgstr "Готовим море"
+
+#: src/game/states/create_world_state.cpp
+msgid "Shaping relief"
+msgstr "Создаём рельеф"
+
+#: src/game/states/create_world_state.cpp
+msgid "Building climate"
+msgstr "Строим климат"
+
+#: src/game/states/create_world_state.cpp
+msgid "Tracing waterways"
+msgstr "Прокладываем водные пути"
+
+#: src/game/states/create_world_state.cpp
+msgid "Classifying biomes"
+msgstr "Определяем биомы"
+
+#: src/game/states/create_world_state.cpp
+msgid "Carving rivers and lakes"
+msgstr "Вырезаем реки и озёра"
+
+#: src/game/states/create_world_state.cpp
+msgid "Finalizing shores"
+msgstr "Завершаем берега"

@@ -5,12 +5,17 @@
 
 #include "core/assets_api.hpp"
 #include "items/rock.hpp"
+#include "world/preview/preview_stage.hpp"
 #include "world/world.hpp"
 
 class WorldGenerator {
    public:
+    // `progress` is optional so headless callers and save loading keep the
+    // original synchronous contract. Each invoked stage owns its pixels and
+    // is published only after the workers for its fields have finished.
     World generate(const WorldGenSettings& settings, IAssets* assets,
-                   std::function<bool()> shouldCancel);
+                   std::function<bool()> shouldCancel,
+                   PreviewStageSink progress = {});
 
    private:
     void generateHeight(const WorldGenSettings& settings,

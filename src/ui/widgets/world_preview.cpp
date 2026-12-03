@@ -9,6 +9,7 @@
 
 void WorldPreview::setWorld(const World* w) {
     world = w;
+    stage.reset();
     hoveredRegion = nullptr;
     hoveredX = -1;
     hoveredY = -1;
@@ -27,6 +28,55 @@ void WorldPreview::setWorld(const World* w) {
     u_max_temp_c.setFloat(world->max_temp_c);
     u_world_width.setFloat(world->width);
     onSelectionChanged.emit();
+}
+
+void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
+    if (next && (!next->hasCells() && !next->isWaterFrame())) return;
+    world = nullptr;
+    stage = std::move(next);
+    hoveredRegion = nullptr;
+    hoveredX = -1;
+    hoveredY = -1;
+    terrain_verts.clear();
+    river_verts.clear();
+    builtRevision = 0;
+    cacheDirty = true;
+    if (!stage) {
+        navigation.reset(0, 0, WorldWrap{});
+        onSelectionChanged.emit();
+        return;
+    }
+
+    navigation.reset(stage->width, stage->height, stage->wrap());
+    u_min_temp_c.setFloat(stage->minTempC);
+    u_max_temp_c.setFloat(stage->maxTempC);
+    u_world_width.setFloat(stage->width);
+    onSelectionChanged.emit();
+}
+
+int WorldPreview::mapWidth() const {
+    if (stage) return stage->width;
+    return world ? world->width : 0;
+}
+
+int WorldPreview::mapHeight() const {
+    if (stage) return stage->height;
+    return world ? world->height : 0;
+}
+
+WorldWrap WorldPreview::mapWrap() const {
+    if (stage) return stage->wrap();
+    return world ? world->wrap() : WorldWrap{};
+}
+
+float WorldPreview::mapMinTemp() const {
+    if (stage) return stage->minTempC;
+    return world ? world->min_temp_c : 0.0f;
+}
+
+float WorldPreview::mapMaxTemp() const {
+    if (stage) return stage->maxTempC;
+    return world ? world->max_temp_c : 0.0f;
 }
 
 void WorldPreview::resetSelection() {
@@ -65,10 +115,16 @@ bool WorldPreview::back() {
 }
 
 void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
-    if (!visible || !enabled || !world) return;
+    if (!visible || !enabled) return;
+    if (!world && !stage) return;
 
     navigation.setViewport(computedRect, context.scale());
     target.drawRect(computedRect, background);
+
+    if (stage && stage->isWaterFrame()) {
+        target.drawRect(navigation.mapRect(), {24, 57, 92, 255});
+        return;
+    }
 
     const PreviewTransform region = navigation.regionTransform();
     if (!region.valid()) return;
@@ -233,8 +289,9 @@ void WorldPreview::drawRegionHighlight(RenderTarget& target,
                                        const PreviewTransform& transform,
                                        int regionX, int regionZ,
                                        const Color& color) {
-    if (!world || !transform.valid()) return;
-    if (world->width <= 0 || world->height <= 0) return;
+    if (!world && !stage) return;
+    if (!transform.valid()) return;
+    if (mapWidth() <= 0 || mapHeight() <= 0) return;
 
     const Rect view = navigation.mapRect();
     const double scale = transform.pixelsPerUnit();
@@ -243,9 +300,9 @@ void WorldPreview::drawRegionHighlight(RenderTarget& target,
     const double viewT = (double(view.y) - transform.originZ()) / scale;
     const double viewB = viewT + double(view.height) / scale;
 
-    const int width = world->width;
-    const int height = world->height;
-    const bool wrapsZ = world->wrap().wrapsZ();
+    const int width = mapWidth();
+    const int height = mapHeight();
+    const bool wrapsZ = mapWrap().wrapsZ();
 
     const int minKX = int(std::floor(viewL / width)) - 1;
     const int maxKX = int(std::floor(viewR / width)) + 1;
@@ -263,11 +320,11 @@ void WorldPreview::drawRegionHighlight(RenderTarget& target,
 
 void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
                                 const Color& color, float minimumSize) {
-    if (!world || navigation.view() != PreviewView::Site) return;
+    if ((!world && !stage) || navigation.view() != PreviewView::Site) return;
     const PreviewTransform region = navigation.regionTransform();
     if (!region.valid()) return;
 
-    const WorldWrap wrap = world->wrap();
+    const WorldWrap wrap = mapWrap();
     const double centerX = navigation.siteCenterTileX();
     const double centerZ = navigation.siteCenterTileZ();
     const double imageX =
@@ -286,7 +343,15 @@ void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
 }
 
 void WorldPreview::buildCache(RenderTarget& target) {
-    if (!world || world->previewWater.size() != world->regions.size()) return;
+    const int w = mapWidth();
+    const int h = mapHeight();
+    if (w <= 0 || h <= 0) return;
+    if (stage) {
+        if (!stage->hasCells() || stage->cells.size() != size_t(w) * size_t(h))
+            return;
+    } else if (!world || world->previewWater.size() != world->regions.size()) {
+        return;
+    }
 
     const PreviewTransform p = navigation.regionTransform();
     if (!p.valid()) return;
@@ -307,9 +372,6 @@ void WorldPreview::buildCache(RenderTarget& target) {
     const float viewB =
         viewT + float(double(view.height) / p.pixelsPerUnit()) + margin * 2.0f;
 
-    int w = world->width;
-    int h = world->height;
-
     const int step = zoom > 15.f   ? 1
                      : zoom > 10.f ? 2
                      : zoom > 5.f  ? 3
@@ -319,9 +381,28 @@ void WorldPreview::buildCache(RenderTarget& target) {
                                    : 7;
     const int cols = (w + step - 1) / step;
     const int rows = (h + step - 1) / step;
-    const auto regionAt = [&](int x, int z) -> const Region& {
-        return world
-            ->regions[std::clamp(z, 0, h - 1) * w + WorldWrap::mod(x, w)];
+
+    struct CellView {
+        float height;
+        float humidity;
+        float temperatureC;
+        uint32_t features;
+        int8_t land;
+        bool wet;
+    };
+    const auto cellAt = [&](int x, int z) -> CellView {
+        const int cx = WorldWrap::mod(x, w);
+        const int cz = std::clamp(z, 0, h - 1);
+        const size_t i = size_t(cz) * size_t(w) + size_t(cx);
+        if (stage) {
+            const PreviewCell& cell = stage->cells[i];
+            return {cell.height,   cell.humidity, cell.temperatureC,
+                    cell.features, cell.land,     cell.wet()};
+        }
+        const Region& region = world->regions[i];
+        return {region.height,        region.humidity,
+                region.temperature_c, uint32_t(region.features),
+                int8_t(region.land),  world->previewWater[i] != 0};
     };
     const auto isWater = [&](int x, int z) {
         const int x0 = (x % cols) * step;
@@ -330,38 +411,40 @@ void WorldPreview::buildCache(RenderTarget& target) {
         const int x1 = std::min(x0 + step, w), z1 = std::min(z0 + step, h);
         for (int row = z0; row < z1; ++row)
             for (int col = x0; col < x1; ++col)
-                wet += world->previewWater[row * w + col];
+                wet += cellAt(col, row).wet ? 1 : 0;
         return wet * 2 >= (x1 - x0) * (z1 - z0);
     };
+    const float minTemp = mapMinTemp();
+    const float maxTemp = mapMaxTemp();
+    const float tempRange = std::max(maxTemp - minTemp, 1e-6f);
     const auto polygon = [&](std::span<const Vec2> points, float imageX,
                              bool water) {
         const auto base = uint32_t(terrain_verts.size());
         for (const auto& point : points) {
             const int x = int(std::floor(point.x)),
                       z = int(std::floor(point.y));
-            const auto& region = regionAt(x, z);
+            const CellView cell = cellAt(x, z);
             const float fx = point.x - x, fz = point.y - z;
-            const float diagonal = regionAt(x + 1, z + 1).height;
+            const float diagonal = cellAt(x + 1, z + 1).height;
             const float height =
                 fx > fz
-                    ? (1 - fx) * region.height +
-                          (fx - fz) * regionAt(x + 1, z).height + fz * diagonal
-                    : (1 - fz) * region.height +
-                          (fz - fx) * regionAt(x, z + 1).height + fx * diagonal;
-            const int biome = region.land == LandType::DEPRESSION         ? -255
-                              : region.hasFeature(FeatureMask::ICE_SHEET) ? 250
-                              : region.hasFeature(FeatureMask::SEA_ICE)   ? 220
-                              : region.hasFeature(FeatureMask::DESERT_DUNES)
-                                  ? 100
-                                  : 0;
+                    ? (1 - fx) * cell.height +
+                          (fx - fz) * cellAt(x + 1, z).height + fz * diagonal
+                    : (1 - fz) * cell.height +
+                          (fz - fx) * cellAt(x, z + 1).height + fx * diagonal;
+            const int biome =
+                cell.land == int8_t(LandType::DEPRESSION)                 ? -255
+                : (cell.features & uint32_t(FeatureMask::ICE_SHEET)) != 0 ? 250
+                : (cell.features & uint32_t(FeatureMask::SEA_ICE)) != 0   ? 220
+                : (cell.features & uint32_t(FeatureMask::DESERT_DUNES)) != 0
+                    ? 100
+                    : 0;
             const float temperature =
-                std::clamp((region.temperature_c - world->min_temp_c) /
-                               (world->max_temp_c - world->min_temp_c),
-                           0.f, 1.f);
+                std::clamp((cell.temperatureC - minTemp) / tempRange, 0.f, 1.f);
             const float worldX = point.x + imageX;
             terrain_verts.emplace_back(
                 worldX, point.y, 0, worldX, point.y, biome / 255.f,
-                uint8_t(region.humidity * 255.f) / 255.f,
+                uint8_t(cell.humidity * 255.f) / 255.f,
                 uint8_t(temperature * 255.f) / 255.f,
                 water ? std::min(height, .499f) : std::max(height, .5f));
         }
@@ -432,8 +515,10 @@ void WorldPreview::buildCache(RenderTarget& target) {
 
     river_verts.clear();
     river_indices.clear();
-    if (zoom > 4.0f && !world->riverMesh.chunks.empty()) {
-        const RiverMesh& rm = world->riverMesh;
+    const RiverMesh* rivers =
+        stage ? stage->rivers.get() : (world ? &world->riverMesh : nullptr);
+    if (zoom > 4.0f && rivers && !rivers->chunks.empty()) {
+        const RiverMesh& rm = *rivers;
 
         int minCX = int(std::floor(viewL / rm.chunk_size.x)) - 1;
         int maxCX = int(std::floor(viewR / rm.chunk_size.x)) + 1;

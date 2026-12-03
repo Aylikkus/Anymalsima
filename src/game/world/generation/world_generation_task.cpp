@@ -4,40 +4,97 @@
 
 #include "core/profiling.hpp"
 
-void WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets) {
+std::atomic<uint64_t> WorldGenTask::nextId{0};
+
+namespace {
+float stageProgress(PreviewStageKind kind) {
+    switch (kind) {
+        case PreviewStageKind::Water:
+            return 0.02f;
+        case PreviewStageKind::Relief:
+            return 0.18f;
+        case PreviewStageKind::Climate:
+            return 0.38f;
+        case PreviewStageKind::Waterways:
+            return 0.52f;
+        case PreviewStageKind::Biomes:
+            return 0.62f;
+        case PreviewStageKind::Hydrology:
+            return 0.68f;
+        case PreviewStageKind::Final:
+            return 1.0f;
+    }
+    return 0.0f;
+}
+}  // namespace
+
+uint64_t WorldGenTask::start(const WorldGenSettings& settings,
+                             IAssets* assets) {
     if (worker.joinable()) {
         cancel = true;
         worker.join();
     }
 
-    cancel = false;
-    finished = false;
-
     {
         std::lock_guard lock(mtx);
+        pendingStages.clear();
+        pendingStageBytes = 0;
         result.reset();
+        failure.clear();
     }
 
-    worker = std::thread([this, settings, assets]() {
+    cancel = false;
+    cancelled = false;
+    failed = false;
+    finished = false;
+    const uint64_t run = ++nextId;
+    id.store(run);
+    progress.store(stageProgress(PreviewStageKind::Water));
+
+    worker = std::thread([this, settings, assets, run]() {
         ANYM_PROFILE_THREAD_NAME("World generation");
         ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
+        bool runFailed = false;
+        std::string message;
         try {
             WorldGenerator gen;
-            auto localResult = gen.generate(settings, assets, [this]() {
-                return cancel.load(std::memory_order_relaxed);
-            });
-            if (cancel.load(std::memory_order_relaxed)) return;
+            PreviewStageSink sink;
+            sink.generationId = run;
+            sink.publish = [this](PreviewStage&& stage) {
+                publishStage(std::move(stage));
+            };
+            auto localResult = gen.generate(
+                settings, assets,
+                [this]() { return cancel.load(std::memory_order_relaxed); },
+                std::move(sink));
 
-            if (!localResult.regions.empty()) {
-                std::lock_guard lock(mtx);
-                result = std::make_unique<World>(std::move(localResult));
+            if (!cancel.load(std::memory_order_relaxed)) {
+                if (!localResult.regions.empty()) {
+                    std::lock_guard lock(mtx);
+                    result = std::make_unique<World>(std::move(localResult));
+                } else {
+                    runFailed = true;
+                    message = "World generation produced no regions";
+                }
             }
         } catch (const std::exception& error) {
-            std::cerr << "World generation failed: " << error.what() << '\n';
+            runFailed = true;
+            message = error.what();
+        } catch (...) {
+            runFailed = true;
+            message = "World generation failed";
         }
 
+        if (runFailed) {
+            std::lock_guard lock(mtx);
+            if (run == id.load()) {
+                failure = message;
+                failed = true;
+            }
+        }
         finished.store(true, std::memory_order_release);
     });
+    return run;
 }
 
 WorldGenTask::~WorldGenTask() {
@@ -45,19 +102,68 @@ WorldGenTask::~WorldGenTask() {
     if (worker.joinable()) worker.join();
 }
 
-bool WorldGenTask::isFinished() const { return finished; }
+bool WorldGenTask::isFinished() const {
+    return finished.load(std::memory_order_acquire);
+}
 
 float WorldGenTask::getProgress() const { return progress; }
 
+uint64_t WorldGenTask::generationId() const { return id; }
+
+void WorldGenTask::publishStage(PreviewStage&& stage) {
+    auto owned = std::make_shared<const PreviewStage>(std::move(stage));
+    const size_t bytes = owned->byteSize();
+    std::lock_guard lock(mtx);
+    if (owned->generationId == 0 || owned->generationId != id.load()) return;
+
+    // A final stage supersedes anything still waiting; the rest of the queue
+    // only keeps the newest whole stages within a bounded byte budget.
+    if (owned->kind == PreviewStageKind::Final) {
+        pendingStages.clear();
+        pendingStageBytes = 0;
+    } else {
+        while (!pendingStages.empty() &&
+               pendingStageBytes + bytes > MaxPendingStageBytes) {
+            pendingStageBytes -= pendingStages.front()->byteSize();
+            pendingStages.pop_front();
+        }
+    }
+    pendingStageBytes += bytes;
+    pendingStages.push_back(std::move(owned));
+    progress.store(stageProgress(pendingStages.back()->kind));
+}
+
 void WorldGenTask::update() {
-    if (finished.exchange(false)) {
+    std::deque<std::shared_ptr<const PreviewStage>> stages;
+    {
+        std::lock_guard lock(mtx);
+        stages.swap(pendingStages);
+        pendingStageBytes = 0;
+    }
+    // Completion delivery and all consumer callbacks stay on this thread.
+    for (auto& stage : stages) onStage.emit(std::move(stage));
+
+    if (!finished.exchange(false, std::memory_order_acquire)) return;
+    if (failed.load()) {
+        onFailed.emit();
+    } else if (cancelled.load()) {
+        onCancelled.emit();
+    } else {
         onFinished.emit();
     }
 }
 
-void WorldGenTask::cancelTask() { cancel = true; }
+void WorldGenTask::cancelTask() {
+    cancelled = true;
+    cancel = true;
+}
 
 std::unique_ptr<World> WorldGenTask::takeResult() {
     std::lock_guard lock(mtx);
     return std::move(result);
+}
+
+std::string WorldGenTask::failureMessage() const {
+    std::lock_guard lock(mtx);
+    return failure;
 }

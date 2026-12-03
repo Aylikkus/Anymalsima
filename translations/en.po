@@ -547,3 +547,31 @@ msgstr "West"
 #, c++-format
 #~ msgid "Text Scale {:.0f}%"
 #~ msgstr "Text Scale {:.0f}%"
+
+#: src/game/states/create_world_state.cpp
+msgid "Preparing the sea"
+msgstr "Preparing the sea"
+
+#: src/game/states/create_world_state.cpp
+msgid "Shaping relief"
+msgstr "Shaping relief"
+
+#: src/game/states/create_world_state.cpp
+msgid "Building climate"
+msgstr "Building climate"
+
+#: src/game/states/create_world_state.cpp
+msgid "Tracing waterways"
+msgstr "Tracing waterways"
+
+#: src/game/states/create_world_state.cpp
+msgid "Classifying biomes"
+msgstr "Classifying biomes"
+
+#: src/game/states/create_world_state.cpp
+msgid "Carving rivers and lakes"
+msgstr "Carving rivers and lakes"
+
+#: src/game/states/create_world_state.cpp
+msgid "Finalizing shores"
+msgstr "Finalizing shores"

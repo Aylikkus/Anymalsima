@@ -11,6 +11,8 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/fluid_cell.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_hydrology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lod/terrain_lod.cpp
@@ -112,6 +114,7 @@ add_executable(world_logic_tests
     unit/game/world/world_wrap_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
+    unit/game/world/preview_stage_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -431,7 +434,13 @@ foreach(case preview_transform_fit_roundtrip
              preview_navigation_scales_the_drag_threshold
              preview_navigation_right_click_and_back_restore
              preview_navigation_pin_and_hover_wrap_at_the_seam
-             preview_navigation_resize_reset_and_interaction_gate)
+             preview_navigation_resize_reset_and_interaction_gate
+             preview_stage_publishes_coherent_milestones
+             preview_stage_barrier_pauses_and_resumes
+             preview_stage_cancels_during_hydrology
+             preview_stage_generation_matches_without_sink
+             preview_stage_task_delivers_on_the_update_thread
+             preview_stage_task_rejects_stale_run)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)

@@ -10,6 +10,7 @@ add_library(game
     world/world.cpp
     world/generation/world_generator.cpp
     world/generation/world_generation_task.cpp
+    world/preview/preview_stage.cpp
     world/generation/location_generator.cpp
     world/generation/terrain_sampler.cpp
     world/generation/soil_quality.cpp
