@@ -41,6 +41,11 @@ struct JoinEndpoint {
 
 }  // namespace
 
+size_t LandmarkShape::bytes() const {
+    return limbs.capacity() * sizeof(LandmarkLimb) +
+           crowns.capacity() * sizeof(LandmarkCrown);
+}
+
 void RiverIndex::build(const std::vector<RiverPath>& paths, WorldWrap wrap,
                        const std::function<bool()>& cancelled) {
     buckets_.clear();

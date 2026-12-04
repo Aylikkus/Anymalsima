@@ -642,6 +642,181 @@ void drawSwamp(Image& image, std::vector<uint8_t>& occupied, double x, double y,
                 radius * 0.45, crown, 0.9f);
 }
 
+bool landmarkBaseFits(const Image& image, double x, double y, double radius) {
+    const int x0 = std::max(0, int(std::floor(x - radius)));
+    const int x1 = std::min(image.width - 1, int(std::ceil(x + radius)));
+    const int y0 = std::max(0, int(std::floor(y - radius)));
+    const int y1 = std::min(image.height - 1, int(std::ceil(y + radius)));
+    // A crown rooted outside the frame may still reach into it. Only a base
+    // that has visible pixels can veto the draw by standing in water.
+    if (x1 < x0 || y1 < y0) return true;
+    for (int ry = y0; ry <= y1; ++ry)
+        for (int rx = x0; rx <= x1; ++rx)
+            if (image.wet[size_t(ry) * image.width + size_t(rx)]) return false;
+    return true;
+}
+
+Color landmarkWood(const PreviewCell& cell) {
+    return snowyCrown(cell) ? mix({78, 58, 40, 255}, {196, 202, 198, 255}, .35f)
+                            : Color{78, 56, 38, 255};
+}
+
+Color landmarkWoodShade(const PreviewCell& cell) {
+    return snowyCrown(cell) ? mix({50, 42, 32, 255}, {150, 166, 170, 255}, .25f)
+                            : Color{47, 35, 25, 255};
+}
+
+void drawLandmarkShapeOverhead(Image& image, std::vector<uint8_t>& occupied,
+                               const preview_symbols::LandmarkTree& mark,
+                               const preview_symbols::LandmarkShape& shape,
+                               const Projection& projection,
+                               const PreviewCell& cell) {
+    const double scale = projection.tileScale();
+    if (!(scale > 0.0)) return;
+    const double x = projection.screenX(mark.x);
+    const double y = projection.screenZ(mark.z);
+    const double reach = shape.radius * scale + 2.0;
+    if (x + reach < 0.0 || x - reach > image.width || y + reach < 0.0 ||
+        y - reach > image.height)
+        return;
+    if (!landmarkBaseFits(image, x, y,
+                          std::max(1.0, double(shape.trunkRadius) * scale)))
+        return;
+
+    const Color wood = landmarkWood(cell);
+    const Color woodShade = landmarkWoodShade(cell);
+
+    // Only wood belongs on the closer maps. The crown is made of leaves, not
+    // walkable blocks, so drawing it would hide the ground the player visits.
+    std::vector<const preview_symbols::LandmarkLimb*> limbs;
+    limbs.reserve(shape.limbs.size());
+    for (const auto& limb : shape.limbs) limbs.push_back(&limb);
+    std::sort(limbs.begin(), limbs.end(), [](const auto* a, const auto* b) {
+        return std::max(a->ay, a->by) < std::max(b->ay, b->by);
+    });
+    for (const auto* limb : limbs) {
+        const double ax = x + double(limb->ax) * scale;
+        const double ay = y + double(limb->az) * scale;
+        const double bx = x + double(limb->bx) * scale;
+        const double by = y + double(limb->bz) * scale;
+        const double aStroke = std::max(1.0, double(limb->ar) * 2.0 * scale);
+        const double bStroke = std::max(1.0, double(limb->br) * 2.0 * scale);
+        drawSoftLine(image, &occupied, ax, ay, bx, by, woodShade, .95f,
+                     std::max(aStroke, bStroke) + 1.0);
+        drawSoftLine(image, &occupied, ax, ay, bx, by, wood, .95f, aStroke,
+                     bStroke);
+    }
+    if (shape.trunkRadius > 0.0f) {
+        const double trunk = std::max(1.0, double(shape.trunkRadius) * scale);
+        fillEllipse(image, &occupied, x, y, trunk, trunk * .9, woodShade, .95f);
+    }
+}
+
+void drawLandmarkShapeAngled(Image& image, std::vector<uint8_t>& occupied,
+                             const preview_symbols::LandmarkTree& mark,
+                             const preview_symbols::LandmarkShape& shape,
+                             const Projection& projection,
+                             const PreviewCell& cell) {
+    const double scale = projection.tileScale();
+    if (!(scale > 0.0) || !(shape.radius > 0.0f)) return;
+    const double x = projection.screenX(mark.x);
+    const double y = projection.screenZ(mark.z);
+    if (!landmarkBaseFits(image, x, y, std::max(1.0, scale))) return;
+
+    // Keep a massive tree readable among ordinary forest symbols, but never
+    // let one crown swallow a whole ocean. The shape itself is not normalized:
+    // a wide elder still looks wider than a tall conifer.
+    const double rawWidth = 2.0 * double(shape.radius) * scale;
+    const double width = std::clamp(rawWidth, 14.0, 30.0);
+    const double reach = width * 4.5 + 4.0;
+    if (x + reach < 0.0 || x - reach > image.width || y + reach < 0.0 ||
+        y - reach > image.height)
+        return;
+    const double pixelsPerMetre = width / (2.0 * double(shape.radius));
+    constexpr double sideX = .9063;
+    constexpr double sideZ = -.4226;
+    constexpr double depthX = .4226;
+    constexpr double depthZ = .9063;
+    // The atlas is an illustration, so the projected crown is deliberately
+    // taller than a strict overhead-angled scale would make it. Without this
+    // exaggeration a wide elder reads as a flat clamp rather than a tree.
+    constexpr double vertical = 1.60;
+    struct ScreenPoint {
+        double x = 0.0, y = 0.0, depth = 0.0;
+    };
+    const auto project = [&](float px, float py, float pz) {
+        const double side = sideX * px + sideZ * pz;
+        const double depth = depthX * px + depthZ * pz;
+        return ScreenPoint{
+            x + side * pixelsPerMetre,
+            y - py * pixelsPerMetre * vertical + depth * pixelsPerMetre * .13,
+            depth};
+    };
+
+    const Color wood = landmarkWood(cell);
+    const Color woodShade = landmarkWoodShade(cell);
+    const Color body = mix(crownColor(cell), {34, 80, 42, 255}, .40f);
+    const Color shade = snowyCrown(cell) ? mix(body, {168, 184, 190, 255}, .42f)
+                                         : mix(body, {14, 41, 22, 255}, .48f);
+
+    struct Item {
+        double depth = 0.0;
+        const preview_symbols::LandmarkLimb* limb = nullptr;
+        const preview_symbols::LandmarkCrown* crown = nullptr;
+        ScreenPoint a{};
+        ScreenPoint b{};
+        ScreenPoint c{};
+    };
+    std::vector<Item> items;
+    items.reserve(shape.limbs.size() + shape.crowns.size());
+    for (const auto& limb : shape.limbs) {
+        Item item;
+        item.limb = &limb;
+        item.a = project(limb.ax, limb.ay, limb.az);
+        item.b = project(limb.bx, limb.by, limb.bz);
+        item.depth = .5 * (item.a.depth + item.b.depth);
+        items.push_back(item);
+    }
+    for (const auto& crown : shape.crowns) {
+        Item item;
+        item.crown = &crown;
+        item.c = project(crown.x, crown.y, crown.z);
+        item.depth = item.c.depth - double(crown.y) * .22;
+        items.push_back(item);
+    }
+    std::sort(items.begin(), items.end(),
+              [](const Item& a, const Item& b) { return a.depth < b.depth; });
+
+    fillEllipse(image, &occupied, x, y + width * .06, width * .44,
+                std::max(.5, width * .12), {24, 36, 27, 255}, .22f);
+    for (const Item& item : items) {
+        if (item.limb) {
+            const double aStroke =
+                std::max(.7, double(item.limb->ar) * 2.0 * pixelsPerMetre);
+            const double bStroke =
+                std::max(.7, double(item.limb->br) * 2.0 * pixelsPerMetre);
+            drawSoftLine(image, &occupied, item.a.x, item.a.y, item.b.x,
+                         item.b.y, woodShade, .95f,
+                         std::max(aStroke, bStroke) + .8);
+            drawSoftLine(image, &occupied, item.a.x, item.a.y, item.b.x,
+                         item.b.y, wood, .95f, aStroke, bStroke);
+            continue;
+        }
+        if (!item.crown) continue;
+        const double radius = double(item.crown->radius) * pixelsPerMetre * .96;
+        if (radius < .28) continue;
+        fillEllipse(image, &occupied, item.c.x, item.c.y, radius * 1.04,
+                    radius * .92, shade, .94f);
+        fillEllipse(image, &occupied, item.c.x - radius * .06,
+                    item.c.y - radius * .08, radius * .82, radius * .72, body,
+                    .96f);
+        if (snowyCrown(cell) && radius > .9)
+            fillEllipse(image, &occupied, item.c.x - radius * .22,
+                        item.c.y - radius * .26, radius * .48, radius * .34,
+                        {226, 235, 240, 255}, .78f);
+    }
+}
+
 void drawLandmarkTree(Image& image, std::vector<uint8_t>& occupied, double x,
                       double y, double radius, const PreviewCell& cell) {
     // The crown may overhang a river or a coast, but the trunk's footing must
@@ -1287,7 +1462,18 @@ void drawLandmarkTrees(Image& image, const Request& request,
         const PreviewCell cell = symbolCell(
             request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
-        if (request.overheadSymbols) {
+        const auto& shapes = request.symbols->landmarkShapes;
+        const preview_symbols::LandmarkShape* shape =
+            mark.shape < shapes.size() && shapes[mark.shape].valid()
+                ? &shapes[mark.shape]
+                : nullptr;
+        if (shape && request.overheadSymbols) {
+            drawLandmarkShapeOverhead(image, occupied, mark, *shape, projection,
+                                      cell);
+        } else if (shape) {
+            drawLandmarkShapeAngled(image, occupied, mark, *shape, projection,
+                                    cell);
+        } else if (request.overheadSymbols) {
             drawCanopyOverhead(image, occupied, x, y, radius * 1.2, cell);
         } else {
             drawLandmarkTree(image, occupied, x, y, radius, cell);
@@ -1318,7 +1504,27 @@ void drawLandmarkTrees(Image& image, const Request& request,
         return;
     }
 
-    for (const auto& mark : request.symbols->landmarkTrees) drawMark(mark);
+    // The fitted atlas draws the complete world in one frame. A landmark near
+    // either seam therefore needs its wrapped copy, like an ordinary tree
+    // billboard, so the coast on both sides shows the same giant tree.
+    const double periodX = request.wrap.tiles;
+    const double periodZ = request.wrap.depth;
+    const int copiesX = request.wrap.enabled() ? 1 : 0;
+    const int copiesZ = request.wrap.wrapsZ() ? 1 : 0;
+    uint64_t processed = 0;
+    for (const auto& mark : request.symbols->landmarkTrees) {
+        if ((++processed & 63u) == 0 && request.cancelled &&
+            request.cancelled())
+            return;
+        for (int dz = -copiesZ; dz <= copiesZ; ++dz) {
+            for (int dx = -copiesX; dx <= copiesX; ++dx) {
+                preview_symbols::LandmarkTree copy = mark;
+                copy.x += double(dx) * periodX;
+                copy.z += double(dz) * periodZ;
+                drawMark(copy);
+            }
+        }
+    }
 }
 
 void drawIndividualTrees(Image& image, const Request& request,
@@ -1427,23 +1633,8 @@ void drawBillboards(Image& image, const Request& request,
     };
     for (const auto& tree : request.trees)
         add(tree.x, tree.z, tree.radius, tree.height, tree.species, false);
-    if (request.symbols) {
-        const auto& marks = request.symbols->landmarkTrees;
-        const auto& index = request.symbols->landmarkIndex;
-        const auto landmark = [&](const preview_symbols::LandmarkTree& tree) {
-            add(tree.x, tree.z, tree.radius, tree.height, tree.species, true);
-        };
-        if (request.spatialSymbols && index.valid()) {
-            const double gutter = 12. / std::max(scale, 1e-6);
-            std::vector<uint32_t> ids;
-            index.query(request.x0 * size - gutter, request.z0 * size - gutter,
-                        request.x1 * size + gutter, request.z1 * size + gutter,
-                        ids);
-            for (const uint32_t id : ids) landmark(marks[id]);
-        } else {
-            for (const auto& tree : marks) landmark(tree);
-        }
-    }
+    // Landmarks are drawn from their reduced skeleton by drawLandmarkTrees:
+    // the atlas as an angled species silhouette, the closer maps overhead.
     std::sort(stamps.begin(), stamps.end(), [](const auto& a, const auto& b) {
         return std::tie(a.y, a.x, a.width) < std::tie(b.y, b.x, b.width);
     });
@@ -1463,12 +1654,14 @@ void drawSymbols(Image& image, const Request& request,
     if (request.surface) {
         if (request.regionalView)
             drawRivers(image, request, projection, occupied);
+        // Ordinary billboards first; landmarks are larger and must stay on
+        // top instead of disappearing below a neighbouring small crown.
         if (request.treeSprite) {
             drawBillboards(image, request, projection);
         } else {
-            drawLandmarkTrees(image, request, projection, occupied);
             drawIndividualTrees(image, request, projection, occupied);
         }
+        drawLandmarkTrees(image, request, projection, occupied);
         return;
     }
     if (request.illustratedAtlas) {
@@ -1476,16 +1669,17 @@ void drawSymbols(Image& image, const Request& request,
         drawVolcanoes(image, request, projection, occupied);
         drawPeaks(image, request, projection, occupied);
         drawBillboards(image, request, projection);
+        drawLandmarkTrees(image, request, projection, occupied);
         return;
     }
     if (!request.smoothSurface) drawIceSheetEdges(image);
     drawSeaIceCracks(image, request, projection);
     drawRivers(image, request, projection, occupied);
     drawVolcanoes(image, request, projection, occupied);
-    drawLandmarkTrees(image, request, projection, occupied);
     drawPeaks(image, request, projection, occupied);
     drawIndividualTrees(image, request, projection, occupied);
     drawForestAndWetlands(image, request, projection, occupied);
+    drawLandmarkTrees(image, request, projection, occupied);
 }
 
 // Closer maps sample every region 4 x 4 times and interpolate at display

@@ -409,7 +409,7 @@ unchanged.
 | --- | --- |
 | `game.world.preview_rivers_project_and_fade_with_scale` | Records the 16-tile example: `0.75` px at 128 regions (visible subpixel stroke) and `0.046875` px at 2048 regions (omitted); a 4-tile reach at 128 regions is also omitted. A synthetic 768-pixel render shows the visible stroke and leaves the omitted land untouched. |
 | `game.world.preview_symbols_anchor_to_terrain_and_avoid_water` | A dry volcano mark lands on the generated owner centre through `volcanoOwnerForCell`; a volcano flag on a one-region strait is suppressed and the water pixels stay in the water palette. |
-| `game.world.preview_landmark_trees_share_a_large_generic_symbol` | Two massive-tree marks use the same silhouette; the larger crown covers more pixels, and a half-size frame keeps the same world anchor and projected centroid. |
+| `game.world.preview_landmark_symbols_carry_species_shape_and_rotation` | Superseded the generic landmark-symbol case: the same species/variant at different quarter turns gets distinct reduced shapes while keeping world anchors and scale. See [step 8](world-preview-refinement.md#step-8-implementation-2026-12-04). |
 | `game.world.preview_wetlands_and_ice_draw_readable_marks` | Sea ice carries dark open-water cracks, marsh and swamp leave grouped marks, and a cold summit keeps a pale snow cap. |
 
 The synthetic cases use flat region cells; no generated world is needed. The

@@ -246,13 +246,9 @@ preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
                     *table, *input.world, treeGenerationSeed(*input.world));
                 anym::measure::count("preview landmark trees",
                                      landmarks->size());
-                for (const auto& site : *landmarks) {
-                    const TreeSpeciesRule* rule = table->find(site.species);
-                    if (!rule) continue;
-                    data->landmarkTrees.push_back(
-                        {double(site.x), double(site.z), rule->species.extent(),
-                         site.species, rule->species.size.height_m.max});
-                }
+                preview_trees::buildLandmarkSymbols(*table, *landmarks, *data,
+                                                    cancelled);
+                if (cancelled()) return output;
             }
             if (cancelled()) return output;
             preview_trees::Sampler trees(

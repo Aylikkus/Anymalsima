@@ -1,8 +1,11 @@
 #include "world/preview/preview_trees.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <limits>
+#include <unordered_map>
 
+#include "core/measurement.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/trees/tree_foliage_builder.hpp"
@@ -11,9 +14,130 @@
 namespace preview_trees {
 namespace {
 
+constexpr size_t MaxLandmarkLimbs = 192;
+constexpr size_t MaxLandmarkCrowns = 16384;
+constexpr int LandmarkShapeVariants = 4;
+constexpr int LandmarkAtlasCells = 24;
+
 struct Point {
     float x, y, depth;
 };
+
+uint64_t crownCellKey(int x, int z) {
+    return (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
+}
+
+struct CrownAccum {
+    double x = 0, y = 0, z = 0, weight = 0, radiusSquared = 0;
+};
+
+// Merge neighbouring generated clumps into canopy masses for the atlas
+// silhouette. The closer maps deliberately draw no foliage: leaves are not
+// walkable blocks and must not hide the ground the player will visit.
+std::vector<preview_symbols::LandmarkCrown> mergeLandmarkCrowns(
+    const std::vector<preview_symbols::LandmarkCrown>& crowns,
+    float crownRadius, int cellsPerAxis) {
+    if (crowns.empty()) return {};
+    const float cell =
+        std::max(2.0f, 2.0f * crownRadius / float(std::max(1, cellsPerAxis)));
+    std::unordered_map<uint64_t, CrownAccum> cells;
+    cells.reserve(crowns.size());
+    for (const auto& crown : crowns) {
+        const int cx = int(std::floor((crown.x + crownRadius) / cell));
+        const int cz = int(std::floor((crown.z + crownRadius) / cell));
+        CrownAccum& accum = cells[crownCellKey(cx, cz)];
+        const double area = double(crown.radius) * crown.radius;
+        accum.x += double(crown.x) * area;
+        accum.z += double(crown.z) * area;
+        accum.y = std::max(accum.y, double(crown.y));
+        accum.weight += area;
+        accum.radiusSquared += area;
+    }
+    std::vector<preview_symbols::LandmarkCrown> merged;
+    merged.reserve(cells.size());
+    for (const auto& [key, accum] : cells) {
+        (void)key;
+        if (accum.weight <= 0.0) continue;
+        merged.push_back(
+            {float(accum.x / accum.weight), float(accum.y),
+             float(accum.z / accum.weight),
+             float(std::min(double(cell) * 0.7,
+                            std::sqrt(std::max(accum.radiusSquared, 1e-6))))});
+    }
+    return merged;
+}
+
+// Keep the real limbs and foliage masses, but at map scale. The trunk and
+// major limbs survive; twigs and the youngest shed foliage do not. Neighbouring
+// crown clumps merge into the compact masses stored for the atlas silhouette.
+preview_symbols::LandmarkShape makeLandmarkShape(const TreeSkeleton& skeleton) {
+    preview_symbols::LandmarkShape shape;
+    shape.height = skeleton.height;
+    shape.trunkRadius = skeleton.trunkRadius;
+
+    const float minimumLimb = std::max(0.35f, skeleton.crownRadius * 0.004f);
+    for (const TreeSegment& segment : skeleton.segments) {
+        if (!segment.live()) continue;
+        if (segment.flags & (TreeSegment::RootPlate | TreeSegment::RootCollar |
+                             TreeSegment::StiltRoot))
+            continue;
+        const float weight = std::max(segment.r0, segment.r1);
+        if (weight < minimumLimb) continue;
+        shape.limbs.push_back({segment.a.x, segment.a.y, segment.a.z,
+                               segment.b.x, segment.b.y, segment.b.z,
+                               segment.r0, segment.r1});
+    }
+    if (shape.limbs.size() > MaxLandmarkLimbs) {
+        std::nth_element(shape.limbs.begin(),
+                         shape.limbs.begin() + MaxLandmarkLimbs,
+                         shape.limbs.end(), [](const auto& a, const auto& b) {
+                             return std::max(a.ar, a.br) > std::max(b.ar, b.br);
+                         });
+        shape.limbs.resize(MaxLandmarkLimbs);
+    }
+
+    std::vector<preview_symbols::LandmarkCrown> detailedCrowns;
+    const float minimumCrown = std::max(0.25f, skeleton.crownRadius * 0.002f);
+    for (const TreeFoliageSite& site : skeleton.foliage) {
+        if (site.pruned || !std::isinf(site.death)) continue;
+        const float radius = site.size * 0.5f;
+        if (radius < minimumCrown) continue;
+        detailedCrowns.push_back(
+            {site.position.x, site.position.y, site.position.z, radius});
+    }
+    if (detailedCrowns.size() > MaxLandmarkCrowns) {
+        std::nth_element(
+            detailedCrowns.begin(), detailedCrowns.begin() + MaxLandmarkCrowns,
+            detailedCrowns.end(),
+            [](const auto& a, const auto& b) { return a.radius > b.radius; });
+        detailedCrowns.resize(MaxLandmarkCrowns);
+    }
+
+    float radius = 0.0f;
+    const auto include = [&](float x, float y, float z, float r) {
+        (void)y;
+        radius = std::max(radius, std::hypot(x, z) + r);
+    };
+    for (const auto& limb : shape.limbs) {
+        include(limb.ax, limb.ay, limb.az, limb.ar);
+        include(limb.bx, limb.by, limb.bz, limb.br);
+        shape.height = std::max(shape.height, std::max(limb.ay, limb.by));
+    }
+    for (const auto& crown : detailedCrowns)
+        include(crown.x, crown.y, crown.z, crown.radius);
+    shape.radius = radius;
+
+    shape.crowns = mergeLandmarkCrowns(detailedCrowns, skeleton.crownRadius,
+                                       LandmarkAtlasCells);
+    if (shape.crowns.empty()) shape.crowns = std::move(detailedCrowns);
+    const auto byHeight = [](const auto& a, const auto& b) {
+        if (a.y != b.y) return a.y < b.y;
+        if (a.z != b.z) return a.z < b.z;
+        return a.x < b.x;
+    };
+    std::sort(shape.crowns.begin(), shape.crowns.end(), byHeight);
+    return shape;
+}
 
 Point project(const FoliageVertex& v, float vertical) {
     const float side = .9063f * v.x - .4226f * v.z;
@@ -101,6 +225,72 @@ Sprite bake(const FloraMesh& mesh, const IAssets& assets) {
         }
     }
     return sprite;
+}
+
+void buildLandmarkSymbols(const TreeSpeciesTable& table,
+                          const std::vector<TreeLandmark>& sites,
+                          preview_symbols::Data& data,
+                          const std::function<bool()>& cancelled) {
+    data.landmarkTrees.clear();
+    data.landmarkShapes.clear();
+    std::unordered_map<uint32_t, uint32_t> shapeIndex;
+    shapeIndex.reserve(sites.size());
+    for (const TreeLandmark& site : sites) {
+        if (cancelled && cancelled()) return;
+        const TreeSpeciesRule* rule = table.find(site.species);
+        if (!rule) continue;
+        const uint8_t variant = uint8_t(site.hash % LandmarkShapeVariants);
+        const uint8_t rotation = uint8_t((site.hash >> 8) & 3u);
+        const uint32_t key = uint32_t(site.species) | (uint32_t(variant) << 8) |
+                             (uint32_t(rotation) << 16);
+        uint32_t shape = static_cast<uint32_t>(-1);
+        if (const auto found = shapeIndex.find(key);
+            found != shapeIndex.end()) {
+            shape = found->second;
+        } else {
+            if (const TreeSkeletonPtr skeleton =
+                    table.variant(site.species, variant, rotation)) {
+                preview_symbols::LandmarkShape reduced =
+                    makeLandmarkShape(*skeleton);
+                if (reduced.valid()) {
+                    shape = uint32_t(data.landmarkShapes.size());
+                    data.landmarkShapes.push_back(std::move(reduced));
+                }
+            }
+            shapeIndex.emplace(key, shape);
+        }
+        preview_symbols::LandmarkTree mark;
+        mark.x = double(site.x);
+        mark.z = double(site.z);
+        mark.species = site.species;
+        mark.identity = site.hash;
+        mark.rotation = rotation;
+        mark.variant = variant;
+        mark.shape = shape;
+        if (shape != static_cast<uint32_t>(-1) &&
+            shape < data.landmarkShapes.size()) {
+            const auto& built = data.landmarkShapes[shape];
+            mark.radius = std::max(built.radius, built.trunkRadius);
+            mark.height = built.height;
+        } else {
+            mark.radius = rule->species.extent();
+            mark.height = rule->species.size.height_m.max;
+        }
+        data.landmarkTrees.push_back(mark);
+    }
+
+    size_t shapeBytes = 0;
+    size_t limbCount = 0;
+    size_t crownCount = 0;
+    for (const auto& shape : data.landmarkShapes) {
+        shapeBytes += shape.bytes();
+        limbCount += shape.limbs.size();
+        crownCount += shape.crowns.size();
+    }
+    anym::measure::count("preview landmark shapes", data.landmarkShapes.size());
+    anym::measure::count("preview landmark limbs", limbCount);
+    anym::measure::count("preview landmark crowns", crownCount);
+    anym::measure::noteScalar("preview landmark shape bytes", shapeBytes);
 }
 
 Sampler::Sampler(const World& world, const IAssets& assets,

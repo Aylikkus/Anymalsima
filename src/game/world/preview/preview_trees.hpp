@@ -24,6 +24,15 @@ struct Sprite {
 
 Sprite bake(const FloraMesh& mesh, const IAssets& assets);
 
+// Fill `data.landmarkTrees` and `data.landmarkShapes` from the placed
+// massive-tree sites. A shape carries the generated major limbs and foliage
+// masses for one species/variant/rotation, so the atlas, regional and site
+// views project the same tree instead of drawing one generic crown.
+void buildLandmarkSymbols(const TreeSpeciesTable& table,
+                          const std::vector<TreeLandmark>& sites,
+                          preview_symbols::Data& data,
+                          const std::function<bool()>& cancelled = {});
+
 // One cache per worker. Each region stores already-thinned, starting-day
 // placements. Every view uses the same species mesh as the gameplay renderer.
 class Sampler {

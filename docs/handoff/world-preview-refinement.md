@@ -27,7 +27,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Complete (headless) | [Step 5 implementation](#step-5-implementation-2026-12-04): v54 drainage, 82–91% fewer short humid outlets on tested seeds, 2048² generator 251.48 s / 1.692 GiB, 258 focused cases passed |
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Complete (headless) | [Step 6 implementation](#step-6-implementation-2026-12-04): smooth 512-or-smaller atlas surface, whole-frame coast refinement, zero probes at 528 x 512, 11 px volcano icons and ridge chains; 264 focused cases |
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Implemented (headless) | [Step 7 implementation](#step-7-implementation-2026-12-04) and [artwork follow-up](#preview-artwork-follow-up): generated terrain, cover, snow and tree billboards in all views, regional elevation palette without a region grid; 729 CTest cases; device comparison outstanding |
-| 8 | Draw landmark tree silhouettes and actual crown footprints | Pending | — |
+| 8 | Draw landmark tree silhouettes and actual crown footprints | Complete (headless) | [Step 8 implementation](#step-8-implementation-2026-12-04): reduced limb/crown shapes carried by species, variant, rotation and site hash; 316 focused cases; device comparison outstanding |
 | 9 | Optimize regional panning with the finished artwork | Pending | — |
 | 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
 
@@ -782,12 +782,14 @@ grade. The regional view replaces that linework with filled elevation tones
 and soft hill shading, so grass, soil, sand and snow blend across regions.
 Open water keeps one tone, and verified rivers keep a light stroke.
 
-All three views use the species billboard mesh, leaf palette and cutout
-textures from gameplay. The atlas selects a sparse set of trees at generated
-anchors and caps landmark symbols at atlas scale. The regional and site
-workers use starting-day tree placements from visible regions. They reuse
-the species art and retain crossing crowns when clipping raster tiles.
-The site reuses the atlas spatial indexes directly.
+Ordinary trees in all three views use the species billboard mesh, leaf palette
+and cutout textures from gameplay. Massive landmarks use the reduced
+limb-and-crown shapes from step 8 instead of one generic billboard. The atlas
+selects a sparse set of ordinary trees at generated anchors and caps landmark
+symbols at atlas scale. The regional and site workers use starting-day tree
+placements from visible regions. They reuse the species art and retain
+crossing crowns when clipping raster tiles. The site reuses the atlas spatial
+indexes directly.
 
 Headless renders of seed `8836111236295749197` at 128 × 128 use the
 shipped billboard images and tree palettes. The atlas uses a 896 × 896
@@ -818,6 +820,65 @@ Carry species, deterministic shape identity, orientation, scale and anchor throu
 - **Regional/site:** project the actual rotated tree footprint from above. Draw the wood outline and visible limbs, green foliage masses and the gaps between them. Resolve overlapping wood/leaf heights so the crown covers limbs beneath it. Index by crown/wood bounds so a tree rooted outside the view can extend into it. Reuse geometry across the two closer views and clip at seams. A simplified outline of a huge tree is sufficient at regional scale. Avoid voxelizing the entire tree or constructing every tree in the world for the atlas.
 
 **Verify:** Compare an elder and a different large species against angled gameplay silhouettes and top-down projections. Test a rotated specimen, a crown crossing a region/world seam, and a footprint containing a genuine canopy gap. Check occupied bounds and green/wood areas at the same site in both closer views. Replace existing tests that require all landmark trees to share one generic symbol.
+
+### Step 8 implementation (2026-12-04)
+
+`preview_symbols::LandmarkTree` now carries the site's species, stable site
+hash identity, variant, quarter-turn rotation, reduced shape index, footprint
+radius and height. `preview_symbols::LandmarkShape` stores a species shape's
+major limbs and foliage masses in metres from the anchor. The atlas worker
+builds the shapes from `TreeSkeleton` through `preview_trees`, so the closer
+views reuse the same geometry without rebuilding or voxelizing a tree.
+
+The reduced shape keeps the real trunk and limbs, drops roots and twigs, and
+keeps the generated crown clumps that survive maturity. It is bounded to 192
+limbs and 16,384 detailed crowns; a 24 × 24 merge produces the compact canopy
+masses used by the atlas silhouette. The site hash chooses one of four variants
+and four quarter turns through the same `TreeSpeciesTable::variant` cache
+gameplay uses, which keeps a rotated specimen deterministic while bounding the
+atlas to at most 16 built shapes per massive species. The site's crown/wood
+radius feeds `LandmarkIndex`, so a tree rooted outside the visible rectangle
+still reaches into it.
+
+The fitted atlas draws each shape as an angled silhouette with the appropriate
+site tint and snow. It keeps landmarks at least 14 and at most 30 screen pixels
+wide. The projection applies a 1.6 vertical exaggeration so a wide elder reads
+as a tree rather than a flat clamped mark; the same factor keeps the wrapped
+copy on both sides of a seam at the same height. The regional and
+site maps draw only the actual rotated wood from above. Leaves are not
+walkable blocks, so they are not painted over the ground the player will visit;
+this also removes the rows of tree-sized green blobs that a huge crown produced
+when it filled the site frame. No ground-shadow ellipse is baked under a
+landmark; the game's sunlight pass owns shadows. Ordinary billboards are drawn
+first, so the larger landmark wood stays on top. A landmark base in water still
+suppresses the symbol, but its limbs may overhang a bank or a river.
+
+**Automated verification.** `RelWithDebInfo`, clang++, AMD Ryzen 7 3700X,
+same synthetic-asset and headless environment as step 7. The app builds, but
+this session has no display or GPU, so the elder/redwood gameplay comparison
+and native captures remain manual.
+
+```bash
+cmake --build build --target world_logic_tests app --parallel 8
+ctest --test-dir build -j 1 \
+    -R 'preview|dimension_|landform_|volcano|surface_ice|snow_|ground_cover|hydrology|river|lake|depression|start_tile|save|lod_' \
+    --output-on-failure --no-tests=error
+```
+
+All **316** focused cases passed in the serial run. New coverage:
+
+| Case | Coverage |
+| --- | --- |
+| `preview_landmark_symbols_carry_species_shape_and_rotation` | Ships the elder and redwood definitions; the same elder variant at quarter turns 1 and 3 gets distinct shapes, identity and rotation; both shapes retain limbs and the merged 24 × 24 atlas crown masses; the elder footprint and height stay an order of magnitude above the redwood |
+| `preview_landmark_footprints_show_wood_not_leaves_and_seam_copies` | The overhead footprint shows the wood branch while the terrain under both leaf masses and the gap between them keeps the ground colour; the atlas renders the same shape as an angled silhouette; a landmark at the X seam also draws its wrapped copy at the far edge |
+
+**Outstanding.** Capture an elder and a redwood in the Release game from an
+angled gameplay view, the atlas and both closer maps. The atlas should show the
+angled species silhouette; the closer maps should show only the wood, with the
+ground and ordinary trees visible beneath and around the crown, and the landmark
+wood above the smaller trees. Include a seam-crossing landmark. No native
+comparison has been made in this headless session. GPU allocation and the
+full-app atlas timing with the new shapes remain step 10 evidence.
 
 ## 9. Make panning immediate at the existing scale
 

@@ -477,7 +477,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_raster_generated_shores_match_exact_columns
              preview_rivers_project_and_fade_with_scale
              preview_symbols_anchor_to_terrain_and_avoid_water
-             preview_landmark_trees_share_a_large_generic_symbol
+             preview_landmark_symbols_carry_species_shape_and_rotation
+             preview_landmark_footprints_show_wood_not_leaves_and_seam_copies
              preview_wetlands_and_ice_draw_readable_marks
              preview_regional_tiles_cover_the_view_across_both_seams
              preview_regional_cache_reuses_by_source_scale_and_bounds_bytes

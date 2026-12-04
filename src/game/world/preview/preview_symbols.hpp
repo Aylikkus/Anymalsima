@@ -28,13 +28,50 @@ struct RiverPath {
     uint32_t reach = 0;
 };
 
+// One major piece of a landmark's wood, in metres from the anchor. `y` is up;
+// the map projection decides whether it draws from above or at an angle.
+struct LandmarkLimb {
+    float ax = 0.0f, ay = 0.0f, az = 0.0f;
+    float bx = 0.0f, by = 0.0f, bz = 0.0f;
+    float ar = 0.0f, br = 0.0f;  // radius at each end
+};
+
+// One merged foliage mass for the atlas silhouette.
+struct LandmarkCrown {
+    float x = 0.0f, y = 0.0f, z = 0.0f;
+    float radius = 0.0f;
+};
+
+// A species-representative reduced projection of a massive tree: the real
+// major limbs and foliage masses, without voxelizing the tree. One shape is
+// shared by every landmark with the same species, variant and rotation.
+struct LandmarkShape {
+    std::vector<LandmarkLimb> limbs;
+    // Merged canopy masses for the atlas silhouette. The closer maps omit
+    // them: leaves are not walkable blocks and would hide the ground below.
+    std::vector<LandmarkCrown> crowns;
+    float radius = 0.0f;  // widest crown/wood horizontal extent
+    float height = 0.0f;
+    float trunkRadius = 0.0f;
+
+    bool valid() const { return !crowns.empty() || !limbs.empty(); }
+    size_t bytes() const;
+};
+
 // A massive tree. The anchor, crown radius and height are in world tiles.
+// `shape` indexes Data::landmarkShapes; `identity` is the stable site hash
+// that chose the shape, variant and orientation. Marks without a shape keep
+// the older generic symbol.
 struct LandmarkTree {
     double x = 0.0;
     double z = 0.0;
     float radius = 0.0f;
     uint8_t species = 0;
     float height = 0.0f;
+    uint32_t shape = static_cast<uint32_t>(-1);
+    uint32_t identity = 0;
+    uint8_t rotation = 0;
+    uint8_t variant = 0;
 };
 
 // One ordinary tree at the start site, using the same generated anchor, age
@@ -121,6 +158,7 @@ class LandmarkIndex {
 struct Data {
     std::vector<RiverPath> rivers;
     std::vector<LandmarkTree> landmarkTrees;
+    std::vector<LandmarkShape> landmarkShapes;
     std::vector<TreeMark> trees;
 
     // Built once for the finished world's geometry and read by closer views.

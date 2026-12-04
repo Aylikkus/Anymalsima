@@ -18,6 +18,7 @@
 #include "world/preview/preview_surface.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/preview/preview_trees.hpp"
+#include "world/trees/tree_generator.hpp"
 
 namespace {
 
@@ -686,55 +687,139 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
         }
 }
 
-TEST(preview_landmark_trees_share_a_large_generic_symbol) {
-    constexpr int regions = 32;
-    constexpr int pixels = 768;
+TEST(preview_landmark_symbols_carry_species_shape_and_rotation) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    TreeSpeciesTable table(assets);
+    uint8_t elder = 0, redwood = 0;
+    for (const auto& rule : table.species()) {
+        if (rule.species.name == "trees.elder") elder = rule.id;
+        if (rule.species.name == "trees.redwood") redwood = rule.id;
+    }
+    CHECK(elder != 0);
+    CHECK(redwood != 0);
+
+    // The same species and variant with different quarter turns must produce
+    // distinct, deterministic shapes instead of one generic crown.
+    std::vector<TreeLandmark> sites(3);
+    sites[0].species = elder;
+    sites[0].x = 128 * 8;
+    sites[0].z = 128 * 12;
+    sites[0].hash = 0x00000100u;
+    sites[0].spacing = 1800;
+    sites[1] = sites[0];
+    sites[1].x = 128 * 20;
+    sites[1].hash = 0x00000300u;
+    sites[2].species = redwood;
+    sites[2].x = 128 * 14;
+    sites[2].z = 128 * 20;
+    sites[2].hash = 0x00000200u;
+    sites[2].spacing = 22;
+
+    preview_symbols::Data data;
+    preview_trees::buildLandmarkSymbols(table, sites, data);
+    CHECK(data.landmarkTrees.size() == sites.size());
+    CHECK(data.landmarkTrees[0].rotation == 1);
+    CHECK(data.landmarkTrees[1].rotation == 3);
+    CHECK(data.landmarkTrees[0].shape != data.landmarkTrees[1].shape);
+    CHECK(data.landmarkTrees[0].shape != static_cast<uint32_t>(-1));
+    CHECK(data.landmarkTrees[2].shape != static_cast<uint32_t>(-1));
+    CHECK(data.landmarkTrees[0].identity == sites[0].hash);
+
+    for (const auto& mark : data.landmarkTrees) {
+        CHECK(mark.shape < data.landmarkShapes.size());
+        const auto& shape = data.landmarkShapes[mark.shape];
+        CHECK(shape.valid());
+        CHECK(!shape.limbs.empty());
+        CHECK(!shape.crowns.empty());
+        CHECK(shape.crowns.size() <= 24u * 24u);
+        CHECK(shape.radius > 0.0f);
+        CHECK(mark.radius >= shape.trunkRadius);
+    }
+    const auto& elderShape = data.landmarkShapes[data.landmarkTrees[0].shape];
+    const auto& redwoodShape = data.landmarkShapes[data.landmarkTrees[2].shape];
+    CHECK(elderShape.radius > redwoodShape.radius * 10.0f);
+    CHECK(elderShape.height > redwoodShape.height * 2.0f);
+}
+
+TEST(preview_landmark_footprints_show_wood_not_leaves_and_seam_copies) {
+    constexpr int regions = 4;
+    constexpr int pixels = 512;
     const PreviewCell land = landCell(0.6f);
     const auto cellAt = [land](int, int) { return land; };
+
     preview_symbols::Data data;
-    data.landmarkTrees.push_back({128.0 * 8.0, 128.0 * 16.0, 900.0f});
-    data.landmarkTrees.push_back({128.0 * 24.0, 128.0 * 16.0, 100.0f});
+    preview_symbols::LandmarkShape shape;
+    shape.radius = 22.0f;
+    shape.height = 20.0f;
+    shape.trunkRadius = 1.5f;
+    // A trunk, one long branch, and two crown masses for the atlas. The
+    // closer map must show only the wood, leaving the ground below the leaves
+    // visible.
+    shape.limbs.push_back({0, 0, 0, 0, 20, 0, 1.5f, .6f});
+    shape.limbs.push_back({-18, 6, 5, 18, 6, 5, 1.2f, .8f});
+    shape.crowns.push_back({-10, 12, 0, 6.0f});
+    shape.crowns.push_back({10, 12, 0, 6.0f});
+    data.landmarkShapes.push_back(shape);
+    preview_symbols::LandmarkTree mark;
+    mark.x = 2.0 * WorldWrap::RegionSize;
+    mark.z = 2.0 * WorldWrap::RegionSize;
+    mark.radius = 22.0f;
+    mark.height = 20.0f;
+    mark.species = 7;
+    mark.shape = 0;
+    mark.identity = 11;
+    data.landmarkTrees.push_back(mark);
 
     Request request = makeRequest(regions, regions, 0, 0, regions, regions,
                                   pixels, pixels, cellAt);
     request.outline = false;
     request.drawSymbols = true;
+    request.overheadSymbols = true;
     request.symbols = &data;
     request.featureSeed = 90;
-    const Image image = preview_raster::rasterize(request);
-    CHECK(!image.empty());
 
-    // The elder's crown reads as a large silhouette, and the same generic
-    // mark scales with the species radius instead of being scattered dots.
+    // Top-down: wood only. The branch is visible, while the ground under
+    // both leaf masses and the gap between them keeps the terrain colour.
+    const Image overhead = preview_raster::rasterize(request);
+    CHECK(!overhead.empty());
+    const int centerX = 256;
+    const int centerY = 256;
     const Color grass =
         preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
-    const int bigX = int(8.5 / regions * pixels);
-    const int bigY = int(16.5 / regions * pixels);
-    const int smallX = int(24.5 / regions * pixels);
-    const int smallY = int(16.5 / regions * pixels);
-    const PixelCount big = countChanged(image, bigX - 80, bigY - 110, bigX + 80,
-                                        bigY + 40, grass, 3);
-    const PixelCount small = countChanged(image, smallX - 45, smallY - 55,
-                                          smallX + 45, smallY + 25, grass, 3);
-    CHECK(big.changed > 800);
-    CHECK(small.changed > 60);
-    CHECK(big.changed > small.changed);
+    const auto isTerrain = [&](int x, int y) {
+        const Color pixel = pixelColor(overhead, x, y);
+        return std::abs(pixel.r - grass.r) <= 3 &&
+               std::abs(pixel.g - grass.g) <= 3 &&
+               std::abs(pixel.b - grass.b) <= 3;
+    };
+    CHECK(isTerrain(centerX, centerY - 15));
+    CHECK(isTerrain(centerX - 10, centerY));
+    CHECK(isTerrain(centerX + 10, centerY));
+    const Color branch = pixelColor(overhead, centerX, centerY + 5);
+    CHECK(branch.r > branch.g);
+    CHECK(branch.r > branch.b);
 
-    // A second render at half the frame keeps the same world anchor and the
-    // same generic silhouette, scaled with the projected radius.
-    Request half = request;
-    half.pixelWidth = pixels / 2;
-    half.pixelHeight = pixels / 2;
-    const Image shrunk = preview_raster::rasterize(half);
-    CHECK(!shrunk.empty());
-    const int halfSmallX = smallX / 2;
-    const int halfSmallY = smallY / 2;
-    const PixelCount stable =
-        countChanged(shrunk, halfSmallX - 24, halfSmallY - 28, halfSmallX + 24,
-                     halfSmallY + 14, grass, 3);
-    CHECK(stable.changed > 30);
-    CHECK(std::abs(stable.centerX - small.centerX / 2.0) < 3.0);
-    CHECK(std::abs(stable.centerY - small.centerY / 2.0) < 4.0);
+    // The atlas uses the same shape as an angled silhouette, not the old
+    // single generic ellipse.
+    Request atlas = request;
+    atlas.overheadSymbols = false;
+    atlas.illustratedAtlas = true;
+    const Image angled = preview_raster::rasterize(atlas);
+    CHECK(!angled.empty());
+    const PixelCount silhouette =
+        countChanged(angled, centerX - 40, centerY - 40, centerX + 40,
+                     centerY + 20, grass, 3);
+    CHECK(silhouette.changed > 120);
+
+    // A landmark rooted at the left seam also appears at the right edge.
+    data.landmarkTrees[0].x = 0.5;
+    data.landmarkTrees[0].z = 2.0 * WorldWrap::RegionSize;
+    const Image wrapped = preview_raster::rasterize(atlas);
+    CHECK(!wrapped.empty());
+    const PixelCount acrossSeam = countChanged(
+        wrapped, pixels - 40, centerY - 40, pixels - 1, centerY + 20, grass, 3);
+    CHECK(acrossSeam.changed > 80);
 }
 
 TEST(preview_wetlands_and_ice_draw_readable_marks) {
