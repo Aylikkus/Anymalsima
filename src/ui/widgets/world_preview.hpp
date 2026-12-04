@@ -132,6 +132,10 @@ class WorldPreview : public BaseWidget {
         bgfx::TextureHandle handle = BGFX_INVALID_HANDLE;
         Vec2u size{};
         uint64_t serial = 0;
+        // Progressive pass currently uploaded for this tile. Lower levels stay
+        // on screen briefly so the coarse-to-fine change reads as an unblur.
+        int level = -1;
+        int64_t shownAtNanos = 0;
     };
     preview_regional::Streamer regional;
     std::optional<Vec2i> regionalPointer;
@@ -141,6 +145,9 @@ class WorldPreview : public BaseWidget {
         std::unordered_map<preview_regional::TileId, RegionalTexture,
                            preview_regional::TileIdHash>;
     RegionalTextures regionalTextures;
+    // The single tile currently walking through its coarse-to-fine passes.
+    // Other tiles keep their last published pass until this one finishes.
+    std::optional<preview_regional::TileId> regionalRefineTile;
     preview_regional::Streamer regionalBackdrop;
     RegionalTextures backdropTextures;
     uint64_t regionalBackdropSource = ~uint64_t(0);

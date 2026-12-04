@@ -488,6 +488,11 @@ callback, and headless tests drive the same plan synchronously.
   again after a pan clears the skip set. The widget keeps only visible and
   prefetched RGBA textures on the GPU and releases evicted ones on the next
   frame.
+- Each tile is published through three coarse-to-fine passes at 1/4, 1/2 and
+  full resolution. One worker job finishes all three passes for a rectangle
+  before claiming the next one, and the widget presents them in that order
+  before moving on. The prefetch ring only builds the coarse pass and is
+  refined when it enters the viewport.
 - A matching coarse surface from the region cells is drawn first and remains
   visible wherever a tile has not arrived. It uses the same palette but no
   symbols, so a fast drag never leaves a blank strip.

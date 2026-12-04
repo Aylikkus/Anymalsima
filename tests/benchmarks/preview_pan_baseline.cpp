@@ -108,6 +108,7 @@ int main(int argc, char** argv) {
     config.workers = detailInputs.size();
     config.regionsPerTile = 2;
     config.clockwiseVisible = true;
+    config.samplesPerRegion = 8;
     config.maxCacheBytes = 24u << 20;
     preview_regional::Streamer detail;
     detail.configure(config);

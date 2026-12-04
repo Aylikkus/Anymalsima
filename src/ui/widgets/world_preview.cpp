@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
 
 #include "world/preview/preview_build.hpp"
@@ -429,6 +430,7 @@ void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
 void WorldPreview::resetRegional() {
     regional.clear();
     regionalBackdrop.clear();
+    regionalRefineTile.reset();
     regionalBackdropSource = ~uint64_t(0);
     panInputNanos = 0;
     regionalBuilderSource = ~uint64_t(0);
@@ -486,6 +488,10 @@ void WorldPreview::ensureRegional(const UIContext& context) {
         config.clockwiseVisible = true;
         config.logicalPixelsPerRegion =
             int(PreviewNavigation::RegionalPixelsPerRegion);
+        config.samplesPerRegion = 8;
+        // Three coarse-to-fine passes make a newly detailed rectangle unblur
+        // instead of snapping from the backdrop to a razor-sharp tile.
+        config.detailLevels = 3;
         config.maxCacheBytes = 24u << 20;
         regional.configure(config);
         regional.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
@@ -552,17 +558,75 @@ void WorldPreview::buildRegionalTextures() {
     // Allow one detail tile at any supported scale even if it exceeds the cap.
     constexpr size_t maxBytes = 512u << 10;
     constexpr unsigned maxUploads = 8;
+    constexpr int64_t levelHoldNanos = 70'000'000;
+    const int64_t nowNanos =
+        std::chrono::duration_cast<std::chrono::nanoseconds>(
+            std::chrono::steady_clock::now().time_since_epoch())
+            .count();
     size_t bytes = 0;
     unsigned uploads = 0;
+
+    // Refine one tile through all its passes before moving to the next. The
+    // other visible tiles keep their coarse pass until their turn; the worker
+    // may have already finished several tiles, so selection happens here too.
+    if (regional.detailLevels() > 1) {
+        const int finalLevel = regional.detailLevels() - 1;
+        const auto& visible = regional.plan().visible;
+        const auto findSlot =
+            [&](const preview_regional::TileId& id) -> RegionalTexture* {
+            const auto it = regionalTextures.find(id);
+            return it == regionalTextures.end() ? nullptr : &it->second;
+        };
+        if (regionalRefineTile) {
+            bool stillVisible = false;
+            for (const auto& placement : visible)
+                if (placement.id == *regionalRefineTile) {
+                    stillVisible = true;
+                    break;
+                }
+            RegionalTexture* slot = findSlot(*regionalRefineTile);
+            if (!stillVisible || !slot || !bgfx::isValid(slot->handle) ||
+                slot->level >= finalLevel) {
+                regionalRefineTile.reset();
+            }
+        }
+        if (!regionalRefineTile) {
+            for (const auto& placement : visible) {
+                RegionalTexture* slot = findSlot(placement.id);
+                if (!slot || !bgfx::isValid(slot->handle)) continue;
+                if (slot->level >= 0 && slot->level < finalLevel) {
+                    regionalRefineTile = placement.id;
+                    break;
+                }
+            }
+        }
+    }
+
     const auto upload = [&](auto& streamer, RegionalTextures& textures,
                             const auto& placement) {
         if (uploads >= maxUploads) return false;
-        uint64_t serial = 0;
-        const auto image = streamer.tile(placement.id, &serial);
-        if (!image || image->empty()) return streamer.unavailable(placement.id);
         auto& slot = textures[placement.id];
+        uint64_t serial = 0;
+        std::shared_ptr<const preview_raster::Image> image;
+        int level = 0;
+        if (bgfx::isValid(slot.handle) && slot.level >= 0) {
+            // Present the active tile's passes in order even when the worker
+            // has already finished several of them. Other tiles wait.
+            if (streamer.detailLevels() > 1 &&
+                (!regionalRefineTile || !(*regionalRefineTile == placement.id)))
+                return true;
+            if (slot.level + 1 >= streamer.detailLevels()) return true;
+            image = streamer.tileAtLevel(placement.id, slot.level + 1, &serial);
+            if (!image) return true;
+            if (nowNanos - slot.shownAtNanos < levelHoldNanos) return true;
+            level = slot.level + 1;
+        } else {
+            image = streamer.tileAtLevel(placement.id, 0, &serial);
+            if (!image) return streamer.unavailable(placement.id);
+            level = 0;
+        }
+        if (!image || image->empty()) return streamer.unavailable(placement.id);
         const Vec2u size{uint32_t(image->width), uint32_t(image->height)};
-        if (bgfx::isValid(slot.handle) && slot.serial == serial) return true;
         if (uploads && bytes + image->rgba.size() > maxBytes) return false;
 
         if (slot.size != size && bgfx::isValid(slot.handle)) {
@@ -577,6 +641,8 @@ void WorldPreview::buildRegionalTextures() {
         if (!bgfx::isValid(slot.handle)) return true;
         slot.size = size;
         slot.serial = serial;
+        slot.level = level;
+        slot.shownAtNanos = nowNanos;
         bgfx::updateTexture2D(
             slot.handle, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
             bgfx::copy(image->rgba.data(), uint32_t(image->rgba.size())));

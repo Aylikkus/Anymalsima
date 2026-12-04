@@ -498,6 +498,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_regional_workers_claim_distinct_visible_tiles
              preview_regional_backdrop_gutters_match_at_wrapped_seam
              preview_regional_cache_reuses_by_source_scale_and_bounds_bytes
+             preview_regional_publishes_progressive_detail_levels
              preview_regional_visible_precedes_prefetch_and_reversal_reorders
              preview_regional_detail_spirals_clockwise_from_view_center
              preview_regional_pointer_reorders_visible_detail_across_the_wrap

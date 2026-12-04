@@ -27,6 +27,21 @@ double squaredDistance(double ax, double az, double bx, double bz) {
     return dx * dx + dz * dz;
 }
 
+Placement atDetailLevel(const Placement& source, int level, int levelCount) {
+    Placement result = source;
+    const int shift = std::max(0, levelCount - 1 - level);
+    const int factor = 1 << shift;
+    result.pixelWidth = std::max(1, (source.pixelWidth + factor / 2) >> shift);
+    result.pixelHeight =
+        std::max(1, (source.pixelHeight + factor / 2) >> shift);
+    return result;
+}
+
+int samplesAtLevel(int samplesPerRegion, int level, int levelCount) {
+    const int shift = std::max(0, levelCount - 1 - level);
+    return std::max(1, samplesPerRegion >> shift);
+}
+
 }  // namespace
 
 Streamer::Streamer() = default;
@@ -42,6 +57,7 @@ void Streamer::configure(const Config& config) {
         std::clamp(config_.samplesPerRegion, 1, WorldWrap::RegionSize);
     config_.logicalPixelsPerRegion =
         std::max(1, config_.logicalPixelsPerRegion);
+    config_.detailLevels = std::clamp(config_.detailLevels, 1, 4);
     config_.prefetchRing = std::max(0, config_.prefetchRing);
     config_.workers = std::clamp(config_.workers, 1u, 4u);
     stats_ = {};
@@ -116,66 +132,83 @@ void Streamer::stopWorker() {
 
 void Streamer::workerLoop(unsigned worker) {
     for (;;) {
-        Placement placement;
-        Builder builder;
-        uint64_t epoch = 0;
-        int samplesPerRegion = 4;
+        Placement base;
+        int firstLevel = 0;
+        int levelCount = 1;
         {
             std::unique_lock lock(mutex_);
             wake_.wait(lock, [this]() { return quit_ || hasWorkLocked(); });
             if (quit_) return;
-            if (!nextBuildLocked(placement)) continue;
-            inFlight_.insert(placement.id);
-            builder = builder_;
-            epoch = sourceEpoch_;
-            samplesPerRegion = config_.samplesPerRegion;
+            if (!nextTileLocked(base, firstLevel)) continue;
+            inFlight_.insert(base.id);
+            levelCount = config_.detailLevels;
         }
 
-        preview_raster::Image image;
-        bool built = false;
         bool abandoned = false;
-        if (builder) {
-            anym::measure::ScopedPhase buildPhase(
-                placement.prefetch ? "Regional/prefetch tile build"
-                                   : "Regional/visible tile build",
-                size_t(std::max(placement.pixelWidth, 0)) *
-                    size_t(std::max(placement.pixelHeight, 0)));
-            try {
-                const auto cancelled = [&, this] {
-                    std::lock_guard lock(mutex_);
-                    if (config_.clockwiseVisible &&
-                        !visibleIds_.contains(placement.id) &&
-                        !prefetchIds_.contains(placement.id))
-                        abandoned = true;
-                    return abandoned || quit_ || epoch != sourceEpoch_;
-                };
-                built = builder(BuildRequest{placement, samplesPerRegion,
-                                             cancelled, worker},
-                                image);
-            } catch (...) {
-                built = false;
+        for (int level = firstLevel; level < levelCount; ++level) {
+            const Placement placement = atDetailLevel(base, level, levelCount);
+            Builder builder;
+            uint64_t epoch = 0;
+            int samplesPerRegion = 4;
+            {
+                std::lock_guard lock(mutex_);
+                if (quit_ || abandoned) break;
+                builder = builder_;
+                epoch = sourceEpoch_;
+                samplesPerRegion =
+                    samplesAtLevel(config_.samplesPerRegion, level, levelCount);
+            }
+
+            preview_raster::Image image;
+            bool built = false;
+            if (builder) {
+                anym::measure::ScopedPhase buildPhase(
+                    placement.prefetch ? "Regional/prefetch tile build"
+                                       : "Regional/visible tile build",
+                    size_t(std::max(placement.pixelWidth, 0)) *
+                        size_t(std::max(placement.pixelHeight, 0)));
+                try {
+                    const auto cancelled = [&, this] {
+                        std::lock_guard lock(mutex_);
+                        if (config_.clockwiseVisible &&
+                            !visibleIds_.contains(base.id) &&
+                            !prefetchIds_.contains(base.id))
+                            abandoned = true;
+                        return abandoned || quit_ || epoch != sourceEpoch_;
+                    };
+                    built = builder(
+                        BuildRequest{placement, samplesPerRegion, cancelled,
+                                     worker, level, levelCount},
+                        image);
+                } catch (...) {
+                    built = false;
+                }
+            }
+            {
+                std::lock_guard lock(mutex_);
+                if (quit_ || epoch != sourceEpoch_) {
+                    ++stats_.staleDrops;
+                    break;
+                }
+                if (abandoned) break;
+                if (!built || image.empty()) {
+                    // This tile stops at the last complete pass.
+                    failed_.insert(base.id);
+                    break;
+                }
+                if (insertLocked(base.id, level, std::move(image))) {
+                    ++stats_.builtTiles;
+                    anym::measure::count("regional tiles built");
+                    if (placement.prefetch)
+                        ++stats_.prefetchBuilt;
+                    else
+                        ++stats_.visibleBuilt;
+                }
             }
         }
         {
             std::lock_guard lock(mutex_);
-            inFlight_.erase(placement.id);
-            if (quit_ || epoch != sourceEpoch_) {
-                ++stats_.staleDrops;
-                continue;
-            }
-            if (abandoned) continue;
-            if (!built || image.empty()) {
-                failed_.insert(placement.id);
-                continue;
-            }
-            if (insertLocked(placement.id, std::move(image))) {
-                ++stats_.builtTiles;
-                anym::measure::count("regional tiles built");
-                if (placement.prefetch)
-                    ++stats_.prefetchBuilt;
-                else
-                    ++stats_.visibleBuilt;
-            }
+            inFlight_.erase(base.id);
         }
     }
 }
@@ -361,22 +394,34 @@ Placement Streamer::placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
     return placement;
 }
 
-bool Streamer::nextBuildLocked(Placement& placement) const {
-    for (const auto& entry : plan_.visible) {
-        if (failed_.contains(entry.id) || inFlight_.contains(entry.id))
-            continue;
-        if (cache_.find(entry.id) == cache_.end()) {
-            placement = entry;
-            return true;
+bool Streamer::nextTileLocked(Placement& placement, int& firstLevel) const {
+    const auto missingLevel = [&](const Placement& candidate, int levels) {
+        if (failed_.contains(candidate.id) || inFlight_.contains(candidate.id))
+            return -1;
+        const auto it = cache_.find(candidate.id);
+        for (int level = 0; level < levels; ++level) {
+            if (it == cache_.end() || level >= int(it->second.levels.size()) ||
+                !it->second.levels[size_t(level)].image)
+                return level;
         }
+        return -1;
+    };
+
+    // One worker owns one tile and publishes all its passes in order before
+    // claiming the next tile. A partly cached tile resumes at its next missing
+    // pass. Visible tiles finish before the prefetch ring starts a coarse pass.
+    for (const auto& entry : plan_.visible) {
+        const int level = missingLevel(entry, config_.detailLevels);
+        if (level < 0) continue;
+        placement = entry;
+        firstLevel = level;
+        return true;
     }
     for (const auto& entry : plan_.prefetch) {
-        if (failed_.contains(entry.id) || inFlight_.contains(entry.id))
-            continue;
-        if (cache_.find(entry.id) == cache_.end()) {
-            placement = entry;
-            return true;
-        }
+        if (missingLevel(entry, 1) != 0) continue;
+        placement = entry;
+        firstLevel = 0;
+        return true;
     }
     return false;
 }
@@ -385,7 +430,8 @@ bool Streamer::hasWorkLocked() const {
     if (!builder_ || source_.regionsX <= 0 || source_.regionsZ <= 0)
         return false;
     Placement placement;
-    return nextBuildLocked(placement);
+    int level = 0;
+    return nextTileLocked(placement, level);
 }
 
 int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
@@ -393,65 +439,82 @@ int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
     int built = 0;
     while (built < budget) {
         if (cancelled && cancelled()) break;
-        Placement placement;
-        Builder builder;
-        uint64_t epoch = 0;
-        int samplesPerRegion = 4;
+        Placement base;
+        int firstLevel = 0;
+        int levelCount = 1;
         {
             std::lock_guard lock(mutex_);
-            if (!nextBuildLocked(placement)) break;
-            builder = builder_;
-            epoch = sourceEpoch_;
-            samplesPerRegion = config_.samplesPerRegion;
+            if (!nextTileLocked(base, firstLevel)) break;
+            levelCount = config_.detailLevels;
         }
-        if (!builder) break;
 
-        preview_raster::Image image;
-        bool ok = false;
-        try {
-            ok = builder(BuildRequest{placement, samplesPerRegion, cancelled},
-                         image);
-        } catch (...) {
-            ok = false;
-        }
-        if (!ok || image.empty()) break;
-
-        {
-            std::lock_guard lock(mutex_);
-            if (epoch != sourceEpoch_) {
-                ++stats_.staleDrops;
-                continue;
+        for (int level = firstLevel; level < levelCount && built < budget;
+             ++level) {
+            if (cancelled && cancelled()) return built;
+            Placement placement = atDetailLevel(base, level, levelCount);
+            Builder builder;
+            uint64_t epoch = 0;
+            int samplesPerRegion = 4;
+            {
+                std::lock_guard lock(mutex_);
+                builder = builder_;
+                epoch = sourceEpoch_;
+                samplesPerRegion =
+                    samplesAtLevel(config_.samplesPerRegion, level, levelCount);
             }
-            if (insertLocked(placement.id, std::move(image))) {
-                ++stats_.builtTiles;
-                if (placement.prefetch)
-                    ++stats_.prefetchBuilt;
-                else
-                    ++stats_.visibleBuilt;
-                anym::measure::count("regional tiles built");
-                ++built;
+            if (!builder) return built;
+
+            preview_raster::Image image;
+            bool ok = false;
+            try {
+                BuildRequest request;
+                request.placement = placement;
+                request.samplesPerRegion = samplesPerRegion;
+                request.cancelled = cancelled;
+                request.level = level;
+                request.levelCount = levelCount;
+                ok = builder(request, image);
+            } catch (...) {
+                ok = false;
+            }
+            if (!ok || image.empty()) return built;
+
+            {
+                std::lock_guard lock(mutex_);
+                if (epoch != sourceEpoch_) {
+                    ++stats_.staleDrops;
+                    return built;
+                }
+                if (insertLocked(base.id, level, std::move(image))) {
+                    ++stats_.builtTiles;
+                    if (placement.prefetch)
+                        ++stats_.prefetchBuilt;
+                    else
+                        ++stats_.visibleBuilt;
+                    anym::measure::count("regional tiles built");
+                    ++built;
+                }
             }
         }
     }
     return built;
 }
 
-bool Streamer::insertLocked(const TileId& id, preview_raster::Image&& image) {
-    Entry entry;
-    entry.image = std::shared_ptr<const preview_raster::Image>(
+bool Streamer::insertLocked(const TileId& id, int level,
+                            preview_raster::Image&& image) {
+    Entry& entry = cache_[id];
+    if (entry.levels.empty()) entry.levels.resize(config_.detailLevels);
+    if (level < 0 || level >= int(entry.levels.size())) return false;
+    LevelEntry& slot = entry.levels[size_t(level)];
+    if (slot.image) cacheBytes_ -= slot.bytes;
+    slot.image = std::shared_ptr<const preview_raster::Image>(
         std::make_shared<preview_raster::Image>(std::move(image)));
-    entry.bytes = imageBytes(*entry.image);
-    entry.serial = ++serialClock_;
+    slot.bytes = imageBytes(*slot.image);
+    slot.serial = ++serialClock_;
     entry.lastUse = ++useClock_;
 
-    auto existing = cache_.find(id);
-    if (existing != cache_.end()) {
-        cacheBytes_ -= existing->second.bytes;
-        cache_.erase(existing);
-    }
     failed_.erase(id);
-    cacheBytes_ += entry.bytes;
-    cache_.emplace(id, std::move(entry));
+    cacheBytes_ += slot.bytes;
     evictLocked();
     stats_.highWaterBytes = std::max(stats_.highWaterBytes, cacheBytes_);
     anym::measure::noteScalar("regional cache bytes", double(cacheBytes_));
@@ -465,6 +528,12 @@ bool Streamer::insertLocked(const TileId& id, preview_raster::Image&& image) {
         anym::measure::count("regional visible tiles ready");
     }
     return true;
+}
+
+size_t Streamer::entryBytes(const Entry& entry) const {
+    size_t bytes = 0;
+    for (const auto& level : entry.levels) bytes += level.bytes;
+    return bytes;
 }
 
 void Streamer::evictLocked() {
@@ -489,27 +558,59 @@ void Streamer::evictLocked() {
         // Retry evicted tiles on a new plan, avoiding a rebuild loop if
         // the current viewport alone exceeds the byte budget.
         failed_.insert(victim->first);
-        cacheBytes_ -= victim->second.bytes;
+        cacheBytes_ -= entryBytes(victim->second);
         cache_.erase(victim);
         ++stats_.evictions;
     }
 }
 
 std::shared_ptr<const preview_raster::Image> Streamer::tile(const TileId& id,
-                                                            uint64_t* serial) {
+                                                            uint64_t* serial,
+                                                            int* level) {
     std::lock_guard lock(mutex_);
     const auto it = cache_.find(id);
     if (it == cache_.end()) return {};
+    int finest = -1;
+    for (int i = 0; i < int(it->second.levels.size()); ++i)
+        if (it->second.levels[size_t(i)].image) finest = i;
+    if (finest < 0) return {};
     it->second.lastUse = ++useClock_;
     ++stats_.cacheHits;
     anym::measure::count("regional cache hits");
-    if (serial) *serial = it->second.serial;
-    return it->second.image;
+    const LevelEntry& entry = it->second.levels[size_t(finest)];
+    if (serial) *serial = entry.serial;
+    if (level) *level = finest;
+    return entry.image;
+}
+
+std::shared_ptr<const preview_raster::Image> Streamer::tileAtLevel(
+    const TileId& id, int level, uint64_t* serial) {
+    std::lock_guard lock(mutex_);
+    const auto it = cache_.find(id);
+    if (it == cache_.end() || level < 0 ||
+        level >= int(it->second.levels.size()))
+        return {};
+    const LevelEntry& entry = it->second.levels[size_t(level)];
+    if (!entry.image) return {};
+    it->second.lastUse = ++useClock_;
+    ++stats_.cacheHits;
+    anym::measure::count("regional cache hits");
+    if (serial) *serial = entry.serial;
+    return entry.image;
 }
 
 bool Streamer::hasTile(const TileId& id) const {
     std::lock_guard lock(mutex_);
-    return cache_.find(id) != cache_.end();
+    const auto it = cache_.find(id);
+    if (it == cache_.end()) return false;
+    for (const auto& level : it->second.levels)
+        if (level.image) return true;
+    return false;
+}
+
+int Streamer::detailLevels() const {
+    std::lock_guard lock(mutex_);
+    return config_.detailLevels;
 }
 
 bool Streamer::unavailable(const TileId& id) const {

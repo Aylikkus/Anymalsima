@@ -18,11 +18,13 @@
 //
 // The regional view keeps one logical scale (24 pixels per region by default)
 // and draws square world units, so wide and tall panels resolve the same area
-// per pixel. The visible area is cut into canonical tiles: each tile owns an
-// immutable image on the same world-aligned sample grid as its neighbours. A
+// per pixel. The visible area is cut into canonical tiles: each tile owns
+// immutable images on the same world-aligned sample grid as its neighbours. A
 // tile is cached by generation, its canonical tile coordinates and its pixel
 // scale, so panning across a seam or returning after a full period reuses the
-// same image.
+// same images. A tile may publish several coarse-to-fine passes; one job
+// finishes a tile's passes before taking the next tile, and presenting them
+// in order makes newly detailed ground unblur instead of popping in.
 //
 // Visible tiles are requested before the prefetch ring and the ring is ordered
 // towards the direction of travel. The cache is byte-bounded and stale work for
@@ -64,11 +66,15 @@ struct Config {
     // by the settings UI are multiples of eight, so the tile grid divides the
     // map exactly and a full-period pan lands on the same canonical tiles.
     int regionsPerTile = 8;
-    // Terrain probes per axis inside one region. 4 x 4 keeps narrow waterways
-    // and coasts legible without sampling every tile.
+    // Terrain probes per axis inside one region for the finest pass. Earlier
+    // progressive passes halve this lattice and the tile image resolution.
     int samplesPerRegion = 4;
     // Logical pixels per region at 1x UI scale.
     int logicalPixelsPerRegion = 24;
+    // Every visible tile is published through this many detail passes, coarse
+    // to fine. One keeps the original single-image behaviour; the regional map
+    // uses three so a newly detailed rectangle unblurs instead of popping in.
+    int detailLevels = 1;
     // Cached RGBA + masks, including a little bookkeeping slack.
     size_t maxCacheBytes = 48u << 20;
     // Extra tile ring kept warm around the visible rectangle.
@@ -124,6 +130,10 @@ struct BuildRequest {
     int samplesPerRegion = 4;
     std::function<bool()> cancelled;
     unsigned worker = 0;
+    // Progressive pass index, 0 = coarsest. `levelCount` is the configured
+    // number of passes and lets a builder label or test the progression.
+    int level = 0;
+    int levelCount = 1;
 };
 
 struct Stats {
@@ -171,9 +181,13 @@ class Streamer {
     // owners that opt out of async. Returns the number of built images.
     int pump(int budget, const std::function<bool()>& cancelled = nullptr);
 
-    // Returns an immutable image and, optionally, its insertion serial.
+    // Returns the finest published image for a tile and, optionally, its
+    // insertion serial and detail level.
     std::shared_ptr<const preview_raster::Image> tile(
-        const TileId& id, uint64_t* serial = nullptr);
+        const TileId& id, uint64_t* serial = nullptr, int* level = nullptr);
+    // Returns one specific progressive pass, or null while it is pending.
+    std::shared_ptr<const preview_raster::Image> tileAtLevel(
+        const TileId& id, int level, uint64_t* serial = nullptr);
     bool hasTile(const TileId& id) const;
     // Used by ordered presentation to skip a tile that failed in this plan.
     bool unavailable(const TileId& id) const;
@@ -181,23 +195,29 @@ class Streamer {
     const Plan& plan() const { return plan_; }
     Stats stats() const;
     bool async() const { return config_.async; }
+    int detailLevels() const;
 
    private:
-    struct Entry {
+    struct LevelEntry {
         std::shared_ptr<const preview_raster::Image> image;
         size_t bytes = 0;
         uint64_t serial = 0;
+    };
+    struct Entry {
+        std::vector<LevelEntry> levels;
         uint64_t lastUse = 0;
     };
 
     void startWorker();
     void stopWorker();
     void workerLoop(unsigned worker);
-    bool nextBuildLocked(Placement& placement) const;
+    bool nextTileLocked(Placement& placement, int& firstLevel) const;
     bool hasWorkLocked() const;
     Placement placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
                         bool prefetch) const;
-    bool insertLocked(const TileId& id, preview_raster::Image&& image);
+    bool insertLocked(const TileId& id, int level,
+                      preview_raster::Image&& image);
+    size_t entryBytes(const Entry& entry) const;
     void evictLocked();
 
     mutable std::mutex mutex_;

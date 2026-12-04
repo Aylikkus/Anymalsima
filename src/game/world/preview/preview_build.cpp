@@ -145,9 +145,10 @@ bool buildRegionalTile(RegionalInput& input,
     request.z1 = placement.regionZ + double(placement.regionsH);
     request.pixelWidth = placement.pixelWidth;
     request.pixelHeight = placement.pixelHeight;
-    // Broad relief uses a fixed world-space grid. Mixed wet/dry cells get
-    // finer shoreline probes in the surface rasterizer at every UI scale.
-    request.samplesPerRegion = 8;
+    // Progressive passes feed a coarser world-space grid first. Mixed wet/dry
+    // cells get finer shoreline probes in the surface rasterizer at every UI
+    // scale. The final pass keeps the tuned eight samples per region.
+    request.samplesPerRegion = build.samplesPerRegion;
     request.regionalView = true;
     request.cancelled = build.cancelled;
     request.maxRefinedPixels = 0;

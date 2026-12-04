@@ -1395,3 +1395,30 @@ regenerating.
 The Release app built and all 163 focused cases passed. The headless checks
 cover the shared palette in both atlas passes and the clip snow sampling.
 [Focused log](../../build/step10-display/follow-up-ctest.log).
+
+#### Progressive regional detail (2026-12-05)
+
+A newly streamed regional rectangle used to pop in at full sharpness over the
+coarse backdrop. It now publishes three coarse-to-fine images in the same
+spirit as the start-site view:
+
+- `preview_regional::Config::detailLevels` (3 in the widget) splits each
+  visible tile into passes at 1/4, 1/2 and full image resolution. The final
+  pass keeps the tuned eight terrain probes per region axis; earlier passes
+  halve that lattice so they finish quickly.
+- One worker job owns one visible tile and publishes its coarse, middle and
+  fine passes before claiming the next tile. A partly cached tile resumes at
+  its first missing pass. The one-ring prefetch receives only the coarse
+  pass; it is sharpened when it becomes visible. The CPU cache keeps each
+  pass of a tile separately, within the existing byte budget.
+- `WorldPreview` also refines one tile at a time: other tiles keep their
+  coarse pass until the active rectangle is complete. Each intermediate pass
+  is held for 70 ms, even if the worker already published the next one, and
+  the next tile starts as soon as the fine pass is presented. The texture is
+  recreated at each pass's resolution and sampled with bgfx's default linear
+  filtering, so the image reads as an unblur rather than a sequence of grid
+  snaps.
+
+`game.world.preview_regional_publishes_progressive_detail_levels` covers the
+three pass sizes, probe counts, per-tile ordering and final image size.
+The device transition and its timing still need a native-resolution capture.

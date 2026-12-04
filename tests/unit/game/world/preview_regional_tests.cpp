@@ -260,6 +260,102 @@ TEST(preview_regional_cache_reuses_by_source_scale_and_bounds_bytes) {
     CHECK(streamer.pump(64) > 0);
 }
 
+TEST(preview_regional_publishes_progressive_detail_levels) {
+    Streamer streamer;
+    Config config;
+    config.async = false;
+    config.regionsPerTile = 2;
+    config.samplesPerRegion = 8;
+    config.detailLevels = 3;
+    config.logicalPixelsPerRegion = 8;
+    config.prefetchRing = 0;
+    config.maxCacheBytes = 32u << 20;
+    streamer.configure(config);
+
+    struct Built {
+        TileId id;
+        int level = 0;
+        int levelCount = 0;
+        int samplesPerRegion = 0;
+        int pixelWidth = 0;
+    };
+    std::vector<Built> built;
+    auto fixture = makeFixture(32, 32);
+    streamer.setBuilder(
+        [fixture, &built](const preview_regional::BuildRequest& request,
+                          Image& image) {
+            built.push_back({request.placement.id, request.level,
+                             request.levelCount, request.samplesPerRegion,
+                             request.placement.pixelWidth});
+            image = fixture->build(request.placement);
+            return !image.empty();
+        });
+    streamer.setSource({32, 32, WorldWrap::fromRegions(32, 32), 31});
+    CHECK(streamer.requestView(View{4.0, 4.0, 56, 56, 1.0f}));
+
+    const auto& visible = streamer.plan().visible;
+    CHECK(visible.size() >= 2);
+    const size_t tiles = visible.size();
+    const TileId first = visible.front().id;
+    const int targetWidth = visible.front().pixelWidth;
+    const auto levelWidth = [&](int level) {
+        const int shift = config.detailLevels - 1 - level;
+        const int factor = 1 << shift;
+        return std::max(1, (targetWidth + factor / 2) / factor);
+    };
+
+    // One tile owns a job and publishes its three passes before the worker
+    // claims the next tile: coarse, middle, then fine.
+    CHECK(streamer.pump(1) == 1);
+    CHECK(!built.empty());
+    EQUAL(built.front().level, 0, "first level");
+    EQUAL(built.front().levelCount, 3, "three passes");
+    EQUAL(built.front().samplesPerRegion, 2, "coarse samples");
+    EQUAL(built.front().pixelWidth, levelWidth(0), "coarse width");
+    uint64_t serial = 0;
+    int level = -1;
+    CHECK(streamer.tile(first, &serial, &level) != nullptr);
+    EQUAL(level, 0, "first tile publishes the coarse pass");
+
+    CHECK(streamer.pump(1) == 1);
+    EQUAL(built.back().level, 1, "middle follows on the same tile");
+    CHECK(built.back().id == first);
+    auto image = streamer.tile(first, &serial, &level);
+    CHECK(image != nullptr);
+    EQUAL(level, 1, "first tile publishes the middle pass");
+    EQUAL(image->width, levelWidth(1), "middle image size");
+
+    CHECK(streamer.pump(1) == 1);
+    EQUAL(built.back().level, 2, "fine pass finishes the tile");
+    CHECK(built.back().id == first);
+    image = streamer.tile(first, &serial, &level);
+    CHECK(image != nullptr);
+    EQUAL(level, 2, "first tile publishes the fine pass");
+    EQUAL(image->width, targetWidth, "fine image size");
+
+    // Only after the first tile is complete does the worker take the next one.
+    CHECK(streamer.pump(1) == 1);
+    EQUAL(built.back().level, 0, "next tile starts coarse");
+    CHECK(built.back().id == visible[1].id);
+
+    CHECK(streamer.pump(int(tiles) * 3 - 4) == int(tiles) * 3 - 4);
+    for (size_t i = 0; i + 2 < built.size(); i += 3) {
+        CHECK(built[i].id == built[i + 1].id);
+        CHECK(built[i].id == built[i + 2].id);
+        EQUAL(built[i].level, 0, "tile coarse");
+        EQUAL(built[i + 1].level, 1, "tile middle");
+        EQUAL(built[i + 2].level, 2, "tile fine");
+    }
+    for (const auto& placement : visible) {
+        const auto finalImage = streamer.tile(placement.id, &serial, &level);
+        CHECK(finalImage != nullptr);
+        EQUAL(level, 2, "every tile finishes all passes");
+        EQUAL(finalImage->width, placement.pixelWidth, "fine image size");
+        CHECK(streamer.tileAtLevel(placement.id, 2) != nullptr);
+    }
+    EQUAL(streamer.detailLevels(), 3, "pass count");
+}
+
 TEST(preview_regional_visible_precedes_prefetch_and_reversal_reorders) {
     Streamer streamer;
     configure(streamer, 4, 8);
