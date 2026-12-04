@@ -247,11 +247,6 @@ Color illustratedLand(const PreviewCell& cell, float relief) {
     return color;
 }
 
-Color illustratedWater(float depth) {
-    return mix({81, 151, 157, 255}, {32, 88, 120, 255},
-               .32f + .68f * smoothstep(0.f, 52.f, depth));
-}
-
 // ---------------------------------------------------------------------------
 // Atlas symbols
 // ---------------------------------------------------------------------------
@@ -2330,7 +2325,7 @@ Image rasterize(const Request& request) {
                         ? surfaceColor(classifySurface(cell))
                         : applySnow(surfaceColor(classifySurface(dry), tone),
                                     dry);
-                const float depth = float(std::max(0, cell.landHeightSeaM));
+                const float depth = std::max(0.f, -float(cell.landHeightSeaM));
                 target.water =
                     isIce(cell)
                         ? target.land
@@ -2345,9 +2340,7 @@ Image rasterize(const Request& request) {
                     // Ordinary water freezes to a pale ice lid as its annual
                     // temperature falls below freezing, which closes the thin
                     // sea-ice gaps inside an ice sheet.
-                    Color water = request.regionalView
-                                      ? preview_surface::RegionalWater
-                                      : illustratedWater(depth);
+                    Color water = preview_surface::waterDepthColor(depth);
                     if (landIce) {
                         water = target.land;
                     } else if (frozenWater) {
@@ -2693,8 +2686,8 @@ Image rasterize(const Request& request) {
                     if (landIce) {
                         color = illustratedLand(cell, tone);
                     } else if (cell.wet()) {
-                        color = illustratedWater(
-                            float(std::max(0, cell.landHeightSeaM)));
+                        color = preview_surface::waterDepthColor(
+                            std::max(0.f, -float(cell.landHeightSeaM)));
                         if (cell.temperatureC < 0.5f) {
                             const float frozen =
                                 smoothstep(1.f, -6.f, cell.temperatureC);

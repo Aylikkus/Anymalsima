@@ -138,8 +138,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     seedBox = seed_box;
     seedBox->setGridPlacement({1, 6, 5, 1});
     seedBox->setFontSize(FontSizeRole::Large);
-    seedBox->setMaxLength(20);
-    seedBox->setText(world_seed::format(randomSeed()));
+    currentSeed =
+        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
+    currentSeed->setGridPlacement({1, 7, 8, 1});
+    currentSeed->setVerticalAlign(VerticalAlign::Middle);
 
     auto seed_btn = ui_manager->createWidget(
         std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
@@ -150,7 +152,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     seed_btn->setGridPlacement({6, 6, 3, 1});
     seed_btn->onClick.connect([this]() {
         if (generating || entering.valid()) return;
-        seedBox->setText(world_seed::format(randomSeed()));
+        seedBox->setText("");
         status->setText("");
     });
 
@@ -179,17 +181,9 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     generate_btn->setGridPlacement({5, 14, 3, 1});
     generate_btn->onClick.connect([&context, this]() {
         if (generating || entering.valid()) return;
-        const std::string seedText = seedBox ? seedBox->getText() : "";
-        uint64_t seed;
-        if (seedText.empty()) {
-            seed = randomSeed();
-            seedBox->setText(world_seed::format(seed));
-        } else if (const auto parsed = world_seed::parse(seedText)) {
-            seed = *parsed;
-        } else {
-            status->setText(_("Seed must be a whole number"));
-            return;
-        }
+        const auto enteredSeed = world_seed::fromText(seedBox->getText());
+        const uint64_t seed = enteredSeed ? *enteredSeed : randomSeed();
+        currentSeed->setText(world_seed::format(seed));
         status->setText("");
         generateButton->setText(_("Loading..."));
         generating = true;
@@ -389,6 +383,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                                       : 0));
         } else {
             preview->endGeneration();
+            currentSeed->setText("");
             status->setText(_("This world could not be loaded"));
             if (runTrace) runTrace->mark("generation failed: empty world");
         }
@@ -407,6 +402,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         }
         preview->endGeneration();
         preview->setWorld(world.get());
+        currentSeed->setText(world ? world_seed::format(world->genSettings.seed)
+                                   : "");
         if (world) preview->setInteractive(true);
         refreshActions();
     });
@@ -421,6 +418,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         }
         preview->endGeneration();
         preview->setWorld(world.get());
+        currentSeed->setText(world ? world_seed::format(world->genSettings.seed)
+                                   : "");
         if (world) preview->setInteractive(true);
         refreshActions();
     });

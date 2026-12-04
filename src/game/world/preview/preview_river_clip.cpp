@@ -180,9 +180,9 @@ bool buildCrop(const RiverPolyline& river, const Inputs& inputs, Crop& crop,
         if (length == 0.0) return false;
     }
 
-    const double width = LongSideRegions * inputs.pixelWidth / double(MaxSide);
-    const double height =
-        LongSideRegions * inputs.pixelHeight / double(MaxSide);
+    const int longSide = std::max(inputs.pixelWidth, inputs.pixelHeight);
+    const double width = LongSideRegions * inputs.pixelWidth / longSide;
+    const double height = LongSideRegions * inputs.pixelHeight / longSide;
     double x0 = source.x + width * (.28 * dx / length - .5);
     double z0 = source.z + height * (.28 * dz / length - .5);
     if (!inputs.wrap.wrapsZ() && height <= inputs.worldHeight)
@@ -354,10 +354,9 @@ void select(Inputs& inputs, const World& world, int panelWidth, int panelHeight,
     anym::measure::ScopedPhase phase("River clips/select");
     if (world.rivers.empty() || panelWidth <= 0 || panelHeight <= 0) return;
     const int longSide = std::max(panelWidth, panelHeight);
-    inputs.pixelWidth =
-        std::max(1, int(std::lround(double(panelWidth) * MaxSide / longSide)));
-    inputs.pixelHeight =
-        std::max(1, int(std::lround(double(panelHeight) * MaxSide / longSide)));
+    const double scale = double(std::min(longSide, MaxSide)) / longSide;
+    inputs.pixelWidth = std::max(1, int(std::lround(panelWidth * scale)));
+    inputs.pixelHeight = std::max(1, int(std::lround(panelHeight * scale)));
     inputs.worldWidth = world.width;
     inputs.worldHeight = world.height;
     inputs.generatorVersion = world.generatorVersion;
@@ -432,7 +431,8 @@ void captureTerrain(Inputs& inputs, const World& world, const IAssets& assets) {
     anym::measure::ScopedPhase phase("River clips/capture terrain");
     inputs.assets = &assets;
     const auto surfaceInputs = std::make_shared<SurfaceInputCache>();
-    preview_surface::Sampler sampler(world, assets, surfaceInputs);
+    preview_surface::Sampler sampler(world, assets, surfaceInputs,
+                                     SurfaceSampler::PreviewSurface::RiverClip);
     const auto surface = sampler.source();
     for (auto& crop : inputs.crops) {
         for (int z = 0; z < crop.cellHeight; ++z) {
@@ -511,21 +511,26 @@ void captureTerrain(Inputs& inputs, const World& world, const IAssets& assets) {
     }
 }
 
-size_t Frames::byteSize() const {
-    size_t bytes = 0;
-    for (const auto& frame : rgba) bytes += frame.capacity();
-    return bytes;
+size_t Clip::byteSize() const {
+    return rgba.capacity() + river.capacity() * sizeof(RevealPixel);
 }
 
-bool Frames::complete() const {
-    if (width <= 0 || height <= 0 || width > MaxSide || height > MaxSide)
-        return false;
-    return std::ranges::all_of(rgba, [this](const auto& image) {
-        return image.size() == size_t(width) * height * 4;
-    });
+bool Clip::complete() const {
+    return width > 0 && height > 0 && width <= MaxSide && height <= MaxSide &&
+           rgba.size() == size_t(width) * height * 4 && !river.empty();
 }
 
-Frames bake(const Inputs& inputs, size_t index) {
+bool Clip::advance(int frame) {
+    const auto before = revealed;
+    while (revealed < river.size() && river[revealed].frame <= frame) {
+        const auto& pixel = river[revealed++];
+        std::copy(pixel.rgb.begin(), pixel.rgb.end(),
+                  rgba.begin() + size_t(pixel.index) * 4);
+    }
+    return revealed != before;
+}
+
+Clip bake(const Inputs& inputs, size_t index) {
     if (inputs.stopped() || index >= inputs.crops.size()) return {};
     const auto& crop = inputs.crops[index];
     preview_raster::Request request;
@@ -539,6 +544,7 @@ Frames bake(const Inputs& inputs, size_t index) {
     request.pixelWidth = inputs.pixelWidth;
     request.pixelHeight = inputs.pixelHeight;
     request.samplesPerRegion = SiteSamplesPerRegion;
+    request.surfaceColorSmoothing = .35f;
     request.featureSeed = inputs.seed;
     request.cancelled = [&] { return inputs.stopped(); };
     // The clip is the site view without the tree and shrub symbols. The
@@ -546,6 +552,7 @@ Frames bake(const Inputs& inputs, size_t index) {
     // cover overlay.
     const preview_surface::Source source{
         .column = [&](int x, int z) { return crop.surface.at(x, z); },
+        .fineTerrain = {},
         .swatch =
             [assets = inputs.assets](uint16_t material) {
                 return assets ? assets->getMaterialAlbedoSwatch(material)
@@ -561,45 +568,35 @@ Frames bake(const Inputs& inputs, size_t index) {
     double length = 0.;
     if (!traceStroke(inputs, crop, stroke, length)) return {};
     constexpr Color Bank{33, 54, 63, 255};
-    Frames frames{inputs.generation, base.width, base.height, {}};
-    for (int i = 0; i < FrameCount; ++i) {
-        auto& rgba = frames.rgba[i];
-        if (inputs.stopped()) return {};
-        rgba.resize(base.rgba.size());
-        const float cutoff = float(length * (i + 1) / FrameCount);
-        for (int z = 0; z < base.height; ++z) {
-            if (inputs.stopped()) return {};
-            const size_t offset = size_t(z) * base.width;
-            std::copy_n(base.rgba.data() + offset * 4, size_t(base.width) * 4,
-                        rgba.data() + offset * 4);
-            for (int x = 0; x < base.width; ++x) {
-                const size_t p = offset + x;
-                if (stroke[p].distance > cutoff || base.wet[p]) continue;
-                const auto paint = [&](int channel, int target, float alpha) {
-                    auto& value = rgba[p * 4 + channel];
-                    value = uint8_t(std::lround(
-                        std::lerp(float(value), float(target), alpha)));
-                };
-                if (stroke[p].bank > 0.f) {
-                    const float alpha = stroke[p].bank * .48f;
-                    paint(0, Bank.r, alpha);
-                    paint(1, Bank.g, alpha);
-                    paint(2, Bank.b, alpha);
-                }
-                if (stroke[p].water > 0.f) {
-                    paint(0, Water.r, stroke[p].water);
-                    paint(1, Water.g, stroke[p].water);
-                    paint(2, Water.b, stroke[p].water);
-                }
-            }
-        }
-        if (i && rgba == frames.rgba[i - 1]) return {};
+    if (length <= 0.) return {};
+    Clip clip{
+        inputs.generation, base.width, base.height, std::move(base.rgba), {}};
+    static_assert(FrameCount <= 256);
+    for (size_t i = 0; i < stroke.size(); ++i) {
+        if (i % size_t(base.width) == 0 && inputs.stopped()) return {};
+        const auto& pixel = stroke[i];
+        if (pixel.bank <= 0.f || base.wet[i]) continue;
+
+        RevealPixel reveal{uint32_t(i), {}, 0};
+        const int frame =
+            int(std::ceil(pixel.distance / length * FrameCount)) - 1;
+        reveal.frame = uint8_t(std::clamp(frame, 0, FrameCount - 1));
+        const auto channel = [&](size_t offset, int bank, int water) {
+            const float dry = clip.rgba[i * 4 + offset];
+            const float banked = std::lerp(dry, float(bank), pixel.bank * .48f);
+            return uint8_t(
+                std::lround(std::lerp(banked, float(water), pixel.water)));
+        };
+        reveal.rgb = {channel(0, Bank.r, Water.r), channel(1, Bank.g, Water.g),
+                      channel(2, Bank.b, Water.b)};
+        clip.river.push_back(reveal);
     }
+    std::ranges::sort(clip.river, {}, &RevealPixel::frame);
     anym::measure::noteScalar(
-        "river clip base and stroke bytes",
-        double(base.rgba.capacity() + base.wet.capacity() +
+        "river clip bake working bytes",
+        double(clip.byteSize() + base.wet.capacity() +
                base.families.capacity() + stroke.capacity() * sizeof(Pixel)));
-    return inputs.stopped() ? Frames{} : std::move(frames);
+    return inputs.stopped() ? Clip{} : std::move(clip);
 }
 
 Baker::~Baker() { stop(); }
@@ -622,7 +619,7 @@ void Baker::request() {
                 anym::measure::ScopedPhase phase(
                     first ? "River clips/bake first"
                           : "River clips/bake successor");
-                if (source->stopped()) return Frames{};
+                if (source->stopped()) return Clip{};
                 return builder(*source, crop);
             });
         firstBake = false;
@@ -632,7 +629,7 @@ void Baker::request() {
     }
 }
 
-std::optional<Frames> Baker::take() {
+std::optional<Clip> Baker::take() {
     if (!pending.valid() || pending.wait_for(0s) != std::future_status::ready)
         return {};
     try {
@@ -675,6 +672,7 @@ bool Playback::next(Clock::time_point now, bool ready) {
 
 void Playback::presented(Clock::time_point now, int index) {
     if (shownFrame == index) return;
+    if (shownFrame < 0) startedAt = now;
     shownFrame = index;
     shownAt = now;
 }
@@ -682,11 +680,8 @@ void Playback::presented(Clock::time_point now, int index) {
 int Playback::frame(Clock::time_point now) const {
     if (shownFrame < 0) return 0;
     if (now - shownAt < FrameDuration) return shownFrame;
-    const auto elapsed =
-        std::chrono::duration_cast<std::chrono::duration<double>>(now -
-                                                                  shownAt);
-    const int advance =
-        int(elapsed / std::chrono::duration<double>(FrameDuration));
-    return std::min(shownFrame + advance, FrameCount - 1);
+    const auto elapsed = (now - startedAt) / FrameDuration;
+    return int(std::clamp(elapsed, decltype(elapsed)(shownFrame),
+                          decltype(elapsed)(FrameCount - 1)));
 }
 }  // namespace preview_river_clip

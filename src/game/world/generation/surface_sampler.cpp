@@ -543,9 +543,26 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
         sample.material = assets.getMaterialAlbedoLayer(
             assets.getStorage<Block>().get(volcano.ventBlock).material);
     const int day = snow::polar::seasonDay(snow::polar::StartingDay);
-    if (!sample.lava && snow::polar::supported(world) &&
-        polar.stock(x, z, day) > 0) {
+    const double stock = sample.lava || !snow::polar::supported(world)
+                             ? 0
+                             : polar.stock(x, z, day);
+    if (stock > 0) {
         ColumnGenerationInput support;
+        if (detail == PreviewSurface::RiverClip && !water.wet()) {
+            // A close overhead clip resolves the gameplay ramp pattern into
+            // bright dashes. Use continuous relief at the scale of the clip
+            // to retain the snowline without sampling those individual ramps.
+            constexpr int radius = 4;
+            const double dx = terrain.continuousGround(x + radius, z) -
+                              terrain.continuousGround(x - radius, z);
+            const double dz = terrain.continuousGround(x, z + radius) -
+                              terrain.continuousGround(x, z - radius);
+            support.slope = std::hypot(dx, dz) / (2 * radius);
+            sample.snowDepth =
+                float(std::lerp(stock * snow::polar::retention(support), stock,
+                                double(ice_grave::weightAt(world, x, z))));
+            return sample;
+        }
         support.surface_y = ground.surface_y;
         support.slope = ground.slope;
         support.water = water;

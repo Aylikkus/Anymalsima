@@ -159,6 +159,11 @@ TEST(dimension_pair_rule_stays_legal_for_every_step) {
 }
 
 TEST(dimension_seed_field_parses_reproducible_values) {
+    CHECK(!world_seed::fromText("").has_value());
+    EQUAL(*world_seed::fromText("hello"), 0xa430d84680aabd0bULL,
+          "FNV-1a reference vector");
+    EQUAL(*world_seed::fromText("\xc3\xa9"), 0x0ac21707b7181e01ULL,
+          "UTF-8 bytes are unsigned");
     CHECK(world_seed::parse("90").has_value());
     EQUAL(*world_seed::parse("90"), uint64_t(90), "decimal");
     EQUAL(*world_seed::parse("  18446744073709551615\n"),
@@ -172,7 +177,7 @@ TEST(dimension_seed_field_parses_reproducible_values) {
     CHECK(!world_seed::parse("18446744073709551616").has_value());
 
     const uint64_t seed = uint64_t(0xDEADBEEF12345678ull);
-    EQUAL(*world_seed::parse(world_seed::format(seed)), seed,
+    EQUAL(*world_seed::fromText(world_seed::format(seed)), seed,
           "shown value round trips");
     EQUAL(WorldGenSettings::fromSeed(seed).height_seed,
           WorldGenSettings::fromSeed(seed).height_seed,

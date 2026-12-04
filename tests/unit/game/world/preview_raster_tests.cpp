@@ -1221,9 +1221,10 @@ TEST(preview_regional_uses_broad_shading_without_region_grid_ink) {
     req.pixelWidth = 48;
     const auto sea = preview_raster::rasterize(req);
     CHECK(!sea.empty());
-    for (int z = 0; z < 48; ++z)
-        for (int x = 0; x < 48; ++x)
-            CHECK(pixelColor(sea, x, z) == preview_surface::RegionalWater);
+    CHECK(std::ranges::all_of(sea.wet, [](uint8_t wet) { return wet == 1; }));
+    CHECK(pixelColor(sea, 12, 12) == preview_surface::waterDepthColor(70.f));
+    CHECK(pixelColor(sea, 36, 36) == preview_surface::waterDepthColor(4.f));
+    CHECK(maxJump(sea) <= 12);
 }
 
 TEST(preview_regional_palette_uses_terrain_and_climate_over_column_swatches) {
@@ -1326,7 +1327,7 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
                                  std::make_shared<SurfaceInputCache>(16));
     const auto source = map.source();
     snow::polar::Baselines baseline(world);
-    int bare = 0, packed = 0, covered = 0, eruptive = 0;
+    int bare = 0, packed = 0, covered = 0, eruptive = 0, softened = 0;
     for (const auto center : {Vec2u{2, 1}, Vec2u{3, 1}, Vec2u{3, 4}}) {
         const auto data = TerrainNeighborhood::capture(world, center, assets);
         TerrainSampler terrain(data);
@@ -1373,6 +1374,17 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
                                                      snow::UnitsPerCubicMetre)
                                              : 0.f;
                     CHECK(std::abs(depth - sample.snowDepth) < 1e-5f);
+                    const auto clip = surface.initialSurface(
+                        x, z, SurfaceSampler::PreviewSurface::RiverClip);
+                    EQUAL(clip.material, sample.material,
+                          "clip ground material");
+                    EQUAL(clip.cover.density, sample.cover.density,
+                          "clip ground cover");
+                    EQUAL(clip.waterDepth, sample.waterDepth, "clip water");
+                    if (center.y == 1 && ground.groundShape.code() &&
+                        sample.snowDepth > clip.snowDepth + .05f)
+                        ++softened;
+                    if (center.y == 4) CHECK(clip.snowDepth == 0.f);
                     if (center.y == 1) packed += sample.snowDepth > 0;
                     if (center.y == 4 && !sample.coverType)
                         bare += sample.snowDepth == 0 && !sample.lava;
@@ -1384,6 +1396,7 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
     CHECK(packed > 0);
     CHECK(bare > 0);
     CHECK(covered > 0);
+    CHECK(softened > 0);
     landforms::VolcanoOwner owner;
     const auto& region = world.regions[4 * 6 + 3];
     CHECK(landforms::volcanoOwnerForCell(
@@ -1418,6 +1431,33 @@ TEST(preview_illustrated_atlas_uses_relief_and_omits_sea_ice) {
     CHECK(pixelColor(styled, 117, 73) != pixelColor(styled, 175, 73));
     const auto water = pixelColor(styled, 33, 73);
     CHECK(water.b > water.g && water.g > water.r);
+}
+
+TEST(preview_atlas_uses_the_shared_shallow_to_deep_water_gradient) {
+    auto request = makeRequest(6, 2, 0, 0, 6, 2, 144, 48, [](int x, int) {
+        auto cell = waterCell();
+        const int depth = x < 2 ? 2 : x < 4 ? 14 : 90;
+        cell.landHeightSeaM = -depth;
+        cell.landHeightM = SEA_LEVEL_Y - depth;
+        return cell;
+    });
+    request.illustratedAtlas = true;
+    request.outline = false;
+    for (const bool smooth : {false, true}) {
+        request.smoothSurface = smooth;
+        const auto image = preview_raster::rasterize(request);
+        CHECK(!image.empty());
+        CHECK(pixelColor(image, 24, 24) == preview_surface::waterDepthColor(2));
+        CHECK(pixelColor(image, 72, 24) ==
+              preview_surface::waterDepthColor(14));
+        CHECK(pixelColor(image, 120, 24) ==
+              preview_surface::waterDepthColor(90));
+        if (smooth) {
+            const int middle = pixelColor(image, 48, 24).g;
+            CHECK(middle < pixelColor(image, 24, 24).g);
+            CHECK(middle > pixelColor(image, 72, 24).g);
+        }
+    }
 }
 
 TEST(preview_illustrated_billboards_clip_continuously_at_tile_edges) {

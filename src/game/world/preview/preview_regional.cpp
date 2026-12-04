@@ -188,11 +188,13 @@ bool Streamer::requestView(const View& view) {
     const int scale = std::max(1, int(std::lround(viewScale)));
     std::lock_guard lock(mutex_);
     if (source_.regionsX <= 0 || source_.regionsZ <= 0) return false;
-    if (hasView_ && view.uiScale == lastView_.uiScale &&
-        view.viewportWidth == lastView_.viewportWidth &&
-        view.viewportHeight == lastView_.viewportHeight &&
-        view.centerRegionX == lastView_.centerRegionX &&
-        view.centerRegionZ == lastView_.centerRegionZ)
+    const bool sameViewport = hasView_ && view.uiScale == lastView_.uiScale &&
+                              view.viewportWidth == lastView_.viewportWidth &&
+                              view.viewportHeight == lastView_.viewportHeight &&
+                              view.centerRegionX == lastView_.centerRegionX &&
+                              view.centerRegionZ == lastView_.centerRegionZ;
+    if (sameViewport && view.focusRegionX == lastView_.focusRegionX &&
+        view.focusRegionZ == lastView_.focusRegionZ)
         return false;
 
     const double dx =
@@ -201,7 +203,7 @@ bool Streamer::requestView(const View& view) {
         hasView_ ? view.centerRegionZ - lastView_.centerRegionZ : 0.0;
     lastView_ = view;
     hasView_ = true;
-    failed_.clear();
+    if (!sameViewport) failed_.clear();
 
     const int rpt = config_.regionsPerTile;
     const double halfW = view.viewportWidth / (2 * viewScale);
@@ -253,10 +255,12 @@ bool Streamer::requestView(const View& view) {
                squaredDistance(bx, bz, view.centerRegionX, view.centerRegionZ);
     };
     if (config_.clockwiseVisible) {
-        const int64_t centerX = tileAt(view.centerRegionX, source_.regionsX,
-                                       source_.wrap.enabled());
+        const int64_t centerX =
+            tileAt(view.focusRegionX.value_or(view.centerRegionX),
+                   source_.regionsX, source_.wrap.enabled());
         const int64_t centerZ =
-            tileAt(view.centerRegionZ, source_.regionsZ, source_.wrap.wrapsZ());
+            tileAt(view.focusRegionZ.value_or(view.centerRegionZ),
+                   source_.regionsZ, source_.wrap.wrapsZ());
         const auto order = [&](const Placement& placement) {
             const int64_t x = placement.imageTileX - centerX;
             const int64_t z = placement.imageTileZ - centerZ;
@@ -302,7 +306,7 @@ bool Streamer::requestView(const View& view) {
     }
 
     plan_ = std::move(plan);
-    planStartNanos_ = anym::measure::nowNanos();
+    if (!sameViewport) planStartNanos_ = anym::measure::nowNanos();
     wake_.notify_all();
     return true;
 }

@@ -66,6 +66,8 @@ struct Request {
     // keeps the fitted atlas's area-weighted broad pass.
     int samplesPerRegion = 0;
     const preview_surface::Source* surface = nullptr;
+    // Fraction of the usual surface color smoothing to apply.
+    float surfaceColorSmoothing = 1.f;
     // Broad hill shading for the regional view and its loading raster.
     bool regionalView = false;
     // Height-filter radius in tiles. The interactive regional map keeps the

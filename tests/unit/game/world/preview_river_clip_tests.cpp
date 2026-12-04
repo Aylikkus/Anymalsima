@@ -55,7 +55,7 @@ Inputs capture(const World& world, std::function<bool(size_t)> sea = {}) {
     return inputs;
 }
 
-size_t pixel(const Crop& crop, const Frames& frames, double x, double z) {
+size_t pixel(const Crop& crop, const Clip& frames, double x, double z) {
     const int px = int((x - crop.bounds.x) * frames.width / crop.bounds.width);
     const int pz =
         int((z - crop.bounds.y) * frames.height / crop.bounds.height);
@@ -98,13 +98,14 @@ Point along(const Crop& crop, double fraction) {
     return crop.route.back();
 }
 
-Frames miniature(uint64_t generation, size_t crop) {
-    Frames result{generation, 1, 1, {}};
-    for (auto& frame : result.rgba) frame.assign(4, uint8_t(crop));
+Clip miniature(uint64_t generation, size_t crop) {
+    Clip result{generation, 1, 1, {}, {}};
+    result.rgba.assign(4, uint8_t(crop));
+    result.river.push_back({0, {}, 0});
     return result;
 }
 
-std::optional<Frames> ready(Baker& worker) {
+std::optional<Clip> ready(Baker& worker) {
     const auto deadline = Clock::now() + 1s;
     while (Clock::now() < deadline) {
         if (auto frames = worker.take()) return frames;
@@ -176,19 +177,36 @@ TEST(preview_river_clip_uses_distance_keeps_the_dry_base_and_curves) {
     auto inputs = capture(world, [](size_t p) { return p == sea; });
     EQUAL(inputs.crops.size(), size_t(1), "bent path fits");
     const auto& crop = inputs.crops.front();
-    const auto frames = bake(inputs, 0);
+    auto frames = bake(inputs, 0);
     CHECK(frames.complete());
     EQUAL(frames.generation, inputs.generation, "run stamp");
 
-    const auto& images = frames.rgba;
-    // The five cutoffs are equal fifths of the visible centreline length.
-    for (double fraction : {.08, .28, .48, .68, .88}) {
-        const auto point = along(crop, fraction);
-        const size_t p = pixel(crop, frames, point.x, point.z);
-        const size_t expected = size_t(std::floor(fraction * FrameCount));
-        for (size_t j = 0; j < images.size(); ++j)
-            EQUAL(blue(images[j], p), j >= expected,
-                  "downstream distance cutoff");
+    const auto dry = frames.rgba;
+    CHECK(frames.byteSize() < dry.size() * 2);
+    std::array<size_t, 5> pixels{};
+    std::array<int, 5> firstBlue{};
+    firstBlue.fill(-1);
+    constexpr std::array fractions{.08, .28, .48, .68, .88};
+    for (size_t i = 0; i < fractions.size(); ++i) {
+        const auto point = along(crop, fractions[i]);
+        pixels[i] = pixel(crop, frames, point.x, point.z);
+        CHECK(!blue(dry, pixels[i]));
+    }
+    const size_t outside = pixel(crop, frames, 12.0, 13.8);
+    for (int frame = 0; frame < FrameCount; ++frame) {
+        frames.advance(frame);
+        CHECK(!blue(frames.rgba, outside));
+        for (size_t i = 0; i < pixels.size(); ++i) {
+            if (firstBlue[i] >= 0) CHECK(blue(frames.rgba, pixels[i]));
+            if (firstBlue[i] < 0 && blue(frames.rgba, pixels[i]))
+                firstBlue[i] = frame;
+        }
+    }
+    CHECK(!frames.advance(FrameCount - 1));
+    for (size_t i = 0; i < pixels.size(); ++i) {
+        const int expected = int(std::floor(fractions[i] * FrameCount));
+        CHECK(firstBlue[i] >= 0);
+        CHECK(std::abs(firstBlue[i] - expected) <= 1);
     }
     // The clip follows a natural cubic around the bend instead of drawing the
     // two straight coarse segments. The curve bows away from the sharp coarse
@@ -199,21 +217,13 @@ TEST(preview_river_clip_uses_distance_keeps_the_dry_base_and_curves) {
             bend = point;
     CHECK(bend.has_value());
     CHECK(bend->x > 14.56);
-    CHECK(blue(images.back(), pixel(crop, frames, bend->x, bend->z)));
-    CHECK(!blue(images.back(), pixel(crop, frames, 14.5, 13.5)));
+    CHECK(blue(frames.rgba, pixel(crop, frames, bend->x, bend->z)));
+    CHECK(!blue(frames.rgba, pixel(crop, frames, 14.5, 13.5)));
 
     // The sea is preserved, while a generated lake is suppressed so the
     // animated river owns the only new water in the dry base.
-    CHECK(waterPixel(images.front(), pixel(crop, frames, 12.5, 13.5)));
-    CHECK(!waterPixel(images.back(), pixel(crop, frames, 13.5, 13.5)));
-    for (const auto& image : images)
-        CHECK(!blue(image, pixel(crop, frames, 12.0, 13.8)));
-
-    const auto unchanged = [&](size_t p, size_t a, size_t b) {
-        return std::equal(images[a].begin() + p * 4,
-                          images[a].begin() + p * 4 + 4,
-                          images[b].begin() + p * 4);
-    };
+    CHECK(waterPixel(dry, pixel(crop, frames, 12.5, 13.5)));
+    CHECK(!waterPixel(frames.rgba, pixel(crop, frames, 13.5, 13.5)));
     for (int z = 0; z < frames.height; ++z)
         for (int x = 0; x < frames.width; ++x) {
             const size_t p = size_t(z) * frames.width + x;
@@ -234,13 +244,13 @@ TEST(preview_river_clip_uses_distance_keeps_the_dry_base_and_curves) {
                         : 0.;
                 near = std::hypot(rx - a.x - t * dx, rz - a.z - t * dz) < .09;
             }
-            for (size_t i = 1; i < images.size(); ++i)
-                if (!near || blue(images[i - 1], p))
-                    CHECK(unchanged(p, i - 1, i));
+            if (!near)
+                CHECK(std::equal(dry.begin() + p * 4, dry.begin() + p * 4 + 4,
+                                 frames.rgba.begin() + p * 4));
         }
 }
 
-TEST(preview_river_clip_playback_waits_for_complete_frames_and_the_overview) {
+TEST(preview_river_clip_playback_waits_for_a_complete_clip_and_the_overview) {
     Playback playback;
     const auto t = Clock::time_point{};
     CHECK(!playback.next(t + 8s, true));
@@ -248,7 +258,7 @@ TEST(preview_river_clip_playback_waits_for_complete_frames_and_the_overview) {
     playback.overviewDrawn(t + 11s);
     CHECK(!playback.next(t + 14s, true));
     auto incomplete = miniature(19, 0);
-    incomplete.rgba.back().clear();
+    incomplete.rgba.clear();
     CHECK(!incomplete.complete());
     CHECK(!playback.next(t + 16s, incomplete.complete()));
     CHECK(playback.next(t + 17s, true));
@@ -274,6 +284,11 @@ TEST(preview_river_clip_playback_waits_for_complete_frames_and_the_overview) {
     early.overviewDrawn(t);
     CHECK(!early.next(t + 4999ms, true));
     CHECK(early.next(t + 5s, true));
+    early.presented(t + 5s, 0);
+    EQUAL(early.frame(t + 5s + FrameDuration * 4), 4, "catch up after a stall");
+    early.presented(t + 5s + FrameDuration * 4, 4);
+    EQUAL(early.frame(t + 5s + FrameDuration * 4 + 1ms), 4,
+          "cap successive presentations");
 }
 
 TEST(preview_river_clip_worker_discards_cancelled_and_incomplete_results) {
@@ -320,7 +335,7 @@ TEST(preview_river_clip_worker_discards_cancelled_and_incomplete_results) {
         const auto frames = ready(worker);
         CHECK(frames.has_value());
         EQUAL(frames->generation, uint64_t(20), "new generation only");
-        EQUAL(int(frames->rgba.front().front()), int(i), "cycle order");
+        EQUAL(int(frames->rgba.front()), int(i), "cycle order");
         worker.request();
     }
     worker.stop();
@@ -328,7 +343,7 @@ TEST(preview_river_clip_worker_discards_cancelled_and_incomplete_results) {
     auto partial = std::make_shared<Inputs>(capture(world));
     worker.start(partial, [](const Inputs& source, size_t crop) {
         auto result = miniature(source.generation, crop);
-        result.rgba.back().clear();
+        result.river.clear();
         return result;
     });
     const auto deadline = Clock::now() + 1s;

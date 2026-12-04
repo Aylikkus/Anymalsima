@@ -1,6 +1,7 @@
 #include <fstream>
 #include <string>
 
+#include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "core/settings.hpp"
 #include "game.hpp"
@@ -140,6 +141,12 @@ int main() {
             renderer.draw(renderTarget);
             if (devPanel && devFrame) devPanel->render();
             renderer.endFrame();
+            if (anym::measure::enabled()) {
+                const auto& stats = *bgfx::getStats();
+                if (stats.gpuMemoryUsed >= 0)
+                    anym::measure::noteScalar("GPU device-local heap bytes",
+                                              double(stats.gpuMemoryUsed));
+            }
         }
 
         {

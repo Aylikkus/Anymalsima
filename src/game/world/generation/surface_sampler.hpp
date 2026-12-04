@@ -156,7 +156,7 @@ class SurfaceSampler {
     }
     // Surface after edits: the ground height, its block's material and water.
     SurfaceColumn column(int x, int z);
-    enum class PreviewSurface { Geometry, Full };
+    enum class PreviewSurface { Geometry, Full, RiverClip };
     GeneratedSurfaceSample initialSurface(
         int x, int z, PreviewSurface detail = PreviewSurface::Full);
     bool fineSurfaceIntersects(int x, int z, int size);

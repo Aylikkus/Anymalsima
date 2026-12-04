@@ -462,6 +462,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_stage_task_rejects_stale_run
              preview_atlas_unavailable_shores_keep_the_continuous_stage
              preview_illustrated_atlas_uses_relief_and_omits_sea_ice
+             preview_atlas_uses_the_shared_shallow_to_deep_water_gradient
              preview_illustrated_billboards_clip_continuously_at_tile_edges
              preview_atlas_derives_snow_from_temperature_alone
              preview_atlas_marks_depressions_as_brown_lowland
@@ -473,7 +474,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_overhead_uses_generated_columns_across_a_region_seam
              preview_river_clips_sample_distinct_wrapped_prefixes
              preview_river_clip_uses_distance_keeps_the_dry_base_and_curves
-             preview_river_clip_playback_waits_for_complete_frames_and_the_overview
+             preview_river_clip_playback_waits_for_a_complete_clip_and_the_overview
              preview_river_clip_worker_discards_cancelled_and_incomplete_results
              preview_river_clip_atlas_requires_current_source_and_size
              preview_river_clip_capture_preserves_generated_world
@@ -499,6 +500,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_regional_cache_reuses_by_source_scale_and_bounds_bytes
              preview_regional_visible_precedes_prefetch_and_reversal_reorders
              preview_regional_detail_spirals_clockwise_from_view_center
+             preview_regional_pointer_reorders_visible_detail_across_the_wrap
+             preview_regional_uses_flat_deep_ocean_and_samples_shallow_water
              preview_regional_samples_interpolate_a_continuous_coast
              preview_regional_narrow_rivers_stay_readable
              preview_regional_overhead_marks_center_on_terrain

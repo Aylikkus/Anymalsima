@@ -16,6 +16,7 @@
 #include "world/preview/preview_build.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
+#include "world/preview/preview_surface.hpp"
 #include "world/preview/preview_symbols.hpp"
 
 namespace {
@@ -804,4 +805,82 @@ TEST(preview_regional_detail_spirals_clockwise_from_view_center) {
     CHECK(streamer.hasTile(initial));
     CHECK(streamer.pump(1) == 1);
     CHECK(streamer.hasTile(streamer.plan().visible.front().id));
+}
+
+TEST(preview_regional_pointer_reorders_visible_detail_across_the_wrap) {
+    Streamer streamer;
+    Config config;
+    config.async = false;
+    config.regionsPerTile = 2;
+    config.logicalPixelsPerRegion = 8;
+    config.clockwiseVisible = true;
+    streamer.configure(config);
+    streamer.setBuilder(builderFor(makeFixture(32, 32)));
+    streamer.setSource({32, 32, WorldWrap::fromRegions(32, 32), 1});
+
+    View view{1, 1, 56, 56, 1.f};
+    CHECK(streamer.requestView(view));
+    const auto center = streamer.plan().visible.front().id;
+    CHECK(streamer.pump(1) == 1);
+    const auto placements = streamer.plan().visible.size();
+
+    view.focusRegionX = view.focusRegionZ = -0.5;
+    CHECK(streamer.requestView(view));
+    const auto& first = streamer.plan().visible.front();
+    EQUAL(first.imageTileX, int64_t(-1), "unwrapped X");
+    EQUAL(first.imageTileZ, int64_t(-1), "unwrapped Z");
+    EQUAL(first.id.x, int64_t(15), "canonical X");
+    EQUAL(first.id.z, int64_t(15), "canonical Z");
+    EQUAL(streamer.plan().visible.size(), placements, "same coverage");
+    CHECK(streamer.pump(1) == 1);
+    CHECK(streamer.hasTile(first.id));
+    CHECK(streamer.hasTile(center));
+
+    view.focusRegionX.reset();
+    view.focusRegionZ.reset();
+    CHECK(streamer.requestView(view));
+    CHECK(streamer.plan().visible.front().id == center);
+}
+
+TEST(preview_regional_uses_flat_deep_ocean_and_samples_shallow_water) {
+    auto cell = waterCell();
+    cell.landHeightM = SEA_LEVEL_Y - 110;
+    cell.temperatureC = 30.f;
+    size_t probes = 0;
+    float depth = 2.f;
+    const preview_surface::Source surface{
+        .column =
+            [&](int, int) {
+                ++probes;
+                GeneratedSurfaceSample sample;
+                sample.height = SEA_LEVEL_Y - depth;
+                sample.waterDepth = depth;
+                return sample;
+            },
+        .fineTerrain = {},
+        .swatch = {},
+    };
+    preview_raster::Request request;
+    request.regionsX = request.regionsZ = 32;
+    request.wrap = WorldWrap::fromRegions(32, 32);
+    request.x0 = request.z0 = 15;
+    request.x1 = request.z1 = 17;
+    request.pixelWidth = request.pixelHeight = 48;
+    request.samplesPerRegion = 8;
+    request.regionalView = true;
+    request.surface = &surface;
+    request.cellAt = [&](int, int) { return cell; };
+    const auto deep = preview_surface::rasterize(request);
+    CHECK(!deep.empty());
+    EQUAL(probes, size_t(0), "deep ocean bypasses terrain probes");
+
+    cell.land = int8_t(LandType::SHORE);
+    const auto shore = preview_surface::rasterize(request);
+    CHECK(!shore.empty());
+    CHECK(probes > 0);
+    depth = 14.f;
+    const auto water = preview_surface::rasterize(request);
+    CHECK(!water.empty());
+    CHECK(shore.rgba[1] > water.rgba[1] && water.rgba[1] > deep.rgba[1]);
+    CHECK(shore.rgba[1] - deep.rgba[1] < 28);
 }

@@ -6,14 +6,28 @@
 
 #include "core/clipboard.hpp"
 
-TextBox::TextBox(const UIContext &context, const std::string &texture) {
+namespace {
+bool isContinuation(char byte) {
+    return (static_cast<unsigned char>(byte) & 0xc0) == 0x80;
+}
+
+std::string_view fittingPrefix(std::string_view value, size_t limit) {
+    if (value.size() <= limit) return value;
+    while (limit && isContinuation(value[limit])) --limit;
+    return value.substr(0, limit);
+}
+}  // namespace
+
+TextBox::TextBox(const UIContext &context, const std::string &texture)
+    : platform(context.platform) {
     this->texture = texture;
     this->texture_size = context.assets->getTextureSize(texture);
 }
 
+TextBox::~TextBox() { setFocused(false); }
+
 void TextBox::setText(const std::string &v) {
-    text = v;
-    if (text.size() > maxLength) text.resize(maxLength);
+    text = fittingPrefix(v, maxLength);
     caret = text.size();
     selectionAnchor = caret;
     scrollX = 0.0f;
@@ -26,7 +40,7 @@ void TextBox::setPlaceholder(const std::string &v) { placeholder = v; }
 void TextBox::setMaxLength(size_t v) {
     maxLength = std::max<size_t>(1, v);
     if (text.size() > maxLength) {
-        text.resize(maxLength);
+        text.resize(fittingPrefix(text, maxLength).size());
         caret = std::min(caret, text.size());
         selectionAnchor = std::min(selectionAnchor, text.size());
     }
@@ -47,18 +61,35 @@ void TextBox::setHorizontalAlign(TextAlign value) { alignH = value; }
 void TextBox::setVerticalAlign(VerticalAlign value) { alignV = value; }
 
 void TextBox::focus() {
-    focused = true;
+    setFocused(true);
     caret = text.size();
     selectionAnchor = caret;
     scrollX = 0.0f;
 }
 
 void TextBox::blur() {
-    focused = false;
+    setFocused(false);
     clearSelection();
 }
 
 bool TextBox::isFocused() const { return focused; }
+
+void TextBox::setFocused(bool value) {
+    if (focused == value) return;
+    focused = value;
+    if (platform && (!focused || !readonly)) platform->setTextInput(focused);
+}
+
+void TextBox::insertText(std::string_view value, const UIContext &context) {
+    const size_t start = std::min(caret, selectionAnchor);
+    const size_t selected = std::max(caret, selectionAnchor) - start;
+    value = fittingPrefix(value, maxLength - (text.size() - selected));
+    if (value.empty()) return;
+    text.replace(start, selected, value);
+    caret = selectionAnchor = start + value.size();
+    moveScrollToCaret(context);
+    notifyChanged();
+}
 
 Rect TextBox::innerRect(const UIContext &context) const {
     const float s = context.scale();
@@ -230,17 +261,14 @@ bool TextBox::handleInput(const InputEvent &e, const UIContext &context) {
 
     if (e.type == InputEvent::MouseClick && e.pressed) {
         if (inside) {
-            focused = true;
+            setFocused(true);
             caret = caretAtX(mousePos.x, context);
             selectionAnchor = caret;
             selectingWithMouse = true;
             moveScrollToCaret(context);
             return true;
         }
-        if (focused) {
-            focused = false;
-            clearSelection();
-        }
+        if (focused) blur();
     }
 
     if (e.type == InputEvent::MouseMove && selectingWithMouse && focused) {
@@ -251,7 +279,7 @@ bool TextBox::handleInput(const InputEvent &e, const UIContext &context) {
 
     if (e.type == InputEvent::MouseClick && !e.pressed) {
         selectingWithMouse = false;
-        if (inside) focused = true;
+        if (inside) setFocused(true);
         return inside;
     }
 
@@ -265,18 +293,7 @@ bool TextBox::handleInput(const InputEvent &e, const UIContext &context) {
     if (!focused) return false;
 
     if (e.type == InputEvent::TextInput) {
-        if (readonly || e.codepoint == 0) return true;
-        // The platform currently forwards the first byte of SDL's UTF-8
-        // string. Keep the short field to printable ASCII, which covers seeds
-        // and labels; full Unicode input depends on the platform fix.
-        if (e.codepoint < 32 || e.codepoint > 126) return true;
-        if (hasSelection()) deleteSelection();
-        if (text.size() >= maxLength) return true;
-        text.insert(text.begin() + caret, static_cast<char>(e.codepoint));
-        ++caret;
-        selectionAnchor = caret;
-        moveScrollToCaret(context);
-        notifyChanged();
+        if (!readonly) insertText(e.text, context);
         return true;
     }
 
@@ -361,17 +378,7 @@ bool TextBox::handleInput(const InputEvent &e, const UIContext &context) {
                 return true;
             }
             if (e.key == Key::SDL_SCANCODE_V && !readonly) {
-                if (hasSelection()) deleteSelection();
-                std::string clip = Clipboard::getString();
-                const size_t room =
-                    maxLength > text.size() ? maxLength - text.size() : 0;
-                if (room == 0) return true;
-                if (clip.size() > room) clip.resize(room);
-                text.insert(caret, clip);
-                caret += clip.size();
-                selectionAnchor = caret;
-                moveScrollToCaret(context);
-                notifyChanged();
+                insertText(Clipboard::getString(), context);
                 return true;
             }
         }
@@ -420,18 +427,14 @@ void TextBox::applyTextErase(size_t pos, size_t len) {
 size_t TextBox::previousBoundary(const std::string &value, size_t index) {
     if (index == 0) return 0;
     --index;
-    while (index > 0 &&
-           (static_cast<unsigned char>(value[index]) & 0xC0) == 0x80)
-        --index;
+    while (index > 0 && isContinuation(value[index])) --index;
     return index;
 }
 
 size_t TextBox::nextBoundary(const std::string &value, size_t index) {
     if (index >= value.size()) return value.size();
     ++index;
-    while (index < value.size() &&
-           (static_cast<unsigned char>(value[index]) & 0xC0) == 0x80)
-        ++index;
+    while (index < value.size() && isContinuation(value[index])) ++index;
     return index;
 }
 

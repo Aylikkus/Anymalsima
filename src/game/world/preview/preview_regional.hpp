@@ -5,6 +5,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -108,6 +109,8 @@ struct View {
     int viewportWidth = 0;
     int viewportHeight = 0;
     float uiScale = 1.0f;
+    std::optional<double> focusRegionX;
+    std::optional<double> focusRegionZ;
 };
 
 struct Plan {

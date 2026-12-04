@@ -30,8 +30,8 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Complete (headless) | [Step 8 implementation](#step-8-implementation-2026-12-04): reduced limb/crown shapes carried by species, variant, rotation and site hash; 316 focused cases; device comparison outstanding |
 | 8.5 | Show depressions, snow and ice sheets on the illustrated atlas | Implemented (headless) | [Step 8.5 implementation](#step-85-implementation-2026-12-04): brown basin palette with hill shading and 12 m contours, temperature-driven snow, white interpolated ice sheets; 3 new preview cases |
 | 9 | Optimize regional panning and final atlas delivery | Implemented (headless) | [Step 9 implementation](#step-9-implementation-2026-12-04) |
-| 9.5 | Animate rivers during generation and final atlas preparation | Implemented (final 60-frame build awaiting device try) | [Step 9.5 evidence](#step-95-evidence-2026-12-04) |
-| 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
+| 9.5 | Animate rivers during generation and final atlas preparation | Implemented, with playback revised in step 10 | [Step 9.5 evidence](#step-95-evidence-2026-12-04) |
+| 10 | Refine seed input, regional detail and river playback, then verify the Release flow | Three Release sizes measured, sharper clip follow-up | [Step 10 implementation](#step-10-implementation-2026-12-04) |
 
 ### Reproduction inputs
 
@@ -1262,8 +1262,8 @@ and same-seed generation parity on the 128 × 128 pocket world.
 [CTest log](../../build/preview-rivers-9.5/ctest.log)
 
 The earlier regional-palette revision and its performance table are
-superseded. The maintainer approved the site-view direction; generation time
-and memory should be remeasured after the final 60-image build is accepted.
+superseded. The maintainer approved the site-view direction. Step 10 replaces
+the 60-image playback and measures the revised path on the display.
 
 ## 10. Close out with full-menu and gameplay evidence
 
@@ -1277,3 +1277,121 @@ build/tests/preview_baseline 2296655828246361127 128 128
 ```
 
 Repeat **in the Release game** with shipped assets: 128², 512², the first step above cutoff, a 2:1 and a 1:2 world, and the reported 2048² seed. Record peak process RSS from launch through Generate, atlas, drill-down, pan and regeneration. Time generation to the interactive atlas and note the additional timings for site selection and entry. Include at least one other large seed to expose basin-dependent spikes. Pair native-resolution captures of each view with gameplay for the same start day and site. Record the residual gap if either 300 s or 3 GB is missed; 60 s is a separate stretch result. Update the progress table with evidence and outstanding checks.
+
+### Step 10 implementation (2026-12-04)
+
+The seed field starts empty and stays empty during random generation. The
+decimal seed below it follows the current generation or the displayed world.
+Enter that value to reproduce a world, or enter a phrase to hash its UTF-8
+bytes with 64-bit FNV-1a. Unsigned decimal and `0x` hexadecimal values retain
+their literal meaning. The engine's stable-hash guidance covers byte
+compatibility, security and performance. The text box accepts SDL's complete
+committed UTF-8 text and keeps its byte limit on a character boundary.
+
+Regional detail streams outward from the pointer's unwrapped map position.
+When the pointer leaves the map, the queue starts from the camera center.
+Broad relief uses eight probes per region axis on the shared world grid.
+Inland colors interpolate across that grid.
+The raster still refines mixed wet/dry coverage at terrain-column scale.
+Warm deep ocean surrounded by deep ocean skips column probes and uses the
+deep end of the regional water palette. The shoreline blends from a
+slightly lighter tint through the previous base into that deep tint. Tune
+the three colors and depth intervals in `preview_surface::waterDepthColor`.
+Tree and elder-tree drawing use the same inputs and placement rules.
+
+The worker bakes one terrain image per crop and records the affected pixels
+in reveal order. During playback the render thread paints those pixels into
+the image and uploads at
+up to 30 updates per second. The current crop and its successor hold one
+image each. The final atlas still takes priority when its texture is ready.
+
+#### Headless checks
+
+The focused suite passed 162 of 162 cases, including the cursor-prioritized
+queue across a wrapped seam, the deep-ocean probe shortcut, the depth tint,
+FNV-1a reference vectors and river reveal timing. The engine suite passed
+5 of 5. The gameplay rerun after the build finished passed 741 of 741.
+`game.save.region_load_defers_while_unloading` failed during the earlier
+run while compilation was active, at the same unload-count assertion as
+the earlier cliff-validation run. [Focused log](../../build/step10-focused.log),
+[gameplay log](../../build/step10-gameplay.log),
+[failure recheck](../../build/step10-save-recheck.log).
+
+The RelWithDebInfo pocket benchmark used synthetic assets and generator 55.
+Seed `2296655828246361127` at 128 × 128 generated in 1.87 s and peaked
+at 117,403,648 bytes RSS (0.109 GiB).
+[Benchmark log](../../build/step10-pocket.log).
+
+#### Display measurements
+
+Release build with shipped assets, Vulkan on Linux, Ryzen 7 3700X and AMD Navi
+23. One process generated all three worlds in order, retaining the previous
+world during each regeneration. The run used `ANYM_MEASURE=1` and
+`ANYM_RIVER_PREVIEW=1`. These figures cover the 32-samples-per-axis river
+background at up to 512 pixels, before the sharpening adjustment below.
+
+| World | Seed | Generator result | Interactive atlas | First regional detail after click | First site detail after click | Peak RSS through preview |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| 128 × 128 | `2296655828246361127` | 2.84 s | 5.62 s | — | — | 379.0 MiB at the next Generate boundary |
+| 512 × 512 | `90` | 29.21 s | 34.00 s | 141 ms | 1.20 s | 816,549,888 B (0.760 GiB) |
+| 2048 × 2048 | `6497486282703712928` | 44.52 s | 51.64 s | 145–178 ms | 607 ms | 2,141,323,264 B (1.994 GiB) |
+
+Times to the generator result and interactive atlas both start at Generate.
+The 128² RSS comes from the app's process high-water snapshots because the
+external sampler attached during 512² generation. The final whole-process
+high-water mark from `time -v` agrees with the app's 2048² snapshot. It
+covers startup, generation, previews, panning and both regenerations.
+The 2048² case met the 300 s and 3 GB budgets and the 60 s stretch target.
+It finished 8.36 s within the stretch target and 858,676,736 B below the RSS
+ceiling. Vulkan separately reported 267,517,952 B (255.1 MiB) of peak
+device-local heap usage.
+
+The maximum generation frame gaps were 10, 9 and 90 ms, with zero gaps at
+500 ms or above. Median river update spacing was 33.6 ms for every size.
+The maxima were 33.8, 37.2 and 61.2 ms. The current and successor clips
+peaked at 2,187,264 B of CPU image and reveal data, with a 1,028,096 B GPU
+texture. All three terrain captures took 3.45 s total, and first and
+successor bakes took 0.215 s and 1.229 s total respectively.
+The slowest visible regional tile took 14.10 s from its viewport request to
+CPU readiness across the entire session. The largest measured pan-input
+to draw delay was 0.56 ms.
+
+Gameplay entry, native-resolution capture pairs, a second large seed and
+the 528 × 512, 256 × 128 and 128 × 256 display cases remain outstanding.
+[App trace](../../build/step10-display/app.log),
+[process peak](../../build/step10-display/process-time.txt),
+[RSS samples](../../build/step10-display/app-rss.tsv).
+
+#### Sharper river background
+
+After the display run, terrain capture increased from 32 to 64 samples per
+region axis. The clip uses the panel's raster dimensions up to 768 pixels
+on its longer side. The bake uses 35% of the usual color smoothing to keep
+soil and grass variation visible, with the same world-space crop and a
+30 fps reveal cap. The measured table above is the baseline for this
+tuning change. The updated Release app built and the 25 focused preview
+tests passed. The visual result and its display timing remain to be checked.
+[Focused rerun](../../build/step10-display/sharpen-ctest.log).
+
+#### River snow, atlas water and the first preview
+
+The river clip uses the starting snow stock with snow retention derived from
+slopes across eight terrain tiles. Gameplay's individual ramps can retain
+more snow than adjacent cubes, which produces bright dashes at the scale of
+the clip. The clip keeps generated soil and cover samples and uses the wider
+slopes only for the snow tint.
+
+The illustrated atlas and regional map now share the subtle shallow-to-deep
+palette. Atlas cells store elevation relative to sea level, so underwater
+elevations are negated before they are used as depths. The small atlas
+interpolates the resulting colors, and the larger atlas uses the same
+colors in its area-weighted terrain pass.
+
+The preview keeps the starting water rectangle visible after the relief
+stage arrives, until a texture for the current generation is ready. This
+also keeps a previous world's texture out of the transition when
+regenerating.
+
+The Release app built and all 163 focused cases passed. The headless checks
+cover the shared palette in both atlas passes and the clip snow sampling.
+[Focused log](../../build/step10-display/follow-up-ctest.log).

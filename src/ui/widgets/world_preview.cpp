@@ -17,6 +17,7 @@ void WorldPreview::setRunTrace(std::shared_ptr<anym::measure::Trace> trace) {
     runTrace = std::move(trace);
     firstRegionalFrameMarked = false;
     firstSiteFrameMarked = false;
+    firstSiteDetailMarked = false;
 }
 
 void WorldPreview::setWorld(const World* w) {
@@ -142,8 +143,12 @@ bool WorldPreview::drawRiverClip(RenderTarget& target) {
     }
     if (!riverPlaying) return false;
 
-    const auto& clip = *riverPlaying;
+    auto& clip = *riverPlaying;
     const Vec2u size{uint32_t(clip.width), uint32_t(clip.height)};
+    if (riverTextureSize != size && bgfx::isValid(riverTexture)) {
+        bgfx::destroy(riverTexture);
+        riverTexture = BGFX_INVALID_HANDLE;
+    }
     if (!bgfx::isValid(riverTexture)) {
         riverTexture =
             bgfx::createTexture2D(uint16_t(size.x), uint16_t(size.y), false, 1,
@@ -159,12 +164,15 @@ bool WorldPreview::drawRiverClip(RenderTarget& target) {
     }
     const int frame = riverPlayback.frame(now);
     if (frame != riverPlayback.shown()) {
-        const auto& pixels = clip.rgba[frame];
-        bgfx::updateTexture2D(
-            riverTexture, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
-            bgfx::copy(pixels.data(), uint32_t(pixels.size())));
-        anym::measure::noteScalar("river clip upload copy bytes",
-                                  double(pixels.size()));
+        anym::measure::ScopedPhase phase("River clips/reveal and upload");
+        const bool changed = clip.advance(frame);
+        if (next || changed) {
+            bgfx::updateTexture2D(
+                riverTexture, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
+                bgfx::copy(clip.rgba.data(), uint32_t(clip.rgba.size())));
+            anym::measure::noteScalar("river clip upload copy bytes",
+                                      double(clip.rgba.size()));
+        }
         const auto shown = Clock::now();
         if (runTrace && riverPresentedAt && !next)
             runTrace->note("river clip frame interval (ms)",
@@ -247,17 +255,17 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
     navigation.setViewport(computedRect, context.scale());
     target.drawRect(computedRect, background);
 
-    if (stage && stage->isWaterFrame()) {
-        target.drawRect(navigation.mapRect(), {24, 57, 92, 255});
-        return;
-    }
-
     // Every view draws a cached CPU raster now: one fitted quad for the
     // overview and streamed tiles for the two closer views.
     if (navigation.view() == PreviewView::World) {
+        const bool waterOnly = stage && stage->isWaterFrame();
         ensureRaster(context);
-        if (drawRiverClip(target)) return;
-        if (bgfx::isValid(rasterTexture)) {
+        if (!waterOnly && drawRiverClip(target)) return;
+        const bool currentAtlas =
+            bgfx::isValid(rasterTexture) &&
+            (!previewGeneration ||
+             rasterTextureGeneration == previewGeneration);
+        if (!waterOnly && currentAtlas) {
             if (hydrology && rasterTextureGeneration == previewGeneration) {
                 const auto now = preview_river_clip::Clock::now();
                 if (!overviewAt) overviewAt = now;
@@ -270,6 +278,10 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
                 rasterTexture, rasterTextureSize);
             drawHoverPoint(target, context.scale());
             target.popClip();
+        } else {
+            // The water stage disappears as soon as relief is published.
+            // Keep drawing its color while the first atlas is rasterized.
+            target.drawRect(navigation.mapRect(), {24, 57, 92, 255});
         }
         return;
     }
@@ -286,6 +298,9 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
 }
 
 bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
+    if (e.type == InputEvent::MouseMove || e.type == InputEvent::MouseClick ||
+        e.type == InputEvent::MouseWheel)
+        regionalPointer = Vec2i{e.x, e.y};
     if (!enabled || !visible || !world || !navigation.interactive())
         return false;
 
@@ -327,6 +342,7 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
                 runTrace->mark("regional drill-down accepted");
             } else if (action == PreviewAction::EnteredSite) {
                 firstSiteFrameMarked = false;
+                firstSiteDetailMarked = false;
                 runTrace->mark("site drill-down accepted");
             } else if (action == PreviewAction::Panned) {
                 runTrace->mark("regional pan input");
@@ -335,6 +351,7 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
         updateHover(e.x, e.y);
         onSelectionChanged.emit();
         if (action == PreviewAction::PlacedPin) {
+            if (runTrace) runTrace->mark("start tile selected");
             if (const auto region = navigation.pinRegion()) {
                 if (region->x >= 0 && region->x < world->width &&
                     region->y >= 0 && region->y < world->height) {
@@ -481,10 +498,19 @@ void WorldPreview::ensureRegional(const UIContext& context) {
         regionalBuilderSymbols = symbolKey;
     }
 
-    regional.requestView({navigation.regionalCenterX(),
-                          navigation.regionalCenterZ(),
-                          int(std::lround(map.width)),
-                          int(std::lround(map.height)), context.scale()});
+    preview_regional::View view{navigation.regionalCenterX(),
+                                navigation.regionalCenterZ(),
+                                int(std::lround(map.width)),
+                                int(std::lround(map.height)), context.scale()};
+    if (regionalPointer) {
+        const auto focus = navigation.regionTransform().unitAt(
+            float(regionalPointer->x), float(regionalPointer->y));
+        if (focus) {
+            view.focusRegionX = focus->x + .5;
+            view.focusRegionZ = focus->y + .5;
+        }
+    }
+    regional.requestView(view);
 }
 
 void WorldPreview::ensureRegionalBase(const UIContext& context) {
@@ -675,6 +701,7 @@ void WorldPreview::drawRegional(RenderTarget& target,
     if (runTrace && drewRegionalTile && !firstRegionalFrameMarked) {
         firstRegionalFrameMarked = true;
         runTrace->mark("first regional frame");
+        anym::measure::snapshot("first regional frame");
     }
 
     drawHoverPoint(target, context.scale());
@@ -804,6 +831,11 @@ void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
         runTrace->mark("first site frame");
     }
     if (bgfx::isValid(siteTexture)) {
+        if (runTrace && !firstSiteDetailMarked) {
+            firstSiteDetailMarked = true;
+            runTrace->mark("first site detail frame");
+            anym::measure::snapshot("first site detail frame");
+        }
         target.drawTexture(
             map, {0, 0, float(siteTextureSize.x), float(siteTextureSize.y)},
             siteTexture, siteTextureSize);
@@ -949,6 +981,7 @@ void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
         endGeneration();
         setInteractive(true);
         if (runTrace) runTrace->mark("atlas interaction enabled");
+        anym::measure::snapshot("atlas interaction enabled");
     }
     anym::measure::count("atlas uploads");
     anym::measure::noteScalar("atlas upload bytes", byteCount + terrainBytes);

@@ -1,18 +1,18 @@
 #pragma once
 
 #include <string>
+#include <string_view>
 
 #include "base_widget.hpp"
 #include "render/renderer_api.hpp"
 
-// A bounded, single-line text field for numbers and short labels. Text layout
-// stays on one line: the seed control only needs ASCII digits and a caret.
-// Multiline editing and full Unicode layout can grow here later.
+// A bounded, single-line UTF-8 field for numbers and short text.
 class TextBox : public BaseWidget {
    public:
     bool readonly = false;
 
     TextBox(const UIContext& context, const std::string& texture);
+    ~TextBox() override;
 
     void setText(const std::string& v);
     const std::string& getText() const;
@@ -51,6 +51,7 @@ class TextBox : public BaseWidget {
     std::string placeholder;
 
     bool focused = false;
+    IPlatform* platform = nullptr;
 
     // Byte offsets into `text`. They always sit on UTF-8 boundaries.
     size_t caret = 0;
@@ -87,6 +88,8 @@ class TextBox : public BaseWidget {
     void clampScroll(const UIContext& context);
     void moveScrollToCaret(const UIContext& context);
     void notifyChanged();
+    void setFocused(bool value);
+    void insertText(std::string_view value, const UIContext& context);
 
     static size_t previousBoundary(const std::string& value, size_t index);
     static size_t nextBoundary(const std::string& value, size_t index);

@@ -21,6 +21,13 @@ Keep shared abstractions here and concrete platform, rendering, and gameplay imp
 
 Rendering commands are collected into `RenderTarget` and consumed by the renderer; update both sides when changing command data. Keep text indices and UTF-8 handling consistent with UI and renderer expectations.
 
+Use `stable_hash::fnv1a64` from `utils/stable_hash.hpp` when a byte-string
+hash must reproduce across machines, such as a text world seed. FNV-1a runs
+one multiply per byte with a dependency between successive bytes. That cost
+suits occasional short inputs. Keep the existing container hashes for
+in-memory lookup of custom keys, and use a cryptographic hash when a
+security property depends on collision or preimage resistance.
+
 ## Build & Validation
 
 From the repository root, run `cmake --build build --target engine --parallel`, then build `app` to catch downstream interface breakage. Exercise affected behavior, including settings save/reload, input dispatch, animations, text editing, or render-command submission. Serialization has headless CTest coverage: run `ctest --test-dir build -L engine`.

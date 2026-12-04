@@ -25,6 +25,13 @@ Platform::~Platform() {
 
 bool Platform::isRunning() const { return running; }
 
+void Platform::setTextInput(bool active) {
+    if (!window || SDL_TextInputActive(window) == active) return;
+    const bool ok =
+        active ? SDL_StartTextInput(window) : SDL_StopTextInput(window);
+    if (!ok) SDL_Log("Changing text input state: %s", SDL_GetError());
+}
+
 void Platform::applyModifiers(InputEvent& ev, SDL_Keymod& mod) {
     ev.shift = (mod & SDL_KMOD_SHIFT) != 0;
     ev.ctrl = (mod & SDL_KMOD_CTRL) != 0;
@@ -156,9 +163,10 @@ void Platform::pollEvents(InputSystem& input, IDevPanel* devPanel) {
             }
 
             case SDL_EVENT_TEXT_INPUT: {
+                if (!e.text.text) break;
                 InputEvent ev{};
                 ev.type = InputEvent::TextInput;
-                ev.codepoint = (char16_t)e.text.text[0];
+                ev.text = e.text.text;
                 ev.time = getTimeMs();
 
                 input.add(ev);

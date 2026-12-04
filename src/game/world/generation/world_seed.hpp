@@ -1,24 +1,20 @@
 #pragma once
 
-#include <cctype>
 #include <cstdint>
 #include <optional>
 #include <string>
 #include <string_view>
 
-// The world-creation seed field accepts the decimal form shown by
-// `format`, plus an optional 0x prefix for hexadecimal. Blank or malformed
-// text is rejected instead of silently producing another world.
+#include "utils/stable_hash.hpp"
+
 namespace world_seed {
+inline bool space(char c) { return c == ' ' || (c >= '\t' && c <= '\r'); }
+
 inline std::optional<uint64_t> parse(std::string_view text) {
     size_t first = 0;
-    while (first < text.size() &&
-           std::isspace(static_cast<unsigned char>(text[first])))
-        ++first;
+    while (first < text.size() && space(text[first])) ++first;
     size_t last = text.size();
-    while (last > first &&
-           std::isspace(static_cast<unsigned char>(text[last - 1])))
-        --last;
+    while (last > first && space(text[last - 1])) --last;
     if (first == last) return std::nullopt;
 
     uint64_t base = 10;
@@ -44,6 +40,14 @@ inline std::optional<uint64_t> parse(std::string_view text) {
         value = value * base + digit;
     }
     return value;
+}
+
+// Empty input leaves seed selection to the caller. Preserve numeric seeds
+// and hash other nonempty input as the original UTF-8 bytes.
+inline std::optional<uint64_t> fromText(std::string_view text) {
+    if (text.empty()) return std::nullopt;
+    if (auto number = parse(text)) return number;
+    return stable_hash::fnv1a64(text);
 }
 
 inline std::string format(uint64_t seed) { return std::to_string(seed); }

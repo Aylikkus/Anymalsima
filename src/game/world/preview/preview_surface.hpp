@@ -13,7 +13,7 @@ struct Request;
 
 namespace preview_surface {
 
-inline constexpr Color RegionalWater{53, 112, 135, 255};
+Color waterDepthColor(float depth);
 
 struct Source {
     std::function<GeneratedSurfaceSample(int, int)> column;

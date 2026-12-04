@@ -64,6 +64,7 @@ class RegionalPalette {
    public:
     explicit RegionalPalette(const preview_raster::Request& request);
     Paint land(double x, double z, float height, float dx, float dz) const;
+    bool openOcean(int x, int z) const;
 
    private:
     enum Field { Elevation, Humidity, Warmth, Sand, Ice, Fields };
@@ -73,6 +74,7 @@ class RegionalPalette {
     const preview_raster::Request& request;
     int x0 = 0, z0 = 0, width = 0;
     std::vector<Sample> samples;
+    std::vector<uint8_t> deepSea;
 };
 
 RegionalPalette::RegionalPalette(const preview_raster::Request& request)
@@ -85,6 +87,7 @@ RegionalPalette::RegionalPalette(const preview_raster::Request& request)
     width = int(std::ceil(request.x1)) - x0 + 4;
     const int height = int(std::ceil(request.z1)) - z0 + 4;
     samples.reserve(size_t(width) * height);
+    deepSea.reserve(size_t(width) * height);
     for (int z = z0; z < z0 + height; ++z) {
         const int rz = request.wrap.wrapsZ()
                            ? int(WorldWrap::mod(z, request.regionsZ))
@@ -104,8 +107,29 @@ RegionalPalette::RegionalPalette(const preview_raster::Request& request)
             samples.push_back({float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
                                cell.humidity, cell.temperatureC + seasonal,
                                float(dune), float(ice)});
+            deepSea.push_back(cell.wet() &&
+                              cell.land == int8_t(LandType::DEEP_WATER) &&
+                              cell.landHeightM <= SEA_LEVEL_Y - 96 &&
+                              cell.temperatureC + seasonal >= 8.f && !ice &&
+                              !cell.hasFeature(FeatureMask::SEA_ICE) &&
+                              !cell.hasFeature(FeatureMask::VOLCANO) &&
+                              !cell.hasFeature(FeatureMask::LAKE));
         }
     }
+}
+
+bool RegionalPalette::openOcean(int x, int z) const {
+    if (deepSea.empty()) return false;
+    constexpr double size = WorldWrap::RegionSize;
+    const int col = int(std::floor(x / size)) - x0;
+    const int row = int(std::floor(z / size)) - z0;
+    if (col < 1 || col >= width - 1 || row < 1 ||
+        row >= int(deepSea.size() / width) - 1)
+        return false;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx)
+            if (!deepSea[size_t(row + dz) * width + col + dx]) return false;
+    return true;
 }
 
 RegionalPalette::Sample RegionalPalette::climate(double x, double z) const {
@@ -179,6 +203,7 @@ struct RegionalShape {
     float ice = 0;
     float sheet = 0;
     float lava = 0;
+    float depth = 0;
 };
 
 struct Node {
@@ -189,6 +214,7 @@ struct Node {
     float regionalHeight = 0;
     bool slopeReady = false;
     bool fine = false;
+    bool openOcean = false;
 };
 
 struct Cell {
@@ -207,8 +233,9 @@ struct Cell {
 
 class Lattice {
    public:
-    Lattice(const preview_raster::Request& request, int step)
-        : request(request), step(step) {}
+    Lattice(const preview_raster::Request& request, int step,
+            const RegionalPalette* palette = nullptr)
+        : request(request), step(step), palette(palette) {}
     bool build();
     void boundFineCache();
     size_t gridBytes() const { return grid.capacity() * sizeof(Node); }
@@ -221,6 +248,7 @@ class Lattice {
     Node& slopeNode(int x, int z);
     const preview_raster::Request& request;
     int step;
+    const RegionalPalette* palette;
     int x0 = 0, z0 = 0, width = 0, height = 0;
     // The coarse lattice is a dense batch. Fine nodes are allocated only
     // around generated landmark bounds that need the extra probes.
@@ -235,6 +263,12 @@ uint64_t key(int x, int z) {
 }
 
 void Lattice::sampleNode(Node& node, int x, int z, bool checkBounds) {
+    if (palette && palette->openOcean(x, z)) {
+        node.sample.height = SEA_LEVEL_Y - 96.f;
+        node.sample.waterDepth = 96.f;
+        node.openOcean = true;
+        return;
+    }
     const auto& source = *request.surface;
     node.sample = source.column(x, z);
     if (!request.regionalView)
@@ -347,7 +381,13 @@ Node& Lattice::slopeNode(int x, int z) {
         const float south = heightAt(x, z + 1);
         n.dx = (east - west) / (2.f * step);
         n.dz = (south - north) / (2.f * step);
-        if (!request.regionalView) {
+        if (palette) {
+            // Land color varies on the same broad grid as the relief. Coast
+            // coverage is resolved separately at display resolution.
+            if (!n.openOcean)
+                n.color = palette->land(double(x) * step, double(z) * step,
+                                        n.regionalHeight, n.dx, n.dz);
+        } else {
             const float h = n.sample.height;
             n.curve =
                 std::hypot(east - 2.f * h + west, south - 2.f * h + north) /
@@ -355,7 +395,8 @@ Node& Lattice::slopeNode(int x, int z) {
         }
     }
     n.filtered = n.color;
-    if (!request.regionalView && !n.sample.lava) {
+    if (!request.regionalView && !n.sample.lava &&
+        request.surfaceColorSmoothing > 0.f) {
         constexpr int radius = 2;
         constexpr std::array weights{1.f, 4.f, 6.f, 4.f, 1.f};
         Paint average{};
@@ -373,7 +414,9 @@ Node& Lattice::slopeNode(int x, int z) {
                 total += weight;
             }
         }
-        n.filtered = blend(n.color, average, step >= 4 ? .88f : .76f);
+        const float smoothing =
+            (step >= 4 ? .88f : .76f) * request.surfaceColorSmoothing;
+        n.filtered = blend(n.color, average, smoothing);
     }
     n.slopeReady = true;
     return n;
@@ -463,16 +506,17 @@ RegionalShape shapeAt(const Cell& cell) {
                 [](const Node& n) { return float(n.sample.waterDepth > 0); }),
             cell.field([](const Node& n) { return float(n.sample.ice); }),
             cell.field([](const Node& n) { return float(n.sample.iceSheet); }),
-            cell.field([](const Node& n) { return float(n.sample.lava); })};
+            cell.field([](const Node& n) { return float(n.sample.lava); }),
+            cell.field([](const Node& n) { return n.sample.waterDepth; })};
 }
 
 RegionalShape blendShape(RegionalShape a, RegionalShape b, float w) {
     return {std::lerp(a.wet, b.wet, w), std::lerp(a.ice, b.ice, w),
-            std::lerp(a.sheet, b.sheet, w), std::lerp(a.lava, b.lava, w)};
+            std::lerp(a.sheet, b.sheet, w), std::lerp(a.lava, b.lava, w),
+            std::lerp(a.depth, b.depth, w)};
 }
 
-Paint regionalPixel(const preview_raster::Request& request,
-                    const RegionalPalette& palette, const Cell& coarse,
+Paint regionalPixel(const preview_raster::Request& request, const Cell& coarse,
                     Lattice& fine, double x, double z, double dx, double dz,
                     float contour, uint8_t& wet, uint8_t& family) {
     auto shape = shapeAt(coarse);
@@ -491,8 +535,8 @@ Paint regionalPixel(const preview_raster::Request& request,
         shape = blendShape(shape, refined, fade(.02f, .5f, detail));
     }
     const auto ice = blend({137, 179, 194}, {204, 222, 226}, shape.sheet);
-    const auto water =
-        blend(paint(RegionalWater), ice, fade(.23f, .77f, shape.ice));
+    const auto water = blend(paint(waterDepthColor(shape.depth)), ice,
+                             fade(.23f, .77f, shape.ice));
     using Family = preview_raster::SurfaceFamily;
     wet = uint8_t(shape.wet >= .5f);
     family = uint8_t(wet ? (shape.sheet > .5f ? Family::IceSheet
@@ -500,16 +544,21 @@ Paint regionalPixel(const preview_raster::Request& request,
                                               : Family::Water)
                          : Family::Soil);
     if (shape.wet >= 1.f) return water;
-    const auto height =
-        coarse.field([](const Node& n) { return n.regionalHeight; });
-    const auto slopeX = coarse.field([](const Node& n) { return n.dx; });
-    const auto slopeZ = coarse.field([](const Node& n) { return n.dz; });
-    auto land = blend(palette.land(x, z, height, slopeX, slopeZ), {215, 99, 48},
-                      fade(.05f, .95f, shape.lava));
-    if (request.regionalContours)
+    const auto colorAt = [&](float Paint::* channel) {
+        return coarse.field([&](const Node& n) { return n.color.*channel; });
+    };
+    auto land =
+        blend({colorAt(&Paint::r), colorAt(&Paint::g), colorAt(&Paint::b)},
+              {215, 99, 48}, fade(.05f, .95f, shape.lava));
+    if (request.regionalContours) {
+        const auto height =
+            coarse.field([](const Node& n) { return n.regionalHeight; });
+        const auto slopeX = coarse.field([](const Node& n) { return n.dx; });
+        const auto slopeZ = coarse.field([](const Node& n) { return n.dz; });
         land = blend(land, {45, 52, 55},
                      contourInk(height, std::hypot(slopeX, slopeZ),
                                 float(std::max(dx, dz)), contour));
+    }
     auto color = blend(land, water, fade(.17f, .83f, shape.wet));
     if (request.outline) {
         const float ink = 1.f - fade(.05f, .37f, std::abs(shape.wet - .5f));
@@ -519,6 +568,17 @@ Paint regionalPixel(const preview_raster::Request& request,
 }
 
 }  // namespace
+
+Color waterDepthColor(float depth) {
+    constexpr Color shore{65, 124, 143, 255};
+    constexpr Color base{53, 112, 135, 255};
+    constexpr Color deep{46, 102, 126, 255};
+    const auto tint =
+        blend(blend(paint(shore), paint(base), fade(0.f, 12.f, depth)),
+              paint(deep), fade(16.f, 72.f, depth));
+    return {uint8_t(std::lround(tint.r)), uint8_t(std::lround(tint.g)),
+            uint8_t(std::lround(tint.b)), 255};
+}
 
 Sampler::Sampler(const World& world, const IAssets& assets,
                  std::shared_ptr<SurfaceInputCache> inputs,
@@ -572,7 +632,10 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
     // Use stable, nested contour levels with enough room for a readable line.
     const float contour = float(
         std::bit_ceil(unsigned(std::max(12, int(std::ceil(pixelSize * 6.f))))));
-    Lattice coarse(request, step), fine(request, 1);
+    const RegionalPalette palette(request);
+    const auto* regionalPalette = request.regionalView ? &palette : nullptr;
+    Lattice coarse(request, step, regionalPalette),
+        fine(request, 1, regionalPalette);
     anym::measure::ScopedPhase phase(
         "Preview/overhead surface",
         size_t(request.pixelWidth) * request.pixelHeight);
@@ -580,7 +643,6 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
     if (request.regionalContours)
         anym::measure::noteScalar("river clip lattice bytes",
                                   double(coarse.gridBytes()));
-    const RegionalPalette palette(request);
 
     preview_raster::Image image;
     image.width = request.pixelWidth;
@@ -599,9 +661,8 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
             const auto cell = coarse.at(x, z);
             Paint color;
             if (request.regionalView) {
-                color =
-                    regionalPixel(request, palette, cell, fine, x, z, dx, dz,
-                                  contour, image.wet[i], image.families[i]);
+                color = regionalPixel(request, cell, fine, x, z, dx, dz,
+                                      contour, image.wet[i], image.families[i]);
             } else {
                 color = coarse.pixel(cell, pixelSize, contour, image.wet[i],
                                      image.families[i]);

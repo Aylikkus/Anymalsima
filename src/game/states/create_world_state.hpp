@@ -44,6 +44,7 @@ class CreateWorldState : public IGameState {
     Slider* widthSlider = nullptr;
     Slider* heightSlider = nullptr;
     TextBox* seedBox = nullptr;
+    Text* currentSeed = nullptr;
     Text* widthLabel = nullptr;
     Text* heightLabel = nullptr;
     WorldPreview* worldPreview = nullptr;

@@ -29,6 +29,7 @@ class Platform : public IPlatform {
 
     int64_t getTimeMs() override;
     double getFps() override;
+    void setTextInput(bool active) override;
     Vec2 getWindowSize();
     float deltaTime();
     bgfx::PlatformData getPlatformData();

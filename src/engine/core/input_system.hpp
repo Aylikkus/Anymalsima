@@ -1,6 +1,8 @@
 #pragma once
-#include <vector>
 #include <SDL3/SDL.h>
+
+#include <string>
+#include <vector>
 
 using Key = SDL_Scancode;
 
@@ -39,7 +41,7 @@ struct InputEvent {
     Key key;
     MouseButton button;
 
-    char16_t codepoint = 0;
+    std::string text;
 
     float delta = 0.f;
     int64_t time;

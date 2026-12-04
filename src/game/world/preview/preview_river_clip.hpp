@@ -18,19 +18,19 @@ class IAssets;
 
 namespace preview_river_clip {
 
-constexpr int FrameCount = 60;
-constexpr int MaxSide = 512;
+constexpr int FramesPerSecond = 30;
+constexpr int MaxSide = 768;
 // Site-view raster density. The captured field and the rasterizer must use
 // the same samples-per-region value so each lattice node reads one sample.
-constexpr int SiteSamplesPerRegion = 16;
+constexpr int SiteSamplesPerRegion = 64;
 inline constexpr Color Water{54, 108, 162, 255};
 using Cancel = std::shared_ptr<std::atomic<bool>>;
 using Clock = std::chrono::steady_clock;
-// The clip lasts five seconds. Sixty images therefore advance at 12 fps.
-inline constexpr double ClipSeconds = 5.0;
+inline constexpr int ClipSeconds = 5;
+inline constexpr int FrameCount = ClipSeconds * FramesPerSecond;
 inline constexpr auto FrameDuration =
     std::chrono::duration_cast<Clock::duration>(
-        std::chrono::duration<double>(ClipSeconds / FrameCount));
+        std::chrono::duration<double>(1.0 / FramesPerSecond));
 
 // One point of an unwrapped river centreline. `width` is the full wetted
 // width in tiles and follows the same runoff-driven profile as the finished
@@ -86,24 +86,34 @@ void select(Inputs& inputs, const World& world, int panelWidth, int panelHeight,
             const std::function<bool(size_t)>& sea);
 void captureTerrain(Inputs& inputs, const World& world, const IAssets& assets);
 
-struct Frames {
-    uint64_t generation = 0;
-    int width = 0, height = 0;
-    std::array<std::vector<uint8_t>, FrameCount> rgba;
-    size_t byteSize() const;
-    bool complete() const;
+struct RevealPixel {
+    uint32_t index;
+    std::array<uint8_t, 3> rgb;
+    uint8_t frame;
 };
 
-Frames bake(const Inputs& inputs, size_t crop);
+struct Clip {
+    uint64_t generation = 0;
+    int width = 0, height = 0;
+    std::vector<uint8_t> rgba;
+    std::vector<RevealPixel> river;
+    size_t byteSize() const;
+    bool complete() const;
+    bool advance(int frame);
+
+    size_t revealed = 0;
+};
+
+Clip bake(const Inputs& inputs, size_t crop);
 
 // Called on the owning thread. The async job owns its inputs and never
 // publishes directly to the widget. An injected baker lets tests gate it.
 class Baker {
    public:
-    using Build = std::function<Frames(const Inputs&, size_t)>;
+    using Build = std::function<Clip(const Inputs&, size_t)>;
     ~Baker();
     void start(std::shared_ptr<const Inputs> next, Build build = bake);
-    std::optional<Frames> take();
+    std::optional<Clip> take();
     void request();
     void stop();
     bool active() const { return bool(inputs); }
@@ -111,13 +121,13 @@ class Baker {
    private:
     std::shared_ptr<const Inputs> inputs;
     Build build;
-    std::future<Frames> pending;
+    std::future<Clip> pending;
     size_t nextCrop = 0;
     bool firstBake = true;
 };
 
-// Timing is based on presentation, even when the first completed bake is
-// late. In particular, every shown frame gets a full second after a stall.
+// Time starts at the first presentation. Slow draws skip reveal steps while
+// successive uploads stay at least one frame interval apart.
 class Playback {
    public:
     void overviewDrawn(Clock::time_point now);
@@ -128,6 +138,7 @@ class Playback {
 
    private:
     std::optional<Clock::time_point> overview;
+    Clock::time_point startedAt{};
     Clock::time_point shownAt{};
     int shownFrame = -1;
 };

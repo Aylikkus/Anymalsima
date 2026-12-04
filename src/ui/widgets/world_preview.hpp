@@ -66,6 +66,7 @@ class WorldPreview : public BaseWidget {
     std::shared_ptr<anym::measure::Trace> runTrace;
     bool firstRegionalFrameMarked = false;
     bool firstSiteFrameMarked = false;
+    bool firstSiteDetailMarked = false;
 
     PreviewNavigation navigation;
 
@@ -83,8 +84,8 @@ class WorldPreview : public BaseWidget {
     bool hydrology = false;
     preview_river_clip::Baker riverBaker;
     preview_river_clip::Playback riverPlayback;
-    std::optional<preview_river_clip::Frames> riverPlaying;
-    std::optional<preview_river_clip::Frames> riverReady;
+    std::optional<preview_river_clip::Clip> riverPlaying;
+    std::optional<preview_river_clip::Clip> riverReady;
     bgfx::TextureHandle riverTexture = BGFX_INVALID_HANDLE;
     Vec2u riverTextureSize{};
     std::optional<preview_river_clip::Clock::time_point> riverPresentedAt;
@@ -133,6 +134,7 @@ class WorldPreview : public BaseWidget {
         uint64_t serial = 0;
     };
     preview_regional::Streamer regional;
+    std::optional<Vec2i> regionalPointer;
     uint64_t regionalBuilderSource = ~uint64_t(0);
     uint64_t regionalBuilderSymbols = ~uint64_t(0);
     using RegionalTextures =
