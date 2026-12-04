@@ -1,331 +1,17 @@
 #include "world_preview.hpp"
 
 #include <algorithm>
-#include <bit>
+#include <array>
 #include <cmath>
 
-#include "world/hydrology/generated_hydrology.hpp"
-#include "world/preview/preview_surface.hpp"
-#include "world/preview/preview_trees.hpp"
-#include "world/save/world_meta.hpp"
-#include "world/trees/tree_generator.hpp"
+#include "world/preview/preview_build.hpp"
 
-namespace {
-
-// The regional and site workers each own their sampler. The streamer joins
-// before the widget releases the world those samplers read.
-struct RegionalInput {
-    const World* world = nullptr;
-    std::shared_ptr<const PreviewStage> stage;
-    std::shared_ptr<const preview_symbols::Data> symbols;
-    uint32_t featureSeed = 0;
-    std::unique_ptr<preview_surface::Sampler> surface;
-    std::unique_ptr<preview_trees::Sampler> trees;
-};
-
-// Immutable inputs owned by the atlas worker for one generation. `world` and
-// the stage stay alive because the creation state keeps the preview world and
-// the atlas joins before either is replaced.
-struct AtlasInput {
-    const World* world = nullptr;
-    std::shared_ptr<const PreviewStage> stage;
-    IAssets* assets = nullptr;
-    uint32_t featureSeed = 0;
-    std::shared_ptr<anym::measure::Trace> trace;
-};
-
-void configureCellSource(preview_raster::Request& request,
-                         const RegionalInput& input) {
-    if (input.stage) {
-        const PreviewStage* source = input.stage.get();
-        const int mapW = source->width;
-        const int mapH = source->height;
-        const bool wrapsZ = source->wrapZ;
-        request.cellAt = [source, mapW, mapH, wrapsZ](int x, int z) {
-            const int cx = int(WorldWrap::mod(x, mapW));
-            const int cz = wrapsZ ? int(WorldWrap::mod(z, mapH))
-                                  : std::clamp(z, 0, mapH - 1);
-            return source->cellAt(cx, cz);
-        };
-        return;
-    }
-    if (!input.world) return;
-    const World* source = input.world;
-    const bool publishedWater =
-        source->previewWater.size() == source->regions.size();
-    request.cellAt = [source, publishedWater](int x, int z) {
-        PreviewCell cell;
-        const Region& region =
-            source->regions[size_t(z) * size_t(source->width) + size_t(x)];
-        cell.height = region.height;
-        cell.humidity = region.humidity;
-        cell.temperatureC = region.temperature_c;
-        cell.landHeightSeaM = region.land_height_sea_m;
-        cell.landHeightM = region.land_height_m;
-        cell.features = uint32_t(region.features);
-        cell.biome = int8_t(region.biome);
-        cell.land = int8_t(region.land);
-        cell.vegetation = int8_t(region.vegetation);
-        cell.riverFlow = int8_t(region.river.flow);
-        cell.riverStrength = region.river.strength;
-        const bool wet =
-            publishedWater
-                ? source->previewWater[size_t(z) * size_t(source->width) +
-                                       size_t(x)] != 0
-                : region.land == LandType::DEEP_WATER ||
-                      region.land == LandType::WATER ||
-                      region.land == LandType::SHORE;
-        if (wet) cell.flags |= PreviewCell::Wet;
-        return cell;
-    };
-}
-
-bool rasterizeDetail(RegionalInput& input, preview_raster::Request& request,
-                     bool site, preview_raster::Image& out) {
-    configureCellSource(request, input);
-    if (!request.cellAt) return false;
-    const auto surface =
-        input.surface ? input.surface->source() : preview_surface::Source{};
-    if (input.surface) request.surface = &surface;
-    std::vector<preview_symbols::TreeMark> trees;
-    if (input.trees) {
-        constexpr double size = WorldWrap::RegionSize;
-        trees = input.trees->view(request.x0 * size, request.z0 * size,
-                                  request.x1 * size, request.z1 * size, site,
-                                  request.cancelled);
-        request.trees = trees;
-        request.treeSprite = [&](uint8_t species) {
-            return input.trees->sprite(species);
-        };
-    }
-    out = preview_raster::rasterize(request);
-    return !out.empty();
-}
-
-bool buildRegionalTile(RegionalInput& input,
-                       const preview_regional::BuildRequest& build,
-                       preview_raster::Image& out) {
-    const preview_regional::Placement& placement = build.placement;
-    if (placement.regionsW <= 0 || placement.regionsH <= 0 ||
-        placement.pixelWidth <= 0 || placement.pixelHeight <= 0)
-        return false;
-
-    preview_raster::Request request;
-    if (input.stage) {
-        request.regionsX = input.stage->width;
-        request.regionsZ = input.stage->height;
-        request.wrap = input.stage->wrap();
-    } else if (input.world) {
-        request.regionsX = input.world->width;
-        request.regionsZ = input.world->height;
-        request.wrap = input.world->wrap();
-    } else {
-        return false;
-    }
-    if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
-
-    request.x0 = placement.regionX;
-    request.z0 = placement.regionZ;
-    request.x1 = placement.regionX + double(placement.regionsW);
-    request.z1 = placement.regionZ + double(placement.regionsH);
-    request.pixelWidth = placement.pixelWidth;
-    request.pixelHeight = placement.pixelHeight;
-    request.samplesPerRegion = std::clamp(placement.id.scale, 8, 64);
-    request.regionalView = true;
-    request.cancelled = build.cancelled;
-    request.maxRefinedPixels = 0;
-    request.outline = true;
-    request.drawSymbols = true;
-    request.overheadSymbols = true;
-    request.minimumRiverPixels = 1.25;
-    request.featureSeed = input.featureSeed;
-    request.symbols = input.symbols.get();
-    request.spatialSymbols = true;
-    return rasterizeDetail(input, request, false, out);
-}
-
-bool buildSiteImage(RegionalInput& input,
-                    const preview_site::BuildRequest& build,
-                    preview_raster::Image& out) {
-    if (build.pixelWidth <= 0 || build.pixelHeight <= 0 ||
-        !(build.x1 > build.x0) || !(build.z1 > build.z0))
-        return false;
-
-    preview_raster::Request request;
-    if (input.stage) {
-        request.regionsX = input.stage->width;
-        request.regionsZ = input.stage->height;
-        request.wrap = input.stage->wrap();
-    } else if (input.world) {
-        request.regionsX = input.world->width;
-        request.regionsZ = input.world->height;
-        request.wrap = input.world->wrap();
-    } else {
-        return false;
-    }
-    if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
-
-    request.x0 = build.x0;
-    request.z0 = build.z0;
-    request.x1 = build.x1;
-    request.z1 = build.z1;
-    request.pixelWidth = build.pixelWidth;
-    request.pixelHeight = build.pixelHeight;
-    request.samplesPerRegion =
-        int(std::bit_ceil(unsigned(build.samplesPerRegion)));
-    request.cancelled = build.cancelled;
-    request.maxRefinedPixels = 0;
-    request.outline = true;
-    request.drawSymbols = true;
-    request.overheadSymbols = true;
-    request.individualTrees = true;
-    request.minimumRiverPixels = 1.25;
-    request.featureSeed = input.featureSeed;
-    request.symbols = input.symbols.get();
-    request.spatialSymbols = true;
-    return rasterizeDetail(input, request, true, out);
-}
-
-preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
-                                      const preview_atlas::Input& build,
-                                      const std::function<bool()>& cancelled) {
-    preview_atlas::Output output;
-    if (!input.stage && !input.world) return output;
-
-    const int regionsX = input.stage ? input.stage->width : input.world->width;
-    const int regionsZ =
-        input.stage ? input.stage->height : input.world->height;
-    if (regionsX <= 0 || regionsZ <= 0) return output;
-
-    preview_raster::Request request;
-    request.regionsX = regionsX;
-    request.regionsZ = regionsZ;
-    request.wrap = input.stage ? input.stage->wrap() : input.world->wrap();
-    request.x0 = 0.0;
-    request.z0 = 0.0;
-    request.x1 = double(regionsX);
-    request.z1 = double(regionsZ);
-    request.pixelWidth = build.pixelWidth;
-    request.pixelHeight = build.pixelHeight;
-    const preview_raster::AtlasDetail detail =
-        preview_raster::atlasDetail(regionsX, regionsZ, build.pixelWidth,
-                                    build.pixelHeight, input.stage != nullptr);
-    request.illustratedAtlas = true;
-    request.smoothSurface = detail.smoothSurface;
-    request.refineBoundaries = detail.refineBoundaries;
-    request.maxRefinedPixels = detail.maxRefinedPixels;
-    request.refineSamplesPerAxis = 3;
-    request.drawSymbols = true;
-    request.featureSeed = input.featureSeed;
-    request.cancelled = cancelled;
-
-    RegionalInput cellSource;
-    cellSource.world = input.world;
-    cellSource.stage = input.stage;
-    cellSource.featureSeed = input.featureSeed;
-
-    if (input.world && input.assets) {
-        anym::measure::ScopedPhase atlasPhase(
-            "Preview atlas/build", size_t(std::max(build.pixelWidth, 0)) *
-                                       size_t(std::max(build.pixelHeight, 0)));
-        if (build.symbols) {
-            output.symbols = build.symbols;
-            output.landmarks = build.landmarks;
-        } else {
-            anym::measure::ScopedPhase symbolsPhase(
-                "Preview atlas/world symbols");
-            auto data = std::make_shared<preview_symbols::Data>();
-            auto table =
-                std::make_shared<const TreeSpeciesTable>(*input.assets);
-            auto landmarks = std::make_shared<std::vector<TreeLandmark>>();
-
-            if (!table->empty() && input.world->hydrology) {
-                anym::measure::ScopedPhase landmarkPhase(
-                    "Preview atlas/landmark placement");
-                *landmarks = placeTreeLandmarks(
-                    *table, *input.world, treeGenerationSeed(*input.world));
-                anym::measure::count("preview landmark trees",
-                                     landmarks->size());
-                preview_trees::buildLandmarkSymbols(*table, *landmarks, *data,
-                                                    cancelled);
-                if (cancelled()) return output;
-            }
-            if (cancelled()) return output;
-            preview_trees::Sampler trees(
-                *input.world, *input.assets, landmarks,
-                std::make_shared<SurfaceInputCache>(96));
-            data->trees = trees.atlas(cancelled);
-
-            if (input.world->hydrology) {
-                anym::measure::ScopedPhase stitchPhase(
-                    "Preview atlas/river stitching");
-                preview_symbols::StitchStats stitch;
-                const GeneratedHydrology* hydrology =
-                    input.world->hydrology.get();
-                const preview_symbols::RiverSegmentSource source =
-                    [hydrology](const preview_symbols::RiverSegmentSink& sink) {
-                        hydrology->forEachPreviewRiverSegment(
-                            [&](const auto& span) {
-                                sink({span.fromX, span.fromZ, span.toX,
-                                      span.toZ, span.radius0, span.radius1,
-                                      span.reach});
-                            });
-                    };
-                data->rivers = preview_symbols::stitchRiverPathsFrom(
-                    source, input.world->wrap(), &stitch, cancelled);
-                anym::measure::count("preview river spans", stitch.spans);
-                anym::measure::count("preview river paths",
-                                     data->rivers.size());
-                if (cancelled()) return output;
-                {
-                    anym::measure::ScopedPhase indexPhase(
-                        "Preview atlas/river index");
-                    data->buildSpatialIndex(input.world->wrap(), cancelled);
-                }
-                if (cancelled()) return output;
-                anym::measure::noteScalar("preview river index bytes",
-                                          double(data->riverIndex.bytes() +
-                                                 data->landmarkIndex.bytes()));
-            }
-            output.symbols = std::move(data);
-            output.landmarks = std::move(landmarks);
-            anym::measure::count("preview symbol sets built");
-        }
-        cellSource.symbols = output.symbols;
-        request.symbols = output.symbols.get();
-    }
-
-    std::unique_ptr<preview_trees::Sampler> atlasTrees;
-    if (input.world && input.assets && output.symbols) {
-        atlasTrees = std::make_unique<preview_trees::Sampler>(
-            *input.world, *input.assets, output.landmarks, nullptr);
-        request.trees = output.symbols->trees;
-        request.treeSprite = [&](uint8_t species) {
-            return atlasTrees->sprite(species);
-        };
-    }
-    configureCellSource(request, cellSource);
-    if (input.world && input.world->hydrology && detail.refineBoundaries) {
-        request.tileAt = [world = input.world](int64_t x, int64_t z) {
-            return preview_raster::atlasTileSample(*world, int(x), int(z));
-        };
-    }
-    if (!request.cellAt) return output;
-
-    anym::measure::ScopedPhase rasterPhase(
-        "Preview atlas/rasterize",
-        size_t(build.pixelWidth) * size_t(build.pixelHeight));
-    auto image = std::make_shared<preview_raster::Image>(
-        preview_raster::rasterize(request));
-    if (cancelled() || image->empty()) return output;
-    if (input.trace)
-        input.trace->mark(input.stage ? "stage atlas raster finished"
-                                      : "final atlas raster finished");
-    output.image = std::move(image);
-    output.success = true;
-    return output;
-}
-}  // namespace
+using preview_build::AtlasInput;
+using preview_build::buildAtlasFrame;
+using preview_build::buildRegionalBackdrop;
+using preview_build::buildRegionalTile;
+using preview_build::buildSiteImage;
+using preview_build::RegionalInput;
 
 void WorldPreview::setRunTrace(std::shared_ptr<anym::measure::Trace> trace) {
     runTrace = std::move(trace);
@@ -413,6 +99,11 @@ void WorldPreview::setInteractive(bool value) {
     onSelectionChanged.emit();
 }
 
+std::shared_ptr<const std::vector<TreeLandmark>>
+WorldPreview::preparedLandmarks() const {
+    return world ? landmarkSites : nullptr;
+}
+
 bool WorldPreview::canChoose() const {
     return world && navigation.hasPin() && navigation.interactive();
 }
@@ -494,6 +185,8 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
             break;
     }
 
+    if (action == PreviewAction::Panned)
+        panInputNanos = anym::measure::nowNanos();
     if (action != PreviewAction::None) {
         if (action == PreviewAction::ReturnedToWorld ||
             action == PreviewAction::ReturnedToRegional) {
@@ -589,28 +282,20 @@ void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
 
 void WorldPreview::resetRegional() {
     regional.clear();
+    regionalBackdrop.clear();
+    regionalBackdropSource = ~uint64_t(0);
+    panInputNanos = 0;
     regionalBuilderSource = ~uint64_t(0);
     regionalBuilderSymbols = ~uint64_t(0);
     releaseRegionalTextures();
 }
 
 void WorldPreview::releaseRegionalTextures() {
-    for (auto& [id, texture] : regionalTextures) {
-        (void)id;
-        if (bgfx::isValid(texture.handle)) bgfx::destroy(texture.handle);
+    for (auto* textures : {&regionalTextures, &backdropTextures}) {
+        for (const auto& [id, texture] : *textures)
+            if (bgfx::isValid(texture.handle)) bgfx::destroy(texture.handle);
+        textures->clear();
     }
-    regionalTextures.clear();
-    for (auto handle : regionalTextureGarbage)
-        if (bgfx::isValid(handle)) bgfx::destroy(handle);
-    regionalTextureGarbage.clear();
-    if (bgfx::isValid(regionalBaseTexture)) bgfx::destroy(regionalBaseTexture);
-    regionalBaseTexture = BGFX_INVALID_HANDLE;
-    regionalBaseTextureSize = {};
-    regionalBaseImage = {};
-    regionalBaseSource = ~uint64_t(0);
-    regionalBaseScale = 0;
-    regionalBaseWidth = 0;
-    regionalBaseHeight = 0;
 }
 
 void WorldPreview::ensureRegional(const UIContext& context) {
@@ -634,41 +319,35 @@ void WorldPreview::ensureRegional(const UIContext& context) {
     if (regionalBuilderSource != rasterSourceId ||
         regionalBuilderSymbols != symbolKey) {
         regional.clear();
-        auto input = std::make_shared<RegionalInput>();
-        input->world = world;
-        input->stage = stage;
-        input->symbols = symbols ? symbolData : nullptr;
-        if (stage) {
-            input->featureSeed = stage->featureSeed;
-        } else if (world) {
-            input->featureSeed = world->genSettings.feature_seed;
-            if (context.assets) {
-                if (!previewSurfaceInputs)
-                    previewSurfaceInputs =
-                        std::make_shared<SurfaceInputCache>(256);
-                input->surface = std::make_unique<preview_surface::Sampler>(
-                    *world, *context.assets, previewSurfaceInputs);
-                if (symbols)
-                    input->trees = std::make_unique<preview_trees::Sampler>(
-                        *world, *context.assets, landmarkSites,
-                        previewSurfaceInputs);
-            }
+        constexpr unsigned workers = 2;
+        auto inputs = std::make_shared<std::array<RegionalInput, workers>>();
+        if (world && context.assets && !previewSurfaceInputs)
+            previewSurfaceInputs = std::make_shared<SurfaceInputCache>(256);
+        for (auto& input : *inputs) {
+            input.world = world;
+            input.stage = stage;
+            input.symbols = symbols ? symbolData : nullptr;
+            input.assets = world ? context.assets : nullptr;
+            input.landmarks = landmarkSites;
+            input.surfaceInputs = previewSurfaceInputs;
+            input.featureSeed =
+                stage ? stage->featureSeed : world->genSettings.feature_seed;
         }
 
         preview_regional::Config config;
-        config.async = true;
-        config.regionsPerTile = 8;
-        config.samplesPerRegion = 4;
+        config.workers = workers;
+        config.regionsPerTile = 2;
+        config.clockwiseVisible = true;
         config.logicalPixelsPerRegion =
             int(PreviewNavigation::RegionalPixelsPerRegion);
-        config.maxCacheBytes = 96u << 20;
-        config.prefetchRing = 1;
+        config.maxCacheBytes = 24u << 20;
         regional.configure(config);
-        regional.setBuilder([input](const preview_regional::BuildRequest& build,
-                                    preview_raster::Image& image) {
-            return buildRegionalTile(*input, build, image);
-        });
         regional.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
+        regional.setBuilder(
+            [inputs](const preview_regional::BuildRequest& build,
+                     preview_raster::Image& image) {
+                return buildRegionalTile((*inputs)[build.worker], build, image);
+            });
         regionalBuilderSource = rasterSourceId;
         regionalBuilderSymbols = symbolKey;
     }
@@ -680,138 +359,169 @@ void WorldPreview::ensureRegional(const UIContext& context) {
 }
 
 void WorldPreview::ensureRegionalBase(const UIContext& context) {
-    if (!world && !stage) return;
-    const PreviewTransform& regionTransform = navigation.regionTransform();
-    if (!regionTransform.valid()) return;
+    // Canonical tiles form an overscanned backdrop. Their texel grid and
+    // coverage stay fixed in world space as the viewport moves.
+    constexpr int pixelsPerRegion = 8;
+    if (regionalBackdropSource != rasterSourceId) {
+        auto input = std::make_shared<RegionalInput>();
+        input->world = world;
+        input->stage = stage;
+        preview_regional::Config config;
+        config.logicalPixelsPerRegion = pixelsPerRegion;
+        config.maxCacheBytes = 4u << 20;
+        regionalBackdrop.configure(config);
+        regionalBackdrop.setSource(
+            {mapWidth(), mapHeight(), mapWrap(), rasterSourceId});
+        regionalBackdrop.setBuilder(
+            [input](const preview_regional::BuildRequest& build,
+                    preview_raster::Image& image) {
+                return buildRegionalBackdrop(*input, build, image);
+            });
+        regionalBackdropSource = rasterSourceId;
+    }
 
+    // The streamer plans in physical pixels. Match the detailed viewport's
+    // geographic coverage while keeping the backdrop at eight texels/region.
     const Rect map = navigation.mapRect();
-    const int scale = std::max(
-        1, int(std::lround(double(PreviewNavigation::RegionalPixelsPerRegion) *
-                           double(std::max(context.scale(), 0.01f)))));
-    const double centerX = navigation.regionalCenterX();
-    const double centerZ = navigation.regionalCenterZ();
-    const int width = std::clamp(int(std::lround(map.width * 0.30f)), 32, 320);
-    const int height =
-        std::max(1, int(std::lround(double(width) * double(map.height) /
-                                    double(std::max(map.width, 1.0f)))));
-
-    const double quantX = std::round(centerX * 4.0) * 0.25;
-    const double quantZ = std::round(centerZ * 4.0) * 0.25;
-    if (regionalBaseSource == rasterSourceId && regionalBaseScale == scale &&
-        regionalBaseWidth == width && regionalBaseHeight == height &&
-        regionalBaseCenterX == quantX && regionalBaseCenterZ == quantZ &&
-        bgfx::isValid(regionalBaseTexture))
-        return;
-
-    const double viewScale = regionTransform.pixelsPerUnit();
-    const double viewLeft =
-        (double(map.x) - regionTransform.originX()) / viewScale;
-    const double viewTop =
-        (double(map.y) - regionTransform.originZ()) / viewScale;
-    const double viewRight =
-        (double(map.x + map.width) - regionTransform.originX()) / viewScale;
-    const double viewBottom =
-        (double(map.y + map.height) - regionTransform.originZ()) / viewScale;
-    preview_raster::Request request;
-    request.regionsX = mapWidth();
-    request.regionsZ = mapHeight();
-    request.wrap = mapWrap();
-    // One extra region of coarse coverage keeps drag frames filled while the
-    // quantized centre catches up and the first readable tiles arrive.
-    request.x0 = viewLeft - 1.0;
-    request.z0 = viewTop - 1.0;
-    request.x1 = viewRight + 1.0;
-    request.z1 = viewBottom + 1.0;
-    request.pixelWidth = width;
-    request.pixelHeight = height;
-    request.outline = false;
-    request.drawSymbols = false;
-    request.smoothSurface = true;
-    request.illustratedAtlas = true;
-    request.regionalView = true;
-    RegionalInput input;
-    input.world = world;
-    input.stage = stage;
-    configureCellSource(request, input);
-    if (!request.cellAt) return;
-
-    regionalBaseImage = preview_raster::rasterize(request);
-    regionalBaseSource = rasterSourceId;
-    regionalBaseScale = scale;
-    regionalBaseWidth = width;
-    regionalBaseHeight = height;
-    regionalBaseCenterX = quantX;
-    regionalBaseCenterZ = quantZ;
-    regionalBaseX0 = request.x0;
-    regionalBaseZ0 = request.z0;
-    regionalBaseX1 = request.x1;
-    regionalBaseZ1 = request.z1;
-    if (regionalBaseImage.empty()) return;
-
-    if (bgfx::isValid(regionalBaseTexture) &&
-        (regionalBaseTextureSize.x != uint32_t(width) ||
-         regionalBaseTextureSize.y != uint32_t(height))) {
-        bgfx::destroy(regionalBaseTexture);
-        regionalBaseTexture = BGFX_INVALID_HANDLE;
-    }
-    if (!bgfx::isValid(regionalBaseTexture)) {
-        regionalBaseTexture =
-            bgfx::createTexture2D(uint16_t(width), uint16_t(height), false, 1,
-                                  bgfx::TextureFormat::RGBA8,
-                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
-        regionalBaseTextureSize = {uint32_t(width), uint32_t(height)};
-    }
-    if (!bgfx::isValid(regionalBaseTexture)) return;
-    bgfx::updateTexture2D(regionalBaseTexture, 0, 0, 0, 0, uint16_t(width),
-                          uint16_t(height),
-                          bgfx::copy(regionalBaseImage.rgba.data(),
-                                     uint32_t(regionalBaseImage.rgba.size())));
+    const double ratio =
+        pixelsPerRegion /
+        (PreviewNavigation::RegionalPixelsPerRegion * double(context.scale()));
+    regionalBackdrop.requestView({navigation.regionalCenterX(),
+                                  navigation.regionalCenterZ(),
+                                  int(std::ceil(map.width * ratio)),
+                                  int(std::ceil(map.height * ratio)), 1.f});
 }
 
-void WorldPreview::buildRegionalTextures(const UIContext& context) {
-    (void)context;
-    // Handles queued for removal were already drawn in an earlier frame; the
-    // renderer has submitted those commands by now.
-    for (auto handle : regionalTextureGarbage)
-        if (bgfx::isValid(handle)) bgfx::destroy(handle);
-    regionalTextureGarbage.clear();
-
-    const preview_regional::Plan& plan = regional.plan();
-    const auto upload = [&](const preview_regional::Placement& placement) {
+void WorldPreview::buildRegionalTextures() {
+    // Backdrop tiles are small and get first use of the frame upload budget.
+    // Allow one detail tile at any supported scale even if it exceeds the cap.
+    constexpr size_t maxBytes = 512u << 10;
+    constexpr unsigned maxUploads = 8;
+    size_t bytes = 0;
+    unsigned uploads = 0;
+    const auto upload = [&](auto& streamer, RegionalTextures& textures,
+                            const auto& placement) {
+        if (uploads >= maxUploads) return false;
         uint64_t serial = 0;
-        const auto image = regional.tile(placement.id, &serial);
-        if (!image || image->empty()) return;
-        RegionalTexture& slot = regionalTextures[placement.id];
+        const auto image = streamer.tile(placement.id, &serial);
+        if (!image || image->empty()) return streamer.unavailable(placement.id);
+        auto& slot = textures[placement.id];
         const Vec2u size{uint32_t(image->width), uint32_t(image->height)};
-        if (bgfx::isValid(slot.handle) && slot.serial == serial &&
-            slot.size == size)
-            return;
-        if (bgfx::isValid(slot.handle)) bgfx::destroy(slot.handle);
-        slot.handle =
-            bgfx::createTexture2D(uint16_t(size.x), uint16_t(size.y), false, 1,
-                                  bgfx::TextureFormat::RGBA8,
-                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (bgfx::isValid(slot.handle) && slot.serial == serial) return true;
+        if (uploads && bytes + image->rgba.size() > maxBytes) return false;
+
+        if (slot.size != size && bgfx::isValid(slot.handle)) {
+            bgfx::destroy(slot.handle);
+            slot.handle = BGFX_INVALID_HANDLE;
+        }
+        if (!bgfx::isValid(slot.handle))
+            slot.handle = bgfx::createTexture2D(
+                uint16_t(size.x), uint16_t(size.y), false, 1,
+                bgfx::TextureFormat::RGBA8,
+                BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (!bgfx::isValid(slot.handle)) return true;
         slot.size = size;
         slot.serial = serial;
-        if (!bgfx::isValid(slot.handle)) return;
         bgfx::updateTexture2D(
             slot.handle, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
             bgfx::copy(image->rgba.data(), uint32_t(image->rgba.size())));
+        bytes += image->rgba.size();
+        ++uploads;
+        return true;
     };
-
-    for (const auto& placement : plan.visible) upload(placement);
-    for (const auto& placement : plan.prefetch) upload(placement);
-
-    // Evicted images release their GPU copies at the next frame.
-    for (auto it = regionalTextures.begin(); it != regionalTextures.end();) {
-        if (regional.hasTile(it->first)) {
-            ++it;
-            continue;
+    const auto update = [&](auto& streamer, auto& textures, bool prefetch,
+                            bool ordered = false) {
+        const auto& plan = streamer.plan();
+        for (const auto& placement : prefetch ? plan.prefetch : plan.visible) {
+            if (uploads >= maxUploads) break;
+            if (!upload(streamer, textures, placement) && ordered) break;
         }
-        if (bgfx::isValid(it->second.handle))
-            regionalTextureGarbage.push_back(it->second.handle);
-        it = regionalTextures.erase(it);
+    };
+    update(regionalBackdrop, backdropTextures, false);
+    // A faster worker may finish ahead. Reveal new detail in plan order.
+    update(regional, regionalTextures, false, true);
+    update(regionalBackdrop, backdropTextures, true);
+    update(regional, regionalTextures, true);
+
+    const auto evict = [](auto& streamer, auto& textures) {
+        for (auto it = textures.begin(); it != textures.end();) {
+            if (streamer.hasTile(it->first)) {
+                ++it;
+                continue;
+            }
+            if (bgfx::isValid(it->second.handle))
+                bgfx::destroy(it->second.handle);
+            it = textures.erase(it);
+        }
+    };
+    evict(regionalBackdrop, backdropTextures);
+    evict(regional, regionalTextures);
+    if (uploads) {
+        anym::measure::count("regional uploads", uploads);
+        anym::measure::noteScalar("regional upload bytes per frame", bytes);
     }
+}
+
+void WorldPreview::drawAtlasBackdrop(RenderTarget& target,
+                                     const PreviewTransform& transform) {
+    if (!bgfx::isValid(rasterTerrainTexture) ||
+        rasterTextureSource != rasterSourceId)
+        return;
+    const auto wrap = mapWrap();
+    const int width = mapWidth(), height = mapHeight();
+    const auto periodRange = [&](double a, double b, double origin, int period,
+                                 bool wrapped) {
+        if (!wrapped) return std::pair{0, 0};
+        const double span = transform.pixelsPerUnit() * period;
+        return std::pair{int(std::floor((a - origin) / span)),
+                         int(std::ceil((b - origin) / span)) - 1};
+    };
+    const Rect map = transform.drawRect();
+    const auto [x0, x1] = periodRange(
+        map.x, map.x + map.width, transform.originX(), width, wrap.enabled());
+    const auto [z0, z1] = periodRange(
+        map.y, map.y + map.height, transform.originZ(), height, wrap.wrapsZ());
+    for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x)
+            target.drawTexture(
+                transform.toScreenRect(double(x) * width, double(z) * height,
+                                       width, height),
+                {0, 0, float(rasterTextureSize.x), float(rasterTextureSize.y)},
+                rasterTerrainTexture, rasterTextureSize);
+}
+
+void WorldPreview::drawRegionalTiles(RenderTarget& target,
+                                     const PreviewTransform& transform) {
+    const auto draw = [&](const auto& streamer, const auto& textures,
+                          int inset) {
+        bool drew = false;
+        const Rect clip = transform.drawRect();
+        const auto place = [&](const auto& placement) {
+            const auto it = textures.find(placement.id);
+            if (it == textures.end() || !bgfx::isValid(it->second.handle))
+                return;
+            const Rect rect =
+                transform.toScreenRect(placement.regionX, placement.regionZ,
+                                       placement.regionsW, placement.regionsH);
+            if (rect.x >= clip.x + clip.width ||
+                rect.x + rect.width <= clip.x ||
+                rect.y >= clip.y + clip.height ||
+                rect.y + rect.height <= clip.y)
+                return;
+            const Vec2u size = it->second.size;
+            target.drawTexture(
+                rect,
+                {float(inset), float(inset), float(size.x) - 2 * inset,
+                 float(size.y) - 2 * inset},
+                it->second.handle, size);
+            drew = true;
+        };
+        for (const auto& placement : streamer.plan().visible) place(placement);
+        for (const auto& placement : streamer.plan().prefetch) place(placement);
+        return drew;
+    };
+    draw(regionalBackdrop, backdropTextures, 1);
+    drewRegionalTile = draw(regional, regionalTextures, 0);
 }
 
 void WorldPreview::drawRegional(RenderTarget& target,
@@ -819,38 +529,21 @@ void WorldPreview::drawRegional(RenderTarget& target,
     anym::measure::ScopedPhase phase("Regional/draw");
     ensureRegional(context);
     ensureRegionalBase(context);
-    buildRegionalTextures(context);
+    buildRegionalTextures();
 
-    const Rect map = navigation.mapRect();
-    const PreviewTransform& region = navigation.regionTransform();
+    const PreviewTransform region = navigation.regionTransform();
     if (!region.valid()) return;
 
-    target.pushClip(map);
-    if (bgfx::isValid(regionalBaseTexture) && !regionalBaseImage.empty()) {
-        const Rect rect = region.toScreenRect(regionalBaseX0, regionalBaseZ0,
-                                              regionalBaseX1 - regionalBaseX0,
-                                              regionalBaseZ1 - regionalBaseZ0);
-        target.drawTexture(rect,
-                           {0, 0, float(regionalBaseTextureSize.x),
-                            float(regionalBaseTextureSize.y)},
-                           regionalBaseTexture, regionalBaseTextureSize);
+    target.pushClip(region.drawRect());
+    drawAtlasBackdrop(target, region);
+    drawRegionalTiles(target, region);
+    if (panInputNanos) {
+        anym::measure::noteScalar(
+            "regional input to draw ms",
+            double(anym::measure::nowNanos() - panInputNanos) / 1e6);
+        panInputNanos = 0;
     }
-
-    const preview_regional::Plan& plan = regional.plan();
-    bool drewVisibleTile = false;
-    for (const auto& placement : plan.visible) {
-        const auto it = regionalTextures.find(placement.id);
-        if (it == regionalTextures.end() || !bgfx::isValid(it->second.handle))
-            continue;
-        drewVisibleTile = true;
-        const Rect rect = region.toScreenRect(
-            placement.regionX, placement.regionZ, double(placement.regionsW),
-            double(placement.regionsH));
-        target.drawTexture(
-            rect, {0, 0, float(it->second.size.x), float(it->second.size.y)},
-            it->second.handle, it->second.size);
-    }
-    if (runTrace && drewVisibleTile && !firstRegionalFrameMarked) {
+    if (runTrace && drewRegionalTile && !firstRegionalFrameMarked) {
         firstRegionalFrameMarked = true;
         runTrace->mark("first regional frame");
     }
@@ -887,6 +580,7 @@ void WorldPreview::ensureSite(const UIContext& context) {
     if (siteBuilderSource != rasterSourceId ||
         siteBuilderSymbols != symbolKey) {
         site.clear();
+        siteTextureSerial = 0;
         auto input = std::make_shared<RegionalInput>();
         input->world = world;
         input->stage = stage;
@@ -894,17 +588,11 @@ void WorldPreview::ensureSite(const UIContext& context) {
             input->featureSeed = stage->featureSeed;
         } else if (world) {
             input->featureSeed = world->genSettings.feature_seed;
-            if (context.assets) {
-                if (!previewSurfaceInputs)
-                    previewSurfaceInputs =
-                        std::make_shared<SurfaceInputCache>(256);
-                input->surface = std::make_unique<preview_surface::Sampler>(
-                    *world, *context.assets, previewSurfaceInputs);
-                if (symbols)
-                    input->trees = std::make_unique<preview_trees::Sampler>(
-                        *world, *context.assets, landmarkSites,
-                        previewSurfaceInputs);
-            }
+            if (context.assets && !previewSurfaceInputs)
+                previewSurfaceInputs = std::make_shared<SurfaceInputCache>(256);
+            input->assets = context.assets;
+            input->landmarks = landmarkSites;
+            input->surfaceInputs = previewSurfaceInputs;
             input->symbols = symbols ? symbolData : nullptr;
         }
 
@@ -914,15 +602,23 @@ void WorldPreview::ensureSite(const UIContext& context) {
         config.maxSamplesPerRegion = WorldWrap::RegionSize;
         config.maxImageSide = 2048;
         site.configure(config);
+        site.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
         site.setBuilder([input](const preview_site::BuildRequest& build,
                                 preview_raster::Image& image) {
             return buildSiteImage(*input, build, image);
         });
-        site.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
         siteBuilderSource = rasterSourceId;
         siteBuilderSymbols = symbolKey;
     }
 
+    if (siteTextureCenterX != navigation.siteCenterTileX() ||
+        siteTextureCenterZ != navigation.siteCenterTileZ() ||
+        siteTextureFootprint != navigation.siteFootprintTiles()) {
+        releaseSiteTexture();
+        siteTextureCenterX = navigation.siteCenterTileX();
+        siteTextureCenterZ = navigation.siteCenterTileZ();
+        siteTextureFootprint = navigation.siteFootprintTiles();
+    }
     const Rect area = navigation.viewport();
     site.requestView(
         {navigation.siteCenterTileX(), navigation.siteCenterTileZ(),
@@ -955,6 +651,8 @@ void WorldPreview::buildSiteTexture(const UIContext& context) {
     bgfx::updateTexture2D(
         siteTexture, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
         bgfx::copy(image->rgba.data(), uint32_t(image->rgba.size())));
+    if (!siteTextureSerial && runTrace)
+        runTrace->mark("first sampled site uploaded");
     siteTextureSerial = serial;
 }
 
@@ -967,14 +665,23 @@ void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
     if (!(map.width >= 1.0f) || !(map.height >= 1.0f)) return;
 
     target.pushClip(map);
+    const bool hasImage = bgfx::isValid(siteTexture) ||
+                          (bgfx::isValid(rasterTerrainTexture) &&
+                           rasterTextureSource == rasterSourceId) ||
+                          !regionalTextures.empty() ||
+                          !backdropTextures.empty();
+    if (runTrace && hasImage && !firstSiteFrameMarked) {
+        firstSiteFrameMarked = true;
+        runTrace->mark("first site frame");
+    }
     if (bgfx::isValid(siteTexture)) {
         target.drawTexture(
             map, {0, 0, float(siteTextureSize.x), float(siteTextureSize.y)},
             siteTexture, siteTextureSize);
-        if (runTrace && !firstSiteFrameMarked) {
-            firstSiteFrameMarked = true;
-            runTrace->mark("first site frame");
-        }
+    } else {
+        const auto transform = navigation.regionTransform();
+        drawAtlasBackdrop(target, transform);
+        drawRegionalTiles(target, transform);
     }
 
     if (debugHighlight) {
@@ -991,6 +698,9 @@ void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
 void WorldPreview::releaseRasterTexture() {
     if (bgfx::isValid(rasterTexture)) bgfx::destroy(rasterTexture);
     rasterTexture = BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(rasterTerrainTexture))
+        bgfx::destroy(rasterTerrainTexture);
+    rasterTerrainTexture = BGFX_INVALID_HANDLE;
     rasterTextureSize = {};
 }
 
@@ -998,7 +708,7 @@ void WorldPreview::ensureRaster(const UIContext& context) {
     if (!world && !stage) return;
     if (stage && stage->isWaterFrame()) return;
 
-    const Rect rect = navigation.mapRect();
+    const Rect rect = navigation.worldTransform().drawRect();
     if (!(rect.width >= 1.0f) || !(rect.height >= 1.0f)) return;
 
     // Keep the cached image stable across small resizes. The long side is
@@ -1084,15 +794,34 @@ void WorldPreview::uploadRaster(const UIContext& context) {
     bgfx::updateTexture2D(rasterTexture, 0, 0, 0, 0, uint16_t(width),
                           uint16_t(height),
                           bgfx::copy(image.rgba.data(), byteCount));
+    uint32_t terrainBytes = 0;
+    if (!result->terrainRgba.empty()) {
+        if (!bgfx::isValid(rasterTerrainTexture))
+            rasterTerrainTexture = bgfx::createTexture2D(
+                uint16_t(width), uint16_t(height), false, 1,
+                bgfx::TextureFormat::RGBA8,
+                BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (bgfx::isValid(rasterTerrainTexture)) {
+            terrainBytes = uint32_t(result->terrainRgba.size());
+            bgfx::updateTexture2D(
+                rasterTerrainTexture, 0, 0, 0, 0, uint16_t(width),
+                uint16_t(height),
+                bgfx::copy(result->terrainRgba.data(), terrainBytes));
+        }
+    } else if (bgfx::isValid(rasterTerrainTexture)) {
+        bgfx::destroy(rasterTerrainTexture);
+        rasterTerrainTexture = BGFX_INVALID_HANDLE;
+    }
     atlasUploadedSerial = serial;
+    rasterTextureSource = rasterSourceId;
     if (runTrace)
         runTrace->mark(world ? "final atlas uploaded" : "stage atlas uploaded");
     anym::measure::count("atlas uploads");
-    anym::measure::noteScalar("atlas upload bytes", byteCount);
+    anym::measure::noteScalar("atlas upload bytes", byteCount + terrainBytes);
     anym::measure::noteScalar(
         "atlas raster bytes",
         double(image.rgba.capacity() + image.wet.capacity() +
-               image.families.capacity()));
+               image.families.capacity() + result->terrainRgba.capacity()));
 }
 
 const preview_symbols::Data* WorldPreview::worldSymbols(

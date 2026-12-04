@@ -1,7 +1,9 @@
 #pragma once
 
 #include <climits>
+#include <functional>
 #include <memory>
+#include <optional>
 #include <vector>
 
 #include "items/block.hpp"
@@ -149,8 +151,15 @@ struct TreeLandmark {
 inline uint32_t treeGenerationSeed(const World& world) {
     return world.genSettings.feature_seed ^ 0x7ee5u;
 }
-std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
-                                             const World& world, uint32_t seed);
+std::vector<TreeLandmark> placeTreeLandmarks(
+    const TreeSpeciesTable& table, const World& world, uint32_t seed,
+    const std::function<bool()>& cancelled = {});
+
+// Lowest dry footing under the full flared trunk, using the owning region.
+std::optional<int> treeLandmarkBase(const TreeSpeciesRule& rule,
+                                    const TreeLandmark& site,
+                                    const TerrainNeighborhood& terrain,
+                                    const TerrainSampler& sampler);
 
 struct RegionTreesInput {
     const TreeSpeciesTable* table = nullptr;

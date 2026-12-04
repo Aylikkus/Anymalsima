@@ -29,7 +29,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Implemented (headless) | [Step 7 implementation](#step-7-implementation-2026-12-04) and [artwork follow-up](#preview-artwork-follow-up): generated terrain, cover, snow and tree billboards in all views, regional elevation palette without a region grid; 729 CTest cases; device comparison outstanding |
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Complete (headless) | [Step 8 implementation](#step-8-implementation-2026-12-04): reduced limb/crown shapes carried by species, variant, rotation and site hash; 316 focused cases; device comparison outstanding |
 | 8.5 | Show depressions, snow and ice sheets on the illustrated atlas | Implemented (headless) | [Step 8.5 implementation](#step-85-implementation-2026-12-04): brown basin palette with hill shading and 12 m contours, temperature-driven snow, white interpolated ice sheets; 3 new preview cases |
-| 9 | Optimize regional panning with the finished artwork | Pending | — |
+| 9 | Optimize regional panning and final atlas delivery | Implemented (headless) | [Step 9 implementation](#step-9-implementation-2026-12-04) |
 | 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
 
 ### Reproduction inputs
@@ -950,6 +950,133 @@ Retain 24 logical pixels per region and the original drag mapping. Profile with 
 - Prioritize the visible leading edge, then the prefetch ring. Deduplicate in-flight tiles. On reversal, reprioritize queued jobs, keep reusable completed tiles and drop obsolete results by source revision. Provide the site view's first image from already available data while exact samples arrive. Snapshot ownership must survive Back, resize and regeneration.
 
 **Verify:** Replay the step 1 drag, reversal and diagonal seam crossing with cold and warm caches. Report p50/p95/p99 and worst frame time, pointer-to-map-motion latency, first visible detailed strip, cache bytes and bytes uploaded. Cached geography should move on the next presented frame. Check for blank strips, visible rectangular fallbacks, stale symbols and mismatched contour seams at native speed. Time Choose and first gameplay entry to detect work shifted out of generation.
+
+### Step 9 implementation (2026-12-04)
+
+The regional view still pans at 24 logical pixels per region. It translates
+canonical textures immediately and fills newly exposed areas in the background.
+The backdrop now uses eight texels per region and an overscanned tile ring.
+One-texel gutters use the neighbouring geography so linear filtering agrees
+at tile borders. The fitted atlas retains its terrain pixels before artwork
+is applied. The closer views can use those pixels while their caches fill
+without enlarging the atlas icons. The site view also reprojects regional
+tiles already on screen while its starting-day materials, snow and tree
+billboards arrive.
+
+Two regional workers claim unique visible tiles before requesting the single
+prefetch ring. Drag direction determines the order of queued tiles. Reversal
+updates that order and keeps completed geography reusable. World-source
+changes cancel and join workers before releasing the world. Regional landforms
+come from the local terrain neighbourhood, and river strokes and landmark
+crowns use the existing spatial indexes. The regional palette samples the same
+heights, water, ice and lava and skips per-column material, ground cover and
+snow calculations that only the site uses. Overlapping probes stay in bounded
+worker caches.
+
+The regional CPU image caches are capped at 48 MiB for detail and 4 MiB for
+the backdrop. The render thread prioritizes visible uploads and limits each
+regional frame to four uploads and 512 KiB, with room for one detail tile if
+high DPI makes that tile larger. GPU copies are released on CPU eviction.
+The fitted terrain layer adds up to 4 MiB of RGBA to both the published atlas
+and its textures at the 1024-pixel cap.
+
+Ordinary atlas tree placement uses four lanes at most and assembles their
+results in the original patch order. Massive trees share the unrotated
+generated skeleton for each species variant. Rotation takes place before
+the existing crown reduction, so the silhouettes keep their orientation.
+Only baked species sprites, marks and reduced shapes are kept for redraws.
+Resizing cancels the obsolete raster without discarding the size-independent
+symbol work. Choosing a new world reuses its placed landmarks when the
+atlas has published them.
+
+**Headless verification.** AMD Ryzen 7 3700X, clang++, RelWithDebInfo.
+The app and both headless targets built, and all 322 focused CTest cases passed.
+Coverage includes parallel tile claims, wrapped gutters, partial-tile seams,
+atlas terrain before artwork, and matching regional and full surface geometry.
+
+`preview_pan_baseline` uses shipped JSON definitions and CPU test assets.
+The comparative atlas runs used the previous serial symbol builder and the
+same 800-pixel request. Final atlas pixel hashes matched before and after.
+
+| Seed and dimensions | Before | After | RGBA hash |
+| --- | ---: | ---: | --- |
+| 2296655828246361127, 128² | 9.49 s | 2.89 s | `b253ff0305272643` |
+| 90, 512² | 10.74 s | 3.62 s | `f92f3dff56ea46fc` |
+
+Ordinary tree placement took 2.30 s at 128² and 2.53 s at 512².
+The 512² headless process used 367.7 MiB after the final atlas.
+The 128² replay used an 800 × 700 panel and a 60 Hz simulated frame loop.
+Frame CPU includes view planning, cache lookups and upload bookkeeping.
+The old synchronous backdrop alone took 11.54 ms at p95 during the drag
+and 12.25 ms at p95 across the seams for the same route, with a 13.48 ms
+worst case.
+Arriving-tile latency measures the first newly visible detail made available
+at a replay tick. A cold diagonal move can outrun detailed tiles even with
+the backdrop available.
+
+| Route | Cache | Frame CPU p50 / p95 / p99 / max (ms) | Simulated frame gap p50 / p95 / p99 / max (ms) |
+| --- | --- | --- | --- |
+| Drag and reversal | Cold | 0.03 / 0.08 / 0.09 / 0.11 | 16.67 / 16.67 / 16.68 / 16.73 |
+| Drag and reversal | Warm | 0.04 / 0.06 / 0.08 / 0.09 | 16.67 / 16.67 / 16.67 / 16.73 |
+| Diagonal seam | Cold | 0.07 / 0.10 / 0.11 / 0.12 | 16.67 / 16.70 / 16.71 / 16.74 |
+| Diagonal seam | Warm | 0.06 / 0.10 / 0.11 / 0.11 | 16.67 / 16.67 / 16.67 / 16.73 |
+
+The first detailed tile arrived in 49 ms on entering regional view. During
+the cold drag, newly visible detail arrived in 167 ms at p50 and 1.02 s
+at worst. The warm routes displayed their first arriving detail within
+0.10 ms of the replay tick. The CPU caches peaked at 23,003,136 bytes
+for detail and 3,868,128 bytes for the backdrop. Modelled uploads peaked
+at 294,912 bytes in one frame. The first sampled site image took 278 ms
+and Choose CPU preparation took 1.35 ms using the nine prepared landmarks. Process RSS
+was 121.5 MiB after the pocket atlas and reached 241.1 MiB during the
+headless pan and site replay.
+
+```bash
+cmake --build build --target app world_logic_tests preview_pan_baseline --parallel 5
+ctest --test-dir build -j 3 \
+    -R 'preview|dimension_|landform_|volcano|surface_ice|snow_|ground_cover|hydrology|river|lake|depression|start_tile|save|lod_' \
+    --output-on-failure --no-tests=error
+ANYM_MEASURE=1 build/tests/preview_pan_baseline 2296655828246361127 128 128
+ANYM_MEASURE=1 build/tests/preview_pan_baseline 90 512 512 atlas
+```
+
+**Outstanding.** The execution environment had no accessible display or GPU.
+Verify pointer-to-present latency, visual transitions and seams at native
+speed, actual GPU bytes submitted, Choose through first gameplay presentation,
+and full-process memory on the large Release run in step 10.
+
+### Regional loading order and elder-tree follow-up
+
+Regional detail now uses 2 × 2 region tiles at the same display scale. The
+tile containing the viewport centre starts first. Each outward ring starts
+to the north and proceeds clockwise. Two workers build detail and the
+render thread reveals newly uploaded visible tiles in that order. Panning
+recentres the queue, drops unfinished work outside the visible and prefetch
+tiles, and keeps completed tiles reusable. Backdrop and prefetch work still
+follow the direction of travel. The detail cache is capped at 24 MiB and
+1,024 entries. The regional upload budget is eight textures and 512 KiB per
+frame, with the existing allowance for a single larger upload.
+
+The atlas validates each landmark candidate with the same flared-trunk
+footing probes used by gameplay tree generation. All three maps take their
+landmark marks from those accepted sites. Atlas silhouettes retain a minimum
+size at planetary scale. The closer views clip the reduced wood geometry
+at the image boundary. Water pixels inside a tile and the position of the
+trunk relative to that tile have no bearing on whether the limb is painted.
+The artwork still uses reduced species shapes, and gameplay fits the full
+tree to its terrain.
+
+The app built and all 163 focused preview, tree, start-tile, wrapping and
+dimension tests passed. The new regressions cover the clockwise ring across
+a seam, a dry anchor with a submerged trunk edge, a distant atlas silhouette
+and matching wood pixels across adjacent wet detail tiles.
+
+On the same headless 128² replay, the centre tile arrived in 104 ms and
+frame CPU stayed below 0.53 ms at p95. Newly visible detail during the cold
+drag had a 1.02 s median and a 1.97 s worst case while the terrain backdrop
+kept moving. Atlas generation after world delivery took 2.86 s and published
+four valid landmarks from the nine placement candidates. Native presentation
+was unavailable in the verification environment.
 
 ## 10. Close out with full-menu and gameplay evidence
 

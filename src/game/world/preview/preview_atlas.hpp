@@ -40,6 +40,9 @@ struct Input {
     // same world's symbols.
     std::shared_ptr<const preview_symbols::Data> symbols;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
+    // Source data can finish across a size-only revision. It must still stop
+    // before the World/PreviewStage backing the builder is destroyed.
+    std::function<bool()> sourceCancelled;
 };
 
 struct Output {
@@ -47,6 +50,7 @@ struct Output {
     std::shared_ptr<const preview_symbols::Data> symbols;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<const preview_raster::Image> image;
+    std::vector<uint8_t> terrainRgba;
 };
 
 using Builder =
@@ -60,6 +64,7 @@ struct Result {
     std::shared_ptr<const preview_symbols::Data> symbols;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<const preview_raster::Image> image;
+    std::vector<uint8_t> terrainRgba;
 };
 
 enum class State { Idle, Working, Ready, Failed };

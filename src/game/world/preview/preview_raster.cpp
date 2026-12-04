@@ -656,20 +656,6 @@ void drawSwamp(Image& image, std::vector<uint8_t>& occupied, double x, double y,
                 radius * 0.45, crown, 0.9f);
 }
 
-bool landmarkBaseFits(const Image& image, double x, double y, double radius) {
-    const int x0 = std::max(0, int(std::floor(x - radius)));
-    const int x1 = std::min(image.width - 1, int(std::ceil(x + radius)));
-    const int y0 = std::max(0, int(std::floor(y - radius)));
-    const int y1 = std::min(image.height - 1, int(std::ceil(y + radius)));
-    // A crown rooted outside the frame may still reach into it. Only a base
-    // that has visible pixels can veto the draw by standing in water.
-    if (x1 < x0 || y1 < y0) return true;
-    for (int ry = y0; ry <= y1; ++ry)
-        for (int rx = x0; rx <= x1; ++rx)
-            if (image.wet[size_t(ry) * image.width + size_t(rx)]) return false;
-    return true;
-}
-
 Color landmarkWood(const PreviewCell& cell) {
     return snowyCrown(cell) ? mix({78, 58, 40, 255}, {196, 202, 198, 255}, .35f)
                             : Color{78, 56, 38, 255};
@@ -693,10 +679,6 @@ void drawLandmarkShapeOverhead(Image& image, std::vector<uint8_t>& occupied,
     if (x + reach < 0.0 || x - reach > image.width || y + reach < 0.0 ||
         y - reach > image.height)
         return;
-    if (!landmarkBaseFits(image, x, y,
-                          std::max(1.0, double(shape.trunkRadius) * scale)))
-        return;
-
     const Color wood = landmarkWood(cell);
     const Color woodShade = landmarkWoodShade(cell);
 
@@ -735,7 +717,6 @@ void drawLandmarkShapeAngled(Image& image, std::vector<uint8_t>& occupied,
     if (!(scale > 0.0) || !(shape.radius > 0.0f)) return;
     const double x = projection.screenX(mark.x);
     const double y = projection.screenZ(mark.z);
-    if (!landmarkBaseFits(image, x, y, std::max(1.0, scale))) return;
 
     // Keep a massive tree readable among ordinary forest symbols, but never
     // let one crown swallow a whole ocean. The shape itself is not normalized:
@@ -1493,23 +1474,24 @@ void drawLandmarkTrees(Image& image, const Request& request,
     const auto drawMark = [&](const preview_symbols::LandmarkTree& mark) {
         const double projectedRadius =
             double(mark.radius) * projection.tileScale();
-        if (projectedRadius < 2.5) return;
         const double radius = std::clamp(projectedRadius, 2.5, 42.0);
         const double x = projection.screenX(mark.x);
         const double y = projection.screenZ(mark.z);
         const PreviewCell cell = symbolCell(
             request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
-        // Never stamp a tree crown on a land ice sheet or frozen water.
-        if (cell.hasFeature(FeatureMask::ICE_SHEET) ||
-            cell.hasFeature(FeatureMask::GLACIER) ||
-            (cell.wet() && cell.temperatureC < 0.0f))
-            return;
         const auto& shapes = request.symbols->landmarkShapes;
         const preview_symbols::LandmarkShape* shape =
             mark.shape < shapes.size() && shapes[mark.shape].valid()
                 ? &shapes[mark.shape]
                 : nullptr;
+        // Published shapes have already passed the gameplay footing test.
+        // Screen-space water and tile edges only clip the projection.
+        if (!shape &&
+            (projectedRadius < 2.5 || cell.hasFeature(FeatureMask::ICE_SHEET) ||
+             cell.hasFeature(FeatureMask::GLACIER) ||
+             (cell.wet() && cell.temperatureC < 0.0f)))
+            return;
         if (shape && request.overheadSymbols) {
             drawLandmarkShapeOverhead(image, occupied, mark, *shape, projection,
                                       cell);
@@ -1526,10 +1508,11 @@ void drawLandmarkTrees(Image& image, const Request& request,
     const auto& index = request.symbols->landmarkIndex;
     if (request.spatialSymbols && index.valid()) {
         std::vector<uint32_t> marks;
-        index.query(request.x0 * double(WorldWrap::RegionSize),
-                    request.z0 * double(WorldWrap::RegionSize),
-                    request.x1 * double(WorldWrap::RegionSize),
-                    request.z1 * double(WorldWrap::RegionSize), marks);
+        const double margin = 2.0 / projection.tileScale();
+        index.query(request.x0 * WorldWrap::RegionSize - margin,
+                    request.z0 * WorldWrap::RegionSize - margin,
+                    request.x1 * WorldWrap::RegionSize + margin,
+                    request.z1 * WorldWrap::RegionSize + margin, marks);
         const double referenceX =
             0.5 * (request.x0 + request.x1) * double(WorldWrap::RegionSize);
         const double referenceZ =
@@ -3026,6 +3009,7 @@ Image rasterize(const Request& request) {
         }
     }
 
+    if (request.terrainRgba) *request.terrainRgba = image.rgba;
     if (request.drawSymbols) {
         anym::measure::ScopedPhase symbolPhase(
             "Preview raster/symbols",

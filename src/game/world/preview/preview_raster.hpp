@@ -121,6 +121,9 @@ struct Request {
     // within a row and returns the partially produced image, which the owner
     // drops. Null keeps the synchronous paths unchanged.
     std::function<bool()> cancelled;
+    // Optional fitted-atlas terrain pixels, captured before the artwork.
+    // The closer views can magnify this without magnifying the atlas stamps.
+    std::vector<uint8_t>* terrainRgba = nullptr;
 };
 
 struct Image {

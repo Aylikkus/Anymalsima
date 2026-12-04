@@ -1,0 +1,55 @@
+#pragma once
+
+#include "core/measurement.hpp"
+#include "world/preview/preview_atlas.hpp"
+#include "world/preview/preview_regional.hpp"
+#include "world/preview/preview_site.hpp"
+#include "world/preview/preview_surface.hpp"
+#include "world/preview/preview_trees.hpp"
+#include "world/world.hpp"
+
+namespace preview_build {
+
+// The regional and site workers each own their sampler. The streamer joins
+// before the widget releases the world those samplers read.
+struct RegionalInput {
+    IAssets* assets = nullptr;
+    std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
+    std::shared_ptr<SurfaceInputCache> surfaceInputs;
+    const World* world = nullptr;
+    std::shared_ptr<const PreviewStage> stage;
+    std::shared_ptr<const preview_symbols::Data> symbols;
+    uint32_t featureSeed = 0;
+    std::unique_ptr<preview_surface::Sampler> surface;
+    std::unique_ptr<preview_trees::Sampler> trees;
+};
+
+// Immutable inputs owned by the atlas worker for one generation. `world` and
+// the stage stay alive because the creation state keeps the preview world and
+// the atlas joins before either is replaced.
+struct AtlasInput {
+    const World* world = nullptr;
+    std::shared_ptr<const PreviewStage> stage;
+    IAssets* assets = nullptr;
+    uint32_t featureSeed = 0;
+    std::shared_ptr<anym::measure::Trace> trace;
+    // Only the atlas worker accesses these. Viewport size does not affect them.
+    std::shared_ptr<const preview_symbols::Data> symbols;
+    std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
+    std::unordered_map<uint8_t, preview_trees::Sprite> treeSprites;
+};
+
+bool buildRegionalBackdrop(const RegionalInput& input,
+                           const preview_regional::BuildRequest& build,
+                           preview_raster::Image& out);
+bool buildRegionalTile(RegionalInput& input,
+                       const preview_regional::BuildRequest& build,
+                       preview_raster::Image& out);
+bool buildSiteImage(RegionalInput& input,
+                    const preview_site::BuildRequest& build,
+                    preview_raster::Image& out);
+preview_atlas::Output buildAtlasFrame(AtlasInput& input,
+                                      const preview_atlas::Input& build,
+                                      const std::function<bool()>& cancelled);
+
+}  // namespace preview_build

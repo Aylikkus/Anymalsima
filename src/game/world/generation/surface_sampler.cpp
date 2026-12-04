@@ -506,26 +506,19 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     return result;
 }
 
-GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z) {
+GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
+                                                      PreviewSurface detail) {
     x = wrapX(x);
     z = wrapZ(z);
     const auto& terrain = samplerFor(x, z);
-    const auto ground = terrain.sample(x, z);
-    const auto water = terrain.water(x, z, ground.surface_y);
+    const double height = terrain.continuousGround(x, z);
+    const int surfaceY = int(std::floor(height));
+    const auto water = terrain.water(x, z, surfaceY);
     const auto volcano = terrain.volcanoAt(x, z);
-    SurfaceColumn substrate;
-    substrate.surfaceY = ground.surface_y;
-    substrate.soil = terrain.soil(x, z, ground, water);
     GeneratedSurfaceSample sample;
-    sample.height = float(terrain.continuousGround(x, z));
-    sample.material = material(input(x, z), substrate, x, ground.surface_y, z);
-    sample.cover = generatedCover(x, z, substrate.soil);
-    sample.coverType = substrate.soil.cover;
-    sample.lava = volcano.lavaTopY > ground.surface_y;
-    if (volcano.ventCenter && volcano.ventBlock && !sample.lava)
-        sample.material = assets.getMaterialAlbedoLayer(
-            assets.getStorage<Block>().get(volcano.ventBlock).material);
-    if (water.wet() && water.surfaceY > ground.surface_y) {
+    sample.height = float(height);
+    sample.lava = volcano.lavaTopY > surfaceY;
+    if (water.wet() && water.surfaceY > surfaceY) {
         sample.waterDepth = std::max(.01f, water.height() - sample.height);
         const bool sea = water.body == GeneratedHydrology::Sea;
         const int feature = terrain.featureIceDepth(x, z, sea);
@@ -535,6 +528,20 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z) {
                                     world, snow::polar::StartingDay, x, z)) > 0;
         sample.iceSheet = feature >= 16;
     }
+    // The regional palette uses climate, elevation and the water/lava
+    // silhouette. Site pixels also need the starting-day surface appearance.
+    if (detail == PreviewSurface::Geometry) return sample;
+
+    const auto ground = terrain.sample(x, z);
+    SurfaceColumn substrate;
+    substrate.surfaceY = surfaceY;
+    substrate.soil = terrain.soil(x, z, ground, water);
+    sample.material = material(input(x, z), substrate, x, surfaceY, z);
+    sample.cover = generatedCover(x, z, substrate.soil);
+    sample.coverType = substrate.soil.cover;
+    if (volcano.ventCenter && volcano.ventBlock && !sample.lava)
+        sample.material = assets.getMaterialAlbedoLayer(
+            assets.getStorage<Block>().get(volcano.ventBlock).material);
     const int day = snow::polar::seasonDay(snow::polar::StartingDay);
     if (!sample.lava && snow::polar::supported(world) &&
         polar.stock(x, z, day) > 0) {

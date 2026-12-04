@@ -130,6 +130,11 @@ int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
             std::lock_guard lock(mutex_);
             return quit_ || revision != revision_;
         };
+        input.sourceCancelled = [&] {
+            if (cancelled && cancelled()) return true;
+            std::lock_guard lock(mutex_);
+            return quit_ || generation_ != input.generation;
+        };
         if (builder) {
             try {
                 output = builder(input, stop);
@@ -203,6 +208,10 @@ void Streamer::workerLoop() {
             std::lock_guard lock(mutex_);
             return quit_ || revision != revision_;
         };
+        input.sourceCancelled = [&] {
+            std::lock_guard lock(mutex_);
+            return quit_ || generation_ != input.generation;
+        };
         if (builder) {
             anym::measure::ScopedPhase buildPhase(
                 "Preview atlas/worker build",
@@ -237,7 +246,8 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
                              Output output) {
     (void)revision;
     if (!output.success || !output.image || output.image->empty()) return false;
-    if (imageBytes(*output.image) > config_.maxPendingBytes) {
+    if (imageBytes(*output.image) + output.terrainRgba.capacity() >
+        config_.maxPendingBytes) {
         ++stats_.refused;
         return false;
     }
@@ -249,6 +259,7 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
     result->symbols = std::move(output.symbols);
     result->landmarks = std::move(output.landmarks);
     result->image = std::move(output.image);
+    result->terrainRgba = std::move(output.terrainRgba);
     result_ = std::move(result);
     hasFailure_ = false;
     ++stats_.completed;
@@ -279,7 +290,9 @@ Stats Streamer::stats() const {
     std::lock_guard lock(mutex_);
     Stats copy = stats_;
     copy.publishedBytes =
-        result_ && result_->image ? imageBytes(*result_->image) : 0;
+        result_ && result_->image
+            ? imageBytes(*result_->image) + result_->terrainRgba.capacity()
+            : 0;
     return copy;
 }
 

@@ -43,6 +43,7 @@ void Streamer::configure(const Config& config) {
     config_.logicalPixelsPerRegion =
         std::max(1, config_.logicalPixelsPerRegion);
     config_.prefetchRing = std::max(0, config_.prefetchRing);
+    config_.workers = std::clamp(config_.workers, 1u, 4u);
     stats_ = {};
 }
 
@@ -63,6 +64,7 @@ void Streamer::setSource(const Source& source) {
         ++sourceEpoch_;
         plan_ = {};
         visibleIds_.clear();
+        prefetchIds_.clear();
         cache_.clear();
         failed_.clear();
         cacheBytes_ = 0;
@@ -80,6 +82,7 @@ void Streamer::clear() {
     source_ = {};
     plan_ = {};
     visibleIds_.clear();
+    prefetchIds_.clear();
     cache_.clear();
     failed_.clear();
     cacheBytes_ = 0;
@@ -92,9 +95,10 @@ void Streamer::clear() {
 void Streamer::startWorker() {
     if (!config_.async) return;
     std::lock_guard lock(mutex_);
-    if (worker_.joinable() || !builder_) return;
+    if (!workers_.empty() || !builder_) return;
     quit_ = false;
-    worker_ = std::thread([this]() { workerLoop(); });
+    for (unsigned i = 0; i < config_.workers; ++i)
+        workers_.emplace_back([this, i]() { workerLoop(i); });
 }
 
 void Streamer::stopWorker() {
@@ -103,12 +107,14 @@ void Streamer::stopWorker() {
         quit_ = true;
     }
     wake_.notify_all();
-    if (worker_.joinable()) worker_.join();
+    for (auto& worker : workers_) worker.join();
+    workers_.clear();
     std::lock_guard lock(mutex_);
+    inFlight_.clear();
     quit_ = false;
 }
 
-void Streamer::workerLoop() {
+void Streamer::workerLoop(unsigned worker) {
     for (;;) {
         Placement placement;
         Builder builder;
@@ -119,6 +125,7 @@ void Streamer::workerLoop() {
             wake_.wait(lock, [this]() { return quit_ || hasWorkLocked(); });
             if (quit_) return;
             if (!nextBuildLocked(placement)) continue;
+            inFlight_.insert(placement.id);
             builder = builder_;
             epoch = sourceEpoch_;
             samplesPerRegion = config_.samplesPerRegion;
@@ -126,6 +133,7 @@ void Streamer::workerLoop() {
 
         preview_raster::Image image;
         bool built = false;
+        bool abandoned = false;
         if (builder) {
             anym::measure::ScopedPhase buildPhase(
                 placement.prefetch ? "Regional/prefetch tile build"
@@ -133,27 +141,31 @@ void Streamer::workerLoop() {
                 size_t(std::max(placement.pixelWidth, 0)) *
                     size_t(std::max(placement.pixelHeight, 0)));
             try {
+                const auto cancelled = [&, this] {
+                    std::lock_guard lock(mutex_);
+                    if (config_.clockwiseVisible &&
+                        !visibleIds_.contains(placement.id) &&
+                        !prefetchIds_.contains(placement.id))
+                        abandoned = true;
+                    return abandoned || quit_ || epoch != sourceEpoch_;
+                };
                 built = builder(BuildRequest{placement, samplesPerRegion,
-                                             [this, epoch] {
-                                                 std::lock_guard lock(mutex_);
-                                                 return quit_ ||
-                                                        epoch != sourceEpoch_;
-                                             }},
+                                             cancelled, worker},
                                 image);
             } catch (...) {
                 built = false;
             }
         }
-        if (!built || image.empty()) {
-            std::lock_guard lock(mutex_);
-            if (!quit_ && epoch == sourceEpoch_) failed_.insert(placement.id);
-            continue;
-        }
-
         {
             std::lock_guard lock(mutex_);
+            inFlight_.erase(placement.id);
             if (quit_ || epoch != sourceEpoch_) {
                 ++stats_.staleDrops;
+                continue;
+            }
+            if (abandoned) continue;
+            if (!built || image.empty()) {
+                failed_.insert(placement.id);
                 continue;
             }
             if (insertLocked(placement.id, std::move(image))) {
@@ -171,16 +183,16 @@ void Streamer::workerLoop() {
 bool Streamer::requestView(const View& view) {
     if (view.viewportWidth <= 0 || view.viewportHeight <= 0) return false;
 
-    const int scale =
-        std::max(1, int(std::lround(double(config_.logicalPixelsPerRegion) *
-                                    double(std::max(view.uiScale, 0.01f)))));
+    const double viewScale =
+        double(config_.logicalPixelsPerRegion) * std::max(view.uiScale, 0.01f);
+    const int scale = std::max(1, int(std::lround(viewScale)));
     std::lock_guard lock(mutex_);
     if (source_.regionsX <= 0 || source_.regionsZ <= 0) return false;
-    if (hasView_ && scale == plan_.scale &&
+    if (hasView_ && view.uiScale == lastView_.uiScale &&
         view.viewportWidth == lastView_.viewportWidth &&
         view.viewportHeight == lastView_.viewportHeight &&
-        std::abs(view.centerRegionX - lastView_.centerRegionX) < 0.01 &&
-        std::abs(view.centerRegionZ - lastView_.centerRegionZ) < 0.01)
+        view.centerRegionX == lastView_.centerRegionX &&
+        view.centerRegionZ == lastView_.centerRegionZ)
         return false;
 
     const double dx =
@@ -192,17 +204,28 @@ bool Streamer::requestView(const View& view) {
     failed_.clear();
 
     const int rpt = config_.regionsPerTile;
-    const double halfW = double(view.viewportWidth) / double(2 * scale);
-    const double halfH = double(view.viewportHeight) / double(2 * scale);
+    const double halfW = view.viewportWidth / (2 * viewScale);
+    const double halfH = view.viewportHeight / (2 * viewScale);
     const double left = view.centerRegionX - halfW;
     const double right = view.centerRegionX + halfW;
     const double top = view.centerRegionZ - halfH;
     const double bottom = view.centerRegionZ + halfH;
 
-    const int64_t firstX = int64_t(std::floor(left / rpt));
-    const int64_t lastX = int64_t(std::ceil(right / rpt)) - 1;
-    const int64_t firstZ = int64_t(std::floor(top / rpt));
-    const int64_t lastZ = int64_t(std::ceil(bottom / rpt)) - 1;
+    const auto tileAt = [rpt](double position, int regions, bool wrapped) {
+        if (!wrapped) return int64_t(std::floor(position / rpt));
+        const int64_t copies = int64_t(std::floor(position / regions));
+        const auto tiles = (int64_t(regions) + rpt - 1) / rpt;
+        const int64_t local =
+            int64_t(std::floor((position - copies * regions) / rpt));
+        return copies * tiles + std::clamp(local, int64_t(0), tiles - 1);
+    };
+    const int64_t firstX =
+        tileAt(left, source_.regionsX, source_.wrap.enabled());
+    const int64_t firstZ = tileAt(top, source_.regionsZ, source_.wrap.wrapsZ());
+    const int64_t lastX = tileAt(std::nextafter(right, left), source_.regionsX,
+                                 source_.wrap.enabled());
+    const int64_t lastZ = tileAt(std::nextafter(bottom, top), source_.regionsZ,
+                                 source_.wrap.wrapsZ());
 
     Plan plan;
     plan.scale = scale;
@@ -217,20 +240,51 @@ bool Streamer::requestView(const View& view) {
         }
     }
 
-    // Build the middle of the view first. Drawing order is irrelevant because
-    // the images tile the view without overlapping.
-    std::stable_sort(
-        plan.visible.begin(), plan.visible.end(),
-        [&](const Placement& a, const Placement& b) {
-            return squaredDistance(a.regionX, a.regionZ, view.centerRegionX,
-                                   view.centerRegionZ) <
-                   squaredDistance(b.regionX, b.regionZ, view.centerRegionX,
-                                   view.centerRegionZ);
-        });
+    // The backdrop and prefetch ring keep following the direction of travel.
+    const auto ahead = [&](const Placement& a, const Placement& b) {
+        const double ax = a.regionX + a.regionsW * .5;
+        const double az = a.regionZ + a.regionsH * .5;
+        const double bx = b.regionX + b.regionsW * .5;
+        const double bz = b.regionZ + b.regionsH * .5;
+        const double leadA = ax * dx + az * dz;
+        const double leadB = bx * dx + bz * dz;
+        if (leadA != leadB) return leadA > leadB;
+        return squaredDistance(ax, az, view.centerRegionX, view.centerRegionZ) <
+               squaredDistance(bx, bz, view.centerRegionX, view.centerRegionZ);
+    };
+    if (config_.clockwiseVisible) {
+        const int64_t centerX = tileAt(view.centerRegionX, source_.regionsX,
+                                       source_.wrap.enabled());
+        const int64_t centerZ =
+            tileAt(view.centerRegionZ, source_.regionsZ, source_.wrap.wrapsZ());
+        const auto order = [&](const Placement& placement) {
+            const int64_t x = placement.imageTileX - centerX;
+            const int64_t z = placement.imageTileZ - centerZ;
+            const int64_t ring = std::max(std::abs(x), std::abs(z));
+            // Walk the square perimeter clockwise, starting due north.
+            int64_t step = 0;
+            if (z == -ring && x >= 0)
+                step = x;
+            else if (x == ring)
+                step = 2 * ring + z;
+            else if (z == ring)
+                step = 4 * ring - x;
+            else if (x == -ring)
+                step = 6 * ring - z;
+            else
+                step = 8 * ring + x;
+            return std::pair{ring, step};
+        };
+        std::sort(
+            plan.visible.begin(), plan.visible.end(),
+            [&](const auto& a, const auto& b) { return order(a) < order(b); });
+    } else {
+        std::stable_sort(plan.visible.begin(), plan.visible.end(), ahead);
+    }
 
+    prefetchIds_.clear();
     const int ring = config_.prefetchRing;
     if (ring > 0) {
-        std::set<TileId> added;
         for (int64_t tz = firstZ - ring; tz <= lastZ + ring; ++tz) {
             for (int64_t tx = firstX - ring; tx <= lastX + ring; ++tx) {
                 if (tx >= firstX && tx <= lastX && tz >= firstZ && tz <= lastZ)
@@ -239,35 +293,16 @@ bool Streamer::requestView(const View& view) {
                 if (placement.regionsW <= 0 || placement.regionsH <= 0)
                     continue;
                 if (visibleIds_.count(placement.id) ||
-                    !added.insert(placement.id).second)
+                    !prefetchIds_.insert(placement.id).second)
                     continue;
                 plan.prefetch.push_back(placement);
             }
         }
-        const double directionLength = std::hypot(dx, dz);
-        std::stable_sort(
-            plan.prefetch.begin(), plan.prefetch.end(),
-            [&](const Placement& a, const Placement& b) {
-                const double ax =
-                    a.regionX + a.regionsW * 0.5 - view.centerRegionX;
-                const double az =
-                    a.regionZ + a.regionsH * 0.5 - view.centerRegionZ;
-                const double bx =
-                    b.regionX + b.regionsW * 0.5 - view.centerRegionX;
-                const double bz =
-                    b.regionZ + b.regionsH * 0.5 - view.centerRegionZ;
-                if (directionLength > 1e-6) {
-                    const double leadA = (ax * dx + az * dz) / directionLength;
-                    const double leadB = (bx * dx + bz * dz) / directionLength;
-                    if (std::abs(leadA - leadB) > 1e-9) return leadA > leadB;
-                }
-                return ax * ax + az * az < bx * bx + bz * bz;
-            });
+        std::stable_sort(plan.prefetch.begin(), plan.prefetch.end(), ahead);
     }
 
     plan_ = std::move(plan);
     planStartNanos_ = anym::measure::nowNanos();
-    ++planRevision_;
     wake_.notify_all();
     return true;
 }
@@ -324,14 +359,16 @@ Placement Streamer::placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
 
 bool Streamer::nextBuildLocked(Placement& placement) const {
     for (const auto& entry : plan_.visible) {
-        if (failed_.count(entry.id)) continue;
+        if (failed_.contains(entry.id) || inFlight_.contains(entry.id))
+            continue;
         if (cache_.find(entry.id) == cache_.end()) {
             placement = entry;
             return true;
         }
     }
     for (const auto& entry : plan_.prefetch) {
-        if (failed_.count(entry.id)) continue;
+        if (failed_.contains(entry.id) || inFlight_.contains(entry.id))
+            continue;
         if (cache_.find(entry.id) == cache_.end()) {
             placement = entry;
             return true;
@@ -343,13 +380,8 @@ bool Streamer::nextBuildLocked(Placement& placement) const {
 bool Streamer::hasWorkLocked() const {
     if (!builder_ || source_.regionsX <= 0 || source_.regionsZ <= 0)
         return false;
-    for (const auto& entry : plan_.visible)
-        if (!failed_.count(entry.id) && cache_.find(entry.id) == cache_.end())
-            return true;
-    for (const auto& entry : plan_.prefetch)
-        if (!failed_.count(entry.id) && cache_.find(entry.id) == cache_.end())
-            return true;
-    return false;
+    Placement placement;
+    return nextBuildLocked(placement);
 }
 
 int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
@@ -433,7 +465,8 @@ bool Streamer::insertLocked(const TileId& id, preview_raster::Image&& image) {
 
 void Streamer::evictLocked() {
     const size_t budget = config_.maxCacheBytes;
-    while (cacheBytes_ > budget && !cache_.empty()) {
+    while (!cache_.empty() &&
+           (cacheBytes_ > budget || cache_.size() > config_.maxCacheEntries)) {
         auto victim = cache_.end();
         for (auto it = cache_.begin(); it != cache_.end(); ++it) {
             if (visibleIds_.count(it->first)) continue;
@@ -449,10 +482,9 @@ void Streamer::evictLocked() {
             }
         }
         if (victim == cache_.end()) break;
-        // A prefetched tile that does not fit the byte budget is not rebuilt
-        // for this view revision; it becomes useful only when a pan makes it
-        // visible, which clears the skip set.
-        if (!visibleIds_.count(victim->first)) failed_.insert(victim->first);
+        // Retry evicted tiles on a new plan, avoiding a rebuild loop if
+        // the current viewport alone exceeds the byte budget.
+        failed_.insert(victim->first);
         cacheBytes_ -= victim->second.bytes;
         cache_.erase(victim);
         ++stats_.evictions;
@@ -474,6 +506,11 @@ std::shared_ptr<const preview_raster::Image> Streamer::tile(const TileId& id,
 bool Streamer::hasTile(const TileId& id) const {
     std::lock_guard lock(mutex_);
     return cache_.find(id) != cache_.end();
+}
+
+bool Streamer::unavailable(const TileId& id) const {
+    std::lock_guard lock(mutex_);
+    return failed_.contains(id);
 }
 
 Stats Streamer::stats() const {

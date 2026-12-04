@@ -13,8 +13,9 @@ struct WorldEntry {
     std::optional<int> startSurface;
 };
 
-WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
-                             const WorldMeta& meta);
+WorldEntry prepareWorldEntry(
+    const World& world, const IAssets& assets, const WorldMeta& meta,
+    const std::vector<TreeLandmark>* landmarks = nullptr);
 
 // The horizontal camera position for a fresh world. It shares the pinned
 // column with prepareWorldEntry and the region focus: the selected tile, or a

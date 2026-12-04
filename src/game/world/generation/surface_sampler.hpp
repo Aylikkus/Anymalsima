@@ -156,7 +156,9 @@ class SurfaceSampler {
     }
     // Surface after edits: the ground height, its block's material and water.
     SurfaceColumn column(int x, int z);
-    GeneratedSurfaceSample initialSurface(int x, int z);
+    enum class PreviewSurface { Geometry, Full };
+    GeneratedSurfaceSample initialSurface(
+        int x, int z, PreviewSurface detail = PreviewSurface::Full);
     bool fineSurfaceIntersects(int x, int z, int size);
     std::pair<uint16_t, uint16_t> surfaceMaterials(int x, int z);
     // Generated strata at height y. Edits keep the original layers, so a dug

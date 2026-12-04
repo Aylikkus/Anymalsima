@@ -1,9 +1,14 @@
 #include "world/preview/preview_trees.hpp"
 
 #include <algorithm>
+#include <atomic>
 #include <cmath>
+#include <future>
 #include <limits>
+#include <optional>
+#include <thread>
 #include <unordered_map>
+#include <utility>
 
 #include "core/measurement.hpp"
 #include "world/generation/surface_sampler.hpp"
@@ -70,7 +75,23 @@ std::vector<preview_symbols::LandmarkCrown> mergeLandmarkCrowns(
 // Keep the real limbs and foliage masses, but at map scale. The trunk and
 // major limbs survive; twigs and the youngest shed foliage do not. Neighbouring
 // crown clumps merge into the compact masses stored for the atlas silhouette.
-preview_symbols::LandmarkShape makeLandmarkShape(const TreeSkeleton& skeleton) {
+preview_symbols::LandmarkShape makeLandmarkShape(const TreeSkeleton& skeleton,
+                                                 int rotation) {
+    // The generated quarter turns only rotate positions. Reduce the shared
+    // variant directly, preserving the rotated crown grid without copying
+    // the full skeleton or generating the same geometry a second time.
+    const auto turn = [rotation](TreeVec v) {
+        switch (rotation) {
+            case 1:
+                return TreeVec{v.z, v.y, -v.x};
+            case 2:
+                return TreeVec{-v.x, v.y, -v.z};
+            case 3:
+                return TreeVec{-v.z, v.y, v.x};
+            default:
+                return v;
+        }
+    };
     preview_symbols::LandmarkShape shape;
     shape.height = skeleton.height;
     shape.trunkRadius = skeleton.trunkRadius;
@@ -83,9 +104,9 @@ preview_symbols::LandmarkShape makeLandmarkShape(const TreeSkeleton& skeleton) {
             continue;
         const float weight = std::max(segment.r0, segment.r1);
         if (weight < minimumLimb) continue;
-        shape.limbs.push_back({segment.a.x, segment.a.y, segment.a.z,
-                               segment.b.x, segment.b.y, segment.b.z,
-                               segment.r0, segment.r1});
+        const auto a = turn(segment.a), b = turn(segment.b);
+        shape.limbs.push_back(
+            {a.x, a.y, a.z, b.x, b.y, b.z, segment.r0, segment.r1});
     }
     if (shape.limbs.size() > MaxLandmarkLimbs) {
         std::nth_element(shape.limbs.begin(),
@@ -102,8 +123,8 @@ preview_symbols::LandmarkShape makeLandmarkShape(const TreeSkeleton& skeleton) {
         if (site.pruned || !std::isinf(site.death)) continue;
         const float radius = site.size * 0.5f;
         if (radius < minimumCrown) continue;
-        detailedCrowns.push_back(
-            {site.position.x, site.position.y, site.position.z, radius});
+        const auto position = turn(site.position);
+        detailedCrowns.push_back({position.x, position.y, position.z, radius});
     }
     if (detailedCrowns.size() > MaxLandmarkCrowns) {
         std::nth_element(
@@ -227,6 +248,26 @@ Sprite bake(const FloraMesh& mesh, const IAssets& assets) {
     return sprite;
 }
 
+std::vector<TreeLandmark> drawableLandmarks(
+    const TreeSpeciesTable& table, const World& world, const IAssets& assets,
+    std::span<const TreeLandmark> sites,
+    const std::function<bool()>& cancelled) {
+    std::vector<TreeLandmark> result;
+    SurfaceInputCache inputs(96);
+    for (const auto& site : sites) {
+        if (cancelled && cancelled()) return {};
+        const auto* rule = table.find(site.species);
+        if (!rule) continue;
+        const Vec2u region{unsigned(site.x / WorldWrap::RegionSize),
+                           unsigned(site.z / WorldWrap::RegionSize)};
+        const auto terrain = inputs.neighborhood(world, region, assets);
+        const TerrainSampler sampler(terrain);
+        if (treeLandmarkBase(*rule, site, terrain, sampler))
+            result.push_back(site);
+    }
+    return result;
+}
+
 void buildLandmarkSymbols(const TreeSpeciesTable& table,
                           const std::vector<TreeLandmark>& sites,
                           preview_symbols::Data& data,
@@ -234,7 +275,7 @@ void buildLandmarkSymbols(const TreeSpeciesTable& table,
     data.landmarkTrees.clear();
     data.landmarkShapes.clear();
     std::unordered_map<uint32_t, uint32_t> shapeIndex;
-    shapeIndex.reserve(sites.size());
+    data.landmarkTrees.reserve(sites.size());
     for (const TreeLandmark& site : sites) {
         if (cancelled && cancelled()) return;
         const TreeSpeciesRule* rule = table.find(site.species);
@@ -249,9 +290,9 @@ void buildLandmarkSymbols(const TreeSpeciesTable& table,
             shape = found->second;
         } else {
             if (const TreeSkeletonPtr skeleton =
-                    table.variant(site.species, variant, rotation)) {
+                    table.variant(site.species, variant, 0)) {
                 preview_symbols::LandmarkShape reduced =
-                    makeLandmarkShape(*skeleton);
+                    makeLandmarkShape(*skeleton, rotation);
                 if (reduced.valid()) {
                     shape = uint32_t(data.landmarkShapes.size());
                     data.landmarkShapes.push_back(std::move(reduced));
@@ -296,11 +337,18 @@ void buildLandmarkSymbols(const TreeSpeciesTable& table,
 Sampler::Sampler(const World& world, const IAssets& assets,
                  std::shared_ptr<const std::vector<TreeLandmark>> landmarks,
                  std::shared_ptr<SurfaceInputCache> terrain)
+    : Sampler(world, assets, std::move(landmarks), std::move(terrain),
+              std::make_shared<const TreeSpeciesTable>(assets)) {}
+
+Sampler::Sampler(const World& world, const IAssets& assets,
+                 std::shared_ptr<const std::vector<TreeLandmark>> landmarks,
+                 std::shared_ptr<SurfaceInputCache> terrain,
+                 std::shared_ptr<const TreeSpeciesTable> rules)
     : world(world),
       assets(assets),
       landmarks(std::move(landmarks)),
       terrain(std::move(terrain)),
-      table(std::make_shared<const TreeSpeciesTable>(assets)) {}
+      table(std::move(rules)) {}
 
 const Sprite* Sampler::sprite(uint8_t species) {
     auto [it, added] = sprites.try_emplace(species);
@@ -314,6 +362,13 @@ const Sprite* Sampler::sprite(uint8_t species) {
                               assets);
     }
     return it->second.visible ? &it->second : nullptr;
+}
+
+std::unordered_map<uint8_t, Sprite> Sampler::bakeAtlasSprites(
+    std::span<const preview_symbols::TreeMark> marks) {
+    anym::measure::ScopedPhase phase("Preview atlas/bake tree sprites");
+    for (const auto& mark : marks) sprite(mark.species);
+    return std::exchange(sprites, {});
 }
 
 const std::vector<preview_symbols::TreeMark>& Sampler::region(int x, int z) {
@@ -388,8 +443,10 @@ std::vector<preview_symbols::TreeMark> Sampler::view(
 
 std::vector<preview_symbols::TreeMark> Sampler::atlas(
     const std::function<bool()>& cancelled) {
+    anym::measure::ScopedPhase phase("Preview atlas/ordinary tree placement");
     std::vector<preview_symbols::TreeMark> result;
     if (table->empty()) return result;
+    std::vector<Vec2u> patches;
     const int stride = std::max(4, std::max(world.width, world.height) / 13);
     for (int z = 0; z < world.height; z += stride) {
         for (int x = 0; x < world.width; x += stride) {
@@ -416,10 +473,38 @@ std::vector<preview_symbols::TreeMark> Sampler::atlas(
                     }
                 }
             if (!best) continue;
-            const auto& marks = region(int(best->coord.x), int(best->coord.y));
-            if (!marks.empty()) result.push_back(marks.front());
+            patches.push_back(best->coord);
         }
     }
+    if (patches.empty()) return result;
+
+    std::vector<std::optional<preview_symbols::TreeMark>> marks(patches.size());
+    std::atomic_size_t next = 0;
+    auto sample = [&](Sampler& sampler) {
+        while (!cancelled || !cancelled()) {
+            const size_t i = next.fetch_add(1, std::memory_order_relaxed);
+            if (i >= patches.size()) return;
+            const auto coord = patches[i];
+            const auto& placed = sampler.region(int(coord.x), int(coord.y));
+            if (!placed.empty()) marks[i] = placed.front();
+        }
+    };
+    // One bounded region job per lane. Inputs and variants are shared;
+    // terrain scratch and the small region cache are local to each lane.
+    const unsigned helpers =
+        std::min({3u, unsigned(patches.size() - 1),
+                  std::max(1u, std::thread::hardware_concurrency()) - 1});
+    std::vector<std::future<void>> jobs;
+    for (unsigned i = 0; i < helpers; ++i)
+        jobs.push_back(std::async(std::launch::async, [&] {
+            Sampler sampler(world, assets, landmarks, terrain, table);
+            sample(sampler);
+        }));
+    sample(*this);
+    for (auto& job : jobs) job.get();
+    if (cancelled && cancelled()) return {};
+    for (const auto& mark : marks)
+        if (mark) result.push_back(*mark);
     return result;
 }
 

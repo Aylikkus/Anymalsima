@@ -262,6 +262,7 @@ TEST(preview_atlas_publishes_latest_and_reuses_symbols) {
             input.symbols ? input.symbols : std::make_shared<Data>();
         output.image = std::make_shared<preview_raster::Image>(
             solidImage(input.pixelWidth, input.pixelHeight, 90));
+        output.terrainRgba = output.image->rgba;
         return output;
     });
 
@@ -290,6 +291,8 @@ TEST(preview_atlas_publishes_latest_and_reuses_symbols) {
     CHECK(result != nullptr);
     CHECK(result->generation == 2);
     CHECK(result->width == 64);
+    CHECK(result->terrainRgba == result->image->rgba);
+
     CHECK(serial == result->serial);
 }
 
@@ -347,6 +350,7 @@ TEST(preview_atlas_cancels_slow_worker_and_drops_late_frames) {
     atlas.configure(Config{true, 8u << 20});
     std::atomic<bool> firstStarted{false};
     std::atomic<bool> firstCancelled{false};
+    std::atomic<bool> sourceCancelledOnResize{true};
     std::atomic<int> calls{0};
     atlas.setBuilder(
         [&](const Input& input, const std::function<bool()>& cancelled) {
@@ -356,6 +360,7 @@ TEST(preview_atlas_cancels_slow_worker_and_drops_late_frames) {
                 while (!cancelled()) {
                     std::this_thread::sleep_for(std::chrono::milliseconds(1));
                 }
+                sourceCancelledOnResize = input.sourceCancelled();
                 firstCancelled = true;
                 Output failed;
                 failed.success = false;
@@ -387,6 +392,7 @@ TEST(preview_atlas_cancels_slow_worker_and_drops_late_frames) {
     CHECK(result->width == 128);
     CHECK(result->height == 96);
     CHECK(firstCancelled.load());
+    CHECK(!sourceCancelledOnResize.load());
     CHECK(atlas.stats().staleDrops >= 1);
 
     // Back/regeneration joins the worker before releasing its inputs.

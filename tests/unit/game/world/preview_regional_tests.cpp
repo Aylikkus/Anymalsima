@@ -1,15 +1,19 @@
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <cstddef>
 #include <cstdint>
 #include <memory>
+#include <mutex>
 #include <string>
 #include <unordered_set>
 #include <vector>
 
 #include "test.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/preview/preview_build.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
 #include "world/preview/preview_symbols.hpp"
@@ -677,4 +681,127 @@ TEST(preview_regional_blurs_biome_boundaries) {
     // A hard region seam would leave only a pixel or two of interpolation;
     // the blur spreads the forest/sand transition over a visible band.
     CHECK(blended > pixels * 8);
+}
+
+TEST(preview_regional_partial_tiles_cover_repeated_world_seams) {
+    Streamer streamer;
+    configure(streamer, 8, 24);
+    streamer.setSource({19, 21, WorldWrap::fromRegions(19, 21), 1});
+
+    CHECK(streamer.requestView({38.5, -20.5, 480, 480, 1.f}));
+    CHECK(planCovers(streamer.plan(), 28.5, 48.5, -30.5, -10.5));
+    CHECK(streamer.requestView({-37.5, 42.5, 480, 480, 1.f}));
+    CHECK(planCovers(streamer.plan(), -47.5, -27.5, 32.5, 52.5));
+}
+
+TEST(preview_regional_workers_claim_distinct_visible_tiles) {
+    using namespace std::chrono_literals;
+    std::mutex mutex;
+    std::condition_variable wake;
+    std::vector<TileId> started;
+    bool release = false;
+    Streamer streamer;
+    Config config;
+    config.workers = 2;
+    config.prefetchRing = 0;
+    streamer.configure(config);
+    streamer.setBuilder([&](const auto& build, Image& image) {
+        {
+            std::unique_lock lock(mutex);
+            started.push_back(build.placement.id);
+            wake.notify_all();
+            if (!wake.wait_for(lock, 2s, [&] { return release; })) return false;
+        }
+        image.width = image.height = 1;
+        image.rgba = {0, 0, 0, 255};
+        return true;
+    });
+    streamer.setSource({32, 32, WorldWrap::fromRegions(32, 32), 1});
+
+    // Two copies of the same canonical tile are visible across the seam.
+    streamer.requestView({4, 4, 33 * 24, 8 * 24, 1.f});
+    bool distinct = false;
+    {
+        std::unique_lock lock(mutex);
+        const bool ready =
+            wake.wait_for(lock, 2s, [&] { return started.size() >= 2; });
+        distinct = ready && started[0] != started[1];
+        release = true;
+    }
+    wake.notify_all();
+    CHECK(distinct);
+}
+
+TEST(preview_regional_backdrop_gutters_match_at_wrapped_seam) {
+    auto stage = std::make_shared<PreviewStage>();
+    stage->width = 16;
+    stage->height = 8;
+    for (int z = 0; z < stage->height; ++z)
+        for (int x = 0; x < stage->width; ++x)
+            stage->cells.push_back(x < 4 ? waterCell()
+                                         : landCell(.55f + .01f * x));
+
+    preview_build::RegionalInput input;
+    input.stage = stage;
+    const auto build = [&](int regionX) {
+        preview_regional::BuildRequest request;
+        request.placement.id.scale = 8;
+        request.placement.regionX = regionX;
+        request.placement.regionsW = request.placement.regionsH = 8;
+        request.placement.pixelWidth = request.placement.pixelHeight = 64;
+        Image image;
+        CHECK(preview_build::buildRegionalBackdrop(input, request, image));
+        EQUAL(image.width, 66, "backdrop gutters");
+        return image;
+    };
+    const auto left = build(8);
+    const auto right = build(16);
+    const auto wrapped = build(0);
+    CHECK(right.rgba == wrapped.rgba);
+    for (int row = 1; row <= 64; ++row) {
+        const auto a = left.rgba.begin() + (row * left.width + 64) * 4;
+        const auto b = right.rgba.begin() + row * right.width * 4;
+        CHECK(std::equal(a, a + 8, b));
+    }
+}
+
+TEST(preview_regional_detail_spirals_clockwise_from_view_center) {
+    Streamer streamer;
+    Config config;
+    config.async = false;
+    config.logicalPixelsPerRegion = 8;
+    config.regionsPerTile = 2;
+    config.clockwiseVisible = true;
+    streamer.configure(config);
+    streamer.setBuilder(builderFor(makeFixture(32, 32)));
+    streamer.setSource({32, 32, WorldWrap::fromRegions(32, 32), 1});
+
+    const auto checkOrder = [&](int x, int z) {
+        const auto& visible = streamer.plan().visible;
+        const std::array<std::pair<int, int>, 9> ring = {{{0, 0},
+                                                          {0, -1},
+                                                          {1, -1},
+                                                          {1, 0},
+                                                          {1, 1},
+                                                          {0, 1},
+                                                          {-1, 1},
+                                                          {-1, 0},
+                                                          {-1, -1}}};
+        CHECK(visible.size() >= ring.size());
+        for (size_t i = 0; i < ring.size(); ++i) {
+            EQUAL(visible[i].imageTileX, x + ring[i].first, "clockwise X");
+            EQUAL(visible[i].imageTileZ, z + ring[i].second, "clockwise Z");
+        }
+    };
+    CHECK(streamer.requestView({1, 1, 56, 56, 1.f}));
+    checkOrder(0, 0);
+    const auto initial = streamer.plan().visible.front().id;
+    CHECK(streamer.pump(1) == 1);
+    CHECK(streamer.hasTile(initial));
+
+    CHECK(streamer.requestView({5, 1, 56, 56, 1.f}));
+    checkOrder(2, 0);
+    CHECK(streamer.hasTile(initial));
+    CHECK(streamer.pump(1) == 1);
+    CHECK(streamer.hasTile(streamer.plan().visible.front().id));
 }

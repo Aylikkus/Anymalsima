@@ -27,7 +27,9 @@ struct Source {
 class Sampler {
    public:
     explicit Sampler(const World& world, const IAssets& assets,
-                     std::shared_ptr<SurfaceInputCache> inputs);
+                     std::shared_ptr<SurfaceInputCache> inputs,
+                     SurfaceSampler::PreviewSurface detail =
+                         SurfaceSampler::PreviewSurface::Full);
     Source source();
 
    private:
@@ -37,6 +39,7 @@ class Sampler {
     const World& world;
     const IAssets& assets;
     std::shared_ptr<SurfaceInputCache> inputs;
+    const SurfaceSampler::PreviewSurface detail;
     std::unique_ptr<SurfaceSampler> sampler;
     std::unordered_map<uint64_t, GeneratedSurfaceSample> samples;
     size_t recentProbes = 0;

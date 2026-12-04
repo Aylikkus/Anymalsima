@@ -20,6 +20,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_atlas.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_build.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/surface_sampler.cpp
@@ -484,8 +485,12 @@ foreach(case preview_transform_fit_roundtrip
              preview_landmark_footprints_show_wood_not_leaves_and_seam_copies
              preview_wetlands_and_ice_draw_readable_marks
              preview_regional_tiles_cover_the_view_across_both_seams
+             preview_regional_partial_tiles_cover_repeated_world_seams
+             preview_regional_workers_claim_distinct_visible_tiles
+             preview_regional_backdrop_gutters_match_at_wrapped_seam
              preview_regional_cache_reuses_by_source_scale_and_bounds_bytes
              preview_regional_visible_precedes_prefetch_and_reversal_reorders
+             preview_regional_detail_spirals_clockwise_from_view_center
              preview_regional_samples_interpolate_a_continuous_coast
              preview_regional_narrow_rivers_stay_readable
              preview_regional_overhead_marks_center_on_terrain
@@ -709,7 +714,8 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_skeleton_cache tree_region_sets tree_column_wraps_seam
              tree_chunks_order_independent tree_chunks_air_and_tops
              tree_saved_chunks_not_edits tree_flora_avoids_trunks
-             tree_landmarks tree_rotation_exact tree_foliage_meshes
+             tree_landmarks tree_landmark_preview_requires_a_dry_footing
+             tree_rotation_exact tree_foliage_meshes
              trees_codec_roundtrip tree_cuts_incremental tree_repeated_branch_cuts
              tree_cut_delta_local tree_cut_angled_branch tree_cut_slanted_slit
              tree_cut_relights_below
@@ -880,6 +886,8 @@ add_executable(preview_pan_baseline EXCLUDE_FROM_ALL
 target_link_libraries(preview_pan_baseline PRIVATE world_logic_cpu)
 target_include_directories(preview_pan_baseline PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(preview_pan_baseline PRIVATE
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 
 foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
              wrap_chunks_tiles_ray_editor wrap_sunlight_crosses_seam

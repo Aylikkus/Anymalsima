@@ -34,6 +34,7 @@ class WorldPreview : public BaseWidget {
     std::optional<const Region*> getSelectedRegion();
     // The canonical terrain tile under the site pin, when one is placed.
     std::optional<Vec2u> getSelectedTile() const;
+    std::shared_ptr<const std::vector<TreeLandmark>> preparedLandmarks() const;
 
     void setWorld(const World* w);
     // Associates player-interaction marks (atlas, first drill-down) with the
@@ -76,7 +77,13 @@ class WorldPreview : public BaseWidget {
     void drawRegional(RenderTarget& target, const UIContext& context);
     void ensureRegionalBase(const UIContext& context);
     void releaseRegionalTextures();
-    void buildRegionalTextures(const UIContext& context);
+    void buildRegionalTextures();
+    void drawAtlasBackdrop(RenderTarget& target,
+                           const PreviewTransform& transform);
+    void drawRegionalTiles(RenderTarget& target,
+                           const PreviewTransform& transform);
+    bool drewRegionalTile = false;
+    uint64_t panInputNanos = 0;
     void resetSite();
     void ensureSite(const UIContext& context);
     void drawSite(RenderTarget& target, const UIContext& context);
@@ -90,6 +97,7 @@ class WorldPreview : public BaseWidget {
     // The overview is a cached CPU raster uploaded to one reusable texture.
     // The atlas worker owns the pixels; this widget only polls and uploads.
     bgfx::TextureHandle rasterTexture = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle rasterTerrainTexture = BGFX_INVALID_HANDLE;
     Vec2u rasterTextureSize{};
     uint64_t rasterSourceId = 0;
     uint64_t atlasUploadedSerial = 0;
@@ -109,23 +117,14 @@ class WorldPreview : public BaseWidget {
     preview_regional::Streamer regional;
     uint64_t regionalBuilderSource = ~uint64_t(0);
     uint64_t regionalBuilderSymbols = ~uint64_t(0);
-    std::unordered_map<preview_regional::TileId, RegionalTexture,
-                       preview_regional::TileIdHash>
-        regionalTextures;
-    std::vector<bgfx::TextureHandle> regionalTextureGarbage;
-    bgfx::TextureHandle regionalBaseTexture = BGFX_INVALID_HANDLE;
-    Vec2u regionalBaseTextureSize{};
-    preview_raster::Image regionalBaseImage;
-    uint64_t regionalBaseSource = ~uint64_t(0);
-    int regionalBaseScale = 0;
-    int regionalBaseWidth = 0;
-    int regionalBaseHeight = 0;
-    double regionalBaseCenterX = 0.0;
-    double regionalBaseCenterZ = 0.0;
-    double regionalBaseX0 = 0.0;
-    double regionalBaseZ0 = 0.0;
-    double regionalBaseX1 = 0.0;
-    double regionalBaseZ1 = 0.0;
+    using RegionalTextures =
+        std::unordered_map<preview_regional::TileId, RegionalTexture,
+                           preview_regional::TileIdHash>;
+    RegionalTextures regionalTextures;
+    preview_regional::Streamer regionalBackdrop;
+    RegionalTextures backdropTextures;
+    uint64_t regionalBackdropSource = ~uint64_t(0);
+    uint64_t rasterTextureSource = ~uint64_t(0);
 
     // The fixed site neighborhood rebuilds a coarse-to-fine raster in place.
     preview_site::Streamer site;
@@ -134,6 +133,9 @@ class WorldPreview : public BaseWidget {
     bgfx::TextureHandle siteTexture = BGFX_INVALID_HANDLE;
     Vec2u siteTextureSize{};
     uint64_t siteTextureSerial = 0;
+    double siteTextureCenterX = 0.0;
+    double siteTextureCenterZ = 0.0;
+    int siteTextureFootprint = 0;
 
     const Region* hoveredRegion = nullptr;
     Vec2 hoverPoint{};

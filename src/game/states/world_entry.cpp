@@ -6,11 +6,16 @@
 #include "world/generation/terrain_sampler.hpp"
 
 WorldEntry prepareWorldEntry(const World& world, const IAssets& assets,
-                             const WorldMeta& meta) {
+                             const WorldMeta& meta,
+                             const std::vector<TreeLandmark>* landmarks) {
     WorldEntry result;
-    const TreeSpeciesTable species(assets);
-    result.landmarks =
-        placeTreeLandmarks(species, world, treeGenerationSeed(world));
+    if (landmarks) {
+        result.landmarks = *landmarks;
+    } else {
+        const TreeSpeciesTable species(assets);
+        result.landmarks =
+            placeTreeLandmarks(species, world, treeGenerationSeed(world));
+    }
     result.ice = std::make_unique<surface_ice::Regional>(world);
     result.ice->update(meta.worldDays);
     if (!meta.camera) {

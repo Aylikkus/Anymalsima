@@ -18,10 +18,10 @@
 // The regional view keeps one logical scale (24 pixels per region by default)
 // and draws square world units, so wide and tall panels resolve the same area
 // per pixel. The visible area is cut into canonical tiles: each tile owns an
-// immutable image that is built from the same 4 x 4 terrain samples per region
-// and composited at display resolution. A tile is cached by generation, its
-// canonical tile coordinates and its pixel scale, so panning across a seam or
-// returning after a full period reuses the same image.
+// immutable image on the same world-aligned sample grid as its neighbours. A
+// tile is cached by generation, its canonical tile coordinates and its pixel
+// scale, so panning across a seam or returning after a full period reuses the
+// same image.
 //
 // Visible tiles are requested before the prefetch ring and the ring is ordered
 // towards the direction of travel. The cache is byte-bounded and stale work for
@@ -75,6 +75,9 @@ struct Config {
     // Async workers are used by the menu. Headless tests set this false and
     // call pump() to run the same plan on the calling thread.
     bool async = true;
+    unsigned workers = 1;
+    bool clockwiseVisible = false;
+    size_t maxCacheEntries = 1024;
 };
 
 struct Source {
@@ -117,6 +120,7 @@ struct BuildRequest {
     Placement placement;
     int samplesPerRegion = 4;
     std::function<bool()> cancelled;
+    unsigned worker = 0;
 };
 
 struct Stats {
@@ -157,7 +161,7 @@ class Streamer {
     void clear();
 
     // Recomputes the visible rectangle and prefetch ring. Returns true when the
-    // plan changed; repeat calls with the same quantized view are free.
+    // plan changed; repeat calls with the same view are free.
     bool requestView(const View& view);
 
     // Runs the plan synchronously on the calling thread. Intended for tests and
@@ -168,6 +172,8 @@ class Streamer {
     std::shared_ptr<const preview_raster::Image> tile(
         const TileId& id, uint64_t* serial = nullptr);
     bool hasTile(const TileId& id) const;
+    // Used by ordered presentation to skip a tile that failed in this plan.
+    bool unavailable(const TileId& id) const;
 
     const Plan& plan() const { return plan_; }
     Stats stats() const;
@@ -183,7 +189,7 @@ class Streamer {
 
     void startWorker();
     void stopWorker();
-    void workerLoop();
+    void workerLoop(unsigned worker);
     bool nextBuildLocked(Placement& placement) const;
     bool hasWorkLocked() const;
     Placement placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
@@ -193,7 +199,8 @@ class Streamer {
 
     mutable std::mutex mutex_;
     std::condition_variable wake_;
-    std::thread worker_;
+    std::vector<std::thread> workers_;
+    std::set<TileId> inFlight_;
     bool quit_ = false;
 
     Config config_{};
@@ -201,10 +208,10 @@ class Streamer {
     Source source_{};
     Plan plan_{};
     std::set<TileId> visibleIds_;
+    std::set<TileId> prefetchIds_;
 
     View lastView_{};
     bool hasView_ = false;
-    uint64_t planRevision_ = 0;
     uint64_t planStartNanos_ = 0;
     uint64_t sourceEpoch_ = 0;
 

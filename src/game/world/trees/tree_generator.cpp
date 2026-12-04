@@ -114,16 +114,17 @@ TreeSkeletonPtr TreeSpeciesTable::variant(uint8_t species, int variant,
     });
 }
 
-std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
-                                             const World& world,
-                                             uint32_t seed) {
+std::vector<TreeLandmark> placeTreeLandmarks(
+    const TreeSpeciesTable& table, const World& world, uint32_t seed,
+    const std::function<bool()>& cancelled) {
     std::vector<TreeLandmark> sites;
     if (world.regions.empty()) return sites;
     const double regionArea = double(RegionTiles) * RegionTiles / Area;
     for (const auto& r : table.species()) {
         if (!r.landmark) continue;
         const uint32_t s = seed ^ r.seed;
-        for (int rz = 0; rz < world.height; ++rz)
+        for (int rz = 0; rz < world.height; ++rz) {
+            if (cancelled && cancelled()) return {};
             for (int rx = 0; rx < world.width; ++rx) {
                 const Region& region =
                     world.regions[size_t(rz) * world.width + rx];
@@ -131,17 +132,17 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
                         WorldMeta::DepressionTerrainVersion &&
                     region.land == LandType::DEPRESSION)
                     continue;
-                const double density = r.site.density.sample(
-                    SoilGenerator::unit(rx, rz, s ^ 0x31u));
-                if (SoilGenerator::unit(rx, rz, s ^ 0x32u) >=
-                    density * regionArea)
-                    continue;
                 if (!world.hydrology && region.land_height_m < SEA_LEVEL_Y)
                     continue;
                 if (!r.site.vegetation.empty() &&
                     std::find(r.site.vegetation.begin(),
                               r.site.vegetation.end(),
                               region.vegetation) == r.site.vegetation.end())
+                    continue;
+                const double density = r.site.density.sample(
+                    SoilGenerator::unit(rx, rz, s ^ 0x31u));
+                if (SoilGenerator::unit(rx, rz, s ^ 0x32u) >=
+                    density * regionArea)
                     continue;
                 if (std::none_of(r.site.climate.begin(), r.site.climate.end(),
                                  [&](const SoilPlacement& rule) {
@@ -167,6 +168,7 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
                     SoilGenerator::unit(rx, rz, s ^ 0x36u));
                 sites.push_back(site);
             }
+        }
     }
     // Spacing between landmarks: a global, greedy pass in hash order.
     std::sort(sites.begin(), sites.end(), [](const auto& a, const auto& b) {
@@ -186,7 +188,9 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
     };
     std::unordered_map<uint64_t, std::vector<size_t>> buckets;
     std::vector<TreeLandmark> kept;
+    size_t processed = 0;
     for (const auto& site : sites) {
+        if ((++processed & 255u) == 0 && cancelled && cancelled()) return {};
         const int cx = std::min(columns - 1, int(site.x / columnWidth));
         const int cz = int(site.z / cellSize);
         bool crowded = false;
@@ -216,6 +220,37 @@ std::vector<TreeLandmark> placeTreeLandmarks(const TreeSpeciesTable& table,
         kept.push_back(site);
     }
     return kept;
+}
+
+std::optional<int> treeLandmarkBase(const TreeSpeciesRule& rule,
+                                    const TreeLandmark& site,
+                                    const TerrainNeighborhood& terrain,
+                                    const TerrainSampler& sampler) {
+    const double base = rule.species.size.trunk_radius_m.max *
+                        (1 + rule.species.form_params.root_flare);
+    const int depth = terrain.height * RegionTiles;
+    int anchorY = INT_MAX;
+    for (int ring = 0; ring <= 4; ++ring) {
+        const double radius = base * ring / 4;
+        const int steps = ring ? 8 * ring : 1;
+        for (int i = 0; i < steps; ++i) {
+            const double angle = 6.283185307179586 * i / steps;
+            const auto x = WorldWrap::mod(
+                int64_t(std::floor(site.x + .5 + std::cos(angle) * radius)),
+                terrain.periodX());
+            const auto z =
+                int64_t(std::floor(site.z + .5 + std::sin(angle) * radius));
+            if (x < 0 || z < 0 || (depth > 0 && z >= depth)) continue;
+            try {
+                const int ground = sampler.tileSurface(x, z);
+                if (sampler.water(x, z, ground).wet()) return std::nullopt;
+                anchorY = std::min(anchorY, ground);
+            } catch (const std::out_of_range&) {
+                // A probe outside the captured neighbourhood has no footing.
+            }
+        }
+    }
+    return anchorY == INT_MAX ? std::nullopt : std::optional(anchorY);
 }
 
 namespace {
@@ -508,37 +543,15 @@ TreeSet RegionGenerator::run() {
             // Billboards only need the exclusion: landmarks are drawn as
             // distant structures.
             if (in.lightweight || !owned(x, double(site.z))) continue;
-            // A landmark stands on the lowest ground under its whole flared
-            // base (up to ~100 m across), so no buttress floats; on a slope
-            // the upper side is buried like roots. Never dropped for uneven
-            // ground.
-            const double base = r->species.size.trunk_radius_m.max *
-                                (1 + r->species.form_params.root_flare);
-            bool any = false;
-            bool submerged = false;
-            int anchorY = INT_MAX;
-            for (int ring = 0; ring <= 4; ++ring) {
-                const double radius = base * ring / 4;
-                const int steps = ring ? 8 * ring : 1;
-                for (int i = 0; i < steps; ++i) {
-                    const double a = 6.283185307179586 * i / steps;
-                    const auto& e =
-                        env(int64_t(std::floor(x + 0.5 + std::cos(a) * radius)),
-                            int64_t(std::floor(site.z + 0.5 +
-                                               std::sin(a) * radius)));
-                    if (!e.valid) continue;
-                    any = true;
-                    submerged |= e.site.submerged;
-                    anchorY = std::min(anchorY, e.surfaceY);
-                }
-            }
-            if (!any || submerged) continue;
+            const auto anchorY =
+                treeLandmarkBase(*r, site, *in.terrain, sampler);
+            if (!anchorY) continue;
             const uint64_t key = (uint64_t(0xFF) << 56) |
                                  (uint64_t(site.x) & 0xFFFFFFF) << 28 |
                                  (uint64_t(site.z) & 0xFFFFFFF);
             if (removed(key)) continue;
             out.push_back(
-                build(*r, int64_t(x), anchorY, site.z, site.hash, key));
+                build(*r, int64_t(x), *anchorY, site.z, site.hash, key));
         }
     // Ordinary trees anchored here; rivals within spacing are evaluated
     // around the region (a local rule, so every region decides the same).

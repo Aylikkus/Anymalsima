@@ -211,7 +211,7 @@ class Lattice {
         : request(request), step(step) {}
     bool build();
     void boundFineCache();
-    Cell at(double x, double z);
+    Cell at(double x, double z, bool slopes = true);
     Paint pixel(const Cell& cell, float pixelSize, float contour, uint8_t& wet,
                 uint8_t& family);
 
@@ -362,11 +362,14 @@ Node& Lattice::slopeNode(int x, int z) {
     return n;
 }
 
-Cell Lattice::at(double x, double z) {
+Cell Lattice::at(double x, double z, bool slopes) {
     const double gx = (x - .5) / step, gz = (z - .5) / step;
     const int ix = int(std::floor(gx)), iz = int(std::floor(gz));
-    return {{&slopeNode(ix, iz), &slopeNode(ix + 1, iz), &slopeNode(ix, iz + 1),
-             &slopeNode(ix + 1, iz + 1)},
+    const auto sample = [this, slopes](int xx, int zz) {
+        return slopes ? &slopeNode(xx, zz) : &node(xx, zz);
+    };
+    return {{sample(ix, iz), sample(ix + 1, iz), sample(ix, iz + 1),
+             sample(ix + 1, iz + 1)},
             float(gx - ix),
             float(gz - iz)};
 }
@@ -462,9 +465,9 @@ Paint regionalPixel(const preview_raster::Request& request,
         int count = 0;
         for (double oz : {-.3, 0., .3})
             for (double ox : {-.3, 0., .3})
-                refined = blendShape(refined,
-                                     shapeAt(fine.at(x + ox * dx, z + oz * dz)),
-                                     1.f / ++count);
+                refined = blendShape(
+                    refined, shapeAt(fine.at(x + ox * dx, z + oz * dz, false)),
+                    1.f / ++count);
         shape = blendShape(shape, refined, fade(.02f, .5f, detail));
     }
     const auto ice = blend({137, 179, 194}, {204, 222, 226}, shape.sheet);
@@ -494,8 +497,9 @@ Paint regionalPixel(const preview_raster::Request& request,
 }  // namespace
 
 Sampler::Sampler(const World& world, const IAssets& assets,
-                 std::shared_ptr<SurfaceInputCache> inputs)
-    : world(world), assets(assets), inputs(std::move(inputs)) {}
+                 std::shared_ptr<SurfaceInputCache> inputs,
+                 SurfaceSampler::PreviewSurface detail)
+    : world(world), assets(assets), inputs(std::move(inputs)), detail(detail) {}
 
 SurfaceSampler& Sampler::terrain() {
     // Recycle internal per-region shape memoization as a worker explores.
@@ -516,7 +520,8 @@ GeneratedSurfaceSample Sampler::column(int x, int z) {
         return it->second;
     if (samples.size() >= (320u << 10)) samples.clear();
     ++recentProbes;
-    return samples.emplace(id, surface.initialSurface(x, z)).first->second;
+    return samples.emplace(id, surface.initialSurface(x, z, detail))
+        .first->second;
 }
 
 Source Sampler::source() {

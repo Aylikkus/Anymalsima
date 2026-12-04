@@ -1,0 +1,350 @@
+#include "world/preview/preview_build.hpp"
+
+#include <algorithm>
+#include <bit>
+#include <cmath>
+
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/trees/tree_generator.hpp"
+
+namespace preview_build {
+
+static void configureCellSource(preview_raster::Request& request,
+                                const RegionalInput& input) {
+    if (input.stage) {
+        const PreviewStage* source = input.stage.get();
+        const int mapW = source->width;
+        const int mapH = source->height;
+        const bool wrapsZ = source->wrapZ;
+        request.cellAt = [source, mapW, mapH, wrapsZ](int x, int z) {
+            const int cx = int(WorldWrap::mod(x, mapW));
+            const int cz = wrapsZ ? int(WorldWrap::mod(z, mapH))
+                                  : std::clamp(z, 0, mapH - 1);
+            return source->cellAt(cx, cz);
+        };
+        return;
+    }
+    if (!input.world) return;
+    const World* source = input.world;
+    const bool publishedWater =
+        source->previewWater.size() == source->regions.size();
+    request.cellAt = [source, publishedWater](int x, int z) {
+        PreviewCell cell;
+        const Region& region =
+            source->regions[size_t(z) * size_t(source->width) + size_t(x)];
+        cell.height = region.height;
+        cell.humidity = region.humidity;
+        cell.temperatureC = region.temperature_c;
+        cell.landHeightSeaM = region.land_height_sea_m;
+        cell.landHeightM = region.land_height_m;
+        cell.features = uint32_t(region.features);
+        cell.biome = int8_t(region.biome);
+        cell.land = int8_t(region.land);
+        cell.vegetation = int8_t(region.vegetation);
+        cell.riverFlow = int8_t(region.river.flow);
+        cell.riverStrength = region.river.strength;
+        const bool wet =
+            publishedWater
+                ? source->previewWater[size_t(z) * size_t(source->width) +
+                                       size_t(x)] != 0
+                : region.land == LandType::DEEP_WATER ||
+                      region.land == LandType::WATER ||
+                      region.land == LandType::SHORE;
+        if (wet) cell.flags |= PreviewCell::Wet;
+        return cell;
+    };
+}
+
+bool buildRegionalBackdrop(const RegionalInput& input,
+                           const preview_regional::BuildRequest& build,
+                           preview_raster::Image& out) {
+    if (!input.stage && !input.world) return false;
+    const auto& tile = build.placement;
+    const double padding = 1.0 / tile.id.scale;
+    preview_raster::Request request;
+    request.regionsX = input.stage ? input.stage->width : input.world->width;
+    request.regionsZ = input.stage ? input.stage->height : input.world->height;
+    request.wrap = input.stage ? input.stage->wrap() : input.world->wrap();
+    request.x0 = tile.regionX - padding;
+    request.z0 = tile.regionZ - padding;
+    request.x1 = tile.regionX + tile.regionsW + padding;
+    request.z1 = tile.regionZ + tile.regionsH + padding;
+    request.pixelWidth = tile.pixelWidth + 2;
+    request.pixelHeight = tile.pixelHeight + 2;
+    request.outline = false;
+    request.drawSymbols = false;
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.regionalView = true;
+    request.cancelled = build.cancelled;
+    configureCellSource(request, input);
+    out = preview_raster::rasterize(request);
+    return !out.empty();
+}
+
+static bool rasterizeDetail(RegionalInput& input,
+                            preview_raster::Request& request, bool site,
+                            preview_raster::Image& out) {
+    configureCellSource(request, input);
+    if (!request.cellAt) return false;
+    // Construct the samplers on the worker. Each worker retains the overlapping
+    // surface probes and tree marks it already sampled on neighbouring tiles.
+    if (input.assets && !input.surface) {
+        input.surface = std::make_unique<preview_surface::Sampler>(
+            *input.world, *input.assets, input.surfaceInputs,
+            site ? SurfaceSampler::PreviewSurface::Full
+                 : SurfaceSampler::PreviewSurface::Geometry);
+        if (input.symbols)
+            input.trees = std::make_unique<preview_trees::Sampler>(
+                *input.world, *input.assets, input.landmarks,
+                input.surfaceInputs);
+    }
+    const auto surface =
+        input.surface ? input.surface->source() : preview_surface::Source{};
+    if (input.surface) request.surface = &surface;
+    std::vector<preview_symbols::TreeMark> trees;
+    if (input.trees) {
+        constexpr double size = WorldWrap::RegionSize;
+        trees = input.trees->view(request.x0 * size, request.z0 * size,
+                                  request.x1 * size, request.z1 * size, site,
+                                  request.cancelled);
+        request.trees = trees;
+        request.treeSprite = [&](uint8_t species) {
+            return input.trees->sprite(species);
+        };
+    }
+    out = preview_raster::rasterize(request);
+    return !out.empty();
+}
+
+bool buildRegionalTile(RegionalInput& input,
+                       const preview_regional::BuildRequest& build,
+                       preview_raster::Image& out) {
+    const preview_regional::Placement& placement = build.placement;
+    if (placement.regionsW <= 0 || placement.regionsH <= 0 ||
+        placement.pixelWidth <= 0 || placement.pixelHeight <= 0)
+        return false;
+
+    preview_raster::Request request;
+    if (input.stage) {
+        request.regionsX = input.stage->width;
+        request.regionsZ = input.stage->height;
+        request.wrap = input.stage->wrap();
+    } else if (input.world) {
+        request.regionsX = input.world->width;
+        request.regionsZ = input.world->height;
+        request.wrap = input.world->wrap();
+    } else {
+        return false;
+    }
+    if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
+
+    request.x0 = placement.regionX;
+    request.z0 = placement.regionZ;
+    request.x1 = placement.regionX + double(placement.regionsW);
+    request.z1 = placement.regionZ + double(placement.regionsH);
+    request.pixelWidth = placement.pixelWidth;
+    request.pixelHeight = placement.pixelHeight;
+    request.samplesPerRegion = std::clamp(placement.id.scale, 8, 64);
+    request.regionalView = true;
+    request.cancelled = build.cancelled;
+    request.maxRefinedPixels = 0;
+    request.outline = true;
+    request.drawSymbols = true;
+    request.overheadSymbols = true;
+    request.minimumRiverPixels = 1.25;
+    request.featureSeed = input.featureSeed;
+    request.symbols = input.symbols.get();
+    request.spatialSymbols = true;
+    return rasterizeDetail(input, request, false, out);
+}
+
+bool buildSiteImage(RegionalInput& input,
+                    const preview_site::BuildRequest& build,
+                    preview_raster::Image& out) {
+    if (build.pixelWidth <= 0 || build.pixelHeight <= 0 ||
+        !(build.x1 > build.x0) || !(build.z1 > build.z0))
+        return false;
+
+    preview_raster::Request request;
+    if (input.stage) {
+        request.regionsX = input.stage->width;
+        request.regionsZ = input.stage->height;
+        request.wrap = input.stage->wrap();
+    } else if (input.world) {
+        request.regionsX = input.world->width;
+        request.regionsZ = input.world->height;
+        request.wrap = input.world->wrap();
+    } else {
+        return false;
+    }
+    if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
+
+    request.x0 = build.x0;
+    request.z0 = build.z0;
+    request.x1 = build.x1;
+    request.z1 = build.z1;
+    request.pixelWidth = build.pixelWidth;
+    request.pixelHeight = build.pixelHeight;
+    request.samplesPerRegion =
+        int(std::bit_ceil(unsigned(build.samplesPerRegion)));
+    request.cancelled = build.cancelled;
+    request.maxRefinedPixels = 0;
+    request.outline = true;
+    request.drawSymbols = true;
+    request.overheadSymbols = true;
+    request.individualTrees = true;
+    request.minimumRiverPixels = 1.25;
+    request.featureSeed = input.featureSeed;
+    request.symbols = input.symbols.get();
+    request.spatialSymbols = true;
+    return rasterizeDetail(input, request, true, out);
+}
+
+preview_atlas::Output buildAtlasFrame(AtlasInput& input,
+                                      const preview_atlas::Input& build,
+                                      const std::function<bool()>& cancelled) {
+    preview_atlas::Output output;
+    if (!input.stage && !input.world) return output;
+
+    const int regionsX = input.stage ? input.stage->width : input.world->width;
+    const int regionsZ =
+        input.stage ? input.stage->height : input.world->height;
+    if (regionsX <= 0 || regionsZ <= 0) return output;
+
+    preview_raster::Request request;
+    request.regionsX = regionsX;
+    request.regionsZ = regionsZ;
+    request.wrap = input.stage ? input.stage->wrap() : input.world->wrap();
+    request.x0 = 0.0;
+    request.z0 = 0.0;
+    request.x1 = double(regionsX);
+    request.z1 = double(regionsZ);
+    request.pixelWidth = build.pixelWidth;
+    request.pixelHeight = build.pixelHeight;
+    const preview_raster::AtlasDetail detail =
+        preview_raster::atlasDetail(regionsX, regionsZ, build.pixelWidth,
+                                    build.pixelHeight, input.stage != nullptr);
+    request.illustratedAtlas = true;
+    request.smoothSurface = detail.smoothSurface;
+    request.refineBoundaries = detail.refineBoundaries;
+    request.maxRefinedPixels = detail.maxRefinedPixels;
+    request.refineSamplesPerAxis = 3;
+    request.drawSymbols = true;
+    request.featureSeed = input.featureSeed;
+    request.cancelled = cancelled;
+    if (input.world) request.terrainRgba = &output.terrainRgba;
+
+    RegionalInput cellSource;
+    cellSource.world = input.world;
+    cellSource.stage = input.stage;
+
+    if (input.world && input.assets) {
+        anym::measure::ScopedPhase atlasPhase(
+            "Preview atlas/build", size_t(std::max(build.pixelWidth, 0)) *
+                                       size_t(std::max(build.pixelHeight, 0)));
+        if (!input.symbols) {
+            const auto& stop =
+                build.sourceCancelled ? build.sourceCancelled : cancelled;
+            anym::measure::ScopedPhase symbolsPhase(
+                "Preview atlas/world symbols");
+            auto data = std::make_shared<preview_symbols::Data>();
+            auto landmarks = std::make_shared<std::vector<TreeLandmark>>();
+
+            {
+                const TreeSpeciesTable table(*input.assets);
+                if (!table.empty()) {
+                    anym::measure::ScopedPhase landmarkPhase(
+                        "Preview atlas/landmark placement");
+                    *landmarks = placeTreeLandmarks(
+                        table, *input.world, treeGenerationSeed(*input.world),
+                        stop);
+                    anym::measure::count("preview landmark trees",
+                                         landmarks->size());
+                }
+                if (stop()) return output;
+                anym::measure::ScopedPhase shapePhase(
+                    "Preview atlas/landmark silhouettes");
+                const auto drawable = preview_trees::drawableLandmarks(
+                    table, *input.world, *input.assets, *landmarks, stop);
+                preview_trees::buildLandmarkSymbols(table, drawable, *data,
+                                                    stop);
+            }
+            if (stop()) return output;
+            preview_trees::Sampler trees(
+                *input.world, *input.assets, landmarks,
+                std::make_shared<SurfaceInputCache>(96));
+            data->trees = trees.atlas(stop);
+            if (stop()) return output;
+
+            if (input.world->hydrology) {
+                anym::measure::ScopedPhase stitchPhase(
+                    "Preview atlas/river stitching");
+                preview_symbols::StitchStats stitch;
+                const GeneratedHydrology* hydrology =
+                    input.world->hydrology.get();
+                const preview_symbols::RiverSegmentSource source =
+                    [hydrology](const preview_symbols::RiverSegmentSink& sink) {
+                        hydrology->forEachPreviewRiverSegment(
+                            [&](const auto& span) {
+                                sink({span.fromX, span.fromZ, span.toX,
+                                      span.toZ, span.radius0, span.radius1,
+                                      span.reach});
+                            });
+                    };
+                data->rivers = preview_symbols::stitchRiverPathsFrom(
+                    source, input.world->wrap(), &stitch, stop);
+                anym::measure::count("preview river spans", stitch.spans);
+                anym::measure::count("preview river paths",
+                                     data->rivers.size());
+                if (stop()) return output;
+            }
+            {
+                anym::measure::ScopedPhase indexPhase(
+                    "Preview atlas/symbol index");
+                data->buildSpatialIndex(input.world->wrap(), stop);
+            }
+            anym::measure::noteScalar(
+                "preview symbol index bytes",
+                double(data->riverIndex.bytes() + data->landmarkIndex.bytes()));
+            if (stop()) return output;
+            input.treeSprites = trees.bakeAtlasSprites(data->trees);
+            input.symbols = std::move(data);
+            input.landmarks = std::move(landmarks);
+            anym::measure::count("preview symbol sets built");
+        }
+        if (cancelled()) return output;
+        output.symbols = input.symbols;
+        output.landmarks = input.landmarks;
+        request.symbols = output.symbols.get();
+        request.trees = output.symbols->trees;
+        request.treeSprite =
+            [&](uint8_t species) -> const preview_trees::Sprite* {
+            const auto it = input.treeSprites.find(species);
+            return it != input.treeSprites.end() && it->second.visible
+                       ? &it->second
+                       : nullptr;
+        };
+    }
+    configureCellSource(request, cellSource);
+    if (input.world && input.world->hydrology && detail.refineBoundaries) {
+        request.tileAt = [world = input.world](int64_t x, int64_t z) {
+            return preview_raster::atlasTileSample(*world, int(x), int(z));
+        };
+    }
+    if (!request.cellAt) return output;
+
+    anym::measure::ScopedPhase rasterPhase(
+        "Preview atlas/rasterize",
+        size_t(build.pixelWidth) * size_t(build.pixelHeight));
+    auto image = std::make_shared<preview_raster::Image>(
+        preview_raster::rasterize(request));
+    if (cancelled() || image->empty()) return output;
+    if (input.trace)
+        input.trace->mark(input.stage ? "stage atlas raster finished"
+                                      : "final atlas raster finished");
+    output.image = std::move(image);
+    output.success = true;
+    return output;
+}
+}  // namespace preview_build

@@ -430,8 +430,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             meta.worldDays = save_catalog::NewWorldStartDay;
             entering = std::async(
                 std::launch::async,
-                [source = world, assets = this->context.assets, meta]() {
-                    auto entry = prepareWorldEntry(*source, *assets, meta);
+                [source = world, assets = this->context.assets, meta,
+                 landmarks = preview->preparedLandmarks()]() {
+                    auto entry = prepareWorldEntry(*source, *assets, meta,
+                                                   landmarks.get());
                     auto slot = save_catalog::create(*source, meta.startRegion,
                                                      meta.startTile);
                     return PreparedWorld{std::move(slot), std::move(entry)};

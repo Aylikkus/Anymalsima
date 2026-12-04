@@ -13,6 +13,7 @@
 #include "world/editing/world_editor.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
+#include "world/preview/preview_trees.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -1164,6 +1165,67 @@ TEST(tree_landmarks) {
         const double dx = t->anchor.x - landmark->anchor.x;
         const double dz = t->anchor.z - landmark->anchor.z;
         CHECK(std::sqrt(dx * dx + dz * dz) > landmark->discRadius);
+    }
+}
+
+TEST(tree_landmark_preview_requires_a_dry_footing) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const TreeSpeciesTable table(assets);
+    const auto& rules = table.species();
+    const auto elder = std::find_if(
+        rules.begin(), rules.end(),
+        [](const auto& r) { return r.species.name == "trees.elder"; });
+    CHECK(elder != rules.end());
+
+    auto world = forestWorld(8, 8);
+    for (auto& region : world.regions) {
+        if (region.coord.x >= 4) continue;
+        region.land_height_m = SEA_LEVEL_Y - 30;
+        region.land = LandType::WATER;
+    }
+
+    // Locate a dry anchor close enough to the shore for the elder's flared
+    // trunk to reach water. An anchor-only check would publish this candidate.
+    std::optional<TreeLandmark> shore;
+    const int z = 4 * WorldWrap::RegionSize + 64;
+    for (int rx : {3, 4}) {
+        const auto terrain =
+            TerrainNeighborhood::capture(world, {unsigned(rx), 4}, assets);
+        const TerrainSampler sampler(terrain);
+        for (int x = rx * WorldWrap::RegionSize;
+             x < (rx + 1) * WorldWrap::RegionSize; ++x) {
+            const TreeLandmark site{elder->id, x, z, 0x12u, 1800};
+            if (!sampler.water(x, z, sampler.tileSurface(x, z)).wet() &&
+                !treeLandmarkBase(*elder, site, terrain, sampler)) {
+                shore = site;
+                break;
+            }
+        }
+        if (shore) break;
+    }
+    CHECK(shore.has_value());
+    const TreeLandmark dry{elder->id, 6 * WorldWrap::RegionSize + 64, z, 0x34u,
+                           1800};
+    const std::vector sites{*shore, dry};
+
+    const auto placed =
+        preview_trees::drawableLandmarks(table, world, assets, sites, {});
+    EQUAL(placed.size(), size_t(1), "only the dry footing publishes a mark");
+    EQUAL(placed.front().hash, dry.hash, "preview uses the dry anchor");
+    for (const auto& site : sites) {
+        const Vec2u region{unsigned(site.x / WorldWrap::RegionSize), 4};
+        const auto terrain =
+            TerrainNeighborhood::capture(world, region, assets);
+        const auto trees =
+            generateRegionTrees({&table, &terrain, region, 5, &sites});
+        const auto exists =
+            std::any_of(trees.begin(), trees.end(), [&](const auto& tree) {
+                return tree->species == site.species &&
+                       tree->anchor.x == site.x && tree->anchor.z == site.z;
+            });
+        EQUAL(exists, site.hash == dry.hash,
+              "gameplay agrees with the preview");
     }
 }
 

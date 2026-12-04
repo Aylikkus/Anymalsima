@@ -122,13 +122,16 @@ class PreviewNavigation {
                 area_.y + (area_.height - side) * 0.5f, side, side};
     }
 
+    PreviewTransform worldTransform() const {
+        return PreviewTransform::fitWorld(area_, WorldMarginLogical * uiScale_,
+                                          double(regionsX_), double(regionsZ_));
+    }
+
     // Mesh drawing and regional hover use region columns.
     PreviewTransform regionTransform() const {
         switch (view_) {
             case PreviewView::World:
-                return PreviewTransform::fitWorld(
-                    area_, WorldMarginLogical * uiScale_, double(regionsX_),
-                    double(regionsZ_));
+                return worldTransform();
             case PreviewView::Regional:
                 return PreviewTransform::centered(
                     area_, regionalCenterX_, regionalCenterZ_,

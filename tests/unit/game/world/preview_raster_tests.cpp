@@ -813,6 +813,36 @@ TEST(preview_landmark_footprints_show_wood_not_leaves_and_seam_copies) {
                      centerY + 20, grass, 3);
     CHECK(silhouette.changed > 120);
 
+    // The gameplay-approved tree crosses a wet mask and a detail tile
+    // boundary. The tiled branches must match the single full render.
+    auto wetRequest = request;
+    wetRequest.cellAt = [](int, int) { return waterCell(.3f); };
+    data.buildSpatialIndex(wetRequest.wrap);
+    wetRequest.spatialSymbols = true;
+    const auto wetWhole = preview_raster::rasterize(wetRequest);
+    CHECK(pixelColor(wetWhole, centerX - 8, centerY + 5).r >
+          pixelColor(wetWhole, centerX - 8, centerY + 5).b);
+    for (int column = 0; column < 2; ++column) {
+        auto tile = wetRequest;
+        tile.x0 = column * 2;
+        tile.x1 = tile.x0 + 2;
+        tile.pixelWidth = pixels / 2;
+        const auto image = preview_raster::rasterize(tile);
+        for (int row = centerY - 10; row <= centerY + 10; ++row) {
+            const auto a = image.rgba.begin() + row * image.width * 4;
+            const auto b = wetWhole.rgba.begin() +
+                           (row * pixels + column * image.width) * 4;
+            CHECK(std::equal(a, a + image.width * 4, b));
+        }
+    }
+
+    // A distant atlas still draws the minimum-size silhouette.
+    auto distant = atlas;
+    distant.pixelWidth = distant.pixelHeight = 48;
+    const auto small = preview_raster::rasterize(distant);
+    distant.drawSymbols = false;
+    CHECK(small.rgba != preview_raster::rasterize(distant).rgba);
+
     // A landmark rooted at the left seam also appears at the right edge.
     data.landmarkTrees[0].x = 0.5;
     data.landmarkTrees[0].z = 2.0 * WorldWrap::RegionSize;
@@ -1047,8 +1077,14 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     request.drawSymbols = true;
     request.featureSeed = seed;
     request.outline = false;
+    std::vector<uint8_t> terrainRgba;
+    request.terrainRgba = &terrainRgba;
     const Image image = preview_raster::rasterize(request);
     CHECK(!image.empty());
+    request.drawSymbols = false;
+    request.terrainRgba = nullptr;
+    CHECK(terrainRgba == preview_raster::rasterize(request).rgba);
+    CHECK(terrainRgba != image.rgba);
 
     landforms::VolcanoOwner owner;
     CHECK(landforms::volcanoOwnerForCell(volcanoX, volcanoZ, 420, seed, owner));
@@ -1310,6 +1346,16 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
                     const auto& ground =
                         columns.columns[dz * Chunk::SIZE_X + dx];
                     const auto sample = source.column(x, z);
+                    const auto geometry = surface.initialSurface(
+                        x, z, SurfaceSampler::PreviewSurface::Geometry);
+                    EQUAL(geometry.height, sample.height, "regional height");
+                    EQUAL(geometry.waterDepth, sample.waterDepth,
+                          "regional water depth");
+                    EQUAL(geometry.ice, sample.ice, "regional ice");
+                    EQUAL(geometry.iceSheet, sample.iceSheet,
+                          "regional ice sheet");
+                    EQUAL(geometry.lava, sample.lava, "regional lava");
+
                     EQUAL(int(std::floor(sample.height)), ground.surface_y,
                           "exterior height matches the generated column");
                     EQUAL(sample.waterDepth > 0, ground.generatedWet,
