@@ -70,6 +70,128 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
     onSelectionChanged.emit();
 }
 
+void WorldPreview::beginGeneration(uint64_t generation) {
+    endGeneration();
+    previewGeneration = generation;
+    setInteractive(false);
+}
+
+void WorldPreview::showHydrology() {
+    if (previewGeneration) hydrology = true;
+}
+
+void WorldPreview::setRiverClips(
+    std::shared_ptr<const preview_river_clip::Inputs> clips) {
+    if (!clips || clips->generation != previewGeneration || clips->stopped())
+        return;
+    showHydrology();
+    riverBaker.start(std::move(clips));
+}
+
+void WorldPreview::endGeneration() {
+    previewGeneration = 0;
+    hydrology = false;
+    retireRiverClips();
+}
+
+void WorldPreview::retireRiverClips() {
+    anym::measure::ScopedPhase phase("River clips/stop and join");
+    riverBaker.stop();
+    riverReady.reset();
+    riverPlaying.reset();
+    riverPlayback = {};
+    riverPresentedAt.reset();
+    overviewAt.reset();
+    if (bgfx::isValid(riverTexture)) bgfx::destroy(riverTexture);
+    riverTexture = BGFX_INVALID_HANDLE;
+    riverTextureSize = {};
+}
+
+bool WorldPreview::drawRiverClip(RenderTarget& target) {
+    if (!hydrology || computedRect.width <= 0.f || computedRect.height <= 0.f)
+        return false;
+    using namespace preview_river_clip;
+    using namespace std::chrono_literals;
+    const auto now = Clock::now();
+    if (!riverReady && (riverReady = riverBaker.take())) {
+        anym::measure::noteScalar(
+            "river clip CPU frame bytes",
+            double(riverReady->byteSize() +
+                   (riverPlaying ? riverPlaying->byteSize() : 0)));
+    }
+    if (riverPlaying && !riverBaker.active()) {
+        retireRiverClips();
+        return false;
+    }
+    const bool next = riverPlayback.next(now, riverReady.has_value());
+    if (next) {
+        if (runTrace && riverPresentedAt) {
+            runTrace->note(
+                "river clip hold (ms)",
+                std::max(0., std::chrono::duration<double, std::milli>(
+                                 now - *riverPresentedAt - FrameDuration)
+                                 .count()));
+        } else if (runTrace && overviewAt) {
+            runTrace->note(
+                "river clip overview grace (ms)",
+                std::chrono::duration<double, std::milli>(now - *overviewAt)
+                    .count());
+        }
+        riverPlaying = std::move(riverReady);
+        riverReady.reset();
+    }
+    if (!riverPlaying) return false;
+
+    const auto& clip = *riverPlaying;
+    const Vec2u size{uint32_t(clip.width), uint32_t(clip.height)};
+    if (!bgfx::isValid(riverTexture)) {
+        riverTexture =
+            bgfx::createTexture2D(uint16_t(size.x), uint16_t(size.y), false, 1,
+                                  bgfx::TextureFormat::RGBA8,
+                                  BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+        if (!bgfx::isValid(riverTexture)) {
+            retireRiverClips();
+            return false;
+        }
+        riverTextureSize = size;
+        anym::measure::noteScalar("river clip GPU texture bytes",
+                                  double(size.x * size.y * 4));
+    }
+    const int frame = riverPlayback.frame(now);
+    if (frame != riverPlayback.shown()) {
+        const auto& pixels = clip.rgba[frame];
+        bgfx::updateTexture2D(
+            riverTexture, 0, 0, 0, 0, uint16_t(size.x), uint16_t(size.y),
+            bgfx::copy(pixels.data(), uint32_t(pixels.size())));
+        anym::measure::noteScalar("river clip upload copy bytes",
+                                  double(pixels.size()));
+        const auto shown = Clock::now();
+        if (runTrace && riverPresentedAt && !next)
+            runTrace->note("river clip frame interval (ms)",
+                           std::chrono::duration<double, std::milli>(
+                               shown - *riverPresentedAt)
+                               .count());
+        if (runTrace)
+            runTrace->mark("river clip frame " + std::to_string(frame + 1));
+        riverPresentedAt = shown;
+        riverPlayback.presented(shown, frame);
+        if (next) riverBaker.request();
+    }
+
+    const Rect panel = computedRect;
+    const float scale = std::min(panel.width / riverTextureSize.x,
+                                 panel.height / riverTextureSize.y);
+    const float width = scale * riverTextureSize.x;
+    const float height = scale * riverTextureSize.y;
+    const Rect fitted{panel.x + (panel.width - width) * .5f,
+                      panel.y + (panel.height - height) * .5f, width, height};
+    target.pushClip(panel);
+    target.drawTexture(fitted, {0, 0, float(size.x), float(size.y)},
+                       riverTexture, size);
+    target.popClip();
+    return true;
+}
+
 int WorldPreview::mapWidth() const {
     if (stage) return stage->width;
     return world ? world->width : 0;
@@ -134,7 +256,13 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
     // overview and streamed tiles for the two closer views.
     if (navigation.view() == PreviewView::World) {
         ensureRaster(context);
+        if (drawRiverClip(target)) return;
         if (bgfx::isValid(rasterTexture)) {
+            if (hydrology && rasterTextureGeneration == previewGeneration) {
+                const auto now = preview_river_clip::Clock::now();
+                if (!overviewAt) overviewAt = now;
+                riverPlayback.overviewDrawn(now);
+            }
             target.pushClip(navigation.mapRect());
             target.drawTexture(
                 navigation.mapRect(),
@@ -158,7 +286,8 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
 }
 
 bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
-    if (!enabled || !visible || !world) return false;
+    if (!enabled || !visible || !world || !navigation.interactive())
+        return false;
 
     navigation.setViewport(computedRect, context.scale());
 
@@ -726,7 +855,7 @@ void WorldPreview::ensureRaster(const UIContext& context) {
     const int height = std::max(1, int(std::lround(target * inverseAspect)));
 
     ensureAtlas(context, width, height);
-    uploadRaster(context);
+    uploadRaster(width, height);
 }
 
 void WorldPreview::ensureAtlas(const UIContext& context, int width,
@@ -759,12 +888,11 @@ void WorldPreview::ensureAtlas(const UIContext& context, int width,
     atlas.request(rasterSourceId, width, height);
 }
 
-void WorldPreview::uploadRaster(const UIContext& context) {
-    (void)context;
+void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
     uint64_t serial = 0;
     const auto result = atlas.result(&serial);
-    if (!result || result->generation != rasterSourceId || !result->image ||
-        result->image->empty())
+    if (!result ||
+        !result->matches(rasterSourceId, requestedWidth, requestedHeight))
         return;
     if (result->symbols) {
         symbolData = result->symbols;
@@ -814,8 +942,14 @@ void WorldPreview::uploadRaster(const UIContext& context) {
     }
     atlasUploadedSerial = serial;
     rasterTextureSource = rasterSourceId;
+    rasterTextureGeneration = stage ? stage->generationId : previewGeneration;
     if (runTrace)
         runTrace->mark(world ? "final atlas uploaded" : "stage atlas uploaded");
+    if (world && awaitingAtlas()) {
+        endGeneration();
+        setInteractive(true);
+        if (runTrace) runTrace->mark("atlas interaction enabled");
+    }
     anym::measure::count("atlas uploads");
     anym::measure::noteScalar("atlas upload bytes", byteCount + terrainBytes);
     anym::measure::noteScalar(
@@ -839,6 +973,7 @@ const preview_symbols::Data* WorldPreview::worldSymbols(
 }
 
 WorldPreview::~WorldPreview() {
+    endGeneration();
     atlas.clear();
     resetRegional();
     resetSite();

@@ -9,6 +9,7 @@
 
 #include "core/signal.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/preview/preview_river_clip.hpp"
 #include "world/preview/preview_stage.hpp"
 
 class WorldGenTask {
@@ -18,7 +19,8 @@ class WorldGenTask {
     // cell limits bound each published stage summary to the creation map's
     // display size; zero keeps full per-region resolution for headless runs.
     uint64_t start(const WorldGenSettings& settings, IAssets* assets,
-                   int stageCellsX = 0, int stageCellsY = 0);
+                   int stageCellsX = 0, int stageCellsY = 0,
+                   bool riverClips = false);
 
     ~WorldGenTask();
 
@@ -31,6 +33,7 @@ class WorldGenTask {
     void cancelTask();
 
     Signal<std::shared_ptr<const PreviewStage>> onStage;
+    Signal<std::shared_ptr<const preview_river_clip::Inputs>> onRiverClips;
     Signal<> onFinished;
     Signal<> onFailed;
     Signal<> onCancelled;
@@ -49,6 +52,8 @@ class WorldGenTask {
 
     std::deque<std::shared_ptr<const PreviewStage>> pendingStages;
     size_t pendingStageBytes = 0;
+    std::shared_ptr<const preview_river_clip::Inputs> pendingClips;
+    preview_river_clip::Cancel clipCancel;
     std::string failure;
     std::unique_ptr<World> result = nullptr;
 

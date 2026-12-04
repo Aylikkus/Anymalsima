@@ -68,6 +68,11 @@ struct Request {
     const preview_surface::Source* surface = nullptr;
     // Broad hill shading for the regional view and its loading raster.
     bool regionalView = false;
+    // Height-filter radius in tiles. The interactive regional map keeps the
+    // broad 48-tile field; a closer generation clip can expose local relief.
+    int regionalSmoothing = 48;
+    // Draw contours in the regional surface pass for generation clips.
+    bool regionalContours = false;
     // Upper bound on refined pixels, so a long coastline cannot make one
     // frame unbounded. Zero keeps the cheap broad pass only.
     int maxRefinedPixels = 0;

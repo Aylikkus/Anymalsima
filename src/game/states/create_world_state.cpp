@@ -3,8 +3,10 @@
 #include <fmt/xchar.h>
 
 #include <cmath>
+#include <cstdlib>
 #include <iostream>
 #include <random>
+#include <string_view>
 
 #include "gameplay_state.hpp"
 #include "gettext_wrapper.hpp"
@@ -161,6 +163,9 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     return_btn->setGridPlacement({1, 14, 3, 1});
     return_btn->onClick.connect([&game, &context, this]() {
         if (entering.valid()) return;
+        world_gen.cancelTask();
+        generating = false;
+        worldPreview->endGeneration();
         game.changeState<CreateOrLoadState>(game, context);
     });
 
@@ -224,12 +229,17 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         } else {
             anym::measure::snapshot("generate pressed");
         }
+        const char *clipSetting = std::getenv("ANYM_RIVER_PREVIEW");
+        const bool riverClips =
+            !clipSetting || std::string_view(clipSetting) != "0";
         const uint64_t generation = world_gen.start(
             settings, context.assets,
             std::max(1,
                      int(std::lround(worldPreview->getComputedRect().width))),
             std::max(1,
-                     int(std::lround(worldPreview->getComputedRect().height))));
+                     int(std::lround(worldPreview->getComputedRect().height))),
+            riverClips);
+        worldPreview->beginGeneration(generation);
         // The first frame is immediate: generation only publishes further
         // milestones behind this one.
         worldPreview->setStage(
@@ -351,9 +361,15 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         }
         // The hydrology milestone only labels the long pass; keep the last
         // coherent map on screen.
-        if (stage->kind == PreviewStageKind::Hydrology) return;
+        if (stage->kind == PreviewStageKind::Hydrology) {
+            preview->showHydrology();
+            return;
+        }
         preview->setStage(std::move(stage));
     });
+
+    world_gen.onRiverClips.connect(
+        [preview](auto clips) { preview->setRiverClips(std::move(clips)); });
 
     world_gen.onFinished.connect([preview, this]() {
         generating = false;
@@ -371,8 +387,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                 world->memoryUsage().total() +
                     (world->hydrology ? world->hydrology->memoryUsage().total()
                                       : 0));
-            preview->setInteractive(true);
         } else {
+            preview->endGeneration();
             status->setText(_("This world could not be loaded"));
             if (runTrace) runTrace->mark("generation failed: empty world");
         }
@@ -389,6 +405,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             runTrace->mark("generation failed");
             runTrace->publish();
         }
+        preview->endGeneration();
         preview->setWorld(world.get());
         if (world) preview->setInteractive(true);
         refreshActions();
@@ -402,6 +419,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             runTrace->mark("generation cancelled");
             runTrace->publish();
         }
+        preview->endGeneration();
         preview->setWorld(world.get());
         if (world) preview->setInteractive(true);
         refreshActions();
@@ -493,9 +511,9 @@ void CreateWorldState::handleInput(Game &game, const InputEvent &e,
 }
 
 void CreateWorldState::update(Game &game, float dt) {
-    if (generating) {
-        world_gen.update();
+    if (generating || worldPreview->awaitingAtlas()) {
         if (runTrace) runTrace->noteFrame(dt);
+        if (generating) world_gen.update();
     }
     using namespace std::chrono_literals;
     if (!entering.valid() || entering.wait_for(0s) != std::future_status::ready)

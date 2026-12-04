@@ -14,6 +14,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_river_clip.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_surface.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_trees.cpp
@@ -125,6 +126,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_stage_tests.cpp
+    unit/game/world/preview_river_clip_tests.cpp
     unit/game/world/preview_raster_tests.cpp
     unit/game/world/preview_regional_tests.cpp
     unit/game/world/preview_site_tests.cpp
@@ -469,6 +471,12 @@ foreach(case preview_transform_fit_roundtrip
              preview_overhead_contours_join_tiles_and_wrapped_views
              preview_overhead_refines_a_narrow_channel_between_probes
              preview_overhead_uses_generated_columns_across_a_region_seam
+             preview_river_clips_sample_distinct_wrapped_prefixes
+             preview_river_clip_uses_distance_keeps_the_dry_base_and_curves
+             preview_river_clip_playback_waits_for_complete_frames_and_the_overview
+             preview_river_clip_worker_discards_cancelled_and_incomplete_results
+             preview_river_clip_atlas_requires_current_source_and_size
+             preview_river_clip_capture_preserves_generated_world
              preview_raster_matches_tiled_assembly
              preview_raster_refines_feature_areas
              preview_raster_keeps_dry_depressions_dry
@@ -521,6 +529,8 @@ foreach(case preview_transform_fit_roundtrip
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)
 endforeach()
+set_tests_properties(game.world.preview_river_clip_capture_preserves_generated_world
+    PROPERTIES TIMEOUT 90)
 # The rectangular generation case runs a real small world through hydrology.
 set_tests_properties(
     game.world.dimension_generation_keeps_both_axes_independent

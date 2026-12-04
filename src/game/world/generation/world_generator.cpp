@@ -18,6 +18,7 @@
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_river_clip.hpp"
 #include "world/save/world_meta.hpp"
 
 namespace {
@@ -317,10 +318,15 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                                             progress.maxCellsY));
     }
     anym::measure::snapshot("after climate", world.memoryUsage().total());
+    preview_river_clip::Inputs clips;
+    clips.generation = progress.generationId;
+    clips.cancel = progress.riverClipCancel;
     {
         anym::measure::ScopedPhase phase("World generation/rivers",
                                          world.regions.size());
-        generateRivers(shouldCancel);
+        generateRivers(shouldCancel,
+                       progress.publishRiverClips ? &clips : nullptr,
+                       progress.maxCellsX, progress.maxCellsY);
     }
     if (shouldCancel()) return {};
     {
@@ -349,6 +355,20 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     // this stage carries only its label.
     if (progress)
         progress(preview_stage::milestone(PreviewStageKind::Hydrology));
+    if (progress.publishRiverClips && assets && !clips.crops.empty() &&
+        !clips.stopped() && !shouldCancel()) {
+        try {
+            preview_river_clip::captureTerrain(clips, world, *assets);
+            if (!clips.stopped() && !shouldCancel()) {
+                anym::measure::noteScalar("river clip input bytes",
+                                          double(clips.byteSize()));
+                progress.publishRiverClips(std::move(clips));
+            }
+        } catch (...) {
+            // Preview allocation or delivery can fail independently of
+            // generation.
+        }
+    }
     std::vector<uint16_t> lakeCoverage;
     {
         anym::measure::ScopedPhase phase("World generation/hydrology total",
@@ -779,7 +799,9 @@ void WorldGenerator::generateHumidity(const WorldGenSettings &settings,
     }
 }
 
-void WorldGenerator::generateRivers(const std::function<bool()> &shouldCancel) {
+void WorldGenerator::generateRivers(const std::function<bool()> &shouldCancel,
+                                    preview_river_clip::Inputs *clips,
+                                    int previewWidth, int previewHeight) {
     ANYM_PROFILE_ZONE_NAMED("World generation/Rivers");
     auto &world = tempWorld;
     const auto wrap = world.wrap();
@@ -1081,6 +1103,15 @@ void WorldGenerator::generateRivers(const std::function<bool()> &shouldCancel) {
     anym::measure::count("published drainage edges", publishedEdges);
     anym::measure::count("parallel routes omitted", parallelRejected);
     anym::measure::count("coarse river polylines", world.rivers.size());
+    if (clips && !clips->stopped() && !shouldCancel()) {
+        try {
+            preview_river_clip::select(
+                *clips, world, previewWidth, previewHeight,
+                [&](size_t i) { return drainage[i].sea; });
+        } catch (...) {
+            clips->crops.clear();
+        }
+    }
 }
 
 void WorldGenerator::generateTemperature(const WorldGenSettings &settings,

@@ -30,9 +30,10 @@ float stageProgress(PreviewStageKind kind) {
 }  // namespace
 
 uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
-                             int stageCellsX, int stageCellsY) {
+                             int stageCellsX, int stageCellsY,
+                             bool riverClips) {
     if (worker.joinable()) {
-        cancel = true;
+        cancelTask();
         worker.join();
     }
 
@@ -40,10 +41,13 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
         std::lock_guard lock(mtx);
         pendingStages.clear();
         pendingStageBytes = 0;
+        pendingClips.reset();
         result.reset();
         failure.clear();
     }
 
+    clipCancel =
+        riverClips ? std::make_shared<std::atomic<bool>>(false) : nullptr;
     cancel = false;
     cancelled = false;
     failed = false;
@@ -70,6 +74,17 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
                 sink.publish = [this](PreviewStage&& stage) {
                     publishStage(std::move(stage));
                 };
+                if (clipCancel) {
+                    sink.riverClipCancel = clipCancel;
+                    sink.publishRiverClips =
+                        [this, run](preview_river_clip::Inputs&& clips) {
+                            std::lock_guard lock(mtx);
+                            if (clips.generation == run && !clips.stopped())
+                                pendingClips = std::make_shared<
+                                    const preview_river_clip::Inputs>(
+                                    std::move(clips));
+                        };
+                }
                 auto localResult = gen.generate(
                     settings, assets,
                     [this]() { return cancel.load(std::memory_order_relaxed); },
@@ -94,6 +109,8 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
             }
 
             if (runFailed) {
+                if (clipCancel)
+                    clipCancel->store(true, std::memory_order_relaxed);
                 std::lock_guard lock(mtx);
                 if (run == id.load()) {
                     failure = message;
@@ -106,8 +123,11 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
 }
 
 WorldGenTask::~WorldGenTask() {
-    cancel = true;
-    if (worker.joinable()) worker.join();
+    cancelTask();
+    if (worker.joinable()) {
+        anym::measure::ScopedPhase phase("World generation/owner join");
+        worker.join();
+    }
 }
 
 bool WorldGenTask::isFinished() const {
@@ -144,20 +164,30 @@ void WorldGenTask::publishStage(PreviewStage&& stage) {
 }
 
 void WorldGenTask::update() {
+    // Sample completion before draining. If the worker finishes during this
+    // update, the next update can still deliver everything it just published.
+    const bool complete = finished.exchange(false, std::memory_order_acquire);
+    const uint64_t run = id.load();
     std::deque<std::shared_ptr<const PreviewStage>> stages;
+    std::shared_ptr<const preview_river_clip::Inputs> clips;
     {
         std::lock_guard lock(mtx);
         stages.swap(pendingStages);
+        clips.swap(pendingClips);
         pendingStageBytes = 0;
     }
     // Completion delivery and all consumer callbacks stay on this thread.
-    for (auto& stage : stages) onStage.emit(std::move(stage));
+    for (auto& stage : stages)
+        if (stage->generationId == id.load()) onStage.emit(std::move(stage));
 
-    if (!finished.exchange(false, std::memory_order_acquire)) return;
-    if (failed.load()) {
-        onFailed.emit();
-    } else if (cancelled.load()) {
+    if (clips && clips->generation == id.load() && !clips->stopped())
+        onRiverClips.emit(std::move(clips));
+
+    if (!complete || run != id.load()) return;
+    if (cancelled.load()) {
         onCancelled.emit();
+    } else if (failed.load()) {
+        onFailed.emit();
     } else {
         onFinished.emit();
     }
@@ -166,6 +196,7 @@ void WorldGenTask::update() {
 void WorldGenTask::cancelTask() {
     cancelled = true;
     cancel = true;
+    if (clipCancel) clipCancel->store(true, std::memory_order_relaxed);
 }
 
 std::unique_ptr<World> WorldGenTask::takeResult() {

@@ -22,7 +22,9 @@ class WorldGenerator {
                         std::function<bool()> shouldCancel);
     void generateHumidity(const WorldGenSettings& settings,
                           std::function<bool()> shouldCancel);
-    void generateRivers(const std::function<bool()>& shouldCancel);
+    void generateRivers(const std::function<bool()>& shouldCancel,
+                        preview_river_clip::Inputs* clips, int previewWidth,
+                        int previewHeight);
     void generateTemperature(const WorldGenSettings& settings,
                              std::function<bool()> shouldCancel);
     void generateFeatures(const WorldGenSettings& settings, IAssets* assets,

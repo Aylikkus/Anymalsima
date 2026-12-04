@@ -211,6 +211,7 @@ class Lattice {
         : request(request), step(step) {}
     bool build();
     void boundFineCache();
+    size_t gridBytes() const { return grid.capacity() * sizeof(Node); }
     Cell at(double x, double z, bool slopes = true);
     Paint pixel(const Cell& cell, float pixelSize, float contour, uint8_t& wet,
                 uint8_t& family);
@@ -226,7 +227,7 @@ class Lattice {
     std::vector<Node> grid;
     std::unordered_map<uint64_t, Node> fineNodes;
     void sampleNode(Node& node, int x, int z, bool checkBounds);
-    void smoothRegionalHeights(int radius);
+    bool smoothRegionalHeights(int radius);
 };
 
 uint64_t key(int x, int z) {
@@ -246,7 +247,10 @@ void Lattice::sampleNode(Node& node, int x, int z, bool checkBounds) {
 
 bool Lattice::build() {
     constexpr int size = WorldWrap::RegionSize;
-    const int radius = request.regionalView ? (48 + step - 1) / step : 0;
+    const int radius =
+        request.regionalView
+            ? std::max(0, (request.regionalSmoothing + step - 1) / step)
+            : 0;
     const int halo = std::max(3, radius + 2);
     x0 = int(std::floor(request.x0 * size / step)) - halo;
     z0 = int(std::floor(request.z0 * size / step)) - halo;
@@ -260,8 +264,9 @@ bool Lattice::build() {
                        (z0 + z) * step, true);
     }
     if (radius) {
-        smoothRegionalHeights(radius);
-        for (int z = 1; z + 1 < height; ++z)
+        if (!smoothRegionalHeights(radius)) return false;
+        for (int z = 1; z + 1 < height; ++z) {
+            if (request.cancelled && request.cancelled()) return false;
             for (int x = 1; x + 1 < width; ++x) {
                 const auto wet = [&](int dx, int dz) {
                     return grid[size_t(z + dz) * width + x + dx]
@@ -272,16 +277,18 @@ bool Lattice::build() {
                     center != wet(-1, 0) || center != wet(1, 0) ||
                     center != wet(0, -1) || center != wet(0, 1);
             }
+        }
     }
     return true;
 }
 
 // Filter heights on the shared world lattice before taking a derivative.
 // The halo makes independently built tiles agree at their edges.
-void Lattice::smoothRegionalHeights(int radius) {
+bool Lattice::smoothRegionalHeights(int radius) {
     std::vector<float> rows(grid.size());
     const float weightSum = float((radius + 1) * (radius + 1));
-    for (int z = 0; z < height; ++z)
+    for (int z = 0; z < height; ++z) {
+        if (request.cancelled && request.cancelled()) return false;
         for (int x = 0; x < width; ++x) {
             float sum = 0.f;
             for (int dx = -radius; dx <= radius; ++dx) {
@@ -293,7 +300,9 @@ void Lattice::smoothRegionalHeights(int radius) {
             }
             rows[size_t(z) * width + x] = sum / weightSum;
         }
-    for (int z = 0; z < height; ++z)
+    }
+    for (int z = 0; z < height; ++z) {
+        if (request.cancelled && request.cancelled()) return false;
         for (int x = 0; x < width; ++x) {
             float sum = 0.f;
             for (int dz = -radius; dz <= radius; ++dz)
@@ -302,9 +311,17 @@ void Lattice::smoothRegionalHeights(int radius) {
                        (radius + 1 - std::abs(dz));
             grid[size_t(z) * width + x].regionalHeight = sum / weightSum;
         }
+    }
+    return true;
 }
 
 void Lattice::boundFineCache() {
+    if (request.regionalContours && !fineNodes.empty())
+        anym::measure::noteScalar(
+            "river clip coastline cache bytes (nodes and buckets)",
+            double(fineNodes.size() * (sizeof(decltype(fineNodes)::value_type) +
+                                       2 * sizeof(void*)) +
+                   fineNodes.bucket_count() * sizeof(void*)));
     if (fineNodes.size() > (64u << 10)) fineNodes.clear();
 }
 
@@ -374,6 +391,15 @@ Cell Lattice::at(double x, double z, bool slopes) {
             float(gz - iz)};
 }
 
+float contourInk(float height, float grade, float pixelSize, float contour) {
+    // Keep continuous lines quiet on flat ground and crowded steep slopes.
+    const float distance = std::abs(std::remainder(height, contour)) /
+                           std::max(.01f, grade * pixelSize);
+    const float visible = fade(.19f, .55f, grade) *
+                          (1.f - fade(.13f, .38f, grade * pixelSize / contour));
+    return (1.f - fade(.18f, .95f, distance)) * .18f * visible;
+}
+
 Paint Lattice::pixel(const Cell& cell, float pixelSize, float contour,
                      uint8_t& wet, uint8_t& family) {
     const auto wetAt = [](const Node& n) {
@@ -405,13 +431,7 @@ Paint Lattice::pixel(const Cell& cell, float pixelSize, float contour,
 
     land = blend(land, {53, 59, 61}, relief * shadow * .23f);
     land = blend(land, {231, 221, 193}, relief * light * .15f);
-    // The continuous height field implicitly joins equal-height segments.
-    // Fade crowded lines on steep faces and omit them on flat ground.
-    const float lineDistance = std::abs(std::remainder(h, contour)) /
-                               std::max(.01f, grade * pixelSize);
-    const float visible = fade(.19f, .55f, grade) *
-                          (1.f - fade(.13f, .38f, grade * pixelSize / contour));
-    const float ink = (1.f - fade(.18f, .95f, lineDistance)) * .18f * visible;
+    const float ink = contourInk(h, grade, pixelSize, contour);
     const float lip = fade(.55f, 1.6f, curve) * fade(.75f, 1.8f, grade);
     land = blend(land, {45, 52, 55}, std::max(ink, lip * .47f));
 
@@ -454,7 +474,7 @@ RegionalShape blendShape(RegionalShape a, RegionalShape b, float w) {
 Paint regionalPixel(const preview_raster::Request& request,
                     const RegionalPalette& palette, const Cell& coarse,
                     Lattice& fine, double x, double z, double dx, double dz,
-                    uint8_t& wet, uint8_t& family) {
+                    float contour, uint8_t& wet, uint8_t& family) {
     auto shape = shapeAt(coarse);
     const float detail =
         coarse.field([](const Node& n) { return float(n.fine); });
@@ -484,8 +504,12 @@ Paint regionalPixel(const preview_raster::Request& request,
         coarse.field([](const Node& n) { return n.regionalHeight; });
     const auto slopeX = coarse.field([](const Node& n) { return n.dx; });
     const auto slopeZ = coarse.field([](const Node& n) { return n.dz; });
-    const auto land = blend(palette.land(x, z, height, slopeX, slopeZ),
-                            {215, 99, 48}, fade(.05f, .95f, shape.lava));
+    auto land = blend(palette.land(x, z, height, slopeX, slopeZ), {215, 99, 48},
+                      fade(.05f, .95f, shape.lava));
+    if (request.regionalContours)
+        land = blend(land, {45, 52, 55},
+                     contourInk(height, std::hypot(slopeX, slopeZ),
+                                float(std::max(dx, dz)), contour));
     auto color = blend(land, water, fade(.17f, .83f, shape.wet));
     if (request.outline) {
         const float ink = 1.f - fade(.05f, .37f, std::abs(shape.wet - .5f));
@@ -553,6 +577,9 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
         "Preview/overhead surface",
         size_t(request.pixelWidth) * request.pixelHeight);
     if (!coarse.build()) return {};
+    if (request.regionalContours)
+        anym::measure::noteScalar("river clip lattice bytes",
+                                  double(coarse.gridBytes()));
     const RegionalPalette palette(request);
 
     preview_raster::Image image;
@@ -572,8 +599,9 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
             const auto cell = coarse.at(x, z);
             Paint color;
             if (request.regionalView) {
-                color = regionalPixel(request, palette, cell, fine, x, z, dx,
-                                      dz, image.wet[i], image.families[i]);
+                color =
+                    regionalPixel(request, palette, cell, fine, x, z, dx, dz,
+                                  contour, image.wet[i], image.families[i]);
             } else {
                 color = coarse.pixel(cell, pixelSize, contour, image.wet[i],
                                      image.families[i]);

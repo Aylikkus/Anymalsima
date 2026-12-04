@@ -12,6 +12,7 @@ add_library(game
     world/generation/world_generator.cpp
     world/generation/world_generation_task.cpp
     world/preview/preview_stage.cpp
+    world/preview/preview_river_clip.cpp
     world/preview/preview_raster.cpp
     world/preview/preview_surface.cpp
     world/preview/preview_trees.cpp

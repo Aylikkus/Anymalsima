@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -13,6 +14,9 @@
 
 class World;
 struct WorldGenSettings;
+namespace preview_river_clip {
+struct Inputs;
+}
 
 // The generation barriers the world-creation map can show. Each stage owns
 // the reduced fields needed to draw it, so the UI never reads the actively
@@ -118,6 +122,8 @@ struct PreviewStageSink {
     int maxCellsX = 0;
     int maxCellsY = 0;
     std::function<void(PreviewStage&&)> publish;
+    std::function<void(preview_river_clip::Inputs&&)> publishRiverClips;
+    std::shared_ptr<std::atomic<bool>> riverClipCancel;
 
     explicit operator bool() const { return bool(publish); }
     void operator()(PreviewStage&& stage) const {
@@ -130,6 +136,7 @@ struct PreviewStageSink {
 namespace preview_stage {
 
 PreviewStage waterFrame(int width, int height, uint64_t generationId = 0);
+PreviewCell regionCell(const World& world, size_t index);
 PreviewStage capture(const World& world, PreviewStageKind kind,
                      int maxCellsX = 0, int maxCellsY = 0);
 // A label-only event for a long pass that has no new map pixels yet.

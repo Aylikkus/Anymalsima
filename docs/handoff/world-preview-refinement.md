@@ -30,6 +30,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Complete (headless) | [Step 8 implementation](#step-8-implementation-2026-12-04): reduced limb/crown shapes carried by species, variant, rotation and site hash; 316 focused cases; device comparison outstanding |
 | 8.5 | Show depressions, snow and ice sheets on the illustrated atlas | Implemented (headless) | [Step 8.5 implementation](#step-85-implementation-2026-12-04): brown basin palette with hill shading and 12 m contours, temperature-driven snow, white interpolated ice sheets; 3 new preview cases |
 | 9 | Optimize regional panning and final atlas delivery | Implemented (headless) | [Step 9 implementation](#step-9-implementation-2026-12-04) |
+| 9.5 | Animate rivers during generation and final atlas preparation | Implemented (final 60-frame build awaiting device try) | [Step 9.5 evidence](#step-95-evidence-2026-12-04) |
 | 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
 
 ### Reproduction inputs
@@ -1077,6 +1078,192 @@ drag had a 1.02 s median and a 1.97 s worst case while the terrain backdrop
 kept moving. Atlas generation after world delivery took 2.86 s and published
 four valid landmarks from the nine placement candidates. Native presentation
 was unavailable in the verification environment.
+
+## 9.5. Show rivers filling during world generation
+
+The maintainer currently sees about a minute of *Carving rivers and lakes* on a
+2048 × 2048 world. Give the player five seconds to look at the world overview,
+then show a fixed site close-up of a selected river in that world.
+Over five seconds at 12 fps, blue water advances from its source to the end
+of the visible channel. Visit another river if time permits. The finished,
+tree-covered world atlas takes the screen as soon as it can be drawn.
+
+### Implementation
+
+1. **Capture a few real routes before the expensive work.** In
+   `WorldGenerator::generate`, the Hydrology milestone follows Biomes.
+   `generateRivers` has already placed accepted drainage paths in
+   `world.rivers`, ordered from headwater to receiver. Use this barrier to
+   supply clip inputs while lake surveys and detailed reach construction can
+   still be ahead. Sample a small, fixed number of distinct eligible paths
+   using a preview-only RNG seeded from the world seed. Start each crop at
+   the first path point (integer coordinates denote region centres). Keep the
+   connected downstream prefix up to its first exit from the crop, or its
+   actual endpoint if sooner. Unwrap successive points using `WorldWrap`
+   before clipping. Allow a margin around the source and room in the
+   downstream direction. Skip degenerate paths and crops too short to show
+   many distinct advances. Prefer long visible stretches and use local relief
+   to break ties, so the player sees a real river rather than a flat plain.
+   Cycle through the sample before repeating a river. These clips use the
+   site surface so grass, soil and material colors are already legible. The
+   later reach survey supplies the detailed banks on the finished map.
+
+2. **Give the preview worker a bounded, owned input.** Extend the optional
+   preview sink and `WorldGenTask` handoff with a separate payload tagged
+   with the generation ID. For each chosen crop copy its route prefix,
+   strengths, projection, seed and the bounded site-surface samples needed by
+   the rasterizer, including a small halo. The ordinary stage image may
+   already have been downsampled to screen size. Take the surface samples
+   directly at the generator barrier. Release the generator to continue as
+   soon as these small copies are handed off. Keep the payload independent of
+   stage queue coalescing and of later hydrology rebuilds. Workers must own all inputs
+   they read. Generation without a preview sink should incur no clip work.
+
+3. **Bake all sixty images before showing the first.** Use the site view's
+   most detailed surface palette for a single fixed rectangle. Keep the
+   footprint deliberately tighter than the interactive site map: four
+   regions on the longer side at up to 512 pixels, sampled at 16 points per
+   region, so the player sees the grass cover overlay, bare soil and real
+   material colors rather than the broad regional tiers. Fit the map panel's
+   aspect ratio. Omit tree and shrub symbols; the ground cover remains part
+   of the surface. Rasterize the terrain once per clip, suppressing river and
+   lake water. Preserve any visible sea. Build the animated centreline from
+   the coarse drainage points with symmetric Catmull-Rom tangents, the
+   seeded meander and the runoff-driven width profile used by the finished
+   wide-river map, so bends are round rather than a chain of visible
+   region-centre angles. Paint a dark bank under the site-view water colour.
+   Project the smooth channel once and record downstream distance along its
+   centreline for the pixels covered by its stroke. Starting from the dry
+   base, bake cumulative images at equal steps of the **visible path length**
+   for all 60 frames. Interpolate cutoffs within long segments. Every
+   previously filled pixel stays filled and terrain outside the stroke stays
+   identical. Publish the sixty images together only after the last is
+   complete; the player keeps the coherent overview until the detailed clip
+   is ready.
+
+4. **Overlap preparation and playback.** On receipt of Hydrology in
+   `CreateWorldState`, keep showing the latest coherent world overview and
+   begin preparing the first clip. Start the five-second grace period when
+   the overview is visible during this stage. Switch only after both the
+   grace period and the first complete clip are ready. Use a monotonic clock
+   to display each image for one twelfth of a second while the UI keeps
+   handling events. During playback one background worker can bake **one**
+   successor. Keep one playing slot and one building-or-ready slot. At five
+   seconds switch to the next complete clip, or hold the sixtieth image and
+   poll on later UI updates. With no eligible river, keep the overview. Keep
+   the fixed crop separate from player navigation, hover, pinning and Choose.
+   A resize can fit the baked images into the new panel while preserving
+   their aspect. Upload an image on a frame change on the render thread. At
+   512² RGBA8 the two 60-image slots occupy roughly 120 MiB of CPU pixels.
+   Account for inputs, base, scratch, upload copies and textures separately.
+   Avoid regional streaming, prefetch, world-scale scans per clip and terrain
+   sampling during playback.
+
+5. **Give the finished atlas priority on every display frame.**
+   The `world_gen.onFinished` handler in `CreateWorldState` publishes the
+   world but leaves map input disabled. World delivery must still start the
+   normal atlas build immediately. Keep
+   polling and uploading it in `WorldPreview` underneath the clip, including
+   after `generating` becomes false. Keep clip ownership independent of the
+   source resets in `setStage` and `setWorld`. Neither the Final stage
+   snapshot nor generator completion includes the finished atlas artwork.
+   Use `uploadRaster`'s successful upload for the current full-world source
+   and requested size as the handoff. In that draw, present the atlas, retire
+   the animation and enable normal map input. This takes precedence over the
+   grace period, a mid-clip timer or a slow successor. A fast world may show
+   no clip at all. Preserve real stage/status updates and keep the menu's
+   existing exit and recovery paths available throughout.
+
+6. **Stop work with its owner.** Tie capture, baking and queued results to
+   a per-run cancellation token. Signal it on menu exit, cancel, failure,
+   replacement generation, final-atlas handoff and owner destruction. Check it
+   between candidate copies, raster rows, stroke batches and frame copies,
+   and again before publishing. Discard stale generation IDs on consumption.
+   Wake idle workers, discard queued work, join before releasing inputs or
+   callbacks, and release textures on the render thread. Failure to prepare
+   a clip falls back to the coherent preview while generation continues.
+
+### Verification
+
+- **Headless geography and pixels.** Use a known bent path with uneven
+  segment lengths, a path crossing a wrapped seam and a short path ending
+  inside the crop. Check the source, first exit, equal-distance cutoffs and
+  connected monotonic growth against expected pixels. Check the dry river
+  and lake base, identical off-channel pixels, sixty distinct frames and one
+  terrain raster per clip. Exercise no rivers, one river and multiple rivers.
+  Compare generation output for the same seed with the preview on and off.
+- **Headless timing and ownership.** Inject a clock and gate worker
+  completion so tests need no real sleeps. Cover a clip ready before and
+  after the five-second grace period, an incomplete final frame, a slow
+  successor, and final atlas readiness during grace, playback and the hold.
+  Deliver the Final stage and generator result separately from atlas upload.
+  Verify that a stale upload cannot dismiss the clip and that a current
+  finished atlas wins immediately. Cancel during capture, bake, playback
+  and hold, then start a different seed. Check that workers exit and old
+  pixels and callbacks cannot reach the new preview. Register the cases with
+  the preview tests and run the focused CTest command in step 10.
+- **Release game with shipped assets.** Use 2048² seed
+  `6497486282703712928` and the pocket seed above. Capture the initial
+  overview, a complete five-second sequence at 12 fps and the transition to
+  the final tree-covered atlas. Check the same headwater on the finished regional map.
+  Resize, attempt a drag and click during a clip, return to the menu mid-bake,
+  regenerate, then drill down and select a start on the finished map. With
+  `ANYM_MEASURE=1`, compare matched runs with and without clip preparation.
+  Record grace time, first-clip and successor build times, visible frame
+  intervals, time held waiting, worst UI frame gap, cancellation latency,
+  peak clip bytes, process RSS, GPU bytes and Generate-to-interactive-atlas
+  time. Verify one active bake at most and no extra wait for a clip after the
+  final atlas upload. Record findings against the time and memory targets in
+  this handoff before marking the step complete.
+
+### Step 9.5 evidence (2026-12-04)
+
+The drainage pass samples a seed-dependent selection of routes and keeps the
+four with the best combination of visible length and local relief. The
+Hydrology barrier copies the local terrain from the live generator into
+those rectangles and hands off one owned batch through a separate delivery
+slot, so the generator can continue into the expensive hydrology pass
+immediately.
+
+Each crop spans four regions on its longer side and is baked at up to 512
+pixels on that axis from real generated surface samples at 16 points per
+region. The dry base uses the site surface: material albedo, bare soil, grass
+cover tint, hill shading and contours. Tree and shrub symbols are omitted.
+Sixty RGBA images share that base and add water at successive steps of the
+visible channel length. The centreline is a smooth Catmull-Rom through the
+coarse drainage points with the seeded meander and runoff-driven width
+profile of the finished wide-river map; a dark bank sits under the site water
+colour. All sixty images are prepared in the worker before the first one is
+shown.
+
+The grace period starts when the current generation's overview is drawn.
+Each shown clip frame gets one twelfth of a second on the monotonic clock.
+The worker prepares one successor after playback starts. The render thread owns a
+single reusable clip texture and uploads the next image at a frame change.
+The current full-world atlas and size take priority on the draw that uploads
+them. That draw also enables map input. The Final stage and the world result
+alone leave playback running while the atlas worker finishes.
+
+Set `ANYM_RIVER_PREVIEW=0` to compare the same generation and atlas flow
+without clip capture or baking. `ANYM_MEASURE=1` reports grace, frame and
+hold timings, bake durations, memory, and the final upload and interaction
+marks.
+
+#### Headless checks
+
+The focused CTest command in step 10 passed all **160 cases** in the
+RelWithDebInfo build. The six river-clip cases cover wrapped and bent
+courses, a short endpoint, equal-distance cutoffs, connected growth, a curved
+bank that rounds a coarse corner, a dry lake base with sea retained, and
+unchanged terrain outside the stroke. The supplied-clock test covers all 60
+images at the 12 fps interval, a late successor and the final hold. They also
+check a gated worker, partial and stale work, atlas source and size matching,
+and same-seed generation parity on the 128 × 128 pocket world.
+[CTest log](../../build/preview-rivers-9.5/ctest.log)
+
+The earlier regional-palette revision and its performance table are
+superseded. The maintainer approved the site-view direction; generation time
+and memory should be remeasured after the final 60-image build is accepted.
 
 ## 10. Close out with full-menu and gameplay evidence
 

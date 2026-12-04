@@ -65,6 +65,12 @@ struct Result {
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<const preview_raster::Image> image;
     std::vector<uint8_t> terrainRgba;
+
+    bool matches(uint64_t source, int requestedWidth,
+                 int requestedHeight) const {
+        return generation == source && width == requestedWidth &&
+               height == requestedHeight && image && !image->empty();
+    }
 };
 
 enum class State { Idle, Working, Ready, Failed };

@@ -10,6 +10,7 @@
 #include "world/preview/preview_navigation.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
+#include "world/preview/preview_river_clip.hpp"
 #include "world/preview/preview_site.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_symbols.hpp"
@@ -43,6 +44,11 @@ class WorldPreview : public BaseWidget {
     // Shows an owned generation milestone. The widget keeps the stage alive
     // and never reads the generator's mutable World.
     void setStage(std::shared_ptr<const PreviewStage> stage);
+    void beginGeneration(uint64_t generation);
+    void showHydrology();
+    void setRiverClips(std::shared_ptr<const preview_river_clip::Inputs> clips);
+    void endGeneration();
+    bool awaitingAtlas() const { return previewGeneration != 0; }
     void resetSelection();
     void setInteractive(bool value);
     bool canChoose() const;
@@ -70,7 +76,19 @@ class WorldPreview : public BaseWidget {
     void ensureRaster(const UIContext& context);
     void releaseRasterTexture();
     void ensureAtlas(const UIContext& context, int width, int height);
-    void uploadRaster(const UIContext& context);
+    void uploadRaster(int requestedWidth, int requestedHeight);
+    bool drawRiverClip(RenderTarget& target);
+    void retireRiverClips();
+    uint64_t previewGeneration = 0;
+    bool hydrology = false;
+    preview_river_clip::Baker riverBaker;
+    preview_river_clip::Playback riverPlayback;
+    std::optional<preview_river_clip::Frames> riverPlaying;
+    std::optional<preview_river_clip::Frames> riverReady;
+    bgfx::TextureHandle riverTexture = BGFX_INVALID_HANDLE;
+    Vec2u riverTextureSize{};
+    std::optional<preview_river_clip::Clock::time_point> riverPresentedAt;
+    std::optional<preview_river_clip::Clock::time_point> overviewAt;
     const preview_symbols::Data* worldSymbols(const UIContext& context);
     void resetRegional();
     void ensureRegional(const UIContext& context);
@@ -125,6 +143,7 @@ class WorldPreview : public BaseWidget {
     RegionalTextures backdropTextures;
     uint64_t regionalBackdropSource = ~uint64_t(0);
     uint64_t rasterTextureSource = ~uint64_t(0);
+    uint64_t rasterTextureGeneration = 0;
 
     // The fixed site neighborhood rebuilds a coarse-to-fine raster in place.
     preview_site::Streamer site;
