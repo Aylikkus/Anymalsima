@@ -510,6 +510,7 @@ set_tests_properties(
 # These probes generate natural worlds and refine their water footprints.
 set_tests_properties(game.world.coral_natural_seed_probe
     game.world.landform_natural_seed_probe
+    game.world.vegetation_flags_natural_seed_mangrove
     game.world.landform_salt_clusters_form_a_flat_dent PROPERTIES TIMEOUT 60)
 add_test(NAME game.world.sunlight_generated_ocean
     COMMAND world_logic_tests sunlight_generated_ocean)
@@ -950,6 +951,10 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_desert_basins_are_sparse
              hydrology_saved_baseline_matches_new_chunk
              hydrology_generated_river_profile_cache
+             hydrology_drainage_branch_reaches_wrapped_sea
+             hydrology_wide_river_splits_across_full_delta_width
+             hydrology_continental_preview_refines_small_lakes_on_demand
+             hydrology_generated_drainage_replays_real_outlets
              hydrology_parallel_lake_preview_matches_lazy_footprints
              hydrology_lod_fallback_refines_visible_water
              hydrology_wrapped_river_profiles_and_meshes
@@ -968,3 +973,5 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
             ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
     endif()
 endforeach()
+set_tests_properties(game.world.hydrology_generated_drainage_replays_real_outlets
+    PROPERTIES TIMEOUT 90)

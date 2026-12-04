@@ -2155,7 +2155,9 @@ double LandmarkField::shape(double x, double z, double terrain,
         }
         case LandmarkKind::SaltFlats: {
             if (owner->depressionSalt) {
-                target = std::min(terrain, double(owner->floorY));
+                if (generatorVersion_ < WorldMeta::DrainageNetworkVersion ||
+                    owner->floorY < owner->baseY)
+                    target = std::min(terrain, double(owner->floorY));
                 break;
             }
             if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {

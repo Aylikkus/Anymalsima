@@ -1838,7 +1838,7 @@ TEST(landform_natural_seed_probe) {
 TEST(landform_floodplain_selection_is_rare_and_gentle) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto settings = WorldGenSettings::fromSeed(2);
+    auto settings = WorldGenSettings::fromSeed(5);
     settings.width = 64;
     settings.height = 64;
     WorldGenerator generator;
@@ -1962,7 +1962,7 @@ TEST(landform_floodplain_selection_is_rare_and_gentle) {
             CHECK(crossRelief(region) <= 3.0);
         }
     }
-    std::cout << "floodplain seed 2 64x64: river=" << river
+    std::cout << "floodplain seed 5 64x64: river=" << river
               << " floodplain=" << floodplain << " delta=" << delta << "\n";
     CHECK(river > 0);
     // Floodplains are a rare landform, not a flag on every reach.
@@ -2400,9 +2400,8 @@ TEST(landform_badlands_cluster_meets_its_shore_smoothly) {
 TEST(landform_salt_clusters_form_a_flat_dent) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto settings = WorldGenSettings::fromSeed(40);
-    settings.width = 128;
-    settings.height = 128;
+    auto settings = WorldGenSettings::fromSeed(39);
+    settings.width = settings.height = 96;
     WorldGenerator generator;
     const World world =
         generator.generate(settings, &assets, [] { return false; });

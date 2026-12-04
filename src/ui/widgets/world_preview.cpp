@@ -5,6 +5,7 @@
 
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/save_catalog.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/trees/tree_generator.hpp"
 
 namespace {
@@ -88,8 +89,11 @@ void configureCellSource(preview_raster::Request& request,
         if (index >= source->regions.size()) return sample;
         const Region& region = source->regions[index];
         sample.groundY = region.land_height_m;
-        WaterSurface water =
-            source->hydrology->previewWaterAt(int(x), int(z), sample.groundY);
+        WaterSurface water = source->hydrology->previewWaterAt(
+            int(x), int(z), sample.groundY,
+            exactWaterFallback &&
+                source->generatorVersion >= WorldMeta::WideRiverVersion &&
+                std::max(source->width, source->height) > 512);
         // A published wet region can hide a shelf whose cheap footprint has
         // not been surveyed yet. Ask the exact query at those points; it
         // launches (and then caches) the survey instead of painting the whole

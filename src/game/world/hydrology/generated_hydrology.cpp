@@ -57,12 +57,16 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     const World& world, const std::function<bool()>& cancelled,
     bool carveRivers, bool naturalRivers, bool boundRivers, bool riverSediment,
     bool connectLakeOutlets, bool connectCoastalBasins, bool oceanAcrossBasins,
-    std::vector<uint16_t>* previewLakeCoverage, ByteView riverProfiles) {
+    std::vector<uint16_t>* previewLakeCoverage, ByteView riverProfiles,
+    unsigned workerCount) {
     if (world.width <= 0 || world.height <= 0 ||
         world.regions.size() != size_t(world.width) * world.height)
         throw std::invalid_argument("Invalid hydrology world");
 
     auto result = std::make_shared<GeneratedHydrology>();
+    result->surveyWorkers = std::clamp(
+        workerCount ? workerCount : std::thread::hardware_concurrency(), 1u,
+        12u);
     result->width = world.width;
     result->height = world.height;
     result->wrapX = world.wrap().enabled();
@@ -128,7 +132,10 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     {
         anym::measure::ScopedPhase phase("Hydrology/river beds",
                                          world.rivers.size());
-        if (!result->buildRiverBeds(world, cancelled)) return {};
+        if ((carveRivers ||
+             world.generatorVersion < WorldMeta::WideRiverVersion) &&
+            !result->buildRiverBeds(world, cancelled))
+            return {};
     }
     bool restored = false;
     {
@@ -520,7 +527,16 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
                              std::any_of(
                                  component.begin(), component.end(),
                                  [&](int j) { return regions[j].nearOcean; });
-        basins.emplace(id, Basin{id, seed, outlet, spill[i], coastal});
+        const bool nearLowland =
+            generatorVersion >= WorldMeta::WideRiverVersion &&
+            std::any_of(component.begin(), component.end(), [&](int j) {
+                const auto adjacent = shoreNeighborhood(j);
+                return std::any_of(
+                    adjacent.begin(), adjacent.end(),
+                    [&](int r) { return r >= 0 && ground[r].y < SEA_LEVEL_Y; });
+            });
+        basins.emplace(id, Basin{id, seed, outlet, spill[i], coastal,
+                                 nearLowland, uint32_t(component.size())});
         for (int j : component) {
             regions[j].body = id;
             regions[j].shore = seed;
@@ -664,6 +680,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
     start.floors[index(seed)] = int16_t(minimum - 1);
     frontier[minimum].push_back({&start, seed});
     const int period = width * Side;
+    const int depth = height * Side;
     int searchLimit = basin.sillY;
     unsigned visitedTiles = 0;
     for (int level = minimum; level <= searchLimit; ++level) {
@@ -676,7 +693,10 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                 Vec2i next{tile.x + dir.x, tile.y + dir.y};
                 if (next.x < 0) next.x += period;
                 if (next.x == period) next.x = 0;
-                if (wrapZ) next.y = int(WorldWrap::mod(next.y, height * Side));
+                if (wrapZ) {
+                    if (next.y < 0) next.y += depth;
+                    if (next.y == depth) next.y = 0;
+                }
                 const bool sameRegion = tile.x / Side == next.x / Side &&
                                         tile.y / Side == next.y / Side &&
                                         next.y >= 0;
@@ -776,18 +796,19 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
     const Basin& basin, const std::function<bool()>& cancelled) const {
     // Follow the basin's original submerged terrain to a surveyed ocean
     // tile. Using uncarved ground keeps nearby river cuts from flooding it.
-    struct Cells {
+    struct SampleRegion {
+        explicit SampleRegion(TerrainNeighborhood input)
+            : terrain(std::move(input)), sampler(terrain) {}
         TerrainNeighborhood terrain;
+        TerrainSampler sampler;
         Mask seen;
-    };
-    struct Coast {
-        TerrainNeighborhood terrain;
         std::shared_ptr<const Footprint> survey;
     };
     Footprint result;
     const int period = width * Side;
-    std::unordered_map<int, Cells> surveyed;
-    std::unordered_map<int, Coast> coast;
+    const int depth = height * Side;
+    std::unordered_map<int, SampleRegion> surveyed;
+    std::unordered_map<int, SampleRegion> coast;
     std::vector<Vec2i> wet;
     bool exceededBudget = false;
     const auto admit = [&](Vec2i tile) {
@@ -801,11 +822,11 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
             } else {
                 auto it = coast.find(i);
                 if (it == coast.end())
-                    it = coast.emplace(i, Coast{terrain(i), {}}).first;
+                    it = coast.try_emplace(i, terrain(i)).first;
                 auto& candidate = it->second;
                 // A dry boundary cannot justify a full ocean survey.
                 if (!candidate.survey &&
-                    TerrainSampler(candidate.terrain).belowSea(tile.x, tile.y))
+                    candidate.sampler.belowSea(tile.x, tile.y))
                     candidate.survey = footprint(uint64_t(i) << 1);
                 if (candidate.survey)
                     result.ocean = candidate.survey->masks.at(i).test(index);
@@ -818,16 +839,16 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
                 exceededBudget = true;
                 return;
             }
-            it = surveyed.emplace(i, Cells{terrain(i), {}}).first;
+            it = surveyed.try_emplace(i, terrain(i)).first;
         }
         auto& cells = it->second;
         if (cells.seen.test(index)) return;
         cells.seen.set(index);
         if (generatorVersion >= WorldMeta::LandformWetlandVersion) {
-            const int floor = int(std::floor(
-                TerrainSampler(cells.terrain).surface(tile.x, tile.y)));
+            const int floor =
+                int(std::floor(cells.sampler.surface(tile.x, tile.y)));
             if (floor + 1 > SeaY) return;
-        } else if (!TerrainSampler(cells.terrain).belowSea(tile.x, tile.y)) {
+        } else if (!cells.sampler.belowSea(tile.x, tile.y)) {
             return;
         }
         result.masks[i].set(index);
@@ -839,8 +860,14 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
         const auto tile = wet[k];
         for (const auto dir : Directions) {
             int z = tile.y + dir.y;
-            if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
-            admit({int(WorldWrap::mod(tile.x + dir.x, period)), z});
+            if (wrapZ) {
+                if (z < 0) z += depth;
+                if (z == depth) z = 0;
+            }
+            int x = tile.x + dir.x;
+            if (x < 0) x += period;
+            if (x == period) x = 0;
+            admit({x, z});
         }
     }
     if (!result.ocean || exceededBudget) return {};
@@ -922,7 +949,7 @@ constexpr size_t MaxLocalSurveyRegions = 512;
 }  // namespace
 
 GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
-    int region, int level, std::optional<Vec2i> point) const {
+    int region, int level, std::optional<Vec2i> point, bool anyWet) const {
     Footprint result;
     auto& mask = result.masks[region];
     if (!regions[region].possibleOcean) return result;
@@ -1025,7 +1052,10 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
             const auto adjacent = [&](Vec2i p) {
                 if (p.x < 0) p.x += period;
                 if (p.x == period) p.x = 0;
-                if (wrapZ) p.y = int(WorldWrap::mod(p.y, height * Side));
+                if (wrapZ) {
+                    if (p.y < 0) p.y += height * Side;
+                    if (p.y == height * Side) p.y = 0;
+                }
                 return enqueue(p, regionAt(p.x, p.y));
             };
             if (deep) {
@@ -1094,9 +1124,16 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     } else if (!lowered && regions[region].deep) {
         if (visit({x0, z0})) mask.bits.fill(UINT64_MAX);
     } else {
-        for (int z = z0; z < z0 + Side; ++z)
+        bool found = false;
+        for (int z = z0; z < z0 + Side && !found; ++z)
             for (int x = x0; x < x0 + Side; ++x)
-                if (visit({x, z})) mask.set(index({x, z}));
+                if (visit({x, z})) {
+                    mask.set(index({x, z}));
+                    if (anyWet) {
+                        found = true;
+                        break;
+                    }
+                }
     }
 
     // Publish once, one lock per region. A proven wet path always wins over a
@@ -1470,7 +1507,17 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
     std::vector<uint32_t> ids;
     ids.reserve(coverage ? basins.size() : nearRoutes.size());
     if (coverage) {
-        for (const auto& [id, basin] : basins) ids.push_back(id);
+        // A continental atlas cannot resolve small local upland lakes.
+        // Refine their existing exact masks on drill-down or world entry.
+        const bool continental =
+            generatorVersion >= WorldMeta::WideRiverVersion &&
+            std::max(width, height) > 512;
+        for (const auto& [id, basin] : basins)
+            if (!continental || basin.regionCount >= 6 || basin.nearLowland ||
+                nearRoutes.contains(id))
+                ids.push_back(id);
+        anym::measure::count("lake surveys deferred",
+                             basins.size() - ids.size());
     } else {
         ids.assign(nearRoutes.begin(), nearRoutes.end());
     }
@@ -1481,13 +1528,10 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
 
     struct Survey {
         std::shared_ptr<const Footprint> full;
-        std::optional<ReachLakeMask> compact;
         std::vector<std::pair<int, uint16_t>> counts;
     };
-    std::atomic<size_t> fullBytes = 0;
-    std::atomic<size_t> maskBytes = 0;
-    auto count = std::min<size_t>(
-        ids.size(), std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
+    size_t fullBytes = 0;
+    const auto count = std::min<size_t>(ids.size(), surveyWorkers);
     BS::thread_pool workers(count);
     // Publish a bounded batch at a time. A large world can have thousands of
     // basins; keeping every survey's counts and compact mask alive until the
@@ -1498,54 +1542,57 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
         if (stopped(cancelled)) return false;
         const size_t last = std::min(ids.size(), first + Batch);
         std::vector<Survey> surveys(last - first);
-        auto jobs = workers.submit_loop(
-            first, last,
-            [&](size_t k) {
-                if (stopped(cancelled)) return;
-                const auto id = ids[k];
-                auto lake = refineLake(id, cancelled);
-                auto& survey = surveys[k - first];
-                if (coverage) {
-                    for (const auto& [region, mask] : lake.masks) {
-                        uint16_t wet = 0;
-                        for (const auto word : mask.bits)
-                            wet += std::popcount(word);
-                        survey.counts.emplace_back(region, wet);
+        try {
+            auto jobs = workers.submit_loop(
+                first, last,
+                [&](size_t k) {
+                    if (stopped(cancelled)) return;
+                    const auto id = ids[k];
+                    auto lake = refineLake(id, cancelled);
+                    auto& survey = surveys[k - first];
+                    if (coverage && (!lake.ocean ||
+                                     generatorVersion <
+                                         WorldMeta::DrainageNetworkVersion)) {
+                        for (const auto& [region, mask] : lake.masks) {
+                            uint16_t wet = 0;
+                            for (const auto word : mask.bits)
+                                wet += std::popcount(word);
+                            survey.counts.emplace_back(region, wet);
+                        }
                     }
-                }
-                if (!nearRoutes.contains(id)) return;
-                const size_t masks = lake.masks.size() * (sizeof(Mask) + 64);
-                const size_t full =
-                    sizeof(Footprint) + masks +
-                    lake.thresholds.size() * Area * sizeof(int16_t);
-                if (fullBytes.fetch_add(full, std::memory_order_relaxed) +
-                        full <=
-                    PreparedLakeBudget) {
-                    survey.full =
-                        std::make_shared<const Footprint>(std::move(lake));
-                } else {
-                    const size_t bytes = sizeof(ReachLakeMask) + masks;
-                    if (maskBytes.fetch_add(bytes, std::memory_order_relaxed) +
-                            bytes <=
-                        ReachLakeMaskBudget)
-                        survey.compact.emplace(lake.lake.surfaceY, lake.ocean,
-                                               std::move(lake.masks));
-                }
-            },
-            count * 16);
-        jobs.wait();
-        jobs.get();
+                    if (nearRoutes.contains(id))
+                        survey.full =
+                            std::make_shared<const Footprint>(std::move(lake));
+                },
+                count * 4);
+            jobs.wait();
+            jobs.get();
+        } catch (...) {
+            workers.wait();
+            throw;
+        }
         if (stopped(cancelled)) return false;
         anym::measure::count("hydrology survey batches");
         for (size_t k = first; k < last; ++k) {
             auto& survey = surveys[k - first];
             if (survey.full) {
-                preparedLakes.emplace(ids[k], std::move(survey.full));
-            } else if (survey.compact) {
-                reachLakeMaskBytes +=
-                    sizeof(ReachLakeMask) +
-                    survey.compact->masks.size() * (sizeof(Mask) + 64);
-                reachLakeMasks.emplace(ids[k], std::move(*survey.compact));
+                const auto& lake = *survey.full;
+                const size_t masks = lake.masks.size() * (sizeof(Mask) + 64);
+                const size_t full =
+                    sizeof(Footprint) + masks +
+                    lake.thresholds.size() * Area * sizeof(int16_t);
+                if (full <= PreparedLakeBudget - fullBytes) {
+                    fullBytes += full;
+                    preparedLakes.emplace(ids[k], std::move(survey.full));
+                } else {
+                    const size_t bytes = sizeof(ReachLakeMask) + masks;
+                    if (bytes <= ReachLakeMaskBudget - reachLakeMaskBytes) {
+                        reachLakeMaskBytes += bytes;
+                        reachLakeMasks.emplace(
+                            ids[k],
+                            ReachLakeMask{lake.lake, lake.ocean, lake.masks});
+                    }
+                }
             }
             if (coverage)
                 for (const auto& [region, wet] : survey.counts) {
@@ -1561,15 +1608,33 @@ uint32_t GeneratedHydrology::candidateBody(int region) const {
     return regions[region].body;
 }
 
+bool GeneratedHydrology::mayHaveStandingWater(int region) const {
+    const auto& water = regions[region];
+    return water.shore != -1 || water.oceanSource || canProjectOcean(water);
+}
+
 bool GeneratedHydrology::regionHasOcean(int region) const {
     const auto& water = regions[region];
     if (water.oceanSource) return true;
     if (!canProjectOcean(water)) return false;
-    const auto wet = footprint(oceanKey(region, SeaY));
-    const auto it = wet->masks.find(region);
-    return it != wet->masks.end() &&
-           std::any_of(it->second.bits.begin(), it->second.bits.end(),
-                       [](uint64_t word) { return word != 0; });
+    const auto key = oceanKey(region, SeaY);
+    const auto containsWater = [&](const Footprint& survey) {
+        const auto it = survey.masks.find(region);
+        return it != survey.masks.end() &&
+               std::any_of(it->second.bits.begin(), it->second.bits.end(),
+                           [](uint64_t word) { return word != 0; });
+    };
+    if (!oceanAcrossBasins) return containsWater(*footprint(key));
+    Cached ready;
+    {
+        std::lock_guard lock(cacheMutex);
+        if (const auto it = cache.find(key); it != cache.end())
+            ready = it->second.value;
+    }
+    if (ready.valid()) return containsWater(*ready.get());
+    // The map label needs one connected wet tile. A partial search still
+    // publishes its proven connectivity, but never caches an incomplete mask.
+    return containsWater(surveyConnectedOcean(region, SeaY, {}, true));
 }
 
 bool GeneratedHydrology::hasLandmarkWater(int x0, int z0, int x1,
@@ -1597,6 +1662,9 @@ std::vector<uint16_t> GeneratedHydrology::refinedLakeCoverage(
                 break;
             }
             const auto lake = footprint((uint64_t(ids[k]) << 1) | 1);
+            if (lake->ocean &&
+                generatorVersion >= WorldMeta::DrainageNetworkVersion)
+                continue;
             for (const auto& [region, mask] : lake->masks) {
                 uint32_t wet = 0;
                 for (const auto word : mask.bits) wet += std::popcount(word);
@@ -1627,6 +1695,9 @@ const GeneratedHydrology::Basin* GeneratedHydrology::basin(uint32_t id) const {
 }
 
 GeneratedHydrology::Lake GeneratedHydrology::lake(uint32_t id) const {
+    if (const auto cached = reachLakeMasks.find(id);
+        cached != reachLakeMasks.end())
+        return cached->second.lake;
     return basin(id) ? footprint((uint64_t(id) << 1) | 1)->lake : Lake{};
 }
 
@@ -1679,8 +1750,8 @@ WaterSurface GeneratedHydrology::certifiedSeaAt(int x, int z) const {
     return {};
 }
 
-WaterSurface GeneratedHydrology::previewWaterAt(int x, int z,
-                                                int groundY) const {
+WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
+                                                bool surveyLakes) const {
     if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const auto channel = riverAt(x, z);
     const int i = regionAt(x, z);
@@ -1718,9 +1789,10 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z,
         if (seed >= 0) {
             const uint32_t id = uint32_t(seed) + 2;
             const auto retained = outletLakes.find(id);
-            const auto lake = retained != outletLakes.end()
-                                  ? retained->second
-                                  : ready((uint64_t(id) << 1) | 1);
+            const auto key = (uint64_t(id) << 1) | 1;
+            const auto lake = retained != outletLakes.end() ? retained->second
+                              : surveyLakes                 ? footprint(key)
+                                                            : ready(key);
             if (lake && contains(*lake))
                 standing = {lake->lake.surfaceY, lake->ocean ? Sea : id};
         }
@@ -1813,8 +1885,7 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
                                      wet->masks.size() * (sizeof(Mask) + 64);
                 if (bytes <= ReachLakeMaskBudget - reachLakeMaskBytes) {
                     auto [it, inserted] = reachLakeMasks.try_emplace(
-                        id, ReachLakeMask{wet->lake.surfaceY, wet->ocean,
-                                          wet->masks});
+                        id, ReachLakeMask{wet->lake, wet->ocean, wet->masks});
                     if (inserted) reachLakeMaskBytes += bytes;
                     compact = &it->second;
                 }
@@ -1823,7 +1894,7 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
         const auto& masks = compact ? compact->masks : wet->masks;
         if (const auto it = masks.find(i);
             it != masks.end() && it->second.test(index))
-            return {compact ? compact->surfaceY : wet->lake.surfaceY,
+            return {compact ? compact->lake.surfaceY : wet->lake.surfaceY,
                     (compact ? compact->ocean : wet->ocean) ? Sea : id};
     }
 after_lake:

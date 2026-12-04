@@ -15,7 +15,7 @@ The three-view workflow from the [first preview handoff](world-preview.md) is in
 
 ## Progress and evidence
 
-Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 remain pending. Update a row when its verification has been run. Record build, hardware, seed, dimensions, command and evidence. Use visual captures at native size alongside timing data.
+Design and source review completed 2026-12-03. Update a row when its verification has been run. Record build, hardware, seed, dimensions, command and evidence. Use visual captures at native size alongside timing data.
 
 | Step | Work | State | Evidence |
 | --- | --- | --- | --- |
@@ -24,7 +24,7 @@ Design and source review completed 2026-12-03. Step 1 is complete; steps 2–10 
 | 2 | Couple dimensions in the creation menu | Complete | [Step 2 evidence](#step-2-implementation-2026-12-03): pair rule and every gesture covered headlessly; Generate re-resolves and labels match; device drag and elongated-save check outstanding |
 | 3 | Move atlas work off the UI thread and index its inputs | Complete | [Step 3 evidence](#step-3-implementation-2026-12-04): async atlas worker + coalescing/cancel; stitch 23.1 s → 1.92 s at 512², 1.00 comparison/span at 128²; 50/50 preview cases pass; device Back/resize check outstanding |
 | 4 | Fit the generation working set within the process budget | Complete (2048² over budget) | [Step 4 implementation](#step-4-implementation-2026-12-04): dense region/hydrology/span/index storage compacted; 512² generator peak 1.305 → 0.636 GiB, 1024² 4.711 → 1.782 GiB; 2048² 4.015 GiB / 681 s, still 1.22 GiB over the 3 GB ceiling until step 5 thins rivers |
-| 5 | Build long, branching drainage networks and reduce repeated surveys | Pending | — |
+| 5 | Build long, branching drainage networks and reduce repeated surveys | Complete (headless) | [Step 5 implementation](#step-5-implementation-2026-12-04): v54 drainage, 82–91% fewer short humid outlets on tested seeds, 2048² generator 251.48 s / 1.692 GiB, 258 focused cases passed |
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Pending | — |
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Pending | — |
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Pending | — |
@@ -493,6 +493,139 @@ Implement this as a new generator version for new worlds. Trace `generateRivers`
 4. Establish quality baselines on several fixed seeds and sizes. Define a *major system* once using connected trunk length and tributary count, then use that definition before and after. Report major-system count, longest connected trunk, branch-order distribution, proportion of river length in major systems, short isolated outlets per humid land area, actual lake count/area and surviving dry depressions. Count distinct bodies and reaches rather than flagged cells. The desired result increases well-branched long systems and removes most short isolated rivers in humid clusters. Preserve a comparable lake population over the seed set.
 
 **Verify:** Follow a headwater through tributary junctions to its real receiver at tile level. Include a lake with an outlet, a closed lake, a dry lowland, a delta and a river crossing a world seam. Check continuous water stages, bank containment and downstream flow. Compare outputs for one and many workers. Load an older save with and without its optional river-profile cache and verify its established water geometry. Test new-version generation, save, reload, terrain LOD and chunk agreement. Report time and peak memory for the entire hydrology phase including retries.
+
+### Step 5 implementation (2026-12-04)
+
+Generator 54 builds a region-scale drainage forest before placing landmarks.
+A priority flood starts at polar-connected sea candidates, ranks flats and
+spill saddles with stable ties, and leaves the original elevation available to
+the basin and ocean surveys. Each land edge contributes its region count and
+runoff once. The outlet score uses catchment area, inland length and tributary
+count. Small independent outlets compete for space, with wider spacing on
+humid shores. Tributaries have a lower cutoff than trunks, and the feeder
+cutoff increases with world size. Worlds wider or taller than 512 regions
+admit whole ranked networks within a shared budget of 65,536 coarse edges.
+
+Saved routes own each downstream segment once. The dominant branch continues
+through its junctions and each feeder stops at the trunk. Profile workers
+sample terrain in bounded batches. The merge resolves junction stages, lake
+outlets and ocean contacts in saved downstream-first order. The existing
+surveyed lake masks and carved spans still supply preview, LOD and chunks.
+Delta eligibility comes from stable saved mouth discharge and the refined sea
+contact. Reopening an older map uses its saved routes and version-specific
+profile rules, including when its optional profile cache is missing.
+
+Lake surveys publish in stable basin order within a bounded memory budget.
+Inlet shelves reuse their terrain samplers. Salt crust on newly classified dry
+depressions follows the existing ground, so adding it can reuse the final
+water surveys. Removal of cliffs or clustered salt relief can change a spill
+saddle and still triggers a fresh hydrology build.
+
+The quality benchmark measures distinct published reaches and their actual
+receivers. A major system has a continuous trunk of at least 1,536 m and at
+least two tributaries. Trunk distance follows the receiver from the junction.
+Short isolated humid systems reach a sea or lake within 1,024 m, have no
+tributary, and start in a region with humidity of at least 0.55. Dry depressions
+count as wrapped connected components. Lake coverage comes from the surveyed
+masks, excluding coastal basins that resolve to sea.
+
+Native coarse drainage comparison for pocket seed 2296655828246361127
+(128 × 128 pixels per panel, v53 left, v54 right).
+[Drainage comparison](../../screenshots/preview-refinement-step5-drainage.png)
+
+| Seed and size | Major systems | Longest trunk | Length in major systems | Short isolated humid outlets | Actual lakes and wet tiles | Dry components |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| 2296655828246361127, 128² | 0 → 4 | 1.37 → 2.25 km | 0 → 11.4% | 149 → 25 per 3,068 humid regions | 69 → 70; 2,957,410 → 2,973,090 tiles | 10 → 6 |
+| 17382393559150061498, 128² | 0 → 3 | 1.28 → 2.54 km | 0 → 9.2% | 126 → 16 per 3,331 humid regions | 85 → 89; 2,871,343 → 3,049,698 tiles | 3 → 10 |
+| 90, 512² | 319 → 328 | 5.29 → 10.21 km | 24.3 → 29.1% | 1,107 → 103 per 39,830 humid regions | 997 → 1,008; 32,194,800 → 33,157,741 tiles | 154 → 1,079 |
+
+| Seed and size | Reaches by order 1 / 2 / 3 | Lake outlet reaches | Closed lakes |
+| --- | --- | ---: | ---: |
+| 2296655828246361127, 128² | 438 / 27 / 0 → 225 / 21 / 0 | 9 → 27 | 15 → 16 |
+| 17382393559150061498, 128² | 395 / 28 / 0 → 291 / 27 / 1 | 13 → 30 | 21 → 23 |
+| 90, 512² | 9,262 / 1,019 / 32 → 7,140 / 794 / 25 | 149 → 338 | 125 → 128 |
+
+Generator-only, AMD Ryzen 7 3700X, clang 22.1.8, RelWithDebInfo, synthetic
+assets. Hydrology measurements include retries. The runs shared the host with
+other validation work, so timing varies with contention.
+
+| Seed and size | Generation wall time | Hydrology wall time | Hydrology builds | Process peak RSS, v53 → v54 |
+| --- | ---: | ---: | ---: | --- |
+| 2296655828246361127, 128² | 11.78 → 10.89 s | 10.78 → 9.53 s | 1 → 1 | 144,879,616 → 134,217,728 B (0.135 → 0.125 GiB) |
+| 17382393559150061498, 128² | 32.01 → 28.88 s | 31.43 → 27.35 s | 3 → 2 | 159,440,896 → 157,114,368 B (0.148 → 0.146 GiB) |
+| 90, 512² | 105.50 → 65.52 s | 100.33 → 56.70 s | 3 → 2 | 680,902,656 → 688,418,816 B (0.634 → 0.641 GiB) |
+
+The 2048² reproduction seed 6497486282703712928 took **251.48 s** and
+peaked at **1,816,371,200 B (1.692 GiB)**, compared with the step 4 baseline
+of 681.31 s and 4,310,814,720 B (4.015 GiB). Hydrology took 222.76 s over
+two builds, with 141.91 s surveying basins and 16.02 s building profiles.
+Peak RSS through the end of hydrology was 977.1 MiB. The final water
+relabel took 20.55 s. The graph used 65,527 of the 65,536 available edges,
+and the two builds published 13,902,220 spans in total.
+
+```bash
+cmake --build build --target app world_logic_tests preview_baseline --parallel 8
+ctest --test-dir build -j 2 \
+    -R 'preview|dimension_|hydrology|river|lake|depression|start_tile|save|landform_|vegetation_flags_natural|generation_|lod_' \
+    --output-on-failure --no-tests=error
+ANYM_MEASURE=1 ANYM_DRAINAGE_METRICS=1 ./build/tests/preview_baseline 2296655828246361127 128 128
+ANYM_MEASURE=1 ANYM_DRAINAGE_METRICS=1 ./build/tests/preview_baseline 17382393559150061498 128 128
+ANYM_MEASURE=1 ANYM_DRAINAGE_METRICS=1 ./build/tests/preview_baseline 90 512 512
+ANYM_MEASURE=1 ./build/tests/preview_baseline 6497486282703712928 2048 2048
+```
+
+All 258 focused tests passed in the final run. New coverage follows a
+tributary across a wrapped trunk to the sea, checks wet columns and bank
+heights, and verifies a generated lake outlet against terrain LOD and chunk
+voxels. The generated fixture also checks a closed lake and rebuilds its
+profiles with and without the save cache. Fixtures compare one and four
+workers and cover v53 cache restore and fallback. A v53 fixture's encoded
+profile matched the archived v53 build byte for byte. An earlier parallel test
+run hit a region-unloading failure also reproduced with the v53 test link.
+
+Full-app RSS, GPU allocation, first atlas click and the in-game river
+walkthrough remain step 10 measurements. The 251.48 s result covers the
+generator with synthetic assets.
+
+### Wider, sparser rivers (generator 55)
+
+Outlets are ranked before their feeders. Each proposed course checks a
+wrapped corridor for repeated downstream stretches beside selected channels.
+Close approaches are allowed at junctions. Wider worlds budget up to 18,000
+retained coarse edges and reserve part of that budget for feeders. Unmapped
+drainage still contributes runoff to its selected receiving course.
+
+Runoff drives a 128 m maximum wetted width. The terrain, spatial index and
+preview strokes use the same channel widths. At a qualifying sea mouth, the
+trunk ends at a fork and the distributaries enter verified sea tiles at
+evenly spaced positions across the incoming width. Save caches encode the
+64 m radius in the existing profile byte. Versions through 54 continue to
+use their original width and delta rules.
+
+Continental generation screens dry relief against candidate shorelines and
+river corridors before detailed surveys. It surveys coastal, larger and
+river-adjacent lakes eagerly, and resolves small upland lakes when inspected on
+the closer maps or in gameplay. Those lakes keep the same exact flood-fill
+rules. A first wet tile answers the regional ocean presence check, while
+detailed water queries still ask for the complete footprint.
+
+For seed 6497486282703712928 at 2048 × 2048, the synthetic-asset
+RelWithDebInfo generator benchmark on the Ryzen 7 3700X took **49.39 s** in
+version 55, down from **251.48 s** in version 54. Peak RSS fell from
+1,816,371,200 to **1,508,151,296 bytes (1.405 GiB)**. The world generated
+303 coarse courses and 1,214,889 fine spans, reached 128 m maximum river
+width, and completed one detailed hydrology build. Lake surveys took 20.88 s,
+and water relabeling took 9.99 s. The atlas deferred 8,783 upland lake
+surveys. These are generator-only timings.
+
+The app built and all 200 focused CTest cases passed, including 128 m
+channel carving, equally spaced sea outlets, wide profile cache replay and
+on-demand lake refinement.
+
+```bash
+cmake --build build --target app world_logic_tests preview_baseline --parallel 8
+ANYM_MEASURE=1 ./build/tests/preview_baseline 6497486282703712928 2048 2048
+```
 
 ## 6. Make the world atlas legible at pocket and planetary scales
 

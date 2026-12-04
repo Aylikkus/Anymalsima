@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <bitset>
@@ -34,6 +35,8 @@ class GeneratedHydrology {
         int outlet = -1;
         int sillY = -1;  // geometric boundary at the coarse spill saddle
         bool coastal = false;
+        bool nearLowland = false;
+        uint32_t regionCount = 0;
     };
     struct Lake {
         int surfaceY = -1;
@@ -47,6 +50,7 @@ class GeneratedHydrology {
         float strength;
     };
 
+    static constexpr int MaxRiverWidth = WorldWrap::RegionSize;
     static constexpr int MaxRiverDepth = 32;
     static constexpr int MaxRiverCut = 96;
     // Damp bank either side of a reach. Wetland pools yield inside it.
@@ -125,11 +129,12 @@ class GeneratedHydrology {
         bool connectLakeOutlets = false, bool connectCoastalBasins = false,
         bool oceanAcrossBasins = false,
         std::vector<uint16_t>* previewLakeCoverage = nullptr,
-        ByteView riverProfiles = {});
+        ByteView riverProfiles = {}, unsigned workerCount = 0);
     Bytes encodeRiverProfiles(int generatorVersion) const;
 
     uint32_t candidateBody(int region) const;
     bool regionHasOcean(int region) const;
+    bool mayHaveStandingWater(int region) const;
     static constexpr int RiverPreviewStep = 8;
     static constexpr int RiverPreviewSide =
         WorldWrap::RegionSize / RiverPreviewStep;
@@ -161,7 +166,8 @@ class GeneratedHydrology {
     bool needsRefinement(int x0, int z0, int x1, int z1) const;
     int waterCeilingAt(int x, int z) const;
     WaterSurface certifiedSeaAt(int x, int z) const;
-    WaterSurface previewWaterAt(int x, int z, int groundY) const;
+    WaterSurface previewWaterAt(int x, int z, int groundY,
+                                bool surveyLakes = false) const;
     StorageCurve storageCurve(uint32_t body) const;
     // True for the former generator-38 swamp/marsh body id. Wetland water is
     // plain tiles now; the loader uses this to drop legacy stores/channels.
@@ -356,7 +362,17 @@ class GeneratedHydrology {
         uint32_t reach = 0;
         int16_t level0 = 0, level1 = 0;
         uint8_t depth0 = 0, depth1 = 0;
-        uint8_t radiusQ0 = 0, radiusQ1 = 0;  // quarter metres
+        uint8_t radiusQ0 = 0, radiusQ1 = 0;
+
+        // Preserve the compact v54 layout. The top code represents the
+        // full 64 m radius. Earlier profiles never exceed code 28.
+        static constexpr uint8_t FullRadius = 255;
+        static float decodeRadius(uint8_t code) {
+            return code == FullRadius ? MaxRiverWidth * .5f : .25f * code;
+        }
+        static uint8_t encodeRadius(float meters) {
+            return uint8_t(std::min(float(FullRadius), meters * 4));
+        }
 
         Span() = default;
         Span(Vec2i from, Vec2i to, int level0, int level1, int depth0,
@@ -370,14 +386,14 @@ class GeneratedHydrology {
               level1(int16_t(level1)),
               depth0(uint8_t(depth0)),
               depth1(uint8_t(depth1)),
-              radiusQ0(uint8_t(radius0 * 4)),
-              radiusQ1(uint8_t(radius1 * 4)) {
+              radiusQ0(encodeRadius(radius0)),
+              radiusQ1(encodeRadius(radius1)) {
             assert(to.x - from.x == deltaX && to.y - from.y == deltaZ);
         }
         Vec2i from() const { return {fromX, fromZ}; }
         Vec2i to() const { return {fromX + deltaX, fromZ + deltaZ}; }
-        float radius0() const { return .25f * radiusQ0; }
-        float radius1() const { return .25f * radiusQ1; }
+        float radius0() const { return decodeRadius(radiusQ0); }
+        float radius1() const { return decodeRadius(radiusQ1); }
     };
     static_assert(sizeof(Span) <= 24);
     int bankTop(int x, int z) const;
@@ -421,7 +437,8 @@ class GeneratedHydrology {
                          const std::function<bool()>& cancelled = {}) const;
     Footprint refineOcean(int region, int level) const;
     Footprint surveyConnectedOcean(int region, int level,
-                                   std::optional<Vec2i> point = {}) const;
+                                   std::optional<Vec2i> point = {},
+                                   bool anyWet = false) const;
     bool surveyedOceanAt(int region, Vec2i tile) const;
     uint64_t oceanKey(int region, int level) const;
     static constexpr uint64_t ConnectedOcean = uint64_t{1} << 63;
@@ -461,6 +478,7 @@ class GeneratedHydrology {
     // Deterministic oasis and wetland pockets. The generation gate is held
     // here so old worlds keep their previous water and terrain baselines.
     landforms::LandmarkField landmarks;
+    unsigned surveyWorkers = 1;
     int generatorVersion = 0;
     int width = 0, height = 0;
     bool wrapX = false, wrapZ = false;
@@ -477,7 +495,7 @@ class GeneratedHydrology {
     // During reach derivation, retain just surveyed shore masks. A full
     // footprint also carries storage curves that river probes never read.
     struct ReachLakeMask {
-        int surfaceY = -1;
+        Lake lake;
         bool ocean = false;
         std::unordered_map<int, Mask> masks;
     };

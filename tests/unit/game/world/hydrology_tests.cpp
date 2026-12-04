@@ -3,6 +3,7 @@
 #include <queue>
 #include <set>
 
+#include "flora_assets.hpp"
 #include "lod_scene.hpp"
 #include "serialization/file_io.hpp"
 #include "serialization/section_container.hpp"
@@ -14,6 +15,7 @@
 #include "world/editing/world_editor.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
+#include "world/generation/world_generator.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/lod/terrain_lod.hpp"
@@ -723,47 +725,319 @@ TEST(hydrology_river_banks_close_dry_faces) {
 }
 
 TEST(hydrology_generated_river_profile_cache) {
-    auto world = riverLodScene(32);
-    world.generatorVersion = WorldMeta::GeneratorVersion;
-    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true,
-                                                true, true, true, true);
-    CHECK(!world.hydrology->riverReaches().empty());
-    const auto profiles =
-        world.hydrology->encodeRiverProfiles(world.generatorVersion);
+    for (auto version : {WorldMeta::DepressionTerrainVersion,
+                         WorldMeta::DrainageNetworkVersion}) {
+        auto world = riverLodScene(32);
+        world.generatorVersion = version;
+        world.hydrology =
+            GeneratedHydrology::build(world, {}, true, true, true, true, true,
+                                      true, true, nullptr, {}, 1);
+        CHECK(!world.hydrology->riverReaches().empty());
+        const auto profiles =
+            world.hydrology->encodeRiverProfiles(world.generatorVersion);
 
-    // Restore with the original route inputs absent, so a silent fallback
-    // could not generate the expected channels.
-    auto routeLess = world;
-    routeLess.rivers.clear();
-    const auto restored =
-        GeneratedHydrology::build(routeLess, {}, true, true, true, true, true,
-                                  true, true, nullptr, profiles);
-    CHECK(restored->encodeRiverProfiles(world.generatorVersion) == profiles);
-    for (const auto& reach : world.hydrology->riverReaches()) {
-        const auto a = world.hydrology->riverAt(reach.outlet.x, reach.outlet.y);
-        const auto b = restored->riverAt(reach.outlet.x, reach.outlet.y);
-        CHECK(bool(a) == bool(b));
-        if (a) {
-            EQUAL(b->water.reach, a->water.reach, "restored channel identity");
-            EQUAL(b->water.surfaceY, a->water.surfaceY,
-                  "restored channel head");
-            EQUAL(b->bedY, a->bedY, "restored channel bed");
+        const auto parallel =
+            GeneratedHydrology::build(world, {}, true, true, true, true, true,
+                                      true, true, nullptr, {}, 4);
+        CHECK(parallel->encodeRiverProfiles(version) == profiles);
+
+        // Restore with the original route inputs absent, so a silent fallback
+        // could not generate the expected channels.
+        auto routeLess = world;
+        routeLess.rivers.clear();
+        const auto restored =
+            GeneratedHydrology::build(routeLess, {}, true, true, true, true,
+                                      true, true, true, nullptr, profiles);
+        CHECK(restored->encodeRiverProfiles(world.generatorVersion) ==
+              profiles);
+        for (const auto& reach : world.hydrology->riverReaches()) {
+            const auto a =
+                world.hydrology->riverAt(reach.outlet.x, reach.outlet.y);
+            const auto b = restored->riverAt(reach.outlet.x, reach.outlet.y);
+            CHECK(bool(a) == bool(b));
+            if (a) {
+                EQUAL(b->water.reach, a->water.reach,
+                      "restored channel identity");
+                EQUAL(b->water.surfaceY, a->water.surfaceY,
+                      "restored channel head");
+                EQUAL(b->bedY, a->bedY, "restored channel bed");
+            }
         }
+
+        const auto root =
+            std::filesystem::path(TEST_SCRATCH_DIR) / "river_profile_cache";
+        std::filesystem::remove_all(root);
+        const auto slot = save_catalog::create(world, {1, 3}, root);
+        save_catalog::writeRiverProfiles(slot, *world.hydrology);
+        const auto cache = slot.directory / "river_profiles.dat";
+        CHECK(std::filesystem::is_regular_file(cache));
+        CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
+                  world.generatorVersion) == profiles);
+        std::filesystem::remove(cache);
+        CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
+                  version) == profiles);
+        const std::array broken{std::byte{0}};
+        FileIO::writeBytesAtomic(cache, broken);
+        CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
+                  world.generatorVersion) == profiles);
+        std::filesystem::remove_all(root);
+    }
+}
+
+TEST(hydrology_drainage_branch_reaches_wrapped_sea) {
+    using Hydro = GeneratedHydrology;
+    auto world = riverLodScene(32);
+    world.generatorVersion = WorldMeta::DrainageNetworkVersion;
+    world.rivers.resize(2);
+    world.rivers[1].path.resize(2);  // The saved tributary ends at its join.
+    world.hydrology = Hydro::build(world, {}, true, true, true, true, true,
+                                   true, true, nullptr, {}, 4);
+    const auto& hydro = *world.hydrology;
+    const auto& reaches = hydro.riverReaches();
+    EQUAL(reaches.size(), 2u, "one trunk and one tributary");
+    CHECK(reaches.front().end == Hydro::RiverEnd::Sea);
+    CHECK(reaches.back().end == Hydro::RiverEnd::Confluence);
+    EQUAL(reaches.back().receiver, reaches.front().id, "shared receiver");
+
+    const auto wrap = world.wrap();
+    unsigned seamSpans = 0;
+    std::map<uint32_t, Vec2i> last;
+    std::set<uint32_t> complete;
+    unsigned dryBanks = 0;
+    hydro.forEachPreviewRiverSegment([&](const auto& span) {
+        if (complete.contains(span.reach)) return;
+        const auto& reach =
+            span.reach == reaches.front().id ? reaches.front() : reaches.back();
+        const Vec2i from{span.fromX, span.fromZ};
+        const Vec2i to{int(wrap.wrapTile(span.toX)),
+                       int(wrap.wrapTileZ(span.toZ))};
+        if (const auto previous = last.find(span.reach); previous != last.end())
+            CHECK(previous->second == from);
+        if (span.toX != to.x) ++seamSpans;
+        auto a = hydro.sampleColumn(from.x, from.y).second;
+        auto b = hydro.sampleColumn(to.x, to.y).second;
+        CHECK(a.wet() && b.wet());
+        // Overlapping channel cross-sections at the junction can be owned
+        // by either reach. Along each centerline the water never runs uphill.
+        if (a.reach == span.reach && b.reach == span.reach)
+            CHECK(a.surfaceY >= b.surfaceY);
+        constexpr std::array<Vec2i, 4> steps{
+            {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+        if (a.reach && a.reach == span.reach) {
+            for (const auto step : steps) {
+                auto wet = a;
+                for (int offset = 1; offset <= 9; ++offset) {
+                    const auto [bed, neighbor] = hydro.sampleColumn(
+                        from.x + offset * step.x, from.y + offset * step.y);
+                    if (!neighbor.wet()) {
+                        CHECK(bed >= wet.topTile());
+                        ++dryBanks;
+                        break;
+                    }
+                    wet = neighbor;
+                }
+            }
+        }
+        last[span.reach] = to;
+        if (to == reach.outlet) complete.insert(span.reach);
+    });
+    CHECK(dryBanks > 0);
+    EQUAL(complete.size(), reaches.size(), "both channels reach their outlet");
+    CHECK(!hydro.deltaFans().empty());
+    CHECK(seamSpans > 0);
+    const auto exit = reaches.front().outlet;
+    EQUAL(hydro.sampleColumn(exit.x, exit.y).second.body, Hydro::Sea,
+          "the trunk delivers to actual standing sea");
+}
+
+TEST(hydrology_wide_river_splits_across_full_delta_width) {
+    using Hydro = GeneratedHydrology;
+    constexpr int size = 12;
+    auto world = World{};
+    world.width = world.height = size;
+    world.generatorVersion = WorldMeta::WideRiverVersion;
+    world.genSettings = WorldGenSettings::fromSeed(90);
+    world.genSettings.width = world.genSettings.height = size;
+    world.regions.resize(size * size);
+    for (int z = 0; z < size; ++z)
+        for (int x = 0; x < size; ++x) {
+            const bool sea = z < 3;
+            auto& r = world.regions[z * size + x];
+            r = test::regionAt(sea ? SEA_LEVEL_Y - 25 : SEA_LEVEL_Y + 5 + z);
+            r.coord = {unsigned(x), unsigned(z)};
+            r.land = sea ? LandType::DEEP_WATER : LandType::PLAINS;
+        }
+    auto& route = world.rivers.emplace_back();
+    for (int z = 9; z >= 1; --z) route.path.push_back({{6, float(z)}, 8192});
+    world.hydrology = Hydro::build(world, {}, true, true, true, true, true,
+                                   true, true, nullptr, {}, 4);
+    CHECK(world.hydrology);
+    const auto& water = *world.hydrology;
+    constexpr int centerX = 6 * Side + Side / 2;
+    constexpr int centerZ = 7 * Side + Side / 2;
+    const auto trunk = water.riverAt(centerX, centerZ);
+    CHECK(trunk);
+    EQUAL(trunk->radius * 2, 128.f, "full river width");
+    for (int dx : {-59, 59})
+        CHECK(water.sampleColumn(centerX + dx, centerZ).second.reach ==
+              trunk->water.reach);
+    CHECK(!water.sampleColumn(centerX + 73, centerZ).second.wet());
+
+    EQUAL(water.deltaFans().size(), 1u, "one coastal fan");
+    const auto& fan = water.deltaFans().front();
+    EQUAL(fan.halfWidth * 2, 128.0, "fan spans the incoming width");
+    std::vector<Vec2i> mouths;
+    water.forEachPreviewRiverSegment([&](const auto& segment) {
+        if (segment.fromX == fan.x && segment.fromZ == fan.z &&
+            segment.radius0 < fan.halfWidth / 2)
+            mouths.emplace_back();
+        if (!mouths.empty())
+            mouths.back() = {int(world.wrap().wrapTile(segment.toX)),
+                             int(world.wrap().wrapTileZ(segment.toZ))};
+    });
+    CHECK(mouths.size() >= 4);
+    double previous = -fan.halfWidth;
+    double lastGap = 0.0;
+    for (size_t i = 0; i < mouths.size(); ++i) {
+        const auto mouth = mouths[i];
+        CHECK(water.sampleColumn(mouth.x, mouth.y).second.body == Hydro::Sea);
+        const double side =
+            -(mouth.x - fan.x) * fan.dirZ + (mouth.y - fan.z) * fan.dirX;
+        const double gap = side - previous;
+        CHECK(gap > 0.0);
+        if (i > 1) CHECK(std::abs(gap - lastGap) < 2.0);
+        previous = side;
+        lastGap = gap;
     }
 
+    const auto profiles = water.encodeRiverProfiles(world.generatorVersion);
+    const auto restored = Hydro::build(world, {}, true, true, true, true, true,
+                                       true, true, nullptr, profiles, 1);
+    CHECK(restored->encodeRiverProfiles(world.generatorVersion) == profiles);
+    EQUAL(restored->riverAt(centerX, centerZ)->radius, 64.f,
+          "profile cache preserves the maximum radius");
+}
+
+TEST(hydrology_continental_preview_refines_small_lakes_on_demand) {
+    using Hydro = GeneratedHydrology;
+    World world;
+    world.generatorVersion = WorldMeta::WideRiverVersion;
+    world.width = 528;
+    world.height = 16;
+    world.genSettings = WorldGenSettings::fromSeed(90);
+    world.genSettings.width = world.width;
+    world.genSettings.height = world.height;
+    world.regions.resize(world.width * world.height);
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const bool sea = z == 0;
+            auto& region = world.regions[z * world.width + x];
+            region = test::regionAt(sea ? 340 : 500);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = sea ? LandType::DEEP_WATER : LandType::PLAINS;
+        }
+    constexpr int lakeX = 20, lakeZ = 8;
+    const int index = lakeZ * world.width + lakeX;
+    world.regions[index].land_height_m = 420;
+    std::vector<uint16_t> coverage;
+    const auto hydro = Hydro::build(world, {}, true, true, true, true, true,
+                                    true, true, &coverage, {}, 1);
+    CHECK(hydro);
+    const auto body = hydro->candidateBody(index);
+    CHECK(body > Hydro::Sea);
+    EQUAL(coverage[index], 0, "atlas does not survey the small upland lake");
+    const int x = lakeX * Side + Side / 2;
+    const int z = lakeZ * Side + Side / 2;
+    CHECK(!hydro->previewWaterAt(x, z, 420).wet());
+    const auto close = hydro->previewWaterAt(x, z, 420, true);
+    EQUAL(close.body, body, "the closer map surveys the real lake");
+    EQUAL(hydro->sampleColumn(x, z).second.surfaceY, close.surfaceY,
+          "gameplay uses the same lake stage");
+}
+
+TEST(hydrology_generated_drainage_replays_real_outlets) {
+    using Hydro = GeneratedHydrology;
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(2296655828246361127ULL);
+    settings.width = settings.height = 128;
+    WorldGenerator generator;
+    const auto world =
+        generator.generate(settings, &assets, [] { return false; });
+    CHECK(world.hydrology);
+    const auto& hydro = *world.hydrology;
+    const auto& reaches = hydro.riverReaches();
+    const auto outlet =
+        std::find_if(reaches.begin(), reaches.end(), [](const auto& reach) {
+            return reach.lakeSource && reach.end == Hydro::RiverEnd::Sea;
+        });
+    CHECK(outlet != reaches.end());
+    const auto source = *outlet->lakeSource;
+    CHECK(hydro.lake(source.body).outlet.has_value());
+    CHECK(hydro.sampleColumn(source.tile.x, source.tile.y).second.body ==
+          source.body);
+    CHECK(hydro.sampleColumn(outlet->outlet.x, outlet->outlet.y).second.body ==
+          Hydro::Sea);
+
+    SurfaceSampler detail(world, assets);
+    SurfaceSampler lod(world, assets, nullptr, nullptr,
+                       SurfaceSampler::WaterDetail::Preview);
+    std::optional<Vec2i> streamTile;
+    hydro.forEachPreviewRiverSegment([&](const auto& span) {
+        if (streamTile || span.reach != outlet->id) return;
+        if (detail.waterAt(span.fromX, span.fromZ).reach == outlet->id)
+            streamTile = Vec2i{span.fromX, span.fromZ};
+    });
+    CHECK(streamTile);
+    const auto [sx, sz] = *streamTile;
+    const auto water = detail.waterAt(sx, sz);
+    EQUAL(lod.waterAt(sx, sz).surfaceY, water.surfaceY,
+          "terrain LOD uses the lake outlet stage");
+    const int sy = water.topTile();
+    const ChunkCoord slab{unsigned(sx / Chunk::SIZE_X),
+                          unsigned(sy / Chunk::SIZE_Y),
+                          unsigned(sz / Chunk::SIZE_Z)};
+    const auto& region = world.regions[sz / Side * world.width + sx / Side];
+    const auto terrain =
+        TerrainNeighborhood::capture(world, region.coord, assets);
+    const auto columns = TerrainSampler(terrain).columns(slab.x, slab.z);
+    const auto layers = LayersGenerator(settings, &assets).get(region);
+    Chunk chunk{};
+    LocationGenerator{}.generateChunk(chunk, slab, {}, region, layers, {},
+                                      &columns);
+    const auto& tile =
+        chunk.tiles[sz % Chunk::SIZE_Z][sy % Chunk::SIZE_Y][sx % Chunk::SIZE_X];
+    CHECK(tile.liquid == LiquidType::Water);
+
+    bool closedLake = false;
+    const auto coverage = hydro.refinedLakeCoverage();
+    for (int i = 0; i < int(world.regions.size()); ++i) {
+        const auto body = hydro.candidateBody(i);
+        if (body <= Hydro::Sea || hydro.basin(body)->seed != i || !coverage[i])
+            continue;
+        const auto lake = hydro.lake(body);
+        if (lake.surfaceY < 0 || lake.outlet) continue;
+        CHECK(std::none_of(
+            reaches.begin(), reaches.end(), [&](const auto& reach) {
+                return reach.lakeSource && reach.lakeSource->body == body;
+            }));
+        closedLake = true;
+        break;
+    }
+    CHECK(closedLake);
+
+    const auto profiles = hydro.encodeRiverProfiles(world.generatorVersion);
     const auto root =
-        std::filesystem::path(TEST_SCRATCH_DIR) / "river_profile_cache";
+        std::filesystem::path(TEST_SCRATCH_DIR) / "generated_drainage";
     std::filesystem::remove_all(root);
     const auto slot = save_catalog::create(world, {1, 3}, root);
-    save_catalog::writeRiverProfiles(slot, *world.hydrology);
-    const auto cache = slot.directory / "river_profiles.dat";
-    CHECK(std::filesystem::is_regular_file(cache));
-    CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
-              world.generatorVersion) == profiles);
-    const std::array broken{std::byte{0}};
-    FileIO::writeBytesAtomic(cache, broken);
-    CHECK(save_catalog::readWorldMap(slot)->hydrology->encodeRiverProfiles(
-              world.generatorVersion) == profiles);
+    const auto rebuilt = save_catalog::readWorldMap(slot);
+    CHECK(rebuilt->hydrology->encodeRiverProfiles(world.generatorVersion) ==
+          profiles);
+    save_catalog::writeRiverProfiles(slot, hydro);
+    const auto cached = save_catalog::readWorldMap(slot);
+    CHECK(cached->hydrology->encodeRiverProfiles(world.generatorVersion) ==
+          profiles);
     std::filesystem::remove_all(root);
 }
 
@@ -781,7 +1055,9 @@ TEST(hydrology_parallel_lake_preview_matches_lazy_footprints) {
 }
 
 TEST(hydrology_river_sediment_matches_local_soil) {
-    const auto scene = riverLodScene(32);
+    auto scene = riverLodScene(32);
+    // Compare the sediment gate on the same reach profile generation.
+    scene.generatorVersion = WorldMeta::DepressionTerrainVersion;
     const auto root =
         std::filesystem::path(TEST_SCRATCH_DIR) / "river_sediment";
     std::filesystem::remove_all(root);

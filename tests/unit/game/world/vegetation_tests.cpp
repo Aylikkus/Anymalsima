@@ -262,7 +262,7 @@ TEST(vegetation_flags_natural_seed_mangrove) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     auto settings = WorldGenSettings::fromSeed(90);
-    settings.width = settings.height = 24;
+    settings.width = settings.height = 128;
     WorldGenerator generator;
     const World world =
         generator.generate(settings, &assets, [] { return false; });

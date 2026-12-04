@@ -11,10 +11,14 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <iostream>
 #include <limits>
+#include <map>
+#include <numeric>
+#include <set>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -58,6 +62,168 @@ int canonical(int value, int period) {
 bool isWater(const Region& r) {
     return r.land_height_m < SEA_LEVEL_Y || r.land == LandType::WATER ||
            r.land == LandType::DEEP_WATER || r.land == LandType::SHORE;
+}
+
+// Measure the published receiver graph. A major system has a continuous
+// headwater-to-receiver trunk of at least 12 regions and two tributaries
+// (each joins a reach within the system). Deltas count once at their trunk.
+void printDrainage(const World& world) {
+    using Hydro = GeneratedHydrology;
+    const auto& hydro = *world.hydrology;
+    const auto& reaches = hydro.riverReaches();
+    const auto wrap = world.wrap();
+    struct Network {
+        const Hydro::Reach* reach = nullptr;
+        double length = 0, trunk = 0, total = 0;
+        double junctionAlong = 0;
+        double junctionDistance = std::numeric_limits<double>::max();
+        std::vector<uint32_t> upstream;
+        unsigned in = 0, tributaries = 0, order = 1, ties = 0;
+        bool measured = false;
+    };
+    std::map<uint32_t, Network> graph;
+    for (const auto& reach : reaches) graph[reach.id].reach = &reach;
+    for (const auto& reach : reaches)
+        if (reach.end == Hydro::RiverEnd::Confluence)
+            graph.at(reach.receiver).upstream.push_back(reach.id);
+    hydro.forEachPreviewRiverSegment([&](const auto& span) {
+        auto& node = graph.at(span.reach);
+        if (node.measured) return;
+        const double dx = span.toX - span.fromX, dz = span.toZ - span.fromZ;
+        const double length = std::hypot(dx, dz);
+        for (const auto id : node.upstream) {
+            auto& branch = graph.at(id);
+            const auto junction = branch.reach->outlet;
+            const double x = wrap.deltaTile(junction.x, span.fromX);
+            const double z = wrap.deltaTileZ(junction.y, span.fromZ);
+            const double t =
+                std::clamp((x * dx + z * dz) / (length * length), 0., 1.);
+            const double distance = std::hypot(x - t * dx, z - t * dz);
+            if (distance < branch.junctionDistance) {
+                branch.junctionDistance = distance;
+                branch.junctionAlong = node.length + t * length;
+            }
+        }
+        node.length += length;
+        node.measured = wrap.wrapTile(span.toX) == node.reach->outlet.x &&
+                        wrap.wrapTileZ(span.toZ) == node.reach->outlet.y;
+    });
+    std::vector<uint32_t> queue;
+    for (auto& [id, node] : graph) {
+        if (node.reach->end == Hydro::RiverEnd::Confluence)
+            ++graph.at(node.reach->receiver).in;
+    }
+    for (auto& [id, node] : graph) {
+        node.total = node.length;
+        if (!node.in) queue.push_back(id);
+    }
+    unsigned majors = 0, shortHumid = 0, outlets = 0, closed = 0;
+    double length = 0, majorLength = 0, longest = 0;
+    std::map<unsigned, unsigned> orders;
+    for (size_t i = 0; i < queue.size(); ++i) {
+        auto& node = graph.at(queue[i]);
+        node.trunk += node.length;
+        node.order += node.ties >= 2;
+        ++orders[node.order];
+        length += node.length;
+        const auto& reach = *node.reach;
+        if (reach.lakeSource) ++outlets;
+        if (reach.end == Hydro::RiverEnd::Confluence) {
+            auto& down = graph.at(reach.receiver);
+            down.total += node.total;
+            down.trunk = std::max(down.trunk, node.trunk - node.junctionAlong);
+            down.tributaries += node.tributaries + 1;
+            if (node.order > down.order) {
+                down.order = node.order;
+                down.ties = 1;
+            } else if (node.order == down.order) {
+                ++down.ties;
+            }
+            if (--down.in == 0) queue.push_back(reach.receiver);
+        } else if (reach.end == Hydro::RiverEnd::Sea ||
+                   reach.end == Hydro::RiverEnd::Lake) {
+            longest = std::max(longest, node.trunk);
+            if (node.trunk >= 12 * WorldWrap::RegionSize &&
+                node.tributaries >= 2) {
+                ++majors;
+                majorLength += node.total;
+            }
+            const auto spring = reach.spring.tile;
+            const auto& region =
+                world.regions[(spring.y / WorldWrap::RegionSize) * world.width +
+                              spring.x / WorldWrap::RegionSize];
+            if (!reach.lakeSource && !node.tributaries &&
+                node.trunk < 8 * WorldWrap::RegionSize &&
+                region.humidity >= .55)
+                ++shortHumid;
+        } else {
+            ++closed;
+        }
+    }
+    size_t humid = 0;
+    std::set<uint32_t> bodies;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        const auto& region = world.regions[i];
+        if (!isWater(region) && region.humidity >= .55) ++humid;
+        if (const auto body = hydro.candidateBody(int(i)); body > Hydro::Sea)
+            bodies.insert(body);
+    }
+    unsigned dry = 0;
+    std::vector<bool> visited(world.regions.size());
+    std::vector<int> component;
+    for (int i = 0; i < int(world.regions.size()); ++i) {
+        if (visited[i] || world.regions[i].land != LandType::DEPRESSION)
+            continue;
+        ++dry;
+        component.assign(1, i);
+        visited[i] = true;
+        for (size_t j = 0; j < component.size(); ++j) {
+            constexpr std::array<Vec2i, 4> steps{
+                {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+            for (auto step : steps) {
+                const int x = component[j] % world.width;
+                const int z = component[j] / world.width;
+                const int next =
+                    int(wrap.wrapRegionZ(z + step.y)) * world.width +
+                    int(wrap.wrapRegion(x + step.x));
+                if (!visited[next] &&
+                    world.regions[next].land == LandType::DEPRESSION) {
+                    visited[next] = true;
+                    component.push_back(next);
+                }
+            }
+        }
+    }
+    const auto coverage = hydro.refinedLakeCoverage();
+    const uint64_t wetTiles =
+        std::accumulate(coverage.begin(), coverage.end(), uint64_t{0});
+    size_t lakes = 0, closedLakes = 0;
+    for (const auto body : bodies) {
+        const auto lake = hydro.lake(body);
+        if (lake.surfaceY < 0) continue;
+        const auto seed = hydro.basin(body)->seed;
+        if (hydro
+                .certifiedSeaAt(seed % world.width * WorldWrap::RegionSize +
+                                    WorldWrap::RegionSize / 2,
+                                seed / world.width * WorldWrap::RegionSize +
+                                    WorldWrap::RegionSize / 2)
+                .wet())
+            continue;
+        ++lakes;
+        closedLakes += !lake.outlet;
+    }
+    std::cout << "drainage major " << majors << " longest_m " << longest
+              << " major_length_percent "
+              << (length ? 100 * majorLength / length : 0) << " reach_length_m "
+              << length << " reaches " << reaches.size() << " short_humid "
+              << shortHumid << " humid_regions " << humid << " lake_outlets "
+              << outlets << " dry_components " << dry << " closed_reaches "
+              << closed << " actual_lakes " << lakes << " closed_lakes "
+              << closedLakes << " wet_tiles " << wetTiles << '\n';
+    std::cout << "drainage reach orders";
+    for (const auto& [order, count] : orders)
+        std::cout << ' ' << order << '=' << count;
+    std::cout << '\n';
 }
 
 double centerDistance(const World& world, int x, int z) {
@@ -315,6 +481,7 @@ int main(int argc, char** argv) {
         {"delta", FeatureMask::DELTA},
         {"swamp", FeatureMask::SWAMP},
         {"marsh", FeatureMask::MARSH},
+        {"mangrove", FeatureMask::MANGROVE},
         {"floodplain", FeatureMask::FLOODPLAIN},
         {"depression", FeatureMask::SALT_FLATS},
         {"volcano", FeatureMask::VOLCANO},
@@ -330,7 +497,15 @@ int main(int argc, char** argv) {
         std::cout << "count " << count.name << ' ' << total << '\n';
     }
 
+    if (world.hydrology) {
+        float widest = 0;
+        world.hydrology->forEachPreviewRiverSegment([&](const auto& segment) {
+            widest = std::max({widest, segment.radius0, segment.radius1});
+        });
+        std::cout << "maximum river width " << 2 * widest << " m\n";
+    }
     if (!atlas.empty()) writePpm(world, atlas);
     anym::measure::dump();
+    if (std::getenv("ANYM_DRAINAGE_METRICS")) printDrainage(world);
     return 0;
 }

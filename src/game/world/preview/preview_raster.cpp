@@ -287,31 +287,34 @@ bool bboxFits(const Image& image, const std::vector<uint8_t>& occupied, int x0,
     return true;
 }
 
-double distanceToSegment(double px, double py, double x0, double y0, double x1,
-                         double y1) {
-    const double dx = x1 - x0;
-    const double dz = y1 - y0;
-    const double lengthSquared = dx * dx + dz * dz;
-    if (lengthSquared <= 1e-9) return std::hypot(px - x0, py - y0);
-    const double t =
-        std::clamp(((px - x0) * dx + (py - y0) * dz) / lengthSquared, 0.0, 1.0);
-    return std::hypot(px - (x0 + dx * t), py - (y0 + dz * t));
-}
-
 void drawSoftLine(Image& image, std::vector<uint8_t>* occupied, double x0,
                   double y0, double x1, double y1, const Color& color,
-                  float alpha, double stroke) {
-    const double radius = std::max(0.5, stroke * 0.5);
-    const int minX = int(std::floor(std::min(x0, x1) - radius)) - 1;
-    const int maxX = int(std::ceil(std::max(x0, x1) + radius)) + 1;
-    const int minY = int(std::floor(std::min(y0, y1) - radius)) - 1;
-    const int maxY = int(std::ceil(std::max(y0, y1) + radius)) + 1;
+                  float alpha, double stroke, double endStroke = 0.0) {
+    const double startRadius = std::max(0.5, stroke * 0.5);
+    const double endRadius =
+        endStroke > 0.0 ? std::max(0.5, endStroke * 0.5) : startRadius;
+    const double radius = std::max(startRadius, endRadius);
+    const int minX =
+        std::max(0, int(std::floor(std::min(x0, x1) - radius)) - 1);
+    const int maxX = std::min(int(image.width) - 1,
+                              int(std::ceil(std::max(x0, x1) + radius)) + 1);
+    const int minY =
+        std::max(0, int(std::floor(std::min(y0, y1) - radius)) - 1);
+    const int maxY = std::min(int(image.height) - 1,
+                              int(std::ceil(std::max(y0, y1) + radius)) + 1);
+    const double dx = x1 - x0, dy = y1 - y0;
+    const double lengthSquared = dx * dx + dy * dy;
     for (int y = minY; y <= maxY; ++y)
         for (int x = minX; x <= maxX; ++x) {
-            const double distance =
-                distanceToSegment(x + 0.5, y + 0.5, x0, y0, x1, y1);
-            const double coverage =
-                std::clamp(radius + 0.5 - distance, 0.0, 1.0);
+            const double vx = x + 0.5 - x0, vy = y + 0.5 - y0;
+            const double t =
+                lengthSquared <= 1e-9
+                    ? 0.0
+                    : std::clamp((vx * dx + vy * dy) / lengthSquared, 0.0, 1.0);
+            const double distance = std::hypot(vx - dx * t, vy - dy * t);
+            const double coverage = std::clamp(
+                std::lerp(startRadius, endRadius, t) + 0.5 - distance, 0.0,
+                1.0);
             if (coverage <= 0.0) continue;
             blendPixel(image, occupied, x, y, color, float(alpha * coverage));
         }
@@ -689,13 +692,17 @@ void drawRivers(Image& image, const Request& request,
     const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
                               const preview_symbols::RiverPoint& b,
                               double shiftX, double shiftZ) {
-        const double widthTiles = 0.5 * (double(a.width) + double(b.width));
-        const double widthPixels = preview_symbols::riverWidthPixels(
-            float(widthTiles), pixelsPerRegion);
-        const double coverage = preview_symbols::riverCoverage(widthPixels);
+        const double startWidth =
+            preview_symbols::riverWidthPixels(a.width, pixelsPerRegion);
+        const double endWidth =
+            preview_symbols::riverWidthPixels(b.width, pixelsPerRegion);
+        const double coverage =
+            preview_symbols::riverCoverage(.5 * (startWidth + endWidth));
         if (coverage <= 0.0) return;
-        const double stroke =
-            std::max({0.8, widthPixels, request.minimumRiverPixels});
+        const double minimum = std::max(0.8, request.minimumRiverPixels);
+        const double startStroke = std::max(minimum, startWidth);
+        const double endStroke = std::max(minimum, endWidth);
+        const double stroke = std::max(startStroke, endStroke);
         const double x0 = projection.screenX(double(a.x) + shiftX);
         const double y0 = projection.screenZ(double(a.z) + shiftZ);
         const double x1 = projection.screenX(double(b.x) + shiftX);
@@ -706,7 +713,7 @@ void drawRivers(Image& image, const Request& request,
             std::min(y0, y1) - stroke > double(image.height))
             return;
         drawSoftLine(image, &occupied, x0, y0, x1, y1, water,
-                     float(0.92 * coverage), stroke);
+                     float(0.92 * coverage), startStroke, endStroke);
     };
 
     const auto& index = request.symbols->riverIndex;

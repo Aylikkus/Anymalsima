@@ -168,7 +168,12 @@ struct WorldMeta : ISerializable {
     // 53 leaves dry marine basins barren, adds salt pans, and warps the
     // boundaries between marine and neighboring bedrock stacks.
     static constexpr int DepressionTerrainVersion = 53;
-    static constexpr int GeneratorVersion = DepressionTerrainVersion;
+    // 54 routes major rivers and their tributaries through a filled drainage
+    // graph. Older worlds rebuild profiles from their saved river paths.
+    static constexpr int DrainageNetworkVersion = 54;
+    // 55 gives resolved channels more space and widens trunks with runoff.
+    static constexpr int WideRiverVersion = 55;
+    static constexpr int GeneratorVersion = WideRiverVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.
