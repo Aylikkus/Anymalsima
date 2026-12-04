@@ -173,6 +173,28 @@ Color applySnow(const Color& base, const PreviewCell& cell) {
     return mix(base, {228, 236, 243, 255}, cover * 0.85f);
 }
 
+AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
+                        int pixelHeight, bool provisional) {
+    AtlasDetail detail;
+    const int longest = std::max(regionsX, regionsZ);
+    if (longest <= 0 || longest > 512) return detail;
+
+    // A pocket world shown at several pixels per region would otherwise read
+    // as a mosaic of 128-tile squares. Interpolate the reduced cells for both
+    // the provisional stages and the finished atlas.
+    detail.smoothSurface = true;
+    if (provisional) return detail;
+
+    // The finished small-world atlas spends its extra samples on every region
+    // that touches water, not on a scan-order allowance that can run out
+    // before the lower half of an enlarged pocket frame.
+    detail.refineBoundaries = true;
+    const long long pixels = std::max(1, pixelWidth) * std::max(1, pixelHeight);
+    detail.maxRefinedPixels =
+        int(std::min<long long>(pixels, std::numeric_limits<int>::max()));
+    return detail;
+}
+
 // ---------------------------------------------------------------------------
 // Atlas symbols
 // ---------------------------------------------------------------------------
@@ -799,11 +821,16 @@ void drawVolcanoes(Image& image, const Request& request,
     const double scale = projection.tileScale();
     for (const auto& volcano : volcanoes) {
         const double projectedWidth = volcano.outerRadius * 2.0 * scale;
-        if (projectedWidth < 2.5) continue;
-        const double widthPixels = std::clamp(projectedWidth, 6.0, 30.0);
-        const double heightPixels =
-            std::clamp(double(volcano.peakY - volcano.baseY) * scale, 4.0,
-                       widthPixels * 0.85 + 6.0);
+        if (request.overheadSymbols && projectedWidth < 2.5) continue;
+        // A planetary atlas projects a real cone to a fraction of a pixel.
+        // The fitted map keeps a legible screen-pixel icon at the generated
+        // summit instead of dropping the volcano entirely.
+        const double minimumWidth = request.overheadSymbols ? 6.0 : 11.0;
+        const double widthPixels =
+            std::clamp(projectedWidth, minimumWidth, 30.0);
+        const double heightPixels = std::clamp(
+            double(volcano.peakY - volcano.baseY) * scale,
+            request.overheadSymbols ? 4.0 : 6.0, widthPixels * 0.85 + 6.0);
         const double cx = projection.screenX(volcano.centerX);
         const double cy = projection.screenZ(volcano.centerZ);
         const double half = widthPixels * 0.5;
@@ -811,7 +838,19 @@ void drawVolcanoes(Image& image, const Request& request,
         const int x1 = int(std::ceil(cx + half)) + 1;
         const int y0 = int(std::floor(cy - heightPixels * 0.7)) - 1;
         const int y1 = int(std::ceil(cy + heightPixels * 0.45)) + 1;
-        if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) continue;
+        if (request.overheadSymbols) {
+            if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) continue;
+        } else {
+            // The atlas icon may overhang a bank, but its base must remain on
+            // the generated summit so the mark stays anchored to real terrain.
+            const int baseX0 = int(std::floor(cx - half * 0.45));
+            const int baseX1 = int(std::ceil(cx + half * 0.45));
+            const int baseY0 = int(std::floor(cy - 1.0));
+            const int baseY1 = int(std::ceil(cy + 1.0));
+            if (!bboxFits(image, occupied, baseX0, baseY0, baseX1, baseY1,
+                          true))
+                continue;
+        }
 
         const PreviewCell cell = symbolCell(
             request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
@@ -916,7 +955,14 @@ void drawPeaks(Image& image, const Request& request,
                   return a.regionZ < b.regionZ;
               });
     const double minimumDistance =
-        std::clamp(projection.regionScale() * 0.9, 4.0, 10.0);
+        request.overheadSymbols
+            ? std::clamp(projection.regionScale() * 0.9, 4.0, 10.0)
+            : std::clamp(projection.regionScale() * 1.3, 5.0, 12.0);
+    const double chainRadius =
+        request.overheadSymbols
+            ? 0.0
+            : std::clamp(projection.regionScale() * 2.6, 6.0, 18.0);
+    const double chainMinimum = std::max(2.0, minimumDistance * 0.9);
     std::vector<SymbolAnchor> anchors;
     for (const auto& candidate : candidates) {
         // Closer maps draw a deterministic local maximum per region instead of
@@ -932,13 +978,57 @@ void drawPeaks(Image& image, const Request& request,
         const double size =
             std::clamp(projection.regionScale() *
                            (0.8 + double(candidate.cell.height) * 0.55),
-                       2.2, 11.0);
+                       request.overheadSymbols ? 2.2 : 4.2,
+                       request.overheadSymbols ? 11.0 : 13.0);
         if (request.overheadSymbols) {
             drawPeakOverhead(image, occupied, candidate.x, candidate.y, size,
                              candidate.cell);
             anchors.push_back({candidate.x, candidate.y});
             continue;
         }
+
+        // Link a supported maximum to the nearest earlier peak when the gap
+        // is short enough. The repeated lit/shadow strokes turn isolated
+        // summits into the continuous chains a planetary atlas needs, without
+        // inventing a range away from the generated high ground.
+        if (chainRadius > 0.0 && !anchors.empty()) {
+            size_t nearest = anchors.size();
+            double bestDistance = chainRadius * chainRadius;
+            for (size_t i = 0; i < anchors.size(); ++i) {
+                const double dx = anchors[i].x - candidate.x;
+                const double dy = anchors[i].y - candidate.y;
+                const double distance = dx * dx + dy * dy;
+                if (distance < bestDistance &&
+                    distance >= chainMinimum * chainMinimum) {
+                    bestDistance = distance;
+                    nearest = i;
+                }
+            }
+            if (nearest < anchors.size()) {
+                const SymbolAnchor& other = anchors[nearest];
+                const double midX = 0.5 * (candidate.x + other.x);
+                const double midY = 0.5 * (candidate.y + other.y);
+                if (!pixelWet(image, int(midX), int(midY))) {
+                    const double dx = other.x - candidate.x;
+                    const double dy = other.y - candidate.y;
+                    const double length = std::max(std::hypot(dx, dy), 1e-6);
+                    const double nx = -dy / length;
+                    const double ny = dx / length;
+                    const double offset = std::clamp(size * 0.16, 0.6, 1.6);
+                    drawSoftLine(image, nullptr, candidate.x - nx * offset,
+                                 candidate.y - ny * offset,
+                                 other.x - nx * offset, other.y - ny * offset,
+                                 {142, 134, 122, 255}, 0.42f,
+                                 std::max(1.0, size * 0.22));
+                    drawSoftLine(image, nullptr, candidate.x + nx * offset,
+                                 candidate.y + ny * offset,
+                                 other.x + nx * offset, other.y + ny * offset,
+                                 {78, 74, 70, 255}, 0.38f,
+                                 std::max(1.0, size * 0.18));
+                }
+            }
+        }
+
         const double half = size * 0.46;
         const double apexY = candidate.y - size * 0.62;
         const double baseY = candidate.y + size * 0.34;
@@ -1651,10 +1741,280 @@ Image rasterize(const Request& request) {
     const int64_t firstRegionZ = int64_t(std::floor(request.z0));
     const int64_t lastRegionZ = int64_t(std::ceil(request.z1));
 
-    // Cheap broad pass: area-weight each region's colour into the pixels it
-    // covers. When the image is larger than the region grid one cell covers
-    // several pixels; when it is smaller, several cells share one pixel.
-    {
+    // The small-world atlas interpolates a continuous surface from the
+    // reduced region cells. Flat area-weighted cells would expose the 128-tile
+    // generation lattice at pocket and 512-region sizes.
+    std::vector<uint8_t> coastMask;
+    int64_t coastFirstX = 0;
+    int64_t coastFirstZ = 0;
+    int64_t coastWidth = 0;
+    int64_t coastHeight = 0;
+    const bool smoothSurface = request.smoothSurface &&
+                               pixelsPerRegionX >= 1.0 &&
+                               pixelsPerRegionZ >= 1.0;
+
+    if (smoothSurface) {
+        anym::measure::ScopedPhase smoothPhase(
+            "Preview raster/smooth surface",
+            size_t(image.width) * size_t(image.height));
+        constexpr int64_t margin = 2;
+        const int64_t paintX0 = firstRegionX - margin;
+        const int64_t paintX1 = lastRegionX + margin;
+        const int64_t paintZ0 = firstRegionZ - margin;
+        const int64_t paintZ1 = lastRegionZ + margin;
+        const int64_t paintWidth = std::max<int64_t>(1, paintX1 - paintX0);
+        const int64_t paintHeight = std::max<int64_t>(1, paintZ1 - paintZ0);
+
+        const auto paintRegionX = [&](int64_t x) -> int64_t {
+            if (request.wrap.enabled()) return WorldWrap::mod(x, regionsX);
+            return std::clamp<int64_t>(x, 0, regionsX - 1);
+        };
+        const auto paintRegionZ = [&](int64_t z) -> int64_t {
+            if (request.wrap.wrapsZ()) return WorldWrap::mod(z, regionsZ);
+            return std::clamp<int64_t>(z, 0, regionsZ - 1);
+        };
+        const auto paintIndex = [&](int64_t x, int64_t z) {
+            return size_t(z - paintZ0) * size_t(paintWidth) +
+                   size_t(x - paintX0);
+        };
+
+        struct AtlasPaint {
+            Color land{};
+            Color water{};
+            uint8_t wet = 0;
+            uint8_t family = 0;
+            bool coast = false;
+        };
+        std::vector<AtlasPaint> paint(size_t(paintWidth) * size_t(paintHeight));
+        for (int64_t pz = 0; pz < paintHeight; ++pz) {
+            if (frameCancelled(request)) return Image{};
+            const int64_t regionZ = paintZ0 + pz;
+            const int64_t cz = paintRegionZ(regionZ);
+            for (int64_t px = 0; px < paintWidth; ++px) {
+                const int64_t regionX = paintX0 + px;
+                const int64_t cx = paintRegionX(regionX);
+                const PreviewCell cell = request.cellAt(int(cx), int(cz));
+                AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
+                target.wet = cell.wet() ? 1 : 0;
+                target.family = uint8_t(classifySurface(cell));
+
+                float tone = 0.0f;
+                if (!cell.wet() && !isIce(cell)) {
+                    const float west =
+                        heightAt(regionX - 1, regionZ, cell.height);
+                    const float east =
+                        heightAt(regionX + 1, regionZ, cell.height);
+                    const float north =
+                        heightAt(regionX, regionZ - 1, cell.height);
+                    const float south =
+                        heightAt(regionX, regionZ + 1, cell.height);
+                    tone = std::clamp((east - west + south - north) * 3.0f,
+                                      -1.0f, 1.0f);
+                }
+                PreviewCell dry = cell;
+                dry.flags &= uint8_t(~PreviewCell::Wet);
+                target.land =
+                    isIce(cell)
+                        ? surfaceColor(classifySurface(cell))
+                        : applySnow(surfaceColor(classifySurface(dry), tone),
+                                    dry);
+                target.water =
+                    isIce(cell) ? target.land
+                                : waterColor(std::max(0, cell.landHeightSeaM));
+                target.coast = cell.land == int8_t(LandType::SHORE) ||
+                               cell.hasFeature(FeatureMask::LAKE) ||
+                               cell.hasFeature(FeatureMask::OASIS) ||
+                               cell.hasFeature(FeatureMask::SWAMP) ||
+                               cell.hasFeature(FeatureMask::MARSH);
+            }
+        }
+
+        // The land side of a wet cell is only visible in the narrow
+        // interpolation band at a bank. Fill it from the nearest dry cell so
+        // a coast blends into its biome instead of using a seabed/soil tone.
+        for (int64_t pz = 0; pz < paintHeight; ++pz) {
+            if (frameCancelled(request)) return Image{};
+            for (int64_t px = 0; px < paintWidth; ++px) {
+                const int64_t regionX = paintX0 + px;
+                const int64_t regionZ = paintZ0 + pz;
+                AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
+                if (!target.wet) continue;
+                Color best = target.land;
+                double bestDistance = 1e30;
+                for (int dz = -3; dz <= 3; ++dz) {
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        if (dx == 0 && dz == 0) continue;
+                        const int64_t nx = regionX + dx;
+                        const int64_t nz = regionZ + dz;
+                        if (nx < paintX0 || nx >= paintX1 || nz < paintZ0 ||
+                            nz >= paintZ1)
+                            continue;
+                        const AtlasPaint& neighbour = paint[paintIndex(nx, nz)];
+                        if (neighbour.wet) continue;
+                        const double distance = double(dx * dx + dz * dz);
+                        if (distance < bestDistance) {
+                            bestDistance = distance;
+                            best = neighbour.land;
+                        }
+                    }
+                }
+                target.land = best;
+            }
+        }
+
+        coastWidth = paintWidth;
+        coastHeight = paintHeight;
+        coastFirstX = paintX0;
+        coastFirstZ = paintZ0;
+        coastMask.assign(paint.size(), 0);
+        for (size_t i = 0; i < paint.size(); ++i)
+            if (paint[i].coast) coastMask[i] = 1;
+        // Compare neighbouring water classifications. A wet cell beside dry
+        // land (and the dry cell beside water) is a coast even when the whole
+        // screen pixel stays inside one region.
+        for (int64_t pz = 0; pz < paintHeight; ++pz) {
+            for (int64_t px = 0; px < paintWidth; ++px) {
+                const size_t index =
+                    size_t(pz) * size_t(paintWidth) + size_t(px);
+                const uint8_t wet = paint[index].wet;
+                bool boundary = false;
+                for (int dz = -1; dz <= 1 && !boundary; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dz == 0) continue;
+                        const int64_t nx = px + dx;
+                        const int64_t nz = pz + dz;
+                        if (nx < 0 || nz < 0 || nx >= paintWidth ||
+                            nz >= paintHeight)
+                            continue;
+                        if (paint[size_t(nz) * size_t(paintWidth) + size_t(nx)]
+                                .wet != wet) {
+                            boundary = true;
+                            break;
+                        }
+                    }
+                }
+                if (boundary) coastMask[index] = 1;
+            }
+        }
+        // One ring around each water/coast region is refined too, so the exact
+        // mask can pull a bank into either side of the reduced classification.
+        // Also mark cells adjacent to a lake/coast feature.
+        const std::vector<uint8_t> seedCoast = coastMask;
+        for (int64_t pz = 0; pz < paintHeight; ++pz) {
+            for (int64_t px = 0; px < paintWidth; ++px) {
+                const size_t index =
+                    size_t(pz) * size_t(paintWidth) + size_t(px);
+                if (seedCoast[index]) continue;
+                bool coast = false;
+                for (int dz = -1; dz <= 1 && !coast; ++dz) {
+                    for (int dx = -1; dx <= 1; ++dx) {
+                        if (dx == 0 && dz == 0) continue;
+                        const int64_t nx = px + dx;
+                        const int64_t nz = pz + dz;
+                        if (nx < 0 || nz < 0 || nx >= paintWidth ||
+                            nz >= paintHeight)
+                            continue;
+                        if (seedCoast[size_t(nz) * size_t(paintWidth) +
+                                      size_t(nx)]) {
+                            coast = true;
+                            break;
+                        }
+                    }
+                }
+                if (coast) coastMask[index] = 1;
+            }
+        }
+
+        const auto paintAt = [&](int64_t x, int64_t z) -> const AtlasPaint& {
+            x = std::clamp<int64_t>(x, paintX0, paintX1 - 1);
+            z = std::clamp<int64_t>(z, paintZ0, paintZ1 - 1);
+            return paint[paintIndex(x, z)];
+        };
+        const auto bilinearColor = [](const Color& a, const Color& b,
+                                      const Color& c, const Color& d, double fx,
+                                      double fz) {
+            const auto channel = [&](int Color::* member) {
+                const double top = double(a.*member) +
+                                   (double(b.*member) - double(a.*member)) * fx;
+                const double bottom =
+                    double(c.*member) +
+                    (double(d.*member) - double(c.*member)) * fx;
+                return clampByte(top + (bottom - top) * fz);
+            };
+            return Color{channel(&Color::r), channel(&Color::g),
+                         channel(&Color::b), 255};
+        };
+
+        anym::measure::ScopedPhase pixelPhase(
+            "Preview raster/smooth pixels",
+            size_t(image.width) * size_t(image.height));
+        for (int py = 0; py < image.height; ++py) {
+            if (frameCancelled(request)) return Image{};
+            const double unitZ =
+                request.z0 + (double(py) + 0.5) / pixelsPerRegionZ;
+            const double gz = unitZ - 0.5;
+            const int64_t iz = int64_t(std::floor(gz));
+            const double fz = gz - double(iz);
+            for (int px = 0; px < image.width; ++px) {
+                const double unitX =
+                    request.x0 + (double(px) + 0.5) / pixelsPerRegionX;
+                const double gx = unitX - 0.5;
+                const int64_t ix = int64_t(std::floor(gx));
+                const double fx = gx - double(ix);
+
+                const AtlasPaint& a = paintAt(ix, iz);
+                const AtlasPaint& b = paintAt(ix + 1, iz);
+                const AtlasPaint& c = paintAt(ix, iz + 1);
+                const AtlasPaint& d = paintAt(ix + 1, iz + 1);
+                const Color land =
+                    bilinearColor(a.land, b.land, c.land, d.land, fx, fz);
+                const double wetCoverage = std::clamp(
+                    a.wet * (1.0 - fx) * (1.0 - fz) + b.wet * fx * (1.0 - fz) +
+                        c.wet * (1.0 - fx) * fz + d.wet * fx * fz,
+                    0.0, 1.0);
+
+                double waterWeight = 0.0;
+                double red = 0.0;
+                double green = 0.0;
+                double blue = 0.0;
+                const AtlasPaint* corners[4] = {&a, &b, &c, &d};
+                const double weights[4] = {(1.0 - fx) * (1.0 - fz),
+                                           fx * (1.0 - fz), (1.0 - fx) * fz,
+                                           fx * fz};
+                for (int i = 0; i < 4; ++i) {
+                    const double weight = weights[i] * corners[i]->wet;
+                    if (weight <= 0.0) continue;
+                    waterWeight += weight;
+                    red += double(corners[i]->water.r) * weight;
+                    green += double(corners[i]->water.g) * weight;
+                    blue += double(corners[i]->water.b) * weight;
+                }
+                Color water = land;
+                if (waterWeight > 1e-6)
+                    water = {clampByte(red / waterWeight),
+                             clampByte(green / waterWeight),
+                             clampByte(blue / waterWeight), 255};
+                const Color color = mix(land, water, float(wetCoverage));
+
+                const size_t index = size_t(py) * image.width + size_t(px);
+                Accum& target = accum[index];
+                target.r = float(color.r);
+                target.g = float(color.g);
+                target.b = float(color.b);
+                target.weight = 1.0f;
+                target.wet = float(wetCoverage);
+                const AtlasPaint& nearest =
+                    paintAt(int64_t(std::llround(double(ix) + fx)),
+                            int64_t(std::llround(double(iz) + fz)));
+                image.families[index] = nearest.family;
+            }
+        }
+        anym::measure::count("preview raster smooth pixels", count);
+    } else {
+        // Cheap reduced pass: area-weight each region's colour into the
+        // pixels it covers. When the image is larger than the region grid one
+        // cell covers several pixels; when it is smaller, several cells share
+        // one pixel.
         anym::measure::ScopedPhase broadPhase(
             "Preview raster/broad fill",
             size_t(std::max<int64_t>(0, lastRegionX - firstRegionX)) *
@@ -1734,9 +2094,9 @@ Image rasterize(const Request& request) {
         }
     }
 
-    // Spend extra exact samples on pixels whose reduced data is mixed or may
-    // hide a lake, river or wetland. The sampled boundary is also the one the
-    // outline below follows.
+    // Spend extra exact samples on pixels whose reduced data is mixed, may
+    // hide a lake/river/wetland, or belong to a coastal region. The sampled
+    // boundary is also the one the outline below follows.
     const int sampleAxis = std::max(1, request.refineSamplesPerAxis % 2 == 0
                                            ? request.refineSamplesPerAxis + 1
                                            : request.refineSamplesPerAxis);
@@ -1744,6 +2104,14 @@ Image rasterize(const Request& request) {
     int refinedPixels = 0;
     const bool canRefine =
         request.tileAt && sampleAxis > 1 && request.maxRefinedPixels > 0;
+    const auto regionIsCoast = [&](int64_t x, int64_t z) {
+        if (coastMask.empty()) return false;
+        if (x < coastFirstX || z < coastFirstZ ||
+            x >= coastFirstX + coastWidth || z >= coastFirstZ + coastHeight)
+            return false;
+        return coastMask[size_t(z - coastFirstZ) * size_t(coastWidth) +
+                         size_t(x - coastFirstX)] != 0;
+    };
     {
         anym::measure::ScopedPhase probePhase(
             "Preview raster/shoreline probes",
@@ -1759,10 +2127,10 @@ Image rasterize(const Request& request) {
                     request.x0 + (double(px) + 0.5) / pixelsPerRegionX;
                 const double unitZ =
                     request.z0 + (double(py) + 0.5) / pixelsPerRegionZ;
-                const int64_t centerX =
-                    canonicalRegionX(int64_t(std::floor(unitX)));
-                const int64_t centerZ =
-                    canonicalRegionZ(int64_t(std::floor(unitZ)));
+                const int64_t rawRegionX = int64_t(std::floor(unitX));
+                const int64_t rawRegionZ = int64_t(std::floor(unitZ));
+                const int64_t centerX = canonicalRegionX(rawRegionX);
+                const int64_t centerZ = canonicalRegionZ(rawRegionZ);
                 const PreviewCell centerCell =
                     centerX >= 0 && centerZ >= 0
                         ? request.cellAt(int(centerX), int(centerZ))
@@ -1771,12 +2139,18 @@ Image rasterize(const Request& request) {
 
                 const float wetFraction = target.wet / target.weight;
                 const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
-                const bool feature = cellHas(centerCell, FeatureMask::LAKE) ||
-                                     cellHas(centerCell, FeatureMask::OASIS) ||
-                                     cellHas(centerCell, FeatureMask::SWAMP) ||
-                                     cellHas(centerCell, FeatureMask::MARSH);
+                const bool knownWater =
+                    cellHas(centerCell, FeatureMask::LAKE) ||
+                    cellHas(centerCell, FeatureMask::OASIS) ||
+                    cellHas(centerCell, FeatureMask::SWAMP) ||
+                    cellHas(centerCell, FeatureMask::MARSH);
+                const bool feature =
+                    knownWater || cellHas(centerCell, FeatureMask::BEACH);
+                const bool coastal = request.refineBoundaries &&
+                                     regionIsCoast(rawRegionX, rawRegionZ);
 
-                if (!canRefine || (!request.refineAll && !mixed && !feature) ||
+                if (!canRefine ||
+                    (!request.refineAll && !mixed && !feature && !coastal) ||
                     refinedPixels >= request.maxRefinedPixels)
                     continue;
 
@@ -1833,9 +2207,11 @@ Image rasterize(const Request& request) {
                         blue += color.b;
                     }
                 }
-                if (wetSamples == 0 && wetFraction > 0.5f) {
-                    // The published region map already proves connected water
-                    // here; a missing exact mask must not erase the coast.
+                if (wetSamples == 0 && wetFraction > 0.5f && knownWater) {
+                    // A known lake or wetland region can have a deferred exact
+                    // footprint. Its published region map already proves
+                    // connected water here, so a missing mask must not erase
+                    // it. Ordinary coastal regions trust the exact shoreline.
                     continue;
                 }
                 target.r = float(red);
@@ -1847,8 +2223,16 @@ Image rasterize(const Request& request) {
             }
         }
         anym::measure::count("preview refined pixels", refinedPixels);
+        if (request.refineBoundaries) {
+            anym::measure::count("preview atlas fine probe pixels",
+                                 refinedPixels);
+            anym::measure::count("preview atlas fine probe samples",
+                                 size_t(refinedPixels) * size_t(sampleCount));
+        }
     }
     anym::measure::count("preview raster pixels", count);
+    anym::measure::noteScalar("preview atlas smooth surface",
+                              smoothSurface ? 1.0 : 0.0);
 
     for (size_t i = 0; i < count; ++i) {
         const Accum& target = accum[i];

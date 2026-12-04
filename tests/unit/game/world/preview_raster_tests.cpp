@@ -809,3 +809,170 @@ TEST(preview_wetlands_and_ice_draw_readable_marks) {
         }
     CHECK(snow);
 }
+
+TEST(preview_atlas_detail_policy_switches_at_512) {
+    const auto pocket = preview_raster::atlasDetail(128, 128, 768, 768, false);
+    CHECK(pocket.smoothSurface);
+    CHECK(pocket.refineBoundaries);
+    EQUAL(pocket.maxRefinedPixels, 768 * 768, "pocket probe budget");
+
+    const auto boundary =
+        preview_raster::atlasDetail(512, 512, 1024, 1024, false);
+    CHECK(boundary.smoothSurface);
+    CHECK(boundary.refineBoundaries);
+    EQUAL(boundary.maxRefinedPixels, 1024 * 1024, "512 probe budget");
+
+    // One step above the cutoff (528 x 512) keeps only the reduced summaries.
+    const auto wider = preview_raster::atlasDetail(528, 512, 1024, 1024, false);
+    CHECK(!wider.smoothSurface);
+    CHECK(!wider.refineBoundaries);
+    EQUAL(wider.maxRefinedPixels, 0, "528 probe budget");
+    const auto taller =
+        preview_raster::atlasDetail(512, 528, 1024, 1024, false);
+    CHECK(!taller.smoothSurface);
+    CHECK(!taller.refineBoundaries);
+    EQUAL(taller.maxRefinedPixels, 0, "512 x 528 probe budget");
+
+    // Provisional stages interpolate the reduced surface but never wait for
+    // exact shoreline probes.
+    const auto stage = preview_raster::atlasDetail(128, 128, 768, 768, true);
+    CHECK(stage.smoothSurface);
+    CHECK(!stage.refineBoundaries);
+    EQUAL(stage.maxRefinedPixels, 0, "stage probe budget");
+}
+
+TEST(preview_atlas_refines_coastal_regions_across_the_frame) {
+    constexpr int regions = 8;
+    constexpr int pixels = 512;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell());
+    // The reduced map calls the last column water, but the exact mask says
+    // every column is dry. Every pixel of the coast band must consult it.
+    for (int z = 0; z < regions; ++z)
+        cells[size_t(z) * regions + (regions - 1)] = waterCell(0.3f);
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.smoothSurface = true;
+    request.refineBoundaries = true;
+    request.maxRefinedPixels = pixels * pixels;
+    request.outline = false;
+    uint64_t probes = 0;
+    request.tileAt = [&](int64_t x, int64_t z) {
+        (void)x;
+        (void)z;
+        ++probes;
+        return TileSample{};
+    };
+
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+    for (uint8_t wet : image.wet) EQUAL(wet, uint8_t(0), "exact dry coast");
+
+    // The whole 512-pixel tall frame is sampled, not just the first few
+    // thousand pixels in scan order. Each refined pixel takes 3 x 3 samples.
+    CHECK(probes > 4096 * 9);
+    const size_t bottomRight = size_t(pixels - 1) * pixels + (pixels - 1);
+    EQUAL(image.wet[bottomRight], uint8_t(0), "lower coast refined");
+}
+
+TEST(preview_atlas_smooths_pocket_material_boundaries_without_lattice) {
+    constexpr int regions = 8;
+    constexpr int pixels = 512;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell());
+    for (int z = 0; z < regions; ++z)
+        for (int x = 4; x < regions; ++x) {
+            PreviewCell& cell = cells[size_t(z) * regions + size_t(x)];
+            cell.vegetation = int8_t(VegetationType::FOREST);
+        }
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+
+    const auto render = [&](bool smooth) {
+        Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                      pixels, pixels, cellAt);
+        request.smoothSurface = smooth;
+        request.outline = false;
+        return preview_raster::rasterize(request);
+    };
+    const Image flat = render(false);
+    const Image smooth = render(true);
+    CHECK(!flat.empty());
+    CHECK(!smooth.empty());
+
+    const int boundary = 4 * pixels / regions;
+    const int y = pixels / 2;
+    const Color flatLeft = pixelColor(flat, boundary - 1, y);
+    const Color flatRight = pixelColor(flat, boundary, y);
+    const Color smoothLeft = pixelColor(smooth, boundary - 1, y);
+    const Color smoothRight = pixelColor(smooth, boundary, y);
+    CHECK(std::abs(flatLeft.g - flatRight.g) > 20);
+    CHECK(std::abs(smoothLeft.g - smoothRight.g) < 8);
+    CHECK(std::abs(smoothLeft.r - smoothRight.r) < 8);
+    CHECK(std::abs(smoothLeft.b - smoothRight.b) < 8);
+
+    // Four identical regions must not leave a cross-shaped seam at their
+    // junction: bilinear interpolation of one colour is that colour.
+    std::vector<PreviewCell> uniform(16, landCell());
+    const auto uniformAt = [&](int x, int z) {
+        return cellAtCanonical(uniform, 4, 4, x, z);
+    };
+    Request same = makeRequest(4, 4, 0, 0, 4, 4, 256, 256, uniformAt);
+    same.smoothSurface = true;
+    same.outline = false;
+    const Image uniformImage = preview_raster::rasterize(same);
+    CHECK(!uniformImage.empty());
+    const Color centre = pixelColor(uniformImage, 128, 128);
+    for (int dy = -2; dy <= 2; ++dy)
+        for (int dx = -2; dx <= 2; ++dx)
+            expectPixelNear(uniformImage, 128 + dx, 128 + dy, centre, 0,
+                            "uniform region seam");
+}
+
+TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
+    constexpr int regions = 512;
+    constexpr int pixels = 512;
+    constexpr int volcanoX = 256;
+    constexpr int volcanoZ = 256;
+    const uint32_t seed = 90;
+    const PreviewCell grass = landCell();
+    const auto cellAt = [&](int x, int z) {
+        if (x == volcanoX && z == volcanoZ) {
+            PreviewCell cell = grass;
+            cell.landHeightM = 420;
+            cell.landHeightSeaM = 0;
+            cell.features = uint32_t(FeatureMask::VOLCANO);
+            return cell;
+        }
+        return grass;
+    };
+
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.smoothSurface =
+        preview_raster::atlasDetail(regions, regions, pixels, pixels, false)
+            .smoothSurface;
+    request.drawSymbols = true;
+    request.featureSeed = seed;
+    request.outline = false;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    landforms::VolcanoOwner owner;
+    CHECK(landforms::volcanoOwnerForCell(volcanoX, volcanoZ, 420, seed, owner));
+    const double scale = double(pixels) / regions;
+    const int cx =
+        int(std::lround(owner.centerX / WorldWrap::RegionSize * scale));
+    const int cy =
+        int(std::lround(owner.centerZ / WorldWrap::RegionSize * scale));
+    const Color base =
+        preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
+    const PixelCount mark =
+        countChanged(image, cx - 18, cy - 18, cx + 18, cy + 18, base, 3);
+    CHECK(mark.changed > 30);
+    CHECK(std::abs(mark.centerX - cx) < 4.0);
+    CHECK(std::abs(mark.centerY - cy) < 4.0);
+}

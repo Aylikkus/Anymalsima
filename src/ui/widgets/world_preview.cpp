@@ -251,7 +251,12 @@ preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
     request.z1 = double(regionsZ);
     request.pixelWidth = build.pixelWidth;
     request.pixelHeight = build.pixelHeight;
-    request.maxRefinedPixels = input.world ? 4096 : 0;
+    const preview_raster::AtlasDetail detail =
+        preview_raster::atlasDetail(regionsX, regionsZ, build.pixelWidth,
+                                    build.pixelHeight, input.stage != nullptr);
+    request.smoothSurface = detail.smoothSurface;
+    request.refineBoundaries = detail.refineBoundaries;
+    request.maxRefinedPixels = detail.maxRefinedPixels;
     request.refineSamplesPerAxis = 3;
     request.drawSymbols = true;
     request.featureSeed = input.featureSeed;

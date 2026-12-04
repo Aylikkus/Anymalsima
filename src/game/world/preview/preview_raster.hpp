@@ -55,6 +55,17 @@ struct Request {
     int maxRefinedPixels = 0;
     // Test/benchmark mode: refine every pixel, not just mixed or feature ones.
     bool refineAll = false;
+    // Bilinear surface interpolation instead of flat area-weighted region
+    // cells. The fitted atlas uses it for worlds whose longer side is 512
+    // regions or less so biome, snow and water-depth boundaries form a
+    // continuous field instead of showing the generation lattice.
+    bool smoothSurface = false;
+    // Also refine every pixel in a region that touches water or a known
+    // coast/lake feature, not only pixels whose broad coverage is mixed. This
+    // finds the real shoreline across the whole frame at pocket and small
+    // world sizes; larger atlases leave it off and keep the cheap screen-space
+    // outline. Requires maxRefinedPixels > 0 and tileAt.
+    bool refineBoundaries = false;
 
     // Narrow dark boundary between water and land.
     bool outline = true;
@@ -128,6 +139,20 @@ Color surfaceColor(SurfaceFamily family, float reliefTone = 0.0f);
 Color waterColor(int depthMetres);
 // Snow overlay uses the generated region climatology, not the animation time.
 Color applySnow(const Color& base, const PreviewCell& cell);
+
+// Detail the fitted atlas spends at the current world size.
+//
+// Worlds with a longer side above 512 regions use the reduced terrain/water
+// summaries and skip fine shoreline probes entirely. At 512 or below the
+// atlas interpolates a continuous surface and, once the world is finished,
+// refines every coastal and known-water region across the whole frame.
+struct AtlasDetail {
+    bool smoothSurface = false;
+    bool refineBoundaries = false;
+    int maxRefinedPixels = 0;
+};
+AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
+                        int pixelHeight, bool provisional);
 
 Image rasterize(const Request& request);
 

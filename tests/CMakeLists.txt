@@ -460,6 +460,10 @@ foreach(case preview_transform_fit_roundtrip
              preview_raster_keeps_dry_depressions_dry
              preview_raster_keeps_published_water_when_exact_mask_is_missing
              preview_raster_outlines_water_land_boundary
+             preview_atlas_detail_policy_switches_at_512
+             preview_atlas_refines_coastal_regions_across_the_frame
+             preview_atlas_smooths_pocket_material_boundaries_without_lattice
+             preview_atlas_keeps_planetary_volcano_icons_visible
              preview_raster_generated_shores_match_exact_columns
              preview_rivers_project_and_fade_with_scale
              preview_symbols_anchor_to_terrain_and_avoid_water

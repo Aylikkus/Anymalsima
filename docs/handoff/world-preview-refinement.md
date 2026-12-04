@@ -25,7 +25,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 3 | Move atlas work off the UI thread and index its inputs | Complete | [Step 3 evidence](#step-3-implementation-2026-12-04): async atlas worker + coalescing/cancel; stitch 23.1 s → 1.92 s at 512², 1.00 comparison/span at 128²; 50/50 preview cases pass; device Back/resize check outstanding |
 | 4 | Fit the generation working set within the process budget | Complete (2048² over budget) | [Step 4 implementation](#step-4-implementation-2026-12-04): dense region/hydrology/span/index storage compacted; 512² generator peak 1.305 → 0.636 GiB, 1024² 4.711 → 1.782 GiB; 2048² 4.015 GiB / 681 s, still 1.22 GiB over the 3 GB ceiling until step 5 thins rivers |
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Complete (headless) | [Step 5 implementation](#step-5-implementation-2026-12-04): v54 drainage, 82–91% fewer short humid outlets on tested seeds, 2048² generator 251.48 s / 1.692 GiB, 258 focused cases passed |
-| 6 | Correct atlas coasts and enlarge illustrated ranges | Pending | — |
+| 6 | Correct atlas coasts and enlarge illustrated ranges | Complete (headless) | [Step 6 implementation](#step-6-implementation-2026-12-04): smooth 512-or-smaller atlas surface, whole-frame coast refinement, zero probes at 528 x 512, 11 px volcano icons and ridge chains; 264 focused cases |
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Pending | — |
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Pending | — |
 | 9 | Optimize regional panning with the finished artwork | Pending | — |
@@ -633,6 +633,63 @@ ANYM_MEASURE=1 ./build/tests/preview_baseline 6497486282703712928 2048 2048
 - Draw provisional relief and waters with continuous coverage at frame resolution so the player also sees a coherent pocket world during generation. For ranges, group supported ridge maxima into readable chains. Exaggerate icon size in screen pixels, use a consistent lit/shadow face and thin less important peaks when symbols would crowd a coast. Volcanoes get a recognizable rim or caldera attached to their actual site. Use snow consistently with step 7. Run these passes from worker-published data.
 
 **Verify:** Capture provisional and finished 128² frames at native size. Zoom the capture for diagnosis and check that the visible tile/region lattice disappears from coasts, interior material boundaries and water-depth bands. Compare several coast/island samples with gameplay. At 512 × 512 and 528 × 512 count fine atlas probes (eligible in the former, zero in the latter). Open the same coast in views 2 and 3 on both sizes and check local bank shape. On 2048², ranges and volcanoes should be identifiable at normal viewing distance.
+
+### Step 6 implementation (2026-12-04)
+
+`preview_raster::atlasDetail` now owns the fitted-atlas budget from the world
+size. Worlds whose longer side is 512 regions or less interpolate a continuous
+surface from the reduced cells; worlds above 512 keep the area-weighted
+summary and request no exact shoreline samples. The old fixed 4,096-pixel
+scan-order allowance is gone. A finished 512 x 512 atlas receives a
+`pixelWidth x pixelHeight` budget, while 528 x 512 receives zero.
+
+The small-world surface is a bilinear field of the reduced land palette,
+snow, water coverage and seabed depth. The land side of a wet cell is filled
+from its nearest dry cell, so a bank blends into the biome instead of exposing
+a soil/beach fringe. A coast band comes from neighbouring water
+classifications plus the known lake, oasis, swamp, marsh and beach features.
+Every pixel in that band is refined against the real `tileAt` terrain mask
+with the existing 3 x 3 samples, across the whole frame instead of only the
+first eligible rows. Known lake regions without a ready exact footprint still
+preserve their published water. Provisional generation stages use the same
+continuous surface but skip exact probes, so a pocket world reads coherently
+while hydrology is still running. All atlas work stays in the existing worker;
+only upload and draw touch the render thread.
+
+Atlas symbols now keep a screen-space floor at planetary scale. Peaks are at
+least 4.2 px, are spaced 5-12 px apart, and connect to nearby supported ridge
+maxima with repeated lit/shadow strokes when their gap is short. Volcanoes use
+an 11 x 6 px minimum cone, keep the generated summit as their base anchor, and
+retain the rim/caldera mark and snow cap. Both stay attached to their real
+generated sites rather than a viewport-relative stamp.
+
+**Automated verification.** `RelWithDebInfo`, clang++, AMD Ryzen 7 3700X,
+same synthetic-asset and headless environment as step 5. The app built, but
+this session has no display or GPU, so native captures and the 2048² visual
+check remain manual.
+
+```bash
+cmake --build build --target world_logic_tests app --parallel 8
+ctest --test-dir build -j 2 \
+    -R 'preview|dimension_|hydrology|river|lake|depression|start_tile|save|landform_|vegetation_flags_natural|generation_|lod_' \
+    --output-on-failure --no-tests=error
+ANYM_MEASURE=1 ./build/tests/world_logic_tests \
+    preview_atlas_refines_coastal_regions_across_the_frame
+```
+
+All **264** focused cases passed. New coverage:
+
+| Case | Coverage |
+| --- | --- |
+| `preview_atlas_detail_policy_switches_at_512` | 128² and 512² smooth and refine; 528 x 512 and 512 x 528 request zero probes; provisional stages smooth without probes |
+| `preview_atlas_refines_coastal_regions_across_the_frame` | A reduced water column whose exact mask is dry is removed through the full 512-pixel height; 163,840 pixels and 1,474,560 exact samples, including both sides of the wrapped seam and the lower edge, rather than stopping at 4,096 pixels |
+| `preview_atlas_smooths_pocket_material_boundaries_without_lattice` | A grass/forest boundary steps by more than 20 green levels in the flat pass but less than 8 with smoothing; four identical regions leave no cross-shaped seam |
+| `preview_atlas_keeps_planetary_volcano_icons_visible` | A real volcano owner on a 512² world projected to a fraction of a pixel still draws a land-anchored mark with its centroid on the generated summit |
+
+**Outstanding.** Capture the provisional and finished 128² and 512² atlases at
+native size, compare several coasts and islands with views 2 and 3 and with
+gameplay, and confirm a 2048² atlas at normal viewing distance. GPU allocation
+and full-app memory remain step 10 evidence.
 
 ## 7. Render the two closer maps from the actual surface
 
