@@ -1751,13 +1751,16 @@ WaterSurface GeneratedHydrology::certifiedSeaAt(int x, int z) const {
 }
 
 WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
-                                                bool surveyLakes) const {
+                                                bool surveyLakes,
+                                                bool* resolved) const {
+    if (resolved) *resolved = true;
     if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     const auto channel = riverAt(x, z);
     const int i = regionAt(x, z);
     if (i < 0) return {};
     const auto& r = regions[i];
     WaterSurface standing;
+    bool complete = true;
     const auto ready = [&](uint64_t key) -> std::shared_ptr<const Footprint> {
         Cached cached;
         {
@@ -1781,8 +1784,11 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
     } else if (canProjectOcean(r)) {
         // Low elevation alone doesn't connect a column to the ocean.
         // The first LOD pass must not guess while the survey is pending.
-        if (const auto sea = ready(oceanKey(i, SeaY)); sea && contains(*sea))
-            standing = {SeaY, Sea};
+        if (const auto sea = ready(oceanKey(i, SeaY))) {
+            if (contains(*sea)) standing = {SeaY, Sea};
+        } else {
+            complete = false;
+        }
     }
     if (!standing.wet() && r.shore != -1) {
         const int seed = lakeSeedAt(i, {x, z});
@@ -1793,8 +1799,12 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
             const auto lake = retained != outletLakes.end() ? retained->second
                               : surveyLakes                 ? footprint(key)
                                                             : ready(key);
-            if (lake && contains(*lake))
-                standing = {lake->lake.surfaceY, lake->ocean ? Sea : id};
+            if (lake) {
+                if (contains(*lake))
+                    standing = {lake->lake.surfaceY, lake->ocean ? Sea : id};
+            } else {
+                complete = false;
+            }
         }
     }
     if (!standing.wet() && landmarks.any())
@@ -1808,6 +1818,7 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
         channel->water.depth(groundY) > 0 &&
         channel->water.depth(groundY) <= MaxRiverDepth)
         return channel->water;
+    if (resolved) *resolved = complete || standing.wet();
     return standing;
 }
 

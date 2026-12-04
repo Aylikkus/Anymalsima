@@ -20,6 +20,19 @@ struct CoverTexel {
     uint16_t tint = 0;
 };
 
+// Fresh-world exterior used by the overhead map.
+struct GeneratedSurfaceSample {
+    float height = 0;
+    float waterDepth = 0;
+    float snowDepth = 0;
+    uint16_t material = 0;
+    CoverTexel cover{};
+    uint8_t coverType = 0;
+    bool ice = false;
+    bool iceSheet = false;
+    bool lava = false;
+};
+
 struct SurfaceColumn {
     int surfaceY = 0;
     WaterSurface water;
@@ -47,7 +60,8 @@ class SurfaceInputCache {
     // A coarse root patch covers 16x16 regions and the manager runs several
     // such jobs at once; the cache must hold their whole working set or every
     // job re-captures what another one evicted.
-    static constexpr size_t MaxRegions = 4096;
+    explicit SurfaceInputCache(size_t maxRegions = 4096)
+        : maxRegions(std::max<size_t>(8, maxRegions)) {}
     template <typename Make>
     std::shared_ptr<const SurfaceRegionInput> get(uint64_t key, Make&& make) {
         {
@@ -58,9 +72,10 @@ class SurfaceInputCache {
         // Built outside the lock; a concurrent duplicate is identical.
         auto value = std::make_shared<const SurfaceRegionInput>(make());
         std::lock_guard<std::mutex> lock(mutex);
-        if (regions.size() >= MaxRegions) evict();
-        inserted.push_back(key);
-        return regions.try_emplace(key, std::move(value)).first->second;
+        if (regions.size() >= maxRegions) evict();
+        auto [it, added] = regions.try_emplace(key, std::move(value));
+        if (added) inserted.push_back(key);
+        return it->second;
     }
     // A region's generation inputs, captured once however many halos need it.
     // A 5x5 halo would otherwise redo 25 regions per requested one.
@@ -75,15 +90,16 @@ class SurfaceInputCache {
         auto value = std::make_shared<const TerrainRegion>(
             TerrainNeighborhood::captureRegion(world, x, z, assets));
         std::lock_guard<std::mutex> lock(mutex);
-        if (captured.size() >= MaxRegions) {
-            for (size_t i = 0; i < MaxRegions / 8 && !capturedOrder.empty();
+        if (captured.size() >= maxRegions) {
+            for (size_t i = 0; i < maxRegions / 8 && !capturedOrder.empty();
                  ++i) {
                 captured.erase(capturedOrder.front());
                 capturedOrder.pop_front();
             }
         }
-        capturedOrder.push_back(key);
-        return captured.try_emplace(key, std::move(value)).first->second;
+        auto [it, added] = captured.try_emplace(key, std::move(value));
+        if (added) capturedOrder.push_back(key);
+        return it->second;
     }
     TerrainNeighborhood neighborhood(const World& world, Vec2u center,
                                      const IAssets& assets) {
@@ -96,12 +112,13 @@ class SurfaceInputCache {
     // Oldest first: a patch walks its regions in order, so the entries a job
     // still needs are the most recently inserted ones.
     void evict() {
-        const size_t drop = MaxRegions / 8;
+        const size_t drop = maxRegions / 8;
         for (size_t i = 0; i < drop && !inserted.empty(); ++i) {
             regions.erase(inserted.front());
             inserted.pop_front();
         }
     }
+    const size_t maxRegions;
     std::mutex mutex;
     std::deque<uint64_t> inserted;
     std::deque<uint64_t> capturedOrder;
@@ -139,6 +156,8 @@ class SurfaceSampler {
     }
     // Surface after edits: the ground height, its block's material and water.
     SurfaceColumn column(int x, int z);
+    GeneratedSurfaceSample initialSurface(int x, int z);
+    bool fineSurfaceIntersects(int x, int z, int size);
     std::pair<uint16_t, uint16_t> surfaceMaterials(int x, int z);
     // Generated strata at height y. Edits keep the original layers, so a dug
     // pit shows them on its walls.
@@ -215,6 +234,7 @@ class SurfaceSampler {
     mutable std::unordered_map<uint64_t, std::pair<int, WaterSurface>>
         generatedSamples;
     SurfaceColumn generatedColumn(int x, int z);
+    CoverTexel generatedCover(int x, int z, const SoilColumn& soil) const;
     uint16_t frozenMaterial(int x, int z, float top);
     const World& world;
     const IAssets& assets;

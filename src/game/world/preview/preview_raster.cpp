@@ -11,6 +11,10 @@
 
 #include "core/measurement.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/generation/soil_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_surface.hpp"
+#include "world/preview/preview_trees.hpp"
 
 namespace preview_raster {
 namespace {
@@ -173,6 +177,22 @@ Color applySnow(const Color& base, const PreviewCell& cell) {
     return mix(base, {228, 236, 243, 255}, cover * 0.85f);
 }
 
+TileSample atlasTileSample(const World& world, int x, int z) {
+    TileSample sample;
+    if (!world.hydrology) {
+        sample.resolved = false;
+        return sample;
+    }
+    const int rx = x / WorldWrap::RegionSize;
+    const int rz = z / WorldWrap::RegionSize;
+    sample.groundY = world.regions[size_t(rz) * world.width + rx].land_height_m;
+    const auto water = world.hydrology->previewWaterAt(x, z, sample.groundY,
+                                                       false, &sample.resolved);
+    sample.wet = water.wet();
+    sample.waterSurfaceY = water.surfaceY;
+    return sample;
+}
+
 AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
                         int pixelHeight, bool provisional) {
     AtlasDetail detail;
@@ -193,6 +213,29 @@ AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
     detail.maxRefinedPixels =
         int(std::min<long long>(pixels, std::numeric_limits<int>::max()));
     return detail;
+}
+
+Color illustratedLand(const PreviewCell& cell, float relief) {
+    const float grass = smoothstep(.14f, .60f, cell.humidity) *
+                        (1.f - smoothstep(.66f, .86f, cell.height));
+    const auto earth = mix({191, 159, 110, 255}, {145, 132, 112, 255},
+                           smoothstep(.55f, .82f, cell.height));
+    auto color = mix(earth, {119, 147, 88, 255}, grass);
+    color =
+        mix(color,
+            relief > 0.f ? Color{228, 205, 160, 255} : Color{66, 87, 72, 255},
+            std::abs(relief) * .24f);
+    const float glacier = cell.hasFeature(FeatureMask::GLACIER) ||
+                                  cell.hasFeature(FeatureMask::ICE_SHEET)
+                              ? .83f
+                              : 0.f;
+    return mix(color, {226, 233, 231, 255},
+               std::max(glacier, snowCover(cell) * .87f));
+}
+
+Color illustratedWater(float depth) {
+    return mix({81, 151, 157, 255}, {32, 88, 120, 255},
+               .32f + .68f * smoothstep(0.f, 52.f, depth));
 }
 
 // ---------------------------------------------------------------------------
@@ -710,7 +753,8 @@ void drawRivers(Image& image, const Request& request,
     if (!request.symbols) return;
     const double pixelsPerRegion =
         0.5 * (projection.pixelsPerRegionX + projection.pixelsPerRegionZ);
-    const Color water = {54, 108, 162, 255};
+    const Color water = request.regionalView ? Color{58, 112, 136, 255}
+                                             : Color{54, 108, 162, 255};
     const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
                               const preview_symbols::RiverPoint& b,
                               double shiftX, double shiftZ) {
@@ -721,7 +765,9 @@ void drawRivers(Image& image, const Request& request,
         const double coverage =
             preview_symbols::riverCoverage(.5 * (startWidth + endWidth));
         if (coverage <= 0.0) return;
-        const double minimum = std::max(0.8, request.minimumRiverPixels);
+        const double minimum = request.regionalView
+                                   ? .85
+                                   : std::max(.8, request.minimumRiverPixels);
         const double startStroke = std::max(minimum, startWidth);
         const double endStroke = std::max(minimum, endWidth);
         const double stroke = std::max(startStroke, endStroke);
@@ -735,7 +781,8 @@ void drawRivers(Image& image, const Request& request,
             std::min(y0, y1) - stroke > double(image.height))
             return;
         drawSoftLine(image, &occupied, x0, y0, x1, y1, water,
-                     float(0.92 * coverage), startStroke, endStroke);
+                     float((request.regionalView ? .65 : .92) * coverage),
+                     startStroke, endStroke);
     };
 
     const auto& index = request.symbols->riverIndex;
@@ -784,6 +831,52 @@ void drawRivers(Image& image, const Request& request,
                 request.cancelled())
                 return;
         }
+    }
+}
+
+// A gently flared profile and a curved crest read as raised terrain even
+// at atlas scale. The caldera occupies the flattened summit of a volcano.
+void drawMountainProfile(Image& image, std::vector<uint8_t>& occupied,
+                         double cx, double cy, double half, double height,
+                         bool volcano, bool snow) {
+    const double top = cy - height * .66;
+    for (int y = std::max(0, int(std::floor(top)) - 1);
+         y < std::min(image.height, int(std::ceil(top + height)) + 1); ++y) {
+        for (int x = std::max(0, int(std::floor(cx - half)) - 1);
+             x < std::min(image.width, int(std::ceil(cx + half)) + 1); ++x) {
+            const double t = (y + .5 - top) / height;
+            const double rise = std::clamp(t, 0.0, 1.0);
+            const double u = (x + .5 - cx) / half;
+            const double width = volcano ? .23 + .77 * std::pow(rise, .74)
+                                         : .05 + .95 * std::pow(rise, .69);
+            const double base = 1.0 - .21 * u * u;
+            const float edge =
+                float(std::clamp(std::min({(width - std::abs(u)) * half,
+                                           (base - t) * height, t * height}) +
+                                     .5,
+                                 0., 1.));
+            if (edge <= 0) continue;
+            const float lit =
+                smoothstep(-.12f, .22f, float(u + .14 * std::sin(rise * 4.9)));
+            Color body =
+                volcano ? mix({74, 71, 66, 255}, {145, 122, 95, 255}, lit)
+                        : mix({102, 108, 103, 255}, {166, 153, 126, 255}, lit);
+            if (snow)
+                body = mix(body,
+                           mix({177, 194, 198, 255}, {240, 237, 218, 255}, lit),
+                           1.f - smoothstep(.20f, .42f, float(t + .24 * u)));
+            const float foot = 1.f - .46f * smoothstep(.71f, 1.f, float(t));
+            blendPixel(image, &occupied, x, y, body, edge * foot);
+        }
+    }
+    if (volcano) {
+        const double rim = top + height * .13;
+        fillEllipse(image, &occupied, cx, rim, half * .33, height * .16,
+                    {172, 137, 108, 255}, .94f);
+        fillEllipse(image, &occupied, cx, rim - height * .04, half * .24,
+                    height * .108, {58, 53, 51, 255}, .96f);
+        fillEllipse(image, &occupied, cx, rim + height * .015, half * .10,
+                    height * .057, {202, 109, 65, 255}, .92f);
     }
 }
 
@@ -859,6 +952,11 @@ void drawVolcanoes(Image& image, const Request& request,
             drawVolcanoOverhead(image, occupied, cx, cy,
                                 std::clamp(projectedWidth * 0.5, 4.0, 15.0),
                                 cell);
+            continue;
+        }
+        if (request.illustratedAtlas) {
+            drawMountainProfile(image, occupied, cx, cy, half, heightPixels,
+                                true, snowCover(cell) > .12f);
             continue;
         }
         const double apexX = cx;
@@ -957,6 +1055,8 @@ void drawPeaks(Image& image, const Request& request,
     const double minimumDistance =
         request.overheadSymbols
             ? std::clamp(projection.regionScale() * 0.9, 4.0, 10.0)
+        : request.illustratedAtlas
+            ? std::clamp(projection.regionScale() * 1.65, 7.5, 15.0)
             : std::clamp(projection.regionScale() * 1.3, 5.0, 12.0);
     const double chainRadius =
         request.overheadSymbols
@@ -978,8 +1078,12 @@ void drawPeaks(Image& image, const Request& request,
         const double size =
             std::clamp(projection.regionScale() *
                            (0.8 + double(candidate.cell.height) * 0.55),
-                       request.overheadSymbols ? 2.2 : 4.2,
-                       request.overheadSymbols ? 11.0 : 13.0);
+                       request.overheadSymbols    ? 2.2
+                       : request.illustratedAtlas ? 5.8
+                                                  : 4.2,
+                       request.overheadSymbols    ? 11.0
+                       : request.illustratedAtlas ? 15.0
+                                                  : 13.0);
         if (request.overheadSymbols) {
             drawPeakOverhead(image, occupied, candidate.x, candidate.y, size,
                              candidate.cell);
@@ -1030,6 +1134,12 @@ void drawPeaks(Image& image, const Request& request,
         }
 
         const double half = size * 0.46;
+        if (request.illustratedAtlas) {
+            drawMountainProfile(image, occupied, candidate.x, candidate.y, half,
+                                size, false, snowyCrown(candidate.cell));
+            anchors.push_back({candidate.x, candidate.y});
+            continue;
+        }
         const double apexY = candidate.y - size * 0.62;
         const double baseY = candidate.y + size * 0.34;
         const Color light = {146, 140, 130, 255};
@@ -1237,11 +1347,138 @@ void drawIndividualTrees(Image& image, const Request& request,
     }
 }
 
+void stampTree(Image& image, const preview_trees::Sprite& sprite, double x,
+               double y, double width, double height) {
+    constexpr int size = preview_trees::Sprite::Size;
+    const double left = x - width * .5;
+    const double top = y - height * preview_trees::Sprite::Ground;
+    for (int row = std::max(0, int(std::floor(top)));
+         row < std::min(image.height, int(std::ceil(top + height))); ++row) {
+        for (int col = std::max(0, int(std::floor(left)));
+             col < std::min(image.width, int(std::ceil(left + width))); ++col) {
+            int red = 0, green = 0, blue = 0, alpha = 0;
+            // Average coverage with premultiplied color so tiny trees have
+            // clean edges and transparent texels cannot darken their leaves.
+            for (double dz : {.125, .375, .625, .875})
+                for (double dx : {.125, .375, .625, .875}) {
+                    const int sx =
+                        int(std::floor((col + dx - left) * size / width));
+                    const int sy =
+                        int(std::floor((row + dz - top) * size / height));
+                    if (sx < 0 || sy < 0 || sx >= size || sy >= size) continue;
+                    const auto* p = &sprite.rgba[(size_t(sy) * size + sx) * 4];
+                    red += p[0] * p[3];
+                    green += p[1] * p[3];
+                    blue += p[2] * p[3];
+                    alpha += p[3];
+                }
+            if (alpha)
+                blendPixel(image, nullptr, col, row,
+                           {red / alpha, green / alpha, blue / alpha, 255},
+                           float(alpha) / (16.f * 255.f));
+        }
+    }
+}
+
+void drawBillboards(Image& image, const Request& request,
+                    const Projection& projection) {
+    if (!request.treeSprite) return;
+    struct Stamp {
+        const preview_trees::Sprite* sprite;
+        double x, y, width, height;
+    };
+    std::vector<Stamp> stamps;
+    constexpr double size = WorldWrap::RegionSize;
+    const double centerX = (request.x0 + request.x1) * .5 * size;
+    const double centerZ = (request.z0 + request.z1) * .5 * size;
+    const double scale = projection.tileScale();
+    const auto add = [&](double x, double z, float radius, float height,
+                         uint8_t species, bool landmark) {
+        const bool atlas = request.illustratedAtlas;
+        const bool site = request.individualTrees;
+        if (!atlas && !landmark && radius * scale < (site ? .7 : .42)) return;
+        const double minimum = atlas      ? (landmark ? 14. : 7.)
+                               : landmark ? 5.
+                               : site     ? 2.7
+                                          : 4.1;
+        // Trees are map symbols at atlas scale. A kilometre-wide crown
+        // still has a distinctive silhouette without obscuring an island.
+        const double maximum =
+            atlas ? (landmark ? 25. : 12.) : (landmark ? 156. : 30.);
+        const double width = std::clamp(2. * radius * scale, minimum, maximum);
+        const double ratio = std::clamp(
+            double(height) / std::max(1., 2. * radius) + .27, .87, 2.05);
+        const double tall = width * ratio;
+        const double px = projection.screenX(request.wrap.imageX(x, centerX));
+        const double py = projection.screenZ(request.wrap.imageZ(z, centerZ));
+        const double periodX = request.wrap.tiles * projection.pixelsPerTileX;
+        const double periodZ = request.wrap.depth * projection.pixelsPerTileZ;
+        const int copiesX = atlas && periodX > 0 ? 1 : 0;
+        const int copiesZ = atlas && periodZ > 0 ? 1 : 0;
+        for (int dz = -copiesZ; dz <= copiesZ; ++dz)
+            for (int dx = -copiesX; dx <= copiesX; ++dx) {
+                const double sx = px + dx * periodX, sy = py + dz * periodZ;
+                if (sx + width * .5 < 0 || sx - width * .5 > image.width ||
+                    sy + tall * .17 < 0 || sy - tall * .83 > image.height)
+                    continue;
+                if (const auto* sprite = request.treeSprite(species))
+                    stamps.push_back({sprite, sx, sy, width, tall});
+            }
+    };
+    for (const auto& tree : request.trees)
+        add(tree.x, tree.z, tree.radius, tree.height, tree.species, false);
+    if (request.symbols) {
+        const auto& marks = request.symbols->landmarkTrees;
+        const auto& index = request.symbols->landmarkIndex;
+        const auto landmark = [&](const preview_symbols::LandmarkTree& tree) {
+            add(tree.x, tree.z, tree.radius, tree.height, tree.species, true);
+        };
+        if (request.spatialSymbols && index.valid()) {
+            const double gutter = 12. / std::max(scale, 1e-6);
+            std::vector<uint32_t> ids;
+            index.query(request.x0 * size - gutter, request.z0 * size - gutter,
+                        request.x1 * size + gutter, request.z1 * size + gutter,
+                        ids);
+            for (const uint32_t id : ids) landmark(marks[id]);
+        } else {
+            for (const auto& tree : marks) landmark(tree);
+        }
+    }
+    std::sort(stamps.begin(), stamps.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.y, a.x, a.width) < std::tie(b.y, b.x, b.width);
+    });
+    for (const auto& stamp : stamps)
+        fillEllipse(image, nullptr, stamp.x + stamp.width * .10,
+                    stamp.y + stamp.width * .06, stamp.width * .35,
+                    std::max(.55, stamp.width * .12), {44, 60, 43, 255}, .17f);
+    for (const auto& stamp : stamps)
+        stampTree(image, *stamp.sprite, stamp.x, stamp.y, stamp.width,
+                  stamp.height);
+}
+
 void drawSymbols(Image& image, const Request& request,
                  const Projection& projection) {
     std::vector<uint8_t> occupied(size_t(image.width) * size_t(image.height),
                                   0);
-    drawIceSheetEdges(image);
+    if (request.surface) {
+        if (request.regionalView)
+            drawRivers(image, request, projection, occupied);
+        if (request.treeSprite) {
+            drawBillboards(image, request, projection);
+        } else {
+            drawLandmarkTrees(image, request, projection, occupied);
+            drawIndividualTrees(image, request, projection, occupied);
+        }
+        return;
+    }
+    if (request.illustratedAtlas) {
+        drawRivers(image, request, projection, occupied);
+        drawVolcanoes(image, request, projection, occupied);
+        drawPeaks(image, request, projection, occupied);
+        drawBillboards(image, request, projection);
+        return;
+    }
+    if (!request.smoothSurface) drawIceSheetEdges(image);
     drawSeaIceCracks(image, request, projection);
     drawRivers(image, request, projection, occupied);
     drawVolcanoes(image, request, projection, occupied);
@@ -1670,6 +1907,13 @@ Image rasterizeSampled(const Request& request) {
 }
 
 Image rasterize(const Request& request) {
+    if (request.surface) {
+        Image image = preview_surface::rasterize(request);
+        if (!image.empty() && request.drawSymbols)
+            drawSymbols(image, request,
+                        Projection(request, image.width, image.height));
+        return image;
+    }
     if (request.samplesPerRegion > 0) return rasterizeSampled(request);
     Image image;
     if (request.pixelWidth <= 0 || request.pixelHeight <= 0 ||
@@ -1753,7 +1997,19 @@ Image rasterize(const Request& request) {
                                pixelsPerRegionX >= 1.0 &&
                                pixelsPerRegionZ >= 1.0;
 
+    // Keep both continuous paint fields so shoreline probes can move the
+    // blend without replacing either side with a region's flat swatch.
+    const auto coastBlend = [&](float coverage) {
+        if (!request.illustratedAtlas) return coverage;
+        const float edge = std::clamp(
+            float(.67 / std::min(pixelsPerRegionX, pixelsPerRegionZ)), .085f,
+            .32f);
+        return smoothstep(.5f - edge, .5f + edge, coverage);
+    };
+    std::vector<std::array<uint8_t, 6>> smoothPaint;
     if (smoothSurface) {
+        if (request.tileAt && request.maxRefinedPixels > 0)
+            smoothPaint.resize(count);
         anym::measure::ScopedPhase smoothPhase(
             "Preview raster/smooth surface",
             size_t(image.width) * size_t(image.height));
@@ -1781,6 +2037,7 @@ Image rasterize(const Request& request) {
         struct AtlasPaint {
             Color land{};
             Color water{};
+            float elevation = 0;
             uint8_t wet = 0;
             uint8_t family = 0;
             bool coast = false;
@@ -1818,9 +2075,20 @@ Image rasterize(const Request& request) {
                         ? surfaceColor(classifySurface(cell))
                         : applySnow(surfaceColor(classifySurface(dry), tone),
                                     dry);
+                const float depth = float(std::max(0, cell.landHeightSeaM));
                 target.water =
-                    isIce(cell) ? target.land
-                                : waterColor(std::max(0, cell.landHeightSeaM));
+                    isIce(cell)
+                        ? target.land
+                        : mix(mix(waterColor(0), waterColor(12),
+                                  smoothstep(1.f, 20.f, depth)),
+                              waterColor(40), smoothstep(20.f, 52.f, depth));
+                if (request.illustratedAtlas) {
+                    target.land = illustratedLand(dry, tone);
+                    target.elevation = float(cell.landHeightM);
+                    target.water = request.regionalView
+                                       ? preview_surface::RegionalWater
+                                       : illustratedWater(depth);
+                }
                 target.coast = cell.land == int8_t(LandType::SHORE) ||
                                cell.hasFeature(FeatureMask::LAKE) ||
                                cell.hasFeature(FeatureMask::OASIS) ||
@@ -1840,6 +2108,7 @@ Image rasterize(const Request& request) {
                 AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
                 if (!target.wet) continue;
                 Color best = target.land;
+                float elevation = target.elevation;
                 double bestDistance = 1e30;
                 for (int dz = -3; dz <= 3; ++dz) {
                     for (int dx = -3; dx <= 3; ++dx) {
@@ -1855,10 +2124,12 @@ Image rasterize(const Request& request) {
                         if (distance < bestDistance) {
                             bestDistance = distance;
                             best = neighbour.land;
+                            elevation = neighbour.elevation;
                         }
                     }
                 }
                 target.land = best;
+                target.elevation = elevation;
             }
         }
 
@@ -1952,13 +2223,23 @@ Image rasterize(const Request& request) {
             if (frameCancelled(request)) return Image{};
             const double unitZ =
                 request.z0 + (double(py) + 0.5) / pixelsPerRegionZ;
-            const double gz = unitZ - 0.5;
-            const int64_t iz = int64_t(std::floor(gz));
-            const double fz = gz - double(iz);
             for (int px = 0; px < image.width; ++px) {
                 const double unitX =
                     request.x0 + (double(px) + 0.5) / pixelsPerRegionX;
-                const double gx = unitX - 0.5;
+                double gx = unitX - .5, gz = unitZ - .5;
+                if (request.illustratedAtlas) {
+                    constexpr int side = WorldWrap::RegionSize;
+                    const auto noise = [&](uint32_t salt) {
+                        return SoilGenerator::field(
+                            unitX * side, unitZ * side, 93,
+                            request.featureSeed ^ salt, request.wrap.tiles,
+                            request.wrap.depth);
+                    };
+                    gx += .45 * (noise(0x71ba3u) - .5);
+                    gz += .45 * (noise(0x2b8f6u) - .5);
+                }
+                const int64_t iz = int64_t(std::floor(gz));
+                const double fz = gz - double(iz);
                 const int64_t ix = int64_t(std::floor(gx));
                 const double fx = gx - double(ix);
 
@@ -1966,37 +2247,49 @@ Image rasterize(const Request& request) {
                 const AtlasPaint& b = paintAt(ix + 1, iz);
                 const AtlasPaint& c = paintAt(ix, iz + 1);
                 const AtlasPaint& d = paintAt(ix + 1, iz + 1);
-                const Color land =
+                Color land =
                     bilinearColor(a.land, b.land, c.land, d.land, fx, fz);
+                if (request.illustratedAtlas && !request.regionalView) {
+                    const float height = float(std::lerp(
+                        std::lerp(double(a.elevation), double(b.elevation), fx),
+                        std::lerp(double(c.elevation), double(d.elevation), fx),
+                        fz));
+                    const auto [low, high] = std::minmax(
+                        {a.elevation, b.elevation, c.elevation, d.elevation});
+                    const float relief = smoothstep(4.f, 24.f, high - low);
+                    const float room =
+                        1.f - smoothstep(10.f, 25.f,
+                                         float((high - low) /
+                                               std::min(pixelsPerRegionX,
+                                                        pixelsPerRegionZ)));
+                    // Broad contour tones follow interpolated heights, and
+                    // stay quiet on flats and tightly packed slopes.
+                    const float line =
+                        1.f -
+                        smoothstep(0.f, 6.f,
+                                   std::abs(std::remainder(height, 40.f)));
+                    land = mix(land, {68, 83, 69, 255},
+                               line * relief * room * .13f);
+                }
                 const double wetCoverage = std::clamp(
                     a.wet * (1.0 - fx) * (1.0 - fz) + b.wet * fx * (1.0 - fz) +
                         c.wet * (1.0 - fx) * fz + d.wet * fx * fz,
                     0.0, 1.0);
 
-                double waterWeight = 0.0;
-                double red = 0.0;
-                double green = 0.0;
-                double blue = 0.0;
-                const AtlasPaint* corners[4] = {&a, &b, &c, &d};
-                const double weights[4] = {(1.0 - fx) * (1.0 - fz),
-                                           fx * (1.0 - fz), (1.0 - fx) * fz,
-                                           fx * fz};
-                for (int i = 0; i < 4; ++i) {
-                    const double weight = weights[i] * corners[i]->wet;
-                    if (weight <= 0.0) continue;
-                    waterWeight += weight;
-                    red += double(corners[i]->water.r) * weight;
-                    green += double(corners[i]->water.g) * weight;
-                    blue += double(corners[i]->water.b) * weight;
-                }
-                Color water = land;
-                if (waterWeight > 1e-6)
-                    water = {clampByte(red / waterWeight),
-                             clampByte(green / waterWeight),
-                             clampByte(blue / waterWeight), 255};
-                const Color color = mix(land, water, float(wetCoverage));
+                Color water =
+                    bilinearColor(a.water, b.water, c.water, d.water, fx, fz);
+                if (request.illustratedAtlas)
+                    water = mix(water, {107, 172, 174, 255},
+                                .36f * (1.f - smoothstep(.51f, .92f,
+                                                         float(wetCoverage))));
+                const Color color =
+                    mix(land, water, coastBlend(float(wetCoverage)));
 
                 const size_t index = size_t(py) * image.width + size_t(px);
+                if (!smoothPaint.empty())
+                    smoothPaint[index] = {uint8_t(land.r),  uint8_t(land.g),
+                                          uint8_t(land.b),  uint8_t(water.r),
+                                          uint8_t(water.g), uint8_t(water.b)};
                 Accum& target = accum[index];
                 target.r = float(color.r);
                 target.g = float(color.g);
@@ -2063,7 +2356,12 @@ Image rasterize(const Request& request) {
                                       -1.0f, 1.0f);
                 }
                 const Color color =
-                    applySnow(surfaceColor(classifySurface(cell), tone), cell);
+                    request.illustratedAtlas
+                        ? (cell.wet() ? illustratedWater(float(
+                                            std::max(0, cell.landHeightSeaM)))
+                                      : illustratedLand(cell, tone))
+                        : applySnow(surfaceColor(classifySurface(cell), tone),
+                                    cell);
 
                 for (int py = pixelZ0; py < pixelZ1; ++py) {
                     const double overlapZ =
@@ -2135,7 +2433,9 @@ Image rasterize(const Request& request) {
                     centerX >= 0 && centerZ >= 0
                         ? request.cellAt(int(centerX), int(centerZ))
                         : PreviewCell{};
-                image.families[index] = uint8_t(classifySurface(centerCell));
+                if (!smoothSurface)
+                    image.families[index] =
+                        uint8_t(classifySurface(centerCell));
 
                 const float wetFraction = target.wet / target.weight;
                 const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
@@ -2171,6 +2471,7 @@ Image rasterize(const Request& request) {
                 double green = 0.0;
                 double blue = 0.0;
                 int wetSamples = 0;
+                int unresolved = 0;
                 for (int sy = 0; sy < sampleAxis; ++sy) {
                     const double fz = (double(sy) + 0.5) / sampleAxis;
                     int64_t tileZ =
@@ -2192,6 +2493,14 @@ Image rasterize(const Request& request) {
                                 : centerCell;
 
                         const TileSample sample = request.tileAt(tileX, tileZ);
+                        if (!sample.resolved) {
+                            ++unresolved;
+                            continue;
+                        }
+                        if (smoothSurface) {
+                            wetSamples += sample.wet;
+                            continue;
+                        }
                         Color color;
                         if (sample.wet) {
                             ++wetSamples;
@@ -2207,6 +2516,19 @@ Image rasterize(const Request& request) {
                         blue += color.b;
                     }
                 }
+                if (smoothSurface) {
+                    const float coverage =
+                        (wetSamples + unresolved * wetFraction) / sampleCount;
+                    const auto& paint = smoothPaint[index];
+                    const Color color = mix({paint[0], paint[1], paint[2], 255},
+                                            {paint[3], paint[4], paint[5], 255},
+                                            coastBlend(coverage));
+                    target = {float(color.r), float(color.g), float(color.b),
+                              1.f, coverage};
+                    ++refinedPixels;
+                    continue;
+                }
+                if (unresolved) continue;
                 if (wetSamples == 0 && wetFraction > 0.5f && knownWater) {
                     // A known lake or wetland region can have a deferred exact
                     // footprint. Its published region map already proves
@@ -2259,7 +2581,7 @@ Image rasterize(const Request& request) {
             request.wrap.enabled() && std::abs(spanX - double(regionsX)) < 1e-6;
         const bool seamZ =
             request.wrap.wrapsZ() && std::abs(spanZ - double(regionsZ)) < 1e-6;
-        const auto neighbourWet = [&](int x, int z, bool& valid) -> bool {
+        const auto neighbourCoverage = [&](int x, int z, bool& valid) -> float {
             if (x < 0) {
                 if (!seamX) {
                     valid = false;
@@ -2287,7 +2609,8 @@ Image rasterize(const Request& request) {
                 z -= image.height;
             }
             valid = true;
-            return image.wet[size_t(z) * image.width + x] != 0;
+            const auto& sample = accum[size_t(z) * image.width + x];
+            return sample.weight > 0.f ? sample.wet / sample.weight : 0.f;
         };
 
         for (int py = 0; py < image.height; ++py) {
@@ -2296,19 +2619,29 @@ Image rasterize(const Request& request) {
                 const size_t index = size_t(py) * image.width + px;
                 if (image.rgba[index * 4 + 3] == 0) continue;
                 const bool wet = image.wet[index] != 0;
-                bool edge = false;
+                const auto& sample = accum[index];
+                const float coverage = sample.wet / sample.weight;
+                float ink = 0.f;
                 for (const auto [dx, dz] :
                      {std::pair{1, 0}, std::pair{-1, 0}, std::pair{0, 1},
                       std::pair{0, -1}}) {
                     bool valid = false;
-                    const bool neighbour =
-                        neighbourWet(px + dx, py + dz, valid);
-                    if (valid && neighbour != wet) {
-                        edge = true;
+                    const float neighbour =
+                        neighbourCoverage(px + dx, py + dz, valid);
+                    if (!valid) continue;
+                    if (smoothSurface) {
+                        const float gradient = std::abs(coverage - neighbour);
+                        const float distance =
+                            std::abs(coverage - .5f) / std::max(.01f, gradient);
+                        ink = std::max(
+                            ink, gradient *
+                                     (1.f - smoothstep(.15f, 1.15f, distance)));
+                    } else if ((neighbour >= .5f) != wet) {
+                        ink = 1.f;
                         break;
                     }
                 }
-                if (!edge) continue;
+                if (ink <= 0.f) continue;
 
                 const Color outline =
                     wet ? Color{14, 32, 54, 255} : Color{32, 46, 44, 255};
@@ -2317,8 +2650,8 @@ Image rasterize(const Request& request) {
                     const int target = channel == 0   ? outline.r
                                        : channel == 1 ? outline.g
                                                       : outline.b;
-                    image.rgba[index * 4 + channel] =
-                        uint8_t((base * 2 + target) / 3);
+                    image.rgba[index * 4 + channel] = uint8_t(clampByte(
+                        std::lerp(float(base), float(target), ink / 3.f)));
                 }
             }
         }

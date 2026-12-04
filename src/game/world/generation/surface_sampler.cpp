@@ -292,7 +292,6 @@ CoverTexel SurfaceSampler::cover(int x, int z) {
     // that the LOD draws at the ground top rather than as a raised block.
     if (packTop(x, z) > height(x, z) + .005f) return {};
     const auto column = generatedColumn(x, z);
-    if (!column.soil.cover || !assets.hasStorage<GroundCover>()) return {};
     if (const auto* edit = editAt(x, z)) {
         const int wx = wrapX(x), wz = wrapZ(z);
         const int i = ColumnEdit::index(wx % Chunk::SIZE_X, wz % Chunk::SIZE_Z);
@@ -302,14 +301,19 @@ CoverTexel SurfaceSampler::cover(int x, int z) {
             edit->groundShape[i] != column.groundShape)
             return {};
     }
-    const auto& definition =
-        assets.getStorage<GroundCover>().get(column.soil.cover);
+    return generatedCover(x, z, column.soil);
+}
+
+CoverTexel SurfaceSampler::generatedCover(int x, int z,
+                                          const SoilColumn& soil) const {
+    if (!soil.cover || !assets.hasStorage<GroundCover>()) return {};
+    const auto& definition = assets.getStorage<GroundCover>().get(soil.cover);
     const auto layer =
         assets.getMaterialAlbedoLayer(definition.overlay_material);
     if (layer >= 255) return {};
     const auto [humidity, temperature] =
         ground_cover_climate::at(world, wrapX(x) + 0.5, z + 0.5);
-    return {uint8_t(layer + 1), uint8_t(column.soil.coverDensity * 17),
+    return {uint8_t(layer + 1), uint8_t(soil.coverDensity * 17),
             ground_cover_climate::packRgb565(
                 definition.tint_gradient.at(humidity, temperature))};
 }
@@ -500,6 +504,61 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     }
     columns[key] = result;
     return result;
+}
+
+GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z) {
+    x = wrapX(x);
+    z = wrapZ(z);
+    const auto& terrain = samplerFor(x, z);
+    const auto ground = terrain.sample(x, z);
+    const auto water = terrain.water(x, z, ground.surface_y);
+    const auto volcano = terrain.volcanoAt(x, z);
+    SurfaceColumn substrate;
+    substrate.surfaceY = ground.surface_y;
+    substrate.soil = terrain.soil(x, z, ground, water);
+    GeneratedSurfaceSample sample;
+    sample.height = float(terrain.continuousGround(x, z));
+    sample.material = material(input(x, z), substrate, x, ground.surface_y, z);
+    sample.cover = generatedCover(x, z, substrate.soil);
+    sample.coverType = substrate.soil.cover;
+    sample.lava = volcano.lavaTopY > ground.surface_y;
+    if (volcano.ventCenter && volcano.ventBlock && !sample.lava)
+        sample.material = assets.getMaterialAlbedoLayer(
+            assets.getStorage<Block>().get(volcano.ventBlock).material);
+    if (water.wet() && water.surfaceY > ground.surface_y) {
+        sample.waterDepth = std::max(.01f, water.height() - sample.height);
+        const bool sea = water.body == GeneratedHydrology::Sea;
+        const int feature = terrain.featureIceDepth(x, z, sea);
+        sample.ice = feature > 0 || ice_grave::weightAt(world, x, z) > 0.f ||
+                     surface_ice::regionalThickness(
+                         water, surface_ice::seasonalTargetAt(
+                                    world, snow::polar::StartingDay, x, z)) > 0;
+        sample.iceSheet = feature >= 16;
+    }
+    const int day = snow::polar::seasonDay(snow::polar::StartingDay);
+    if (!sample.lava && snow::polar::supported(world) &&
+        polar.stock(x, z, day) > 0) {
+        ColumnGenerationInput support;
+        support.surface_y = ground.surface_y;
+        support.slope = ground.slope;
+        support.water = water;
+        support.generatedWet = water.wet();
+        if (!support.generatedWet) {
+            support.groundShape = terrain.surfaceShape(x, z);
+            if (ground.slope < 1) support.snowSlope = terrain.snowSlope(x, z);
+        }
+        if (const auto pack = polar.at(x, z, support, day))
+            sample.snowDepth =
+                float(double(pack->volume()) / snow::UnitsPerCubicMetre);
+    }
+    return sample;
+}
+
+bool SurfaceSampler::fineSurfaceIntersects(int x, int z, int size) {
+    x = wrapX(x);
+    z = wrapZ(z);
+    return samplerFor(x, z).fineSurfaceIntersects(x, z, size) ||
+           hasChannel(x, z, x + size, z + size);
 }
 
 bool SurfaceSampler::hasEdits(int x0, int z0, int x1, int z1) {

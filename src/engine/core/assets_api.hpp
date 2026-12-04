@@ -3,12 +3,19 @@
 #include <bgfx/bgfx.h>
 
 #include <limits>
+#include <span>
 #include <stdexcept>
 #include <string>
 
+#include "core/color.hpp"
 #include "core/geometry.hpp"
 #include "serialization/data_storage_api.hpp"
 #include "serialization/serializable_api.hpp"
+
+struct MaterialImage {
+    Vec2u size{};
+    std::span<const uint8_t> rgba;
+};
 
 class IAssets {
    public:
@@ -18,6 +25,10 @@ class IAssets {
         const std::string& materialId) const = 0;
     virtual uint16_t getMaterialNormalLayer(
         const std::string& materialId) const = 0;
+
+    virtual Color getMaterialAlbedoSwatch(uint16_t) const {
+        return {145, 126, 105, 255};
+    }
 
     virtual bgfx::TextureHandle getMaterialAlbedoArray() const = 0;
     virtual bgfx::TextureHandle getMaterialNormalArray() const = 0;
@@ -34,6 +45,9 @@ class IAssets {
     virtual bgfx::ProgramHandle findProgram(const std::string&) const {
         return BGFX_INVALID_HANDLE;
     }
+
+    // Borrowed CPU pixels, valid for the lifetime of the loaded assets.
+    virtual MaterialImage materialImage(const std::string&) const { return {}; }
 
     template <typename T>
     void registerDataType();

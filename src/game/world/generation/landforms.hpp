@@ -85,6 +85,7 @@ class VolcanoField {
     int ceilingAt(double x, double z) const;
     // Wetlands, ponds and crater water are excluded from the summit block.
     bool dryAt(double x, double z) const;
+    bool summitIntersects(double x, double z, double radius) const;
 
    private:
     static constexpr int MaxOwners = 9;
@@ -160,6 +161,7 @@ class RavineField {
     bool any() const { return !strips_.empty(); }
     // True inside the outer rim of a strip.
     bool inside(double x, double z) const;
+    bool intersects(double x, double z, double radius) const;
     // Returns the original terrain outside the strip and a dented surface
     // inside it. The head and mouth fade the depth to zero at grade.
     double shape(double x, double z, double terrain) const;

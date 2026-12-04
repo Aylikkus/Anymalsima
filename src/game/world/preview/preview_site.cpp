@@ -211,17 +211,19 @@ bool Streamer::requestView(const View& view) {
         ++stats_.viewChanges;
     }
 
-    uint64_t revision = 0;
-    {
-        std::lock_guard lock(mutex_);
-        revision = revision_;
-    }
-    // The coarse pass is cheap enough to run here, so the site is never
-    // blank while the worker refines it.
-    if (!buildLevel(0, revision)) {
-        std::lock_guard lock(mutex_);
-        if (revision == revision_ && plan_.valid)
-            nextLevel_ = int(plan_.levels.size());
+    // The interactive stream samples the terrain on its worker at every
+    // level. Headless callers still receive the coarse pass synchronously.
+    if (!config_.async) {
+        uint64_t revision;
+        {
+            std::lock_guard lock(mutex_);
+            revision = revision_;
+        }
+        if (!buildLevel(0, revision)) {
+            std::lock_guard lock(mutex_);
+            if (revision == revision_ && plan_.valid)
+                nextLevel_ = int(plan_.levels.size());
+        }
     }
     wake_.notify_all();
     startWorker();
@@ -301,6 +303,10 @@ bool Streamer::buildLevel(int index, uint64_t revision) {
         request.pixelWidth = level.pixelWidth;
         request.pixelHeight = level.pixelHeight;
         request.samplesPerRegion = level.samplesPerRegion;
+        request.cancelled = [this, revision] {
+            std::lock_guard lock(mutex_);
+            return quit_ || revision != revision_;
+        };
         builder = builder_;
     }
 
@@ -320,7 +326,7 @@ bool Streamer::buildLevel(int index, uint64_t revision) {
 void Streamer::publishLevel(int index, uint64_t revision,
                             preview_raster::Image image) {
     std::lock_guard lock(mutex_);
-    if (revision != revision_) {
+    if (quit_ || revision != revision_) {
         ++stats_.staleDrops;
         return;
     }

@@ -92,6 +92,8 @@ class ResourceManager : public IAssets {
     uint16_t getMaterialAlbedoLayer(const std::string& materialId) const;
     uint16_t getMaterialNormalLayer(const std::string& materialId) const;
 
+    Color getMaterialAlbedoSwatch(uint16_t layer) const override;
+    MaterialImage materialImage(const std::string& key) const override;
     bgfx::TextureHandle getMaterialAlbedoArray() const;
     bgfx::TextureHandle getFoliageAlbedoArray() const {
         return foliageAlbedoArray;
@@ -124,6 +126,7 @@ class ResourceManager : public IAssets {
     std::unordered_map<std::string, SoundData> soundBuffers;
     std::unordered_map<std::string, std::string> musicPaths;
 
+    std::vector<Color> materialAlbedoSwatches;
     bgfx::TextureHandle materialAlbedoArray = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle materialNormalArray = BGFX_INVALID_HANDLE;
     bgfx::TextureHandle foliageAlbedoArray = BGFX_INVALID_HANDLE;

@@ -19,6 +19,8 @@
 class TreeSpeciesTable;
 struct TreeLandmark;
 
+class SurfaceInputCache;
+
 class WorldPreview : public BaseWidget {
    public:
     WorldPreview(const UIContext& context);
@@ -80,11 +82,8 @@ class WorldPreview : public BaseWidget {
     void drawSite(RenderTarget& target, const UIContext& context);
     void releaseSiteTexture();
     void buildSiteTexture(const UIContext& context);
-    const preview_symbols::Data* siteSymbols(const UIContext& context);
     void updateHover(int mx, int my);
-    void drawRegionHighlight(RenderTarget& target,
-                             const PreviewTransform& transform, int regionX,
-                             int regionZ, const Color& color);
+    void drawHoverPoint(RenderTarget& target, float scale);
     void drawSiteTile(RenderTarget& target, int tileX, int tileZ,
                       const Color& color, float minimumSize);
 
@@ -98,7 +97,6 @@ class WorldPreview : public BaseWidget {
     bool atlasConfigured = false;
     // World-anchored symbol geometry, published with the atlas frame.
     std::shared_ptr<const preview_symbols::Data> symbolData;
-    std::shared_ptr<const TreeSpeciesTable> treeTable;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarkSites;
     preview_atlas::Streamer atlas;
 
@@ -136,15 +134,10 @@ class WorldPreview : public BaseWidget {
     bgfx::TextureHandle siteTexture = BGFX_INVALID_HANDLE;
     Vec2u siteTextureSize{};
     uint64_t siteTextureSerial = 0;
-    std::shared_ptr<const preview_symbols::Data> siteSymbolData;
-    uint64_t siteSymbolSource = ~uint64_t(0);
-    double siteSymbolCenterX = 0.0;
-    double siteSymbolCenterZ = 0.0;
-    int siteSymbolFootprint = 0;
 
     const Region* hoveredRegion = nullptr;
-    int hoveredX = -1;
-    int hoveredY = -1;
+    Vec2 hoverPoint{};
+    std::shared_ptr<SurfaceInputCache> previewSurfaceInputs;
 
     bool debugHighlight = true;
 };

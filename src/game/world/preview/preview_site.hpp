@@ -95,6 +95,7 @@ struct BuildRequest {
     int pixelWidth = 0;
     int pixelHeight = 0;
     int samplesPerRegion = 16;
+    std::function<bool()> cancelled;
 };
 
 struct Progress {

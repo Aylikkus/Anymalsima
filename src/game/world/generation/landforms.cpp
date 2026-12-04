@@ -631,6 +631,16 @@ void VolcanoField::build(const TerrainNeighborhood& data) {
               });
 }
 
+bool VolcanoField::summitIntersects(double x, double z, double radius) const {
+    for (int i = 0; i < count_; ++i) {
+        const auto& owner = owners_[i];
+        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
+        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
+        if (std::hypot(dx, dz) <= owner.rimOuter + radius) return true;
+    }
+    return false;
+}
+
 const VolcanoOwner* VolcanoField::nearest(double x, double z,
                                           double* distance) const {
     const VolcanoOwner* best = nullptr;
@@ -918,6 +928,21 @@ bool RavineField::inside(double x, double z) const {
     for (const auto& strip : strips_) {
         Hit hitAt;
         if (hit(strip, x, z, hitAt)) return true;
+    }
+    return false;
+}
+
+bool RavineField::intersects(double x, double z, double radius) const {
+    for (const auto& strip : strips_) {
+        const double dx = WorldWrap::deltaf(x, strip.startX, periodX_);
+        const double dz = WorldWrap::deltaf(z, strip.startZ, periodZ_);
+        const double along = dx * strip.dirX + dz * strip.dirZ;
+        if (along < -radius || along > strip.length + radius) continue;
+        const double across = -dx * strip.dirZ + dz * strip.dirX;
+        const double bend =
+            ravineOffset(strip, std::clamp(along, 0., strip.length));
+        if (std::abs(across - bend) <= strip.rimHalfWidth + 2. * radius)
+            return true;
     }
     return false;
 }

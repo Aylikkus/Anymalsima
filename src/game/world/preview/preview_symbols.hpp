@@ -28,12 +28,13 @@ struct RiverPath {
     uint32_t reach = 0;
 };
 
-// A massive tree. All landmark species share one atlas silhouette; the mark
-// only carries the anchor and the species' crown radius in tiles.
+// A massive tree. The anchor, crown radius and height are in world tiles.
 struct LandmarkTree {
     double x = 0.0;
     double z = 0.0;
     float radius = 0.0f;
+    uint8_t species = 0;
+    float height = 0.0f;
 };
 
 // One ordinary tree at the start site, using the same generated anchor, age
@@ -44,6 +45,8 @@ struct TreeMark {
     double z = 0.0;
     float radius = 0.0f;
     bool conifer = false;
+    uint8_t species = 0;
+    float height = 0.0f;
 };
 
 // One published hydrology span, copied out of the generator for preview use.

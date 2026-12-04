@@ -63,6 +63,9 @@ struct Column {
 float seasonalTargetAt(const World& world, std::span<const float> targets,
                        int tileX, int tileZ);
 
+float seasonalTargetAt(const World& world, double worldDays, int tileX,
+                       int tileZ);
+
 class Regional {
    public:
     explicit Regional(const World& world) : world(world) {}

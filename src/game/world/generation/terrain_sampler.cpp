@@ -935,6 +935,14 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     return cliffOwnerCache.emplace(key, owner).first->second;
 }
 
+bool TerrainSampler::fineSurfaceIntersects(int x, int z, int size) const {
+    const double half = size * .5;
+    const double radius = std::hypot(half, half);
+    return (data.cliffLandmarks() && cliffIntersects(x, z, size)) ||
+           ravines.intersects(x + half, z + half, radius) ||
+           volcanoes.summitIntersects(x + half, z + half, radius);
+}
+
 bool TerrainSampler::cliffIntersects(int x, int z, int size) const {
     constexpr int cellTiles =
         TerrainTuning::CliffCellRegions * TerrainTuning::RegionX;

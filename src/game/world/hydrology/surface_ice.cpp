@@ -41,6 +41,10 @@ float regionalThickness(WaterSurface water, float target) {
     return target + 1e-6f >= .01f ? target : 0.f;
 }
 
+static float seasonalTarget(float temperature) {
+    return temperature < -.1f ? std::min(1.f, -temperature * .02f) : 0.f;
+}
+
 bool Regional::update(double worldDays) {
     if (world.width <= 0 || world.height <= 0 || world.regions.empty())
         return false;
@@ -77,8 +81,7 @@ bool Regional::update(double worldDays) {
                 }
             }
             const float temperature = region.temperature_c + seasonal;
-            if (temperature < -.1f)
-                next[i] = std::min(1.f, -temperature * .02f);
+            next[i] = seasonalTarget(temperature);
         }
     }
     if (values == next) return false;
@@ -114,10 +117,10 @@ float Regional::targetAt(int tileX, int tileZ) const {
     return seasonalTargetAt(world, values, tileX, tileZ);
 }
 
-float seasonalTargetAt(const World& world, std::span<const float> targets,
-                       int tileX, int tileZ) {
-    const int width = world.width, height = world.height;
-    if (targets.size() != size_t(width) * height || targets.empty()) return 0;
+template <typename Target>
+static float interpolateTarget(const World& world, int tileX, int tileZ,
+                               Target target) {
+    const int height = world.height;
     constexpr double size = WorldWrap::RegionSize;
     const auto wrap = world.wrap();
     const double fx = (wrap.wrapTile(tileX) + .5) / size - .5;
@@ -138,10 +141,30 @@ float seasonalTargetAt(const World& world, std::span<const float> targets,
             const int rx = int(world.wrap().wrapRegion(gx + dx));
             const float weight =
                 float((dx ? tx : 1. - tx) * (dz ? tz : 1. - tz));
-            result += targets[size_t(rz) * width + rx] * weight;
+            result += target(rx, rz) * weight;
         }
     }
     return result;
+}
+
+float seasonalTargetAt(const World& world, std::span<const float> targets,
+                       int tileX, int tileZ) {
+    if (targets.size() != size_t(world.width) * world.height || targets.empty())
+        return 0;
+    return interpolateTarget(world, tileX, tileZ, [&](int rx, int rz) {
+        return targets[size_t(rz) * world.width + rx];
+    });
+}
+
+float seasonalTargetAt(const World& world, double worldDays, int tileX,
+                       int tileZ) {
+    const double day = std::floor(worldDays / 5.) * 5.;
+    return interpolateTarget(world, tileX, tileZ, [&](int rx, int rz) {
+        const auto& region = world.regions[size_t(rz) * world.width + rx];
+        return seasonalTarget(
+            region.temperature_c +
+            world_climate::seasonalOffsetC(rz, world.height, day));
+    });
 }
 
 UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,

@@ -431,10 +431,14 @@ class TerrainSampler {
     CliffSample cliff(int64_t x, int64_t z) const;
     // Conservative footprint test for a square within one landmark cell.
     bool cliffIntersects(int x, int z, int size) const;
+    bool fineSurfaceIntersects(int x, int z, int size) const;
     // Floor of the generated surface at a whole tile, memoized with the
     // natural-shape rule's column heights.
     int tileSurface(int64_t x, int64_t z) const;
     bool belowSea(int x, int z) const;
+    double continuousGround(int64_t x, int64_t z) const {
+        return shapeHeights(x, z).ground;
+    }
     TerrainSample sample(int64_t x, int64_t z) const;
     double snowSlope(int64_t x, int64_t z) const;
     // Generated surface profile of one tile, using the same deterministic
@@ -445,6 +449,10 @@ class TerrainSampler {
     // Generated water is suppressed inside a volcano's summit block.
     bool volcanoDry(int64_t x, int64_t z) const {
         return volcanoes.any() && volcanoes.dryAt(double(x), double(z));
+    }
+    landforms::VolcanoSample volcanoAt(int64_t x, int64_t z) const {
+        return volcanoes.any() ? volcanoes.at(double(x), double(z))
+                               : landforms::VolcanoSample{};
     }
     landforms::LandmarkSample landmarkAt(int64_t x, int64_t z) const {
         return landmarks.any() ? landmarks.at(double(x), double(z))

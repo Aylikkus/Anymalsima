@@ -116,6 +116,7 @@ struct Plan {
 struct BuildRequest {
     Placement placement;
     int samplesPerRegion = 4;
+    std::function<bool()> cancelled;
 };
 
 struct Stats {

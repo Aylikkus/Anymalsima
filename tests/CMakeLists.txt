@@ -15,6 +15,8 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_raster.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_surface.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_trees.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_atlas.cpp
@@ -455,6 +457,14 @@ foreach(case preview_transform_fit_roundtrip
              preview_stage_generation_matches_without_sink
              preview_stage_task_delivers_on_the_update_thread
              preview_stage_task_rejects_stale_run
+             preview_atlas_unavailable_shores_keep_the_continuous_stage
+             preview_illustrated_atlas_uses_relief_and_omits_sea_ice
+             preview_illustrated_billboards_clip_continuously_at_tile_edges
+             preview_regional_uses_broad_shading_without_region_grid_ink
+             preview_regional_palette_uses_terrain_and_climate_over_column_swatches
+             preview_overhead_contours_join_tiles_and_wrapped_views
+             preview_overhead_refines_a_narrow_channel_between_probes
+             preview_overhead_uses_generated_columns_across_a_region_seam
              preview_raster_matches_tiled_assembly
              preview_raster_refines_feature_areas
              preview_raster_keeps_dry_depressions_dry

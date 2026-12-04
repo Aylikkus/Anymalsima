@@ -26,7 +26,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 4 | Fit the generation working set within the process budget | Complete (2048² over budget) | [Step 4 implementation](#step-4-implementation-2026-12-04): dense region/hydrology/span/index storage compacted; 512² generator peak 1.305 → 0.636 GiB, 1024² 4.711 → 1.782 GiB; 2048² 4.015 GiB / 681 s, still 1.22 GiB over the 3 GB ceiling until step 5 thins rivers |
 | 5 | Build long, branching drainage networks and reduce repeated surveys | Complete (headless) | [Step 5 implementation](#step-5-implementation-2026-12-04): v54 drainage, 82–91% fewer short humid outlets on tested seeds, 2048² generator 251.48 s / 1.692 GiB, 258 focused cases passed |
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Complete (headless) | [Step 6 implementation](#step-6-implementation-2026-12-04): smooth 512-or-smaller atlas surface, whole-frame coast refinement, zero probes at 528 x 512, 11 px volcano icons and ridge chains; 264 focused cases |
-| 7 | Draw overhead surface materials, landmarks, snow and contours | Pending | — |
+| 7 | Draw overhead surface materials, landmarks, snow and contours | Implemented (headless) | [Step 7 implementation](#step-7-implementation-2026-12-04) and [artwork follow-up](#preview-artwork-follow-up): generated terrain, cover, snow and tree billboards in all views, regional elevation palette without a region grid; 729 CTest cases; device comparison outstanding |
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Pending | — |
 | 9 | Optimize regional panning with the finished artwork | Pending | — |
 | 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
@@ -709,6 +709,106 @@ Start with a small vertical slice: capture a volcanic rim or crater, a grass-to-
 | Marsh, swamp, floodplain, oasis and other surface features | Water/land mosaic, canopy openings, banks and cover at their real locations. Use the terrain-v1 fixtures to cover the remaining generated families |
 
 **Verify:** Compare elevation transects, material IDs, cover and snow depth against gameplay samples across region and tile seams. Require identical contours along adjacent cached raster tiles and after a full wrapped pan. At native scale compare map and gameplay crops for each row. A flat uniform fixture spanning four regions should show no cross-shaped boundary at their junction. Preserve real sharp material or landform edges. Remove the square region hover wash from the map in favor of unobtrusive point feedback while preserving the existing hover information and exact pin.
+
+### Step 7 implementation (2026-12-04)
+
+The regional and site maps read exterior columns from the terrain and surface
+samplers. They use albedo swatches averaged from the shipped textures, the
+generated cover and its tint, the resolved waterline and ice, and the same
+dated snow baseline as the game. Cliffs, ravines, summits and channels get
+extra column probes where the generator's bounds intersect the sampling
+lattice. Elevation lines use continuous world-space heights and a shared
+halo. Closely spaced lines fade on steep faces, where slope shading and lip
+ink carry the shape. The atlas keeps its illustrated peaks and volcanoes.
+Hover uses a small pointer mark and the site retains its exact tile pin.
+
+Keep the region grid out of the artwork. Sample across region and raster tile
+boundaries and preserve sharp edges where the generated terrain or material
+actually changes. On the small atlas, shoreline probes adjust the continuous
+land and water blend. Where hydrology has no published footprint for a
+sample, use the coarse coverage there. The fine-pass limit remains a longest
+side of 512 regions.
+
+Both detailed views build rasters on their workers. Each worker reuses
+canonical column samples and both share bounded immutable terrain inputs.
+The sample and image budgets are independent. The site keeps the same
+progressive image levels and supports cancelling an obsolete raster.
+
+**Verification.** RelWithDebInfo, clang++, AMD Ryzen 7 3700X. Headless
+comparisons cover starting snow, material and cover IDs against generated
+columns spanning a region seam, a narrow channel between regular probes,
+identical contours across adjacent rasters and a full wrapped pan, and a
+flat four-region junction. The atlas regression checks that an unavailable
+shoreline mask preserves the provisional paint and wet coverage.
+
+The screenshot seed `8836111236295749197` at 128 × 128 was rendered in the
+headless rasterizer with shipped generation definitions and albedo swatches.
+The 896 × 896 provisional and finished atlases kept smooth coasts. The
+384 × 384 site crops included the volcano at (15, 18), cliff at (115, 103),
+ravine at (101, 45), plateau at (108, 77), crater at (22, 13), salt pan at
+(110, 91), marsh at (98, 48), swamp at (96, 50), floodplain at (12, 8), oasis
+at (116, 76), and polar snow at (2, 127). Existing terrain fixtures exercise
+badlands and the other bounded profiles.
+
+The app built and all 311 selected cases passed in the serial CTest run.
+The parallel run exposed a timing-sensitive region-unload assertion that
+passed in isolation and in the serial suite.
+
+```bash
+cmake --build build --target world_logic_tests app --parallel 8
+ctest --test-dir build -j 1 \
+    -R 'preview|dimension_|landform_|volcano|surface_ice|snow_|ground_cover|hydrology|river|lake|depression|start_tile|save|lod_' \
+    --output-on-failure --no-tests=error
+```
+
+**Device verification pending.** This session has no available game display.
+Use the same seed and size to compare the generation stages, drill into the
+listed footprints, and enter gameplay on the exact pin for side-by-side
+captures. Check hover, Back and wrapped panning with the pointer.
+
+### Preview artwork follow-up
+
+The atlas uses elevation, moisture and shaded relief to tint the ground.
+The small atlas draws a narrower bank transition over the continuous coast
+field and keeps the hydrology refinement policy from step 6. Mountains and
+volcanoes have curved profiles and lit and shaded flanks. The atlas omits
+sea-ice hatching and tints land ice through the terrain palette.
+
+The closer maps soften isolated changes in cover, material, snow and water
+depth with a world-aligned sampling halo. Water and land keep their own
+colors across the bank. The site keeps contours at column scale and fades
+their ink on gentle and crowded slopes; the stronger lines follow breaks in
+grade. The regional view replaces that linework with filled elevation tones
+and soft hill shading, so grass, soil, sand and snow blend across regions.
+Open water keeps one tone, and verified rivers keep a light stroke.
+
+All three views use the species billboard mesh, leaf palette and cutout
+textures from gameplay. The atlas selects a sparse set of trees at generated
+anchors and caps landmark symbols at atlas scale. The regional and site
+workers use starting-day tree placements from visible regions. They reuse
+the species art and retain crossing crowns when clipping raster tiles.
+The site reuses the atlas spatial indexes directly.
+
+Headless renders of seed `8836111236295749197` at 128 × 128 use the
+shipped billboard images and tree palettes. The atlas uses a 896 × 896
+raster. The regional and site captures around forest region (76, 42) show
+the same generated trees at the two scales. Regional captures at the forest,
+cliff (115, 103), volcano (15, 18), oasis (116, 76) and polar snow sites use
+a 480 × 480 raster at 24 logical pixels per region. The provisional and
+finished 896 × 896 atlases keep the same smooth coasts. All 729 CTest cases
+passed serially, including checks for continuous billboard clipping, atlas
+relief without sea-ice markings, available and missing shoreline probes, and
+a regional palette that ignores column-scale material swatches. The game
+display was unavailable in this session.
+
+The regional overview combines a continuous world-space moisture and
+temperature field with broad elevation shading. Grass, soil, sand and snow
+use filled elevation tones. Individual soil layers, cover gaps and snow
+retention at the column scale belong to the site map. Narrow generated
+channels, shorelines and lava still use fine column samples. The raster
+combines coarse and fine water coverage before painting each bank, with a
+subtle stroke along verified river paths. The regional water surface keeps
+a uniform color away from ice and shorelines.
 
 ## 8. Draw recognizable elder and large trees
 

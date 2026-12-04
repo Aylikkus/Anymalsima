@@ -7,6 +7,7 @@
 #include <string>
 #include <vector>
 
+#include "flora_assets.hpp"
 #include "items/rock.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
@@ -14,7 +15,9 @@
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/preview/preview_raster.hpp"
+#include "world/preview/preview_surface.hpp"
 #include "world/preview/preview_symbols.hpp"
+#include "world/preview/preview_trees.hpp"
 
 namespace {
 
@@ -975,4 +978,351 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     CHECK(mark.changed > 30);
     CHECK(std::abs(mark.centerX - cx) < 4.0);
     CHECK(std::abs(mark.centerY - cy) < 4.0);
+}
+
+TEST(preview_atlas_unavailable_shores_keep_the_continuous_stage) {
+    const auto cells = [](int x, int z) {
+        if (x < 1 + z / 2) return waterCell();
+        auto cell = landCell();
+        if (x >= 3) cell.vegetation = int8_t(VegetationType::FOREST);
+        return cell;
+    };
+    auto request = makeRequest(6, 6, 0, 0, 6, 6, 96, 96, cells);
+    request.smoothSurface = true;
+    request.outline = true;
+    const auto stage = preview_raster::rasterize(request);
+    request.refineBoundaries = true;
+    request.maxRefinedPixels = 96 * 96;
+    request.tileAt = [](int64_t, int64_t) {
+        TileSample sample;
+        sample.resolved = false;
+        return sample;
+    };
+    const auto finished = preview_raster::rasterize(request);
+    CHECK(stage.rgba == finished.rgba);
+    CHECK(stage.wet == finished.wet);
+}
+
+TEST(preview_overhead_contours_join_tiles_and_wrapped_views) {
+    constexpr int period = WorldWrap::RegionSize * 2;
+    bool flat = true;
+    preview_surface::Source source;
+    source.swatch = [](uint16_t) { return Color{140, 126, 98, 255}; };
+    source.column = [&](int x, int z) {
+        GeneratedSurfaceSample sample;
+        const double px = WorldWrap::mod(x, period) * 6.28318530718 / period;
+        const double pz = WorldWrap::mod(z, period) * 6.28318530718 / period;
+        sample.height =
+            flat ? 440.f : float(440 + 22 * std::sin(px + .65 * std::sin(pz)));
+        return sample;
+    };
+    auto req = makeRequest(2, 2, 0, 0, 2, 2, 96, 96, {});
+    req.surface = &source;
+    req.samplesPerRegion = 32;
+    const auto uniform = preview_raster::rasterize(req);
+    CHECK(!uniform.empty());
+    for (int z = 0; z < 96; ++z)
+        for (int x = 0; x < 96; ++x)
+            CHECK(pixelColor(uniform, x, z) == pixelColor(uniform, 0, 0));
+
+    flat = false;
+    const auto relief = preview_raster::rasterize(req);
+    CHECK(relief.rgba != uniform.rgba);
+    req.x1 = 1;
+    req.pixelWidth = 48;
+    const auto left = preview_raster::rasterize(req);
+    req.x0 = 1;
+    req.x1 = 2;
+    const auto right = preview_raster::rasterize(req);
+    req.x0 = 2;
+    req.x1 = 4;
+    req.z0 = -2;
+    req.z1 = 0;
+    req.pixelWidth = 96;
+    const auto wrapped = preview_raster::rasterize(req);
+    CHECK(relief.rgba == wrapped.rgba);
+    for (int z = 0; z < 96; ++z)
+        for (int x = 0; x < 48; ++x) {
+            CHECK(pixelColor(left, x, z) == pixelColor(relief, x, z));
+            CHECK(pixelColor(right, x, z) == pixelColor(relief, x + 48, z));
+        }
+}
+
+TEST(preview_regional_uses_broad_shading_without_region_grid_ink) {
+    constexpr int side = WorldWrap::RegionSize;
+    bool ocean = false;
+    preview_surface::Source source;
+    source.swatch = [](uint16_t) { return Color{140, 126, 98, 255}; };
+    source.column = [&](int x, int z) {
+        // A worst-case square shelf meets level ground on two axes.
+        const bool shelf = WorldWrap::mod(x, side * 2) >= side &&
+                           WorldWrap::mod(z, side * 2) >= side;
+        GeneratedSurfaceSample sample;
+        sample.height = shelf ? 515 : 435;
+        if (ocean) sample.waterDepth = shelf ? 4.f : 70.f;
+        return sample;
+    };
+    auto req = makeRequest(2, 2, 0, 0, 2, 2, 48, 48, {});
+    req.surface = &source;
+    req.samplesPerRegion = 24;
+    const auto detailed = preview_raster::rasterize(req);
+
+    req.regionalView = true;
+    const auto broad = preview_raster::rasterize(req);
+    CHECK(!broad.empty());
+    const auto maxJump = [](const Image& image) {
+        int jump = 0;
+        for (int z = 4; z < 43; ++z)
+            for (int x = 4; x < 43; ++x) {
+                const int r = pixelColor(image, x, z).r;
+                jump =
+                    std::max(jump, std::abs(r - pixelColor(image, x + 1, z).r));
+                jump =
+                    std::max(jump, std::abs(r - pixelColor(image, x, z + 1).r));
+            }
+        return jump;
+    };
+    CHECK(pixelColor(broad, 10, 10) != pixelColor(broad, 25, 25));
+    CHECK(maxJump(broad) <= 4);
+    CHECK(maxJump(detailed) > maxJump(broad) * 2);
+    CHECK(broad.wet == detailed.wet);
+
+    req.x0 = 1;
+    req.pixelWidth = 24;
+    const auto tile = preview_raster::rasterize(req);
+    for (int z = 0; z < 48; ++z)
+        for (int x = 0; x < 24; ++x)
+            CHECK(pixelColor(tile, x, z) == pixelColor(broad, x + 24, z));
+
+    ocean = true;
+    req.x0 = 0;
+    req.pixelWidth = 48;
+    const auto sea = preview_raster::rasterize(req);
+    CHECK(!sea.empty());
+    for (int z = 0; z < 48; ++z)
+        for (int x = 0; x < 48; ++x)
+            CHECK(pixelColor(sea, x, z) == preview_surface::RegionalWater);
+}
+
+TEST(preview_regional_palette_uses_terrain_and_climate_over_column_swatches) {
+    bool detailedColors = false;
+    preview_surface::Source source;
+    source.swatch = [](uint16_t id) {
+        return id == 1 ? Color{197, 79, 62, 255} : Color{75, 126, 81, 255};
+    };
+    source.column = [&](int x, int z) {
+        GeneratedSurfaceSample sample;
+        sample.height = 480.f + .12f * z;
+        if (detailedColors) {
+            sample.material = (x / 8 + z / 8) % 2 ? 1 : 2;
+            sample.snowDepth = sample.material == 1 ? 2.f : 0.f;
+            sample.cover = {2, uint8_t(sample.material == 2 ? 255 : 0), 65535};
+        }
+        return sample;
+    };
+    auto request = makeRequest(4, 4, 0, 0, 4, 4, 96, 96, [](int x, int z) {
+        auto cell = landCell();
+        cell.landHeightM = 480 + int(15 * z);
+        cell.temperatureC = z < 2 ? 20.f : -18.f;
+        cell.humidity = x < 2 ? .1f : .68f;
+        if (x < 2) cell.features = uint32_t(FeatureMask::DESERT_DUNES);
+        return cell;
+    });
+    request.surface = &source;
+    request.samplesPerRegion = 24;
+    request.regionalView = true;
+    const auto broad = preview_raster::rasterize(request);
+    detailedColors = true;
+    const auto patchy = preview_raster::rasterize(request);
+    CHECK(!broad.empty());
+    CHECK(broad.rgba == patchy.rgba);
+    CHECK(broad.wet == patchy.wet);
+
+    const auto sand = pixelColor(broad, 14, 16);
+    const auto grass = pixelColor(broad, 74, 16);
+    const auto snow = pixelColor(broad, 74, 71);
+    CHECK(sand.r > sand.g);
+    CHECK(grass.g > grass.r);
+    CHECK(snow.r > grass.r + 45);
+
+    request.regionalView = false;
+    const auto site = preview_raster::rasterize(request);
+    CHECK(site.rgba != broad.rgba);
+}
+
+TEST(preview_overhead_refines_a_narrow_channel_between_probes) {
+    preview_surface::Source source;
+    source.swatch = [](uint16_t) { return Color{138, 122, 98, 255}; };
+    source.column = [](int x, int) {
+        GeneratedSurfaceSample sample;
+        sample.height = x == 57 ? 432.f : 440.f;
+        sample.waterDepth = x == 57 ? 2.f : 0.f;
+        return sample;
+    };
+    auto req = makeRequest(2, 2, 0, 0, 1, 1, 32, 32, {});
+    req.surface = &source;
+    req.samplesPerRegion = 16;
+    const auto regular = preview_raster::rasterize(req);
+    source.fineTerrain = [](int x, int, int size) {
+        return x <= 57 && x + size > 57;
+    };
+    const auto refined = preview_raster::rasterize(req);
+    CHECK(!regular.empty() && !refined.empty());
+    const auto bank = pixelColor(refined, 11, 16);
+    const auto channel = pixelColor(refined, 14, 16);
+    CHECK(channel.b > channel.r);
+    CHECK(bank.r > bank.b);
+    CHECK(refined.wet[16 * 32 + 14]);
+    CHECK(!regular.wet[16 * 32 + 14]);
+    CHECK(pixelColor(refined, 11, 16) == pixelColor(regular, 11, 16));
+    CHECK(pixelColor(refined, 24, 16) == pixelColor(regular, 24, 16));
+}
+
+TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    World world{};
+    world.width = world.height = 6;
+    world.genSettings = WorldGenSettings::fromSeed(90);
+    world.genSettings.width = world.genSettings.height = 6;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.regions.resize(36);
+    for (int z = 0; z < 6; ++z)
+        for (int x = 0; x < 6; ++x) {
+            auto& region = world.regions[z * 6 + x];
+            region =
+                test::regionAt(z < 3 ? SEA_LEVEL_Y + 20 : SEA_LEVEL_Y + 210);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            region.humidity = .65;
+            region.temperature_c = z < 3 ? -30 : 27;
+            region.vegetation = VegetationType::GRASS;
+        }
+    world.regions[4 * 6 + 3].addFeature(FeatureMask::VOLCANO);
+
+    preview_surface::Sampler map(world, assets,
+                                 std::make_shared<SurfaceInputCache>(16));
+    const auto source = map.source();
+    snow::polar::Baselines baseline(world);
+    int bare = 0, packed = 0, covered = 0, eruptive = 0;
+    for (const auto center : {Vec2u{2, 1}, Vec2u{3, 1}, Vec2u{3, 4}}) {
+        const auto data = TerrainNeighborhood::capture(world, center, assets);
+        TerrainSampler terrain(data);
+        SurfaceSampler surface(world, assets);
+        for (const unsigned chunkX :
+             {0u, CHUNKS_PER_REGION / 2u, CHUNKS_PER_REGION - 1u}) {
+            const unsigned chunkZ = CHUNKS_PER_REGION / 2;
+            const auto columns =
+                terrain.columns(center.x * CHUNKS_PER_REGION + chunkX,
+                                center.y * CHUNKS_PER_REGION + chunkZ);
+            for (int dz = 0; dz < Chunk::SIZE_Z; dz += 3)
+                for (int dx = 0; dx < Chunk::SIZE_X; dx += 3) {
+                    const int x = int(center.x) * WorldWrap::RegionSize +
+                                  int(chunkX) * Chunk::SIZE_X + dx;
+                    const int z = int(center.y) * WorldWrap::RegionSize +
+                                  int(chunkZ) * Chunk::SIZE_Z + dz;
+                    const auto& ground =
+                        columns.columns[dz * Chunk::SIZE_X + dx];
+                    const auto sample = source.column(x, z);
+                    EQUAL(int(std::floor(sample.height)), ground.surface_y,
+                          "exterior height matches the generated column");
+                    EQUAL(sample.waterDepth > 0, ground.generatedWet,
+                          "water belongs to the generated column");
+                    EQUAL(int(sample.coverType), int(ground.soil.cover),
+                          "cover type matches the generated column");
+                    EQUAL(int(sample.cover.density),
+                          int(ground.soil.coverDensity) * 17,
+                          "cover density matches the generated column");
+                    if (!ground.ventBlockId)
+                        EQUAL(sample.material, surface.column(x, z).material,
+                              "ground material matches the exterior sampler");
+                    const auto pack = baseline.at(x, z, ground);
+                    const float depth = pack ? float(double(pack->volume()) /
+                                                     snow::UnitsPerCubicMetre)
+                                             : 0.f;
+                    CHECK(std::abs(depth - sample.snowDepth) < 1e-5f);
+                    if (center.y == 1) packed += sample.snowDepth > 0;
+                    if (center.y == 4 && !sample.coverType)
+                        bare += sample.snowDepth == 0 && !sample.lava;
+                    covered += sample.cover.density > 0;
+                    eruptive += sample.lava || ground.ventBlockId;
+                }
+        }
+    }
+    CHECK(packed > 0);
+    CHECK(bare > 0);
+    CHECK(covered > 0);
+    landforms::VolcanoOwner owner;
+    const auto& region = world.regions[4 * 6 + 3];
+    CHECK(landforms::volcanoOwnerForCell(
+        3, 4, region.land_height_m, world.genSettings.feature_seed, owner));
+    const auto summit = source.column(int(std::lround(owner.centerX)),
+                                      int(std::lround(owner.centerZ)));
+    CHECK(eruptive > 0 || summit.lava);
+}
+
+TEST(preview_illustrated_atlas_uses_relief_and_omits_sea_ice) {
+    bool ice = false;
+    bool forest = false;
+    auto request = makeRequest(8, 8, 0, 0, 8, 8, 192, 192, [&](int x, int) {
+        if (x < 4) {
+            auto cell = waterCell();
+            if (ice) cell.features = uint32_t(FeatureMask::SEA_ICE);
+            return cell;
+        }
+        auto cell = landCell(.56f + float(x - 4) * .06f);
+        if (forest) cell.vegetation = int8_t(VegetationType::RAINFOREST);
+        return cell;
+    });
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.drawSymbols = true;
+    const auto base = preview_raster::rasterize(request);
+    CHECK(!base.empty());
+    ice = forest = true;
+    const auto styled = preview_raster::rasterize(request);
+    CHECK(base.rgba == styled.rgba);
+    CHECK(base.wet == styled.wet);
+    CHECK(pixelColor(styled, 117, 73) != pixelColor(styled, 175, 73));
+    const auto water = pixelColor(styled, 33, 73);
+    CHECK(water.b > water.g && water.g > water.r);
+}
+
+TEST(preview_illustrated_billboards_clip_continuously_at_tile_edges) {
+    preview_trees::Sprite sprite;
+    for (int z = 10; z < 51; ++z)
+        for (int x = 13; x < 50; ++x) {
+            if (z > 21 && z < 30 && x > 26 && x < 35) continue;
+            const size_t i = (z * sprite.Size + x) * 4;
+            sprite.rgba[i] = 235;
+            sprite.rgba[i + 1] = 100;
+            sprite.rgba[i + 2] = 62;
+            sprite.rgba[i + 3] = 255;
+        }
+    sprite.visible = true;
+    const auto cell = [](int, int) { return landCell(); };
+    auto req = makeRequest(2, 2, 0, 0, 2, 2, 128, 128, cell);
+    req.smoothSurface = true;
+    req.illustratedAtlas = true;
+    req.drawSymbols = true;
+    const auto terrain = preview_raster::rasterize(req);
+    req.treeSprite = [&](uint8_t species) {
+        return species == 7 ? &sprite : nullptr;
+    };
+    const std::array trees{
+        preview_symbols::TreeMark{128, 128, 12, false, 7, 20}};
+    req.trees = trees;
+    const auto full = preview_raster::rasterize(req);
+    CHECK(full.rgba != terrain.rgba);
+    req.pixelWidth = 64;
+    req.x1 = 1;
+    const auto left = preview_raster::rasterize(req);
+    req.x0 = 1;
+    req.x1 = 2;
+    const auto right = preview_raster::rasterize(req);
+    for (int z = 42; z < 71; ++z)
+        for (int x = 44; x < 84; ++x)
+            CHECK(pixelColor(full, x, z) ==
+                  (x < 64 ? pixelColor(left, x, z)
+                          : pixelColor(right, x - 64, z)));
 }

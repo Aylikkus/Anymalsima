@@ -1,23 +1,26 @@
 #include "world_preview.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <cmath>
 
 #include "world/hydrology/generated_hydrology.hpp"
-#include "world/save/save_catalog.hpp"
+#include "world/preview/preview_surface.hpp"
+#include "world/preview/preview_trees.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/trees/tree_generator.hpp"
 
 namespace {
 
-// Immutable inputs captured by the regional worker. The widget replaces the
-// whole value when the generation stage or finished world changes, and the
-// streamer joins its worker before the old value can be released.
+// The regional and site workers each own their sampler. The streamer joins
+// before the widget releases the world those samplers read.
 struct RegionalInput {
     const World* world = nullptr;
     std::shared_ptr<const PreviewStage> stage;
     std::shared_ptr<const preview_symbols::Data> symbols;
     uint32_t featureSeed = 0;
+    std::unique_ptr<preview_surface::Sampler> surface;
+    std::unique_ptr<preview_trees::Sampler> trees;
 };
 
 // Immutable inputs owned by the atlas worker for one generation. `world` and
@@ -32,8 +35,7 @@ struct AtlasInput {
 };
 
 void configureCellSource(preview_raster::Request& request,
-                         const RegionalInput& input,
-                         bool exactWaterFallback = true) {
+                         const RegionalInput& input) {
     if (input.stage) {
         const PreviewStage* source = input.stage.get();
         const int mapW = source->width;
@@ -76,67 +78,31 @@ void configureCellSource(preview_raster::Request& request,
         if (wet) cell.flags |= PreviewCell::Wet;
         return cell;
     };
-
-    if (!source->hydrology) return;
-    const WorldWrap wrap = source->wrap();
-    request.tileAt = [source, wrap, publishedWater, exactWaterFallback](
-                         int64_t x, int64_t z) {
-        preview_raster::TileSample sample;
-        const int64_t regionX = x / WorldWrap::RegionSize;
-        const int64_t regionZ = z / WorldWrap::RegionSize;
-        const size_t index =
-            size_t(regionZ) * size_t(source->width) + size_t(regionX);
-        if (index >= source->regions.size()) return sample;
-        const Region& region = source->regions[index];
-        sample.groundY = region.land_height_m;
-        WaterSurface water = source->hydrology->previewWaterAt(
-            int(x), int(z), sample.groundY,
-            exactWaterFallback &&
-                source->generatorVersion >= WorldMeta::WideRiverVersion &&
-                std::max(source->width, source->height) > 512);
-        // A published wet region can hide a shelf whose cheap footprint has
-        // not been surveyed yet. Ask the exact query at those points; it
-        // launches (and then caches) the survey instead of painting the whole
-        // region as water.
-        if (exactWaterFallback && !water.wet() && publishedWater &&
-            source->previewWater[index])
-            water = source->hydrology->waterAt(int(x), int(z), sample.groundY);
-        sample.wet = water.wet();
-        sample.waterSurfaceY = water.wet() ? water.surfaceY : -1;
-        if (!sample.wet) return sample;
-
-        // The exact water mask is per tile, but the region average height is
-        // the only cheap seabed field. Interpolate those averages so the
-        // depth palette forms smooth shelves instead of region-sized blocks.
-        const auto heightAt = [source, wrap](int64_t rx, int64_t rz) {
-            if (wrap.enabled())
-                rx = wrap.wrapRegion(rx);
-            else
-                rx = std::clamp<int64_t>(rx, 0, source->width - 1);
-            if (wrap.wrapsZ())
-                rz = wrap.wrapRegionZ(rz);
-            else
-                rz = std::clamp<int64_t>(rz, 0, source->height - 1);
-            return source
-                ->regions[size_t(rz) * size_t(source->width) + size_t(rx)]
-                .land_height_m;
-        };
-        const double gx = double(x) / double(WorldWrap::RegionSize) - 0.5;
-        const double gz = double(z) / double(WorldWrap::RegionSize) - 0.5;
-        const int64_t ix = int64_t(std::floor(gx));
-        const int64_t iz = int64_t(std::floor(gz));
-        const double fx = gx - double(ix);
-        const double fz = gz - double(iz);
-        const double top = double(heightAt(ix, iz)) * (1.0 - fx) +
-                           double(heightAt(ix + 1, iz)) * fx;
-        const double bottom = double(heightAt(ix, iz + 1)) * (1.0 - fx) +
-                              double(heightAt(ix + 1, iz + 1)) * fx;
-        sample.depthGroundY = int(std::lround(top * (1.0 - fz) + bottom * fz));
-        return sample;
-    };
 }
 
-bool buildRegionalTile(const RegionalInput& input,
+bool rasterizeDetail(RegionalInput& input, preview_raster::Request& request,
+                     bool site, preview_raster::Image& out) {
+    configureCellSource(request, input);
+    if (!request.cellAt) return false;
+    const auto surface =
+        input.surface ? input.surface->source() : preview_surface::Source{};
+    if (input.surface) request.surface = &surface;
+    std::vector<preview_symbols::TreeMark> trees;
+    if (input.trees) {
+        constexpr double size = WorldWrap::RegionSize;
+        trees = input.trees->view(request.x0 * size, request.z0 * size,
+                                  request.x1 * size, request.z1 * size, site,
+                                  request.cancelled);
+        request.trees = trees;
+        request.treeSprite = [&](uint8_t species) {
+            return input.trees->sprite(species);
+        };
+    }
+    out = preview_raster::rasterize(request);
+    return !out.empty();
+}
+
+bool buildRegionalTile(RegionalInput& input,
                        const preview_regional::BuildRequest& build,
                        preview_raster::Image& out) {
     const preview_regional::Placement& placement = build.placement;
@@ -164,13 +130,9 @@ bool buildRegionalTile(const RegionalInput& input,
     request.z1 = placement.regionZ + double(placement.regionsH);
     request.pixelWidth = placement.pixelWidth;
     request.pixelHeight = placement.pixelHeight;
-    // The coastline should follow the panel, not the 128-tile region grid.
-    // Two display pixels per probe keep a diagonal shore continuous while the
-    // palette still interpolates between region-scale biome samples.
-    const int pixelsPerRegion =
-        std::max(1, (placement.pixelWidth + placement.regionsW - 1) /
-                        std::max(1, placement.regionsW));
-    request.samplesPerRegion = std::clamp((pixelsPerRegion + 1) / 2, 6, 96);
+    request.samplesPerRegion = std::clamp(placement.id.scale, 8, 64);
+    request.regionalView = true;
+    request.cancelled = build.cancelled;
     request.maxRefinedPixels = 0;
     request.outline = true;
     request.drawSymbols = true;
@@ -179,14 +141,10 @@ bool buildRegionalTile(const RegionalInput& input,
     request.featureSeed = input.featureSeed;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
-    configureCellSource(request, input);
-    if (!request.cellAt) return false;
-
-    out = preview_raster::rasterize(request);
-    return !out.empty();
+    return rasterizeDetail(input, request, false, out);
 }
 
-bool buildSiteImage(const RegionalInput& input,
+bool buildSiteImage(RegionalInput& input,
                     const preview_site::BuildRequest& build,
                     preview_raster::Image& out) {
     if (build.pixelWidth <= 0 || build.pixelHeight <= 0 ||
@@ -213,7 +171,9 @@ bool buildSiteImage(const RegionalInput& input,
     request.z1 = build.z1;
     request.pixelWidth = build.pixelWidth;
     request.pixelHeight = build.pixelHeight;
-    request.samplesPerRegion = build.samplesPerRegion;
+    request.samplesPerRegion =
+        int(std::bit_ceil(unsigned(build.samplesPerRegion)));
+    request.cancelled = build.cancelled;
     request.maxRefinedPixels = 0;
     request.outline = true;
     request.drawSymbols = true;
@@ -223,11 +183,7 @@ bool buildSiteImage(const RegionalInput& input,
     request.featureSeed = input.featureSeed;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
-    configureCellSource(request, input);
-    if (!request.cellAt) return false;
-
-    out = preview_raster::rasterize(request);
-    return !out.empty();
+    return rasterizeDetail(input, request, true, out);
 }
 
 preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
@@ -254,6 +210,7 @@ preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
     const preview_raster::AtlasDetail detail =
         preview_raster::atlasDetail(regionsX, regionsZ, build.pixelWidth,
                                     build.pixelHeight, input.stage != nullptr);
+    request.illustratedAtlas = true;
     request.smoothSurface = detail.smoothSurface;
     request.refineBoundaries = detail.refineBoundaries;
     request.maxRefinedPixels = detail.maxRefinedPixels;
@@ -292,12 +249,16 @@ preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
                 for (const auto& site : *landmarks) {
                     const TreeSpeciesRule* rule = table->find(site.species);
                     if (!rule) continue;
-                    data->landmarkTrees.push_back({double(site.x),
-                                                   double(site.z),
-                                                   rule->species.extent()});
+                    data->landmarkTrees.push_back(
+                        {double(site.x), double(site.z), rule->species.extent(),
+                         site.species, rule->species.size.height_m.max});
                 }
             }
             if (cancelled()) return output;
+            preview_trees::Sampler trees(
+                *input.world, *input.assets, landmarks,
+                std::make_shared<SurfaceInputCache>(96));
+            data->trees = trees.atlas(cancelled);
 
             if (input.world->hydrology) {
                 anym::measure::ScopedPhase stitchPhase(
@@ -338,7 +299,21 @@ preview_atlas::Output buildAtlasFrame(const AtlasInput& input,
         request.symbols = output.symbols.get();
     }
 
-    configureCellSource(request, cellSource, false);
+    std::unique_ptr<preview_trees::Sampler> atlasTrees;
+    if (input.world && input.assets && output.symbols) {
+        atlasTrees = std::make_unique<preview_trees::Sampler>(
+            *input.world, *input.assets, output.landmarks, nullptr);
+        request.trees = output.symbols->trees;
+        request.treeSprite = [&](uint8_t species) {
+            return atlasTrees->sprite(species);
+        };
+    }
+    configureCellSource(request, cellSource);
+    if (input.world && input.world->hydrology && detail.refineBoundaries) {
+        request.tileAt = [world = input.world](int64_t x, int64_t z) {
+            return preview_raster::atlasTileSample(*world, int(x), int(z));
+        };
+    }
     if (!request.cellAt) return output;
 
     anym::measure::ScopedPhase rasterPhase(
@@ -365,6 +340,7 @@ void WorldPreview::setRunTrace(std::shared_ptr<anym::measure::Trace> trace) {
 void WorldPreview::setWorld(const World* w) {
     resetRegional();
     resetSite();
+    previewSurfaceInputs.reset();
     ++rasterSourceId;
     // Join the old atlas before its world pointer can be replaced.
     atlas.invalidate(rasterSourceId);
@@ -375,8 +351,6 @@ void WorldPreview::setWorld(const World* w) {
     symbolData.reset();
     landmarkSites.reset();
     hoveredRegion = nullptr;
-    hoveredX = -1;
-    hoveredY = -1;
     if (!world) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -393,6 +367,7 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
         anym::measure::noteScalar("stage UI bytes", double(next->byteSize()));
     resetRegional();
     resetSite();
+    previewSurfaceInputs.reset();
     ++rasterSourceId;
     // Join the old atlas before its stage/world inputs are released.
     atlas.invalidate(rasterSourceId);
@@ -403,8 +378,6 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
     symbolData.reset();
     landmarkSites.reset();
     hoveredRegion = nullptr;
-    hoveredX = -1;
-    hoveredY = -1;
     if (!stage) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -433,8 +406,6 @@ WorldWrap WorldPreview::mapWrap() const {
 void WorldPreview::resetSelection() {
     navigation.clearSelection();
     hoveredRegion = nullptr;
-    hoveredX = -1;
-    hoveredY = -1;
     onSelectionChanged.emit();
 }
 
@@ -442,8 +413,6 @@ void WorldPreview::setInteractive(bool value) {
     navigation.setInteractive(value);
     if (!value) {
         hoveredRegion = nullptr;
-        hoveredX = -1;
-        hoveredY = -1;
     }
     onSelectionChanged.emit();
 }
@@ -457,8 +426,6 @@ PreviewView WorldPreview::view() const { return navigation.view(); }
 bool WorldPreview::back() {
     if (!navigation.back()) return false;
     hoveredRegion = nullptr;
-    hoveredX = -1;
-    hoveredY = -1;
     onSelectionChanged.emit();
     return true;
 }
@@ -486,11 +453,7 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
                 navigation.mapRect(),
                 {0, 0, float(rasterTextureSize.x), float(rasterTextureSize.y)},
                 rasterTexture, rasterTextureSize);
-            if (debugHighlight && hoveredRegion) {
-                const PreviewTransform overview = navigation.regionTransform();
-                drawRegionHighlight(target, overview, hoveredX, hoveredY,
-                                    {255, 0, 0, 80});
-            }
+            drawHoverPoint(target, context.scale());
             target.popClip();
         }
         return;
@@ -539,8 +502,6 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
         if (action == PreviewAction::ReturnedToWorld ||
             action == PreviewAction::ReturnedToRegional) {
             hoveredRegion = nullptr;
-            hoveredX = -1;
-            hoveredY = -1;
         }
         if (runTrace) {
             if (action == PreviewAction::EnteredRegional) {
@@ -573,8 +534,6 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
 void WorldPreview::updateHover(int mx, int my) {
     if (!world) {
         hoveredRegion = nullptr;
-        hoveredX = -1;
-        hoveredY = -1;
         return;
     }
 
@@ -585,52 +544,27 @@ void WorldPreview::updateHover(int mx, int my) {
     if (!region || region->x < 0 || region->x >= world->width ||
         region->y < 0 || region->y >= world->height) {
         hoveredRegion = nullptr;
-        hoveredX = -1;
-        hoveredY = -1;
         return;
     }
 
+    hoverPoint = {float(mx), float(my)};
     const Region& current =
         world->regions[size_t(region->y) * world->width + size_t(region->x)];
     if (&current != hoveredRegion) {
         hoveredRegion = &current;
-        hoveredX = region->x;
-        hoveredY = region->y;
         onRegionHovered.emit(current);
     }
 }
 
-void WorldPreview::drawRegionHighlight(RenderTarget& target,
-                                       const PreviewTransform& transform,
-                                       int regionX, int regionZ,
-                                       const Color& color) {
-    if (!world && !stage) return;
-    if (!transform.valid()) return;
-    if (mapWidth() <= 0 || mapHeight() <= 0) return;
-
-    const Rect view = navigation.mapRect();
-    const double scale = transform.pixelsPerUnit();
-    const double viewL = (double(view.x) - transform.originX()) / scale;
-    const double viewR = viewL + double(view.width) / scale;
-    const double viewT = (double(view.y) - transform.originZ()) / scale;
-    const double viewB = viewT + double(view.height) / scale;
-
-    const int width = mapWidth();
-    const int height = mapHeight();
-    const bool wrapsZ = mapWrap().wrapsZ();
-
-    const int minKX = int(std::floor(viewL / width)) - 1;
-    const int maxKX = int(std::floor(viewR / width)) + 1;
-    const int minKZ = wrapsZ ? int(std::floor(viewT / height)) - 1 : 0;
-    const int maxKZ = wrapsZ ? int(std::floor(viewB / height)) + 1 : 0;
-
-    for (int kz = minKZ; kz <= maxKZ; ++kz) {
-        for (int kx = minKX; kx <= maxKX; ++kx) {
-            target.drawRect(transform.toScreenRect(regionX + kx * width,
-                                                   regionZ + kz * height),
-                            color);
-        }
-    }
+void WorldPreview::drawHoverPoint(RenderTarget& target, float scale) {
+    if (!debugHighlight || !hoveredRegion) return;
+    const float radius = std::max(1.f, scale * 1.6f);
+    target.drawRect({hoverPoint.x - radius - 1, hoverPoint.y - radius - 1,
+                     radius * 2 + 2, radius * 2 + 2},
+                    {26, 36, 42, 190});
+    target.drawRect(
+        {hoverPoint.x - radius, hoverPoint.y - radius, radius * 2, radius * 2},
+        {238, 236, 221, 225});
 }
 
 void WorldPreview::drawSiteTile(RenderTarget& target, int tileX, int tileZ,
@@ -712,6 +646,17 @@ void WorldPreview::ensureRegional(const UIContext& context) {
             input->featureSeed = stage->featureSeed;
         } else if (world) {
             input->featureSeed = world->genSettings.feature_seed;
+            if (context.assets) {
+                if (!previewSurfaceInputs)
+                    previewSurfaceInputs =
+                        std::make_shared<SurfaceInputCache>(256);
+                input->surface = std::make_unique<preview_surface::Sampler>(
+                    *world, *context.assets, previewSurfaceInputs);
+                if (symbols)
+                    input->trees = std::make_unique<preview_trees::Sampler>(
+                        *world, *context.assets, landmarkSites,
+                        previewSurfaceInputs);
+            }
         }
 
         preview_regional::Config config;
@@ -785,11 +730,13 @@ void WorldPreview::ensureRegionalBase(const UIContext& context) {
     request.pixelHeight = height;
     request.outline = false;
     request.drawSymbols = false;
-    request.samplesPerRegion = 2;
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.regionalView = true;
     RegionalInput input;
     input.world = world;
     input.stage = stage;
-    configureCellSource(request, input, false);
+    configureCellSource(request, input);
     if (!request.cellAt) return;
 
     regionalBaseImage = preview_raster::rasterize(request);
@@ -912,10 +859,7 @@ void WorldPreview::drawRegional(RenderTarget& target,
         runTrace->mark("first regional frame");
     }
 
-    if (debugHighlight && hoveredRegion) {
-        drawRegionHighlight(target, region, hoveredX, hoveredY,
-                            {255, 0, 0, 80});
-    }
+    drawHoverPoint(target, context.scale());
     target.popClip();
 }
 
@@ -924,11 +868,6 @@ void WorldPreview::resetSite() {
     siteBuilderSource = ~uint64_t(0);
     siteBuilderSymbols = ~uint64_t(0);
     releaseSiteTexture();
-    siteSymbolData.reset();
-    siteSymbolSource = ~uint64_t(0);
-    siteSymbolCenterX = 0.0;
-    siteSymbolCenterZ = 0.0;
-    siteSymbolFootprint = 0;
 }
 
 void WorldPreview::releaseSiteTexture() {
@@ -938,178 +877,6 @@ void WorldPreview::releaseSiteTexture() {
     siteTextureSerial = 0;
 }
 
-const preview_symbols::Data* WorldPreview::siteSymbols(
-    const UIContext& context) {
-    if (!world) return nullptr;
-    const preview_symbols::Data* source = worldSymbols(context);
-    if (!source) return nullptr;
-
-    const double centerX = navigation.siteCenterTileX();
-    const double centerZ = navigation.siteCenterTileZ();
-    const int footprint = navigation.siteFootprintTiles();
-    const uint64_t symbolKey = uint64_t(reinterpret_cast<uintptr_t>(source));
-    if (siteSymbolData && siteSymbolSource == symbolKey &&
-        siteSymbolCenterX == centerX && siteSymbolCenterZ == centerZ &&
-        siteSymbolFootprint == footprint)
-        return siteSymbolData.get();
-
-    siteSymbolSource = symbolKey;
-    siteSymbolCenterX = centerX;
-    siteSymbolCenterZ = centerZ;
-    siteSymbolFootprint = footprint;
-
-    if (!context.assets || !world->hydrology) {
-        siteSymbolData = symbolData;
-        return siteSymbolData.get();
-    }
-    if (!treeTable && context.assets)
-        treeTable = std::make_shared<const TreeSpeciesTable>(*context.assets);
-    if (!treeTable || treeTable->empty()) {
-        siteSymbolData = symbolData;
-        return siteSymbolData.get();
-    }
-
-    auto data = std::make_shared<preview_symbols::Data>();
-    const WorldWrap wrap = mapWrap();
-    const auto imageX = [&](double x) {
-        return wrap.enabled() ? centerX + wrap.deltaX(x, centerX) : x;
-    };
-    const auto imageZ = [&](double z) {
-        return wrap.wrapsZ() ? centerZ + wrap.deltaZ(z, centerZ) : z;
-    };
-
-    // Query only this site's window plus a region of overhang for strokes and
-    // crowns rooted outside it. The shared world collection is never copied.
-    const double half = double(footprint) * 0.5;
-    const double margin = double(WorldWrap::RegionSize);
-    const double queryX0 = centerX - half - margin;
-    const double queryX1 = centerX + half + margin;
-    const double queryZ0 = centerZ - half - margin;
-    const double queryZ1 = centerZ + half + margin;
-
-    std::vector<preview_symbols::RiverSpanRef> spans;
-    if (source->riverIndex.valid()) {
-        source->queryRivers(queryX0, queryZ0, queryX1, queryZ1, margin, spans);
-    } else {
-        for (uint32_t pathIndex = 0; pathIndex < source->rivers.size();
-             ++pathIndex) {
-            const auto& path = source->rivers[pathIndex];
-            for (uint32_t segment = 0;
-                 segment + 1 < uint32_t(path.points.size()); ++segment)
-                spans.push_back({pathIndex, segment});
-        }
-    }
-    for (const auto& span : spans) {
-        if (span.path >= source->rivers.size()) continue;
-        const preview_symbols::RiverPath& path = source->rivers[span.path];
-        if (size_t(span.segment) + 1 >= path.points.size()) continue;
-        const auto& a = path.points[span.segment];
-        const auto& b = path.points[span.segment + 1];
-        const double midX = 0.5 * (double(a.x) + double(b.x));
-        const double midZ = 0.5 * (double(a.z) + double(b.z));
-        const double shiftX = double(imageX(midX)) - midX;
-        const double shiftZ = double(imageZ(midZ)) - midZ;
-        preview_symbols::RiverPath local;
-        local.reach = path.reach;
-        local.points.push_back({float(double(a.x) + shiftX),
-                                float(double(a.z) + shiftZ), a.width});
-        local.points.push_back({float(double(b.x) + shiftX),
-                                float(double(b.z) + shiftZ), b.width});
-        data->rivers.push_back(std::move(local));
-    }
-
-    std::vector<uint32_t> markIndices;
-    if (source->landmarkIndex.valid()) {
-        source->landmarkIndex.query(queryX0, queryZ0, queryX1, queryZ1,
-                                    markIndices);
-    } else {
-        for (uint32_t index = 0; index < source->landmarkTrees.size(); ++index)
-            markIndices.push_back(index);
-    }
-    for (uint32_t index : markIndices) {
-        if (index >= source->landmarkTrees.size()) continue;
-        const preview_symbols::LandmarkTree& mark =
-            source->landmarkTrees[index];
-        const double x = imageX(mark.x);
-        const double z = imageZ(mark.z);
-        const double radius = double(mark.radius);
-        if (x + radius < queryX0 || x - radius > queryX1 ||
-            z + radius < queryZ0 || z - radius > queryZ1)
-            continue;
-        data->landmarkTrees.push_back({x, z, mark.radius});
-    }
-    const int64_t firstX = int64_t(
-        std::floor((centerX - half - margin) / double(WorldWrap::RegionSize)));
-    const int64_t lastX = int64_t(
-        std::ceil((centerX + half + margin) / double(WorldWrap::RegionSize)));
-    const int64_t firstZ = int64_t(
-        std::floor((centerZ - half - margin) / double(WorldWrap::RegionSize)));
-    const int64_t lastZ = int64_t(
-        std::ceil((centerZ + half + margin) / double(WorldWrap::RegionSize)));
-
-    std::vector<Vec2u> regions;
-    for (int64_t rz = firstZ; rz <= lastZ; ++rz) {
-        if (!wrap.wrapsZ() && (rz < 0 || rz >= world->height)) continue;
-        for (int64_t rx = firstX; rx <= lastX; ++rx) {
-            if (!wrap.enabled() && (rx < 0 || rx >= world->width)) continue;
-            const int cx = int(wrap.enabled() ? wrap.wrapRegion(rx) : rx);
-            const int cz = int(wrap.wrapsZ() ? wrap.wrapRegionZ(rz) : rz);
-            const bool seen = std::any_of(
-                regions.begin(), regions.end(),
-                [&](Vec2u v) { return int(v.x) == cx && int(v.y) == cz; });
-            if (!seen) regions.push_back({uint32_t(cx), uint32_t(cz)});
-        }
-    }
-
-    const uint32_t seed = treeGenerationSeed(*world);
-    for (const Vec2u region : regions) {
-        const TerrainNeighborhood terrain =
-            TerrainNeighborhood::capture(*world, region, *context.assets);
-        std::vector<TreeLandmark> near;
-        if (landmarkSites) {
-            for (const auto& site : *landmarkSites) {
-                const int64_t siteRegionX = site.x / WorldWrap::RegionSize;
-                const int64_t siteRegionZ = site.z / WorldWrap::RegionSize;
-                const int64_t dx = wrap.enabled()
-                                       ? wrap.deltaRegion(siteRegionX, region.x)
-                                       : siteRegionX - int64_t(region.x);
-                const int64_t dz =
-                    wrap.wrapsZ() ? wrap.deltaRegionZ(siteRegionZ, region.y)
-                                  : siteRegionZ - int64_t(region.y);
-                if (std::abs(dx) <= 2 && std::abs(dz) <= 2)
-                    near.push_back(site);
-            }
-        }
-
-        RegionTreesInput input{treeTable.get(), &terrain, region, seed, &near};
-        const auto billboards = regionBillboards(input);
-        const Region& cell =
-            world->regions[size_t(region.y) * size_t(world->width) +
-                           size_t(region.x)];
-        const bool conifer = cell.biome == BiomeType::POLAR ||
-                             cell.biome == BiomeType::TUNDRA ||
-                             cell.temperature_c < 5.0f || cell.height > 0.68f;
-        for (const auto& tree : billboards) {
-            const double age =
-                (save_catalog::NewWorldStartDay - double(tree.birthDay)) *
-                soil_quality::growthRate(tree.soilQuality);
-            if (age <= 0.0 || age >= double(tree.lifespan)) continue;
-            const double progress = std::clamp(
-                age / std::max(1.0, double(tree.maturity)), 0.0, 1.0);
-            const float growth =
-                float(1.0 - std::pow(1.0 - progress, double(tree.curve)));
-            if (growth < 0.2f) continue;
-            const float radius = tree.crown * growth;
-            if (!(radius > 0.0f)) continue;
-            data->trees.push_back({imageX(double(tree.x)),
-                                   imageZ(double(tree.z)), radius, conifer});
-        }
-    }
-
-    siteSymbolData = std::move(data);
-    return siteSymbolData.get();
-}
-
 void WorldPreview::ensureSite(const UIContext& context) {
     if (!world && !stage) return;
     const int regionsX = mapWidth();
@@ -1117,15 +884,12 @@ void WorldPreview::ensureSite(const UIContext& context) {
     if (regionsX <= 0 || regionsZ <= 0) return;
     if (navigation.siteFootprintTiles() <= 0) return;
 
-    if (world) {
-        // A drill-down can precede the first atlas frame; keep the worker that
-        // publishes the shared symbols running.
-        ensureRaster(context);
-        siteSymbols(context);
-    }
+    if (world) ensureRaster(context);
+    const auto* symbols = worldSymbols(context);
+    const auto symbolKey = uint64_t(reinterpret_cast<uintptr_t>(symbols));
 
     if (siteBuilderSource != rasterSourceId ||
-        siteBuilderSymbols != siteSymbolSource) {
+        siteBuilderSymbols != symbolKey) {
         site.clear();
         auto input = std::make_shared<RegionalInput>();
         input->world = world;
@@ -1134,7 +898,18 @@ void WorldPreview::ensureSite(const UIContext& context) {
             input->featureSeed = stage->featureSeed;
         } else if (world) {
             input->featureSeed = world->genSettings.feature_seed;
-            input->symbols = siteSymbolData;
+            if (context.assets) {
+                if (!previewSurfaceInputs)
+                    previewSurfaceInputs =
+                        std::make_shared<SurfaceInputCache>(256);
+                input->surface = std::make_unique<preview_surface::Sampler>(
+                    *world, *context.assets, previewSurfaceInputs);
+                if (symbols)
+                    input->trees = std::make_unique<preview_trees::Sampler>(
+                        *world, *context.assets, landmarkSites,
+                        previewSurfaceInputs);
+            }
+            input->symbols = symbols ? symbolData : nullptr;
         }
 
         preview_site::Config config;
@@ -1149,7 +924,7 @@ void WorldPreview::ensureSite(const UIContext& context) {
         });
         site.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
         siteBuilderSource = rasterSourceId;
-        siteBuilderSymbols = siteSymbolSource;
+        siteBuilderSymbols = symbolKey;
     }
 
     const Rect area = navigation.viewport();
@@ -1207,10 +982,7 @@ void WorldPreview::drawSite(RenderTarget& target, const UIContext& context) {
     }
 
     if (debugHighlight) {
-        if (navigation.hoverTileValid()) {
-            const Vec2i tile = navigation.hoverTile();
-            drawSiteTile(target, tile.x, tile.y, {255, 0, 0, 90}, 1.0f);
-        }
+        drawHoverPoint(target, context.scale());
         if (navigation.hasPin()) {
             const Vec2i pin = navigation.pinTile();
             drawSiteTile(target, pin.x, pin.y, {0, 255, 0, 230},
@@ -1238,7 +1010,9 @@ void WorldPreview::ensureRaster(const UIContext& context) {
     // on every frame.
     const float uiScale = std::max(1.0f, context.scale());
     const float longest = std::max(rect.width, rect.height) * uiScale;
-    int target = std::clamp(int(std::lround(longest)), 64, 1024);
+    const int regions = std::max(mapWidth(), mapHeight());
+    const int minimum = regions <= 512 ? std::max(64, regions) : 64;
+    int target = std::clamp(int(std::lround(longest)), minimum, 1024);
     target = ((target + 31) / 32) * 32;
     const float aspect = rect.width / std::max(rect.width, rect.height);
     const float inverseAspect = rect.height / std::max(rect.width, rect.height);
@@ -1343,6 +1117,7 @@ WorldPreview::~WorldPreview() {
     atlas.clear();
     resetRegional();
     resetSite();
+    previewSurfaceInputs.reset();
     releaseRasterTexture();
 }
 

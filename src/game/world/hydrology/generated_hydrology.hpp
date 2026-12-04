@@ -166,8 +166,10 @@ class GeneratedHydrology {
     bool needsRefinement(int x0, int z0, int x1, int z1) const;
     int waterCeilingAt(int x, int z) const;
     WaterSurface certifiedSeaAt(int x, int z) const;
+    // resolved distinguishes an exact dry sample from an unavailable mask.
     WaterSurface previewWaterAt(int x, int z, int groundY,
-                                bool surveyLakes = false) const;
+                                bool surveyLakes = false,
+                                bool* resolved = nullptr) const;
     StorageCurve storageCurve(uint32_t body) const;
     // True for the former generator-38 swamp/marsh body id. Wetland water is
     // plain tiles now; the loader uses this to drop legacy stores/channels.

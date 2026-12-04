@@ -9,11 +9,21 @@
 #include "world/preview/preview_symbols.hpp"
 #include "world/world_wrap.hpp"
 
+class World;
+
+namespace preview_surface {
+struct Source;
+}
+
 // CPU rasterizer for the world-creation map.
 //
-// The same rules colour the fitted atlas and the closer maps that follow. It
-// has no bgfx, renderer or UI dependency: tests rasterize published stages and
-// finished worlds directly, and the widget uploads the resulting RGBA pixels.
+// The fitted atlas uses reduced world data. Closer views of a finished world
+// draw generated columns through the overhead surface source. Workers produce
+// RGBA pixels for the widget to upload.
+namespace preview_trees {
+struct Sprite;
+}
+
 namespace preview_raster {
 
 // One exact terrain column, supplied by the owner only for pixels whose
@@ -26,7 +36,12 @@ struct TileSample {
     // Optional smoothed seabed used only to pick the water depth colour.
     // Negative falls back to groundY.
     int depthGroundY = -1;
+    bool resolved = true;
 };
+
+// Fast atlas probe against published hydrology, with an unresolved result
+// when a shoreline/lake mask is not in memory.
+TileSample atlasTileSample(const World& world, int x, int z);
 
 // A view footprint in region units, half-open. The overview uses
 // [0, regionsX) x [0, regionsZ); closer maps use an unwrapped window.
@@ -50,6 +65,9 @@ struct Request {
     // interpolate the surface and water coverage at display resolution. Zero
     // keeps the fitted atlas's area-weighted broad pass.
     int samplesPerRegion = 0;
+    const preview_surface::Source* surface = nullptr;
+    // Broad hill shading for the regional view and its loading raster.
+    bool regionalView = false;
     // Upper bound on refined pixels, so a long coastline cannot make one
     // frame unbounded. Zero keeps the cheap broad pass only.
     int maxRefinedPixels = 0;
@@ -73,6 +91,9 @@ struct Request {
     // Draw peaks, volcanoes, forests, wetlands, ice detail, massive-tree
     // marks and scale-dependent rivers on top of the surface pass.
     bool drawSymbols = false;
+    bool illustratedAtlas = false;
+    std::span<const preview_symbols::TreeMark> trees;
+    std::function<const preview_trees::Sprite*(uint8_t)> treeSprite;
     // Closer maps read the same symbols from overhead: rounded rock, canopy,
     // snow and wetland shapes instead of the atlas's angled silhouettes.
     bool overheadSymbols = false;

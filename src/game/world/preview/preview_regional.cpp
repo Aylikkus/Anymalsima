@@ -133,21 +133,26 @@ void Streamer::workerLoop() {
                 size_t(std::max(placement.pixelWidth, 0)) *
                     size_t(std::max(placement.pixelHeight, 0)));
             try {
-                built =
-                    builder(BuildRequest{placement, samplesPerRegion}, image);
+                built = builder(BuildRequest{placement, samplesPerRegion,
+                                             [this, epoch] {
+                                                 std::lock_guard lock(mutex_);
+                                                 return quit_ ||
+                                                        epoch != sourceEpoch_;
+                                             }},
+                                image);
             } catch (...) {
                 built = false;
             }
         }
         if (!built || image.empty()) {
             std::lock_guard lock(mutex_);
-            if (epoch == sourceEpoch_) failed_.insert(placement.id);
+            if (!quit_ && epoch == sourceEpoch_) failed_.insert(placement.id);
             continue;
         }
 
         {
             std::lock_guard lock(mutex_);
-            if (epoch != sourceEpoch_) {
+            if (quit_ || epoch != sourceEpoch_) {
                 ++stats_.staleDrops;
                 continue;
             }
@@ -368,7 +373,8 @@ int Streamer::pump(int budget, const std::function<bool()>& cancelled) {
         preview_raster::Image image;
         bool ok = false;
         try {
-            ok = builder(BuildRequest{placement, samplesPerRegion}, image);
+            ok = builder(BuildRequest{placement, samplesPerRegion, cancelled},
+                         image);
         } catch (...) {
             ok = false;
         }

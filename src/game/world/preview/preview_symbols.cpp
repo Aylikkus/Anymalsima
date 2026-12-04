@@ -160,9 +160,10 @@ void LandmarkIndex::build(const std::vector<LandmarkTree>& marks,
         int64_t bz = floorDiv(mark.z, IndexBucketTiles);
         if (countX > 0) bx = WorldWrap::mod(bx, countX);
         if (countZ > 0) bz = WorldWrap::mod(bz, countZ);
-        buckets_[bucketKey(bx, bz)].push_back(
-            {index, mark.x, mark.z, mark.radius});
-        maxRadius_ = std::max(maxRadius_, double(mark.radius));
+        const float reach =
+            std::max(mark.radius, .85f * mark.height + .42f * mark.radius);
+        buckets_[bucketKey(bx, bz)].push_back({index, mark.x, mark.z, reach});
+        maxRadius_ = std::max(maxRadius_, double(reach));
     }
     valid_ = !buckets_.empty();
 }

@@ -205,6 +205,7 @@ void ResourceManager::clear() {
     if (bgfx::isValid(foliageAlbedoArray)) bgfx::destroy(foliageAlbedoArray);
     if (bgfx::isValid(foliageNormalArray)) bgfx::destroy(foliageNormalArray);
 
+    materialAlbedoSwatches.clear();
     textures.clear();
     fonts.clear();
     programs.clear();
@@ -510,6 +511,19 @@ uint16_t ResourceManager::getMaterialNormalLayer(const std::string& id) const {
     return it->second.normalLayer;
 }
 
+MaterialImage ResourceManager::materialImage(const std::string& key) const {
+    const auto it = materialsTextures.find(key);
+    if (it == materialsTextures.end()) return {};
+    const auto& image = it->second;
+    return {{image.width, image.height}, image.cpuData};
+}
+
+Color ResourceManager::getMaterialAlbedoSwatch(uint16_t layer) const {
+    return layer < materialAlbedoSwatches.size()
+               ? materialAlbedoSwatches[layer]
+               : IAssets::getMaterialAlbedoSwatch(layer);
+}
+
 bgfx::TextureHandle ResourceManager::getMaterialAlbedoArray() const {
     return materialAlbedoArray;
 }
@@ -577,7 +591,7 @@ void ResourceManager::buildMaterialTextureArrays() {
     if (!bgfx::isValid(materialNormalArray))
         throw std::runtime_error("Failed to create normal array");
 
-    // Inside the layer loop, replace the two updateTexture2D calls:
+    materialAlbedoSwatches.resize(layerCount);
     for (uint16_t layer = 0; layer < layerCount; ++layer) {
         const Material& mat = materials[layer];
 
@@ -602,9 +616,21 @@ void ResourceManager::buildMaterialTextureArrays() {
             }
         };
 
-        uploadMips(materialAlbedoArray,
-                   materialsTextures.at(mat.texture_albedo),
-                   mat.texture_albedo);
+        const auto& albedo = materialsTextures.at(mat.texture_albedo);
+        uploadMips(materialAlbedoArray, albedo, mat.texture_albedo);
+        // Ignore transparent texels in cover swatches.
+        uint64_t red = 0, green = 0, blue = 0, weight = 0;
+        for (size_t i = 0; i < albedo.cpuData.size(); i += 4) {
+            const uint64_t alpha = albedo.cpuData[i + 3];
+            red += albedo.cpuData[i] * alpha;
+            green += albedo.cpuData[i + 1] * alpha;
+            blue += albedo.cpuData[i + 2] * alpha;
+            weight += alpha;
+        }
+        materialAlbedoSwatches[layer] =
+            weight ? Color{int(red / weight), int(green / weight),
+                           int(blue / weight), 255}
+                   : IAssets::getMaterialAlbedoSwatch(layer);
         uploadMips(materialNormalArray,
                    materialsTextures.at(mat.texture_normal),
                    mat.texture_normal);
