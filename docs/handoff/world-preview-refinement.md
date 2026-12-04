@@ -28,6 +28,7 @@ Design and source review completed 2026-12-03. Update a row when its verificatio
 | 6 | Correct atlas coasts and enlarge illustrated ranges | Complete (headless) | [Step 6 implementation](#step-6-implementation-2026-12-04): smooth 512-or-smaller atlas surface, whole-frame coast refinement, zero probes at 528 x 512, 11 px volcano icons and ridge chains; 264 focused cases |
 | 7 | Draw overhead surface materials, landmarks, snow and contours | Implemented (headless) | [Step 7 implementation](#step-7-implementation-2026-12-04) and [artwork follow-up](#preview-artwork-follow-up): generated terrain, cover, snow and tree billboards in all views, regional elevation palette without a region grid; 729 CTest cases; device comparison outstanding |
 | 8 | Draw landmark tree silhouettes and actual crown footprints | Complete (headless) | [Step 8 implementation](#step-8-implementation-2026-12-04): reduced limb/crown shapes carried by species, variant, rotation and site hash; 316 focused cases; device comparison outstanding |
+| 8.5 | Show depressions, snow and ice sheets on the illustrated atlas | Implemented (headless) | [Step 8.5 implementation](#step-85-implementation-2026-12-04): brown basin palette with hill shading and 12 m contours, temperature-driven snow, white interpolated ice sheets; 3 new preview cases |
 | 9 | Optimize regional panning with the finished artwork | Pending | — |
 | 10 | Verify the Release flow, visuals and save compatibility | Pending | — |
 
@@ -879,6 +880,67 @@ ground and ordinary trees visible beneath and around the crown, and the landmark
 wood above the smaller trees. Include a seam-crossing landmark. No native
 comparison has been made in this headless session. GPU allocation and the
 full-app atlas timing with the new shapes remain step 10 evidence.
+
+### Step 8.5 implementation (2026-12-04)
+
+The illustrated atlas now draws three missing climates without adding any new
+map icon. Depressions stay lowland: they are never marked with a symbol, a
+peak-like stamp or a ring glyph, because a raised mark would read as relief that
+rises instead of falling. They are expressed only through terrain colour and
+shading.
+
+`illustratedLand` gives a dry depression a darker brown floor than the tan of
+desert country, suppresses most of its grass and strengthens relief shading in
+brown tones. Snow now comes from annual temperature alone
+(`smoothstep(3 °C, −10 °C)`), so cold lowlands and dry country are covered
+rather than requiring the old elevation and humidity thresholds. Snow and land
+ice share a white cover, and the relief tone is mixed after the cover so
+ridges, rims and contours remain visible through it. Stored `GLACIER` and
+`ICE_SHEET` features add permanent white cover independent of the temperature.
+
+A cold region may carry both `SEA_ICE` and `ICE_SHEET`. The region-level ice
+sheet wins, so the white cover is never suppressed by the sea-ice flag and the
+green land palette does not return. Water under a land ice sheet is painted as
+the ice surface instead of blue, other cold water freezes to a pale lid as its
+temperature passes below 0 °C, and rivers or tree marks anchored on ice or
+frozen water are suppressed. This closes the thin sea-ice gaps and open-water
+lakes that previously appeared as blue or green holes inside an ice sheet.
+
+On atlases whose longer side is 512 regions or less, the smooth surface carries
+one `depression` and one `cover` value per paint cell. The pixel pass
+bilinearly interpolates both. Depression pixels are hill-shaded from the
+interpolated ground height with the same right-hand light as the atlas peaks,
+and a 12 m contour interval exposes the shallow terraces; the brown floor and
+the inverted slope read as ground that falls away. Snow and ice use the same
+bilinear land field as every other material, so their borders interpolate
+smoothly instead of ending on a region square. Snow contours use a cool ink
+rather than a green terrain line. The reduced path above 512 regions uses the
+same palette per region and therefore carries the same colours at planetary
+scale.
+
+**Verification.** RelWithDebInfo, clang++, AMD Ryzen 7 3700X. This session has
+no game display, so the synthetic atlases were rendered headlessly and the
+device comparison remains manual.
+
+```bash
+cmake --build build --target world_logic_tests app --parallel 8
+ctest --test-dir build -j 2 \
+    -R 'preview|hydrology|river|lake|depression' \
+    --output-on-failure --no-tests=error
+```
+
+All **139** focused cases passed, including three new atlas cases:
+
+| Case | Coverage |
+| --- | --- |
+| `preview_atlas_derives_snow_from_temperature_alone` | A cold 0.30-height, 0.05-humidity lowland turns white; the same warm lowland stays bare; a warm 0.95-height peak also stays bare |
+| `preview_atlas_marks_depressions_as_brown_lowland` | The basin centre is brown rather than desert tan, the surrounding grass stays green, and the floor carries more than 12 luminance levels of contour and slope variation without any symbol |
+| `preview_atlas_ice_sheet_stays_white_and_interpolates` | A warm ice sheet is white from its stored feature even when the region also carries `SEA_ICE`; its wet cells and a crossing river stay white instead of blue, a nearby open lake stays blue, and no one-pixel luminance step at the border exceeds 24 across the interpolated surface |
+
+**Outstanding.** Render a generated seed at native atlas size in the Release
+game and compare the depression, snowfield and ice-sheet borders with the
+regional and site views. GPU allocation and full-app atlas timing remain step
+10 evidence.
 
 ## 9. Make panning immediate at the existing scale
 

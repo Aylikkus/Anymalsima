@@ -2,6 +2,7 @@
 #include <cmath>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
 #include <functional>
 #include <stdexcept>
 #include <string>
@@ -1410,4 +1411,214 @@ TEST(preview_illustrated_billboards_clip_continuously_at_tile_edges) {
             CHECK(pixelColor(full, x, z) ==
                   (x < 64 ? pixelColor(left, x, z)
                           : pixelColor(right, x - 64, z)));
+}
+
+TEST(preview_atlas_derives_snow_from_temperature_alone) {
+    constexpr int regions = 4;
+    constexpr int pixels = 192;
+    std::vector<PreviewCell> cells(size_t(regions) * regions);
+    for (int z = 0; z < regions; ++z) {
+        for (int x = 0; x < regions; ++x) {
+            PreviewCell cell = landCell(0.30f);
+            // Low, dry ground would stay bare under the old height/humidity
+            // rule; temperature alone must now decide the snow.
+            cell.humidity = 0.05f;
+            cell.temperatureC = x < regions / 2 ? 16.0f : -20.0f;
+            cell.landHeightM = 40;
+            cells[size_t(z) * regions + size_t(x)] = cell;
+        }
+    }
+    // A warm summit stays bare: elevation alone does not bring snow.
+    PreviewCell warmPeak = landCell(0.95f);
+    warmPeak.land = int8_t(LandType::PEAK);
+    warmPeak.humidity = 0.9f;
+    warmPeak.temperatureC = 16.0f;
+    warmPeak.landHeightM = 900;
+    cells[0] = warmPeak;
+
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.outline = false;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    const int step = pixels / regions;
+    const Color cold =
+        pixelColor(image, 3 * step + step / 2, 2 * step + step / 2);
+    CHECK(cold.r > 200);
+    CHECK(cold.g > 205);
+    CHECK(cold.b > 205);
+
+    const Color warm =
+        pixelColor(image, 1 * step + step / 2, 2 * step + step / 2);
+    CHECK(warm.b < 150);
+    CHECK(warm.r > warm.b + 30);
+
+    const Color peak = pixelColor(image, step / 2, step / 2);
+    CHECK(peak.b < 170);
+}
+
+TEST(preview_atlas_marks_depressions_as_brown_lowland) {
+    constexpr int regions = 8;
+    constexpr int pixels = 384;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.55f));
+    for (auto& cell : cells) {
+        cell.humidity = 0.45f;
+        cell.temperatureC = 14.0f;
+        cell.landHeightM = 80;
+    }
+    // A dry bowl centred on the four middle regions. The height and the sea
+    // level both fall toward the centre, as a generated depression does.
+    for (int z = 2; z < 6; ++z) {
+        for (int x = 2; x < 6; ++x) {
+            PreviewCell& cell = cells[size_t(z) * regions + size_t(x)];
+            const float dx = (float(x) - 3.5f) / 2.0f;
+            const float dz = (float(z) - 3.5f) / 2.0f;
+            const float depth = std::min(1.0f, dx * dx + dz * dz);
+            cell.land = int8_t(LandType::DEPRESSION);
+            cell.height = 0.16f + 0.18f * depth;
+            cell.landHeightM = int(-70.0f + 95.0f * depth);
+            cell.humidity = 0.06f;
+            cell.vegetation = int8_t(VegetationType::NONE);
+        }
+    }
+
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.outline = false;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    const Color basin = pixelColor(image, 168, 168);
+    // Brown, not the tan/yellow of a desert.
+    CHECK(basin.r > basin.g + 8);
+    CHECK(basin.g > basin.b + 8);
+    CHECK(basin.r < 160);
+    CHECK(basin.b < 110);
+
+    const Color upland = pixelColor(image, 24, 24);
+    CHECK(upland.g > upland.r);
+
+    // Contours and directional shading leave the floor far from a flat
+    // swatch, without drawing any icon on the lowland.
+    int minimum = 255;
+    int maximum = 0;
+    for (int x = 100; x < 285; ++x) {
+        const Color pixel = pixelColor(image, x, 168);
+        const int luminance = (pixel.r + pixel.g + pixel.b) / 3;
+        minimum = std::min(minimum, luminance);
+        maximum = std::max(maximum, luminance);
+    }
+    CHECK(maximum - minimum > 12);
+}
+
+TEST(preview_atlas_ice_sheet_stays_white_and_interpolates) {
+    constexpr int regions = 8;
+    constexpr int pixels = 512;
+    std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.55f));
+    for (int z = 0; z < regions; ++z) {
+        for (int x = 0; x < regions; ++x) {
+            PreviewCell& cell = cells[size_t(z) * regions + size_t(x)];
+            cell.humidity = 0.5f;
+            // Warm annual mean: the white cover must come from the stored
+            // ice-sheet feature, not from the snow temperature field.
+            cell.temperatureC = 18.0f;
+            cell.landHeightM = 60;
+            if (x >= regions / 2)
+                cell.features = uint32_t(FeatureMask::ICE_SHEET);
+            // Water inside the ice sheet must freeze to the white surface,
+            // not punch a blue hole through it. The generator may leave both
+            // SEA_ICE and ICE_SHEET on the same cold water region.
+            if ((x == 4 || x == 6) && z == 4) {
+                cell.flags |= PreviewCell::Wet;
+                cell.features |= uint32_t(FeatureMask::SEA_ICE);
+            }
+            // A lake beside the ice keeps its normal blue water.
+            if (x == 1 && z == 4) {
+                cell.flags |= PreviewCell::Wet;
+                cell.land = int8_t(LandType::DEEP_WATER);
+            }
+        }
+    }
+
+    const auto cellAt = [&](int x, int z) {
+        return cellAtCanonical(cells, regions, regions, x, z);
+    };
+    preview_symbols::Data riverData;
+    preview_symbols::RiverPath iceRiver;
+    iceRiver.reach = 1;
+    iceRiver.points = {{6.0f * 128.0f + 64.0f, 3.0f * 128.0f + 64.0f, 12.0f},
+                       {6.0f * 128.0f + 64.0f, 5.0f * 128.0f + 64.0f, 12.0f}};
+    riverData.rivers.push_back(iceRiver);
+    preview_symbols::RiverPath landRiver;
+    landRiver.reach = 2;
+    landRiver.points = {{1.0f * 128.0f + 64.0f, 6.0f * 128.0f + 64.0f, 12.0f},
+                        {1.0f * 128.0f + 64.0f, 7.0f * 128.0f + 64.0f, 12.0f}};
+    riverData.rivers.push_back(landRiver);
+
+    Request request = makeRequest(regions, regions, 0, 0, regions, regions,
+                                  pixels, pixels, cellAt);
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.drawSymbols = true;
+    request.symbols = &riverData;
+    request.outline = false;
+    const Image image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+
+    const int step = pixels / regions;
+    const Color ice =
+        pixelColor(image, 6 * step + step / 2, 4 * step + step / 2);
+    CHECK(ice.r > 205);
+    CHECK(ice.g > 210);
+    CHECK(ice.b > 215);
+
+    // Water not covered by land ice keeps its blue atlas colour.
+    const Color lake =
+        pixelColor(image, 1 * step + step / 2, 4 * step + step / 2);
+    CHECK(lake.b > lake.g);
+    CHECK(lake.g > lake.r);
+
+    // Rivers crossing the ice sheet are buried; the same reach over open
+    // land still draws its blue stroke.
+    bool hiddenIceRiver = false;
+    for (int y = 240; y <= 340; ++y)
+        for (int x = 400; x <= 432; ++x) {
+            const Color pixel = pixelColor(image, x, y);
+            if (pixel.b > pixel.r + 40 && pixel.b > pixel.g + 30)
+                hiddenIceRiver = true;
+        }
+    CHECK(!hiddenIceRiver);
+    bool visibleLandRiver = false;
+    for (int y = 430; y <= 465; ++y)
+        for (int x = 88; x <= 104; ++x) {
+            const Color pixel = pixelColor(image, x, y);
+            if (pixel.b > pixel.r + 40 && pixel.b > pixel.g + 30)
+                visibleLandRiver = true;
+        }
+    CHECK(visibleLandRiver);
+
+    // The ice border joins the same interpolated surface as the rest of the
+    // atlas: no single pixel step jumps from green straight to white.
+    const int row = 4 * step + step / 2;
+    int largestJump = 0;
+    for (int x = 4 * step - 8; x < 4 * step + 8; ++x) {
+        const Color left = pixelColor(image, x, row);
+        const Color right = pixelColor(image, x + 1, row);
+        const int leftLuminance = (left.r + left.g + left.b) / 3;
+        const int rightLuminance = (right.r + right.g + right.b) / 3;
+        largestJump =
+            std::max(largestJump, std::abs(leftLuminance - rightLuminance));
+    }
+    CHECK(largestJump < 24);
 }

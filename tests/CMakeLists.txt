@@ -460,6 +460,9 @@ foreach(case preview_transform_fit_roundtrip
              preview_atlas_unavailable_shores_keep_the_continuous_stage
              preview_illustrated_atlas_uses_relief_and_omits_sea_ice
              preview_illustrated_billboards_clip_continuously_at_tile_edges
+             preview_atlas_derives_snow_from_temperature_alone
+             preview_atlas_marks_depressions_as_brown_lowland
+             preview_atlas_ice_sheet_stays_white_and_interpolates
              preview_regional_uses_broad_shading_without_region_grid_ink
              preview_regional_palette_uses_terrain_and_climate_over_column_swatches
              preview_overhead_contours_join_tiles_and_wrapped_views

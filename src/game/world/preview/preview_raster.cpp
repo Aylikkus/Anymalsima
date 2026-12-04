@@ -163,12 +163,11 @@ Color surfaceColor(SurfaceFamily family, float reliefTone) {
 }
 
 float snowCover(const PreviewCell& cell) {
-    if (cell.wet() || cell.land == int8_t(LandType::DEPRESSION)) return 0.0f;
-    if (cell.height < 0.5f) return 0.0f;
-    const float cold = smoothstep(2.0f, -15.0f, cell.temperatureC);
-    const float humid = smoothstep(0.1f, 0.6f, cell.humidity);
-    const float high = smoothstep(0.55f, 0.78f, cell.height);
-    return cold * humid * high;
+    if (cell.wet()) return 0.0f;
+    // Settled snow follows annual temperature alone; humidity and elevation
+    // are already folded into the generated temperature. A cold basin turns
+    // white like the rest of the cold ground.
+    return smoothstep(3.0f, -10.0f, cell.temperatureC);
 }
 
 Color applySnow(const Color& base, const PreviewCell& cell) {
@@ -216,21 +215,36 @@ AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
 }
 
 Color illustratedLand(const PreviewCell& cell, float relief) {
+    const bool depression = cell.land == int8_t(LandType::DEPRESSION);
     const float grass = smoothstep(.14f, .60f, cell.humidity) *
-                        (1.f - smoothstep(.66f, .86f, cell.height));
-    const auto earth = mix({191, 159, 110, 255}, {145, 132, 112, 255},
-                           smoothstep(.55f, .82f, cell.height));
+                        (1.f - smoothstep(.66f, .86f, cell.height)) *
+                        (depression ? .16f : 1.f);
+    const auto earth = depression
+                           ? mix({118, 96, 72, 255}, {96, 80, 62, 255},
+                                 smoothstep(.15f, .60f, cell.height))
+                           : mix({191, 159, 110, 255}, {145, 132, 112, 255},
+                                 smoothstep(.55f, .82f, cell.height));
     auto color = mix(earth, {119, 147, 88, 255}, grass);
-    color =
-        mix(color,
-            relief > 0.f ? Color{228, 205, 160, 255} : Color{66, 87, 72, 255},
-            std::abs(relief) * .24f);
-    const float glacier = cell.hasFeature(FeatureMask::GLACIER) ||
-                                  cell.hasFeature(FeatureMask::ICE_SHEET)
-                              ? .83f
-                              : 0.f;
-    return mix(color, {226, 233, 231, 255},
-               std::max(glacier, snowCover(cell) * .87f));
+
+    // Snow is climate (temperature alone); the stored glacier and ice-sheet
+    // features add permanent cover. A region may carry both sea ice and a land
+    // ice sheet; the ice sheet still wins. Both land snow and ice read white,
+    // and the relief tone is applied afterwards so ridges, rims and contour
+    // lines stay visible through the cover instead of flattening into a blank
+    // patch.
+    float cover = snowCover(cell);
+    if (cell.hasFeature(FeatureMask::GLACIER)) cover = std::max(cover, .90f);
+    if (cell.hasFeature(FeatureMask::ICE_SHEET)) cover = std::max(cover, .94f);
+    if (cover > .01f) color = mix(color, {232, 240, 245, 255}, cover);
+    const Color lit = cover > .5f  ? Color{246, 248, 249, 255}
+                      : depression ? Color{150, 124, 92, 255}
+                                   : Color{228, 205, 160, 255};
+    const Color shade = cover > .5f  ? Color{176, 191, 202, 255}
+                        : depression ? Color{58, 45, 35, 255}
+                                     : Color{66, 87, 72, 255};
+    color = mix(color, relief > 0.f ? lit : shade,
+                std::abs(relief) * (depression ? .40f : .24f));
+    return color;
 }
 
 Color illustratedWater(float depth) {
@@ -930,9 +944,33 @@ void drawRivers(Image& image, const Request& request,
         0.5 * (projection.pixelsPerRegionX + projection.pixelsPerRegionZ);
     const Color water = request.regionalView ? Color{58, 112, 136, 255}
                                              : Color{54, 108, 162, 255};
+    // A river that crosses a land ice sheet or a frozen water surface is
+    // buried under it. Hide those spans so the white cover does not carry blue
+    // water lines.
+    const auto overIce = [&](double tileX, double tileZ) {
+        if (!request.cellAt || request.regionsX <= 0 || request.regionsZ <= 0)
+            return false;
+        int64_t rx = int64_t(std::floor(tileX / double(WorldWrap::RegionSize)));
+        int64_t rz = int64_t(std::floor(tileZ / double(WorldWrap::RegionSize)));
+        if (request.wrap.enabled())
+            rx = WorldWrap::mod(rx, request.regionsX);
+        else if (rx < 0 || rx >= request.regionsX)
+            return false;
+        if (request.wrap.wrapsZ())
+            rz = WorldWrap::mod(rz, request.regionsZ);
+        else if (rz < 0 || rz >= request.regionsZ)
+            return false;
+        const PreviewCell cell = request.cellAt(int(rx), int(rz));
+        return cell.hasFeature(FeatureMask::ICE_SHEET) ||
+               cell.hasFeature(FeatureMask::GLACIER) ||
+               (cell.wet() && cell.temperatureC < 0.0f);
+    };
     const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
                               const preview_symbols::RiverPoint& b,
                               double shiftX, double shiftZ) {
+        if (overIce(0.5 * (double(a.x) + double(b.x)) + shiftX,
+                    0.5 * (double(a.z) + double(b.z)) + shiftZ))
+            return;
         const double startWidth =
             preview_symbols::riverWidthPixels(a.width, pixelsPerRegion);
         const double endWidth =
@@ -1462,6 +1500,11 @@ void drawLandmarkTrees(Image& image, const Request& request,
         const PreviewCell cell = symbolCell(
             request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
+        // Never stamp a tree crown on a land ice sheet or frozen water.
+        if (cell.hasFeature(FeatureMask::ICE_SHEET) ||
+            cell.hasFeature(FeatureMask::GLACIER) ||
+            (cell.wet() && cell.temperatureC < 0.0f))
+            return;
         const auto& shapes = request.symbols->landmarkShapes;
         const preview_symbols::LandmarkShape* shape =
             mark.shape < shapes.size() && shapes[mark.shape].valid()
@@ -1545,6 +1588,11 @@ void drawIndividualTrees(Image& image, const Request& request,
         const PreviewCell cell = symbolCell(
             request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
+        // Never stamp a tree crown on a land ice sheet or frozen water.
+        if (cell.hasFeature(FeatureMask::ICE_SHEET) ||
+            cell.hasFeature(FeatureMask::GLACIER) ||
+            (cell.wet() && cell.temperatureC < 0.0f))
+            return;
         if (mark.conifer) {
             drawConiferOverhead(image, occupied, x, y, radius / 0.55, cell);
         } else {
@@ -1602,6 +1650,18 @@ void drawBillboards(Image& image, const Request& request,
                          uint8_t species, bool landmark) {
         const bool atlas = request.illustratedAtlas;
         const bool site = request.individualTrees;
+        // Nothing grows on an ice sheet or a frozen sea surface. A tree mark
+        // whose anchor falls there would stamp a green crown onto the white
+        // cover, so drop it instead.
+        if (atlas && request.cellAt) {
+            const PreviewCell anchor =
+                symbolCell(request, int64_t(std::floor(x / size)),
+                           int64_t(std::floor(z / size)));
+            if (anchor.hasFeature(FeatureMask::ICE_SHEET) ||
+                anchor.hasFeature(FeatureMask::GLACIER) ||
+                (anchor.wet() && anchor.temperatureC < 0.0f))
+                return;
+        }
         if (!atlas && !landmark && radius * scale < (site ? .7 : .42)) return;
         const double minimum = atlas      ? (landmark ? 14. : 7.)
                                : landmark ? 5.
@@ -2132,6 +2192,7 @@ Image rasterize(const Request& request) {
         float b = 0;
         float weight = 0;
         float wet = 0;
+        float frozen = 0;
     };
     std::vector<Accum> accum(count);
 
@@ -2234,6 +2295,9 @@ Image rasterize(const Request& request) {
             float elevation = 0;
             uint8_t wet = 0;
             uint8_t family = 0;
+            uint8_t depression = 0;
+            uint8_t cover = 0;
+            uint8_t frozen = 0;
             bool coast = false;
         };
         std::vector<AtlasPaint> paint(size_t(paintWidth) * size_t(paintHeight));
@@ -2248,9 +2312,11 @@ Image rasterize(const Request& request) {
                 AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
                 target.wet = cell.wet() ? 1 : 0;
                 target.family = uint8_t(classifySurface(cell));
+                target.depression =
+                    cell.land == int8_t(LandType::DEPRESSION) ? 1 : 0;
 
                 float tone = 0.0f;
-                if (!cell.wet() && !isIce(cell)) {
+                if (!cell.wet()) {
                     const float west =
                         heightAt(regionX - 1, regionZ, cell.height);
                     const float east =
@@ -2264,6 +2330,18 @@ Image rasterize(const Request& request) {
                 }
                 PreviewCell dry = cell;
                 dry.flags &= uint8_t(~PreviewCell::Wet);
+                float cover = snowCover(dry);
+                if (dry.hasFeature(FeatureMask::GLACIER))
+                    cover = std::max(cover, .90f);
+                if (dry.hasFeature(FeatureMask::ICE_SHEET))
+                    cover = std::max(cover, .94f);
+                target.cover = uint8_t(clampByte(cover * 255.f));
+                const bool landIce = cell.hasFeature(FeatureMask::ICE_SHEET) ||
+                                     cell.hasFeature(FeatureMask::GLACIER);
+                const bool frozenWater = cell.wet() && cell.temperatureC < 0.5f;
+                target.frozen =
+                    (request.illustratedAtlas && (landIce || frozenWater)) ? 1
+                                                                           : 0;
                 target.land =
                     isIce(cell)
                         ? surfaceColor(classifySurface(cell))
@@ -2279,9 +2357,22 @@ Image rasterize(const Request& request) {
                 if (request.illustratedAtlas) {
                     target.land = illustratedLand(dry, tone);
                     target.elevation = float(cell.landHeightM);
-                    target.water = request.regionalView
-                                       ? preview_surface::RegionalWater
-                                       : illustratedWater(depth);
+                    // Water under a land ice sheet is frozen to its surface:
+                    // it must not punch blue holes through the white cover.
+                    // Ordinary water freezes to a pale ice lid as its annual
+                    // temperature falls below freezing, which closes the thin
+                    // sea-ice gaps inside an ice sheet.
+                    Color water = request.regionalView
+                                      ? preview_surface::RegionalWater
+                                      : illustratedWater(depth);
+                    if (landIce) {
+                        water = target.land;
+                    } else if (frozenWater) {
+                        const float frozen =
+                            smoothstep(1.f, -6.f, cell.temperatureC);
+                        water = mix(water, {221, 232, 239, 255}, frozen);
+                    }
+                    target.water = water;
                 }
                 target.coast = cell.land == int8_t(LandType::SHORE) ||
                                cell.hasFeature(FeatureMask::LAKE) ||
@@ -2301,8 +2392,15 @@ Image rasterize(const Request& request) {
                 const int64_t regionZ = paintZ0 + pz;
                 AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
                 if (!target.wet) continue;
+                // An ice-covered water region keeps its own ice surface. It
+                // must not borrow a green land palette from a far shore, or
+                // partial coverage would paint vegetation into the ice.
+                if (target.frozen) continue;
                 Color best = target.land;
                 float elevation = target.elevation;
+                uint8_t cover = target.cover;
+                uint8_t depression = target.depression;
+                uint8_t frozen = target.frozen;
                 double bestDistance = 1e30;
                 for (int dz = -3; dz <= 3; ++dz) {
                     for (int dx = -3; dx <= 3; ++dx) {
@@ -2319,11 +2417,17 @@ Image rasterize(const Request& request) {
                             bestDistance = distance;
                             best = neighbour.land;
                             elevation = neighbour.elevation;
+                            cover = neighbour.cover;
+                            depression = neighbour.depression;
+                            frozen = neighbour.frozen;
                         }
                     }
                 }
                 target.land = best;
                 target.elevation = elevation;
+                target.cover = cover;
+                target.depression = depression;
+                target.frozen = frozen;
             }
         }
 
@@ -2462,13 +2566,62 @@ Image rasterize(const Request& request) {
                         1.f -
                         smoothstep(0.f, 6.f,
                                    std::abs(std::remainder(height, 40.f)));
-                    land = mix(land, {68, 83, 69, 255},
-                               line * relief * room * .13f);
+                    const float coverCoverage = std::clamp(
+                        float(a.cover * (1.0 - fx) * (1.0 - fz) +
+                              b.cover * fx * (1.0 - fz) +
+                              c.cover * (1.0 - fx) * fz + d.cover * fx * fz) /
+                            255.f,
+                        0.f, 1.f);
+                    // Snow keeps a cool ink so its contours read as shaded
+                    // drifts rather than green terrain lines.
+                    const Color contourInk = coverCoverage > .45f
+                                                 ? Color{96, 112, 130, 255}
+                                                 : Color{68, 83, 69, 255};
+                    land = mix(land, contourInk, line * relief * room * .13f);
+
+                    // A dry depression is a lowland, not a raised symbol.
+                    // Shade the interpolated floor from the same right-hand
+                    // light as the atlas peaks: the inner wall facing the
+                    // light brightens and the far wall darkens, so the bowl
+                    // reads as ground that falls away. A closer contour
+                    // interval exposes the shallow terraces.
+                    const float depressionCoverage = std::clamp(
+                        float(a.depression * (1.0 - fx) * (1.0 - fz) +
+                              b.depression * fx * (1.0 - fz) +
+                              c.depression * (1.0 - fx) * fz +
+                              d.depression * fx * fz),
+                        0.f, 1.f);
+                    if (depressionCoverage > .01f) {
+                        const float slopeX =
+                            float((b.elevation - a.elevation) * (1.f - fz) +
+                                  (d.elevation - c.elevation) * fz);
+                        const float slopeZ =
+                            float((c.elevation - a.elevation) * (1.f - fx) +
+                                  (d.elevation - b.elevation) * fx);
+                        const float shade = std::clamp(
+                            .5f - slopeX / 90.f - slopeZ / 180.f, 0.f, 1.f);
+                        const float light = std::lerp(.72f, 1.24f, shade);
+                        land = {clampByte(land.r * light),
+                                clampByte(land.g * light),
+                                clampByte(land.b * light), 255};
+                        const float contour =
+                            1.f -
+                            smoothstep(0.f, 2.5f,
+                                       std::abs(std::remainder(height, 12.f)));
+                        land = mix(land, {74, 57, 43, 255},
+                                   contour * depressionCoverage * relief *
+                                       room * .30f);
+                    }
                 }
                 const double wetCoverage = std::clamp(
                     a.wet * (1.0 - fx) * (1.0 - fz) + b.wet * fx * (1.0 - fz) +
                         c.wet * (1.0 - fx) * fz + d.wet * fx * fz,
                     0.0, 1.0);
+                const float frozenCoverage = std::clamp(
+                    float(a.frozen * (1.0 - fx) * (1.0 - fz) +
+                          b.frozen * fx * (1.0 - fz) +
+                          c.frozen * (1.0 - fx) * fz + d.frozen * fx * fz),
+                    0.f, 1.f);
 
                 Color water =
                     bilinearColor(a.water, b.water, c.water, d.water, fx, fz);
@@ -2490,6 +2643,7 @@ Image rasterize(const Request& request) {
                 target.b = float(color.b);
                 target.weight = 1.0f;
                 target.wet = float(wetCoverage);
+                target.frozen = frozenCoverage;
                 const AtlasPaint& nearest =
                     paintAt(int64_t(std::llround(double(ix) + fx)),
                             int64_t(std::llround(double(iz) + fz)));
@@ -2537,7 +2691,7 @@ Image rasterize(const Request& request) {
 
                 const PreviewCell cell = request.cellAt(int(cx), int(cz));
                 float tone = 0.0f;
-                if (!cell.wet() && !isIce(cell)) {
+                if (!cell.wet()) {
                     const float west =
                         heightAt(regionX - 1, regionZ, cell.height);
                     const float east =
@@ -2549,13 +2703,27 @@ Image rasterize(const Request& request) {
                     tone = std::clamp((east - west + south - north) * 3.0f,
                                       -1.0f, 1.0f);
                 }
-                const Color color =
-                    request.illustratedAtlas
-                        ? (cell.wet() ? illustratedWater(float(
-                                            std::max(0, cell.landHeightSeaM)))
-                                      : illustratedLand(cell, tone))
-                        : applySnow(surfaceColor(classifySurface(cell), tone),
-                                    cell);
+                const bool landIce = cell.hasFeature(FeatureMask::ICE_SHEET) ||
+                                     cell.hasFeature(FeatureMask::GLACIER);
+                Color color;
+                if (request.illustratedAtlas) {
+                    if (landIce) {
+                        color = illustratedLand(cell, tone);
+                    } else if (cell.wet()) {
+                        color = illustratedWater(
+                            float(std::max(0, cell.landHeightSeaM)));
+                        if (cell.temperatureC < 0.5f) {
+                            const float frozen =
+                                smoothstep(1.f, -6.f, cell.temperatureC);
+                            color = mix(color, {221, 232, 239, 255}, frozen);
+                        }
+                    } else {
+                        color = illustratedLand(cell, tone);
+                    }
+                } else {
+                    color = applySnow(surfaceColor(classifySurface(cell), tone),
+                                      cell);
+                }
 
                 for (int py = pixelZ0; py < pixelZ1; ++py) {
                     const double overlapZ =
@@ -2580,6 +2748,10 @@ Image rasterize(const Request& request) {
                         target.b += color.b * area;
                         target.weight += area;
                         if (cell.wet()) target.wet += area;
+                        if (request.illustratedAtlas &&
+                            (landIce ||
+                             (cell.wet() && cell.temperatureC < 0.5f)))
+                            target.frozen += area;
                     }
                 }
             }
@@ -2812,8 +2984,11 @@ Image rasterize(const Request& request) {
             for (int px = 0; px < image.width; ++px) {
                 const size_t index = size_t(py) * image.width + px;
                 if (image.rgba[index * 4 + 3] == 0) continue;
-                const bool wet = image.wet[index] != 0;
                 const auto& sample = accum[index];
+                // A frozen surface is continuous ice, not a bank: do not ink
+                // the outline of lakes or seas caught under an ice sheet.
+                if (sample.frozen * 2.0f >= sample.weight) continue;
+                const bool wet = image.wet[index] != 0;
                 const float coverage = sample.wet / sample.weight;
                 float ink = 0.f;
                 for (const auto [dx, dz] :
