@@ -130,6 +130,27 @@ def scan_assets():
     return textures, music, sounds, shaders, compute, materials
 
 
+def scan_item_scripts():
+    items_root = os.path.join(ASSETS_DIR, "data", "items")
+    result = []
+
+    if not os.path.exists(items_root):
+        return result
+
+    for root, dirs, files in os.walk(items_root):
+        dirs.sort()
+        for file in sorted(files):
+            if not file.endswith(".lua"):
+                continue
+            full_path = normalize(os.path.join(root, file))
+            rel_path = normalize(os.path.relpath(full_path, ASSETS_DIR))
+            result.append(f"assets/{rel_path}")
+
+    # The manifest is the loader's deterministic order. Keep it sorted even
+    # when the filesystem enumerates entries differently.
+    return sorted(result)
+
+
 def scan_data_assets(previous):
     data_root = os.path.join(ASSETS_DIR, "data")
     result = []
@@ -190,6 +211,9 @@ def main():
     new_def["shaders"] = dict(sorted(shaders.items()))
     new_def["compute_shaders"] = dict(sorted(compute.items()))
     new_def["data"] = data
+    # Lua item definitions are loaded by the sandboxed scripting loader, not
+    # by the JSON FileIO path. Keep the list separate from `data`.
+    new_def["item_scripts"] = scan_item_scripts()
 
     save_definitions(new_def)
 

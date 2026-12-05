@@ -37,7 +37,7 @@ Follow the guide for the source module you are changing:
 
 ## Build, Test, and Development Commands
 
-Install CMake 3.30+, a C++20 compiler, GNU Make on POSIX (LuaJIT's native build), and Intl/Gettext. Populate `external/` with the exact dependency directory names listed in `README.md` before configuring.
+Install CMake 3.30+, a C++20 compiler, and Intl/Gettext. Populate `external/` with the exact dependency directory names listed in `README.md` before configuring.
 
 - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`: configure a local debug build.
 - `cmake --build build --parallel 8`: build the application and copy runtime assets beside it.

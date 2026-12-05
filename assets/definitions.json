@@ -279,5 +279,6 @@
         "assets/data/trees/trees.json"
       ]
     }
-  ]
+  ],
+  "item_scripts": []
 }

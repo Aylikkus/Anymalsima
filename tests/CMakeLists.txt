@@ -73,6 +73,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/world_meta.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/save_catalog.cpp
     ${PROJECT_SOURCE_DIR}/src/game/states/world_entry.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/scripting/item_script_loader.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -94,6 +95,7 @@ target_include_directories(world_logic_cpu SYSTEM PUBLIC
 )
 target_link_libraries(world_logic_cpu PUBLIC
     BS_thread_pool nlohmann_json i18n Threads::Threads libzstd_static bx physics
+    Luau.VM Luau.Compiler
 )
 add_executable(world_logic_tests
     support/test_main.cpp
@@ -132,6 +134,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_site_tests.cpp
     unit/game/world/preview_atlas_tests.cpp
     unit/game/world/world_dimensions_tests.cpp
+    unit/game/scripting/item_script_loader_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -620,7 +623,9 @@ foreach(case IN LISTS priority_cases)
 endforeach()
 # Save/load coverage. Scratch worlds live under the build tree.
 target_compile_definitions(world_logic_tests PRIVATE
-    TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch")
+    TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch"
+    ITEM_MANIFEST_PATH="${PROJECT_SOURCE_DIR}/assets/definitions.json"
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}")
 foreach(case binary_stream_roundtrip binary_stream_truncation
              compression_roundtrip section_container_roundtrip
              section_container_rejects_bad_input)
@@ -1023,15 +1028,15 @@ set_tests_properties(game.world.hydrology_generated_drainage_replays_real_outlet
     PROPERTIES TIMEOUT 90)
 
 # Pinned dependency baseline (docs/handoff/items.md, step 1). This target
-# creates a LuaJIT state through LuaBridge3 and builds an ozz skeleton; its
-# compile checks also reject LuaJIT builds that kept FFI or omitted GC64.
+# compiles a typed Luau chunk, loads it into a sandboxed state, and builds an
+# ozz skeleton.
 add_executable(dependency_baseline_tests
     support/test_main.cpp
     unit/engine/dependency_baseline_tests.cpp
 )
 target_link_libraries(dependency_baseline_tests PRIVATE
-    luajit
-    LuaBridge
+    Luau.VM
+    Luau.Compiler
     ozz_animation_offline
 )
 target_include_directories(dependency_baseline_tests PRIVATE
@@ -1040,9 +1045,9 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     target_compile_options(dependency_baseline_tests PRIVATE
         -Wall -Wextra -Wpedantic)
 endif()
-add_test(NAME engine.dependencies.luajit_ozz_baseline
-    COMMAND dependency_baseline_tests luajit_ozz_baseline)
-set_tests_properties(engine.dependencies.luajit_ozz_baseline PROPERTIES
+add_test(NAME engine.dependencies.luau_ozz_baseline
+    COMMAND dependency_baseline_tests luau_ozz_baseline)
+set_tests_properties(engine.dependencies.luau_ozz_baseline PROPERTIES
     LABELS "unit;engine;dependencies" TIMEOUT 15)
 
 # ozz runtime kernel (docs/handoff/items.md, step 2). Asset wrappers, pose
@@ -1074,3 +1079,20 @@ foreach(case skeletal_sampling_known_transforms
 endforeach()
 set_tests_properties(engine.animation.skeletal_sampling_is_worker_independent
     PROPERTIES LABELS "unit;engine;animation;threading")
+
+# Sandboxed built-in item scripts (docs/handoff/items.md, step 3). The loader
+# runs one Luau state with per-script environments and budgets; failures
+# produce diagnostics and leave saved-key placeholders inert.
+foreach(case item_scripts_load_deterministically
+             item_scripts_sandbox_forbids_native_access
+             item_scripts_rejects_bytecode_and_escaping_paths
+             item_scripts_budgets_disable_only_the_script
+             item_scripts_bounded_state_conversion
+             item_scripts_isolate_script_globals
+             item_scripts_api_version_and_duplicates
+             item_scripts_saved_key_placeholders
+             item_scripts_shipped_manifest)
+    add_test(NAME game.scripting.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.scripting.${case} PROPERTIES
+        LABELS "unit;gameplay;scripting" TIMEOUT 30)
+endforeach()

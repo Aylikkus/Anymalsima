@@ -95,6 +95,7 @@ add_library(game
     world/save/sky_codec.cpp
     items/soil.hpp
     items/soil_validation.hpp
+    scripting/item_script_loader.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )
@@ -119,6 +120,7 @@ target_include_directories(game
 
 target_link_libraries(game PUBLIC EnTT::EnTT)
 target_link_libraries(game PUBLIC engine ui physics)
+target_link_libraries(game PRIVATE Luau.VM Luau.Compiler)
 
 if(DEV_BUILD)
     target_sources(game PRIVATE states/dev_panel.cpp)

@@ -34,8 +34,7 @@ not bundled components and no source code from them is compiled into the game.
 | [{fmt}](#fmt) | 12.1.0 | MIT | Text formatting |
 | [Dear ImGui](#dear-imgui-optional) | 1.93.1 | MIT | Optional developer panel |
 | [Jolt Physics](#jolt-physics) | 5.7.0 | MIT | Rigid-body physics |
-| [LuaBridge3](#luabridge3) | 3.0-rc16 | MIT | Lua C++ bindings |
-| [LuaJIT](#luajit) | 2.1 (commit `b82d612`) | MIT | Sandboxed Lua runtime |
+| [Luau](#luau) | 0.749 | MIT | Sandboxed scripting runtime |
 | [meshoptimizer](#meshoptimizer) | 0.25 | MIT | Mesh LOD generation |
 | [nlohmann/json](#nlohmannjson) | 3.12.0 | MIT | JSON serialization |
 | [miniaudio](#miniaudio) | 0.11.25 | Unlicense | Audio playback |
@@ -116,29 +115,19 @@ Dear ImGui bundles `imstb_rectpack.h`, `imstb_textedit.h` and
 - **License:** MIT
 - **Local sources:** `external/JoltPhysics-5.7.0/`
 
-### LuaBridge3
+### Luau
 
-- **Upstream:** <https://github.com/kunitoki/LuaBridge3>
-- **Version:** 3.0-rc16
-- **Copyright:** Copyright 2020, kunitoki; Copyright 2019, Dmitry Tarakanov;
-  Copyright 2012, Vinnie Falco; Copyright 2007, Nigel Atkinson; Copyright
-  2007, Nathan Reed
+- **Upstream:** <https://github.com/luau-lang/luau>
+- **Version:** 0.749
+- **Copyright:** Copyright (c) 2019-2026 Roblox Corporation;
+  Copyright (c) 1994-2019 Lua.org, PUC-Rio
 - **License:** MIT
-- **Local sources:** `external/LuaBridge3-3.0-rc16/`
-- **Built:** header-only bindings; tests and benchmarks are disabled
+- **Local sources:** `external/luau-0.749/`
+- **Built:** `Luau.VM` and `Luau.Compiler` only; CLI, tests, web build and
+  unused analysis/codegen/require targets stay out of the default build
 
-### LuaJIT
-
-- **Upstream:** <https://github.com/LuaJIT/LuaJIT>
-- **Version:** 2.1, commit `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`
-- **Copyright:** Copyright (C) 2005-2026 Mike Pall. All rights reserved.
-- **License:** MIT
-- **Local sources:** `external/LuaJIT-2.1-b82d612/`
-- **Built with:** FFI disabled, GC64 required on 64-bit targets
-
-The upstream `COPYRIGHT` file also reproduces the notices for code LuaJIT
-includes from Lua 5.1/5.2 and dlmalloc; those notices remain in the downloaded
-source tree.
+The upstream `LICENSE.txt` also reproduces the Lua 5.x MIT notice in
+`lua_LICENSE.txt`; those notices remain in the downloaded source tree.
 
 ### meshoptimizer
 

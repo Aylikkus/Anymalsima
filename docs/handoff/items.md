@@ -1,8 +1,9 @@
-# Handoff: items, placeables, Lua content, and skeletal animation
+# Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (5 December 2026): steps 1–2 (dependencies, build baseline, and the ozz
-runtime kernel) landed; steps 3–17 are planned.** Build the item foundation
-before NPCs, but make the first NPC plan executable without redesigning items.
+**Status (6 December 2026): steps 1–3 (dependencies, build baseline, the ozz
+runtime kernel, and the sandboxed Luau asset-script loader) landed; steps 4–17
+are planned.** Build the item foundation before NPCs, but make the first NPC plan
+executable without redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
 free-posed objects across chunk/region/world seams, collide with and interact
 with them, save and reload them, and run native mine, chop, and cook actions
@@ -34,13 +35,13 @@ locomotion motion. [NPC plan](npc-v1.md) ·
 - A composition is made of individually persistent, collidable, removable, and
   destructible parts. Each part obeys the 16-tile cap. Group completion controls
   group-level capabilities; removing a part does not silently delete the rest.
-- Current Lua content consists only of built-in item scripts under `assets/`.
+- Current Luau content consists only of built-in item scripts under `assets/`.
   Separate-folder mods, mod manifests, dependencies, and mod management are
   future work. Keep the native API boundary compatible with that future without
   implementing a mod host now.
-- V1 Lua is deliberately restricted: declarative definitions, capabilities,
+- V1 Luau is deliberately restricted: declarative definitions, capabilities,
   recipes, limited events, and declarative local UI. The API must grow through
-  versioned native services, not by exposing pointers or unrestricted Lua.
+  versioned native services, not by exposing pointers or unrestricted Luau.
 - The first NPC-ready acceptance actions are pickaxe → rock, axe → wood, and a
   campfire/oven → a declared food recipe. NPCs need not exist to test the action
   registry, reservations, executors, persistence, and capability queries.
@@ -50,7 +51,7 @@ locomotion motion. [NPC plan](npc-v1.md) ·
 
 ### V1 exclusions
 
-Do not add arbitrary per-frame Lua, native library loading, Lua worker jobs,
+Do not add arbitrary per-frame Luau, native library loading, Luau worker jobs,
 unrestricted custom shaders, general soft-body/destructible mesh physics,
 automatic structural collapse, separate mod folders, or script hot reload into
 a running save. OBJ is static-only; skeletal animation comes from glTF. Do not
@@ -69,22 +70,22 @@ merging the ownership rules:
 | Skeletal runtime | `src/engine/animation/` | ozz asset wrapper, pose sampler, blend layers, motion delta, attachment transforms; existing UI tweens remain independent |
 | Model assets | `src/render/` | Validated glTF/OBJ import, shared CPU/GPU assets, texture/model lifetime, deferred GPU deletion |
 | Definitions | `src/game/items/` | Item, placement, support, collision, recipe, capability, and animation-set definitions |
-| Lua | `src/game/scripting/` | Built-in asset-script discovery, one sandboxed LuaJIT state, per-script environments, API adapter, resource budgets, plain-data state conversion |
+| Luau | `src/game/scripting/` | Built-in asset-script discovery, one sandboxed Luau state, per-script environments, API adapter, resource budgets, plain-data state conversion |
 | Inventory and identity | `src/game/items/` | Stable unique IDs, stacks, inventories, owner/holder/reservation references |
 | Placed records | `src/game/world/placeables/` | Persistent poses, spatial index, support graph, residency, occupancy revisions, composite links |
 | Item actions | `src/game/actions/` | Shared action descriptions, validation, claims, progress, interruption, commit results |
 | Item presentation | `src/game/world/placeables/` | Placement preview, item renderer, light probes, emissive registration, loose-item visuals |
-| Persistence | `src/game/world/save/` | Versioned codecs and save-catalog access; no Lua objects or EnTT/Jolt/bgfx handles |
+| Persistence | `src/game/world/save/` | Versioned codecs and save-catalog access; no Luau objects or EnTT/Jolt/bgfx handles |
 
 `PlacedItemStore` is the authoritative native store, not an EnTT registry with
 one permanent entity per object. Active physics/render/action objects refer to
 64-bit stable IDs and revisions. EnTT may later hold temporary actor components,
 as decided in `ecs-selection.md`.
 
-All definition loading and Lua calls occur on the main/simulation owner thread.
+All definition loading and Luau calls occur on the main/simulation owner thread.
 Workers receive immutable native definitions and asset bytes. GPU creation and
 submission stay in the existing renderer flow. Saves contain stable content
-keys, never numeric Lua registry references or definition load-order IDs.
+keys, never numeric Luau registry references or definition load-order IDs.
 
 ## 3. Core contracts
 
@@ -100,7 +101,7 @@ keys, never numeric Lua registry references or definition load-order IDs.
   support requirements/providers, full solid cells, interaction points,
   unsupported behavior, light/thermal emission, and placement rules.
 - Structured `capabilities` and native action/recipe references.
-- Optional bounded Lua event names and declarative UI definition.
+- Optional bounded Luau event names and declarative UI definition.
 
 Use stable `ItemId` and `PlacedItemId` 64-bit values for unique objects. A
 `PlacedItemRecord` stores its item/definition key, canonical anchor, pose mode,
@@ -147,8 +148,8 @@ Snapped full-cell blockers are the normal case.
 
 ### 3.4 Capabilities and actions
 
-Compile Lua declarations into immutable native `Capability`, `Recipe`, and
-`ActionDefinition` records after validation. NPC planning never invokes a Lua
+Compile Luau declarations into immutable native `Capability`, `Recipe`, and
+`ActionDefinition` records after validation. NPC planning never invokes a Luau
 callback or inspects a model.
 
 A capability can describe:
@@ -177,7 +178,7 @@ Provide these query/executor seams before NPCs:
   effects used for AI scoring.
 - `reserve`, `start`, `advance`, `interrupt`, `commit`, and `release`.
 - A compact persistent station/work summary that does not require a resident
-  model, collider, Lua state, or chunk mesh.
+  model, collider, Luau state, or chunk mesh.
 
 ### 3.5 Support rules
 
@@ -206,7 +207,7 @@ stable ID order, including unloaded records.
 - Save in-flight drops and operation IDs. Cascade resolution must not duplicate
   items after reload or when several supporters are removed in one operation.
 
-## 4. LuaJIT asset-content contract
+## 4. Luau asset-content contract
 
 ### 4.1 Content layout and lifecycle
 
@@ -220,7 +221,7 @@ now.
 Generate a deterministic, sorted `item_scripts` list in
 `assets/definitions.json`. Keep it separate from the existing JSON `data`
 entries, whose loaders call `FileIO::readJson`. The scripting loader reads these
-bounded text files itself; Lua never resolves arbitrary paths. Model and image
+bounded text files itself; Luau never resolves arbitrary paths. Model and image
 references remain native asset keys constrained beneath `assets/`.
 
 Load scripts in manifest order. Duplicate IDs are errors and silent overrides
@@ -270,34 +271,39 @@ explicit fields rather than functions that inspect terrain during registration.
 
 ### 4.2 Sandbox and budgets
 
-Use one LuaJIT state for the built-in item registry, a global allocator limit,
-and a dedicated Lua environment table for each script. Scripts cannot access
+Use one Luau state for the built-in item registry, a global allocator limit,
+and a dedicated Luau environment table for each script. Scripts cannot access
 one another's globals or retain references into another script environment. A future mod host
 can move third-party content into separate states without changing item
 schemas; that host is outside the current implementation.
 
-- Build LuaJIT with **`LUAJIT_DISABLE_FFI`** as defense in depth. Also never
-  expose `ffi`; the environment sandbox remains mandatory.
-- On supported 64-bit targets, verify `LJ_GC64` in the actual compiled headers
-  and fail configuration if it is absent. The pinned LuaJIT 2.1 source enables
-  GC64 by default on x64 and documents `LUAJIT_DISABLE_GC64`; do not invent a
-  no-op `LUAJIT_ENABLE_GC64` flag.
-- Expose only approved base functions and `math`, `string`, `table`, and `bit`
-  subsets. No `os`, `io`, `package`, `debug`, `ffi`, unrestricted `require`,
-  `loadfile`, `dofile`, bytecode loading, environment escape, or native module
-  loading. Parse source as bounded text, not precompiled bytecode.
-- Apply instruction and output/state-size/depth limits to loading and every
-  hook. Bound native string/table inputs too; an instruction hook cannot preempt
-  every long C-library operation. A script error or budget violation disables
-  that script with a useful asset/item location, not a process crash.
+- Use Luau 0.749's upstream CMake project. Disable its CLI, tests, web build
+  and unused targets; link only `Luau.VM` and `Luau.Compiler` for V1. The
+  pinned `Luau.CodeGen` target remains available for a later native-codegen
+  path without changing the content schema.
+- Open only the base library plus `table`, `string`, `math`, `bit32`, and
+  `utf8`, then call `luaL_sandbox` to freeze the library tables and string
+  metatable. Never open or expose `os`, `debug`, `buffer`, `vector`,
+  `coroutine`, `package`, FFI, unrestricted `require`, bytecode loading,
+  environment escape, or native module loading. Create a fresh environment
+  table for each script and copy only the approved library subset into it.
+- Compile bounded source with `luau_compile` and load the resulting bytecode
+  with `luau_load` into that environment. Scripts never supply precompiled
+  bytecode. Type annotations are accepted and erased at compile time; use
+  `bit32.band`/`bit32.bor` for bit operations and `//` for floor division.
+- Apply safepoint, wall-clock, memory, output, and state-size/depth limits to
+  execution and conversion. Bound native string/table inputs too; a VM
+  interrupt cannot preempt every long C-library operation. A script error or
+  budget violation disables that script with a useful asset/item location, not
+  a process crash.
 - Expose opaque IDs and request objects. Never expose `UIManager`, EnTT, Jolt,
   bgfx, filesystem paths, chunk pointers, or arbitrary memory.
 - Convert persisted script state to a bounded nil/boolean/number/string/table data
   model with deterministic key ordering. Functions, userdata, coroutines, and
   executable bytecode are not save data.
-- Document LuaJIT's Lua 5.1 base: no `&`, `|`, or `//`; use `bit.band`,
-  `bit.bor`, and ordinary division as appropriate. Do not document Lua 5.4
-  features as available.
+- Document the Luau language surface: type annotations are available, `//`
+  performs floor division, and bit operations use `bit32` (`bit32.band`,
+  `bit32.bor`). Luau does not provide Lua 5.4 features or native FFI access.
 
 This reduces attack surface and resource abuse; it is not a claim that native
 VM vulnerabilities or every denial-of-service possibility are eliminated.
@@ -446,23 +452,21 @@ targets; do not start a later system by duplicating an earlier contract.
 ### Step 1: dependencies and build baseline
 
 - Pin and download:
-  - LuaBridge3 `3.0-rc16`.
-  - LuaJIT 2.1 commit `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`.
+  - Luau `0.749`.
   - ozz-animation `0.17.0` (`744eb9d99f606eda849acb0b1204f7a3dc20bca1`).
   - tinygltf `v2.9.0`, tinyobjloader `v2.0.0rc13`, meshoptimizer `v0.25`.
-- Add a project-owned LuaJIT build adapter that uses upstream's native build,
-  writes only beneath the build tree, exports an imported target, disables FFI,
-  and checks `LJ_GC64`. Do not require a system LuaJIT or a binder-managed Lua
-  download. Verify POSIX and MSVC paths separately when available.
+- Build Luau through its upstream CMake project with CLI/tests/web disabled and
+  `EXCLUDE_FROM_ALL`; link only the VM and compiler libraries. Do not require a
+  system Lua installation or a binder-managed runtime.
 - Raise `cmake_minimum_required` to 3.30 for ozz 0.17.0. Set ozz options off for
   tools/samples/howtos/tests/FBX/gltf tooling and build only required libraries.
 - Update `download_dependencies.py`, README dependency/build requirements,
   third-party notices, and relevant build guidance. Keep downloaded trees out of
   version control.
 
-**Acceptance:** clean configure/build; a tiny linked executable creates a LuaJIT
-state and an ozz skeleton; compile configuration proves FFI is absent and GC64
-is present. No system installation or vendored sample/test executable is needed.
+**Acceptance:** clean configure/build; a tiny linked executable compiles and
+loads a typed Luau chunk in a sandboxed state and builds an ozz skeleton. No
+system installation or vendored sample/test executable is needed.
 
 ### Step 2: ozz runtime kernel
 
@@ -481,10 +485,10 @@ not depend on worker count. Existing UI tween tests still pass.
 ### Step 3: sandboxed asset-script loader
 
 - Implement deterministic discovery of `assets/data/items/*.lua`, the generated
-  `item_scripts` manifest, one sandboxed state, per-script environments,
-  source/path limits, instruction/memory budgets, API version checks, and
-  diagnostics.
-- Expose only definition registration and safe utility APIs. Persist no Lua
+  `item_scripts` manifest, one sandboxed Luau state, per-script environments,
+  source/bytecode/path limits, safepoint/time/memory budgets, API version
+  checks, and diagnostics.
+- Expose only definition registration and safe utility APIs. Persist no Luau
   objects. Add removed/failed-definition placeholders for existing saves; do
   not add mod metadata or a mod-directory loader.
 
@@ -505,7 +509,7 @@ capability.
 
 **Acceptance:** registry queries identify the exact accepted rock/wood targets,
 recipe inputs/outputs and food tags, required tool tiers, work costs, station
-use positions, and unsupported definitions. No NPC or Lua call is needed for
+use positions, and unsupported definitions. No NPC or Luau call is needed for
 these queries.
 
 ### Step 5: model and animation asset pipeline
@@ -638,20 +642,20 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  capabilities whose requirements fail. Reload preserves damaged/incomplete
  groups and all remaining supports/actions.
 
-### Step 16: integrated sample content and Lua authoring documentation
+### Step 16: integrated sample content and Luau authoring documentation
 
 - Replace developer fixtures with a small coherent built-in set using the same
-  Lua API: one tool per gathering action, one cooking station/recipe, a table,
+  Luau API: one tool per gathering action, one cooking station/recipe, a table,
   book, bracket, lamp, and one small composite.
 - Write `docs/modding/items.md` for asset-content authors, covering schema,
   16-tile bounds, both placement modes, collision/support/full cells,
-  capabilities/actions, icons/models/LODs, local UI, save compatibility, and Lua
-  5.1/bit rules. Add an animation asset guide covering glTF joints/clips,
+  capabilities/actions, icons/models/LODs, local UI, save compatibility, and
+  Luau type/bit rules. Add an animation asset guide covering glTF joints/clips,
   sockets, locomotion, root motion, and limits.
 - Update asset generation and module guides for the finalized layout. Document
   that separate-folder mods are future work.
 
-**Acceptance:** adding one Lua script under `assets/data/items/` and
+**Acceptance:** adding one Luau script under `assets/data/items/` and
  regenerating the manifest adds one placeable and recipe without changing C++.
  Removing that script preserves existing saves as described above. Generated
  manifests contain only intended changes.
@@ -680,7 +684,7 @@ The final matrix includes:
 - Full-cell versus partial-cell light/water behavior and no unaccounted fluid
   deletion.
 - Repeated local/distant action handoffs and cancellation during model/work jobs.
-- Shutdown with pending imports, Lua failure, streaming, and deferred GPU meshes.
+- Shutdown with pending imports, Luau failure, streaming, and deferred GPU meshes.
 
 Benchmark a dense room and a synthetic large save. Record placed/unique counts,
 per-record and spatial-index bytes, `items.dat`/`actions.dat` write time, model

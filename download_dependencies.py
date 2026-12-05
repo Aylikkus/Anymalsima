@@ -35,14 +35,9 @@ DEPENDENCIES = (
      ("CMakeLists.txt", "include/nlohmann/json.hpp")),
     ("JoltPhysics-5.7.0", github_archive("jrouwe/JoltPhysics", "v5.7.0"),
      ("Build/CMakeLists.txt", "Jolt/Jolt.cmake")),
-    ("LuaBridge3-3.0-rc16", github_archive(
-        "kunitoki/LuaBridge3", "3.0-rc16"),
-     ("CMakeLists.txt", "Source/CMakeLists.txt",
-      "Source/LuaBridge/LuaBridge.h", "LICENSE.txt")),
-    ("LuaJIT-2.1-b82d612", github_archive(
-        "LuaJIT/LuaJIT", "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180"),
-     ("src/Makefile", "src/msvcbuild.bat", "src/lj_arch.h", "src/lua.h",
-      "src/lua.hpp")),
+    ("luau-0.749", github_archive("luau-lang/luau", "0.749"),
+     ("CMakeLists.txt", "VM/include/lua.h", "VM/include/lualib.h",
+      "Compiler/include/luacode.h", "LICENSE.txt")),
     ("meshoptimizer-0.25", github_archive("zeux/meshoptimizer", "v0.25"),
      ("CMakeLists.txt", "src/meshoptimizer.h")),
     ("miniaudio-0.11.25", github_archive("mackron/miniaudio", "0.11.25"),

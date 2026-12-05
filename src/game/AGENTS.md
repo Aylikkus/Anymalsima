@@ -4,13 +4,15 @@ See the [repository guidelines](../../AGENTS.md) for shared conventions.
 
 ## Responsibilities & Structure
 
-`game.hpp/.cpp` owns the active state and defers state changes through the frame lifecycle. `states/` implements menus, world creation, and gameplay. `world/` contains procedural generation, chunks, streaming, meshing, sunlight, and raycasting. World code is grouped by concern: `chunk/`, `generation/`, `hydrology/`, `flora/`, `trees/`, `lighting/`, `sky/`, `climate/`, `weather/`, `lod/`, `structures/`, `editing/`, `voxels/` and `save/`; only shared world types (`world.hpp`, `consts.hpp`, `enums.hpp`, `tile.hpp`, `tile_pos.hpp`, `world_wrap.hpp`) stay at its root. `components/` defines entity data; `items/` defines blocks, rocks, and materials; `utils/` maps enums to localized labels.
+`game.hpp/.cpp` owns the active state and defers state changes through the frame lifecycle. `states/` implements menus, world creation, and gameplay. `world/` contains procedural generation, chunks, streaming, meshing, sunlight, and raycasting. World code is grouped by concern: `chunk/`, `generation/`, `hydrology/`, `flora/`, `trees/`, `lighting/`, `sky/`, `climate/`, `weather/`, `lod/`, `structures/`, `editing/`, `voxels/` and `save/`; only shared world types (`world.hpp`, `consts.hpp`, `enums.hpp`, `tile.hpp`, `tile_pos.hpp`, `world_wrap.hpp`) stay at its root. `components/` defines entity data; `items/` defines blocks, rocks, and materials; `scripting/` owns the sandboxed built-in Lua item-script loader; `utils/` maps enums to localized labels.
 
 ## Making Changes
 
 Implement screen behavior through `IGameState` and the existing `Game::changeState` mechanism. Keep reusable widgets in `../ui/`. Coordinate item or material schema changes with JSON data in `../../assets/data/` and resource loading.
 
 World generation and chunk processing run asynchronously. Review cancellation, synchronization, captured object lifetimes, and result ownership before changing worker tasks. Keep GPU submission and resource disposal coordinated with the renderer. For voxel changes, check coordinate conversions, chunk dimensions in `world/consts.hpp`, neighbor boundaries, mesh visibility, and sunlight propagation together.
+
+Built-in item content in Lua lives in `scripting/item_script_loader.*` and `assets/data/items/*.lua`. Regenerate `assets/definitions.json` with `generate_assets.py` so the sorted `item_scripts` list stays in sync. The loader owns one Luau state, a fresh sandboxed environment per script, bounded source/bytecode and safepoint/time/memory/output/state limits, and plain-data conversion. Keep definitions declarative and typed where useful; never expose native pointers, filesystem paths, or unrestricted libraries. A missing or failed script leaves saved-key placeholders with no capabilities.
 
 ### X and Z wrapping
 

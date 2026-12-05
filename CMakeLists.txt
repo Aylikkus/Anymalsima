@@ -41,17 +41,17 @@ target_include_directories(BS_thread_pool INTERFACE ${CMAKE_SOURCE_DIR}/external
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/stb)
 
-# LuaJIT is built from its pinned upstream source by our adapter, which copies
-# the tree beneath the build directory and runs the native Makefile or
-# msvcbuild.bat there. Consumers link `luajit`; never a system installation.
-include(${CMAKE_SOURCE_DIR}/cmake/LuaJIT.cmake)
-
-# Header-only C++ bindings for the built-in Lua content. LuaBridge3 supports
-# LuaJIT 2.1 directly; its tests and benchmarks stay out of this build.
-set(LUABRIDGE_TESTING OFF CACHE BOOL "" FORCE)
-set(LUABRIDGE_BENCHMARKS OFF CACHE BOOL "" FORCE)
-add_subdirectory(${CMAKE_SOURCE_DIR}/external/LuaBridge3-3.0-rc16
-    ${CMAKE_BINARY_DIR}/external/LuaBridge3)
+# Luau supplies the sandboxed runtime for built-in item definitions. Its CMake
+# project builds the reusable VM/compiler libraries; the CLI, tests, web build
+# and samples stay out of the default build. `EXCLUDE_FROM_ALL` keeps unused
+# Luau targets (CLI/analysis/codegen/require) out unless something links them.
+set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
+set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
+set(LUAU_BUILD_WEB OFF CACHE BOOL "" FORCE)
+set(LUAU_BUILD_SHARED OFF CACHE BOOL "" FORCE)
+set(LUAU_EXTERN_C OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/luau-0.749
+    ${CMAKE_BINARY_DIR}/external/luau EXCLUDE_FROM_ALL)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/fmt-12.1.0)
 
