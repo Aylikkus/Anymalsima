@@ -3,6 +3,7 @@
         "name": "blocks.spruce_wood",
         "material": "materials.spruce_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,
@@ -14,6 +15,7 @@
         "name": "blocks.pine_wood",
         "material": "materials.pine_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,
@@ -25,6 +27,7 @@
         "name": "blocks.oak_wood",
         "material": "materials.oak_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 4,
             "flammable": true,
@@ -36,6 +39,7 @@
         "name": "blocks.palm_wood",
         "material": "materials.palm_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,
@@ -47,6 +51,7 @@
         "name": "blocks.redwood_wood",
         "material": "materials.redwood_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 4,
             "flammable": true,
@@ -58,6 +63,7 @@
         "name": "blocks.elder_wood",
         "material": "materials.elder_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 6,
             "flammable": true,
@@ -69,6 +75,7 @@
         "name": "blocks.spruce_inner_wood",
         "material": "materials.spruce_inner_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,
@@ -80,6 +87,7 @@
         "name": "blocks.redwood_inner_wood",
         "material": "materials.redwood_inner_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 4,
             "flammable": true,
@@ -91,6 +99,7 @@
         "name": "blocks.elder_inner_wood",
         "material": "materials.elder_inner_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 6,
             "flammable": true,
@@ -102,6 +111,7 @@
         "name": "blocks.mangrove_wood",
         "material": "materials.mangrove_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,

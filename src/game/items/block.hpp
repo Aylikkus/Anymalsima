@@ -3,6 +3,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "enums.hpp"
 #include "ice_strength.hpp"
@@ -32,6 +33,9 @@ struct Block {
     std::string material;
     BlockRenderCategory renderCategory = BlockRenderCategory::TERRAIN_ROCK;
     BlockProperties properties;
+    // Stable tags queried by item actions (docs/handoff/items.md, step 4).
+    // Tree wood adds tree_wood/living_wood in the native action adapter.
+    std::vector<std::string> target_tags;
     // Present when the block emits light (see light_emission.hpp).
     std::optional<LightEmission> light;
     // Present when the block warms or cools nearby space (thermal_emission).
@@ -77,6 +81,12 @@ inline void from_json(const Json& j, Block& b) {
     if (j.contains("render_category")) {
         b.renderCategory = EnumParser<BlockRenderCategory>::parse(
             ItemsEnumMaps::blockRenderCategories(), j["render_category"]);
+    }
+    if (j.contains("target_tags")) {
+        j.at("target_tags").get_to(b.target_tags);
+        for (const auto& tag : b.target_tags)
+            if (tag.empty() || tag.size() > 64)
+                throw std::runtime_error(b.name + ": invalid target tag");
     }
 }
 

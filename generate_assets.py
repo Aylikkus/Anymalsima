@@ -94,7 +94,7 @@ def scan_assets():
     materials = {}
 
     for root, dirs, files in os.walk(ASSETS_DIR):
-        dirs[:] = [d for d in dirs if d not in ("i18n", "fonts", "items")]
+        dirs[:] = [d for d in dirs if d not in ("i18n", "fonts")]
 
         for file in files:
             ext = os.path.splitext(file)[1].lower()

@@ -3,6 +3,7 @@
         "name": "blocks.oak_timber",
         "material": "materials.oak_wood",
         "render_category": "Vegetation",
+        "target_tags": ["wood"],
         "properties": {
             "hardness": 3,
             "flammable": true,

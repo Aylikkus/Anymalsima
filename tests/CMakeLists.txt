@@ -74,6 +74,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/save_catalog.cpp
     ${PROJECT_SOURCE_DIR}/src/game/states/world_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/scripting/item_script_loader.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/items/item_registry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -135,6 +136,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_atlas_tests.cpp
     unit/game/world/world_dimensions_tests.cpp
     unit/game/scripting/item_script_loader_tests.cpp
+    unit/game/items/item_registry_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1095,4 +1097,17 @@ foreach(case item_scripts_load_deterministically
     add_test(NAME game.scripting.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.scripting.${case} PROPERTIES
         LABELS "unit;gameplay;scripting" TIMEOUT 30)
+endforeach()
+
+# Native item, placeable, capability and recipe catalog (docs/handoff/items.md,
+# step 4). Queries only read validated plain data; no Luau or NPC is needed.
+foreach(case item_registry_core_content_loads
+             item_registry_matches_rock_and_wood_targets
+             item_registry_recipes_food_and_station_use
+             item_registry_rejects_invalid_definitions
+             item_registry_preserves_saved_placeholders
+             item_registry_shipped_manifest_has_item_scripts)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items" TIMEOUT 30)
 endforeach()

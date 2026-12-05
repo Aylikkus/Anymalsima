@@ -1,9 +1,10 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–3 (dependencies, build baseline, the ozz
-runtime kernel, and the sandboxed Luau asset-script loader) landed; steps 4–17
-are planned.** Build the item foundation before NPCs, but make the first NPC plan
-executable without redesigning items.
+**Status (6 December 2026): steps 1–4 (dependencies, build baseline, the ozz
+runtime kernel, the sandboxed Luau asset-script loader, and the native
+item/capability/action registry) landed; steps 5–17 are planned.** Build the
+item foundation before NPCs, but make the first NPC plan executable without
+redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
 free-posed objects across chunk/region/world seams, collide with and interact
 with them, save and reload them, and run native mine, chop, and cook actions

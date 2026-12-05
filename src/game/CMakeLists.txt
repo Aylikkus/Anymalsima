@@ -96,6 +96,7 @@ add_library(game
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp
+    items/item_registry.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )

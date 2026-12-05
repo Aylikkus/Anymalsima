@@ -280,5 +280,15 @@
       ]
     }
   ],
-  "item_scripts": []
+  "item_scripts": [
+    "assets/data/items/food/cooked_berries.lua",
+    "assets/data/items/food/raw_berries.lua",
+    "assets/data/items/furniture/table.lua",
+    "assets/data/items/furniture/wall_bracket.lua",
+    "assets/data/items/furniture/wall_lamp.lua",
+    "assets/data/items/small/book.lua",
+    "assets/data/items/stations/campfire.lua",
+    "assets/data/items/tools/iron_axe.lua",
+    "assets/data/items/tools/iron_pickaxe.lua"
+  ]
 }
