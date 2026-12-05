@@ -56,7 +56,7 @@ void StructureLod::setStructures(
         }
 }
 
-void StructureLod::planStructures(Vec3 eye, const TileBox& fullDetail) {
+void StructureLod::planStructures(Vec3d eye, const TileBox& fullDetail) {
     using namespace std::chrono_literals;
     const std::array<int, 3> cell{int(eye.x) / 32, int(eye.y) / 32,
                                   int(eye.z) / 32};
@@ -310,7 +310,7 @@ void StructureLod::edited(uint64_t column) {
     chosenFor = nullptr;
 }
 
-void StructureLod::update(Vec3 eye, const TileBox& fullDetail,
+void StructureLod::update(Vec3d eye, const TileBox& fullDetail,
                           std::shared_ptr<const EditMap> edits,
                           std::span<const TileBox> casterDetail) {
     ANYM_PROFILE_ZONE_NAMED("LOD/Structures update");
@@ -329,7 +329,7 @@ void StructureLod::update(Vec3 eye, const TileBox& fullDetail,
     request();
 }
 
-void StructureLod::choose(Vec3 eye) {
+void StructureLod::choose(Vec3d eye) {
     const std::array<int, 3> cell{int(eye.x) / 32, int(eye.y) / 32,
                                   int(eye.z) / 32};
     if (snapshot == chosenFor && voxels == voxelsChosenFor &&
@@ -346,17 +346,18 @@ void StructureLod::choose(Vec3 eye) {
     std::unordered_set<ChunkCoord> listed;
     const auto consider = [&](ChunkCoord coord) {
         const auto base = baseOf(coord);
-        const float span = float(spanOf(levelOf(coord))), half = span / 2;
+        const double span = spanOf(levelOf(coord)), half = span / 2;
         // The column copy nearest the eye (X wraps).
-        const float x0 = drawTileX(base.x * span, span, eye.x),
-                    z0 = drawTileZ(base.z * span, span, eye.z);
-        const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - span});
-        const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - span});
+        const double x0 = drawTileX(base.x * span, span, eye.x),
+                     z0 = drawTileZ(base.z * span, span, eye.z);
+        const double dx = std::max({x0 - eye.x, 0.0, eye.x - x0 - span});
+        const double dz = std::max({z0 - eye.z, 0.0, eye.z - z0 - span});
         if (std::hypot(dx, dz) >= viewDistance) return;
         if (!listed.insert(coord).second) return;
-        const float cy = base.y * span + half;
-        candidates.push_back({coord, std::hypot(x0 + half - eye.x, cy - eye.y,
-                                                z0 + half - eye.z)});
+        const double cy = base.y * span + half;
+        candidates.push_back(
+            {coord, float(std::hypot(x0 + half - eye.x, cy - eye.y,
+                                     z0 + half - eye.z))});
     };
     if (voxels)
         for (const auto& [coord, slab] : *voxels)
@@ -364,10 +365,12 @@ void StructureLod::choose(Vec3 eye) {
     if (snapshot)
         for (const auto& [key, edit] : *snapshot) {
             // The column copy nearest the eye (X wraps).
-            const float x0 = drawX(unsigned(key >> 32), eye.x),
-                        z0 = drawZ(unsigned(uint32_t(key)), eye.z);
-            const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - 16});
-            const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - 16});
+            const double x0 = drawX(unsigned(key >> 32), eye.x),
+                         z0 = drawZ(unsigned(uint32_t(key)), eye.z);
+            const double dx =
+                std::max({x0 - eye.x, 0.0, eye.x - x0 - Chunk::SIZE_X});
+            const double dz =
+                std::max({z0 - eye.z, 0.0, eye.z - z0 - Chunk::SIZE_Z});
             if (std::hypot(dx, dz) >= viewDistance) continue;
             for (const auto& [slabY, blob] : edit->structure)
                 consider(ChunkCoord{unsigned(key >> 32), slabY,

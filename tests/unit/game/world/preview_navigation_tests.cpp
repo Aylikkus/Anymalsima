@@ -140,9 +140,9 @@ TEST(preview_navigation_drag_pans_only_regional) {
     // The wheel zooms the regional view around its pointer.
     const double beforeZoom = nav.regionalZoom();
     const PreviewTransform beforeRegional = nav.regionTransform();
-    CHECK(nav.wheel(centre.x, centre.y, -1.0));
+    CHECK(nav.wheel(centre.x, centre.y, 1.0));
     checkClose(nav.regionalZoom(),
-               beforeZoom - PreviewNavigation::RegionalZoomStep,
+               beforeZoom + PreviewNavigation::RegionalZoomStep,
                "regional wheel zoom", __FILE__, __LINE__);
     checkClose(nav.regionTransform().pixelsPerUnit(),
                beforeRegional.pixelsPerUnit() * nav.regionalZoom() / beforeZoom,
@@ -186,26 +186,26 @@ TEST(preview_navigation_regional_wheel_zooms_about_the_pointer) {
     const Vec2 centre = panelCentre(nav);
     CHECK(click(nav, centre.x, centre.y) == PreviewAction::EnteredRegional);
 
-    // Entering the regional map starts at the closest scale.
+    // Entering the regional map starts at the base scale.
     checkClose(nav.regionalZoom(), PreviewNavigation::RegionalStartZoom,
                "regional start zoom", __FILE__, __LINE__);
-    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMaxZoom,
-               "regional max zoom", __FILE__, __LINE__);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMinZoom,
+               "regional base zoom", __FILE__, __LINE__);
     checkClose(nav.regionTransform().pixelsPerUnit(),
                PreviewNavigation::RegionalPixelsPerRegion *
-                   PreviewNavigation::RegionalMaxZoom,
+                   PreviewNavigation::RegionalStartZoom,
                "regional start scale", __FILE__, __LINE__);
 
-    // One wheel step zooms out and keeps the map point under the pointer.
+    // One wheel step zooms in and keeps the map point under the pointer.
     const Vec2 pointer{centre.x + 137.0f, centre.y - 71.0f};
     const PreviewTransform before = nav.regionTransform();
     const auto unit = before.unitAt(pointer.x, pointer.y);
     CHECK(unit.has_value());
     PreviewAction action = PreviewAction::None;
-    CHECK(nav.wheel(pointer.x, pointer.y, -1.0, &action));
+    CHECK(nav.wheel(pointer.x, pointer.y, 1.0, &action));
     CHECK(action == PreviewAction::Zoomed);
     checkClose(nav.regionalZoom(),
-               PreviewNavigation::RegionalMaxZoom -
+               PreviewNavigation::RegionalMinZoom +
                    PreviewNavigation::RegionalZoomStep,
                "one wheel step", __FILE__, __LINE__);
     const auto anchored = nav.regionTransform().unitAt(pointer.x, pointer.y);
@@ -213,7 +213,7 @@ TEST(preview_navigation_regional_wheel_zooms_about_the_pointer) {
     EQUAL(anchored->x, unit->x, "zoom keeps column x under pointer");
     EQUAL(anchored->y, unit->y, "zoom keeps column z under pointer");
 
-    // The range is one to four; the clamp stops at either end.
+    // The range is two to four; the clamp stops at either end.
     CHECK(nav.wheel(pointer.x, pointer.y, -100.0, &action));
     CHECK(action == PreviewAction::Zoomed);
     checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMinZoom,

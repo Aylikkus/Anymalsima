@@ -2326,9 +2326,10 @@ void GameplayState::saveStructures(bool force) {
 
 void GameplayState::writeMeta() {
     slot.meta.lastPlayed = WorldMeta::now();
-    slot.meta.camera = WorldMeta::CameraState{
-        probe ? probe->feet() : camera.position, camera.yaw, camera.pitch,
-        probe ? orbitDistance : camera.distance};
+    const Vec3d savedEye = probe ? probe->feetD() : camera.position;
+    slot.meta.camera =
+        WorldMeta::CameraState{savedEye.toVec3(), camera.yaw, camera.pitch,
+                               probe ? orbitDistance : camera.distance};
     slot.meta.worldDays = clock.days();
     snowSettlement->checkpointWeather(slot.meta.worldDays);
     try {
@@ -2678,7 +2679,7 @@ void GameplayState::toggleWalk() {
     walkInput = {};
     walkFast = false;
     if (probe) {
-        camera.position = probe->feet();
+        camera.position = probe->feetD();
         probe.reset();
         camera.distance = orbitDistance;
         camera.nearPlane = 1.f;
@@ -2694,7 +2695,7 @@ void GameplayState::toggleWalk() {
         camera.distance = 0;
         camera.nearPlane = .08f;
         camera.pitch = std::clamp(camera.pitch, -.45f, .45f);
-        camera.position = probe->feet() + Vec3{0, GroundedProbe::EyeHeight, 0};
+        camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
     }
 }
 
@@ -2711,7 +2712,7 @@ void GameplayState::updateWalk(float dt) {
     checkIceLoad();
     walkInput = {};
     walkFast = false;
-    camera.position = probe->feet() + Vec3{0, GroundedProbe::EyeHeight, 0};
+    camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
 }
 
 void GameplayState::checkIceLoad() {
@@ -2930,15 +2931,15 @@ void GameplayState::update(Game& game, float dt) {
         // Both horizontal axes wrap for new worlds (stored canonically in
         // [0, period)); older saves keep a bounded Z.
         const auto wrap = world->wrap();
-        camera.position.x = float(wrap.wrapX(camera.position.x));
-        if (camera.position.x >= float(wrap.tiles))
-            camera.position.x = 0;  // float rounding of a value just below W
+        camera.position.x = wrap.wrapX(camera.position.x);
+        if (camera.position.x >= double(wrap.tiles))
+            camera.position.x = 0;  // rounding of a value just below W
         if (wrap.wrapsZ()) {
-            camera.position.z = float(wrap.wrapZ(camera.position.z));
-            if (camera.position.z >= float(wrap.depth)) camera.position.z = 0;
+            camera.position.z = wrap.wrapZ(camera.position.z);
+            if (camera.position.z >= double(wrap.depth)) camera.position.z = 0;
         } else if (!probe) {
-            camera.position.z = std::clamp(camera.position.z, 0.f,
-                                           float(world->height * 128 - 1));
+            camera.position.z = std::clamp(camera.position.z, 0.0,
+                                           double(world->height * 128 - 1));
         }
         const Vec2u region{unsigned(camera.position.x) / 128,
                            unsigned(camera.position.z) / 128};
@@ -2995,9 +2996,9 @@ void GameplayState::update(Game& game, float dt) {
                            lightRenderer->shadows().casterDetail());
     }
     if (measureSnow) account(snowWork.lodMs);
-    chunkManager->setFocus(camera.position);
-    sunLight->setFocus(camera.position);
-    blockLight->setFocus(camera.position);
+    chunkManager->setFocus(camera.position.toVec3());
+    sunLight->setFocus(camera.position.toVec3());
+    blockLight->setFocus(camera.position.toVec3());
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk streaming");
         requestChunksAroundCamera();
@@ -3011,7 +3012,7 @@ void GameplayState::update(Game& game, float dt) {
     if (measureSnow) account(snowWork.iceProjectionMs);
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Sky height map");
-        skyMap->setFocus(camera.position);
+        skyMap->setFocus(camera.position.toVec3());
         skyMap->update();
         snowTerrain->resetQueries();
         auto skyLandmarks =
@@ -3087,7 +3088,7 @@ void GameplayState::update(Game& game, float dt) {
                               WorldClock::DayLengthSeconds;
     weatherVisualDays += visualDays;
     if (visualDays > 0.0) {
-        const auto wind = weatherAt(camera.position);
+        const auto wind = weatherAt(camera.position.toVec3());
         const double gameSeconds = visualDays * 86400.0;
         const double gameHours = gameSeconds / 3600.0;
         cloudDriftX += wind.windX * gameHours * .20;
@@ -3160,7 +3161,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         // Poll mesh futures and upload any that finished this frame.
         chunkManager->uploadReadyMeshes(*context.renderer);
         // After uploads: deferred light volumes switch with their new meshes.
-        lightVolumes->update(camera.position);
+        lightVolumes->update(camera.position.toVec3());
     }
     const double now = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - started)

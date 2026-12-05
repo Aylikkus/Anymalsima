@@ -7,13 +7,13 @@
 #include <set>
 #include <span>
 
-#include "world/chunk/chunk_manager.hpp"
-#include "world/lod/detail_coverage.hpp"
-#include "world/lighting/light_shadows.hpp"
-#include "world/lod/lod_cover.hpp"
 #include "render/render_target.hpp"
-#include "world/lod/structure_lod.hpp"
+#include "world/chunk/chunk_manager.hpp"
 #include "world/editing/terrain_edits.hpp"
+#include "world/lighting/light_shadows.hpp"
+#include "world/lod/detail_coverage.hpp"
+#include "world/lod/lod_cover.hpp"
+#include "world/lod/structure_lod.hpp"
 
 class LightVolumeManager;
 
@@ -172,7 +172,7 @@ class TerrainLodManager {
     void uploadReplacements(IRenderer& renderer);
     void uploadWater(IRenderer& renderer);
     bool createWater(Entry& entry, const TerrainLod::Mesh& cpu,
-                     IRenderer& renderer);
+                     IRenderer& renderer, int originX, int originZ);
     // Creates the GPU mesh, material map and uniforms of an entry.
     bool createGpu(Entry& entry, const TerrainLod::Patch& patch,
                    const TerrainLod::Mesh& cpu, IRenderer& renderer);
@@ -236,6 +236,8 @@ class TerrainLodManager {
     uint64_t joinedCoverageVersion = UINT64_MAX;
     static constexpr size_t JoinBudget = TerrainLod::UploadBudget;
     MeshHandle detailJoins;
+    // Tiles the join mesh is stored relative to (see uploadJoins).
+    double joinOriginX = 0, joinOriginZ = 0;
     bool joinsInitialised = false, joinsDrawable = false;
     std::string joinShader = "block";
 
@@ -260,7 +262,8 @@ class TerrainLodManager {
     std::array<int, 4> lastFocus{-1, -1, -1, -1};
     float errorScale = 1, selectedScale = 0;
     float rangeLimit = 0, selectionRange = 0, selectedRangeLimit = 0;
-    Vec3 selectionEye{0, 0, 0}, viewForward{0, 0, 0};
+    Vec3d selectionEye{0, 0, 0};
+    Vec3 viewForward{0, 0, 0};
     std::vector<TerrainLod::Patch> drawn;
     uint64_t frame = 1;
     size_t resident = 0, uploaded = 0;

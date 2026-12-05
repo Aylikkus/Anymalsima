@@ -31,7 +31,10 @@ enum class CullingMode {
 };
 
 struct Camera {
-    Vec3 position{};
+    // Double, so the eye and every eye-relative transform stay precise at the
+    // far corner of a large world. Converting to float here would quantize
+    // motion to ~1.5 cm at x = 250000 and make the whole scene stutter.
+    Vec3d position{};
     float yaw = 0;
     float pitch = -.5f;
     float distance = 10;
@@ -52,7 +55,8 @@ struct Camera {
         const float flat = std::cos(pitch);
         return {flat * std::sin(yaw), std::sin(pitch), flat * std::cos(yaw)};
     }
-    Vec3 eye() const { return position - direction() * distance; }
+    Vec3d eyeD() const { return position - Vec3d(direction()) * distance; }
+    Vec3 eye() const { return eyeD().toVec3(); }
 };
 
 // The world view (view 0) is camera-relative: its eye sits at the origin.

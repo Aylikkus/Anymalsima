@@ -17,26 +17,27 @@ std::array<int, 3> errorKey(const TerrainLod::Patch& p) {
 }
 // Offset (0 or a multiple of periodX) that moves a canonical patch to its
 // copy nearest refX.
-float patchShift(const TerrainLod::Patch& p, float refX, int periodX) {
+double patchShift(const TerrainLod::Patch& p, double refX, int periodX) {
     if (periodX <= 0) return 0;
     const double center = p.x + p.size() * .5;
     const double shift =
         WorldWrap::deltaf(center, refX, periodX) + refX - center;
-    return float(std::round(shift / periodX) * periodX);
+    return std::round(shift / periodX) * periodX;
 }
-float patchShiftZ(const TerrainLod::Patch& p, float refZ, int periodZ) {
+double patchShiftZ(const TerrainLod::Patch& p, double refZ, int periodZ) {
     if (periodZ <= 0) return 0;
     const double center = p.z + p.zExtent() * .5;
     const double shift =
         WorldWrap::deltaf(center, refZ, periodZ) + refZ - center;
-    return float(std::round(shift / periodZ) * periodZ);
+    return std::round(shift / periodZ) * periodZ;
 }
-float horizontalDistance(const TerrainLod::Patch& p, Vec3 eye, int periodX = 0,
+float horizontalDistance(const TerrainLod::Patch& p, Vec3d eye, int periodX = 0,
                          int periodZ = 0) {
-    const float x = p.x + patchShift(p, eye.x, periodX);
-    const float z = p.z + patchShiftZ(p, eye.z, periodZ);
-    return std::hypot(std::max({x - eye.x, 0.f, eye.x - x - p.size()}),
-                      std::max({z - eye.z, 0.f, eye.z - z - p.zExtent()}));
+    const double x = p.x + patchShift(p, eye.x, periodX);
+    const double z = p.z + patchShiftZ(p, eye.z, periodZ);
+    return float(
+        std::hypot(std::max({x - eye.x, 0.0, eye.x - x - p.size()}),
+                   std::max({z - eye.z, 0.0, eye.z - z - p.zExtent()})));
 }
 }  // namespace
 
@@ -166,7 +167,7 @@ bool TerrainLodManager::fallbackSatisfied(const TerrainLod::Patch& p) const {
 }
 
 void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
-    const Vec3 eye = camera.eye();
+    const Vec3d eye = camera.eyeD();
     const std::array<int, 4> focus{int(eye.x) / 32, int(eye.z) / 32,
                                    int(eye.y) / 32, int(viewport.y)};
     const bool moved = focus != lastFocus;
@@ -560,9 +561,9 @@ void TerrainLodManager::request() {
         const auto& entry = *entries.at(p);
         if (entry.stale || !entry.provisionalWater || entry.waterReplacement)
             continue;
-        const float dx = p.x + patchShift(p, selectionEye.x, periodX) +
-                         p.size() * .5f - selectionEye.x;
-        const float dz = p.z + p.size() * .5f - selectionEye.z;
+        const double dx = p.x + patchShift(p, selectionEye.x, periodX) +
+                          p.size() * .5 - selectionEye.x;
+        const double dz = p.z + p.size() * .5 - selectionEye.z;
         const float score =
             horizontalDistance(p, selectionEye, periodX, periodZ) +
             (dx * viewForward.x + dz * viewForward.z < 0 ? quality.viewDistance
@@ -595,7 +596,7 @@ void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
             (x - radius) * Chunk::SIZE_X,     (y - radius) * Chunk::SIZE_Y,
             (z - radius) * Chunk::SIZE_Z,     (x + radius + 1) * Chunk::SIZE_X,
             (y + radius + 1) * Chunk::SIZE_Y, (z + radius + 1) * Chunk::SIZE_Z};
-        structures->update(camera.eye(), detail, edits->snapshot(),
+        structures->update(camera.eyeD(), detail, edits->snapshot(),
                            casterDetail);
     }
     ANYM_PROFILE_PLOT("LOD/Queue", int64_t(queue.size()));
@@ -646,15 +647,23 @@ void TerrainLodManager::upload(IRenderer& renderer) {
 bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
                                   const TerrainLod::Mesh& cpu,
                                   IRenderer& renderer) {
-    entry.mesh.initDynamic<BlockVertex>(&renderer, cpu.vertices.size(),
+    // Store the mesh patch-local. Drawn at its world origin (relativeTransform
+    // with the patch position), the GPU then only adds small numbers: absolute
+    // vertices near x = 250000 would otherwise snap to 1.5 cm and jitter.
+    std::vector<BlockVertex> ground = cpu.vertices;
+    for (auto& vertex : ground) {
+        vertex.x -= float(p.x);
+        vertex.z -= float(p.z);
+    }
+    entry.mesh.initDynamic<BlockVertex>(&renderer, ground.size(),
                                         cpu.indices.size());
     const auto& gpu = std::get<DynamicMesh>(entry.mesh.get());
     if (!bgfx::isValid(gpu.vbh) || !bgfx::isValid(gpu.ibh)) {
         entry.mesh.release();
         return false;
     }
-    entry.mesh.update(cpu.vertices.data(), cpu.vertices.size(),
-                      cpu.indices.data(), cpu.indices.size(), true);
+    entry.mesh.update(ground.data(), ground.size(), cpu.indices.data(),
+                      cpu.indices.size(), true);
     entry.materialMap = bgfx::createTexture2D(
         cpu.mapSize, cpu.mapSize, false, 1, bgfx::TextureFormat::RGBA8,
         BGFX_SAMPLER_MIN_POINT | BGFX_SAMPLER_MAG_POINT | BGFX_SAMPLER_U_CLAMP |
@@ -676,7 +685,7 @@ bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
         entry.materialMap = BGFX_INVALID_HANDLE;
         return false;
     }
-    if (!createWater(entry, cpu, renderer)) return false;
+    if (!createWater(entry, cpu, renderer, p.x, p.z)) return false;
     entry.mapUniform.initTexture("u_surface_map", 1, entry.materialMap);
     entry.coverUniform.initTexture("u_cover_map", CoverStage, entry.coverMap);
     entry.coverInfo.initVec4("u_lod_cover", {float(cpu.coverSize), 0, 0, 0});
@@ -688,14 +697,21 @@ bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
 }
 
 bool TerrainLodManager::createWater(Entry& entry, const TerrainLod::Mesh& cpu,
-                                    IRenderer& renderer) {
+                                    IRenderer& renderer, int originX,
+                                    int originZ) {
     MeshHandle mesh;
     if (!cpu.water.vertices.empty()) {
-        mesh.initDynamic<BlockVertex>(&renderer, cpu.water.vertices.size(),
+        // Patch-local like the ground mesh.
+        std::vector<BlockVertex> water = cpu.water.vertices;
+        for (auto& vertex : water) {
+            vertex.x -= float(originX);
+            vertex.z -= float(originZ);
+        }
+        mesh.initDynamic<BlockVertex>(&renderer, water.size(),
                                       cpu.water.indices.size());
         if (!mesh.drawable()) return false;
-        mesh.update(cpu.water.vertices.data(), cpu.water.vertices.size(),
-                    cpu.water.indices.data(), cpu.water.indices.size(), true);
+        mesh.update(water.data(), water.size(), cpu.water.indices.data(),
+                    cpu.water.indices.size(), true);
     }
     const auto texture = bgfx::createTexture2D(
         cpu.waterMapSize, cpu.waterMapSize, false, 1, bgfx::TextureFormat::RG8,
@@ -722,7 +738,7 @@ void TerrainLodManager::uploadWater(IRenderer& renderer) {
         if (uploaded && uploaded + bytes > quality.uploadBudget) continue;
         const size_t previous = entry.waterBytes;
         if (bytes > previous && !makeRoom(bytes - previous)) continue;
-        if (!createWater(entry, cpu, renderer)) continue;
+        if (!createWater(entry, cpu, renderer, p.x, p.z)) continue;
         entry.bytes = entry.bytes - previous + bytes;
         resident = resident - previous + bytes;
         uploaded += bytes;
@@ -1290,11 +1306,20 @@ void TerrainLodManager::uploadJoins(IRenderer& renderer) {
         periodX);
     if (mesh.bytes() > JoinBudget)
         throw std::runtime_error("Terrain detail joins exceed bounded window");
+    // Store joins relative to the detail window. Absolute vertices near
+    // x = 250000 would lose 1.5 cm in the camera-relative transform.
+    joinOriginX = x0;
+    joinOriginZ = z0;
+    std::vector<BlockVertex> vertices = mesh.vertices;
+    for (auto& vertex : vertices) {
+        vertex.x -= float(x0);
+        vertex.z -= float(z0);
+    }
     // Joins always follow this frame's patches; their bounded size is not
     // deferred by the per-frame patch budget.
-    joinsDrawable = !mesh.vertices.empty();
+    joinsDrawable = !vertices.empty();
     if (joinsDrawable)
-        detailJoins.update(mesh.vertices.data(), mesh.vertices.size(),
+        detailJoins.update(vertices.data(), vertices.size(),
                            mesh.indices.data(), mesh.indices.size(), true);
     uploaded += mesh.bytes();
     ++drawnRevision;
@@ -1355,7 +1380,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     }
     uploadJoins(renderer);
     uploadCoverage();
-    const auto eye = camera.eye();
+    const Vec3d eyeD = camera.eyeD();
+    const Vec3 eye = eyeD.toVec3();
     fogUniform.setVec4({eye.x, eye.y, eye.z, selectionRange});
     const int x = int(std::floor(eye.x)), y = int(std::floor(eye.y)),
               z = int(std::floor(eye.z));
@@ -1395,30 +1421,33 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     for (const auto& p : drawn) {
         auto& entry = *entries.at(p);
         // Each patch is drawn at its copy nearest the eye (both axes wrap).
-        const float shift = patchShift(p, eye.x, periodX);
-        const float shiftZ = patchShiftZ(p, eye.z, periodZ);
+        const double shift = patchShift(p, eyeD.x, periodX);
+        const double shiftZ = patchShiftZ(p, eyeD.z, periodZ);
+        const double patchX = p.x + shift, patchZ = p.z + shiftZ;
         AABB bounds = entry.bounds;
-        bounds.minX += shift;
-        bounds.maxX += shift;
-        bounds.minZ += shiftZ;
-        bounds.maxZ += shiftZ;
+        bounds.minX += float(shift);
+        bounds.maxX += float(shift);
+        bounds.minZ += float(shiftZ);
+        bounds.maxZ += float(shiftZ);
         AABB waterBounds = entry.waterBounds;
         const float waterOffset = lakeMeshOffset(entry.lakeSurface);
         waterBounds.minY += waterOffset;
         waterBounds.maxY += waterOffset;
-        waterBounds.minX += shift;
-        waterBounds.maxX += shift;
-        waterBounds.minZ += shiftZ;
-        waterBounds.maxZ += shiftZ;
+        waterBounds.minX += float(shift);
+        waterBounds.maxX += float(shift);
+        waterBounds.minZ += float(shiftZ);
+        waterBounds.maxZ += float(shiftZ);
         const bool groundVisible = frustum.intersects(bounds);
         const bool waterVisible =
             entry.waterMesh.drawable() && frustum.intersects(waterBounds);
         if (!groundVisible && !waterVisible) continue;
-        // World-space vertices, placed relative to the eye.
-        auto transform = relativeTransform(camera, shift, 0, shiftZ);
-        entry.patchUniform.setVec4({float(p.x) + shift, float(p.z) + shiftZ,
-                                    float(p.size()), float(p.spacing)});
-        entry.shiftUniform.setVec4({shift, float(p.zExtent()), shiftZ, 0});
+        // Patch vertices are patch-local (see createGpu); place the patch at
+        // its world origin relative to the eye.
+        auto transform = relativeTransform(camera, patchX, 0, patchZ);
+        entry.patchUniform.setVec4(
+            {float(patchX), float(patchZ), float(p.size()), float(p.spacing)});
+        entry.shiftUniform.setVec4(
+            {float(shift), float(p.zExtent()), float(shiftZ), 0});
         std::vector<ShaderProperty*> uniforms{
             &textureArray,    &entry.mapUniform,      &entry.patchUniform,
             &detailUniform,   &detailOrigin,          &fogUniform,
@@ -1433,12 +1462,12 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         if (waterVisible)
             target.drawVertexBuffer(
                 entry.waterMesh.get(), &shader, std::move(uniforms), false,
-                relativeTransform(camera, shift, waterOffset, shiftZ),
+                relativeTransform(camera, patchX, waterOffset, patchZ),
                 DrawLayer::GAME);
     }
     if (joinsDrawable) {
-        // World-space vertices, placed relative to the eye.
-        auto transform = relativeTransform(camera, 0, 0, 0);
+        // Join vertices are stored relative to joinOriginX/Z.
+        auto transform = relativeTransform(camera, joinOriginX, 0, joinOriginZ);
         std::vector<ShaderProperty*> uniforms{
             &textureArray,  &joinNormals,     &fogUniform,      &joinLightChunk,
             &joinLightSlot, &joinLightVolume, &joinCoverVolume, &water};
@@ -1482,10 +1511,10 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
     lodUniforms.push_back(&detailOrigin);
     for (const auto& p : drawn) {
         auto& entry = *entries.at(p);
-        // Patch vertices are absolute world positions: shift the patch to
-        // its copy nearest the light, then place it relative to the light.
-        const double shift = patchShift(p, float(l[0]), periodX);
-        const double shiftZ = patchShiftZ(p, float(l[2]), periodZ);
+        // Patch vertices are patch-local; shift the patch to its copy
+        // nearest the light, then place it relative to the light.
+        const double shift = patchShift(p, l[0], periodX);
+        const double shiftZ = patchShiftZ(p, l[2], periodZ);
         const auto& b = entry.bounds;
         const double lx = b.minX + shift - l[0], ly = b.minY - l[1],
                      lz = b.minZ + shiftZ - l[2];
@@ -1499,14 +1528,17 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
         uniforms.push_back(&entry.patchUniform);  // w = spacing
         target.drawShadowCaster(
             entry.mesh.get(), face.shader, std::move(uniforms), false,
-            LightShadowMath::translation(shift - l[0], -l[1], -l[2]),
+            LightShadowMath::translation(p.x + shift - l[0], -l[1],
+                                         p.z + shiftZ - l[2]),
             face.view);
     }
     if (joinsDrawable)
-        // Joins hold world positions in the camera's frame, like the light.
+        // Join vertices are relative to joinOriginX/Z.
         target.drawShadowCaster(
             detailJoins.get(), face.shader, std::vector(face.chunkUniforms),
-            false, LightShadowMath::translation(-l[0], -l[1], -l[2]),
+            false,
+            LightShadowMath::translation(joinOriginX - l[0], -l[1],
+                                         joinOriginZ - l[2]),
             face.view);
     if (structures) {
         // The same hand-over to real chunks as render().
@@ -1522,7 +1554,7 @@ size_t TerrainLodManager::structureGaps(const ChunkManager& chunks,
                                         const Camera& camera,
                                         float radius) const {
     if (!structures) return 0;
-    return structures->gaps(camera.eye(), radius, [&](const ChunkCoord& c) {
+    return structures->gaps(camera.eyeD(), radius, [&](const ChunkCoord& c) {
         return drawsChunk(c) && chunks.hasUploadedMesh(c);
     });
 }

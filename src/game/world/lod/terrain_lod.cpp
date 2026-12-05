@@ -8,10 +8,10 @@
 
 namespace TerrainLod {
 namespace {
-float distance(const Patch& p, Vec3 eye) {
-    return std::hypot(
-        std::max({float(p.x) - eye.x, 0.f, eye.x - p.x - p.size()}),
-        std::max({float(p.z) - eye.z, 0.f, eye.z - p.z - p.size()}));
+float distance(const Patch& p, Vec3d eye) {
+    return float(std::hypot(
+        std::max({double(p.x) - eye.x, 0.0, eye.x - p.x - p.size()}),
+        std::max({double(p.z) - eye.z, 0.0, eye.z - p.z - p.size()})));
 }
 void children(const Patch& p, const std::function<void(Patch)>& fn) {
     for (const auto& child : TerrainLod::children(p)) fn(child);
@@ -322,9 +322,9 @@ bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ) {
     return false;
 }
 
-std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
+std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
                           const ErrorFn& error, bool coarse, float pixelError,
-                          float exactRadius, std::optional<Vec3> detailFocus,
+                          float exactRadius, std::optional<Vec3d> detailFocus,
                           float viewDistance, int periodX, int periodZ,
                           const std::set<Patch>* previousSplits) {
     std::vector<Patch> result;
@@ -336,11 +336,11 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
         throw std::invalid_argument("LOD wrap period does not fit the lattice");
     if (wrapX && detailFocus)
         detailFocus->x =
-            float(WorldWrap::deltaf(detailFocus->x, eye.x, periodX) + eye.x);
+            WorldWrap::deltaf(detailFocus->x, eye.x, periodX) + eye.x;
     if (wrapZ && detailFocus)
         detailFocus->z =
-            float(WorldWrap::deltaf(detailFocus->z, eye.z, periodZ) + eye.z);
-    const auto nearestDistance = [&](const Patch& p, const Vec3& ref) {
+            WorldWrap::deltaf(detailFocus->z, eye.z, periodZ) + eye.z;
+    const auto nearestDistance = [&](const Patch& p, const Vec3d& ref) {
         const double cx = p.x + p.size() * .5;
         const double cz = p.z + p.zExtent() * .5;
         const double px =
@@ -349,10 +349,10 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
             wrapZ ? ref.z + WorldWrap::deltaf(cz, ref.z, periodZ) : cz;
         const double dx =
             wrapX ? std::max(0.0, std::abs(px - ref.x) - p.size() * .5)
-                  : std::max({p.x - ref.x, 0.f, ref.x - p.x - p.size()});
+                  : std::max({p.x - ref.x, 0.0, ref.x - p.x - p.size()});
         const double dz =
             wrapZ ? std::max(0.0, std::abs(pz - ref.z) - p.zExtent() * .5)
-                  : std::max({p.z - ref.z, 0.f, ref.z - p.z - p.zExtent()});
+                  : std::max({p.z - ref.z, 0.0, ref.z - p.z - p.zExtent()});
         return float(std::hypot(dx, dz));
     };
     const auto visible = [&](const Patch& p) {
@@ -374,7 +374,7 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
             exactRadius + (wasSplit && exactRadius > 0 ? Cells : 0);
         const float projected =
             (error ? error(p) : 0.f) * viewportHeight * .8660254f /
-            std::hypot(range, std::max(0.f, eye.y - HeightProfile::PlainsTopY));
+            std::hypot(range, std::max(0.0, eye.y - HeightProfile::PlainsTopY));
         if (!coarse && p.spacing > 1 &&
             (exact || projected > (wasSplit ? pixelError * .8f : pixelError)))
             children(p, visit);
@@ -385,8 +385,8 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     const int x0Unbounded =
         int(std::floor((eye.x - viewDistance) / root)) * root;
     const int x0 = wrapX ? x0Unbounded : std::max(0, x0Unbounded);
-    const float x1 = wrapX ? eye.x + viewDistance
-                           : std::min(float(width), eye.x + viewDistance);
+    const double x1 = wrapX ? eye.x + viewDistance
+                            : std::min(double(width), eye.x + viewDistance);
     std::vector<std::pair<int, int>> zRoots;
     if (wrapZ) {
         const int count = std::max(1, (depth + root - 1) / root);
@@ -404,7 +404,7 @@ std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
     } else {
         const int z0 =
             std::max(0, int(std::floor((eye.z - viewDistance) / root)) * root);
-        for (int z = z0; z < std::min(float(depth), eye.z + viewDistance);
+        for (int z = z0; z < std::min(double(depth), eye.z + viewDistance);
              z += root)
             zRoots.push_back({z, std::min(root, depth - z)});
     }

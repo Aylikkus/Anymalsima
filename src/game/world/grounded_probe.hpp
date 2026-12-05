@@ -20,7 +20,7 @@ class GroundedProbe {
     static constexpr float Gravity = 20.f;
     static constexpr float TerminalSpeed = 25.f;
 
-    static std::optional<GroundedProbe> spawn(ChunkManager& chunks, Vec3 from);
+    static std::optional<GroundedProbe> spawn(ChunkManager& chunks, Vec3d from);
     ~GroundedProbe();
     GroundedProbe(const GroundedProbe&);
     GroundedProbe& operator=(const GroundedProbe&);
@@ -28,6 +28,9 @@ class GroundedProbe {
     GroundedProbe& operator=(GroundedProbe&&) noexcept;
 
     void update(ChunkManager& chunks, Vec2 velocity, float dt);
+    // Double-precision feet position for the camera: a float at x = 250000
+    // is quantized to 1.5 cm, which becomes visible camera stutter.
+    Vec3d feetD() const;
     Vec3 feet() const;
     bool grounded() const;
 

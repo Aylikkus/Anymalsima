@@ -14,14 +14,14 @@
 #include <unordered_set>
 #include <vector>
 
-#include "world/chunk/chunk_mesher.hpp"
-#include "world/lighting/light_shadow_math.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
 #include "render/ui_context.hpp"
-#include "world/structures/structure_voxels.hpp"
-#include "world/generation/surface_sampler.hpp"
+#include "world/chunk/chunk_mesher.hpp"
 #include "world/editing/terrain_edits.hpp"
+#include "world/generation/surface_sampler.hpp"
+#include "world/lighting/light_shadow_math.hpp"
+#include "world/structures/structure_voxels.hpp"
 
 // Voxel proxies for built structures at distance: one mesh per structure
 // slab (16x16x16) of every ColumnEdit in view. A structure is just its
@@ -50,7 +50,7 @@ class StructureLod {
 
     // A column's edit changed: it and its 4 side columns need new meshes.
     void edited(uint64_t column);
-    void update(Vec3 eye, const TileBox& fullDetail,
+    void update(Vec3d eye, const TileBox& fullDetail,
                 std::shared_ptr<const EditMap> snapshot,
                 std::span<const TileBox> casterDetail = {});
     // The generated structures in view (main thread; sources with an
@@ -80,11 +80,11 @@ class StructureLod {
     void draw(RenderTarget& target, const Frustum& frustum,
               const Camera& camera, const std::string* shader,
               const std::vector<ShaderProperty*>& uniforms, HiddenFn&& hidden) {
-        const float eyeX = camera.eye().x;
+        const double eyeX = camera.eyeD().x;
         forEachDrawn(hidden, [&](const Drawable& d) {
             // Drawn at the copy nearest the eye (X wraps).
-            const float x = drawTileX(d.x0, d.width, eyeX);
-            const float z = drawTileZ(d.z0, d.width, camera.eye().z);
+            const double x = drawTileX(d.x0, d.width, eyeX);
+            const double z = drawTileZ(d.z0, d.width, camera.eyeD().z);
             AABB bounds = d.bounds;
             bounds.minX += float(x - d.x0);
             bounds.maxX += float(x - d.x0);
@@ -110,8 +110,8 @@ class StructureLod {
                     const std::vector<ShaderProperty*>& uniforms, uint16_t view,
                     HiddenFn&& hidden) {
         forEachDrawn(hidden, [&](const Drawable& d) {
-            const double x = drawTileX(d.x0, d.width, float(light[0]));
-            const double z = drawTileZ(d.z0, d.width, float(light[2]));
+            const double x = drawTileX(d.x0, d.width, light[0]);
+            const double z = drawTileZ(d.z0, d.width, light[2]);
             const auto& b = d.bounds;
             const double shift = x - d.x0;
             const double shiftZ = z - d.z0;
@@ -125,7 +125,7 @@ class StructureLod {
                                          float(hx), float(hy), float(hz)}))
                 return;
             auto transform = LightShadowMath::translation(
-                x - light[0], d.y0 - light[1], d.z0 - light[2]);
+                x - light[0], d.y0 - light[1], z - light[2]);
             scale(transform, d.level);
             target.drawShadowCaster(d.mesh->get(), shader,
                                     std::vector(uniforms), false,
@@ -136,26 +136,26 @@ class StructureLod {
         return resident + voxelResident + retiredBytes;
     }
     // World X of chunk column cx at its copy nearest refX.
-    float drawX(unsigned cx, float refX) const {
+    double drawX(unsigned cx, double refX) const {
         return drawTileX(double(cx) * Chunk::SIZE_X, Chunk::SIZE_X, refX);
     }
-    float drawZ(unsigned cz, float refZ) const {
+    double drawZ(unsigned cz, double refZ) const {
         return drawTileZ(double(cz) * Chunk::SIZE_Z, Chunk::SIZE_Z, refZ);
     }
     // World X/Z of a slab starting at a tile, `span` tiles wide, at its copy
     // nearest the reference.
-    float drawTileX(double x, double span, float refX) const {
+    double drawTileX(double x, double span, double refX) const {
         const int period = world.wrap().tiles;
-        if (period <= 0) return float(x);
+        if (period <= 0) return x;
         // A whole number of periods, so neighbouring slabs stay aligned.
         const double image = world.wrap().imageX(x + span / 2, refX) - span / 2;
-        return float(x + std::round((image - x) / period) * period);
+        return x + std::round((image - x) / period) * period;
     }
-    float drawTileZ(double z, double span, float refZ) const {
+    double drawTileZ(double z, double span, double refZ) const {
         const int period = world.wrap().depth;
-        if (period <= 0) return float(z);
+        if (period <= 0) return z;
         const double image = world.wrap().imageZ(z + span / 2, refZ) - span / 2;
-        return float(z + std::round((image - z) / period) * period);
+        return z + std::round((image - z) / period) * period;
     }
     // Proxy keys of coarse structure voxels (see the class comment).
     static constexpr int MaxLevel = structure_voxels::MaxLevel;
@@ -194,21 +194,21 @@ class StructureLod {
     // Debug: structure voxel slabs within `radius` of the eye that show
     // nothing this frame (no drawn proxy, no drawn chunk): visible holes.
     template <typename Hidden>
-    size_t gaps(Vec3 eye, float radius, Hidden&& hidden) const {
+    size_t gaps(Vec3d eye, float radius, Hidden&& hidden) const {
         if (!voxels) return 0;
         size_t out = 0;
         for (const auto& [coord, slab] : *voxels) {
             if (slab.enclosed) continue;
             const int level = levelOf(coord);
             const auto base = baseOf(coord);
-            const float span = float(spanOf(level));
-            const float x0 = drawTileX(base.x * span, span, eye.x);
-            const float y0 = base.y * span;
-            const float z0 = drawTileZ(base.z * span, span, eye.z);
-            const float dx = std::max({x0 - eye.x, 0.f, eye.x - x0 - span});
-            const float dy = std::max({y0 - eye.y, 0.f, eye.y - y0 - span});
-            const float dz = std::max({z0 - eye.z, 0.f, eye.z - z0 - span});
-            if (dx * dx + dy * dy + dz * dz > radius * radius) continue;
+            const double span = spanOf(level);
+            const double x0 = drawTileX(base.x * span, span, eye.x);
+            const double y0 = base.y * span;
+            const double z0 = drawTileZ(base.z * span, span, eye.z);
+            const double dx = std::max({x0 - eye.x, 0.0, eye.x - x0 - span});
+            const double dy = std::max({y0 - eye.y, 0.0, eye.y - y0 - span});
+            const double dz = std::max({z0 - eye.z, 0.0, eye.z - z0 - span});
+            if (dx * dx + dy * dy + dz * dz > double(radius) * radius) continue;
             if (level == 0 && hidden(coord)) continue;
             // Drawn, or still covered by the retired proxy it replaces.
             if (shadowedByRetired(coord)) continue;
@@ -407,14 +407,14 @@ class StructureLod {
 
     // Plans every structure's slabs for the eye (only after it moved, or
     // a source changed) and lists the slabs to rasterize.
-    void planStructures(Vec3 eye, const TileBox& fullDetail);
+    void planStructures(Vec3d eye, const TileBox& fullDetail);
     void collect();
     void collectStructures();
     void requestStructures();
     // Rebuilds the merged voxel map and marks the proxies of `changed`
     // slabs (and their neighbours, whose border faces they hide) stale.
     void mergeVoxels(const std::vector<ChunkCoord>& changed);
-    void choose(Vec3 eye);
+    void choose(Vec3d eye);
     void request();
 
     const World& world;

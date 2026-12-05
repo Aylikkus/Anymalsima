@@ -4,6 +4,7 @@
 #include <map>
 #include <set>
 
+#include "render/renderer_api.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/chunk/chunk_manager.hpp"
@@ -209,8 +210,8 @@ TEST(lod_cliff_cap_has_underside) {
                                 std::min({a.z, b.z, d.z}) == z &&
                                 std::max({a.z, b.z, d.z}) == z + step;
             if (inside) {
-                floor |= a.ny > .9f && a.y == c.floorY + 1 &&
-                         a.layer == topsoil;
+                floor |=
+                    a.ny > .9f && a.y == c.floorY + 1 && a.layer == topsoil;
                 underside |= a.ny < -.9f && a.y == c.roofUnderY;
                 top |= a.ny > .9f && a.y == c.surfaceY + 1;
             }
@@ -1477,4 +1478,23 @@ TEST(lod_edits_lower_ground) {
     };
     CHECK(average(lowered) < average(plain) - 15);
     EQUAL(lowered.structureTop(300, 300), -1, "no structure");
+}
+
+TEST(lod_camera_keeps_precision_at_far_world_corner) {
+    // At x = 250000 a float has a spacing of 1/64 tile (1.56 cm). The camera
+    // must keep double precision so patch-local transforms change smoothly
+    // with a millimetre of movement instead of snapping once per float step.
+    Camera camera;
+    camera.position = {250000.0, 400.0, 250000.0};
+    camera.distance = 0;
+    camera.pitch = 0;
+    const auto before = relativeTransform(camera, 250000.25, 0, 250000.25);
+    camera.position.x += 0.001;
+    camera.position.z += 0.001;
+    const auto after = relativeTransform(camera, 250000.25, 0, 250000.25);
+    CHECK(std::abs((after[12] - before[12]) + 0.001f) < 1e-5f);
+    CHECK(std::abs((after[14] - before[14]) + 0.001f) < 1e-5f);
+    // A float eye would round both positions to the same 1/64-tile value.
+    CHECK(after[12] != before[12]);
+    CHECK(after[14] != before[14]);
 }

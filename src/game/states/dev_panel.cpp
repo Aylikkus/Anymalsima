@@ -870,7 +870,7 @@ void DevPanel::buildTime() {
         "Large jumps are budgeted across frames by the weather catch-up path.");
 
     ImGui::SeparatorText("Environment");
-    const auto weather = owner.weatherAt(owner.camera.position);
+    const auto weather = owner.weatherAt(owner.camera.position.toVec3());
     ImGui::Text("Weather: %s, cloud %.0f%%, precipitation %.1f mm/h",
                 world_weather::conditionName(weather.condition),
                 weather.cloudCover * 100.f, weather.precipitationRate);

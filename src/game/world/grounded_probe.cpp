@@ -13,7 +13,7 @@ struct GroundedProbe::Impl {
     std::unique_ptr<physics::World::Character> character;
     std::unique_ptr<VoxelCollision> colliders;
     ChunkManager* chunks = nullptr;
-    Vec3 position;
+    Vec3d position;
     double accumulator = 0;
 };
 
@@ -53,7 +53,7 @@ GroundedProbe& GroundedProbe::operator=(const GroundedProbe& other) {
     if (!other.impl || !other.impl->character || !other.impl->chunks)
         return *this;
     impl->chunks = other.impl->chunks;
-    impl->position = other.feet();
+    impl->position = other.feetD();
     const auto feet = other.impl->character->feet();
     impl->world = std::make_unique<physics::World>();
     impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
@@ -69,45 +69,45 @@ GroundedProbe::GroundedProbe(GroundedProbe&&) noexcept = default;
 GroundedProbe& GroundedProbe::operator=(GroundedProbe&&) noexcept = default;
 
 std::optional<GroundedProbe> GroundedProbe::spawn(ChunkManager& chunks,
-                                                  Vec3 from) {
+                                                  Vec3d from) {
     GroundedProbe probe;
     probe.impl->chunks = &chunks;
     probe.impl->world = std::make_unique<physics::World>();
     probe.impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
     probe.impl->colliders = std::make_unique<VoxelCollision>(chunks);
-    probe.impl->colliders->refresh(
-        *probe.impl->world, {double(from.x), double(from.y), double(from.z)},
-        4);
+    probe.impl->colliders->refresh(*probe.impl->world, {from.x, from.y, from.z},
+                                   4);
 
     const auto shape = boxShape();
     const physics::Pose start{
-        {double(from.x), double(from.y) + GroundedProbe::Height * .5,
-         double(from.z)},
-        {}};
+        {from.x, from.y + GroundedProbe::Height * .5, from.z}, {}};
     const auto hit =
         probe.impl->world->castShape(shape, start, {0, -1, 0}, 128);
     if (!hit || !hit->hit) return std::nullopt;
     const double floor = hit->point.y;
     const double x = from.x;
     const double z = from.z;
-    probe.impl->position = {float(x), float(floor), float(z)};
+    probe.impl->position = {x, floor, z};
     probe.impl->character =
         probe.impl->world->createCharacter(characterSettings(), {x, floor, z});
     // Settle the feet onto the exact support and build contacts.
     probe.impl->world->updateCharacter(*probe.impl->character, {}, 1.0 / 60.0,
                                        GroundedProbe::Gravity,
                                        GroundedProbe::TerminalSpeed);
-    probe.impl->position = probe.feet();
+    probe.impl->position = probe.feetD();
     return probe;
 }
 
-Vec3 GroundedProbe::feet() const {
-    if (!impl->character) return impl->position;
+Vec3d GroundedProbe::feetD() const {
+    if (!impl->character)
+        return {double(impl->position.x), double(impl->position.y),
+                double(impl->position.z)};
     const auto value = impl->character->feet();
     const auto wrap = impl->chunks->wrap();
-    return {float(wrap.wrapX(value.x)), float(value.y),
-            float(wrap.wrapZ(value.z))};
+    return {wrap.wrapX(value.x), value.y, wrap.wrapZ(value.z)};
 }
+
+Vec3 GroundedProbe::feet() const { return feetD().toVec3(); }
 
 bool GroundedProbe::grounded() const {
     return impl->character && impl->character->supported();
@@ -144,5 +144,5 @@ void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
                                      Gravity, TerminalSpeed);
         impl->accumulator -= step;
     }
-    impl->position = this->feet();
+    impl->position = this->feetD();
 }

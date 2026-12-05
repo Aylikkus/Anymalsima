@@ -840,7 +840,8 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_mesh_height_matches_triangles lod_cliff_cap_has_underside
              lod_natural_shape_geometry
              lod_shape_cube_gap_closed
-             lod_detail_coarse_joins)
+             lod_detail_coarse_joins
+             lod_camera_keeps_precision_at_far_world_corner)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;lod" TIMEOUT 30)

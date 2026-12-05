@@ -99,10 +99,10 @@ using ErrorFn = std::function<float(const Patch&)>;
 // periodZ > 0 additionally wraps Z; an unaligned final root is clipped to
 // the real depth instead of requiring wrapsExactly.
 // Previously split patches keep their detail through a small exit band.
-std::vector<Patch> select(int width, int depth, Vec3 eye, float viewportHeight,
+std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
                           const ErrorFn& error, bool coarse = false,
                           float pixelError = 2, float exactRadius = 128,
-                          std::optional<Vec3> detailFocus = std::nullopt,
+                          std::optional<Vec3d> detailFocus = std::nullopt,
                           float viewDistance = ViewDistance, int periodX = 0,
                           int periodZ = 0,
                           const std::set<Patch>* previousSplits = nullptr);
