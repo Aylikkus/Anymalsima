@@ -220,8 +220,8 @@ Major areas currently implemented include rendering, procedural world generation
 
 ## AI Disclosure
 
-* **Art, Music & Idea:** All visual assets, sprites, sound effects, music in this project are created without generative AI. 
-* **Visuals, shaders and procedural art:** Altough assets wasn't created with the use of generative AI, game's visual appearance are still mostly implemented by AI. For example some textures were created by AI writing procedural Python scripts to "draw" an image, with minimal corrections from my side. Shaders were also written by AI. Altough it required a lot of iterations and manual testing to achieve look that satisifes me. I plan to redraw manually all art that was created procedurally by AI in the future. Music is the only thing that is going to be made entirely by me (with the use of Bitwig DAW).
+* **Art, Music & Idea:** All visual assets, sprites, sound effects, music in this project are created without diffusion models or image-generation AI. 
+* **Visuals, shaders and procedural art:** Altough assets wasn't created with the use of classic generative AI, game's visual appearance are still mostly implemented by AI. For example some textures were created by AI writing procedural Python scripts to "draw" an image, with minimal corrections from my side. Shaders were also written by AI. Altough it required a lot of iterations and manual testing to achieve look that satisifes me. I plan to redraw manually all art that was created procedurally by AI in the future. Music is the only thing that is going to be made entirely by me (with the use of Bitwig DAW).
 * **Code & Development:** The codebase is actively developed using AI coding agents (such as Claude Code, Codex and Opencode) under strict human direction, architecture, review, and manual editing. Every feature, system design, and final commit is reviewed and tested.
 
 ## License
