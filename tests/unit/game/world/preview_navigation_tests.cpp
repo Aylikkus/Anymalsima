@@ -137,12 +137,16 @@ TEST(preview_navigation_drag_pans_only_regional) {
     checkClose(nav.regionalCenterZ(), centerZ - 30.0 / scale, "panned centre z",
                __FILE__, __LINE__);
 
-    // Wheel motion leaves every scale fixed.
+    // The wheel zooms the regional view around its pointer.
+    const double beforeZoom = nav.regionalZoom();
     const PreviewTransform beforeRegional = nav.regionTransform();
-    CHECK(nav.wheel(centre.x, centre.y));
+    CHECK(nav.wheel(centre.x, centre.y, -1.0));
+    checkClose(nav.regionalZoom(),
+               beforeZoom - PreviewNavigation::RegionalZoomStep,
+               "regional wheel zoom", __FILE__, __LINE__);
     checkClose(nav.regionTransform().pixelsPerUnit(),
-               beforeRegional.pixelsPerUnit(), "regional wheel scale", __FILE__,
-               __LINE__);
+               beforeRegional.pixelsPerUnit() * nav.regionalZoom() / beforeZoom,
+               "regional wheel scale", __FILE__, __LINE__);
 
     // A click opens the site; a drag there neither moves it nor places a pin.
     CHECK(click(nav, centre.x, centre.y) == PreviewAction::EnteredSite);
@@ -160,17 +164,89 @@ TEST(preview_navigation_drag_pans_only_regional) {
                __LINE__);
     CHECK(!nav.hasPin());
     checkClose(nav.tileTransform().pixelsPerUnit(), siteScale,
-               "site wheel/drag scale", __FILE__, __LINE__);
+               "site drag scale", __FILE__, __LINE__);
+    CHECK(nav.wheel(siteCentre.x, siteCentre.y, -1.0));
+    checkClose(nav.tileTransform().pixelsPerUnit(), siteScale,
+               "site wheel scale", __FILE__, __LINE__);
 
     // The world overview scale is also immutable to the wheel.
     CHECK(nav.back());
     CHECK(nav.back());
     CHECK(nav.view() == PreviewView::World);
     const PreviewTransform beforeWorld = nav.regionTransform();
-    CHECK(nav.wheel(panelCentre(nav).x, panelCentre(nav).y));
+    CHECK(nav.wheel(panelCentre(nav).x, panelCentre(nav).y, -1.0));
     checkClose(nav.regionTransform().pixelsPerUnit(),
                beforeWorld.pixelsPerUnit(), "world wheel scale", __FILE__,
                __LINE__);
+}
+
+TEST(preview_navigation_regional_wheel_zooms_about_the_pointer) {
+    PreviewNavigation nav;
+    resize(nav);
+    const Vec2 centre = panelCentre(nav);
+    CHECK(click(nav, centre.x, centre.y) == PreviewAction::EnteredRegional);
+
+    // Entering the regional map starts at the closest scale.
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalStartZoom,
+               "regional start zoom", __FILE__, __LINE__);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMaxZoom,
+               "regional max zoom", __FILE__, __LINE__);
+    checkClose(nav.regionTransform().pixelsPerUnit(),
+               PreviewNavigation::RegionalPixelsPerRegion *
+                   PreviewNavigation::RegionalMaxZoom,
+               "regional start scale", __FILE__, __LINE__);
+
+    // One wheel step zooms out and keeps the map point under the pointer.
+    const Vec2 pointer{centre.x + 137.0f, centre.y - 71.0f};
+    const PreviewTransform before = nav.regionTransform();
+    const auto unit = before.unitAt(pointer.x, pointer.y);
+    CHECK(unit.has_value());
+    PreviewAction action = PreviewAction::None;
+    CHECK(nav.wheel(pointer.x, pointer.y, -1.0, &action));
+    CHECK(action == PreviewAction::Zoomed);
+    checkClose(nav.regionalZoom(),
+               PreviewNavigation::RegionalMaxZoom -
+                   PreviewNavigation::RegionalZoomStep,
+               "one wheel step", __FILE__, __LINE__);
+    const auto anchored = nav.regionTransform().unitAt(pointer.x, pointer.y);
+    CHECK(anchored.has_value());
+    EQUAL(anchored->x, unit->x, "zoom keeps column x under pointer");
+    EQUAL(anchored->y, unit->y, "zoom keeps column z under pointer");
+
+    // The range is one to four; the clamp stops at either end.
+    CHECK(nav.wheel(pointer.x, pointer.y, -100.0, &action));
+    CHECK(action == PreviewAction::Zoomed);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMinZoom,
+               "zoomed out to base", __FILE__, __LINE__);
+    CHECK(nav.wheel(pointer.x, pointer.y, -1.0, &action));
+    CHECK(action == PreviewAction::None);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMinZoom,
+               "base zoom holds", __FILE__, __LINE__);
+    CHECK(nav.wheel(pointer.x, pointer.y, 100.0, &action));
+    CHECK(action == PreviewAction::Zoomed);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMaxZoom,
+               "zoomed in to max", __FILE__, __LINE__);
+    CHECK(nav.wheel(pointer.x, pointer.y, 1.0, &action));
+    CHECK(action == PreviewAction::None);
+    checkClose(nav.regionalZoom(), PreviewNavigation::RegionalMaxZoom,
+               "max zoom holds", __FILE__, __LINE__);
+
+    // Returning from the site restores the zoom the regional view had.
+    CHECK(nav.wheel(pointer.x, pointer.y, -20.0, &action));
+    checkClose(nav.regionalZoom(), 2.0, "site return zoom", __FILE__, __LINE__);
+    CHECK(click(nav, centre.x, centre.y) == PreviewAction::EnteredSite);
+    CHECK(nav.back());
+    CHECK(nav.view() == PreviewView::Regional);
+    checkClose(nav.regionalZoom(), 2.0, "site return restores zoom", __FILE__,
+               __LINE__);
+
+    // The world overview keeps its fixed scale.
+    CHECK(nav.back());
+    CHECK(nav.view() == PreviewView::World);
+    const double worldScale = nav.regionTransform().pixelsPerUnit();
+    CHECK(nav.wheel(centre.x, centre.y, -1.0));
+    checkClose(nav.regionTransform().pixelsPerUnit(), worldScale,
+               "world wheel scale", __FILE__, __LINE__);
 }
 
 TEST(preview_navigation_scales_the_drag_threshold) {

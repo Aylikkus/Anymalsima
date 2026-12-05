@@ -324,7 +324,8 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
             updateHover(e.x, e.y);
             break;
         case InputEvent::MouseWheel:
-            consumed = navigation.wheel(float(e.x), float(e.y), &action);
+            consumed = navigation.wheel(float(e.x), float(e.y), double(e.delta),
+                                        &action);
             break;
         default:
             break;
@@ -347,6 +348,8 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
                 runTrace->mark("site drill-down accepted");
             } else if (action == PreviewAction::Panned) {
                 runTrace->mark("regional pan input");
+            } else if (action == PreviewAction::Zoomed) {
+                runTrace->mark("regional zoom");
             }
         }
         updateHover(e.x, e.y);
@@ -508,6 +511,7 @@ void WorldPreview::ensureRegional(const UIContext& context) {
                                 navigation.regionalCenterZ(),
                                 int(std::lround(map.width)),
                                 int(std::lround(map.height)), context.scale()};
+    view.zoom = navigation.regionalZoom();
     if (regionalPointer) {
         const auto focus = navigation.regionTransform().unitAt(
             float(regionalPointer->x), float(regionalPointer->y));
@@ -543,10 +547,11 @@ void WorldPreview::ensureRegionalBase(const UIContext& context) {
 
     // The streamer plans in physical pixels. Match the detailed viewport's
     // geographic coverage while keeping the backdrop at eight texels/region.
+    // Zoom narrows that coverage but does not raise the backdrop resolution.
     const Rect map = navigation.mapRect();
     const double ratio =
-        pixelsPerRegion /
-        (PreviewNavigation::RegionalPixelsPerRegion * double(context.scale()));
+        pixelsPerRegion / (PreviewNavigation::RegionalPixelsPerRegion *
+                           navigation.regionalZoom() * double(context.scale()));
     regionalBackdrop.requestView({navigation.regionalCenterX(),
                                   navigation.regionalCenterZ(),
                                   int(std::ceil(map.width * ratio)),

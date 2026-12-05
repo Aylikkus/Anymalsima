@@ -218,10 +218,12 @@ bool Streamer::requestView(const View& view) {
 
     const double viewScale =
         double(config_.logicalPixelsPerRegion) * std::max(view.uiScale, 0.01f);
+    const double zoom = std::max(view.zoom, 0.01);
     const int scale = std::max(1, int(std::lround(viewScale)));
     std::lock_guard lock(mutex_);
     if (source_.regionsX <= 0 || source_.regionsZ <= 0) return false;
     const bool sameViewport = hasView_ && view.uiScale == lastView_.uiScale &&
+                              view.zoom == lastView_.zoom &&
                               view.viewportWidth == lastView_.viewportWidth &&
                               view.viewportHeight == lastView_.viewportHeight &&
                               view.centerRegionX == lastView_.centerRegionX &&
@@ -239,8 +241,11 @@ bool Streamer::requestView(const View& view) {
     if (!sameViewport) failed_.clear();
 
     const int rpt = config_.regionsPerTile;
-    const double halfW = view.viewportWidth / (2 * viewScale);
-    const double halfH = view.viewportHeight / (2 * viewScale);
+    // Tiles keep the base raster scale. Zoom only narrows the coverage that
+    // has to be visible, so cached pixels are reused at every zoom level.
+    const double coverageScale = viewScale * zoom;
+    const double halfW = view.viewportWidth / (2 * coverageScale);
+    const double halfH = view.viewportHeight / (2 * coverageScale);
     const double left = view.centerRegionX - halfW;
     const double right = view.centerRegionX + halfW;
     const double top = view.centerRegionZ - halfH;

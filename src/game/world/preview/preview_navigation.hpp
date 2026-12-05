@@ -26,6 +26,7 @@ enum class PreviewAction {
     ReturnedToWorld,
     ReturnedToRegional,
     Panned,
+    Zoomed,
 };
 
 // Pointer-driven navigation for WorldPreview. This class has no UI, renderer
@@ -45,6 +46,13 @@ class PreviewNavigation {
     // Starting values from the design. Step 6 tunes the regional scale and
     // step 7 the site footprint against captures.
     static constexpr double RegionalPixelsPerRegion = 24.0;
+    // The regional view starts at the closest scale and zooms out to the
+    // tuned base resolution. The wheel moves in fixed steps; this value is
+    // expected to be tuned from in-game feel.
+    static constexpr double RegionalMinZoom = 2.0;
+    static constexpr double RegionalMaxZoom = 4.0;
+    static constexpr double RegionalStartZoom = RegionalMinZoom;
+    static constexpr double RegionalZoomStep = 0.1;
     static constexpr int SiteFootprintRegions = 4;
     static constexpr int SiteFootprintTiles =
         SiteFootprintRegions * WorldWrap::RegionSize;
@@ -67,6 +75,7 @@ class PreviewNavigation {
         siteCenterTileX_ = regionalCenterX_ * double(WorldWrap::RegionSize);
         siteCenterTileZ_ = regionalCenterZ_ * double(WorldWrap::RegionSize);
         siteFootprintTiles_ = SiteFootprintTiles;
+        regionalZoom_ = RegionalStartZoom;
         hasPin_ = false;
         pinTile_ = {};
         hoverTileValid_ = false;
@@ -100,6 +109,10 @@ class PreviewNavigation {
     Rect viewport() const { return area_; }
     double regionalCenterX() const { return regionalCenterX_; }
     double regionalCenterZ() const { return regionalCenterZ_; }
+    // Multiplier on the base regional scale, in [RegionalMinZoom,
+    // RegionalMaxZoom]. The regional centre stays a region coordinate, so
+    // zooming anchors the map point under the pointer.
+    double regionalZoom() const { return regionalZoom_; }
     double siteCenterTileX() const { return siteCenterTileX_; }
     double siteCenterTileZ() const { return siteCenterTileZ_; }
     // The footprint side chosen when this site visit opened. It is four
@@ -135,7 +148,7 @@ class PreviewNavigation {
             case PreviewView::Regional:
                 return PreviewTransform::centered(
                     area_, regionalCenterX_, regionalCenterZ_,
-                    RegionalPixelsPerRegion * double(uiScale_),
+                    RegionalPixelsPerRegion * regionalZoom_ * double(uiScale_),
                     double(regionsX_), double(regionsZ_));
             case PreviewView::Site:
                 return PreviewTransform::centered(
@@ -304,6 +317,7 @@ class PreviewNavigation {
                 if (continuousUnitAt(regionTransform(), x, y, unitX, unitZ)) {
                     regionalCenterX_ = unitX;
                     regionalCenterZ_ = unitZ;
+                    regionalZoom_ = RegionalStartZoom;
                     clampRegionalCenter();
                     view_ = PreviewView::Regional;
                     hasPin_ = false;
@@ -316,11 +330,43 @@ class PreviewNavigation {
         return true;
     }
 
-    // Wheel input never changes any of the three scales.
-    bool wheel(float x, float y, PreviewAction* action = nullptr) {
+    // The wheel zooms the regional view in fixed steps around the pointer.
+    // The world and site views keep their fixed scales. A zero delta only
+    // tests the hit area, which keeps callers that do not pass wheel motion
+    // working.
+    bool wheel(float x, float y, double delta = 0.0,
+               PreviewAction* action = nullptr) {
         setAction(action, PreviewAction::None);
         if (!interactive_) return false;
-        return hitTransform().contains(x, y);
+        if (!hitTransform().contains(x, y)) return false;
+        if (view_ != PreviewView::Regional || delta == 0.0) return true;
+
+        const auto snapped = [](double zoom) {
+            const double steps =
+                std::round((zoom - RegionalMinZoom) / RegionalZoomStep);
+            return std::clamp(RegionalMinZoom + steps * RegionalZoomStep,
+                              RegionalMinZoom, RegionalMaxZoom);
+        };
+        const double next = snapped(regionalZoom_ + delta * RegionalZoomStep);
+        if (next == regionalZoom_) return true;
+
+        const double panelCenterX = double(area_.x) + double(area_.width) * 0.5;
+        const double panelCenterZ =
+            double(area_.y) + double(area_.height) * 0.5;
+        const double oldScale =
+            RegionalPixelsPerRegion * regionalZoom_ * double(uiScale_);
+        const double newScale =
+            RegionalPixelsPerRegion * next * double(uiScale_);
+        // Keep the region under the pointer fixed while the scale changes.
+        regionalCenterX_ +=
+            (double(x) - panelCenterX) * (1.0 / oldScale - 1.0 / newScale);
+        regionalCenterZ_ +=
+            (double(y) - panelCenterZ) * (1.0 / oldScale - 1.0 / newScale);
+        regionalZoom_ = next;
+        clampRegionalCenter();
+        ++revision_;
+        setAction(action, PreviewAction::Zoomed);
+        return true;
     }
 
     // The Back action has the same destination as a right click.
@@ -475,6 +521,7 @@ class PreviewNavigation {
     PreviewView view_ = PreviewView::World;
     double regionalCenterX_ = 0.0;
     double regionalCenterZ_ = 0.0;
+    double regionalZoom_ = RegionalStartZoom;
     double siteCenterTileX_ = 0.0;
     double siteCenterTileZ_ = 0.0;
     int siteFootprintTiles_ = SiteFootprintTiles;

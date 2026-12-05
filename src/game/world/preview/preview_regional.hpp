@@ -16,9 +16,11 @@
 
 // Streamed CPU tiles for the regional map.
 //
-// The regional view keeps one logical scale (24 pixels per region by default)
-// and draws square world units, so wide and tall panels resolve the same area
-// per pixel. The visible area is cut into canonical tiles: each tile owns
+// The streamer keeps one logical raster scale (24 pixels per region by
+// default) and draws square world units, so wide and tall panels resolve the
+// same area per pixel. Callers may magnify the resulting images through their
+// own projection; the visible coverage shrinks but the cached tiles are
+// reused. The visible area is cut into canonical tiles: each tile owns
 // immutable images on the same world-aligned sample grid as its neighbours. A
 // tile is cached by generation, its canonical tile coordinates and its pixel
 // scale, so panning across a seam or returning after a full period reuses the
@@ -117,6 +119,10 @@ struct View {
     float uiScale = 1.0f;
     std::optional<double> focusRegionX;
     std::optional<double> focusRegionZ;
+    // Magnifies the visible region coverage without changing the cached tile
+    // scale. Existing pixels are reused across zoom levels; the owner draws
+    // them through its own projection.
+    double zoom = 1.0;
 };
 
 struct Plan {

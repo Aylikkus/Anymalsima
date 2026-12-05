@@ -170,7 +170,8 @@ feeds it pointer events and draws its resulting transforms.
 
 - **World** is fitted with `PreviewTransform::fitWorld` and a UI-scaled margin,
   so it can no longer scroll or zoom. **Regional** is centred on an unwrapped
-  region coordinate at 24 logical pixels per region. **Site** holds a fixed
+  region coordinate at 24 logical pixels per region; the later refinement pass
+  adds a cursor-anchored 4× to 1× zoom on that base scale. **Site** holds a fixed
   4 × 4-region footprint centred on an unwrapped terrain tile and owns the one
   canonical pin. Mesh drawing and regional hover use region columns; the site
   pin and hover use terrain tiles. The closer views still draw the existing
@@ -179,8 +180,8 @@ feeds it pointer events and draws its resulting transforms.
   `4 × uiScale` pixels of the press advances exactly one view (World → Regional
   → Site) and is consumed; a new press is required for the next step. Crossing
   the threshold pans only the regional view, cancels a world/site click, and
-  ends a drag without drilling down. Wheel input is consumed inside the map but
-  changes no scale.
+  ends a drag without drilling down. Wheel input is consumed inside the map;
+  it zooms the regional view and leaves the world and site scales fixed.
 - Right click in the site clears the pin and restores the regional centre the
   player was examining; right click again returns to the fixed world frame. The
   side-panel **BACK** button follows the same path. Entering site always opens
@@ -201,7 +202,7 @@ feeds it pointer events and draws its resulting transforms.
 | Case | Coverage |
 | --- | --- |
 | `game.world.preview_navigation_click_advances_one_view_per_gesture` | One click advances one view; the completing release is consumed; site pin placement and replacement |
-| `game.world.preview_navigation_drag_pans_only_regional` | World/site drags cancel drill-down; regional drag pans and ends without entering a site; wheel leaves all three scales fixed |
+| `game.world.preview_navigation_drag_pans_only_regional` | World/site drags cancel drill-down; regional drag pans and ends without entering a site; the wheel zooms the regional view and leaves the world/site scales fixed |
 | `game.world.preview_navigation_scales_the_drag_threshold` | The drag threshold follows UI scale (6 px is a click at 2×, 12 px pans) |
 | `game.world.preview_navigation_right_click_and_back_restore` | Right-click twice restores site → regional → world; Back keeps the regional centre and clears the pin |
 | `game.world.preview_navigation_pin_and_hover_wrap_at_the_seam` | Regional near the seam, wrapped hover and a negative tile pin canonicalise through `WorldWrap` |
@@ -219,7 +220,7 @@ being examined.
 
 - In `CreateWorldState`, reserve layout space for the settings, contextual information and actions. Put `WorldPreview` in the remaining rectangle and center the frame there. Switch off the current root grid highlight. Keep region information available in the side panel and update it from the hovered location. Use localized strings.
 - Model the three views explicitly. Keep the regional center when opening a site. Clear the site pin when leaving that neighborhood. A new generation resets the entire selection. Enable Choose only for a pin belonging to the current finished world. While world entry is running, consume repeat confirmations.
-- Use a click-release gesture for drill-down, with a small UI-scaled drag threshold. Crossing it pans only in the regional view. Consume the release that completes a transition so one click advances exactly one view. Wheel motion leaves all three scales fixed. Clip drawing and hit-testing to the map area.
+- Use a click-release gesture for drill-down, with a small UI-scaled drag threshold. Crossing it pans only in the regional view. Consume the release that completes a transition so one click advances exactly one view. Wheel motion leaves the world and site scales fixed; the refinement pass adds regional zoom. Clip drawing and hit-testing to the map area.
 
 **Verify.** Drive the transition logic with synthetic pointer events. Exercise click, drag/release, right-click twice, clicks on settings, pin replacement, resize and regeneration. In the actual menu check that controls and map never compete for the same click and that Back restores the location the player was examining.
 

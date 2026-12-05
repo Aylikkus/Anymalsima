@@ -449,6 +449,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_transform_regional_center_stays_unwrapped
              preview_navigation_click_advances_one_view_per_gesture
              preview_navigation_drag_pans_only_regional
+             preview_navigation_regional_wheel_zooms_about_the_pointer
              preview_navigation_scales_the_drag_threshold
              preview_navigation_right_click_and_back_restore
              preview_navigation_pin_and_hover_wrap_at_the_seam
@@ -494,6 +495,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_landmark_footprints_show_wood_not_leaves_and_seam_copies
              preview_wetlands_and_ice_draw_readable_marks
              preview_regional_tiles_cover_the_view_across_both_seams
+             preview_regional_zoom_narrows_coverage_without_rebuilding_tiles
              preview_regional_partial_tiles_cover_repeated_world_seams
              preview_regional_workers_claim_distinct_visible_tiles
              preview_regional_backdrop_gutters_match_at_wrapped_seam

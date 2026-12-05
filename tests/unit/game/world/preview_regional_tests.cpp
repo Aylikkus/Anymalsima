@@ -212,6 +212,42 @@ TEST(preview_regional_tiles_cover_the_view_across_both_seams) {
     }
 }
 
+TEST(preview_regional_zoom_narrows_coverage_without_rebuilding_tiles) {
+    Streamer streamer;
+    configure(streamer, 8, 24);
+    auto fixture = makeFixture(32, 32);
+    streamer.setBuilder(builderFor(fixture));
+    streamer.setSource({32, 32, WorldWrap::fromRegions(32, 32), 7});
+
+    View view{4.0, 4.0, 768, 768, 1.0f};
+    view.zoom = 4.0;
+    CHECK(streamer.requestView(view));
+    const auto& tight = streamer.plan();
+    EQUAL(tight.scale, 24, "zoom keeps the base tile scale");
+    // At four times the base scale the panel covers eight regions each way.
+    CHECK(planCovers(tight, 0.5, 7.5, 0.5, 7.5));
+    CHECK(!planCovers(tight, -12.5, 19.5, -12.5, 19.5));
+    for (const auto& placement : tight.visible)
+        EQUAL(placement.id.scale, 24, "zoomed tile id scale");
+    const size_t tightTiles = tight.visible.size();
+
+    // Build the tight view, then zoom out. The same canonical tiles stay
+    // cached and the plan grows to cover the base-resolution view.
+    CHECK(streamer.pump(32) > 0);
+    const TileId cached = streamer.plan().visible.front().id;
+    CHECK(streamer.hasTile(cached));
+
+    view.zoom = 1.0;
+    CHECK(streamer.requestView(view));
+    const auto& wide = streamer.plan();
+    EQUAL(wide.scale, 24, "zoom out keeps the base tile scale");
+    CHECK(wide.visible.size() > tightTiles);
+    CHECK(planCovers(wide, -11.5, 19.5, -11.5, 19.5));
+    CHECK(streamer.hasTile(cached));
+    for (const auto& placement : wide.visible)
+        EQUAL(placement.id.scale, 24, "base tile id scale");
+}
+
 TEST(preview_regional_cache_reuses_by_source_scale_and_bounds_bytes) {
     Streamer streamer;
     // 32 x 32 images: 4 KiB RGBA plus two 1 KiB masks. Four such tiles fit in

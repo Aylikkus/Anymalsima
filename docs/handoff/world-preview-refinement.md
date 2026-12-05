@@ -1,6 +1,6 @@
 # World preview refinement and large-world generation
 
-The three-view workflow from the [first preview handoff](world-preview.md) is in use. This follow-up covers the cost of creating the world, the geography of its rivers, and how each view draws the terrain. Keep the player's current pan speed, field of view, wrapped navigation, Back behavior and unrestricted exact-tile start.
+The three-view workflow from the [first preview handoff](world-preview.md) is in use. This follow-up covers the cost of creating the world, the geography of its rivers, and how each view draws the terrain. Keep the player's current pan speed, wrapped navigation, Back behavior and unrestricted exact-tile start. The regional view now starts at its closest zoom and can be wheeled out to the tuned base field of view.
 
 ## Acceptance targets
 
@@ -1422,3 +1422,22 @@ spirit as the start-site view:
 `game.world.preview_regional_publishes_progressive_detail_levels` covers the
 three pass sizes, probe counts, per-tile ordering and final image size.
 The device transition and its timing still need a native-resolution capture.
+
+#### Regional cursor zoom (2026-12-05)
+
+The regional view opens at four times the tuned base resolution and the wheel
+zooms out to that base in 0.1 steps. Zooming is a projection change only:
+`preview_regional` keeps building tiles at the base 24 logical pixels per
+region and reuses the same canonical cached images at every zoom level. The
+visible coverage shrinks with the zoom, so fewer tiles are requested. The map
+point under the pointer stays fixed, and hover, detail priority and the click
+that opens the site all use the zoomed transform. The world overview and the
+fixed site neighborhood keep their existing scales. Returning from the site
+restores the regional zoom the view had.
+
+`game.world.preview_navigation_regional_wheel_zooms_about_the_pointer` covers
+the start scale, one-step zoom, pointer anchoring, both clamps, the site
+return and the fixed world scale. The regional streamer test
+`game.world.preview_regional_zoom_narrows_coverage_without_rebuilding_tiles`
+covers the narrower plan and cache reuse across zoom levels. The step value
+and start distance remain open to tuning from in-game feel.
