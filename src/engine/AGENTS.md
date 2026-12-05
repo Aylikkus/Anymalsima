@@ -9,7 +9,9 @@ This module contains shared contracts and utilities:
 - `core/`: geometry, input, settings, signals, logging, and platform/asset interfaces.
 - `render/`: render commands, targets, vertices, text layout, grid helpers, and `UIContext`.
 - `audio/`: the audio service interface.
-- `animation/`: tweens and animator implementation.
+- `animation/`: tweens and animator implementation, plus the ozz-backed
+  skeletal assets, poses, blending, locomotion and root-motion wrappers in
+  `skeletal.*` and `locomotion.*`.
 - `serialization/`: JSON file access, saveable objects, storage interfaces, little-endian `BinaryWriter`/`BinaryReader`, zstd `compression`, the tagged `SectionContainer` save format, and atomic file writes.
 - `generation/` and `utils/`: noise, UTF-8, font, and enum helpers.
 

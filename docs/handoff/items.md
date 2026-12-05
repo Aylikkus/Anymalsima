@@ -1,14 +1,14 @@
 # Handoff: items, placeables, Lua content, and skeletal animation
 
-**Status (5 December 2026): step 1 (dependencies and build baseline) landed;
-steps 2–17 are planned.** Build the item foundation before NPCs, but make the
-first NPC plan executable without redesigning items. V1 succeeds when a player
-can carry and see a tool or prop, place snapped and free-posed objects across
-chunk/region/world seams, collide with and interact with them, save and reload
-them, and run native mine, chop, and cook actions through the same definitions
-an NPC will query. Static and
-skinned glTF assets use one model pipeline; ozz-animation supplies skeletons,
-clips, blending, and locomotion motion. [NPC plan](npc-v1.md) ·
+**Status (5 December 2026): steps 1–2 (dependencies, build baseline, and the ozz
+runtime kernel) landed; steps 3–17 are planned.** Build the item foundation
+before NPCs, but make the first NPC plan executable without redesigning items.
+V1 succeeds when a player can carry and see a tool or prop, place snapped and
+free-posed objects across chunk/region/world seams, collide with and interact
+with them, save and reload them, and run native mine, chop, and cook actions
+through the same definitions an NPC will query. Static and skinned glTF assets
+use one model pipeline; ozz-animation supplies skeletons, clips, blending, and
+locomotion motion. [NPC plan](npc-v1.md) ·
 [Physics](physics.md) · [Structures](structures.md) ·
 [Game vision](../../IDEA.md)
 

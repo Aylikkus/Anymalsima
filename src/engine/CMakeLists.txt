@@ -10,11 +10,16 @@ add_library(engine
     serialization/section_container.cpp
     animation/tween.cpp
     animation/animator.cpp
+    animation/skeletal.cpp
+    animation/locomotion.cpp
 )
 
 target_include_directories(engine PUBLIC ${CMAKE_CURRENT_SOURCE_DIR})
+target_include_directories(engine PRIVATE
+    ${CMAKE_SOURCE_DIR}/external/ozz-animation-0.17.0/include)
 
 target_link_libraries(engine PUBLIC anym_profile)
+target_link_libraries(engine PRIVATE ozz_animation ozz_animation_offline)
 target_link_libraries(engine PUBLIC bgfx bx bimg)
 target_link_libraries(engine PUBLIC SDL3::SDL3)
 target_link_libraries(engine PUBLIC BS_thread_pool)

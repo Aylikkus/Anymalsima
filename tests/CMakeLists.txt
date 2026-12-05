@@ -1044,3 +1044,33 @@ add_test(NAME engine.dependencies.luajit_ozz_baseline
     COMMAND dependency_baseline_tests luajit_ozz_baseline)
 set_tests_properties(engine.dependencies.luajit_ozz_baseline PROPERTIES
     LABELS "unit;engine;dependencies" TIMEOUT 15)
+
+# ozz runtime kernel (docs/handoff/items.md, step 2). Asset wrappers, pose
+# sampling/blending, named-joint attachments, locomotion and root motion all
+# run headless against synthetic clips.
+add_executable(animation_tests
+    support/test_main.cpp
+    unit/engine/animation_tests.cpp
+)
+target_link_libraries(animation_tests PRIVATE engine)
+target_include_directories(animation_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(animation_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+foreach(case skeletal_sampling_known_transforms
+             skeletal_blend_normalizes_and_crossfades
+             skeletal_named_joints_and_attachments
+             skeletal_asset_validation
+             locomotion_blend_weights_and_grounded_phase
+             root_motion_extraction_and_fixed_step_delta
+             root_motion_loopify_and_cycle_delta
+             skeletal_sampling_is_worker_independent
+             ui_tween_still_independent)
+    add_test(NAME engine.animation.${case}
+        COMMAND animation_tests ${case})
+    set_tests_properties(engine.animation.${case} PROPERTIES
+        LABELS "unit;engine;animation" TIMEOUT 15)
+endforeach()
+set_tests_properties(engine.animation.skeletal_sampling_is_worker_independent
+    PROPERTIES LABELS "unit;engine;animation;threading")
