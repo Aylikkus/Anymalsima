@@ -78,9 +78,7 @@ int main(int argc, char** argv) {
     const auto& q = TerrainLod::Qualities[quality];
     const float viewDistance =
         argc > 3 ? float(std::atof(argv[3])) : q.viewDistance;
-    const Vec3 eye{meta.camera ? meta.camera->position.x : 0.f,
-                   meta.camera ? meta.camera->position.y : 0.f,
-                   meta.camera ? meta.camera->position.z : 0.f};
+    const Vec3 eye = meta.camera ? meta.camera->position.toVec3() : Vec3{};
     std::printf("camera=%.1f %.1f %.1f view=%.0f\n", eye.x, eye.y, eye.z,
                 viewDistance);
 

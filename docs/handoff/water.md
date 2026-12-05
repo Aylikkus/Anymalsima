@@ -21,12 +21,13 @@ a river, see water pool and spill, or expose a spring and create a new river.
 | Distant rendering | Stepped and smooth patches use the same water query, including terrain edit summaries. Smooth patches clip water to sampled wet coverage and the patch triangles. Water bounds and slab readiness drive the proxy handoff. Camera submersion uses a loaded tile when available and the shared surface otherwise. |
 | Save and edits | `RIVR` stores the candidate polylines. The saved generator version selects the terrain-edit baseline. `water.dat` stores runtime volumes, river holds and local credits. Chunk v5 reprojects water owned by that ledger when a slab loads. |
 
-New worlds cover 2,048 × 1,200 regions. Each region contains 128 × 128
-horizontal tiles, for 262,144 × 153,600 tiles across the world. Voxel chunks
-are 16³ and stream around the character. Regional generation batches
-independent rows across workers. The map preview stores regional water
-coverage and builds geometry for the visible area at the current zoom.
-Water coordinates follow `WorldWrap`, with canonical X and bounded Z.
+New worlds range from 128 to 6128 regions per side, with a maximum 2:1
+aspect ratio. Each region contains 128 × 128 horizontal tiles, for up to
+784,384 tiles per side. Voxel chunks are 16³ and stream around the character.
+Regional generation batches independent rows across workers. The map preview
+stores regional water coverage and builds geometry for the visible area at the
+current zoom. Water coordinates follow `WorldWrap` on both horizontal axes.
+Saves from before generator 31 retain a bounded Z axis.
 The width aligns with the 16-region distant terrain roots, so water and
 terrain can wrap together within the LOD view-distance constraint.
 

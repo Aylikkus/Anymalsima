@@ -2523,26 +2523,26 @@ const TreeSet* ChunkManager::regionTrees(Vec2u region) {
 void ChunkManager::dispatchTreeJobs() {
     ANYM_PROFILE_ZONE_NAMED("Chunks/Dispatch tree jobs");
     if (treeRequests.empty()) return;
-    const int width = terrainWorld.width;
+    const auto worldWrap = wrap();
     // Requests no registered region needs any more (the player moved on)
     // are dropped; landmark regions stay, they are wanted from afar.
     std::erase_if(treeRequests, [&](Vec2u q) {
         if (landmarkRegions.contains(q) || treeWishes.contains(q)) return false;
         for (const auto& [rc, count] : regionRegistrations) {
-            const int64_t dx = WorldWrap::delta(rc.x, q.x, width);
-            const int64_t dz = int64_t(rc.y) - int64_t(q.y);
+            const int64_t dx = worldWrap.deltaRegion(rc.x, q.x);
+            const int64_t dz = worldWrap.deltaRegionZ(rc.y, q.y);
             if (std::abs(dx) <= 2 && std::abs(dz) <= 2) return false;
         }
         return true;
     });
     if (treeJobs.size() >= maxTreeJobs || treeRequests.empty()) return;
-    const auto wrapX = wrap();
     std::vector<std::pair<double, Vec2u>> order;
     order.reserve(treeRequests.size());
     for (const Vec2u q : treeRequests) {
         const double cx = (q.x + 0.5) * TerrainTuning::RegionX;
         const double cz = (q.y + 0.5) * TerrainTuning::RegionZ;
-        const double dx = wrapX.deltaX(cx, focus.x), dz = cz - focus.z;
+        const double dx = worldWrap.deltaX(cx, focus.x);
+        const double dz = worldWrap.deltaZ(cz, focus.z);
         order.push_back({dx * dx + dz * dz, q});
     }
     std::sort(order.begin(), order.end(), [](const auto& a, const auto& b) {

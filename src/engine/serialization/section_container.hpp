@@ -28,6 +28,11 @@ class SectionContainer {
    public:
     static constexpr uint16_t Version = 1;
 
+    struct LargeSectionLimit {
+        std::string_view tag;
+        size_t maxSize;
+    };
+
     std::vector<Section> sections;
 
     const Section* find(std::string_view tag) const;
@@ -38,5 +43,6 @@ class SectionContainer {
 
     // Sections larger than compressThreshold are zstd-compressed.
     Bytes encode(size_t compressThreshold = 256) const;
-    static SectionContainer decode(ByteView bytes);
+    static SectionContainer decode(
+        ByteView bytes, std::optional<LargeSectionLimit> largeSection = {});
 };

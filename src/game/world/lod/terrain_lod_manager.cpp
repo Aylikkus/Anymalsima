@@ -31,14 +31,6 @@ double patchShiftZ(const TerrainLod::Patch& p, double refZ, int periodZ) {
         WorldWrap::deltaf(center, refZ, periodZ) + refZ - center;
     return std::round(shift / periodZ) * periodZ;
 }
-float horizontalDistance(const TerrainLod::Patch& p, Vec3d eye, int periodX = 0,
-                         int periodZ = 0) {
-    const double x = p.x + patchShift(p, eye.x, periodX);
-    const double z = p.z + patchShiftZ(p, eye.z, periodZ);
-    return float(
-        std::hypot(std::max({x - eye.x, 0.0, eye.x - x - p.size()}),
-                   std::max({z - eye.z, 0.0, eye.z - z - p.zExtent()})));
-}
 }  // namespace
 
 TerrainLodManager::Entry::~Entry() {
@@ -145,7 +137,7 @@ TerrainLodManager::~TerrainLodManager() {
 }
 
 bool TerrainLodManager::wanted(const TerrainLod::Patch& p) const {
-    return desiredSet.contains(p) || splitSet.contains(p) || roots.contains(p);
+    return requested.contains(p);
 }
 bool TerrainLodManager::isDrawable(const TerrainLod::Patch& p) const {
     const auto it = entries.find(p);
@@ -170,8 +162,9 @@ bool TerrainLodManager::fallbackSatisfied(const TerrainLod::Patch& p) const {
 
 void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     const Vec3d eye = camera.eyeD();
-    const std::array<int, 4> focus{int(eye.x) / 32, int(eye.z) / 32,
-                                   int(eye.y) / 32, int(viewport.y)};
+    const std::array<int, 6> focus{
+        int(eye.x) / 32, int(eye.z) / 32, int(eye.y) / 32, int(viewport.y),
+        int(camera.position.x) / 32, int(camera.position.z) / 32};
     const bool moved = focus != lastFocus;
     // Texture and structure backlogs do not hold up terrain's next
     // refinement. Cached meshes outside the drawn layout are reclaimable.
@@ -211,6 +204,11 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     float threshold = quality.pixelError * errorScale;
     const auto* previousSplits =
         errorScale <= selectedScale ? &splitSet : nullptr;
+    // Each terrain mesh owns material, cover and water maps. Leave handles
+    // for other renderers and for the overlap during mesh replacement.
+    constexpr size_t mapsPerPatch = 3;
+    const size_t patchLimit =
+        (size_t(bgfx::getCaps()->limits.maxTextures) * 7 / 8) / mapsPerPatch;
     std::vector<TerrainLod::Patch> layout;
     for (;;) {
         layout = TerrainLod::select(
@@ -227,6 +225,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
             return p.spacing == 1 ? 320 * 1024 : 180 * 1024;
         };
         size_t expected = 0;
+        size_t expectedPatches = layout.size();
         std::set<TerrainLod::Patch> fallbackRoots;
         for (const auto& p : layout) {
             expected += bytes(p);
@@ -241,8 +240,12 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         // Roots must coexist with their replacements until coverage is
         // complete.
         for (const auto& root : fallbackRoots)
-            if (!fallbackSatisfied(root)) expected += bytes(root);
-        if (expected <= budget() * 7 / 8) break;
+            if (!fallbackSatisfied(root)) {
+                expected += bytes(root);
+                ++expectedPatches;
+            }
+        if (expected <= budget() * 7 / 8 && expectedPatches <= patchLimit)
+            break;
         previousSplits = nullptr;
         if (threshold < 512) {
             threshold *= 2;
@@ -261,11 +264,9 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     rangeLimit = selectionRange;
     selectedRangeLimit = rangeLimit;
     selectionDirty = true;
-    desired = std::move(layout);
-    desiredSet = {desired.begin(), desired.end()};
     splitSet.clear();
     roots.clear();
-    for (const auto& p : desired) {
+    for (const auto& p : layout) {
         if (p.spacing >= TerrainLod::RootSpacing) {
             roots.insert(p);
             continue;
@@ -279,37 +280,23 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
                 break;
             }
     }
-    const auto near = [&](const auto& a, const auto& b) {
-        return horizontalDistance(a, eye, periodX, periodZ) <
-               horizontalDistance(b, eye, periodX, periodZ);
-    };
     queue.assign(roots.begin(), roots.end());
-    for (const auto& p : desired)
+    for (const auto& p : layout)
         if (!roots.contains(p)) queue.push_back(p);
-    for (const auto& p : splitSet)
-        if (p.spacing < TerrainLod::RootSpacing) queue.push_back(p);
-    // Cover the whole view before refining the camera's subtree.
-    constexpr int rootSize = TerrainLod::RootSpacing * TerrainLod::Cells;
-    const auto priority = [&](const TerrainLod::Patch& p) {
-        const TerrainLod::Patch root{p.x / rootSize * rootSize,
-                                     p.z / rootSize * rootSize,
-                                     TerrainLod::RootSpacing};
-        const bool foreground =
-            horizontalDistance(root, camera.position, periodX, periodZ) <
-            quality.exactRadius;
-        return std::pair{p.spacing == TerrainLod::RootSpacing ? 0
-                         : foreground                         ? 1
-                                                              : 2,
-                         foreground ? -p.spacing : 0};
-    };
-    std::stable_sort(queue.begin(), queue.end(),
-                     [&](const auto& a, const auto& b) {
-                         const auto pa = priority(a), pb = priority(b);
-                         return pa != pb ? pa < pb : near(a, b);
-                     });
+    for (const auto& p : splitSet) {
+        if (roots.contains(p) || !inView(p)) continue;
+        if (buildPriority(p, camera.position).tier == 0) queue.push_back(p);
+    }
+    // The root can cover the far field while its final leaves build. Only
+    // the foreground needs intermediate levels for a fast visible handoff.
+    std::ranges::sort(queue, {}, [&](const auto& p) {
+        return std::pair{buildPriority(p, camera.position), p};
+    });
+    requested = {queue.begin(), queue.end()};
     for (auto& job : jobs)
-        if (!wanted(job.patch) &&
-            std::find(drawn.begin(), drawn.end(), job.patch) == drawn.end())
+        if (!inView(job.patch) ||
+            (!wanted(job.patch) &&
+             std::ranges::find(drawn, job.patch) == drawn.end()))
             job.cancel->store(true, std::memory_order_relaxed);
     // Unuploaded results of an older layout only cost memory. Drawable ones
     // stay cached until the GPU budget needs their room.
@@ -320,6 +307,13 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
             ++it;
     // Error history is advisory and must not grow forever during travel.
     if (estimates.size() > 8192) estimates.clear();
+}
+
+TerrainLod::BuildPriority TerrainLodManager::buildPriority(
+    const TerrainLod::Patch& p, Vec3d focus) const {
+    return TerrainLod::buildPriority(p, focus, quality.exactRadius,
+                                    world.height * WorldWrap::RegionSize,
+                                    periodX, periodZ);
 }
 
 void TerrainLodManager::markDrawable(const TerrainLod::Patch& p, int delta) {
@@ -338,6 +332,33 @@ void TerrainLodManager::erase(Entries::iterator it) {
     }
     entries.erase(it);
 }
+
+void TerrainLodManager::releaseOutOfView() {
+    for (auto it = entries.begin(); it != entries.end();) {
+        if (inView(it->first)) {
+            ++it;
+            continue;
+        }
+        erase(it++);
+    }
+}
+
+bool TerrainLodManager::releaseHiddenFallbacks() {
+    // A renderer handle pool can run out while the byte budget still fits.
+    // Leave the current coverage in place and retry after deferred deletion.
+    int remaining = 16;
+    for (auto it = entries.begin(); it != entries.end() && remaining > 0;) {
+        if (it->second->drawable && it->second->lastDrawn != frame &&
+            (!wanted(it->first) || fallbackSatisfied(it->first))) {
+            erase(it++);
+            --remaining;
+        } else {
+            ++it;
+        }
+    }
+    return remaining < 16;
+}
+
 std::optional<std::vector<TerrainLodManager::Entries::iterator>>
 TerrainLodManager::roomFor(size_t bytes, const TerrainLod::Patch* incoming) {
     using TerrainLod::Patch;
@@ -510,9 +531,8 @@ void TerrainLodManager::request() {
                                          waterOnly, wrapZ, true);
             },
             refiningWater ? BS::pr::low
-            : p.spacing == TerrainLod::RootSpacing && !entries.contains(p)
-                ? BS::pr::high
-                : BS::pr::normal);
+            : buildPriority(p, detailFocus).tier == 0 ? BS::pr::high
+                                                      : BS::pr::normal);
         jobs.push_back({p, surfaceRevision, refiningWater, waterOnly,
                         std::move(cancel), std::move(future)});
     };
@@ -520,20 +540,20 @@ void TerrainLodManager::request() {
         size_t(std::count_if(jobs.begin(), jobs.end(), [](const Job& job) {
             return !job.refiningWater;
         }));
-    const auto staged =
-        std::count_if(entries.begin(), entries.end(),
-                      [](const auto& item) { return bool(item.second->cpu); });
-    if (terrainJobs < maxJobs && staged < maxJobs) {
-        std::vector<TerrainLod::Patch> order;
-        for (const auto& p : queue)
-            if (p.spacing == TerrainLod::RootSpacing && !entries.contains(p))
-                order.push_back(p);
+    const auto staged = size_t(std::count_if(
+        entries.begin(), entries.end(),
+        [](const auto& item) { return bool(item.second->cpu); }));
+    if (terrainJobs + staged < maxJobs) {
+        auto order = queue;
         for (const auto& p : drawn)
-            if (entries.contains(p) && entries.at(p)->needsBuild())
+            if (entries.at(p)->needsBuild() && !wanted(p) && inView(p))
                 order.push_back(p);
-        order.insert(order.end(), queue.begin(), queue.end());
+        if (order.size() != queue.size())
+            std::ranges::sort(order, {}, [&](const auto& p) {
+                return std::pair{buildPriority(p, detailFocus), p};
+            });
         for (const auto& p : order) {
-            if (terrainJobs >= maxJobs) break;
+            if (terrainJobs + staged >= maxJobs) break;
             const auto existing = entries.find(p);
             const bool rebuild =
                 existing != entries.end() && existing->second->needsBuild();
@@ -561,7 +581,8 @@ void TerrainLodManager::request() {
     float best = std::numeric_limits<float>::infinity();
     for (const auto& p : drawn) {
         const auto& entry = *entries.at(p);
-        if (entry.stale || !entry.provisionalWater || entry.waterReplacement)
+        if (entry.stale || !entry.provisionalWater || entry.waterReplacement ||
+            !inView(p))
             continue;
         const double dx = p.x + patchShift(p, selectionEye.x, periodX) +
                           p.size() * .5 - selectionEye.x;
@@ -584,6 +605,7 @@ void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
                                std::span<const TileBox> casterDetail) {
     ANYM_PROFILE_ZONE_NAMED("LOD/Update");
     collect();
+    detailFocus = camera.position;
     const auto direction = camera.direction();
     viewForward = {direction.x, 0, direction.z};
     choose(camera, viewport);
@@ -629,8 +651,8 @@ void TerrainLodManager::upload(IRenderer& renderer) {
         }
         auto fresh = std::make_unique<Entry>();
         if (!createGpu(*fresh, p, cpu, renderer)) {
-            pressure();
-            continue;
+            if (!releaseHiddenFallbacks()) pressure();
+            break;
         }
         for (auto victim : *victims) erase(victim);
         fresh->bounds = cpu.bounds;
@@ -1339,6 +1361,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     uploaded = 0;
     if (selectionDirty) {
         selectDrawn();
+        releaseOutOfView();
         selectionDirty = false;
     } else {
         for (const auto& p : drawn) entries.at(p)->lastDrawn = frame;
@@ -1557,8 +1580,9 @@ size_t TerrainLodManager::structureGaps(const ChunkManager& chunks,
 
 int TerrainLodManager::drawnSpacingAt(int x, int z) const {
     x = int(WorldWrap::mod(x, periodX));
+    z = int(WorldWrap::mod(z, periodZ));
     for (const auto& p : drawn)
-        if (x >= p.x && x < p.x + p.size() && z >= p.z && z < p.z + p.size())
+        if (x >= p.x && x < p.x + p.size() && z >= p.z && z < p.z + p.zExtent())
             return p.spacing;
     return 0;
 }

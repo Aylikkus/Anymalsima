@@ -833,6 +833,7 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary
+             lod_build_prioritizes_nearby_sibling_groups
              lod_cover_fallback lod_edits_lower_ground
              lod_loaded_water_mesh lod_detail_survives_refresh
              lod_local_water_keeps_drawable_detail_during_remesh

@@ -17,11 +17,14 @@ Design agreed and source review completed on 2026-12-03. Implementation starts a
 | 6 | Wrapped regional map | Complete | `preview_regional_*` (8 cases) and the tiled raster case pass; see [Step 6 implementation](#step-6-implementation-2026-12-03). Device check outstanding. |
 | 7 | Fixed neighborhood and point selection | Complete | `preview_site_*` (6 cases) pass; see [Step 7 implementation](#step-7-implementation-2026-12-03). Device check outstanding. |
 | 8 | Exact start in gameplay and saves | Complete | `start_tile_*` (4 cases) pass; see [Step 8 implementation](#step-8-implementation-2026-12-03). Device check outstanding. |
-| 9 | Independent world dimensions | Complete | `dimension_*` (4 cases) pass; rectangular generation measurements and the seed field in [Step 9 implementation](#step-9-implementation-2026-12-03). Maximum 2048 × 2048 run and device check outstanding. |
+| 9 | Independent world dimensions | Complete | Rectangular generation measurements and the seed field are in [Step 9 implementation](#step-9-implementation-2026-12-03). The current 6128 × 6128 cap and its validation are recorded in the [large-world follow-up](world-preview-refinement.md#maximum-world-size). |
 | 10 | Third-party attribution and thanks | Complete | Independent implementations traced to upstream files and revisions; acknowledgements in [Step 10 implementation](#step-10-implementation-2026-12-03) and [THIRD-PARTY-NOTICES.md](../../THIRD-PARTY-NOTICES.md#inspiration-and-acknowledgements) |
-| 11 | Retire the old preview and validate the full flow | Complete | Old shaders, mesh cache and preview-only river mesh removed; all preview cases, `start_tile`, `world_entry`, app build and 696 gameplay cases pass (one flaky physics case passed on rerun). Seed 90, 512×512 generation now 81.4 s and 1.33 GiB peak; see [Step 11 implementation](#step-11-implementation-2026-12-03). Maintainer ran the full menu flow in game; maximum 2048 × 2048 run remains open from step 9. |
+| 11 | Retire the old preview and validate the full flow | Complete | Old shaders, mesh cache and preview-only river mesh removed; all preview cases, `start_tile`, `world_entry`, app build and 696 gameplay cases pass (one flaky physics case passed on rerun). Seed 90, 512×512 generation now 81.4 s and 1.33 GiB peak; see [Step 11 implementation](#step-11-implementation-2026-12-03). The maintainer ran the full menu flow in game. |
 
 ## Player-facing design
+
+Each axis runs from 128 through 6128 regions in steps of 16, with a
+512 × 512 default and a maximum 2:1 aspect ratio in either orientation.
 
 | View | What the player sees | Controls |
 | --- | --- | --- |
@@ -670,6 +673,10 @@ duplicate slot, creation screen still usable).
 
 ## 9. Add independent width and height controls
 
+This step records the original 2048-region cap and the initial independent
+sliders. The [follow-up](world-preview-refinement.md) records the current
+6128-region cap and the coupled dimension controls.
+
 - In the creation settings use two existing `Slider` widgets, horizontal, with visible numeric values in **regions**. Each axis runs from 128 through 2048 inclusive, step 16, giving 121 legal values. Pocket is 128 × 128 and Extra large is 2048 × 2048. Keep the current 512 × 512 default. Changing one slider only updates its axis. Generate captures both values into `WorldGenSettings::fromSeed`'s result before starting the worker. Distinguish settings for the next run from the dimensions of the displayed world.
 - Audit width/depth assumptions across world generation, hydrology, decode/encode and preview allocation. A maximum square has 4,194,304 regions and 262,144 tiles per axis. Use checked wide arithmetic for allocation sizes and flattened tile keys. Budget against actual temporary arrays as well as the finished world. For example, the generator's current 16 × 16-bitset-grid river mask uses 32 bytes per region, about 128 MiB at maximum before other storage. Measure save/load memory and encoded section sizes too.
 
@@ -743,11 +750,10 @@ rectangle. Enter play, save, reload and check the loaded dimensions match.
 Resize at 1× and high DPI, verify the seed field's caret and clipped text, and
 confirm malformed seed text leaves the previous map usable.
 
-**Outstanding maximum-size run:** 2048 × 2048 was not attempted here because
+The 2048 × 2048 run was deferred at this step because
 the measured 262,144-region cases already take 74–94 s and peak around 1.2–1.3
 GiB; a linear 16× projection at 4,194,304 regions is near 20 GiB on this 27 GiB
-machine. Record time, peak memory and save size on the named machine before
-closing this check.
+machine. See the [follow-up measurements](world-preview-refinement.md#step-10-implementation-2026-12-04).
 
 ## 10. Attribute the techniques adopted from the reference projects
 
@@ -890,6 +896,6 @@ swamp/marsh 252,238–239; polar 154,482; volcano 239,234; sea ice 287,46) were
 found unchanged by the benchmark.
 
 **Device check:** the maintainer ran the complete menu flow in the running
-game. This environment has no display or GPU, so no automated capture or frame
-timing is attached. The maximum 2048 × 2048 generation and memory measurement
-from step 9 remains open; it is unrelated to the old preview code removed here.
+game. This environment had no display or GPU for automated capture or frame
+timing. See the [follow-up](world-preview-refinement.md#maximum-world-size)
+for the current maximum and its validation.

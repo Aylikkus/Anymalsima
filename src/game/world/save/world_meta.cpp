@@ -77,8 +77,8 @@ void WorldMeta::deserialize(const Json& j) {
     if (auto it = j.find("camera"); it != j.end() && it->is_object()) {
         CameraState c;
         const auto& p = it->at("position");
-        c.position = {p.at(0).get<float>(), p.at(1).get<float>(),
-                      p.at(2).get<float>()};
+        c.position = {p.at(0).get<double>(), p.at(1).get<double>(),
+                      p.at(2).get<double>()};
         c.yaw = it->value("yaw", c.yaw);
         c.pitch = it->value("pitch", c.pitch);
         c.distance = it->value("distance", c.distance);

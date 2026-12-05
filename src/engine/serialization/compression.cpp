@@ -15,9 +15,15 @@ Bytes compress(ByteView raw, int level) {
     return out;
 }
 
-Bytes decompress(ByteView compressed, size_t rawSize) {
-    if (rawSize > MaxRawSize)
+Bytes decompress(ByteView compressed, size_t rawSize, size_t maxRawSize) {
+    if (rawSize > maxRawSize)
         throw SerializationError("zstd: declared size too large");
+    // Large save sections are written as one frame with a content size.
+    // Check that size before committing gigabytes to the output buffer.
+    if (rawSize > MaxRawSize &&
+        ZSTD_getFrameContentSize(compressed.data(), compressed.size()) !=
+            rawSize)
+        throw SerializationError("zstd: frame size mismatch");
     Bytes out(rawSize);
     const size_t written = ZSTD_decompress(
         out.data(), out.size(), compressed.data(), compressed.size());

@@ -50,6 +50,21 @@ struct Patch {
     bool operator==(const Patch&) const = default;
     auto operator<=>(const Patch&) const = default;
 };
+
+float horizontalDistance(const Patch& patch, Vec3d focus, int periodX = 0,
+                         int periodZ = 0);
+
+// Nearby siblings share a parent distance so the renderer can show their
+// whole split as soon as the group arrives.
+struct BuildPriority {
+    int tier;
+    float distance;
+    int coarseFirst;
+    float patchDistance;
+    auto operator<=>(const BuildPriority&) const = default;
+};
+BuildPriority buildPriority(const Patch& patch, Vec3d focus, float exactRadius,
+                            int depth, int periodX, int periodZ);
 struct SurfaceBand {
     int x, z, minY, maxY;
     bool containsSlab(int y) const { return y >= minY && y <= maxY; }

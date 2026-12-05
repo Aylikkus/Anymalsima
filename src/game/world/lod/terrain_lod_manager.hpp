@@ -186,6 +186,8 @@ class TerrainLodManager {
     bool isDrawable(const TerrainLod::Patch& patch) const;
     // Inside the world and the view distance at the last selection.
     bool inView(const TerrainLod::Patch& patch) const;
+    TerrainLod::BuildPriority buildPriority(const TerrainLod::Patch& patch,
+                                            Vec3d focus) const;
     bool fallbackSatisfied(const TerrainLod::Patch& patch) const;
     // Plan against the prospective layout. Publish the new GPU buffers
     // before discarding anything that still provides visible coverage.
@@ -193,6 +195,8 @@ class TerrainLodManager {
         size_t bytes, const TerrainLod::Patch* incoming = nullptr);
     bool makeRoom(size_t bytes);
     void erase(Entries::iterator it);
+    void releaseOutOfView();
+    bool releaseHiddenFallbacks();
     void markDrawable(const TerrainLod::Patch& patch, int delta);
     // Not enough budget: select a coarser layout once per selection.
     void pressure();
@@ -239,11 +243,10 @@ class TerrainLodManager {
     bool joinsInitialised = false, joinsDrawable = false;
     std::string joinShader = "block";
 
-    // Desired leaves, their strict ancestors, and the root patches (always
-    // kept: the coarse fallback for every part of the view).
-    std::vector<TerrainLod::Patch> desired;
-    std::set<TerrainLod::Patch> desiredSet, splitSet, roots;
-    // Request/upload order: roots first, then desired leaves near to far.
+    // Split ancestors describe coverage. Only requested patches get new
+    // terrain jobs. Roots provide coarse fallback across the view.
+    std::set<TerrainLod::Patch> requested, splitSet, roots;
+    // Request/upload order: foreground sibling groups before the horizon.
     std::vector<TerrainLod::Patch> queue;
     Entries entries;
     // Drawable entries strictly below each patch; bounds the fallback search.
@@ -257,10 +260,11 @@ class TerrainLodManager {
     std::vector<Job> jobs;
     std::vector<BandJob> bandJobs;
     size_t maxJobs = 2;
-    std::array<int, 4> lastFocus{-1, -1, -1, -1};
+    std::array<int, 6> lastFocus{-1, -1, -1, -1, -1, -1};
     float errorScale = 1, selectedScale = 0;
     float rangeLimit = 0, selectionRange = 0, selectedRangeLimit = 0;
     Vec3d selectionEye{0, 0, 0};
+    Vec3d detailFocus{};
     Vec3 viewForward{0, 0, 0};
     std::vector<TerrainLod::Patch> drawn;
     uint64_t frame = 1;

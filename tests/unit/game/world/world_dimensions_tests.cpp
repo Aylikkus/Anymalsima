@@ -14,16 +14,16 @@ TEST(dimension_settings_lattice_and_independent_axes) {
     // The two sliders share one legal lattice; the pair rule constrains their
     // combination but each axis still has its own value.
     EQUAL(WorldGenSettings::MinRegions, 128, "minimum");
-    EQUAL(WorldGenSettings::MaxRegions, 2048, "maximum");
+    EQUAL(WorldGenSettings::MaxRegions, 6128, "maximum");
     EQUAL(WorldGenSettings::RegionStep, 16, "step");
     EQUAL(WorldGenSettings::snapRegions(0), 128, "clamp below");
     EQUAL(WorldGenSettings::snapRegions(128), 128, "first value");
     EQUAL(WorldGenSettings::snapRegions(143), 144, "nearest step up");
     EQUAL(WorldGenSettings::snapRegions(144), 144, "adjacent step");
     EQUAL(WorldGenSettings::snapRegions(272), 272, "non-power-of-two");
-    EQUAL(WorldGenSettings::snapRegions(2047), 2048, "nearest maximum");
-    EQUAL(WorldGenSettings::snapRegions(2048), 2048, "last value");
-    EQUAL(WorldGenSettings::snapRegions(9999), 2048, "clamp above");
+    EQUAL(WorldGenSettings::snapRegions(6127), 6128, "nearest maximum");
+    EQUAL(WorldGenSettings::snapRegions(6128), 6128, "last value");
+    EQUAL(WorldGenSettings::snapRegions(9999), 6128, "clamp above");
 
     // The companion interval is rounded up to the shared lattice.
     const auto pocket = WorldGenSettings::companionRange(128);
@@ -31,10 +31,10 @@ TEST(dimension_settings_lattice_and_independent_axes) {
     EQUAL(pocket.second, 256, "pocket companion maximum");
     const auto wide = WorldGenSettings::companionRange(1040);
     EQUAL(wide.first, 528, "odd half step rounds up");
-    EQUAL(wide.second, 2048, "wide companion maximum");
-    const auto planet = WorldGenSettings::companionRange(2048);
-    EQUAL(planet.first, 1024, "planet companion minimum");
-    EQUAL(planet.second, 2048, "planet companion maximum");
+    EQUAL(wide.second, 2080, "wide companion maximum");
+    const auto planet = WorldGenSettings::companionRange(6128);
+    EQUAL(planet.first, 3072, "planet companion minimum");
+    EQUAL(planet.second, 6128, "planet companion maximum");
 
     const auto defaults = WorldGenSettings::fromSeed(90);
     EQUAL(defaults.width, 512, "default width");
@@ -98,7 +98,7 @@ TEST(dimension_pair_rule_matches_creation_gestures) {
 }
 
 TEST(dimension_pair_rule_stays_legal_for_every_step) {
-    const int companions[] = {128, 256, 512, 768, 1024, 1536, 2048};
+    const int companions[] = {128, 256, 512, 768, 1024, 1536, 2048, 3072, 6128};
     // Every active-axis step against representative companion values, then
     // the same sweep with the axes reversed.
     for (int edited = WorldGenSettings::MinRegions;
@@ -150,7 +150,7 @@ TEST(dimension_pair_rule_stays_legal_for_every_step) {
     int width = 512;
     int height = 512;
     for (int i = 0; i < 8; ++i) {
-        width = (i % 2 == 0) ? 2048 : 128;
+        width = (i % 2 == 0) ? WorldGenSettings::MaxRegions : 128;
         const auto pair = WorldGenSettings::resolveRegions(width, height, true);
         width = pair.first;
         height = pair.second;

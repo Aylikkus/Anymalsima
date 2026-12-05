@@ -954,6 +954,35 @@ TEST(lod_selection_coverage_balance) {
     CHECK(!corner.empty());
     for (const auto& p : corner) CHECK(p.x >= 0 && p.z >= 0);
 }
+TEST(lod_build_prioritizes_nearby_sibling_groups) {
+    using namespace TerrainLod;
+    const int period = WorldGenSettings::MaxRegions * WorldWrap::RegionSize;
+    const Vec3d focus{4, 425, 4};
+    const auto priority = [&](const Patch& p) {
+        return buildPriority(p, focus, 192, period, period, period);
+    };
+
+    const Patch localRoot{0, 0, RootSpacing};
+    const Patch localLeaf{0, 0, 1};
+    const Patch sibling{32, 32, 1};
+    const Patch acrossSeam{period - Cells, period - Cells, 1};
+    const Patch distantRoot{8192, 0, RootSpacing};
+    const Patch distantLeaf{8192, 0, 2};
+    CHECK(priority(localRoot) < priority(localLeaf));
+    EQUAL(priority(localLeaf).distance, priority(sibling).distance,
+          "siblings share the priority distance of their parent");
+    CHECK(priority(localLeaf) < priority(sibling));
+    CHECK(priority(sibling) < priority(distantRoot));
+    CHECK(priority(acrossSeam) < priority(distantRoot));
+    CHECK(priority(distantRoot) < priority(distantLeaf));
+
+    const auto outside = select(period, period, focus, 720, {}, true,
+                                1.f, 192.f, focus, 6144.f, period, period);
+    CHECK(std::ranges::find(outside, distantRoot) == outside.end());
+    CHECK(std::ranges::find(outside, Patch{period - 2048, 0, RootSpacing}) !=
+          outside.end());
+}
+
 TEST(lod_selection_retains_detail_near_the_boundary) {
     using namespace TerrainLod;
     const auto layout = [](float x, const std::set<Patch>* history = nullptr) {

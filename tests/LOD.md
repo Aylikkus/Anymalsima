@@ -30,25 +30,36 @@ Stepped overlap walls use the column's top material for the upper two tiles
 and the original strata underneath. Set `ANYMALSIMA_LOD_DEBUG_EDGES=1` for
 magenta smooth skirts, cyan stepped boundary walls and orange detail joins.
 
-`TerrainLodManager` runs up to `clamp(threads / 2, 2, 6)` CPU jobs on the
-shared pool for terrain, with one additional low-priority water refinement
-slot. Each job owns its sampler, cancellation flag and result; region inputs (terrain neighbourhoods,
+`TerrainLodManager` caps running terrain jobs and meshes waiting for upload
+together at `clamp(threads / 2, 2, 6)`. One additional low-priority job can
+refine visible water. Once its exact result uploads, the same water stays
+settled until its inputs change. Each job owns its sampler, cancellation flag
+and result; region inputs (terrain neighbourhoods,
 rock layers) come from a mutex-guarded `SurfaceInputCache` shared by all jobs.
 Jobs read world/assets that remain immutable throughout gameplay. The manager
 cancels and joins these jobs before its world/assets can be destroyed. A
-layout change cancels only jobs whose patch is no longer wanted. All GPU creation and uploads happen on the
-main thread, using copied memory and the renderer's deferred mesh deletion.
+layout change cancels work outside the active render distance and work that
+the new layout and visible fallback meshes no longer need. A new selection
+also releases resident patches entirely outside its view. All GPU creation
+and uploads happen on the main thread, using copied memory and the renderer's
+deferred mesh deletion.
 
 Patches are independent cache entries. Each frame `TerrainLod::Cover`
 (`lod_cover.hpp`) draws, for every in-view part of each root, the finest
 available patch: a split patch is replaced only once all of its in-view
 children can be covered, and finer leftovers stay while a coarser desired
-patch loads. The manager builds nearby fallback subtrees before spending
-the budget on the horizon. Coarse fallback meshes become reclaimable when
+patch loads. The manager builds and uploads nearby sibling groups before
+distant roots and leaves. Completing a sibling group lets that part of the
+view switch to the finer meshes. Distant roots provide fallback coverage
+until their desired leaves are ready, without queuing intermediate levels.
+The 2048-tile roots refine ordinary shorelines down to 32 tiles, with finer
+shoreline sampling on smaller patches. Coarse fallback meshes become reclaimable when
 their finer patches cover the same area. An upload may trade a fallback for
 the final patch that completes its replacement. The manager first verifies
 that the proposed evictions keep visible coverage, then creates the new GPU
-buffers and commits the eviction. Measured patch sizes guide later
+buffers and commits the eviction. If GPU allocation fails before the byte
+budget fills, the manager retires unused hidden meshes and retries after
+deferred deletion. Measured patch sizes guide later
 selection. Under sustained pressure the renderer relaxes distant detail
 and can shorten the fogged range while preserving the exact band around the
 camera. Loaded
@@ -84,7 +95,9 @@ The active view distance, capped by the preset, also drives terrain fog
 and culling. The residency budget
 reserves 2 MiB for detail-to-LOD joins; joins are rebuilt in the frame their
 patches change. The
-small global coverage texture is additional (4 KiB).
+small global coverage texture is additional (4 KiB). Selection also budgets
+three texture handles per terrain patch and reserves room for the rest of the
+renderer and for replacing live meshes.
 GPU driver allocation overhead and frames awaiting resource retirement are
 not included in this logical residency counter. Detailed voxel chunks retain
 their existing separate allocation policy.
@@ -195,6 +208,14 @@ loading and close during generation. The tile debug panel reports LOD patch,
 job, backlog and residency counters when no tile is selected.
 
 ## Measured patch cost
+
+On seed `15631740702778394357` (6128 × 6128 regions), a headless Vulkan
+run at High detail exhausted all 4096 texture handles in the old scheduler.
+After moving the camera across the X seam, 456 terrain patches remained
+pending with zero active jobs after 22 seconds. With view-based cache
+release and the texture budget, the same move selected spacing-1 detail
+after about 0.12 seconds and drained the terrain queue in about 14 seconds
+at the full 8192-tile view distance.
 
 `lod_save_benchmark` (see [README](README.md#distant-terrain-patch-benchmark))
 times production `TerrainLod::build` against a real save. On a 512x300-region

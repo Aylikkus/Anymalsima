@@ -143,8 +143,9 @@ int weatherClock(const std::filesystem::path& directory, bool shore) {
                 const float offset =
                     std::lerp(startOffset, endOffset, elapsed / seconds);
                 gameplay->setWeatherBenchmarkCamera(
-                    view.position - Vec3{std::sin(view.yaw) * offset, 0,
-                                         std::cos(view.yaw) * offset});
+                    (view.position - Vec3{std::sin(view.yaw) * offset, 0,
+                                          std::cos(view.yaw) * offset})
+                        .toVec3());
             }
             gameplay->update(game, dt);
             gameplay->render(target, context);
@@ -153,7 +154,8 @@ int weatherClock(const std::filesystem::path& directory, bool shore) {
             queuePeak =
                 std::max(queuePeak, context.threadPool.get_tasks_queued());
             if (shore && name == "shore_approach" && firstDetailMs < 0 &&
-                gameplay->weatherBenchmarkDrawsDetail(shoreCamera->position)) {
+                gameplay->weatherBenchmarkDrawsDetail(
+                    shoreCamera->position.toVec3())) {
                 firstDetailMs =
                     std::chrono::duration<double, std::milli>(last - start)
                         .count();

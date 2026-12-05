@@ -155,14 +155,16 @@ void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
 }
 
 std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
-    const auto bytes = FileIO::readBytes(slot.directory / MapFile);
-    auto world = std::make_unique<World>(world_map_codec::decode(bytes));
+    std::unique_ptr<World> world;
+    Bytes profiles;
+    {
+        const auto bytes = FileIO::readBytes(slot.directory / MapFile);
+        world = std::make_unique<World>(world_map_codec::decode(bytes));
+        if (slot.meta.generatorVersion >= WorldMeta::RiverVersion)
+            profiles = readRiverProfiles(slot, bytes);
+    }
     world->generatorVersion = slot.meta.generatorVersion;
     if (slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
-        const auto profiles =
-            slot.meta.generatorVersion >= WorldMeta::RiverVersion
-                ? readRiverProfiles(slot, bytes)
-                : Bytes{};
         world->hydrology = GeneratedHydrology::build(
             *world, {}, slot.meta.generatorVersion >= WorldMeta::RiverVersion,
             slot.meta.generatorVersion >= WorldMeta::NaturalRiverVersion,

@@ -35,10 +35,10 @@ struct WorldGenSettings {
     // aspect ratio (max(width, height) <= 2 * min(width, height)). Keep X
     // aligned to the 16-region terrain LOD roots for seam wrapping.
     static constexpr int MinRegions = 128;
-    static constexpr int MaxRegions = 2048;
+    static constexpr int MaxRegions = 6128;
     static constexpr int RegionStep = 16;
-    static constexpr int DefaultWidth = 2048 / 4;
-    static constexpr int DefaultHeight = 2048 / 4;
+    static constexpr int DefaultWidth = 512;
+    static constexpr int DefaultHeight = 512;
     int width = DefaultWidth;
     int height = DefaultHeight;
 

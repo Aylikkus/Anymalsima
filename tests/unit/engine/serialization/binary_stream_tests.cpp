@@ -107,4 +107,30 @@ TEST(section_container_rejects_bad_input) {
     auto future = container.encode();
     future[4] = std::byte{99};
     CHECK(throwsSerialization([&] { SectionContainer::decode(future); }));
+
+    // An oversized header must not allocate a large output buffer when the
+    // frame was actually written for a small payload.
+    BinaryWriter oversized;
+    oversized.writeTag("ANYM");
+    oversized.write(SectionContainer::Version);
+    oversized.write(uint32_t{1});
+    oversized.writeTag("DATA");
+    oversized.write(uint16_t{1});
+    oversized.write(SectionCodec::Zstd);
+    oversized.write(uint32_t(compression::MaxRawSize + 1));
+    oversized.writeBlock(compression::compress(Bytes(1000, std::byte{9})));
+    CHECK(throwsSerialization(
+        [&] { SectionContainer::decode(oversized.bytes()); }));
+    CHECK(throwsSerialization([&] {
+        SectionContainer::decode(
+            oversized.bytes(),
+            SectionContainer::LargeSectionLimit{"DATA", size_t{3} << 30});
+    }));
+
+    container.sections.push_back(container.sections.front());
+    CHECK(throwsSerialization([&] {
+        SectionContainer::decode(
+            container.encode(),
+            SectionContainer::LargeSectionLimit{"DATA", size_t{3} << 30});
+    }));
 }

@@ -55,7 +55,8 @@ Bytes SectionContainer::encode(size_t compressThreshold) const {
     return out.take();
 }
 
-SectionContainer SectionContainer::decode(ByteView bytes) {
+SectionContainer SectionContainer::decode(
+    ByteView bytes, std::optional<LargeSectionLimit> largeSection) {
     BinaryReader in(bytes);
     if (in.readTag() != Magic) throw SerializationError("bad save magic");
     const auto version = in.read<uint16_t>();
@@ -69,7 +70,17 @@ SectionContainer SectionContainer::decode(ByteView bytes) {
         section.version = in.read<uint16_t>();
         const auto codec = in.read<SectionCodec>();
         const auto rawSize = in.read<uint32_t>();
-        const auto stored = in.readBlock();
+        const bool allowLarge =
+            largeSection && section.tag == largeSection->tag;
+        if (allowLarge && result.find(section.tag))
+            throw SerializationError("duplicate large section");
+        const size_t maxSize =
+            allowLarge ? largeSection->maxSize : compression::MaxRawSize;
+        if (rawSize > maxSize)
+            throw SerializationError("declared section size too large");
+        // A compressed block can be slightly larger than its raw payload.
+        const auto stored =
+            in.readBlock(allowLarge ? UINT32_MAX : compression::MaxRawSize);
         switch (codec) {
             case SectionCodec::Raw:
                 section.compress = false;
@@ -78,7 +89,8 @@ SectionContainer SectionContainer::decode(ByteView bytes) {
                 section.data.assign(stored.begin(), stored.end());
                 break;
             case SectionCodec::Zstd:
-                section.data = compression::decompress(stored, rawSize);
+                section.data =
+                    compression::decompress(stored, rawSize, maxSize);
                 break;
             default:
                 throw SerializationError("unknown section codec");

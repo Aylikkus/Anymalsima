@@ -307,6 +307,28 @@ Patch parent(const Patch& p, int depth) {
             extent > 0 && extent < size ? extent : 0};
 }
 
+float horizontalDistance(const Patch& p, Vec3d focus, int periodX,
+                         int periodZ) {
+    const double halfX = p.size() * .5;
+    const double halfZ = p.zExtent() * .5;
+    const double dx = WorldWrap::deltaf(p.x + halfX, focus.x, periodX);
+    const double dz = WorldWrap::deltaf(p.z + halfZ, focus.z, periodZ);
+    return float(std::hypot(std::max(0.0, std::abs(dx) - halfX),
+                            std::max(0.0, std::abs(dz) - halfZ)));
+}
+
+BuildPriority buildPriority(const Patch& p, Vec3d focus, float exactRadius,
+                            int depth, int periodX, int periodZ) {
+    const float distance = horizontalDistance(p, focus, periodX, periodZ);
+    const bool root = p.spacing == RootSpacing;
+    const float groupDistance =
+        root ? distance
+             : horizontalDistance(parent(p, depth), focus, periodX, periodZ);
+    if (groupDistance < exactRadius)
+        return {0, groupDistance, -p.spacing, distance};
+    return {root ? 1 : 2, distance, 0, distance};
+}
+
 bool shareEdge(const Patch& a, const Patch& b, int periodX, int periodZ) {
     const auto at = [&](int shiftX, int shiftZ) {
         const int bx = b.x + shiftX;
@@ -902,6 +924,7 @@ void cliffGridEdge(Mesh& mesh, Point a, Point b, float top, float layer) {
 Mesh build(const Patch& p, SurfaceSampler& sampler,
            const std::atomic_bool& cancelled, int materialMap, bool wrapX,
            bool waterOnly, bool wrapZ, bool patchLocal) {
+    if (cancelled.load(std::memory_order_relaxed)) return {};
     Mesh mesh;
     if (patchLocal) mesh.origin = {p.x, p.z};
     mesh.water.origin = mesh.origin;
@@ -925,7 +948,9 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     // at that distance a 32-tile shoreline still reads correctly, while the
     // old 8-tile recursion produced tens of thousands of water samples per
     // root patch and kept the LOD queue from draining.
-    const int waterSpacing = std::max(1, p.spacing / 8);
+    const int waterSpacing = p.spacing == RootSpacing
+                                 ? p.spacing / 2
+                                 : std::max(1, p.spacing / 8);
     const int step = channelSpacing(p);
     const bool riverPatch =
         !stepped &&

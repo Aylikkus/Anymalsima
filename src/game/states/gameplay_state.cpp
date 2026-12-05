@@ -2328,7 +2328,7 @@ void GameplayState::writeMeta() {
     slot.meta.lastPlayed = WorldMeta::now();
     const Vec3d savedEye = probe ? probe->feetD() : camera.position;
     slot.meta.camera =
-        WorldMeta::CameraState{savedEye.toVec3(), camera.yaw, camera.pitch,
+        WorldMeta::CameraState{savedEye, camera.yaw, camera.pitch,
                                probe ? orbitDistance : camera.distance};
     slot.meta.worldDays = clock.days();
     snowSettlement->checkpointWeather(slot.meta.worldDays);

@@ -106,10 +106,11 @@ std::optional<Vec2u> findVolcanoColumn(const World& world) {
 TEST(start_tile_metadata_roundtrip) {
     WorldMeta meta;
     meta.seed = 90;
-    meta.width = 512;
-    meta.height = 512;
+    meta.width = WorldGenSettings::MaxRegions;
+    meta.height = WorldGenSettings::MaxRegions;
     meta.setStartTile({22465, 35009});  // region 175, 273
-    meta.camera = WorldMeta::CameraState{{10, 20, 30}, 0.5f, -1.f, 25.f};
+    const Vec3d cameraPosition{784383.997, 402.001, 635847.3125 + 0.001};
+    meta.camera = WorldMeta::CameraState{cameraPosition, 0.5f, -1.f, 25.f};
 
     const Json encoded = meta.serialize();
     CHECK(encoded.contains("startTile"));
@@ -119,7 +120,7 @@ TEST(start_tile_metadata_roundtrip) {
           "derived region X");
 
     WorldMeta decoded;
-    decoded.deserialize(encoded);
+    decoded.deserialize(Json::parse(encoded.dump()));
     CHECK(decoded.startTile.has_value());
     EQUAL(decoded.startTile->x, 22465u, "round-trip tile X");
     EQUAL(decoded.startTile->y, 35009u, "round-trip tile Z");
@@ -127,15 +128,18 @@ TEST(start_tile_metadata_roundtrip) {
     EQUAL(decoded.startRegion.y, 273u, "round-trip region Z");
     EQUAL(decoded.startColumn().x, 22465u, "selected column");
     CHECK(decoded.camera.has_value());
-    EQUAL(decoded.camera->position.z, 30.f, "camera survives the tile");
+    CHECK(decoded.camera->position == cameraPosition);
 
     // A legacy region-only file has no startTile; its region survives and the
     // column falls back to the region centre.
     Json legacy = encoded;
     legacy.erase("startTile");
+    legacy["camera"]["position"] = {10, 20, 30};
     WorldMeta regionOnly;
     regionOnly.deserialize(legacy);
     CHECK(!regionOnly.startTile.has_value());
+    CHECK(regionOnly.camera.has_value());
+    EQUAL(regionOnly.camera->position.z, 30.0, "legacy camera Z");
     EQUAL(regionOnly.startRegion.x, 175u, "legacy region X");
     const uint32_t centre =
         175u * uint32_t(WorldWrap::RegionSize) + WorldWrap::RegionSize / 2;

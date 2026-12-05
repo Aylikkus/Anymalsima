@@ -25,8 +25,10 @@ void main()
     // Slot-local light texel coordinates, half a block in front of the face
     // (the air cell that lights it). Affine, so interpolation is exact.
     v_light = a_position + 1.0 + 0.5 * a_normal;
-    // A translated water mesh still samples the destination height.
-    v_light.y += u_model[0][3].y + u_world_eye.y - u_light_chunk.y - 1.0;
+    // Solid faces stay in slab coordinates for the light and cover atlases.
+    // A translated liquid mesh samples light at its destination height.
+    if (a_texcoord1 < -1.5 && u_light_chunk.w > 0.5)
+        v_light.y = phase.y - u_light_chunk.y + 0.5 * a_normal.y;
     v_owner = vec4(0.0, 0.0, 0.0, -1.0);
     // Explicit faces (including clipped cubes) carry their owning cell.
     // Decode Chunk::cell in a 16-cubed slab and add the halo and half texel.

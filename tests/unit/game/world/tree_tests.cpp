@@ -960,6 +960,24 @@ TEST(tree_sets_wanted_by_renderer) {
     CHECK(f.chunks->treeSetsRevision() != revision);
     f.chunks->wantTreeSets({});
     CHECK(!f.chunks->hasTreeSet(far));
+
+    // One worker slot makes the first choice visible. Across Z, the last
+    // region is closer to the camera than region 1 only in wrapped worlds.
+    for (bool wrapsZ : {true, false}) {
+        auto world = forestWorld(6, 5);
+        world.generatorVersion =
+            WorldWrap::ZWrapGeneratorVersion - int(!wrapsZ);
+        TreeStream stream(std::move(world));
+        stream.chunks->setFocus({64, 400, 1});
+        stream.chunks->setMaxTreeJobs(1);
+        const Vec2u acrossSeam{0, 4}, inland{0, 1};
+        stream.chunks->wantTreeSets({inland, acrossSeam});
+        stream.chunks->update();
+        CHECK(stream.pool.wait_for(std::chrono::seconds(5)));
+        stream.chunks->update();
+        CHECK(stream.chunks->hasTreeSet(wrapsZ ? acrossSeam : inland));
+        CHECK(!stream.chunks->hasTreeSet(wrapsZ ? inland : acrossSeam));
+    }
 }
 
 TEST(tree_chunks_air_and_tops) {

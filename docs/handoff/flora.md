@@ -425,7 +425,9 @@ Each step builds, runs and is testable on its own.
 - Density: `LightVolume::encodeCover`/`buildCover` and a second R8 3D page
   per `LightVolumeManager` page (`u_cover_volume`, stage 5). A cell without
   cover takes the density of a covered tile directly above or below it, so
-  filtering across one-tile steps does not fade grass. Joins and structures
+  filtering across one-tile steps does not fade grass. Solid faces address
+  this volume in slab-local coordinates so camera elevation never shifts
+  the sampled density. Joins and structures
   bind a zero 1x1x1 texture (`TerrainLodManager`).
 - Shader (`block.frag`, `applyCover`; shared math in `world_surface.sh`,
   `surfaceCover*`): top faces show a texel once `density > 1 - overlay

@@ -11,7 +11,39 @@ The three-view workflow from the [first preview handoff](world-preview.md) is in
 | Rivers | More long, branching major systems that can be followed on foot from the uplands through confluences to a lake or sea. Remove most clustered, isolated single-channel rivers in humid country. Preserve lakes, dry depressions, outlets and the ability to recognize the water seen on the map in gameplay. |
 | World atlas | One readable illustrated world. Make mountain ranges and volcanoes prominent, landmark trees recognizable, and small-world coasts continuous. For worlds whose **longer side exceeds 512 regions**, skip the fine atlas shoreline pass. |
 | Regional and site maps | Flat, outlined, cel-shaded overhead terrain. Fine contours on slopes, stronger ink at cliffs, crater rims and ravines, quiet flat grassland. The shapes and surface colors should reveal what the player can actually visit. Both views draw local geography at every supported world size. |
-| World dimensions | Both sides stay in 128–2048 regions, in steps of 16. Accept `max(width, height) <= 2 * min(width, height)`. Exact 2:1 is valid, as in the agreed 1024 × 512 example. |
+| World dimensions | Both sides stay in 128–6128 regions, in steps of 16. Accept `max(width, height) <= 2 * min(width, height)`. Exact 2:1 is valid, as in the agreed 1024 × 512 example. |
+
+## Maximum world size
+
+The creation cap is 6128 regions per axis. A maximum square contains
+37,552,384 regions and measures 784,384 tiles (784.384 km) per side, for
+about 615,258 km² at one metre per tile. The default is 512 × 512.
+
+The maintainer reported about three minutes to generate seed
+`12792224280713372383`, around 10 GB peak RAM during generation and play,
+a successful X-seam crossing, and a successful save on exit. The region
+data in that save occupies about 491 MB compressed, with about 496 MB for
+the whole slot. A planned creation warning for worlds larger than
+2048 × 2048 will recommend 16 GB of RAM.
+These sizes are aimed at players who want more room to explore. With the
+planned cap of roughly two million entities, larger worlds can be more
+sparsely populated.
+
+This save exposed the previous 1 GiB decompression ceiling. Its compressed
+`RGNS` section declares 2,516,009,736 raw bytes. First entry used the world
+already in memory, so the error appeared on reopening. The world-map codec
+now allows up to 3 GiB for `RGNS` and keeps the existing on-disk format.
+Other sections retain the 1 GiB limit. The 67-byte minimum per region puts
+an 8192 × 8192 world beyond the container's 4 GiB format ceiling even
+before entity records.
+
+A headless run reopened the maintainer's save and prepared gameplay entry in
+about 37 seconds, including hydrology. It wrote a byte-identical copy of the
+map to a scratch directory and reopened the copy.
+
+Camera metadata stores and reads double-precision positions in the existing
+JSON fields. Tree streaming uses the same wrapped distances for request
+retention and priority on X and Z. Legacy worlds retain their bounded Z axis.
 
 ## Progress and evidence
 
@@ -193,6 +225,9 @@ generator run used seed 90. The next steps should repeat the 2048² case in a
 Release build with GPU allocation reporting.
 
 ## 2. Constrain the creation sliders as a pair
+
+Step 2 was implemented and measured at the original 2048-region cap. The
+pair rule uses the current `WorldGenSettings::MaxRegions` as its upper bound.
 
 Put the pair calculation beside `WorldGenSettings::snapRegions`. Start with the axis the player is dragging, snapped to the existing lattice. Its value determines the permitted range of the opposite axis:
 

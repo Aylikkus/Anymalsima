@@ -13,6 +13,16 @@ constexpr uint16_t RegionsVersion = 3;
 constexpr uint16_t MinRegionsVersion = 1;
 constexpr uint16_t RiversVersion = 1;
 constexpr uint32_t MaxSide = 1u << 16;
+// A 6128-square v3 map uses about 2.34 GiB before entity records.
+constexpr SectionContainer::LargeSectionLimit RegionSectionLimit{
+    "RGNS", size_t{3} << 30};
+constexpr size_t EntityBytes = 3 * sizeof(uint32_t);
+
+size_t minRegionBytes(bool hasLandformLevel, bool hasRavine) {
+    return 15 * sizeof(uint32_t) + 1 +
+           (hasLandformLevel ? sizeof(int32_t) : 0) +
+           (hasRavine ? sizeof(uint16_t) : 0);
+}
 
 template <typename E>
 void writeEnum(BinaryWriter& out, E value) {
@@ -105,7 +115,8 @@ void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
     if (hasLandformLevel) r.landform_level_m = in.read<int32_t>();
     if (hasRavine) r.ravine = in.read<uint16_t>();
     const auto count = in.readVarint();
-    if (count > in.remaining()) throw SerializationError("bad entities");
+    if (count > in.remaining() / EntityBytes)
+        throw SerializationError("bad entities");
     entities.resize(size_t(count));
     for (auto& e : entities) {
         e.size = in.read<int32_t>();
@@ -187,8 +198,15 @@ Bytes encode(const World& world) {
     BinaryWriter regions;
     regions.write(uint32_t(world.width));
     regions.write(uint32_t(world.height));
+    if (world.regions.size() > (RegionSectionLimit.maxSize - regions.size()) /
+                                   minRegionBytes(true, true))
+        throw SerializationError(
+            "region data exceeds the world map size limit");
     for (size_t i = 0; i < world.regions.size(); ++i)
         writeRegion(regions, world.regions[i], world.entitiesFor(i));
+    if (regions.size() > RegionSectionLimit.maxSize)
+        throw SerializationError(
+            "region data exceeds the world map size limit");
     container.put("RGNS", RegionsVersion, regions.take());
 
     container.put("RIVR", RiversVersion, encodeRivers(world.rivers));
@@ -196,7 +214,7 @@ Bytes encode(const World& world) {
 }
 
 World decode(ByteView bytes) {
-    const auto container = SectionContainer::decode(bytes);
+    const auto container = SectionContainer::decode(bytes, RegionSectionLimit);
     World world;
     world.genSettings =
         decodeSettings(require(container, "GENS", GenVersion).data);
@@ -216,7 +234,10 @@ World decode(ByteView bytes) {
     world.height = int(height);
     world.min_temp_c = world.genSettings.min_temp_c;
     world.max_temp_c = world.genSettings.max_temp_c;
-    world.regions.resize(size_t(width) * height);
+    const uint64_t count = uint64_t(width) * height;
+    if (count > in.remaining() / minRegionBytes(hasLandformLevel, hasRavine))
+        throw SerializationError("truncated region data");
+    world.regions.resize(size_t(count));
     std::vector<WorldEntity> entities;
     for (uint32_t y = 0; y < height; ++y)
         for (uint32_t x = 0; x < width; ++x) {

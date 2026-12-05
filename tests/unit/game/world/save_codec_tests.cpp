@@ -2,6 +2,7 @@
 #include <limits>
 
 #include "serialization/file_io.hpp"
+#include "serialization/section_container.hpp"
 #include "test.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -323,6 +324,13 @@ TEST(world_map_roundtrip) {
     CHECK(decoded.rivers[0].bounds == world.rivers[0].bounds);
 
     auto bytes = world_map_codec::encode(world);
+    auto container = SectionContainer::decode(bytes);
+    BinaryWriter truncatedRegions;
+    truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
+    truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
+    container.put("RGNS", 3, truncatedRegions.take());
+    CHECK(throwsSerialization(
+        [&] { world_map_codec::decode(container.encode()); }));
     bytes.resize(bytes.size() / 2);
     CHECK(throwsSerialization([&] { world_map_codec::decode(bytes); }));
 }

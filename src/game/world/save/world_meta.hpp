@@ -188,7 +188,7 @@ struct WorldMeta : ISerializable {
     static constexpr int SurfaceVersion = 9;
 
     struct CameraState {
-        Vec3 position{0, 0, 0};
+        Vec3d position{0, 0, 0};
         float yaw = 0;
         float pitch = -1.5f;
         float distance = 10;
