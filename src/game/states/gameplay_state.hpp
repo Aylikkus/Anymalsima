@@ -372,7 +372,7 @@ class GameplayState : public IGameState {
     // weatherForce is 0 for the sampled field, then Clear/Cloudy/Rain/Snow.
     int weatherForce = 0;
     size_t weatherSiteIndex = 0;
-    world_weather::Sample weatherAt(const Vec3& position) const;
+    world_weather::Sample weatherAt(const Vec3d& position) const;
     void applyWeatherOverride(world_weather::Sample& weather) const;
     void cycleWeatherSite();
 

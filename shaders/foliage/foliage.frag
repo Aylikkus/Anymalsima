@@ -25,7 +25,7 @@ vec3 hueShift(vec3 color, float angle)
 void main()
 {
     // Distance fade: dithered, so plants thin out instead of popping.
-    float distanceToEye = length(v_position - u_world_eye.xyz);
+    float distanceToEye = length(v_position);
     float fadeEnd = v_ground.w;
     float fade = 1.0 - smoothstep(fadeEnd * 0.8, fadeEnd, distanceToEye);
     float dither = surfaceCoverHash(vec3(floor(gl_FragCoord.xy), 7.0));
@@ -64,7 +64,7 @@ void main()
         color = mix(ground * 0.7, color, smoothstep(0.0, 0.3, height));
 
     vec3 normal = normalize(v_normal);
-    vec3 toEye = normalize(u_world_eye.xyz - v_position);
+    vec3 toEye = normalize(-v_position);
     // Cards light from the side facing the viewer.
     if (v_params.w < 0.5 && dot(normal, toEye) < 0.0) normal = -normal;
     vec2 light = v_light.xy;

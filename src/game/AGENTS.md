@@ -21,7 +21,11 @@ The world map is generated tileable on both horizontal axes: tile `(x, z)` and
 map edges.
 
 - Stored coordinates (`ChunkCoord`, regions, edit keys, saved camera) are canonical, in `[0, W)` / `[0, D)`. Wrap the axis before any lookup or neighbor step (`wrapTile`/`wrapChunk`/`wrapRegion` and their `*Z` forms). Map-less fixtures (`width == 0`) disable both axes. Worlds saved before generator 31 (`WorldWrap::ZWrapGeneratorVersion`) keep a bounded Z; their `wrap().wrapsZ()` is false.
-- Distances and draws use the copy nearest the camera (`deltaChunk`/`deltaChunkZ`, `imageX`/`imageZ`). Chunks are drawn at `camCX + deltaChunk(coord.x, camCX)` and `camCZ + deltaChunkZ(coord.z, camCZ)`; `LightVolumeManager::bind` gets both draw origins, so `block.vert` light lookups match. LOD patches stay canonical and are drawn shifted by 0 or ±W / ±D through `u_lod_shift` and `u_lod_patch`.
+- Draws and culling use the copy nearest the render eye (`imageX`/`imageZ`).
+  Mesh transforms and bounds are eye-relative. Voxel light and LOD patch
+  maps use mesh-local coordinates. Cached texture windows keep their
+  original anchors and rebase them with `WorldWrap::relativeWindow` for
+  each consumer, including the light-relative shadow views.
 - Terrain noise must repeat every `W` and `D` tiles: pass `TerrainNeighborhood::periodX()`/`periodZ()` to `SoilGenerator::field`/`sample` and to `gradientField`. A lattice that cannot be periodic (the rotated soil-choice field) blends across each seam. Weather plane waves and storm cells repeat on both axes; the opposite seasonal phases meet across the Z seam through `world_climate::seasonalOffsetWrappedC`.
 - Distant terrain wraps on X only when `TerrainLod::wrapsExactly(W, viewDistance)` holds (width a multiple of 16 regions and the view plus two roots within half of `W`). Z does not need that alignment: the final root is clipped to the real depth (`Patch::zExtent`) and selected across the seam. Its children refine on the same lattice as the rest of the world. Other widths keep distant terrain bounded on X; their voxels still wrap.
 

@@ -4,7 +4,7 @@
 // Including programs declare u_texture_array and u_normal_array (the normal
 // array uses the same layer index as the albedo array), u_shadow_atlas
 // (shadow_sampling.sh), u_lod_light_map and u_sky_occlusion.
-uniform vec4 u_world_eye;
+uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
 // x = flow time in seconds, y = eye submerged, z = debug LOD edges.
 uniform vec4 u_world_water;
 #include "shadow_sampling.sh"
@@ -35,14 +35,16 @@ float surfaceBand(float value, float edge)
     return smoothstep(edge - width, edge + width, value);
 }
 
-vec3 surfaceWaterColor(vec3 position, vec3 normal, vec2 flow, bool flowing,
+vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
+                       vec2 flow, bool flowing,
                        float depth, float impact)
 {
     float t = u_world_water.x;
     vec3 color = mix(vec3(0.16, 0.47, 0.47), vec3(0.08, 0.30, 0.42), depth);
     if (abs(normal.y) < 0.5 && flowing) {
         // Use long ribbons on falls and break them up as they descend.
-        float across = dot(position.xz, vec2(-normal.z, normal.x));
+        float across = abs(normal.x) > abs(normal.z)
+            ? -sign(normal.x) * position.z : sign(normal.z) * position.x;
         float down = -position.y - 4.0 * t;
         vec2 p = vec2(across * 2.0, down * 0.25);
         p.x += 0.4 * waterNoise(vec2(across, down * 0.5));
@@ -56,7 +58,7 @@ vec3 surfaceWaterColor(vec3 position, vec3 normal, vec2 flow, bool flowing,
     vec2 p = position.xz - (flowing ? flow * t * 2.5 : vec2(t * 0.12, 0.0));
     float footprint = max(length(dFdx(p)), length(dFdy(p)));
     float broad = waterNoise(p * 0.125);
-    float grazing = 1.0 - abs(normalize(u_world_eye.xyz - position).y);
+    float grazing = 1.0 - abs(normalize(-relative).y);
     color += vec3(0.05, 0.09, 0.12) * grazing * grazing;
     color += vec3(0.018, 0.034, 0.043) * surfaceBand(broad, 0.53)
            * (1.0 - smoothstep(1.0, 6.0, footprint));
@@ -81,9 +83,9 @@ vec3 surfaceWaterColor(vec3 position, vec3 normal, vec2 flow, bool flowing,
 vec3 surfaceLavaColor(vec3 position, vec3 normal)
 {
     float t = u_world_water.x;
-    vec2 p = position.xz * 0.31 + vec2(t * 0.05, -t * 0.03);
+    vec2 p = position.xz * 0.375 + vec2(t * 0.05, -t * 0.03);
     float broad = waterNoise(p);
-    float fine = waterNoise(p * 2.7 + vec2(3.1, 7.7));
+    float fine = waterNoise(position.xz * 0.875 + vec2(t * 0.135 + 3.1, 7.7 - t * 0.081));
     vec3 crust = vec3(0.20, 0.035, 0.015);
     vec3 hot = vec3(1.00, 0.42, 0.07);
     vec3 core = vec3(1.00, 0.86, 0.35);
@@ -143,7 +145,7 @@ vec3 surfaceNormal(vec3 position, vec3 normal, float layer)
 
 // Far lights (LightRenderer): lights reaching beyond the voxel near field,
 // evaluated per pixel. Four vec4 per light:
-//   [0] xyz = world position (copy nearest the eye), w = radius
+//   [0] xyz = eye-relative position, w = radius
 //   [1] rgb = color * intensity, w = falloff exponent
 //   [2] xyz = world forward, w = cos(outer angle), or -2 without a cone
 //   [3] x = cos(inner angle), y = 1 when the voxel near field covers the
@@ -154,7 +156,7 @@ vec3 surfaceNormal(vec3 position, vec3 normal, float layer)
 uniform vec4 u_lights[128];
 // x = far light count.
 uniform vec4 u_light_info;
-// Distant glow of small lights (LodLightMap): xy = world XZ of the map's
+// Distant glow of small lights (LodLightMap): xy = eye-relative XZ of the map's
 // minimum corner, z = 1 / world extent, w = 1 when the map is valid.
 uniform vec4 u_lod_light_origin;
 
@@ -167,13 +169,13 @@ vec3 surfaceLodLight(vec3 position)
     if (any(lessThan(uv, vec2_splat(0.0))) || any(greaterThan(uv, vec2_splat(1.0))))
         return vec3_splat(0.0);
     vec4 texel = texture2DLod(u_lod_light_map, uv, 0.0);
-    float vertical = clamp(1.0 - abs(position.y - texel.a)
+    float vertical = clamp(1.0 - abs(position.y + u_world_eye.y - texel.a)
                                      / SURFACE_NEAR_RANGE, 0.0, 1.0);
     return texel.rgb * vertical;
 }
 
 // Sky light under structures (SkyOcclusionMap, docs/handoff/structures.md)
-// for surfaces without a voxel light volume: xy = world XZ of the map's
+// for surfaces without a voxel light volume: xy = eye-relative XZ of the map's
 // minimum corner, z = 1 / world extent, w = 1 when the map is valid. Texels
 // (point sampled) hold, for k = 0..3, the lowest occluder top within k
 // texels, or SURFACE_OPEN_SKY: a point at height y is k texels from open
@@ -196,7 +198,7 @@ float surfaceOcclusionTexel(vec2 texel, float y)
     if (t.x <= SURFACE_OPEN_SKY + 1.0) return 1.0;
     // How far the point is above each threshold (they only fall with k).
     vec4 above = smoothstep(t - 2.0 * SURFACE_OCCLUSION_CELL,
-                            t - SURFACE_OCCLUSION_CELL, vec4_splat(y));
+                            t - SURFACE_OCCLUSION_CELL, vec4_splat(y + u_world_eye.y));
     above.y = max(above.y, above.x);
     above.z = max(above.z, above.y);
     above.w = max(above.w, above.z);
@@ -331,7 +333,7 @@ float surfaceWaterSky(float y, float waterHeight)
 
 vec3 surfaceFog(vec3 position, vec3 color)
 {
-    float distanceToEye = length(position - u_world_eye.xyz);
+    float distanceToEye = length(position);
     if (u_world_water.y > 0.5) {
         float fog = smoothstep(2.0, 48.0, distanceToEye);
         return mix(color, WATER_FOG_COLOR, fog);
@@ -363,10 +365,10 @@ float surfaceCoverNoise(vec2 p)
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = surfaceCoverHash(vec3(i, 0.0));
-    float b = surfaceCoverHash(vec3(i + vec2(1.0, 0.0), 0.0));
-    float c = surfaceCoverHash(vec3(i + vec2(0.0, 1.0), 0.0));
-    float d = surfaceCoverHash(vec3(i + vec2(1.0, 1.0), 0.0));
+    float a = surfaceCoverHash(vec3(mod(i, 14.0), 0.0));
+    float b = surfaceCoverHash(vec3(mod(i + vec2(1.0, 0.0), 14.0), 0.0));
+    float c = surfaceCoverHash(vec3(mod(i + vec2(0.0, 1.0), 14.0), 0.0));
+    float d = surfaceCoverHash(vec3(mod(i + vec2(1.0, 1.0), 14.0), 0.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
@@ -394,7 +396,7 @@ void surfaceApplyCover(vec3 position, vec3 geometric, float layer,
                        inout vec3 color, inout vec3 normal)
 {
     vec3 tint = coverTint
-        * (0.88 + 0.24 * surfaceCoverNoise(position.xz * 0.11));
+        * (0.88 + 0.24 * surfaceCoverNoise(position.xz * (14.0 / 128.0)));
     color = mix(color, overlay.rgb * tint, coverage);
     normal = normalize(mix(normal, surfaceNormal(position, geometric, layer),
                            coverage));

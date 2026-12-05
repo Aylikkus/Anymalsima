@@ -23,8 +23,8 @@ struct TileRaycastHit {
 // Grid ties visit Z, Y, then X, as in the original traversal. Within a shaped
 // cell the geometry's canonical plane order breaks ties.
 inline std::optional<TileRaycastHit> castTileRay(ChunkManager& chunks,
-                                                 float originX, float originY,
-                                                 float originZ, float dirX,
+                                                 double originX, double originY,
+                                                 double originZ, float dirX,
                                                  float dirY, float dirZ,
                                                  float maxDistance = 64.0f,
                                                  bool hitLiquids = true) {

@@ -95,8 +95,7 @@ void Renderer::beginFrame() {
         0x000000FF, 1.0f, 0);
 
     const Vec3 offset = camera.direction();
-    // Camera-relative: the eye is the origin and every world draw supplies
-    // relativeTransform(), so large world coordinates never reach the GPU.
+    // World geometry, lighting and culling share an eye-relative view.
     bx::mtxLookAt(view_g, {0.0f, 0.0f, 0.0f}, {offset.x, offset.y, offset.z},
                   {0.0f, 1.0f, 0.0f});
 

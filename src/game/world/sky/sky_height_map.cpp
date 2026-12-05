@@ -689,7 +689,10 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
     if (!world.regions.empty())
         for (int tz = 0; tz < Size; ++tz) {
             const int z = z0 + tz * Cell + Cell / 2;
-            if (z < 0 || z >= world.height * TerrainTuning::RegionZ) continue;
+            if (!wrap.wrapsZ() &&
+                (z < 0 || z >= world.height * TerrainTuning::RegionZ))
+                continue;
+            const int wz = int(wrap.wrapTileZ(z));
             for (int tx = 0; tx < Size; ++tx) {
                 const int x = x0 + tx * Cell + Cell / 2;
                 const int wx = int(wrap.wrapTile(x));
@@ -697,16 +700,19 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
                     terrain ? int(WorldWrap::mod(int64_t(x) - terrain->x0,
                                                  wrap.tiles))
                             : -1;
-                const int oldZ = terrain ? z - terrain->z0 : -1;
+                const int oldZ =
+                    terrain ? int(WorldWrap::mod(int64_t(z) - terrain->z0,
+                                                 wrap.depth))
+                            : -1;
                 const auto i = size_t(tz) * Size + tx;
                 if (oldX >= 0 && oldX < Extent && oldZ >= 0 && oldZ < Extent) {
                     const auto prior = size_t(oldZ / Cell) * Size + oldX / Cell;
                     raster->heights[i] = terrain->heights[prior];
                     raster->raw[i] = terrain->raw[prior];
                 } else {
-                    raster->raw[i] = float(sampler->height(wx, z) + 1);
+                    raster->raw[i] = float(sampler->height(wx, wz) + 1);
                     raster->heights[i] =
-                        std::ceil(sampler->exteriorHeight(wx, z));
+                        std::ceil(sampler->exteriorHeight(wx, wz));
                 }
             }
         }
@@ -714,7 +720,7 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
 }
 
 void SkyHeightMap::updateOcclusion(
-    Vec3 eye, std::vector<structure_voxels::SourcePtr> structures,
+    Vec3d eye, std::vector<structure_voxels::SourcePtr> structures,
     const World& world, const IAssets& assets) {
     using namespace std::chrono_literals;
     if (occlusionJob) {
@@ -804,56 +810,59 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
         terrain = sampleTerrain(x0, z0, world, assets, wrap, std::move(terrain),
                                 snow.get());
         heights = terrain->heights;
+        // Rasterize every image that falls in this window, including
+        // repeats when the world is smaller than the texture.
+        const auto eachImage = [&](int x, int z, auto&& write) {
+            const int dx = int(WorldWrap::mod(int64_t(x) - x0, wrap.tiles));
+            const int dz = int(WorldWrap::mod(int64_t(z) - z0, wrap.depth));
+            if (dx < 0 || dz < 0) return;
+            for (int lz = dz; lz < Extent;
+                 lz += wrap.wrapsZ() ? wrap.depth : Extent)
+                for (int lx = dx; lx < Extent;
+                     lx += wrap.enabled() ? wrap.tiles : Extent)
+                    write(lx, lz);
+        };
+        const auto index = [](int x, int z) {
+            return size_t(z / Cell) * Size + x / Cell;
+        };
         if (snow)
-            for (const auto& [key, tops] : snow->edits) {
-                const int x = int(key.first) * Chunk::SIZE_X;
-                const int z = int(key.second) * Chunk::SIZE_Z;
-                const int dx = int(WorldWrap::mod(int64_t(x) - x0, wrap.tiles));
-                const int dz = z - z0;
-                if (dx < 0 || dx >= Extent || dz < 0 || dz >= Extent) continue;
-                for (const auto& [point, top] : *tops) {
-                    const int lx = dx + point.first - x;
-                    const int lz = dz + point.second - z;
-                    if (lx % Cell != Cell / 2 || lz % Cell != Cell / 2)
-                        continue;
-                    const auto i = size_t(lz / Cell) * Size + lx / Cell;
-                    heights[i] =
-                        std::max(terrain->raw[i],
-                                 std::ceil(float(double(top) /
-                                                 snow::UnitsPerCubicMetre)));
-                }
-            }
+            for (const auto& [key, tops] : snow->edits)
+                for (const auto& [point, top] : *tops)
+                    eachImage(point.first, point.second, [&](int x, int z) {
+                        if (x % Cell != Cell / 2 || z % Cell != Cell / 2)
+                            return;
+                        const auto i = index(x, z);
+                        heights[i] = std::max(
+                            terrain->raw[i],
+                            std::ceil(
+                                float(double(top) / snow::UnitsPerCubicMetre)));
+                    });
 
         const auto add = [&](int x, int z, int top) {
-            if (top < 0 || z < z0 || z >= z0 + Extent) return;
-            int offset = int(WorldWrap::mod(int64_t(x) - x0, wrap.tiles));
-            for (; offset >= 0 && offset < Extent;
-                 offset += wrap.enabled() ? wrap.tiles : Extent) {
-                auto& height =
-                    heights[size_t((z - z0) / Cell) * Size + offset / Cell];
+            if (top < 0) return;
+            eachImage(x, z, [&](int lx, int lz) {
+                auto& height = heights[index(lx, lz)];
                 height = std::max(height, float(top + 1));
-            }
+            });
         };
         const auto inView = [&](uint64_t key) {
             const int x = int(unsigned(key >> 32)) * Chunk::SIZE_X;
             const int z = int(unsigned(key)) * Chunk::SIZE_Z;
-            return z < z0 + Extent && z + Chunk::SIZE_Z > z0 &&
-                   WorldWrap::mod(int64_t(x) - x0, wrap.tiles) < Extent &&
-                   (wrap.enabled() || x + Chunk::SIZE_X > x0);
+            const auto dx = WorldWrap::mod(int64_t(x) - x0, wrap.tiles);
+            const auto dz = WorldWrap::mod(int64_t(z) - z0, wrap.depth);
+            return dx >= 0 && dx < Extent && dz >= 0 && dz < Extent;
         };
         const auto addTile = [&](uint64_t key, const sky::Tile& tile) {
             const int x = int(unsigned(key >> 32)) * Chunk::SIZE_X;
             const int z = int(unsigned(key)) * Chunk::SIZE_Z;
-            // The aligned chunk tile replaces the terrain
-            // samples, including lowered ground and open texels.
-            const int columnX =
-                int(WorldWrap::mod(int64_t(x) - x0, wrap.tiles));
-            for (int offset = columnX; offset >= 0 && offset < Extent;
-                 offset += wrap.enabled() ? wrap.tiles : Extent)
-                for (int lz = 0; lz < Chunk::SIZE_Z; lz += Cell)
-                    for (int lx = 0; lx < Chunk::SIZE_X; lx += Cell)
-                        heights[size_t((z + lz - z0) / Cell) * Size +
-                                (offset + lx) / Cell] = SkyOcclusionMap::Open;
+            // Windows and chunks are aligned, so each qualifying image
+            // contains the entire tile.
+            eachImage(x, z, [&](int lx, int lz) {
+                for (int dz = 0; dz < Chunk::SIZE_Z; dz += Cell)
+                    for (int dx = 0; dx < Chunk::SIZE_X; dx += Cell)
+                        heights[index(lx + dx, lz + dz)] =
+                            SkyOcclusionMap::Open;
+            });
             for (int i = 0; i < sky::Tile::Size; ++i)
                 add(x + i % Chunk::SIZE_X, z + i / Chunk::SIZE_X,
                     tile.opaqueTop(i));
@@ -875,21 +884,19 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
                 const int z = int(unsigned(key)) * Chunk::SIZE_Z;
                 for (int dz = Cell / 2; dz < Chunk::SIZE_Z; dz += Cell)
                     for (int dx = Cell / 2; dx < Chunk::SIZE_X; dx += Cell) {
-                        const int lx = int(
-                            WorldWrap::mod(int64_t(x + dx) - x0, wrap.tiles));
-                        const int lz = z + dz - z0;
-                        if (lx < 0 || lx >= Extent || lz < 0 || lz >= Extent)
-                            continue;
-                        const auto i = size_t(lz / Cell) * Size + lx / Cell;
-                        const auto edited = snow->editedTop(x + dx, z + dz);
-                        const float top =
-                            edited ? float(double(*edited) /
-                                           snow::UnitsPerCubicMetre)
-                            : terrain->heights[i] > terrain->raw[i]
-                                ? terrain->heights[i]
-                                : 0.f;
-                        if (top > 0)
-                            add(x + dx, z + dz, int(std::ceil(top)) - 1);
+                        eachImage(x + dx, z + dz, [&](int lx, int lz) {
+                            const auto i = index(lx, lz);
+                            const auto edited = snow->editedTop(x + dx, z + dz);
+                            const float top =
+                                edited ? float(double(*edited) /
+                                               snow::UnitsPerCubicMetre)
+                                : terrain->heights[i] > terrain->raw[i]
+                                    ? terrain->heights[i]
+                                    : 0.f;
+                            if (top > 0)
+                                heights[i] =
+                                    std::max(heights[i], std::ceil(top));
+                        });
                     }
             }
         }
@@ -905,24 +912,40 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
         for (const auto& projection : next) {
             const auto& box = projection->box;
             const int width = box.x1 - box.x0;
-            for (int z = std::max(box.z0, z0);
-                 z < std::min(box.z1, z0 + Extent); ++z) {
-                for (int x = box.x0; x < box.x1; ++x) {
-                    const int top =
-                        projection
-                            ->tops[size_t(z - box.z0) * width + (x - box.x0)];
-                    if (top < 0) continue;
-                    const auto wx = wrap.wrapTile(x);
-                    if (wx < 0 || z < 0) continue;
-                    const auto key = columnKey(unsigned(wx / Chunk::SIZE_X),
-                                               unsigned(z / Chunk::SIZE_Z));
-                    if (tiles.contains(key)) continue;
-                    const auto it = overrides.find(key);
-                    if (it != overrides.end() &&
-                        it->second.contains(sky::Tile::index(
-                            int(wx % Chunk::SIZE_X), z % Chunk::SIZE_Z)))
-                        continue;
-                    add(x, z, top);
+            // Select the source rows that overlap a wrapped image of the
+            // raster window. No need to scan an entire landmark projection.
+            const bool repeats = wrap.wrapsZ() && wrap.depth > Extent;
+            const bool allRows = wrap.wrapsZ() && !repeats;
+            const int firstZ =
+                repeats   ? box.z0 - Extent + 1 +
+                                int(WorldWrap::mod(
+                                    int64_t(z0) - (int64_t(box.z0) - Extent + 1),
+                                    wrap.depth))
+                : allRows ? box.z0
+                          : z0;
+            for (int windowZ = firstZ; windowZ < box.z1;
+                 windowZ += repeats ? wrap.depth : box.z1 - windowZ) {
+                const int endZ =
+                    allRows ? box.z1 : std::min(box.z1, windowZ + Extent);
+                for (int z = std::max(box.z0, windowZ); z < endZ; ++z) {
+                    const int wz = int(wrap.wrapTileZ(z));
+                    for (int x = box.x0; x < box.x1; ++x) {
+                        const int top =
+                            projection->tops[size_t(z - box.z0) * width +
+                                             (x - box.x0)];
+                        const auto wx = wrap.wrapTile(x);
+                        if (top < 0 || wx < 0 || wz < 0) continue;
+                        const auto key =
+                            columnKey(unsigned(wx / Chunk::SIZE_X),
+                                      unsigned(wz / Chunk::SIZE_Z));
+                        if (tiles.contains(key)) continue;
+                        const auto it = overrides.find(key);
+                        if (it != overrides.end() &&
+                            it->second.contains(sky::Tile::index(
+                                int(wx % Chunk::SIZE_X), wz % Chunk::SIZE_Z)))
+                            continue;
+                        add(x, wz, top);
+                    }
                 }
             }
         }

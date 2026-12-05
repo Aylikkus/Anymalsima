@@ -64,6 +64,7 @@ class WeatherRenderer {
     ShaderProperty gridProjection;
     ShaderProperty gridLimits;
     ShaderProperty gridAnchor;
+    ShaderProperty gridPhase;
     bgfx::TextureHandle weatherTexture = BGFX_INVALID_HANDLE;
     bgfx::InstanceDataBuffer instances{};
     bgfx::InstanceDataBuffer farInstances{};

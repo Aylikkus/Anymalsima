@@ -17,7 +17,9 @@ void children(const Patch& p, const std::function<void(Patch)>& fn) {
     for (const auto& child : TerrainLod::children(p)) fn(child);
 }
 struct Point {
-    float x, y, z;
+    double x;
+    float y;
+    double z;
 };
 Point terrainPoint(const Patch&, SurfaceSampler& sampler, float x, float z) {
     return {x, sampler.exteriorHeight(int(x), int(z)), z};
@@ -62,15 +64,16 @@ void triangle(Geometry& mesh, Point a, Point b, Point c, float layer,
               float top = -1, float edgeKind = 0, uint32_t tint = 0xffffffffu) {
     const Point u{b.x - a.x, b.y - a.y, b.z - a.z};
     const Point v{c.x - a.x, c.y - a.y, c.z - a.z};
-    Point n{u.y * v.z - u.z * v.y, u.z * v.x - u.x * v.z,
+    Point n{u.y * v.z - u.z * v.y, float(u.z * v.x - u.x * v.z),
             u.x * v.y - u.y * v.x};
     const float length = std::sqrt(n.x * n.x + n.y * n.y + n.z * n.z);
     if (length < .00001f) return;
     n = {n.x / length, n.y / length, n.z / length};
     const auto base = uint32_t(mesh.vertices.size());
     for (const auto& p : {a, b, c}) {
-        mesh.vertices.push_back({p.x, p.y, p.z, n.x, n.y, n.z, 1, 0, 0, top,
-                                 edgeKind, layer, tint});
+        mesh.vertices.push_back(
+            {float(p.x - mesh.origin.x), p.y, float(p.z - mesh.origin.y),
+             float(n.x), n.y, float(n.z), 1, 0, 0, top, edgeKind, layer, tint});
         mesh.bounds.minY = std::min(mesh.bounds.minY, p.y);
         mesh.bounds.maxY = std::max(mesh.bounds.maxY, p.y);
     }
@@ -88,7 +91,7 @@ void shadeQuad(Geometry& mesh, std::array<Point, 4> p,
                float edgeKind = 0) {
     const Point a{p[1].x - p[0].x, p[1].y - p[0].y, p[1].z - p[0].z};
     const Point b{p[2].x - p[0].x, p[2].y - p[0].y, p[2].z - p[0].z};
-    const Point cross{a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z,
+    const Point cross{a.y * b.z - a.z * b.y, float(a.z * b.x - a.x * b.z),
                       a.x * b.y - a.y * b.x};
     if (cross.x * normal.x + cross.y * normal.y + cross.z * normal.z < 0) {
         std::swap(p[1], p[3]);
@@ -99,9 +102,11 @@ void shadeQuad(Geometry& mesh, std::array<Point, 4> p,
         const std::array<Point, 3> points{p[0], p[i], p[i + 1]};
         const std::array<float, 3> top{tops[0], tops[i], tops[i + 1]};
         for (unsigned v = 0; v < 3; ++v) {
-            mesh.vertices.push_back({points[v].x, points[v].y, points[v].z,
-                                     normal.x, normal.y, normal.z, 1, 0, 0,
-                                     top[v], edgeKind, layer, 0xffffffffu});
+            mesh.vertices.push_back(
+                {float(points[v].x - mesh.origin.x), points[v].y,
+                 float(points[v].z - mesh.origin.y), float(normal.x), normal.y,
+                 float(normal.z), 1, 0, 0, top[v], edgeKind, layer,
+                 0xffffffffu});
             mesh.bounds.minY = std::min(mesh.bounds.minY, points[v].y);
             mesh.bounds.maxY = std::max(mesh.bounds.maxY, points[v].y);
         }
@@ -113,7 +118,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
     if (!water.wet()) return;
     patch.lakeSurface.include(water, x, z);
     auto& mesh = patch.water;
-    const float a = x, b = x + 1, c = z, d = z + 1;
+    const double a = x, b = x + 1, c = z, d = z + 1;
     const float y = water.height();
     if (top) {
         const bool flowing = water.flow.x || water.flow.y;
@@ -391,7 +396,7 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
     if (wrapZ) {
         const int count = std::max(1, (depth + root - 1) / root);
         const int eyeRoot =
-            int(WorldWrap::mod(int(std::floor(eye.z / root)), count));
+            int(std::floor(WorldWrap::modf(eye.z, depth) / root));
         const int reach = int(std::ceil(viewDistance / root)) + 1;
         std::vector<bool> seen(size_t(count), false);
         for (int i = -reach; i <= reach; ++i) {
@@ -427,25 +432,36 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
                        : owners[pz * width + px];
         }
     };
+    // Keep the dense grid near the eye even when selected patches straddle
+    // canonical Z=0. A wrapped depth is a whole number of minimum patches.
+    const int zPeriodCells = wrapZ ? (depth + Cells - 1) / Cells : 0;
+    const auto gridZ = [&](const Patch& p) {
+        if (!wrapZ) return p.z / Cells;
+        const double centre = p.z + p.zExtent() * .5;
+        const double shift =
+            WorldWrap::deltaf(centre, eye.z, depth) + eye.z - centre;
+        return p.z / Cells + int(std::round(shift / depth)) * zPeriodCells;
+    };
     const auto gridFor = [&]() {
         Grid grid;
         if (result.empty()) return grid;
-        int x1 = 0, z1 = 0;
         grid.x = result[0].x / Cells;
-        grid.z = result[0].z / Cells;
+        grid.z = gridZ(result[0]);
+        int x1 = grid.x, z1 = grid.z;
         for (const auto& p : result) {
             grid.x = std::min(grid.x, p.x / Cells);
-            grid.z = std::min(grid.z, p.z / Cells);
+            const int z = gridZ(p);
+            grid.z = std::min(grid.z, z);
             x1 = std::max(x1, p.x / Cells + p.spacing);
-            z1 = std::max(z1, p.z / Cells + (p.zExtent() + Cells - 1) / Cells);
+            z1 = std::max(z1, z + (p.zExtent() + Cells - 1) / Cells);
         }
         grid.width = x1 - grid.x;
         grid.depth = z1 - grid.z;
         grid.owners.assign(grid.width * grid.depth, -1);
         for (size_t i = 0; i < result.size(); ++i) {
             const auto& p = result[i];
-            for (int z = p.z / Cells;
-                 z < p.z / Cells + (p.zExtent() + Cells - 1) / Cells; ++z)
+            const int z0 = gridZ(p);
+            for (int z = z0; z < z0 + (p.zExtent() + Cells - 1) / Cells; ++z)
                 for (int x = p.x / Cells; x < p.x / Cells + p.spacing; ++x)
                     grid.owners[(z - grid.z) * grid.width + x - grid.x] =
                         int(i);
@@ -454,17 +470,18 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
     };
     const auto eachNeighbor = [&](const Grid& grid, const Patch& p,
                                   const auto& fn) {
-        const int x = p.x / Cells, z = p.z / Cells, n = p.spacing;
+        const int x = p.x / Cells, z = gridZ(p), n = p.spacing;
         const int nz = (p.zExtent() + Cells - 1) / Cells;
         for (int t = 0; t < nz; ++t) {
             fn(0, grid.at(x - 1, z + t));
             fn(1, grid.at(x + n, z + t));
         }
-        const int north = wrapZ && p.z == 0 ? (depth - 1) / Cells : z - 1;
-        const int south = wrapZ && p.z + p.zExtent() == depth ? 0 : z + nz;
+        const auto row = [&](int cell) {
+            return grid.z + int(WorldWrap::mod(cell - grid.z, zPeriodCells));
+        };
         for (int t = 0; t < n; ++t) {
-            fn(2, grid.at(x + t, north));
-            fn(3, grid.at(x + t, south));
+            fn(2, grid.at(x + t, row(z - 1)));
+            fn(3, grid.at(x + t, row(z + nz)));
         }
     };
     // Enforce 2:1 balance in batches, at most one pass per tree level. A
@@ -558,16 +575,19 @@ float meshHeight(const Patch& p, SurfaceSampler& sampler, float x, float z) {
 
 Mesh joinDetails(std::span<const Patch> layout,
                  std::span<const SurfaceBand> columns, SurfaceSampler& sampler,
-                 const DetailedFn& detailed, int periodX) {
+                 const DetailedFn& detailed, int periodX, int periodZ,
+                 Vec2i origin) {
     Mesh result;
+    result.origin = origin;
     const int dx[4] = {-1, 1, 0, 0}, dz[4] = {0, 0, -1, 1};
     for (const auto& band : columns)
         for (int edge = 0; edge < 4; ++edge) {
             const int outsideX = band.x + dx[edge],
                       outsideZ = band.z + dz[edge];
-            // X has no edge in a wrapping world.
-            if (detailed(outsideX, outsideZ) || outsideZ < 0 ||
-                outsideZ * 16 >= sampler.depth() ||
+            // A wrapped axis has no outer edge.
+            if (detailed(outsideX, outsideZ) ||
+                (periodZ <= 0 &&
+                 (outsideZ < 0 || outsideZ * 16 >= sampler.depth())) ||
                 (periodX <= 0 &&
                  (outsideX < 0 || outsideX * 16 >= sampler.width())))
                 continue;
@@ -583,11 +603,12 @@ Mesh joinDetails(std::span<const Patch> layout,
                 const float x1 = x + (edge >= 2 ? 1 : 0),
                             z1 = z + (edge < 2 ? 1 : 0);
                 const float oxFrame = (x + x1) * .5f + dx[edge] * .5f;
-                const float oz = (z + z1) * .5f + dz[edge] * .5f;
+                const float ozFrame = (z + z1) * .5f + dz[edge] * .5f;
                 // Canonical layout: find the patch at the wrapped point and
                 // query its surface in its own frame.
                 const float ox = float(WorldWrap::modf(oxFrame, periodX));
-                const float shift = oxFrame - ox;
+                const float oz = float(WorldWrap::modf(ozFrame, periodZ));
+                const float shift = oxFrame - ox, shiftZ = ozFrame - oz;
                 const auto patch = std::find_if(
                     layout.begin(), layout.end(), [&](const Patch& p) {
                         return ox >= p.x && ox < p.x + p.size() && oz >= p.z &&
@@ -612,8 +633,10 @@ Mesh joinDetails(std::span<const Patch> layout,
                     return float(inside.surfaceY) + height.value_or(1.f);
                 };
                 const float top0 = localTop(x, z), top1 = localTop(x1, z1);
-                const float y0 = meshHeight(*patch, sampler, x - shift, z);
-                const float y1 = meshHeight(*patch, sampler, x1 - shift, z1);
+                const float y0 =
+                    meshHeight(*patch, sampler, x - shift, z - shiftZ);
+                const float y1 =
+                    meshHeight(*patch, sampler, x1 - shift, z1 - shiftZ);
                 if (std::abs(top0 - y0) < .0001f &&
                     std::abs(top1 - y1) < .0001f)
                     continue;
@@ -626,7 +649,8 @@ Mesh joinDetails(std::span<const Patch> layout,
                                                                {x1, y1, z1},
                                                                {x, y0, z}}})
                     result.vertices.push_back(
-                        {point.x, point.y, point.z, dx[edge] * sign, 0,
+                        {float(point.x - origin.x), point.y,
+                         float(point.z - origin.y), dx[edge] * sign, 0,
                          dz[edge] * sign, 1, 0, 0, -2 - water, 3, layer,
                          0xffffffff});
                 result.indices.insert(
@@ -693,7 +717,7 @@ void shapedColumn(Mesh& mesh, SurfaceSampler& sampler, int x, int z,
     const float base = float(column.surfaceY);
     const auto surface = tile_geometry::surface(shape);
     const auto point = [&](Vec3 p) {
-        return Point{float(x) + p.x, base + p.y, float(z) + p.z};
+        return Point{double(x) + p.x, base + p.y, double(z) + p.z};
     };
     for (unsigned i = 0; i < surface.count; ++i) {
         const auto& polygon = surface.faces[i];
@@ -877,17 +901,22 @@ void cliffGridEdge(Mesh& mesh, Point a, Point b, float top, float layer) {
 
 Mesh build(const Patch& p, SurfaceSampler& sampler,
            const std::atomic_bool& cancelled, int materialMap, bool wrapX,
-           bool waterOnly, bool wrapZ) {
+           bool waterOnly, bool wrapZ, bool patchLocal) {
     Mesh mesh;
+    if (patchLocal) mesh.origin = {p.x, p.z};
+    mesh.water.origin = mesh.origin;
     const int endX = std::min(p.x + p.size(), sampler.width());
     const int endZ = std::min(p.z + p.zExtent(), sampler.depth());
     if (endX <= p.x || endZ <= p.z) return mesh;
     mesh.provisionalWater = sampler.hasUnrefinedWater(p.x, p.z, endX, endZ);
     mesh.weatherAffectsWater = sampler.weatherAffectsWater(
         p.x - p.spacing, p.z - p.spacing, endX + p.spacing, endZ + p.spacing);
-    mesh.bounds = {float(p.x), float(Y_CHUNKS * Chunk::SIZE_Y),
-                   float(p.z), float(endX),
-                   0,          float(endZ)};
+    mesh.bounds = {float(p.x - mesh.origin.x),
+                   float(Y_CHUNKS * Chunk::SIZE_Y),
+                   float(p.z - mesh.origin.y),
+                   float(endX - mesh.origin.x),
+                   0,
+                   float(endZ - mesh.origin.y)};
     mesh.water.bounds = mesh.bounds;
     const bool stepped = p.spacing == 1;
     // Refine the shoreline at up to eight subdivisions per terrain cell.
@@ -1292,7 +1321,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         if (v.layer == -1 && v.ny > 0.01f && !riverPatch) {
             // Grid-aligned differences reuse the heights sampled for the
             // surface instead of four fresh off-grid samples per vertex.
-            const int x = int(v.x), z = int(v.z), step = p.spacing;
+            const int x = mesh.origin.x + int(v.x);
+            const int z = mesh.origin.y + int(v.z), step = p.spacing;
             const float dx =
                 (sampler.height(x + step, z) - sampler.height(x - step, z)) /
                 (2.f * step);

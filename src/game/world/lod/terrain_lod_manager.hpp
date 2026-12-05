@@ -8,6 +8,7 @@
 #include <span>
 
 #include "render/render_target.hpp"
+#include "render/render_views.hpp"
 #include "world/chunk/chunk_manager.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/lighting/light_shadows.hpp"
@@ -124,9 +125,6 @@ class TerrainLodManager {
         ShaderProperty coverUniform;
         ShaderProperty coverInfo;
         ShaderProperty patchUniform;
-        // x: offset (0 or ±period) placing the patch at its copy nearest
-        // the eye when the world wraps on X.
-        ShaderProperty shiftUniform;
         std::optional<TerrainLod::Mesh> cpu;
         std::vector<TerrainLod::ColumnBands> bands;
         AABB bounds{};
@@ -172,7 +170,7 @@ class TerrainLodManager {
     void uploadReplacements(IRenderer& renderer);
     void uploadWater(IRenderer& renderer);
     bool createWater(Entry& entry, const TerrainLod::Mesh& cpu,
-                     IRenderer& renderer, int originX, int originZ);
+                     IRenderer& renderer);
     // Creates the GPU mesh, material map and uniforms of an entry.
     bool createGpu(Entry& entry, const TerrainLod::Patch& patch,
                    const TerrainLod::Mesh& cpu, IRenderer& renderer);
@@ -294,4 +292,5 @@ class TerrainLodManager {
     uint64_t drawnRevision = 0;
     // u_detail_map at the light_shadow program's stage.
     ShaderProperty shadowDetail;
+    std::array<ShaderProperty, RenderViews::MaxShadowViews> shadowOrigins;
 };

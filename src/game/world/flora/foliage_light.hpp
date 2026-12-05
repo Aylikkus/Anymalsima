@@ -15,17 +15,21 @@
 // tints the blocks around them.
 namespace foliage_light {
 
+inline float coarseSky(const SkyOcclusionMap& map, WorldWrap wrap, double x,
+                       double y, double z) {
+    constexpr double half = SkyOcclusionMap::Extent * 0.5;
+    return map.sky(wrap.imageX(x, map.originX() + half), y,
+                   wrap.imageZ(z, map.originZ() + half));
+}
+
 // Use the voxel-resolution service when available, then its coarse map for
 // render-only samples outside the built columns (distant tree crowns).
 inline float sky(const ChunkManager& chunks, const SkyHeightMap* map, int x,
                  int y, int z) {
     if (!map) return 1.f;
     if (const auto level = map->skyAt(x, y, z)) return *level / 15.f;
-    if (const auto coarse = map->skyOcclusion()) {
-        const double centre = coarse->originX() + SkyOcclusionMap::Extent / 2;
-        return coarse->sky(chunks.wrap().imageX(x + 0.5, centre), y + 0.5,
-                           z + 0.5);
-    }
+    if (const auto coarse = map->skyOcclusion())
+        return coarseSky(*coarse, chunks.wrap(), x + 0.5, y + 0.5, z + 0.5);
     return 1.f;
 }
 
@@ -36,16 +40,17 @@ inline constexpr Chroma White{128, 128};
 // only white light reaches.
 inline Chroma at(const ChunkManager& chunks, const BlockLightPropagator* light,
                  int x, int y, int z) {
-    if (!light || y < 0 || z < 0) return White;
-    const int64_t wx = chunks.wrap().wrapTile(x);
-    if (wx < 0) return White;
+    if (!light || y < 0) return White;
+    const auto wrap = chunks.wrap();
+    const int64_t wx = wrap.wrapTile(x), wz = wrap.wrapTileZ(z);
+    if (wx < 0 || wz < 0) return White;
     const auto* chroma = light->chroma({unsigned(wx / Chunk::SIZE_X),
                                         unsigned(y / Chunk::SIZE_Y),
-                                        unsigned(z / Chunk::SIZE_Z)});
+                                        unsigned(wz / Chunk::SIZE_Z)});
     if (!chroma) return White;
     const int i =
         BlockLightPropagator::index(int(wx % Chunk::SIZE_X), y % Chunk::SIZE_Y,
-                                    z % Chunk::SIZE_Z) *
+                                    int(wz % Chunk::SIZE_Z)) *
         2;
     return {(*chroma)[i], (*chroma)[i + 1]};
 }

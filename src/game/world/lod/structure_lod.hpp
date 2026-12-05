@@ -80,20 +80,20 @@ class StructureLod {
     void draw(RenderTarget& target, const Frustum& frustum,
               const Camera& camera, const std::string* shader,
               const std::vector<ShaderProperty*>& uniforms, HiddenFn&& hidden) {
-        const double eyeX = camera.eyeD().x;
+        const auto eye = camera.eyeD();
         forEachDrawn(hidden, [&](const Drawable& d) {
             // Drawn at the copy nearest the eye (X wraps).
-            const double x = drawTileX(d.x0, d.width, eyeX);
-            const double z = drawTileZ(d.z0, d.width, camera.eyeD().z);
-            AABB bounds = d.bounds;
-            bounds.minX += float(x - d.x0);
-            bounds.maxX += float(x - d.x0);
-            bounds.minZ += float(z - d.z0);
-            bounds.maxZ += float(z - d.z0);
+            const double x = drawTileX(d.x0, d.width, eye.x);
+            const double z = drawTileZ(d.z0, d.width, eye.z);
+            const auto& b = d.bounds;
+            const double dx = x - d.x0 - eye.x, dz = z - d.z0 - eye.z;
+            const AABB bounds{float(b.minX + dx),    float(b.minY - eye.y),
+                              float(b.minZ + dz),    float(b.maxX + dx),
+                              float(b.maxY - eye.y), float(b.maxZ + dz)};
             if (!frustum.intersects(bounds)) return;
             // Meshes are local (ChunkMesher, in cells); place them by the
             // eye.
-            auto transform = relativeTransform(camera, x, d.y0, z);
+            auto transform = relativeTransform(eye, x, d.y0, z);
             scale(transform, d.level);
             auto bound = uniforms;
             target.drawVertexBuffer(d.mesh->get(), shader, std::move(bound),

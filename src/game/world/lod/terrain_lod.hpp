@@ -59,6 +59,7 @@ struct Geometry {
     std::vector<BlockVertex> vertices;
     std::vector<uint32_t> indices;
     AABB bounds{};
+    Vec2i origin{0, 0};  // horizontal origin subtracted before vertex storage
     size_t bytes() const {
         return vertices.size() * sizeof(BlockVertex) +
                indices.size() * sizeof(uint32_t);
@@ -123,17 +124,20 @@ inline constexpr int SteppedSkirt = 8;
 // materialMap: texels per side of a smooth patch's material map. Sampling it
 // is the largest part of a smooth patch's build cost.
 // wrapX/wrapZ: that axis wraps, so its edges get skirts toward the patch
-// across the seam instead of walls down to the floor.
+// across the seam instead of walls down to the floor. patchLocal stores
+// vertices and bounds relative to the patch origin.
 Mesh build(const Patch& patch, SurfaceSampler& sampler,
            const std::atomic_bool& cancelled, int materialMap = Cells * 2,
-           bool wrapX = false, bool waterOnly = false, bool wrapZ = false);
+           bool wrapX = false, bool waterOnly = false, bool wrapZ = false,
+           bool patchLocal = false);
 // Height of the actual triangulated LOD surface, for joining it to loaded
 // column boundaries independently of the current LOD resolution.
 float meshHeight(const Patch& patch, SurfaceSampler& sampler, float x, float z);
 using DetailedFn = std::function<bool(int, int)>;
-// periodX > 0: layout is canonical while columns may lie in the camera's
-// frame (outside [0, periodX)); joins are emitted in the columns' frame.
+// Layout is canonical. Columns may use any wrapped image, and join vertices
+// are stored relative to the supplied origin in that image.
 Mesh joinDetails(std::span<const Patch> layout,
                  std::span<const SurfaceBand> columns, SurfaceSampler& sampler,
-                 const DetailedFn& detailed, int periodX = 0);
+                 const DetailedFn& detailed, int periodX = 0, int periodZ = 0,
+                 Vec2i origin = {0, 0});
 }  // namespace TerrainLod

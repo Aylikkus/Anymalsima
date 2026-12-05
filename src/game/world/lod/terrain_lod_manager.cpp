@@ -92,6 +92,8 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     detailUniform.initTexture("u_detail_map", 2, detailMap);
     shadowDetail.initTexture("u_detail_map", 0, detailMap);
     detailOrigin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
+    for (auto& origin : shadowOrigins)
+        origin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
     fogUniform.initVec4("u_world_eye", {0, 0, 0, quality.viewDistance});
     const char* debug = std::getenv("ANYMALSIMA_LOD_DEBUG_EDGES");
     debugEdges = debug && std::string_view(debug) == "1";
@@ -505,7 +507,7 @@ void TerrainLodManager::request() {
                                        water, reservoirs);
                 sampler.setSnow(snow);
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
-                                         waterOnly, wrapZ);
+                                         waterOnly, wrapZ, true);
             },
             refiningWater ? BS::pr::low
             : p.spacing == TerrainLod::RootSpacing && !entries.contains(p)
@@ -563,7 +565,8 @@ void TerrainLodManager::request() {
             continue;
         const double dx = p.x + patchShift(p, selectionEye.x, periodX) +
                           p.size() * .5 - selectionEye.x;
-        const double dz = p.z + p.size() * .5 - selectionEye.z;
+        const double dz = p.z + patchShiftZ(p, selectionEye.z, periodZ) +
+                          p.zExtent() * .5 - selectionEye.z;
         const float score =
             horizontalDistance(p, selectionEye, periodX, periodZ) +
             (dx * viewForward.x + dz * viewForward.z < 0 ? quality.viewDistance
@@ -647,14 +650,7 @@ void TerrainLodManager::upload(IRenderer& renderer) {
 bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
                                   const TerrainLod::Mesh& cpu,
                                   IRenderer& renderer) {
-    // Store the mesh patch-local. Drawn at its world origin (relativeTransform
-    // with the patch position), the GPU then only adds small numbers: absolute
-    // vertices near x = 250000 would otherwise snap to 1.5 cm and jitter.
-    std::vector<BlockVertex> ground = cpu.vertices;
-    for (auto& vertex : ground) {
-        vertex.x -= float(p.x);
-        vertex.z -= float(p.z);
-    }
+    const auto& ground = cpu.vertices;
     entry.mesh.initDynamic<BlockVertex>(&renderer, ground.size(),
                                         cpu.indices.size());
     const auto& gpu = std::get<DynamicMesh>(entry.mesh.get());
@@ -685,28 +681,21 @@ bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
         entry.materialMap = BGFX_INVALID_HANDLE;
         return false;
     }
-    if (!createWater(entry, cpu, renderer, p.x, p.z)) return false;
+    if (!createWater(entry, cpu, renderer)) return false;
     entry.mapUniform.initTexture("u_surface_map", 1, entry.materialMap);
     entry.coverUniform.initTexture("u_cover_map", CoverStage, entry.coverMap);
     entry.coverInfo.initVec4("u_lod_cover", {float(cpu.coverSize), 0, 0, 0});
     entry.patchUniform.initVec4(
         "u_lod_patch",
-        {float(p.x), float(p.z), float(p.size()), float(p.spacing)});
-    entry.shiftUniform.initVec4("u_lod_shift", {0, 0, 0, 0});
+        {float(p.size()), float(p.zExtent()), 0, float(p.spacing)});
     return true;
 }
 
 bool TerrainLodManager::createWater(Entry& entry, const TerrainLod::Mesh& cpu,
-                                    IRenderer& renderer, int originX,
-                                    int originZ) {
+                                    IRenderer& renderer) {
     MeshHandle mesh;
     if (!cpu.water.vertices.empty()) {
-        // Patch-local like the ground mesh.
-        std::vector<BlockVertex> water = cpu.water.vertices;
-        for (auto& vertex : water) {
-            vertex.x -= float(originX);
-            vertex.z -= float(originZ);
-        }
+        const auto& water = cpu.water.vertices;
         mesh.initDynamic<BlockVertex>(&renderer, water.size(),
                                       cpu.water.indices.size());
         if (!mesh.drawable()) return false;
@@ -738,7 +727,7 @@ void TerrainLodManager::uploadWater(IRenderer& renderer) {
         if (uploaded && uploaded + bytes > quality.uploadBudget) continue;
         const size_t previous = entry.waterBytes;
         if (bytes > previous && !makeRoom(bytes - previous)) continue;
-        if (!createWater(entry, cpu, renderer, p.x, p.z)) continue;
+        if (!createWater(entry, cpu, renderer)) continue;
         entry.bytes = entry.bytes - previous + bytes;
         resident = resident - previous + bytes;
         uploaded += bytes;
@@ -1244,23 +1233,21 @@ void TerrainLodManager::uploadCoverage() {
     coverage.fill(0);
     // The window is in the camera's frame; columns are canonical.
     const WorldWrap wrap{periodX, periodZ};
-    const int cx = detailX + DetailSize / 2;
+    const int cx = detailX + DetailSize / 2, cz = detailZ + DetailSize / 2;
     for (const auto& [key, band] : detailCoverage.columns()) {
         const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
-                  iz = band.z - detailZ;
+                  iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
         if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
             coverage[(iz * DetailSize + ix) * 4] = 255;
     }
     for (const auto& [key, band] : waterCoverage.columns()) {
         const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
-                  iz = band.z - detailZ;
+                  iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
         if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
             coverage[(iz * DetailSize + ix) * 4 + 1] = 255;
     }
     bgfx::updateTexture2D(detailMap, 0, 0, 0, 0, DetailSize, DetailSize,
                           bgfx::copy(coverage.data(), coverage.size()));
-    detailOrigin.setVec4(
-        {float(detailX * 16), float(detailZ * 16), DetailSize * 16, 0});
 }
 void TerrainLodManager::uploadJoins(IRenderer& renderer) {
     // With at most a 15x15 column window, even a checkerboard of visible
@@ -1281,40 +1268,41 @@ void TerrainLodManager::uploadJoins(IRenderer& renderer) {
     const int x0 = detailX * 16, z0 = detailZ * 16, x1 = x0 + DetailSize * 16,
               z1 = z0 + DetailSize * 16;
     const WorldWrap wrap{periodX, periodZ};
-    const int cx = detailX + DetailSize / 2;
+    const int cx = detailX + DetailSize / 2, cz = detailZ + DetailSize / 2;
     std::vector<TerrainLod::Patch> layout;
     for (const auto& p : drawn) {
-        const float px = p.x + patchShift(p, cx * 16.f + 8, periodX);
-        if (px < x1 && px + p.size() > x0 && p.z < z1 && p.z + p.size() > z0)
+        const double px = p.x + patchShift(p, cx * 16.0 + 8, periodX);
+        const double pz = p.z + patchShiftZ(p, cz * 16.0 + 8, periodZ);
+        if (px < x1 && px + p.size() > x0 && pz < z1 && pz + p.zExtent() > z0)
             layout.push_back(p);
     }
     if (joinedCoverageVersion == detailCoverage.version() &&
-        layout == joinedLayout)
+        layout == joinedLayout &&
+        std::abs(x0 - joinOriginX) < DetailSize * 16 &&
+        std::abs(z0 - joinOriginZ) < DetailSize * 16)
         return;
     std::vector<TerrainLod::SurfaceBand> columns;
     // Joins are built in the camera's frame, so columns across the seam
     // sit next to the camera.
     for (auto band : detailCoverage.columns() | std::views::values) {
         band.x = cx + int(wrap.deltaChunk(band.x, cx));
+        band.z = cz + int(wrap.deltaChunkZ(band.z, cz));
         columns.push_back(band);
     }
     const auto mesh = TerrainLod::joinDetails(
         layout, columns, detailSampler,
         [&](int x, int z) {
-            return detailCoverage.contains(int(wrap.wrapChunk(x)), z);
+            return detailCoverage.contains(int(wrap.wrapChunk(x)),
+                                           int(wrap.wrapChunkZ(z)));
         },
-        periodX);
+        periodX, periodZ, {x0, z0});
     if (mesh.bytes() > JoinBudget)
         throw std::runtime_error("Terrain detail joins exceed bounded window");
     // Store joins relative to the detail window. Absolute vertices near
     // x = 250000 would lose 1.5 cm in the camera-relative transform.
     joinOriginX = x0;
     joinOriginZ = z0;
-    std::vector<BlockVertex> vertices = mesh.vertices;
-    for (auto& vertex : vertices) {
-        vertex.x -= float(x0);
-        vertex.z -= float(z0);
-    }
+    const auto& vertices = mesh.vertices;
     // Joins always follow this frame's patches; their bounded size is not
     // deferred by the per-frame patch budget.
     joinsDrawable = !vertices.empty();
@@ -1380,9 +1368,13 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     }
     uploadJoins(renderer);
     uploadCoverage();
-    const Vec3d eyeD = camera.eyeD();
-    const Vec3 eye = eyeD.toVec3();
-    fogUniform.setVec4({eye.x, eye.y, eye.z, selectionRange});
+    const auto eye = camera.eyeD();
+    fogUniform.setVec4(surfaceEye(eye, selectionRange));
+    const WorldWrap wrap{periodX, periodZ};
+    constexpr int extent = DetailSize * 16;
+    const auto [detailRelX, detailRelZ] =
+        wrap.relativeWindow(detailX * 16, detailZ * 16, extent, eye.x, eye.z);
+    detailOrigin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
     const int x = int(std::floor(eye.x)), y = int(std::floor(eye.y)),
               z = int(std::floor(eye.z));
     static const auto flowStart = std::chrono::steady_clock::now();
@@ -1398,21 +1390,22 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         if (underwater) {
             if (const auto cell = chunks.solidCellAt({x, y, z});
                 cell && cell->cell.usesGeometry() &&
-                cell->cell.geometry().contains({eye.x - std::floor(eye.x),
-                                                eye.y - std::floor(eye.y),
-                                                eye.z - std::floor(eye.z)}))
+                cell->cell.geometry().contains(
+                    {float(eye.x - std::floor(eye.x)),
+                     float(eye.y - std::floor(eye.y)),
+                     float(eye.z - std::floor(eye.z))}))
                 underwater = false;
         }
-    } else if (y >= 0 && z >= 0 && z < detailSampler.depth() &&
+    } else if (y >= 0 &&
+               (periodZ > 0 || (z >= 0 && z < detailSampler.depth())) &&
                (periodX > 0 || (x >= 0 && x < detailSampler.width()))) {
         underwater = detailSampler.submerged(x, z, eye.y, true);
     }
     water.setVec4(
         {flowSeconds, underwater ? 1.f : 0.f, debugEdges ? 1.f : 0.f, 0});
     float view[16], proj[16], vp[16];
-    const auto look = eye + camera.direction();
-    bx::mtxLookAt(view, {eye.x, eye.y, eye.z}, {look.x, look.y, look.z},
-                  {0, 1, 0});
+    const auto look = camera.direction();
+    bx::mtxLookAt(view, {0, 0, 0}, {look.x, look.y, look.z}, {0, 1, 0});
     bx::mtxProj(proj, 60.f, viewport.x / std::max(1.f, viewport.y),
                 camera.nearPlane, selectionRange + 512,
                 bgfx::getCaps()->homogeneousDepth);
@@ -1421,38 +1414,37 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     for (const auto& p : drawn) {
         auto& entry = *entries.at(p);
         // Each patch is drawn at its copy nearest the eye (both axes wrap).
-        const double shift = patchShift(p, eyeD.x, periodX);
-        const double shiftZ = patchShiftZ(p, eyeD.z, periodZ);
+        const double shift = patchShift(p, eye.x, periodX);
+        const double shiftZ = patchShiftZ(p, eye.z, periodZ);
         const double patchX = p.x + shift, patchZ = p.z + shiftZ;
-        AABB bounds = entry.bounds;
-        bounds.minX += float(shift);
-        bounds.maxX += float(shift);
-        bounds.minZ += float(shiftZ);
-        bounds.maxZ += float(shiftZ);
-        AABB waterBounds = entry.waterBounds;
+        const auto relativeBounds = [&](const AABB& b, double y) {
+            const double dx = patchX - eye.x, dz = patchZ - eye.z;
+            return AABB{float(b.minX + dx), float(b.minY + y),
+                        float(b.minZ + dz), float(b.maxX + dx),
+                        float(b.maxY + y),  float(b.maxZ + dz)};
+        };
+        const AABB bounds = relativeBounds(entry.bounds, -eye.y);
         const float waterOffset = lakeMeshOffset(entry.lakeSurface);
-        waterBounds.minY += waterOffset;
-        waterBounds.maxY += waterOffset;
-        waterBounds.minX += float(shift);
-        waterBounds.maxX += float(shift);
-        waterBounds.minZ += float(shiftZ);
-        waterBounds.maxZ += float(shiftZ);
+        const AABB waterBounds =
+            relativeBounds(entry.waterBounds, waterOffset - eye.y);
         const bool groundVisible = frustum.intersects(bounds);
         const bool waterVisible =
             entry.waterMesh.drawable() && frustum.intersects(waterBounds);
         if (!groundVisible && !waterVisible) continue;
         // Patch vertices are patch-local (see createGpu); place the patch at
         // its world origin relative to the eye.
-        auto transform = relativeTransform(camera, patchX, 0, patchZ);
-        entry.patchUniform.setVec4(
-            {float(patchX), float(patchZ), float(p.size()), float(p.spacing)});
-        entry.shiftUniform.setVec4(
-            {float(shift), float(p.zExtent()), float(shiftZ), 0});
-        std::vector<ShaderProperty*> uniforms{
-            &textureArray,    &entry.mapUniform,      &entry.patchUniform,
-            &detailUniform,   &detailOrigin,          &fogUniform,
-            &patchNormals,    &entry.shiftUniform,    &entry.coverUniform,
-            &entry.coverInfo, &entry.waterMapUniform, &water};
+        auto transform = relativeTransform(eye, patchX, 0, patchZ);
+        std::vector<ShaderProperty*> uniforms{&textureArray,
+                                              &entry.mapUniform,
+                                              &entry.patchUniform,
+                                              &detailUniform,
+                                              &detailOrigin,
+                                              &fogUniform,
+                                              &patchNormals,
+                                              &entry.coverUniform,
+                                              &entry.coverInfo,
+                                              &entry.waterMapUniform,
+                                              &water};
         uniforms.insert(uniforms.end(), extraUniforms.begin(),
                         extraUniforms.end());
         if (groundVisible)
@@ -1462,12 +1454,14 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         if (waterVisible)
             target.drawVertexBuffer(
                 entry.waterMesh.get(), &shader, std::move(uniforms), false,
-                relativeTransform(camera, patchX, waterOffset, patchZ),
+                relativeTransform(eye, patchX, waterOffset, patchZ),
                 DrawLayer::GAME);
     }
     if (joinsDrawable) {
         // Join vertices are stored relative to joinOriginX/Z.
-        auto transform = relativeTransform(camera, joinOriginX, 0, joinOriginZ);
+        const auto [x, z] =
+            wrap.relativeWindow(joinOriginX, joinOriginZ, extent, eye.x, eye.z);
+        auto transform = relativeTransform(eye, eye.x + x, 0, eye.z + z);
         std::vector<ShaderProperty*> uniforms{
             &textureArray,  &joinNormals,     &fogUniform,      &joinLightChunk,
             &joinLightSlot, &joinLightVolume, &joinCoverVolume, &water};
@@ -1508,7 +1502,13 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
     const auto& l = face.light;
     std::vector<ShaderProperty*> lodUniforms = face.lodUniforms;
     lodUniforms.push_back(&shadowDetail);
-    lodUniforms.push_back(&detailOrigin);
+    const WorldWrap wrap{periodX, periodZ};
+    constexpr int extent = DetailSize * 16;
+    const auto [detailRelX, detailRelZ] =
+        wrap.relativeWindow(detailX * 16, detailZ * 16, extent, l[0], l[2]);
+    auto& origin = shadowOrigins.at(face.view - RenderViews::ShadowBase);
+    origin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
+    lodUniforms.push_back(&origin);
     for (const auto& p : drawn) {
         auto& entry = *entries.at(p);
         // Patch vertices are patch-local; shift the patch to its copy
@@ -1516,10 +1516,9 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
         const double shift = patchShift(p, l[0], periodX);
         const double shiftZ = patchShiftZ(p, l[2], periodZ);
         const auto& b = entry.bounds;
-        const double lx = b.minX + shift - l[0], ly = b.minY - l[1],
-                     lz = b.minZ + shiftZ - l[2];
-        const double hx = b.maxX + shift - l[0], hy = b.maxY - l[1],
-                     hz = b.maxZ + shiftZ - l[2];
+        const double dx = p.x + shift - l[0], dz = p.z + shiftZ - l[2];
+        const double lx = b.minX + dx, ly = b.minY - l[1], lz = b.minZ + dz;
+        const double hx = b.maxX + dx, hy = b.maxY - l[1], hz = b.maxZ + dz;
         if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz, face.radius) ||
             !face.frustum.intersects(AABB{float(lx), float(ly), float(lz),
                                           float(hx), float(hy), float(hz)}))
@@ -1528,18 +1527,15 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
         uniforms.push_back(&entry.patchUniform);  // w = spacing
         target.drawShadowCaster(
             entry.mesh.get(), face.shader, std::move(uniforms), false,
-            LightShadowMath::translation(p.x + shift - l[0], -l[1],
-                                         p.z + shiftZ - l[2]),
-            face.view);
+            LightShadowMath::translation(dx, -l[1], dz), face.view);
     }
-    if (joinsDrawable)
-        // Join vertices are relative to joinOriginX/Z.
+    if (joinsDrawable) {
+        const auto [x, z] =
+            wrap.relativeWindow(joinOriginX, joinOriginZ, extent, l[0], l[2]);
         target.drawShadowCaster(
             detailJoins.get(), face.shader, std::vector(face.chunkUniforms),
-            false,
-            LightShadowMath::translation(joinOriginX - l[0], -l[1],
-                                         joinOriginZ - l[2]),
-            face.view);
+            false, LightShadowMath::translation(x, -l[1], z), face.view);
+    }
     if (structures) {
         // The same hand-over to real chunks as render().
         structures->drawShadow(

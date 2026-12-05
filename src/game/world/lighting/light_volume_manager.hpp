@@ -57,19 +57,15 @@ class LightVolumeManager {
     // Appends the light uniforms of a chunk about to be drawn, building its
     // volume immediately when it has none. Returns false when no slot is
     // available; the chunk must then be skipped this frame.
-    // originX/originZ: world position the chunk is drawn at (its copy nearest
-    // the eye when that axis wraps); defaults to the canonical chunk origin.
     bool prepare(const ChunkCoord& coord);
-    bool bind(const ChunkCoord& coord, std::vector<ShaderProperty*>& uniforms,
-              std::optional<double> originX = std::nullopt,
-              std::optional<double> originZ = std::nullopt);
+    bool bind(const ChunkCoord& coord, std::vector<ShaderProperty*>& uniforms);
     size_t pageCount() const { return pages.size(); }
     size_t slotCount() const { return slots.size(); }
 
    private:
     struct Binding {
         ShaderProperty
-            chunk;  // u_light_chunk: origin - 1, w: 1 swept, 2 estimated
+            chunk;            // u_light_chunk: XZ phase, slab y - 1, light mode
         ShaderProperty slot;  // u_light_slot: slot base texel in the page
     };
     // Pages are heap-pinned: ShaderProperty cannot be moved safely, and

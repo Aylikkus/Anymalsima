@@ -907,6 +907,8 @@ target_compile_definitions(preview_pan_baseline PRIVATE
     SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 
 foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
+             wrap_render_frame_at_million_tiles wrap_z_lod_detail_join
+             wrap_lod_patch_local_at_million_tiles
              wrap_chunks_tiles_ray_editor wrap_sunlight_crosses_seam
              wrap_lod_selection_across_seam wrap_lod_build_has_no_seam_walls
              wrap_helper_math_rectangular wrap_world_versions_select_topology

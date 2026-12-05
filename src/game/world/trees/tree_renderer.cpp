@@ -322,9 +322,10 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
         const double cx = x0 + tiles * 0.5 - ex, cz = z0 + tiles * 0.5 - ez;
         const double d = std::sqrt(cx * cx + cz * cz);
         if (d - tiles * 0.71 > end) continue;
-        if (!frustum.intersects(AABB{float(x0 - 32), r.low, float(z0 - 32),
-                                     float(x0 + tiles + 32), r.high,
-                                     float(z0 + tiles + 32)}))
+        if (!frustum.intersects(
+                AABB{float(x0 - ex - 32), float(r.low - ey),
+                     float(z0 - ez - 32), float(x0 - ex + tiles + 32),
+                     float(r.high - ey), float(z0 - ez + tiles + 32)}))
             continue;
         // Farther regions keep an even share of their trees (the set is
         // sorted by hash), scaled up so the forest keeps its cover.
@@ -347,9 +348,9 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             const float crown = b.crown * g * boost;
             const float h = b.height * g * std::sqrt(boost);
             const float sun =
-                coarseSky
-                    ? coarseSky->sky(b.x + shift, b.y + h * .75f, b.z + shiftZ)
-                    : 1.f;
+                coarseSky ? foliage_light::coarseSky(*coarseSky, wrap, b.x,
+                                                     b.y + h * .75f, b.z)
+                          : 1.f;
             const float data[16] = {
                 float(b.x + shift - ex),
                 float(b.y - ey),
@@ -473,10 +474,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         cpuMs = 0;
         return;
     }
-    const double pitch = camera.pitch, yaw = camera.yaw, d = camera.distance;
-    const double ex = camera.position.x - std::cos(pitch) * std::sin(yaw) * d;
-    const double ey = camera.position.y - std::sin(pitch) * d;
-    const double ez = camera.position.z - std::cos(pitch) * std::cos(yaw) * d;
+    const auto [ex, ey, ez] = camera.eyeD();
     const WorldWrap wrap = chunks.wrap();
     const int ecx = int(std::floor((wrap.enabled() ? wrap.wrapX(ex) : ex) /
                                    Chunk::SIZE_X)),
@@ -554,9 +552,10 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         const float fade =
             rule && rule->landmark ? camera.viewDistance : DistantEnd;
         if (near2 > double(fade) * fade) continue;
-        if (!frustum.intersects(AABB{float(b.x0 + shift), float(b.y0),
-                                     float(b.z0 + shiftZ), float(b.x1 + shift),
-                                     float(b.y1), float(b.z1 + shiftZ)}))
+        if (!frustum.intersects(AABB{float(b.x0 + shift - ex), float(b.y0 - ey),
+                                     float(b.z0 + shiftZ - ez),
+                                     float(b.x1 + shift - ex), float(b.y1 - ey),
+                                     float(b.z1 + shiftZ - ez)}))
             continue;
         const double ax = x - ex, az = z - ez;
         // Landmarks with distant voxel wood never miss wood: their structure
@@ -612,7 +611,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
                                       &water};
     lights.appendUniforms(base, LightRenderer::Program::Block);
-    eyeUniform.setVec4({float(ex), float(ey), float(ez), camera.viewDistance});
+    eyeUniform.setVec4(surfaceEye({ex, ey, ez}, camera.viewDistance));
     // z = 1: tree mode (wind by vertex weight, no root darkening).
     params.setVec4({float(std::fmod(now, 3600.0)), 1, 1, 0});
     for (const auto& [key, list] : groups) {
@@ -680,7 +679,8 @@ void TreeRenderer::renderFalling(
     auto running = std::ranges::count_if(fallMeshes, [](const auto& entry) {
         return entry.second.job.has_value();
     });
-    const auto eye = camera.eye();
+    const auto eye = camera.eyeD();
+    eyeUniform.setVec4(surfaceEye(eye, camera.viewDistance));
     const auto wrap = chunks.wrap();
     const auto& species = chunks.treeSpecies().species();
     std::vector<ShaderProperty*> foliageUniforms{&albedo, &normals, &eyeUniform,
@@ -756,8 +756,7 @@ void TreeRenderer::renderFalling(
                         &renderer, part.vertices.data(), part.vertices.size(),
                         part.indices.data(), part.indices.size(), true);
         }
-        auto transform =
-            relativeTransform(camera, origin.x, origin.y, origin.z);
+        auto transform = relativeTransform(eye, origin.x, origin.y, origin.z);
         for (int axis = 0; axis < 3; ++axis) {
             const auto v = pose.rotation.rotate(
                 {double(axis == 0), double(axis == 1), double(axis == 2)});

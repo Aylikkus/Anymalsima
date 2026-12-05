@@ -62,6 +62,7 @@ class LightRenderer {
    private:
     void fillLightUniforms();
     void uploadGlow();
+    void bindOcclusionOrigin();
 
     std::unique_ptr<LightShadows> shadowMaps;
     LodLightMap glow;
@@ -84,6 +85,7 @@ class LightRenderer {
     const LightSourceRegistry* registry = nullptr;
     std::vector<FarLightView> visible;
     WorldWrap wrap;
+    Vec3d eye;
     int activeLights = 0;
     int activeGlares = 0;
 };

@@ -18,7 +18,15 @@ Use snake_case names and globally unique stage basenames: the compiler flattens 
 
 Use bgfx shader syntax: declare `$input` and vertex `$output` as needed, then include `<bgfx_shader.sh>`. Define attribute and varying types and semantics in `varying.def.sc`; match vertex outputs to fragment inputs. Follow existing four-space indentation and keep helper functions focused.
 
-Match attributes to the actual vertex layout in `src/engine/render/vertex.hpp`, including component counts and normalized colors. Document packed channels: preview terrain data and block texture-array layers use different layouts. Use bgfx helpers such as `mul(u_modelViewProj, vec4(a_position, 1.0))`, `SAMPLER2D`, and `SAMPLER2DARRAY` as appropriate. World programs run in a camera-relative view (see the rendering guide): `a_position` may be mesh-local, so derive world space as `mul(u_model[0], vec4(a_position, 1.0)).xyz + u_world_eye.xyz`, as `block.vert` does, and bind `u_world_eye` for such programs.
+Match attributes to the vertex layout in `src/engine/render/vertex.hpp` and
+document packed channels. World programs use a camera-relative view.
+`mul(u_model[0], vec4(a_position, 1.0)).xyz` gives the eye-relative position
+for fog, lights and window textures. Use the mesh-local vertex for voxel
+light or patch maps. `u_world_eye` carries the X/Z phase within a 128-tile
+region, the world eye height and fog distance. Add the X/Z phase only for
+effects periodic on that lattice. Weather keeps separate integer region
+anchors and small offsets and wraps the noise lattice at both world
+periods. Keep the eye and cached texture origins in the same wrapped image.
 
 Use `u_` names for uniforms. Match names, types, sampler slots, and uploaded values with CPU bindings. Connect new programs through the existing renderer or mesh-command shader key; bind required uniforms before submission. Review blend, depth, culling, and clipping state in the draw path.
 

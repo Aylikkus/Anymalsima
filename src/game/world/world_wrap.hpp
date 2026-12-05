@@ -2,6 +2,7 @@
 
 #include <cmath>
 #include <cstdint>
+#include <utility>
 
 #include "world/consts.hpp"
 
@@ -92,4 +93,12 @@ struct WorldWrap {
     }
     double deltaZ(double z, double ref) const { return deltaf(z, ref, depth); }
     double imageZ(double z, double ref) const { return ref + deltaZ(z, ref); }
+
+    // Rebase a square texture or mesh window by its centre. Its minimum
+    // corner can stay in the original image while a cached window is live.
+    std::pair<double, double> relativeWindow(double x, double z, double extent,
+                                             double refX, double refZ) const {
+        const double half = extent * 0.5;
+        return {deltaX(x + half, refX) - half, deltaZ(z + half, refZ) - half};
+    }
 };

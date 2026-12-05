@@ -58,6 +58,7 @@ WeatherRenderer::WeatherRenderer(IRenderer& renderer) {
     gridProjection.initVec4("u_weather_grid", {});
     gridLimits.initVec4("u_weather_limits", {});
     gridAnchor.initVec4("u_weather_anchor", {});
+    gridPhase.initVec4("u_weather_phase", {});
 }
 
 WeatherRenderer::~WeatherRenderer() {
@@ -72,7 +73,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
                              const snow::SnowSettlement& snow) {
     ANYM_PROFILE_ZONE_NAMED("Weather/Render");
     drawn = farDrawn = wetRegions = 0;
-    const auto eye = camera.eye();
+    const auto eye = camera.eyeD();
     updateWeatherMap(camera, world, frame);
     if (camera.underwater || !frame.drawPrecipitation) return;
 
@@ -182,7 +183,9 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                                        const Frame& frame) {
     ANYM_PROFILE_ZONE_NAMED("Weather/Update map");
     camera.weatherMap = {};
-    const auto eye = camera.eye();
+    const auto& drift = camera.sky.cloudDrift;
+    camera.sky.cloudOffset = {float(drift[0]), float(drift[1]), 0, 0};
+    const auto eye = camera.eyeD();
     const auto wrap = world.wrap();
     const float range = std::min({frame.distance, wrap.tiles * .5f,
                                   float(MaxRangeRegions * RegionSize)});
@@ -231,16 +234,25 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                               bgfx::copy(pixels.data(), sizeof(pixels)));
         uploaded = true;
     }
+    const int rx = regionAt(eye.x), rz = regionAt(eye.z);
+    const double cloudX = wrap.wrapX(eye.x - 6.0 * drift[0]);
+    const double cloudZ = wrap.wrapZ(eye.z - 6.0 * drift[1]);
+    const int cloudRx = regionAt(cloudX), cloudRz = regionAt(cloudZ);
+    camera.sky.cloudOffset = {float(cloudRx), float(cloudRz),
+                              float(cloudX - cloudRx * double(RegionSize)),
+                              float(cloudZ - cloudRz * double(RegionSize))};
     camera.weatherMap = {
         weatherTexture,
         {float((double(eye.x) - double(x0) * RegionSize) * invWidth),
          float((double(eye.z) - double(z0) * RegionSize) * invWidth), invWidth,
-         eye.y},
-        {wrap.wrapsZ() ? -1e9f : -eye.z,
-         wrap.wrapsZ() ? 1e9f : world.height * float(RegionSize) - eye.z, range,
-         frame.fixture ? 1.f : 0.f},
-        {float(wrap.wrapX(eye.x)), eye.z, float(wrap.tiles),
-         float(wrap.wrapsZ() ? wrap.depth : 0)}};
+         float(eye.y)},
+        {wrap.wrapsZ() ? -1e9f : float(-eye.z),
+         wrap.wrapsZ() ? 1e9f
+                       : float(world.height * double(RegionSize) - eye.z),
+         range, frame.fixture ? 1.f : 0.f},
+        {float(rx), float(rz), float(wrap.regions()), float(wrap.regionsZ())},
+        {float(eye.x - rx * double(RegionSize)),
+         float(eye.z - rz * double(RegionSize)), 0, 0}};
 }
 
 Vec2 WeatherRenderer::particleDensity(const Camera& camera, float x,
@@ -301,10 +313,11 @@ void WeatherRenderer::renderDistant(RenderTarget& target, const Camera& camera,
     gridProjection.setVec4(camera.weatherMap.grid);
     gridLimits.setVec4(camera.weatherMap.limits);
     gridAnchor.setVec4(camera.weatherMap.anchor);
+    gridPhase.setVec4(camera.weatherMap.phase);
     target.drawInstanced(
         quad.get(), &curtainShader,
         {&right, &up, &sun, &curtainFade, &curtainTime, &gridTexture,
-         &gridProjection, &gridLimits, &gridAnchor},
+         &gridProjection, &gridLimits, &gridAnchor, &gridPhase},
         true, relativeTransform(camera, 0, 0, 0),
         DrawLayer::GAME_DISTANT_WEATHER, &farInstances);
 }

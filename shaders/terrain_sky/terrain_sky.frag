@@ -8,7 +8,7 @@ $input v_ray
 uniform vec4 u_sky_camera;
 uniform vec4 u_sky_seed;
 uniform vec4 u_sky_weather; // cloud cover, visual precipitation, snow, hours
-uniform vec4 u_sky_cloud_offset; // accumulated ground-parallel drift
+uniform vec4 u_sky_cloud_offset; // mapped: drift-adjusted region XZ and local XZ
 SAMPLER2D(u_sky_sun_map, 0);
 SAMPLER2D(u_sky_moon_map, 1);
 
@@ -137,26 +137,25 @@ vec3 skySprite(vec3 sky, vec3 ray, vec3 direction, bool moon)
     return mix(sky, art.rgb, art.a * aboveHorizon);
 }
 
-float cloudHash3(vec3 cell)
+float cloudCorner(vec3 cell, vec2 period)
 {
-    vec3 p = fract(cell * vec3(0.1031, 0.1030, 0.0973));
-    p += dot(p, p.yxz + 33.33);
-    return fract((p.x + p.y) * p.z);
+    vec2 wrapped = weatherCell(cell.xz, period);
+    return weatherHash(vec3(wrapped.x, cell.y, wrapped.y));
 }
 
-float cloudNoise3(vec3 position)
+float cloudNoise3(vec3 position, vec3 origin, vec2 period)
 {
     vec3 f = fract(position);
     f = f * f * (3.0 - 2.0 * f);
-    vec3 cell = floor(position);
-    float c000 = cloudHash3(cell);
-    float c100 = cloudHash3(cell + vec3(1.0, 0.0, 0.0));
-    float c010 = cloudHash3(cell + vec3(0.0, 1.0, 0.0));
-    float c110 = cloudHash3(cell + vec3(1.0, 1.0, 0.0));
-    float c001 = cloudHash3(cell + vec3(0.0, 0.0, 1.0));
-    float c101 = cloudHash3(cell + vec3(1.0, 0.0, 1.0));
-    float c011 = cloudHash3(cell + vec3(0.0, 1.0, 1.0));
-    float c111 = cloudHash3(cell + vec3(1.0, 1.0, 1.0));
+    vec3 cell = floor(position) + origin;
+    float c000 = cloudCorner(cell, period);
+    float c100 = cloudCorner(cell + vec3(1.0, 0.0, 0.0), period);
+    float c010 = cloudCorner(cell + vec3(0.0, 1.0, 0.0), period);
+    float c110 = cloudCorner(cell + vec3(1.0, 1.0, 0.0), period);
+    float c001 = cloudCorner(cell + vec3(0.0, 0.0, 1.0), period);
+    float c101 = cloudCorner(cell + vec3(1.0, 0.0, 1.0), period);
+    float c011 = cloudCorner(cell + vec3(0.0, 1.0, 1.0), period);
+    float c111 = cloudCorner(cell + vec3(1.0, 1.0, 1.0), period);
     float bottom = mix(mix(c000, c100, f.x), mix(c010, c110, f.x), f.y);
     float top = mix(mix(c001, c101, f.x), mix(c011, c111, f.x), f.y);
     return mix(bottom, top, f.z);
@@ -167,21 +166,18 @@ float cloudFbm3(vec3 position)
     float value = 0.0;
     float amplitude = 0.55;
     for (int i = 0; i < 3; ++i) {
-        value += cloudNoise3(position) * amplitude;
+        value += cloudNoise3(position, vec3_splat(0.0), vec2_splat(0.0)) * amplitude;
         position = position * 2.03 + vec3(3.7, 1.9, 5.1);
         amplitude *= 0.5;
     }
     return value;
 }
 
-vec3 shadeCloud(vec3 sky, vec3 ray, float day, vec3 p,
-                float humidity, float precip, float opacity)
+vec3 shadeCloud(vec3 sky, vec3 ray, float day,
+                float humidity, float precip, float opacity, float shape)
 {
     float cover = clamp(max(humidity, precip * 0.94), 0.0, 1.0);
     if (cover <= 0.02) return sky;
-    p += (u_sky_seed.xyz - vec3_splat(0.5)) * 13.0;
-    float shape = cloudFbm3(p * 0.30) * 0.73
-                + cloudNoise3(p * 0.92 + vec3(7.3, 2.7, 4.6)) * 0.23;
     // Near the horizon small underside details project into narrow rings.
     // Keep the broad outline and let atmospheric scattering soften detail.
     float detail = smoothstep(0.035, 0.32, abs(ray.y));
@@ -223,14 +219,29 @@ vec3 shadeCloud(vec3 sky, vec3 ray, float day, vec3 p,
     return mix(sky, colour, mask);
 }
 
+// Each octave has an integer number of cells per region. Split its
+// lattice origin from the fractional coordinate to retain small motion.
+float mappedCloudNoise(vec2 relative, float height, float cells, vec3 offset)
+{
+    vec2 local = (u_sky_cloud_offset.zw + relative) * (cells / 128.0);
+    vec2 anchor = u_sky_cloud_offset.xy * cells;
+    return cloudNoise3(vec3(local.x, height, local.y) + offset,
+                       vec3(anchor.x, 0.0, anchor.y),
+                       u_weather_anchor.zw * cells);
+}
+
 vec3 skyClouds(vec3 sky, vec3 ray, float day)
 {
     if (u_weather_grid.z <= 0.0) {
         if (ray.y <= 0.0) return sky;
         vec2 drift = u_sky_cloud_offset.xy;
         vec3 p = ray * 9.0 + vec3(drift.x, 0.0, drift.y);
-        return shadeCloud(sky, ray, day, p, u_sky_weather.x,
-                          u_sky_weather.y, smoothstep(0.0, 0.08, ray.y));
+        p += (u_sky_seed.xyz - vec3_splat(0.5)) * 13.0;
+        float shape = cloudFbm3(p * 0.30) * 0.73
+                    + cloudNoise3(p * 0.92 + vec3(7.3, 2.7, 4.6),
+                                  vec3_splat(0.0), vec2_splat(0.0)) * 0.23;
+        return shadeCloud(sky, ray, day, u_sky_weather.x, u_sky_weather.y,
+                          smoothstep(0.0, 0.08, ray.y), shape);
     }
 
     if (abs(ray.y) < 0.001) return sky;
@@ -250,15 +261,15 @@ vec3 skyClouds(vec3 sky, vec3 ray, float day)
         float vertical = 1.0 - smoothstep(28.0, 105.0, abs(y - base - 49.0));
         if (vertical <= 0.0) continue;
 
-        // Cylindrical X keeps the cloud noise continuous across the X seam.
-        vec2 world = u_weather_anchor.xy + pXZ - u_sky_cloud_offset.xy * 6.0;
-        float scale = 0.033;
-        float angle = world.x * 6.2831853 / u_weather_anchor.z;
-        float radius = u_weather_anchor.z * scale / 6.2831853;
-        vec3 p = vec3(sin(angle) * radius, cos(angle) * radius,
-                      world.y * scale + y * 0.016);
-        sky = shadeCloud(sky, ray, day, p, weather.x, precipitation,
-                         horizon * vertical * 0.88);
+        vec3 seed = (u_sky_seed.xyz - vec3_splat(0.5)) * 13.0;
+        float h = y * 0.016;
+        float shape = 0.73 * (
+            0.55 * mappedCloudNoise(pXZ, h * 0.30, 1.0, seed * 0.30)
+          + 0.275 * mappedCloudNoise(pXZ, h * 0.61, 3.0, seed * 0.61 + vec3(3.7, 1.9, 5.1))
+          + 0.1375 * mappedCloudNoise(pXZ, h * 1.24, 5.0, seed * 1.24 + vec3(11.2, 5.8, 15.5)))
+          + 0.23 * mappedCloudNoise(pXZ, h * 0.92, 4.0, seed * 0.92 + vec3(7.3, 2.7, 4.6));
+        sky = shadeCloud(sky, ray, day, weather.x, precipitation,
+                         horizon * vertical * 0.88, shape);
     }
     return sky;
 }

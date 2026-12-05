@@ -1,6 +1,7 @@
 #include <filesystem>
 #include <set>
 
+#include "render/renderer_api.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
@@ -789,5 +790,108 @@ TEST(wrap_z_hydrology_save_roundtrip) {
             EQUAL(reopened->hydrology->waterAt(x, z + depth).surfaceY,
                   before.surfaceY, "wrapped hydrology surface");
         }
+    }
+}
+
+TEST(wrap_render_frame_at_million_tiles) {
+    const WorldWrap wrap = WorldWrap::fromRegions(8000, 8000);
+    Camera camera;
+    camera.position = {-0.00390625, 486.25, 0.0078125};
+    camera.distance = 0;
+    const auto expected = relativeTransform(camera, 0, 480, 0);
+    const auto expectedPhase = surfaceEye(camera.eyeD(), 8192);
+    // Keep the texture in the image it was originally built in.
+    const auto expectedWindow = wrap.relativeWindow(
+        -256, -256, 512, camera.position.x, camera.position.z);
+    for (int x : {-1, 0, 1})
+        for (int z : {-1, 0, 1}) {
+            Camera copy = camera;
+            copy.position.x += x * wrap.tiles;
+            copy.position.z += z * wrap.depth;
+            const auto eye = copy.eyeD();
+            const auto transform = relativeTransform(
+                copy, wrap.imageX(0, eye.x), 480, wrap.imageZ(0, eye.z));
+            CHECK(transform == expected);
+            CHECK(surfaceEye(eye, 8192) == expectedPhase);
+            CHECK(wrap.relativeWindow(-256, -256, 512, eye.x, eye.z) ==
+                  expectedWindow);
+        }
+
+    const WorldWrap legacy{wrap.tiles, 0};
+    const auto oldWindow =
+        legacy.relativeWindow(-256, -256, 512, camera.position.x + wrap.tiles,
+                              camera.position.z + wrap.depth);
+    CHECK(oldWindow.first == expectedWindow.first);
+    CHECK(oldWindow.second == expectedWindow.second - wrap.depth);
+}
+
+TEST(wrap_z_lod_detail_join) {
+    test::Assets assets;
+    const auto world = rectangularWorld(2, 2);
+    const auto wrap = world.wrap();
+    SurfaceSampler sampler(world, assets);
+    const auto edits = std::make_shared<EditMap>();
+    auto edited = std::make_shared<ColumnEdit>();
+    edited->groundY.fill(480);
+    edited->groundBlock.fill(1);
+    edited->waterY.fill(-1);
+    (*edits)[editKey(1, 0)] = std::move(edited);
+    sampler.setEdits(edits);
+    const std::array layout{
+        TerrainLod::Patch{0, wrap.depth - 64, 2},
+    };
+    const std::array columns{TerrainLod::SurfaceBand{1, 0, 30, 30}};
+    const auto detailed = [](int, int z) { return z >= 0; };
+    const auto bounded = TerrainLod::joinDetails(layout, columns, sampler,
+                                                 detailed, wrap.tiles, 0);
+    CHECK(bounded.vertices.empty());
+    const auto wrapped = TerrainLod::joinDetails(
+        layout, columns, sampler, detailed, wrap.tiles, wrap.depth);
+    CHECK(!wrapped.vertices.empty());
+    for (const auto& v : wrapped.vertices) CHECK(v.z == 0);
+
+    const std::array otherImage{
+        TerrainLod::SurfaceBand{1, wrap.chunksZ(), 30, 30}};
+    const auto rebased = TerrainLod::joinDetails(
+        layout, otherImage, sampler, [](int, int z) { return z >= 16; },
+        wrap.tiles, wrap.depth, {0, wrap.depth});
+    CHECK(rebased.indices == wrapped.indices);
+    CHECK(rebased.vertices.size() == wrapped.vertices.size());
+    for (size_t i = 0; i < wrapped.vertices.size(); ++i) {
+        CHECK(rebased.vertices[i].x == wrapped.vertices[i].x);
+        CHECK(rebased.vertices[i].y == wrapped.vertices[i].y);
+        CHECK(rebased.vertices[i].z == wrapped.vertices[i].z);
+    }
+}
+
+TEST(wrap_lod_patch_local_at_million_tiles) {
+    test::Assets assets;
+    const auto world = rectangularWorld(8000, 1, 350);
+    const auto wrap = world.wrap();
+    SurfaceSampler sampler(world, assets);
+    const TerrainLod::Patch patch{wrap.tiles - 64, 32, 2};
+    const std::atomic_bool running{false};
+    const auto worldMesh =
+        TerrainLod::build(patch, sampler, running, 16, true, false, true);
+    const auto localMesh =
+        TerrainLod::build(patch, sampler, running, 16, true, false, true, true);
+    CHECK(!localMesh.vertices.empty());
+    CHECK(!localMesh.water.vertices.empty());
+    CHECK(localMesh.bounds.minX == 0);
+    CHECK(localMesh.bounds.maxX == patch.size());
+    CHECK(localMesh.bounds.minZ == 0);
+    for (const auto& v : localMesh.water.vertices) {
+        CHECK(v.x >= 0 && v.x <= patch.size());
+        CHECK(v.z >= 0 && v.z <= patch.zExtent());
+    }
+    // Normals still sample the canonical terrain, including in local mode.
+    EQUAL(localMesh.vertices.size(), worldMesh.vertices.size(),
+          "ground vertices");
+    for (size_t i = 0; i < localMesh.vertices.size(); ++i) {
+        const auto& local = localMesh.vertices[i];
+        const auto& absolute = worldMesh.vertices[i];
+        CHECK(std::abs(double(local.x) + patch.x - absolute.x) <= 0.03125);
+        CHECK(std::abs(local.z + patch.z - absolute.z) < 1e-4);
+        CHECK(local.nx == absolute.nx && local.nz == absolute.nz);
     }
 }

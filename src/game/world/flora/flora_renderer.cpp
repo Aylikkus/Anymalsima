@@ -216,10 +216,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         return;
     }
     // Eye in double, as relativeTransform computes it.
-    const double pitch = camera.pitch, yaw = camera.yaw, d = camera.distance;
-    const double ex = camera.position.x - std::cos(pitch) * std::sin(yaw) * d;
-    const double ey = camera.position.y - std::sin(pitch) * d;
-    const double ez = camera.position.z - std::cos(pitch) * std::cos(yaw) * d;
+    const auto [ex, ey, ez] = camera.eyeD();
     const WorldWrap wrap = chunks.wrap();
     const int tallest = std::max(1, chunks.floraSpecies().maxHeight());
     const double reach = FadeEnd + Chunk::SIZE_X;
@@ -241,10 +238,11 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         const double dy =
             std::max({oy - ey, 0.0, ey - oy - Chunk::SIZE_Y - tallest});
         if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
-        if (!frustum.intersects(AABB{float(ox), float(oy), float(oz),
-                                     float(ox + Chunk::SIZE_X),
-                                     float(oy + Chunk::SIZE_Y + tallest),
-                                     float(oz + Chunk::SIZE_Z)}))
+        if (!frustum.intersects(AABB{float(ox - ex), float(oy - ey),
+                                     float(oz - ez),
+                                     float(ox - ex + Chunk::SIZE_X),
+                                     float(oy - ey + Chunk::SIZE_Y + tallest),
+                                     float(oz - ez + Chunk::SIZE_Z)}))
             continue;
         auto& cache = caches[coord];
         if (!cache.valid) {
@@ -263,7 +261,7 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
                                       &water};
     lights.appendUniforms(base, LightRenderer::Program::Block);
-    eyeUniform.setVec4({float(ex), float(ey), float(ez), camera.viewDistance});
+    eyeUniform.setVec4(surfaceEye({ex, ey, ez}, camera.viewDistance));
     params.setVec4({float(std::fmod(now, 3600.0)), 1, 0, 0});
     int builds = MeshBuildsPerFrame;
     for (const auto& [key, plants] : groups) {

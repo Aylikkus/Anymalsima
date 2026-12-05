@@ -122,8 +122,12 @@ void LightShadows::assign(const std::vector<FarLightView>& ranked) {
         }
         slot->casterChunk.setVec4({1.f / slot->radius, 0, 0, 0});
         slot->casterLod.setVec4({1.f / slot->radius, 1, 0, 0});
-        slot->light.setVec4({float(slot->image[0]), float(slot->image[1]),
-                             float(slot->image[2]), 0});
+        const auto phase = [](double n) {
+            return float(WorldWrap::modf(n, 128.0));
+        };
+        slot->light.setVec4({phase(source.position[0]),
+                             phase(source.position[1]),
+                             phase(source.position[2]), 0});
     }
 }
 
@@ -154,17 +158,19 @@ std::vector<TileBox> LightShadows::casterDetail() const {
 
 void LightShadows::geometryChanged(const std::array<double, 3>& min,
                                    const std::array<double, 3>& max,
-                                   int periodX) {
+                                   int periodX, int periodZ) {
     for (auto& slot : slots) {
         if (!slot->used) continue;
         const auto& l = slot->canonical;
         // The box copy nearest the light.
         const double cx = (min[0] + max[0]) / 2;
         const double shift = WorldWrap::deltaf(cx, l[0], periodX) + l[0] - cx;
+        const double cz = (min[2] + max[2]) / 2;
+        const double shiftZ = WorldWrap::deltaf(cz, l[2], periodZ) + l[2] - cz;
         const double lo[3] = {min[0] + shift - l[0], min[1] - l[1],
-                              min[2] - l[2]};
+                              min[2] + shiftZ - l[2]};
         const double hi[3] = {max[0] + shift - l[0], max[1] - l[1],
-                              max[2] - l[2]};
+                              max[2] + shiftZ - l[2]};
         double gap = 0;
         bool inside = true;
         for (int a = 0; a < 3; ++a) {

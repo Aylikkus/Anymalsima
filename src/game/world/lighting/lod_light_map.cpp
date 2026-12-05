@@ -57,7 +57,8 @@ void LodLightMap::build(const LightSourceRegistry& registry, double eyeX,
                         data[i * 4 + 3] = float(s.position[1]);
                     }
                 }
-        });
+        },
+        periodZ);
 }
 
 std::array<float, 4> LodLightMap::at(double x, double z) const {

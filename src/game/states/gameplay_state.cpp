@@ -754,7 +754,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
             min,
             {min[0] + Chunk::SIZE_X, min[1] + Chunk::SIZE_Y,
              min[2] + Chunk::SIZE_Z},
-            this->world->wrap().tiles);
+            this->world->wrap().tiles, this->world->wrap().depth);
     };
     meshConnection = chunkManager->meshUploaded.connect(
         [this, chunkChanged](const ChunkCoord& c) {
@@ -1447,7 +1447,7 @@ void GameplayState::visitWeatherTravelSite(size_t site) {
     snowCatchingUp = !weatherTravelHold;
 }
 
-world_weather::Sample GameplayState::weatherAt(const Vec3& position) const {
+world_weather::Sample GameplayState::weatherAt(const Vec3d& position) const {
     auto weather = world_weather::at(
         *world, position.x, position.z, clock.days(), double(position.y),
         snowSettlement->modelForWeatherInterval(
@@ -2650,7 +2650,8 @@ void GameplayState::spawnFallenTree(const TreeSimulation::FallenTree& fallen) {
     physics::Vec3 direction{fallen.direction.x, 0, fallen.direction.z};
     double angularSpeed = .5, drift = .85;
     if (direction.length() < .01) {
-        const auto wind = weatherAt({float(a.x), float(a.y + 1), float(a.z)});
+        const auto wind =
+            weatherAt({double(a.x), double(a.y + 1), double(a.z)});
         direction = {wind.windX, 0, wind.windZ};
         const double speed = direction.length();
         angularSpeed = std::clamp(.16 + speed * .035, .16, .65);
@@ -2738,7 +2739,7 @@ std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
     // Same view and 60 degree vertical field of view as render().
     const Vec2 viewport = uiContext->getWindowSize();
     if (viewport.x <= 0 || viewport.y <= 0) return std::nullopt;
-    const Vec3 eye = camera.eye();
+    const auto eye = camera.eyeD();
     const auto view = camera.direction();
     const bx::Vec3 forward{view.x, view.y, view.z};
     const bx::Vec3 right = bx::normalize(bx::cross(bx::Vec3{0, 1, 0}, forward));
@@ -2764,6 +2765,7 @@ std::optional<GameplayState::PiecePlacement> GameplayState::placementAt(
         pos.z += hit.placementOffset.z;
     }
     pos.x = int(chunkManager->wrap().wrapTile(pos.x));
+    pos.z = int(chunkManager->wrap().wrapTileZ(pos.z));
     const auto cell = chunkManager->solidCellAt(pos);
     const auto id = [&]() -> tile_geometry::PieceId {
         if (!cell) return 0;
@@ -2824,14 +2826,15 @@ void GameplayState::renderPlacementPreview(RenderTarget& target,
     }
 
     const auto [x, y, z] = placementPreview->pos;
-    const auto eye = camera.eye();
+    const auto eye = camera.eyeD();
     const bool allowed = placementPreview->status == CellPieceEdit::Applied;
     previewColor.setVec4(allowed ? std::array{.06f, .36f, .20f, 1.f}
                                  : std::array{.60f, .08f, .05f, 1.f});
     static const std::string Shader = "color";
     target.drawVertexBuffer(
         previewMesh.get(), &Shader, {&previewColor}, false,
-        relativeTransform(camera, world->wrap().imageX(x, eye.x), y, z),
+        relativeTransform(eye, world->wrap().imageX(x, eye.x), y,
+                          world->wrap().imageZ(z, eye.z)),
         DrawLayer::GAME_GLOW);
 }
 
@@ -3024,7 +3027,7 @@ void GameplayState::update(Game& game, float dt) {
         snowCover->appendLooseExterior(skyLandmarks, chunkManager->wrap(),
                                        camera.eye(),
                                        SkyOcclusionMap::Extent / 2);
-        skyMap->updateOcclusion(camera.eye(), std::move(skyLandmarks), *world,
+        skyMap->updateOcclusion(camera.eyeD(), std::move(skyLandmarks), *world,
                                 *uiContext->assets);
     }
     {
@@ -3088,7 +3091,7 @@ void GameplayState::update(Game& game, float dt) {
                               WorldClock::DayLengthSeconds;
     weatherVisualDays += visualDays;
     if (visualDays > 0.0) {
-        const auto wind = weatherAt(camera.position.toVec3());
+        const auto wind = weatherAt(camera.position);
         const double gameSeconds = visualDays * 86400.0;
         const double gameHours = gameSeconds / 3600.0;
         cloudDriftX += wind.windX * gameHours * .20;
@@ -3166,14 +3169,14 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     const double now = std::chrono::duration<double>(
                            std::chrono::steady_clock::now() - started)
                            .count();
-    const auto weather = weatherAt(camera.eye());
+    const auto weather = weatherAt(camera.eyeD());
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Render lighting setup");
         camera.sky = skyAtTime(clock.timeOfDay(), world->genSettings.seed);
         camera.sky.weather = {
             weather.cloudCover, weather.visualDensity, weather.snowFraction,
             float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
-        camera.sky.cloudOffset = {float(cloudDriftX), float(cloudDriftZ), 0, 0};
+        camera.sky.cloudDrift = {cloudDriftX, cloudDriftZ};
         lightRenderer->setSky(camera.sky);
         lightRenderer->update(*lightSources, camera, world->wrap(), now);
         lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
@@ -3230,13 +3233,12 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         lightRenderer->shadows().lodChanged();
     }
     renderShadowCasters(target, now);
-    const Vec3 eye = camera.eye();
-    worldEye.setVec4({eye.x, eye.y, eye.z, displayedCamera.viewDistance});
+    const auto eye = camera.eyeD();
+    worldEye.setVec4(surfaceEye(eye, displayedCamera.viewDistance));
 
     float vp[16], view[16], proj[16];
-    const auto look = eye + camera.direction();
-    bx::mtxLookAt(view, {eye.x, eye.y, eye.z}, {look.x, look.y, look.z},
-                  {0, 1, 0});
+    const auto look = camera.direction();
+    bx::mtxLookAt(view, {0, 0, 0}, {look.x, look.y, look.z}, {0, 1, 0});
     bx::mtxProj(proj, 60.f, viewport.x / std::max(1.f, viewport.y),
                 camera.nearPlane, displayedCamera.viewDistance + 512.f,
                 bgfx::getCaps()->homogeneousDepth);
@@ -3244,8 +3246,6 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
 
     Frustum frustum = Frustum::fromViewProj(vp);
 
-    int camCX = int(camera.position.x) / Chunk::SIZE_X;
-    int camCZ = int(camera.position.z) / Chunk::SIZE_Z;
     const WorldWrap wrap = world->wrap();
 
     {
@@ -3260,21 +3260,20 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                                   ? chunkManager->getWaterMesh(coord)
                                   : nullptr;
             if (!ground && !waterMesh) return;
-            const int64_t deltaX = wrap.deltaChunk(coord.x, camCX);
-            const int64_t deltaZ = wrap.deltaChunkZ(coord.z, camCZ);
+            const double wx =
+                wrap.imageX(double(coord.x) * Chunk::SIZE_X + 8, eye.x) - 8;
+            const double wy = double(coord.y) * Chunk::SIZE_Y;
+            const double wz =
+                wrap.imageZ(double(coord.z) * Chunk::SIZE_Z + 8, eye.z) - 8;
 
-            // Build the AABB for this chunk in world space.
-            // X and Z are tile axes, Y is height (slab).
-            float wx = float(camCX + deltaX) * Chunk::SIZE_X;
-            float wy = float(coord.y) * Chunk::SIZE_Y;
-            float wz = float(camCZ + deltaZ) * Chunk::SIZE_Z;
-
-            AABB aabb{wx,
-                      wy,
-                      wz,
-                      wx + Chunk::SIZE_X,
-                      wy + Chunk::SIZE_Y,
-                      wz + Chunk::SIZE_Z};
+            const auto transform = relativeTransform(eye, wx, wy, wz);
+            const float x = transform[12], y = transform[13], z = transform[14];
+            AABB aabb{x,
+                      y,
+                      z,
+                      x + Chunk::SIZE_X,
+                      y + Chunk::SIZE_Y,
+                      z + Chunk::SIZE_Z};
 
             const float waterOffset =
                 waterMesh ? terrainLod->lakeMeshOffset(
@@ -3285,14 +3284,13 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             if (!frustum.intersects(aabb)) return;
 
             // Chunk meshes are chunk-local; place them relative to the eye.
-            auto transform = relativeTransform(camera, wx, wy, wz);
             std::vector<ShaderProperty*> uniforms{&u_texture_array,
                                                   &u_normal_array, &worldEye,
                                                   &water, &snowSoft};
             lightRenderer->appendUniforms(uniforms,
                                           LightRenderer::Program::Block);
             // Without a light volume the chunk would render unlit; skip it.
-            if (!lightVolumes->bind(coord, uniforms, wx, wz)) return;
+            if (!lightVolumes->bind(coord, uniforms)) return;
             if (ground)
                 target.drawVertexBuffer(ground->get(), &blockShader,
                                         std::vector(uniforms), false,
@@ -3300,7 +3298,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             if (waterMesh)
                 target.drawVertexBuffer(
                     waterMesh->get(), &blockShader, std::move(uniforms), false,
-                    relativeTransform(camera, wx, wy + waterOffset, wz),
+                    relativeTransform(eye, wx, wy + waterOffset, wz),
                     DrawLayer::GAME);
         });
     }

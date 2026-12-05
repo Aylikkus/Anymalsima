@@ -83,7 +83,7 @@ class SkyHeightMap {
 
     // Capture immutable inputs and refresh the renderer map on the pool.
     // World and assets must remain alive and immutable during builds.
-    void updateOcclusion(Vec3 eye,
+    void updateOcclusion(Vec3d eye,
                          std::vector<structure_voxels::SourcePtr> structures,
                          const World& world, const IAssets& assets);
     std::shared_ptr<const SkyOcclusionMap> skyOcclusion() const {
@@ -184,7 +184,7 @@ class SkyHeightMap {
         std::vector<float> raw;
     };
     struct OcclusionInputs {
-        Vec3 eye;
+        Vec3d eye;
         std::vector<structure_voxels::SourcePtr> structures;
         Projections previous;
         std::unordered_map<uint64_t, sky::TilePtr> tiles;

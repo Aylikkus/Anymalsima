@@ -4,29 +4,29 @@ $output v_position, v_normal, v_layer, v_light, v_color0, v_cover, v_owner, v_te
 #include <bgfx_shader.sh>
 #include "../river_wave.sh"
 
-// xyz = chunk origin - 1 (world tiles), w = 1 when a light volume is bound.
+// XZ = chunk repeat phase, y = slab height minus the halo, w = volume mode.
 uniform vec4 u_light_chunk;
-// xyz = camera eye (world tiles); also the fog parameters of world_surface.sh.
+// XZ phase, world eye height and fog distance.
 uniform vec4 u_world_eye;
 
 void main()
 {
-    // The world view is camera-relative: u_model places the mesh relative
-    // to the eye (relativeTransform), so adding the eye gives world space for
-    // texturing, fog and light while the projection stays precise.
-    vec3 world = mul(u_model[0], vec4(a_position, 1.0)).xyz + u_world_eye.xyz;
+    vec3 relative = mul(u_model[0], vec4(a_position, 1.0)).xyz;
+    vec3 phase = relative + u_world_eye.xyz;
     vec3 vertex = a_position;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
-        vertex.y += riverRise(world.xz);
+        vertex.y += riverRise(phase.xz);
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
-    v_position = world;
+    v_position = relative;
     bool loose = a_tangent.z > 1.5 && a_tangent.x < 2.0;
     v_normal = loose ? mul(u_model[0], vec4(a_normal, 0.0)).xyz : a_normal;
-    v_tex_position = loose ? a_position : world;
+    v_tex_position = loose ? a_position : phase;
     v_layer = a_texcoord1;
     // Slot-local light texel coordinates, half a block in front of the face
     // (the air cell that lights it). Affine, so interpolation is exact.
-    v_light = world - u_light_chunk.xyz + 0.5 * a_normal;
+    v_light = a_position + 1.0 + 0.5 * a_normal;
+    // A translated water mesh still samples the destination height.
+    v_light.y += u_model[0][3].y + u_world_eye.y - u_light_chunk.y - 1.0;
     v_owner = vec4(0.0, 0.0, 0.0, -1.0);
     // Explicit faces (including clipped cubes) carry their owning cell.
     // Decode Chunk::cell in a 16-cubed slab and add the halo and half texel.

@@ -132,6 +132,15 @@ cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights
 ```
 
+The wrap scenes look across each boundary from both sides and count background
+pixels below the horizon. `wrap` uses an older X-wrapped world and `wrap_z`
+enables Z wrapping.
+
+```bash
+build/tests/lod_render_smoke /tmp/wrap-x 1600 wrap
+build/tests/lod_render_smoke /tmp/wrap-z 1600 wrap_z
+```
+
 The `shapes` scene sets a grassy corner and ramp run against bare ramps
 across an X chunk face. Check `/tmp/shapes.ppm` for continuous geometry at
 the boundary and grass that follows the incline without spilling onto the

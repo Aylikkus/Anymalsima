@@ -302,25 +302,21 @@ bool LightVolumeManager::prepare(const ChunkCoord& coord) {
 }
 
 bool LightVolumeManager::bind(const ChunkCoord& coord,
-                              std::vector<ShaderProperty*>& uniforms,
-                              std::optional<double> originX,
-                              std::optional<double> originZ) {
+                              std::vector<ShaderProperty*>& uniforms) {
     if (!prepare(coord)) return false;
     const auto it = slots.find(coord);
     auto& page = *pages[it->second.page];
     auto& binding = page.bindings[it->second.index];
-    // block.vert rebuilds world positions from the drawn transform, so the
-    // volume origin must be in the same X frame as the draw. Estimated sky
+    // The shader samples the slot in chunk-local coordinates. Estimated sky
     // light ignores structures above the chunk; w = 2 lets the shader shade
     // it with the sky occlusion map, as distant terrain is, until the sweep
     // lands.
     const float estimated =
         sunLight && sunLight->isEstimated(coord) ? 2.f : 1.f;
-    binding.chunk.setVec4(
-        {float(originX.value_or(double(coord.x) * Chunk::SIZE_X)) - 1.f,
-         float(coord.y) * Chunk::SIZE_Y - 1.f,
-         float(originZ.value_or(double(coord.z) * Chunk::SIZE_Z)) - 1.f,
-         estimated});
+    binding.chunk.setVec4({float((coord.x % CHUNKS_PER_REGION) * Chunk::SIZE_X),
+                           float(coord.y) * Chunk::SIZE_Y - 1.f,
+                           float((coord.z % CHUNKS_PER_REGION) * Chunk::SIZE_Z),
+                           estimated});
     uniforms.push_back(&binding.chunk);
     uniforms.push_back(&binding.slot);
     uniforms.push_back(&page.sampler);

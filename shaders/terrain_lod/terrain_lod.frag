@@ -1,4 +1,4 @@
-$input v_position, v_normal, v_layer, v_color0, v_cover
+$input v_position, v_normal, v_layer, v_color0, v_cover, v_patch
 
 #include <bgfx_shader.sh>
 SAMPLER2DARRAY(u_texture_array, 0);
@@ -14,9 +14,7 @@ SAMPLER2D(u_cover_map, 6);
 // Sky light under structures (SkyOcclusionMap, LightRenderer).
 SAMPLER2D(u_sky_occlusion, 7);
 SAMPLER2D(u_patch_water, 8);
-uniform vec4 u_lod_patch;
-// x/z: nearest-image offset, y: real patch depth in tiles.
-uniform vec4 u_lod_shift;
+uniform vec4 u_lod_patch; // xy: width and depth, w: vertex spacing
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
 uniform vec4 u_lod_cover;  // x = cover texels per side
@@ -51,8 +49,8 @@ CoverSample coverTexel(vec2 texel, float size)
 CoverSample sampleCover(vec2 owner)
 {
     float size = u_lod_cover.x;
-    vec2 patchSize = vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
-    vec2 at = (owner - u_lod_patch.xy) / patchSize * size;
+    vec2 patchSize = u_lod_patch.xy;
+    vec2 at = owner / patchSize * size;
     CoverSample nearest = coverTexel(floor(at), size);
     if (nearest.layer < 0.0) return nearest;
     vec2 base = floor(at - 0.5);
@@ -76,11 +74,9 @@ CoverSample sampleCover(vec2 owner)
 
 void main()
 {
-    vec2 owner = v_position.xz;
-    // One centimeter remains representable at the far edge of a 64 km world.
-    if (abs(v_normal.y) < 0.01)
-        owner -= v_normal.xz * 0.01;
-    vec2 detailUv = (owner - u_detail_origin.xy) / u_detail_origin.z;
+    vec2 inset = abs(v_normal.y) < 0.01 ? -v_normal.xz * 0.01 : vec2_splat(0.0);
+    vec2 owner = v_patch + inset;
+    vec2 detailUv = (v_position.xz + inset - u_detail_origin.xy) / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
         && all(lessThan(detailUv, vec2(1.0)))) {
         vec2 coverage = texture2D(u_detail_map, detailUv).rg;
@@ -89,7 +85,7 @@ void main()
     bool patchEdge = v_layer >= -1.5 && v_cover.y > 0.5;
     // Opposite patch edges overlap to bridge LODs. Only the wall facing the
     // camera can contribute depth and material along the shared plane.
-    if (patchEdge && dot(v_normal, u_world_eye.xyz - v_position) < 0.0)
+    if (patchEdge && dot(v_normal, -v_position) < 0.0)
         discard;
     if (patchEdge && u_world_water.z > 0.5) {
         gl_FragColor = v_cover.y < 1.5 ? vec4(1.0, 0.0, 1.0, 1.0)
@@ -100,23 +96,23 @@ void main()
     // top material and light it like the ground, not an exposed rock face.
     bool skirt = patchEdge && v_cover.y < 1.5;
     vec3 normal = skirt ? vec3(0.0, 1.0, 0.0) : normalize(v_normal);
+    vec3 phase = v_position + u_world_eye.xyz;
     vec3 color;
     vec3 surface = normal;
     float layer = floor(v_layer + 0.5);
     if (v_layer < -1.5) {
-        color = surfaceWaterColor(v_position, normal, v_cover,
+        color = surfaceWaterColor(phase, v_position, normal, v_cover,
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
         if (v_layer < -0.5) {
-            vec2 patchSize = vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
-            vec2 uv = ((skirt ? owner : v_position.xz) - u_lod_patch.xy)
-                      / patchSize;
+            vec2 patchSize = u_lod_patch.xy;
+            vec2 uv = (skirt ? owner : v_patch) / patchSize;
             vec4 encoded = floor(texture2D(u_surface_map, uv) * 255.0 + 0.5);
             layer = normal.y > 0.65 ? encoded.r + encoded.g * 256.0
                                     : encoded.b + encoded.a * 256.0;
         }
-        color = surfaceTexture(v_position, normal, layer).rgb;
-        surface = surfaceNormal(v_position, normal, layer);
+        color = surfaceTexture(phase, normal, layer).rgb;
+        surface = surfaceNormal(phase, normal, layer);
         // Ground cover on tops, and the fringe on stepped walls (v_cover.x:
         // the column top). Distant walls use one full-height fringe length.
         bool top = normal.y > 0.65;
@@ -124,28 +120,25 @@ void main()
         if (top || wall) {
             CoverSample cover = sampleCover(owner);
             if (cover.layer >= 0.0) {
-                vec4 overlay = surfaceTexture(v_position, normal, cover.layer);
+                vec4 overlay = surfaceTexture(phase, normal, cover.layer);
                 float coverage = top
                     ? surfaceCoverTop(cover.density, overlay.a)
                     : surfaceCoverSide(
-                          coverTexel(floor((owner - u_lod_patch.xy)
-                                           / vec2(u_lod_patch.z,
-                                                  max(1.0, u_lod_shift.y)) *
+                          coverTexel(floor(owner / u_lod_patch.xy *
                                            u_lod_cover.x),
                                      u_lod_cover.x).density,
-                          overlay.a, 0.9, v_cover.x - v_position.y);
-                surfaceApplyCover(v_position, normal, cover.layer, overlay,
+                          overlay.a, 0.9, v_cover.x - phase.y);
+                surfaceApplyCover(phase, normal, cover.layer, overlay,
                                   coverage, cover.tint, color, surface);
             }
         }
     }
     // Without a light volume, approximate the ocean's skylight attenuation.
     // Keep artificial lights independent of this estimate.
-    vec2 waterUv = (owner - u_lod_patch.xy) /
-                   vec2(u_lod_patch.z, max(1.0, u_lod_shift.y));
+    vec2 waterUv = owner / u_lod_patch.xy;
     vec2 encoded = floor(texture2D(u_patch_water, waterUv).rg * 255.0 + 0.5);
-    float level = v_layer < -1.5 ? v_position.y : encoded.x + 256.0 * encoded.y;
-    float sky = surfaceWaterSky(v_position.y, level)
+    float level = v_layer < -1.5 ? phase.y : encoded.x + 256.0 * encoded.y;
+    float sky = surfaceWaterSky(phase.y, level)
               * surfaceStructureSky(v_position, normal);
     vec3 far = surfaceFarLight(v_position, surface, normal, 0.0)
              + surfaceLodLight(v_position);

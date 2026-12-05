@@ -87,9 +87,16 @@ void LightRenderer::setSkyOcclusion(
     std::memcpy(memory->data, halves.data(), halves.size() * sizeof(uint16_t));
     bgfx::updateTexture2D(occlusionTexture, 0, 0, 0, 0, SkyOcclusionMap::Size,
                           SkyOcclusionMap::Size, memory);
-    occlusionOrigin.setVec4({float(occlusion->originX()),
-                             float(occlusion->originZ()),
-                             1.f / SkyOcclusionMap::Extent, 1});
+    bindOcclusionOrigin();
+}
+
+void LightRenderer::bindOcclusionOrigin() {
+    if (!occlusion || !occlusion->valid()) return;
+    const auto [x, z] =
+        wrap.relativeWindow(occlusion->originX(), occlusion->originZ(),
+                            SkyOcclusionMap::Extent, eye.x, eye.z);
+    occlusionOrigin.setVec4(
+        {float(x), float(z), 1.f / SkyOcclusionMap::Extent, 1});
 }
 
 void LightRenderer::update(const LightSourceRegistry& sources,
@@ -98,7 +105,7 @@ void LightRenderer::update(const LightSourceRegistry& sources,
     ANYM_PROFILE_ZONE_NAMED("Lighting/Far lights update");
     registry = &sources;
     wrap = worldWrap;
-    const Vec3 eye = camera.eye();
+    eye = camera.eyeD();
     visible = visibleFarLights(sources, {eye.x, eye.y, eye.z},
                                camera.viewDistance, wrap.tiles, wrap.depth);
     shadowMaps->assign(visible);
@@ -109,6 +116,12 @@ void LightRenderer::update(const LightSourceRegistry& sources,
         uploadGlow();
         lastGlowBuild = now;
     }
+    if (glow.valid()) {
+        const auto [x, z] = wrap.relativeWindow(
+            glow.originX(), glow.originZ(), LodLightMap::Extent, eye.x, eye.z);
+        glowOrigin.setVec4({float(x), float(z), 1.f / LodLightMap::Extent, 1});
+    }
+    bindOcclusionOrigin();
     fillLightUniforms();
     ANYM_PROFILE_PLOT("Lighting/Visible far lights", int64_t(visible.size()));
     ANYM_PROFILE_PLOT("Lighting/Active lights", int64_t(activeLights));
@@ -123,8 +136,6 @@ void LightRenderer::uploadGlow() {
         half[i] = bx::halfFromFloat(std::min(texels[i], 60000.f));
     bgfx::updateTexture2D(glowTexture, 0, 0, 0, 0, LodLightMap::Size,
                           LodLightMap::Size, memory);
-    glowOrigin.setVec4({float(glow.originX()), float(glow.originZ()),
-                        1.f / LodLightMap::Extent, 1});
 }
 
 void LightRenderer::renderShadows(RenderTarget& target,
@@ -149,9 +160,9 @@ void LightRenderer::fillLightUniforms() {
         const auto& e = view.source->emission;
         const auto& d = view.source->direction;
         float* v = &data[activeLights++ * 16];
-        v[0] = float(view.position[0]);
-        v[1] = float(view.position[1]);
-        v[2] = float(view.position[2]);
+        v[0] = float(view.position[0] - eye.x);
+        v[1] = float(view.position[1] - eye.y);
+        v[2] = float(view.position[2] - eye.z);
         v[3] = e.radius;
         v[4] = e.color[0] * e.intensity;
         v[5] = e.color[1] * e.intensity;
@@ -197,7 +208,7 @@ void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,
                               Vec2 viewport) {
     activeGlares = 0;
     if (!registry) return;
-    const Vec3 eye = camera.eye();
+    const auto eye = camera.eyeD();
     struct Candidate {
         const LightSource* source;
         LightSourceRegistry::Id id;

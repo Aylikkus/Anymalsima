@@ -69,7 +69,8 @@ class LightShadows {
     // Geometry changed inside the box [min, max] (world, canonical X):
     // re-render the faces of lights that can see it.
     void geometryChanged(const std::array<double, 3>& min,
-                         const std::array<double, 3>& max, int periodX);
+                         const std::array<double, 3>& max, int periodX,
+                         int periodZ = 0);
     // Distant terrain selection changed (throttled refresh).
     void lodChanged();
     // Renders dirty faces within the budget. now: seconds, monotonic.

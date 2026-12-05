@@ -300,7 +300,8 @@ int main(int argc, char** argv) {
     const bool seams = scenario == "seams";
     // Stand next to the X seam of a wrapping world and look across it, then
     // from the other side back: terrain must continue with no gap.
-    const bool wrapScene = scenario == "wrap";
+    const bool wrapZ = scenario == "wrap_z";
+    const bool wrapScene = scenario == "wrap" || wrapZ;
     // Day view, then debug lamps at night (block light, far light and
     // glare), then the same lamps from 350 tiles away and high above (far
     // light on distant terrain and glare).
@@ -339,6 +340,7 @@ int main(int argc, char** argv) {
                                      : lodScene(wrapScene ? 128
                                                 : seams   ? 480
                                                           : 96);
+        if (wrapZ) world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
         std::optional<WorldMeta::CameraState> savedCamera;
         if (savedScene) {
             SaveSlot slot{savedScene, {}};
@@ -634,10 +636,12 @@ int main(int argc, char** argv) {
         if (wrapScene)
             camera = {
                 {float(surface.width() - 24), 0, 6144}, bx::kPiHalf, -.3f, 40};
+        if (wrapZ)
+            camera = {{6144, 0, double(surface.depth() - 24)}, 0, -.3f, 40};
         camera.position.y = std::max(
-            camera.position.y, float(surface.height(int(camera.position.x),
-                                                    int(camera.position.z)) +
-                                     20));
+            camera.position.y, double(surface.height(int(camera.position.x),
+                                                     int(camera.position.z)) +
+                                      20));
         if (savedCamera)
             camera = {savedCamera->position, savedCamera->yaw,
                       savedCamera->pitch, savedCamera->distance};
@@ -674,8 +678,9 @@ int main(int argc, char** argv) {
             skyState =
                 skyAtTime(weatherSave->meta.worldDays, world.genSettings.seed);
             lightRenderer.setSky(skyState);
-            weatherSave->meta.camera = WorldMeta::CameraState{
-                camera.position, camera.yaw, camera.pitch, camera.distance};
+            weatherSave->meta.camera =
+                WorldMeta::CameraState{camera.position.toVec3(), camera.yaw,
+                                       camera.pitch, camera.distance};
             save_catalog::writeMeta(*weatherSave);
             std::cout << "weather_site=" << x << ',' << y << ',' << ShapeZ
                       << " camera=" << x << ',' << y + 1 << ',' << ShapeZ + .5
@@ -844,7 +849,7 @@ int main(int argc, char** argv) {
             TreeAnchor anchor{};
             int dim = 0, reach = 0, frame = 0, quiet = 0;
             size_t visit = 2;  // states 3, 4: the sample walked to
-            Vec3 saved{};
+            Vec3d saved{};
         } limbCut;
         const bool cutting = elders && std::getenv("SMOKE_LIMB_CUT");
         std::unique_ptr<TreeSimulation> treeSim;
@@ -1001,8 +1006,8 @@ int main(int argc, char** argv) {
                     camera.position.x =
                         float(world.wrap().wrapX(camera.position.x - 2.f));
                     camera.position.z =
-                        std::clamp(camera.position.z + 1.5f, 32.f,
-                                   float(surface.depth() - 32));
+                        std::clamp(camera.position.z + 1.5, 32.0,
+                                   double(surface.depth() - 32));
                     camera.position.y =
                         float(surface.height(int(camera.position.x),
                                              int(camera.position.z)) +
@@ -1025,17 +1030,18 @@ int main(int argc, char** argv) {
                     locations.onPlayerRegionChanged(
                         {unsigned(cx) / 8, unsigned(cz) / 8});
                     locations.update();  // gradual unloading
-                    chunks.setFocus(camera.position);
+                    chunks.setFocus(camera.position.toVec3());
                     const auto requestStart = SmokeClock::now();
-                    sunlight.setFocus(camera.position);
-                    blockLight.setFocus(camera.position);
+                    sunlight.setFocus(camera.position.toVec3());
+                    blockLight.setFocus(camera.position.toVec3());
                     const int reach = terrainSettings.chunkRadius;
                     for (int z = cz - reach; z <= cz + reach; ++z)
                         for (int x = cx - reach; x <= cx + reach; ++x)
                             for (int y = cy - reach; y <= cy + reach; ++y)
                                 chunks.request(
                                     {unsigned(world.wrap().wrapChunk(x)),
-                                     unsigned(y), unsigned(z)});
+                                     unsigned(y),
+                                     unsigned(world.wrap().wrapChunkZ(z))});
                     const auto requestEnd = SmokeClock::now();
                     chunks.update();
                     if (comparison && !weatherPlaced &&
@@ -1099,7 +1105,7 @@ int main(int argc, char** argv) {
                         shapesPlaced = true;
                     }
                     const auto chunkUpdateEnd = SmokeClock::now();
-                    skyMap.setFocus(camera.position);
+                    skyMap.setFocus(camera.position.toVec3());
                     skyMap.update();
                     const auto skyMapEnd = SmokeClock::now();
                     sunlight.update();
@@ -1108,7 +1114,7 @@ int main(int argc, char** argv) {
                     const auto blockEnd = SmokeClock::now();
                     chunks.uploadReadyMeshes(renderer);
                     const auto uploadEnd = SmokeClock::now();
-                    if (useVolumes) volumes.update(camera.position);
+                    if (useVolumes) volumes.update(camera.position.toVec3());
                     const auto volumesEnd = SmokeClock::now();
                     requestMs = since(requestStart);
                     chunkUpdateMs = std::chrono::duration<double, std::milli>(
@@ -1153,7 +1159,7 @@ int main(int argc, char** argv) {
                 }
                 const auto lmEnd = SmokeClock::now();
                 if (occlusion) {
-                    skyMap.updateOcclusion(camera.eye(),
+                    skyMap.updateOcclusion(camera.eyeD(),
                                            std::move(occlusionSources), world,
                                            assets);
                 }
@@ -1271,7 +1277,7 @@ int main(int argc, char** argv) {
                 // Lights scenario, last view: high above distant terrain.
                 const bool farLights = lights && phase == 2;
                 if (handover) {
-                    blockEye.setVec4({eye.x, eye.y, eye.z, 4096});
+                    blockEye.setVec4(surfaceEye(camera.eyeD(), 4096));
                     chunks.forEachReady([&](const ChunkCoord& coord, Chunk&) {
                         auto* ground = lod.drawsChunk(coord)
                                            ? chunks.getMesh(coord)
@@ -1286,13 +1292,16 @@ int main(int argc, char** argv) {
                             double(camCX +
                                    world.wrap().deltaChunk(coord.x, camCX)) *
                             Chunk::SIZE_X;
+                        const double wz =
+                            world.wrap().imageZ(
+                                double(coord.z) * Chunk::SIZE_Z + 8, eye.z) -
+                            8;
                         auto transform = relativeTransform(
-                            camera, wx, double(coord.y) * Chunk::SIZE_Y,
-                            double(coord.z) * Chunk::SIZE_Z);
+                            camera, wx, double(coord.y) * Chunk::SIZE_Y, wz);
                         std::vector<ShaderProperty*> uniforms{
                             &blockTexture, &blockEye, &water};
                         if (useVolumes) {
-                            if (!volumes.bind(coord, uniforms, wx)) return;
+                            if (!volumes.bind(coord, uniforms)) return;
                             lightRenderer.appendUniforms(
                                 uniforms, LightRenderer::Program::Block);
                         }
@@ -1310,7 +1319,7 @@ int main(int argc, char** argv) {
                                     double(coord.y) * Chunk::SIZE_Y +
                                         lod.lakeMeshOffset(
                                             chunks.waterMeshSurface(coord)),
-                                    double(coord.z) * Chunk::SIZE_Z),
+                                    wz),
                                 DrawLayer::GAME);
                         ++detailed;
                     });
@@ -1319,10 +1328,9 @@ int main(int argc, char** argv) {
                     const double windTime =
                         freezeAnimation ? 0.0 : frame / 60.0;
                     float worldView[16], worldProj[16], viewProj[16];
-                    bx::mtxLookAt(worldView, {eye.x, eye.y, eye.z},
-                                  {camera.position.x, camera.position.y,
-                                   camera.position.z},
-                                  {0, 1, 0});
+                    const auto forward = camera.direction();
+                    bx::mtxLookAt(worldView, {0, 0, 0},
+                                  {forward.x, forward.y, forward.z}, {0, 1, 0});
                     bx::mtxProj(worldProj, 60.f, 1280.f / 720, 1.f, 4608.f,
                                 bgfx::getCaps()->homogeneousDepth);
                     bx::mtxMul(viewProj, worldView, worldProj);
@@ -2648,9 +2656,14 @@ int main(int argc, char** argv) {
                     if (phase >= 1) break;
                     ++phase;
                     settled = 0;
-                    // Past the seam (canonical x near 0), looking back.
-                    camera.position.x = 24;
-                    camera.yaw = -bx::kPiHalf;
+                    // Past the seam, looking back across it.
+                    if (wrapZ) {
+                        camera.position.z = 24;
+                        camera.yaw = bx::kPi;
+                    } else {
+                        camera.position.x = 24;
+                        camera.yaw = -bx::kPiHalf;
+                    }
                     camera.position.y = surface.height(int(camera.position.x),
                                                        int(camera.position.z)) +
                                         20;

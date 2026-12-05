@@ -13,5 +13,7 @@ struct SkyState {
     // Accumulated ground-parallel cloud drift in cloud-shell units. The CPU
     // integrates wind over time so moving the camera or a changing wind
     // direction never multiplies a fresh direction by the whole elapsed time.
+    std::array<double, 2> cloudDrift{};
+    // Shader input populated by WeatherRenderer.
     std::array<float, 4> cloudOffset{};
 };

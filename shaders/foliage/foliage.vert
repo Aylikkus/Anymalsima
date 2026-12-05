@@ -17,7 +17,7 @@ $output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_gro
 //            tree billboards)
 // a_texcoord0: uv, texture layer (-1 untextured), height 0 root .. 1 top.
 // a_texcoord1: translucency, hue jitter, value jitter, normal mode.
-uniform vec4 u_world_eye;  // xyz = eye (world tiles)
+uniform vec4 u_world_eye;  // XZ wind phase
 // x = time (s), y = wind strength, z = 1: tree crowns (TreeRenderer):
 // a_texcoord0.w is then the wind weight (0 trunk .. 1 outer crown) and
 // positions span the whole tree, so sway does not grow with height.
@@ -36,11 +36,13 @@ void main()
     // wave travels across the world.
     float height = a_texcoord0.w;
     vec3 world = i_data0.xyz + u_world_eye.xyz;
-    float phase = i_data1.w * 6.2831853 + dot(world.xz, vec2(0.21, 0.17));
-    float gust = 0.6 + 0.4 * sin(u_foliage.x * 0.35 + world.x * 0.03
-                                 + world.z * 0.02);
+    const float cycle = 6.2831853 / 128.0;
+    float seed = i_data1.w * 6.2831853;
+    float phase = seed + cycle * dot(world.xz, vec2(4.0, 3.0));
+    float sidePhase = 1.3 * seed + cycle * dot(world.xz, vec2(5.0, 4.0));
+    float gust = 0.6 + 0.4 * sin(u_foliage.x * 0.35 + cycle * (world.x + world.z));
     vec2 sway = vec2(sin(u_foliage.x * 1.7 + phase),
-                     cos(u_foliage.x * 1.3 + phase * 1.3));
+                     cos(u_foliage.x * 1.3 + sidePhase));
     float amplitude = u_foliage.z > 0.5
         ? 0.3 * height
         : height * height * (0.04 + 0.05 * max(a_position.y, 0.0));
@@ -49,7 +51,7 @@ void main()
     bool falling = i_data1.w < 0.0;
     if (falling) rel = mul(u_model[0], vec4(a_position, 1.0)).xyz;
     gl_Position = mul(u_viewProj, vec4(rel, 1.0));
-    v_position = rel + u_world_eye.xyz;
+    v_position = rel;
     v_normal = yawRotate(a_normal / max(i_data1.xyz, vec3_splat(0.01)), c, s);
     if (falling) v_normal = mul(u_model[0], vec4(a_normal, 0.0)).xyz;
     v_uv = a_texcoord0;
@@ -68,6 +70,6 @@ void main()
     v_tint = vec4(co / 255.0, (chroma - co * 256.0) / 255.0,
                   (levels - base * 16.0) / 15.0, 0.0);
     v_ground = vec4(i_data2.rgb, i_data3.z);
-    // y: world height of the plant's base (tree block light by height).
-    v_fade = vec4(i_data3.w, (falling ? u_model[0][3].y : i_data0.y) + u_world_eye.y, 0.0, 0.0);
+    // y: relative height of the plant's base (tree block light by height).
+    v_fade = vec4(i_data3.w, (falling ? u_model[0][3].y : i_data0.y), 0.0, 0.0);
 }

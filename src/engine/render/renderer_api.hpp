@@ -49,13 +49,20 @@ struct Camera {
         std::array<float, 4> grid{};
         // Relative Z map bounds, range and debug fixture mode.
         std::array<float, 4> limits{};
-        std::array<float, 4> anchor{};  // eye X/Z and world wrap period
+        std::array<float, 4> anchor{};  // eye region X/Z and periods in regions
+        std::array<float, 4> phase{};   // eye X/Z within that region
     } weatherMap;
     Vec3 direction() const {
         const float flat = std::cos(pitch);
         return {flat * std::sin(yaw), std::sin(pitch), flat * std::cos(yaw)};
     }
-    Vec3d eyeD() const { return position - Vec3d(direction()) * distance; }
+    Vec3d eyeD() const {
+        const double p = pitch, y = yaw;
+        const double flat = std::cos(p);
+        return position -
+               Vec3d{flat * std::sin(y), std::sin(p), flat * std::cos(y)} *
+                   distance;
+    }
     Vec3 eye() const { return eyeD().toVec3(); }
 };
 
@@ -65,18 +72,26 @@ struct Camera {
 // double, so meshes near the camera stay precise at any world coordinate
 // (float world positions near x = 60000 are only exact to ~0.004 tiles,
 // which opens gaps between greedy-meshed quads).
-inline std::array<float, 16> relativeTransform(const Camera& camera, double ox,
-                                               double oy, double oz) {
-    const double pitch = camera.pitch, yaw = camera.yaw, d = camera.distance;
-    const double ex = camera.position.x - std::cos(pitch) * std::sin(yaw) * d;
-    const double ey = camera.position.y - std::sin(pitch) * d;
-    const double ez = camera.position.z - std::cos(pitch) * std::cos(yaw) * d;
+inline std::array<float, 16> relativeTransform(Vec3d eye, double ox, double oy,
+                                               double oz) {
     std::array<float, 16> m{};
     m[0] = m[5] = m[10] = m[15] = 1;
-    m[12] = float(ox - ex);
-    m[13] = float(oy - ey);
-    m[14] = float(oz - ez);
+    m[12] = float(ox - eye.x);
+    m[13] = float(oy - eye.y);
+    m[14] = float(oz - eye.z);
     return m;
+}
+
+inline std::array<float, 16> relativeTransform(const Camera& camera, double ox,
+                                               double oy, double oz) {
+    return relativeTransform(camera.eyeD(), ox, oy, oz);
+}
+
+// Surface effects repeat on a 128-tile lattice. Y retains the world height
+// datum for water levels and sky-occlusion thresholds.
+inline std::array<float, 4> surfaceEye(Vec3d eye, float viewDistance) {
+    return {float(eye.x - 128.0 * std::floor(eye.x / 128.0)), float(eye.y),
+            float(eye.z - 128.0 * std::floor(eye.z / 128.0)), viewDistance};
 }
 
 struct StaticMesh {

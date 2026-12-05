@@ -73,10 +73,13 @@ void applyCover(vec3 position, vec3 lightCell, vec4 owner, vec2 cover,
         float minFringe = (cover.y - maxFringe * 1000.0) / 100.0;
         maxFringe /= 100.0;
         float tileY = floor(position.y - 0.5 * geometric.y - 0.003);
-        vec3 tile = explicitOwner
-            ? owner.xyz - 0.5 + u_light_chunk.xyz
-            : vec3(floor(position.x - 0.5 * geometric.x), tileY,
-                   floor(position.z - 0.5 * geometric.z));
+        vec3 tile = vec3(floor(position.x - 0.5 * geometric.x), tileY,
+                         floor(position.z - 0.5 * geometric.z));
+        if (explicitOwner)
+            tile = owner.xyz - 1.5 + vec3(u_light_chunk.x,
+                                          u_light_chunk.y + 1.0,
+                                          u_light_chunk.z);
+        tile.xz = mod(tile.xz, 128.0);
         float fringe = mix(minFringe, maxFringe, surfaceCoverHash(tile));
         float depth = explicitOwner ? owner.w : tileY + 1.0 - position.y;
         coverage = surfaceCoverSide(density, overlay.a, fringe,
@@ -94,12 +97,13 @@ void main()
         return;
     }
     vec3 geometric = normalize(v_normal);
+    vec3 phase = v_position + u_world_eye.xyz;
     vec3 color;
     vec3 normal = geometric;
     if (v_layer < -4.5) {
-        color = surfaceLavaColor(v_position, geometric);
+        color = surfaceLavaColor(phase, geometric);
     } else if (v_layer < -1.5) {
-        color = surfaceWaterColor(v_position, geometric, v_cover,
+        color = surfaceWaterColor(phase, v_position, geometric, v_cover,
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
         float layer = floor(v_layer + 0.5);
@@ -108,7 +112,7 @@ void main()
         // Without cover the vertex colour is a plain multiplier; with
         // cover it is the cover tint.
         if (v_cover.x > -0.5)
-            applyCover(v_position, v_light, v_owner, v_cover, v_color0.rgb,
+            applyCover(phase, v_light, v_owner, v_cover, v_color0.rgb,
                        geometric, color, normal);
         else
             color *= v_color0.rgb;
@@ -142,7 +146,7 @@ void main()
     } else {
         // Distant joins and structure slabs: the ocean's attenuation and
         // the shade of structures above.
-        light.x = surfaceWaterSky(v_position.y, v_layer < -1.5 ? v_position.y : -2.0 - v_cover.x)
+        light.x = surfaceWaterSky(phase.y, v_layer < -1.5 ? phase.y : -2.0 - v_cover.x)
                 * surfaceStructureSky(v_position, geometric);
     }
     // Molten rock stays readable in the shadow of its own rim.
