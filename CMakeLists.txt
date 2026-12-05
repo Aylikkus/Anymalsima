@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.20)
+cmake_minimum_required(VERSION 3.30)
 project(Anymalsima)
 
 set(CMAKE_CXX_STANDARD 20)
@@ -41,11 +41,58 @@ target_include_directories(BS_thread_pool INTERFACE ${CMAKE_SOURCE_DIR}/external
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/stb)
 
+# LuaJIT is built from its pinned upstream source by our adapter, which copies
+# the tree beneath the build directory and runs the native Makefile or
+# msvcbuild.bat there. Consumers link `luajit`; never a system installation.
+include(${CMAKE_SOURCE_DIR}/cmake/LuaJIT.cmake)
+
+# Header-only C++ bindings for the built-in Lua content. LuaBridge3 supports
+# LuaJIT 2.1 directly; its tests and benchmarks stay out of this build.
+set(LUABRIDGE_TESTING OFF CACHE BOOL "" FORCE)
+set(LUABRIDGE_BENCHMARKS OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/LuaBridge3-3.0-rc16
+    ${CMAKE_BINARY_DIR}/external/LuaBridge3)
+
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/fmt-12.1.0)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/json-3.12.0)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/entt-3.16.0)
+
+# glTF/OBJ import and mesh LOD generation. Only their libraries are built;
+# sample loaders and command-line tools stay out of the default build.
+set(TINYGLTF_BUILD_LOADER_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(TINYGLTF_BUILD_GL_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(TINYGLTF_BUILD_VALIDATOR_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(TINYGLTF_BUILD_BUILDER_EXAMPLE OFF CACHE BOOL "" FORCE)
+set(TINYGLTF_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/tinygltf-2.9.0
+    ${CMAKE_BINARY_DIR}/external/tinygltf)
+
+set(TINYOBJLOADER_BUILD_TEST_LOADER OFF CACHE BOOL "" FORCE)
+set(TINYOBJLOADER_BUILD_OBJ_STICHER OFF CACHE BOOL "" FORCE)
+set(TINYOBJLOADER_WITH_PYTHON OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/tinyobjloader-2.0.0rc13
+    ${CMAKE_BINARY_DIR}/external/tinyobjloader)
+
+set(MESHOPT_BUILD_DEMO OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_GLTFPACK OFF CACHE BOOL "" FORCE)
+set(MESHOPT_BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+set(MESHOPT_INSTALL OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/meshoptimizer-0.25
+    ${CMAKE_BINARY_DIR}/external/meshoptimizer)
+
+# Skeletal animation runtime and offline builders. Disable the FBX/glTF tools,
+# samples, howtos and tests: the engine imports glTF itself.
+set(ozz_build_tools OFF CACHE BOOL "" FORCE)
+set(ozz_build_fbx OFF CACHE BOOL "" FORCE)
+set(ozz_build_gltf OFF CACHE BOOL "" FORCE)
+set(ozz_build_data OFF CACHE BOOL "" FORCE)
+set(ozz_build_samples OFF CACHE BOOL "" FORCE)
+set(ozz_build_howtos OFF CACHE BOOL "" FORCE)
+set(ozz_build_tests OFF CACHE BOOL "" FORCE)
+add_subdirectory(${CMAKE_SOURCE_DIR}/external/ozz-animation-0.17.0
+    ${CMAKE_BINARY_DIR}/external/ozz)
 
 add_subdirectory(${CMAKE_SOURCE_DIR}/external/SDL3-3.4.8)
 

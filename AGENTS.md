@@ -37,14 +37,16 @@ Follow the guide for the source module you are changing:
 
 ## Build, Test, and Development Commands
 
-Install CMake 3.20+, a C++20 compiler, and Intl/Gettext. Populate `external/` with the exact dependency directory names listed in `README.md` before configuring.
+Install CMake 3.30+, a C++20 compiler, GNU Make on POSIX (LuaJIT's native build), and Intl/Gettext. Populate `external/` with the exact dependency directory names listed in `README.md` before configuring.
 
 - `cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug`: configure a local debug build.
-- `cmake --build build --parallel`: build the application and copy runtime assets beside it.
+- `cmake --build build --parallel 8`: build the application and copy runtime assets beside it.
 - `./build/src/app/app`: run from the repository root so relative asset and settings paths resolve.
 - `python3 generate_assets.py`: compile shaders and refresh asset definitions after an initial build provides `shaderc`; verify its configured path first.
 - `bash update_i18n.sh`: extract translatable strings and merge PO catalogs.
 - `bash compile_i18n.sh`: compile Russian and Japanese catalogs into runtime MO files.
+
+**Always bound build parallelism.** Do not run `cmake --build` with no `--parallel` value or with the full core count: the unbounded default has frozen this machine. Use a modest cap such as `--parallel 8`; 12 is acceptable, 16 is not.
 
 ## Asset Management
 

@@ -1021,3 +1021,26 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
 endforeach()
 set_tests_properties(game.world.hydrology_generated_drainage_replays_real_outlets
     PROPERTIES TIMEOUT 90)
+
+# Pinned dependency baseline (docs/handoff/items.md, step 1). This target
+# creates a LuaJIT state through LuaBridge3 and builds an ozz skeleton; its
+# compile checks also reject LuaJIT builds that kept FFI or omitted GC64.
+add_executable(dependency_baseline_tests
+    support/test_main.cpp
+    unit/engine/dependency_baseline_tests.cpp
+)
+target_link_libraries(dependency_baseline_tests PRIVATE
+    luajit
+    LuaBridge
+    ozz_animation_offline
+)
+target_include_directories(dependency_baseline_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(dependency_baseline_tests PRIVATE
+        -Wall -Wextra -Wpedantic)
+endif()
+add_test(NAME engine.dependencies.luajit_ozz_baseline
+    COMMAND dependency_baseline_tests luajit_ozz_baseline)
+set_tests_properties(engine.dependencies.luajit_ozz_baseline PROPERTIES
+    LABELS "unit;engine;dependencies" TIMEOUT 15)

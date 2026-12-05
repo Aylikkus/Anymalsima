@@ -7,7 +7,7 @@ description: 'Create, register, run, and debug CMake/CTest tests for crucial gam
 
 ## Scope & Project State
 
-Use CTest as the test runner and registration layer; it is not a C++ assertion framework. The project requires CMake 3.20, even if the local installation is newer. No project-owned suite or assertion framework is configured yet. Recheck root/source CMake files before describing commands as operational.
+Use CTest as the test runner and registration layer; it is not a C++ assertion framework. The project requires CMake 3.30, even if the local installation is newer. A project-owned suite and a small assertion/registration helper are configured under `tests/`. Recheck root/source CMake files before describing commands as operational.
 
 Read [tests/AGENTS.md](../../../tests/AGENTS.md) for the repository's test layout and coverage priorities. Tests belong under root `tests/`, outside `src/`, runtime `assets/`, and vendored dependencies. Local code paths below are repository-relative.
 
@@ -27,4 +27,4 @@ Run focused regressions first, then the affected gameplay suite. Verify Release 
 
 ## Sources
 
-Based on [Testing With CMake and CTest](https://cmake.org/cmake/help/book/mastering-cmake/chapter/Testing%20With%20CMake%20and%20CTest.html), with syntax checked against the CMake 3.20 references linked in the registration guide. Revisit upstream documentation when changing tool-version requirements.
+Based on [Testing With CMake and CTest](https://cmake.org/cmake/help/book/mastering-cmake/chapter/Testing%20With%20CMake%20and%20CTest.html), with syntax checked against the CMake 3.30 references linked in the registration guide. Revisit upstream documentation when changing tool-version requirements.

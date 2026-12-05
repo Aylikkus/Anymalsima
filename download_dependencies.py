@@ -35,12 +35,33 @@ DEPENDENCIES = (
      ("CMakeLists.txt", "include/nlohmann/json.hpp")),
     ("JoltPhysics-5.7.0", github_archive("jrouwe/JoltPhysics", "v5.7.0"),
      ("Build/CMakeLists.txt", "Jolt/Jolt.cmake")),
+    ("LuaBridge3-3.0-rc16", github_archive(
+        "kunitoki/LuaBridge3", "3.0-rc16"),
+     ("CMakeLists.txt", "Source/CMakeLists.txt",
+      "Source/LuaBridge/LuaBridge.h", "LICENSE.txt")),
+    ("LuaJIT-2.1-b82d612", github_archive(
+        "LuaJIT/LuaJIT", "b82d612fe6d4d9901e63cb9fb9d7ddd201b03180"),
+     ("src/Makefile", "src/msvcbuild.bat", "src/lj_arch.h", "src/lua.h",
+      "src/lua.hpp")),
+    ("meshoptimizer-0.25", github_archive("zeux/meshoptimizer", "v0.25"),
+     ("CMakeLists.txt", "src/meshoptimizer.h")),
     ("miniaudio-0.11.25", github_archive("mackron/miniaudio", "0.11.25"),
      ("CMakeLists.txt", "miniaudio.h")),
+    ("ozz-animation-0.17.0", github_archive(
+        "guillaumeblanc/ozz-animation",
+        "744eb9d99f606eda849acb0b1204f7a3dc20bca1"),
+     ("CMakeLists.txt",
+      "include/ozz/animation/runtime/skeleton.h",
+      "include/ozz/animation/offline/skeleton_builder.h")),
     ("SDL3-3.4.8", github_archive("libsdl-org/SDL", "release-3.4.8"),
      ("CMakeLists.txt", "include/SDL3/SDL.h")),
     ("thread-pool-5.1.0", github_archive("bshoshany/thread-pool", "v5.1.0"),
      ("include/BS_thread_pool.hpp",)),
+    ("tinygltf-2.9.0", github_archive("syoyo/tinygltf", "v2.9.0"),
+     ("CMakeLists.txt", "tiny_gltf.h", "json.hpp")),
+    ("tinyobjloader-2.0.0rc13", github_archive(
+        "tinyobjloader/tinyobjloader", "v2.0.0rc13"),
+     ("CMakeLists.txt", "tiny_obj_loader.h", "tiny_obj_loader.cc")),
     ("tracy-f2a4f25-0.15.0", github_archive(
         "wolfpld/tracy", "f2a4f2529e7e71844c9e434b877770a21ecf7587"),
      ("CMakeLists.txt", "public/tracy/Tracy.hpp")),

@@ -62,6 +62,11 @@ The project combines a custom rendering layer, UI system, procedural world gener
 - **stb** — image and font processing
 - **BS::thread_pool** — multithreaded task processing
 - **Jolt Physics** — rigid-body simulation for falling wood and the debug walker
+- **LuaJIT** — sandboxed runtime for built-in item content
+- **LuaBridge3** — C++ bindings for LuaJIT
+- **ozz-animation** — skeletal animation runtime and offline builders
+- **tinygltf** and **tinyobjloader** — glTF and OBJ model import
+- **meshoptimizer** — mesh LOD generation
 - **Tracy** — profiling
 
 ## Project Structure
@@ -108,7 +113,9 @@ assets/
 
 The project includes `stb` with a local CMake wrapper. Download the other
 third-party source dependencies with Python 3.12 or newer (no Python packages
-or Git installation required):
+or Git installation required). On POSIX, LuaJIT also needs GNU Make for its
+native build; on Windows, configure from a Visual Studio Developer Command
+Prompt so `msvcbuild.bat` can find the MSVC toolchain:
 
 ```bash
 python3 download_dependencies.py
@@ -143,10 +150,16 @@ external/
 ├── fmt-12.1.0
 ├── JoltPhysics-5.7.0
 ├── json-3.12.0
+├── LuaBridge3-3.0-rc16
+├── LuaJIT-2.1-b82d612
+├── meshoptimizer-0.25
 ├── miniaudio-0.11.25
+├── ozz-animation-0.17.0
 ├── SDL3-3.4.8
 ├── stb
 ├── thread-pool-5.1.0
+├── tinygltf-2.9.0
+├── tinyobjloader-2.0.0rc13
 ├── tracy-f2a4f25-0.15.0
 └── zstd-1.5.7
 ```
@@ -157,29 +170,43 @@ The exact versions used by the project are listed above.
 
 Downloaded dependencies are kept out of version control to limit repository
 size. The downloader uses fixed upstream revisions, including Tracy commit
-`f2a4f2529e7e71844c9e434b877770a21ecf7587` and the bgfx source release containing
-its matching `bgfx`, `bx`, and `bimg` sources. Upstream license files remain in
-the downloaded source trees.
+`f2a4f2529e7e71844c9e434b877770a21ecf7587`, LuaJIT commit
+`b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`, ozz-animation commit
+`744eb9d99f606eda849acb0b1204f7a3dc20bca1`, LuaBridge3 tag `3.0-rc16`, and
+the bgfx source release containing its matching `bgfx`, `bx`, and `bimg`
+sources. Upstream license files remain in the downloaded source trees.
+
+LuaJIT is not installed system-wide. The project copies its pinned source into
+the build tree and runs the upstream native build there with FFI disabled. The
+adapter exports the `luajit` CMake target and checks the copied headers for
+`LJ_GC64` on 64-bit targets, so an unsupported LuaJIT configuration fails at
+configure or compile time. LuaBridge3's pinned source is used as-is as a
+header-only target; its tests and benchmarks are disabled. LuaBridge3 requires
+the Lua headers to be included before its own, so scripting code should include
+`lua.hpp` first.
 
 # Building
 
-Install CMake 3.20+, a C++20 compiler, Intl/Gettext, and the platform development
-libraries required by SDL3 and bgfx. After downloading dependencies, configure
-and build from the repository root:
+Install CMake 3.30+, a C++20 compiler, GNU Make (for LuaJIT's native POSIX
+build), Intl/Gettext, and the platform development libraries required by SDL3
+and bgfx. On Windows, configure from a Visual Studio Developer Command Prompt
+for the LuaJIT build. After downloading dependencies, configure and build from
+the repository root:
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
-cmake --build build --parallel
+cmake --build build --parallel 8
 ```
 
-Run `./build/src/app/app` from the repository root so relative asset paths resolve.
+Run
+`./build/src/app/app` from the repository root so relative asset paths resolve.
 
 The developer panel is an optional build, independent of the CMake build type.
 With the `--dev` dependency installed, configure a separate tree:
 
 ```bash
 cmake -S . -B build-dev -DCMAKE_BUILD_TYPE=Debug -DDEV_BUILD=ON
-cmake --build build-dev --target app --parallel
+cmake --build build-dev --target app --parallel 8
 ```
 
 `DEV_BUILD=OFF` (the default) configures without the ImGui download, excludes

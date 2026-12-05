@@ -1,11 +1,12 @@
 # Handoff: items, placeables, Lua content, and skeletal animation
 
-**Status (5 December 2026): planned; no implementation has landed.** Build the
-item foundation before NPCs, but make the first NPC plan executable without
-redesigning items. V1 succeeds when a player can carry and see a tool or prop,
-place snapped and free-posed objects across chunk/region/world seams, collide
-with and interact with them, save and reload them, and run native mine, chop,
-and cook actions through the same definitions an NPC will query. Static and
+**Status (5 December 2026): step 1 (dependencies and build baseline) landed;
+steps 2–17 are planned.** Build the item foundation before NPCs, but make the
+first NPC plan executable without redesigning items. V1 succeeds when a player
+can carry and see a tool or prop, place snapped and free-posed objects across
+chunk/region/world seams, collide with and interact with them, save and reload
+them, and run native mine, chop, and cook actions through the same definitions
+an NPC will query. Static and
 skinned glTF assets use one model pipeline; ozz-animation supplies skeletons,
 clips, blending, and locomotion motion. [NPC plan](npc-v1.md) ·
 [Physics](physics.md) · [Structures](structures.md) ·
@@ -270,8 +271,8 @@ explicit fields rather than functions that inspect terrain during registration.
 ### 4.2 Sandbox and budgets
 
 Use one LuaJIT state for the built-in item registry, a global allocator limit,
-and a `sol::environment` for each script. Scripts cannot access one another's
-globals or retain references into another script environment. A future mod host
+and a dedicated Lua environment table for each script. Scripts cannot access
+one another's globals or retain references into another script environment. A future mod host
 can move third-party content into separate states without changing item
 schemas; that host is outside the current implementation.
 
@@ -445,14 +446,14 @@ targets; do not start a later system by duplicating an earlier contract.
 ### Step 1: dependencies and build baseline
 
 - Pin and download:
-  - sol2 `v3.3.0` (`eba86625b707e3c8c99bbfc4624e51f42dc9e561`).
+  - LuaBridge3 `3.0-rc16`.
   - LuaJIT 2.1 commit `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`.
   - ozz-animation `0.17.0` (`744eb9d99f606eda849acb0b1204f7a3dc20bca1`).
   - tinygltf `v2.9.0`, tinyobjloader `v2.0.0rc13`, meshoptimizer `v0.25`.
 - Add a project-owned LuaJIT build adapter that uses upstream's native build,
   writes only beneath the build tree, exports an imported target, disables FFI,
-  and checks `LJ_GC64`. Do not require a system LuaJIT or run sol2's own Lua
-  downloader. Verify POSIX and MSVC paths separately when available.
+  and checks `LJ_GC64`. Do not require a system LuaJIT or a binder-managed Lua
+  download. Verify POSIX and MSVC paths separately when available.
 - Raise `cmake_minimum_required` to 3.30 for ozz 0.17.0. Set ozz options off for
   tools/samples/howtos/tests/FBX/gltf tooling and build only required libraries.
 - Update `download_dependencies.py`, README dependency/build requirements,

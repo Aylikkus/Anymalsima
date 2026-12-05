@@ -45,7 +45,7 @@ For multi-configuration generators, build with `--config Debug` and run CTest wi
 
 ## Official References
 
-- [CTest module, CMake 3.20](https://cmake.org/cmake/help/v3.20/module/CTest.html): root enablement and `BUILD_TESTING`.
-- [add_test, CMake 3.20](https://cmake.org/cmake/help/v3.20/command/add_test.html): target resolution, working directories, and exit status.
-- [CTest CLI, CMake 3.20](https://cmake.org/cmake/help/v3.20/manual/ctest.1.html): discovery, selection, configuration, and execution.
-- [Required fixtures, CMake 3.20](https://cmake.org/cmake/help/v3.20/prop_test/FIXTURES_REQUIRED.html): setup failure and cleanup semantics.
+- [CTest module, CMake 3.30](https://cmake.org/cmake/help/v3.30/module/CTest.html): root enablement and `BUILD_TESTING`.
+- [add_test, CMake 3.30](https://cmake.org/cmake/help/v3.30/command/add_test.html): target resolution, working directories, and exit status.
+- [CTest CLI, CMake 3.30](https://cmake.org/cmake/help/v3.30/manual/ctest.1.html): discovery, selection, configuration, and execution.
+- [Required fixtures, CMake 3.30](https://cmake.org/cmake/help/v3.30/prop_test/FIXTURES_REQUIRED.html): setup failure and cleanup semantics.

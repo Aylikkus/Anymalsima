@@ -34,11 +34,17 @@ not bundled components and no source code from them is compiled into the game.
 | [{fmt}](#fmt) | 12.1.0 | MIT | Text formatting |
 | [Dear ImGui](#dear-imgui-optional) | 1.93.1 | MIT | Optional developer panel |
 | [Jolt Physics](#jolt-physics) | 5.7.0 | MIT | Rigid-body physics |
+| [LuaBridge3](#luabridge3) | 3.0-rc16 | MIT | Lua C++ bindings |
+| [LuaJIT](#luajit) | 2.1 (commit `b82d612`) | MIT | Sandboxed Lua runtime |
+| [meshoptimizer](#meshoptimizer) | 0.25 | MIT | Mesh LOD generation |
 | [nlohmann/json](#nlohmannjson) | 3.12.0 | MIT | JSON serialization |
 | [miniaudio](#miniaudio) | 0.11.25 | Unlicense | Audio playback |
+| [ozz-animation](#ozz-animation) | 0.17.0 | MIT | Skeletal animation |
 | [SDL3](#sdl3) | 3.4.8 | Zlib | Windowing, input, platform |
 | [stb](#stb) | stb_image 2.30, stb_truetype 1.26 | MIT or Unlicense | Image and font decoding |
 | [BS::thread_pool](#bsthread_pool) | 5.1.0 | MIT | Worker thread pool |
+| [tinygltf](#tinygltf) | 2.9.0 | MIT | glTF import |
+| [tinyobjloader](#tinyobjloader) | 2.0.0rc13 | MIT | OBJ import |
 | [Tracy](#tracy) | 0.15.0 (commit `f2a4f25`) | BSD-3-Clause | Profiling (opt-in) |
 | [zstd](#zstd) | 1.5.7 | BSD-3-Clause | Save-file compression |
 | [Noto fonts](#noto-fonts) | Noto Sans, Go Noto CJK | OFL-1.1 | UI and CJK text fonts |
@@ -110,6 +116,38 @@ Dear ImGui bundles `imstb_rectpack.h`, `imstb_textedit.h` and
 - **License:** MIT
 - **Local sources:** `external/JoltPhysics-5.7.0/`
 
+### LuaBridge3
+
+- **Upstream:** <https://github.com/kunitoki/LuaBridge3>
+- **Version:** 3.0-rc16
+- **Copyright:** Copyright 2020, kunitoki; Copyright 2019, Dmitry Tarakanov;
+  Copyright 2012, Vinnie Falco; Copyright 2007, Nigel Atkinson; Copyright
+  2007, Nathan Reed
+- **License:** MIT
+- **Local sources:** `external/LuaBridge3-3.0-rc16/`
+- **Built:** header-only bindings; tests and benchmarks are disabled
+
+### LuaJIT
+
+- **Upstream:** <https://github.com/LuaJIT/LuaJIT>
+- **Version:** 2.1, commit `b82d612fe6d4d9901e63cb9fb9d7ddd201b03180`
+- **Copyright:** Copyright (C) 2005-2026 Mike Pall. All rights reserved.
+- **License:** MIT
+- **Local sources:** `external/LuaJIT-2.1-b82d612/`
+- **Built with:** FFI disabled, GC64 required on 64-bit targets
+
+The upstream `COPYRIGHT` file also reproduces the notices for code LuaJIT
+includes from Lua 5.1/5.2 and dlmalloc; those notices remain in the downloaded
+source tree.
+
+### meshoptimizer
+
+- **Upstream:** <https://github.com/zeux/meshoptimizer>
+- **Version:** 0.25
+- **Copyright:** Copyright (c) 2016-2025 Arseny Kapoulkine
+- **License:** MIT
+- **Local sources:** `external/meshoptimizer-0.25/`
+
 ### nlohmann/json
 
 - **Upstream:** <https://github.com/nlohmann/json>
@@ -117,6 +155,17 @@ Dear ImGui bundles `imstb_rectpack.h`, `imstb_textedit.h` and
 - **Copyright:** Copyright (c) 2013-2025 Niels Lohmann
 - **License:** MIT
 - **Local sources:** `external/json-3.12.0/`
+
+### ozz-animation
+
+- **Upstream:** <https://github.com/guillaumeblanc/ozz-animation>
+- **Version:** 0.17.0, commit
+  `744eb9d99f606eda849acb0b1204f7a3dc20bca1`
+- **Copyright:** Copyright (c) 2020 Guillaume Blanc
+- **License:** MIT
+- **Local sources:** `external/ozz-animation-0.17.0/`
+- **Built:** runtime, offline and geometry libraries only; tools, samples,
+  howtos, tests, FBX and glTF tooling are disabled
 
 ### miniaudio
 
@@ -164,6 +213,28 @@ covered by the same dual license.
 - **Copyright:** Copyright (c) 2021-2026 Barak Shoshany
 - **License:** MIT
 - **Local sources:** `external/thread-pool-5.1.0/`
+
+### tinygltf
+
+- **Upstream:** <https://github.com/syoyo/tinygltf>
+- **Version:** 2.9.0
+- **Copyright:** Copyright (c) 2017 Syoyo Fujita, Aurélien Chatelain and many
+  contributors
+- **License:** MIT
+- **Local sources:** `external/tinygltf-2.9.0/`
+- **Built:** import library only; the sample loader is disabled
+
+tinygltf bundles `json.hpp` and `stb_image.h`. Their upstream notices remain
+in the downloaded source tree.
+
+### tinyobjloader
+
+- **Upstream:** <https://github.com/tinyobjloader/tinyobjloader>
+- **Version:** 2.0.0rc13
+- **Copyright:** Copyright (c) 2012-2019 Syoyo Fujita and many contributors
+- **License:** MIT
+- **Local sources:** `external/tinyobjloader-2.0.0rc13/`
+- **Built:** import library only; test and Python loaders are disabled
 
 ### Tracy
 
