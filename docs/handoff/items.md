@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–19 (dependencies, build baseline, the ozz
+**Status (7 December 2026): steps 1–20 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -13,8 +13,9 @@ cargo carrying, anatomy equipment and on-site construction, support loss
 with durable loose drops, full-cell sky/light/water obstruction, item
 rendering with LOD, light probes and emitters, native interaction sessions
 with declarative local UI, the shared mine/chop/cook action service,
-independently removable composite parts, and the integrated sample content
-with Luau authoring documentation) landed; step 20 is planned.** Build the
+independently removable composite parts, the integrated sample content with
+Luau authoring documentation, and end-to-end hardening with the dense-room and
+large-save benchmark) landed.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -1513,6 +1514,72 @@ and animation cache memory, active colliders, visible instances/LODs, animation
 pose cost, p95/p99/worst frame time, and peak process memory. Compare against
 the NPC plan's 6 GB whole-game ceiling. Pagination or instancing complexity must
 be justified by these measurements.
+
+**Landed:** `tests/benchmarks/items_benchmark.cpp` (target `items_benchmark`,
+excluded from the default build) loads the shipped definitions and CPU models,
+then reports both scenarios without a device. The room builds 1,024 ordinary
+placed records for every valid shipped item, with the production wrapped spatial
+index, full-cell projection, residency sets and model LOD selection. The save
+builds 100,000 unique items, 8,125 weight inventories, 25,000 placed records,
+10,000 pending/settled drops and 20,000 active/reserved actions, then round-trips
+`ITEM`/`PLAC`/`DROP` and `ACTN` through the real atomic save catalog. Frame
+numbers include the production store query, LOD selection and a 16-actor,
+64-joint idle/walk/run sample-and-blend; they exclude GPU submission and draw
+time. See [tests/README.md](../../tests/README.md#item-system-benchmark) for the
+command.
+
+Release benchmark (GCC 16.2.1, 16 threads; 1,024 room records, 100,000 save
+items, 600 frames):
+
+| Measurement | Result |
+| --- | --- |
+| Dense room | 1,024 placed / 1,024 unique items |
+| Room spatial index | 38 buckets, 1,254 entries, 695 B/record (0.68 MiB) |
+| Room `ITEM`+`PLAC` encode | 13,681 B, 13 B/record |
+| `query` / `residencyFor` / `fullCellSnapshot` | 31.7 / 214.0 / 41.4 µs |
+| Visible room instances / active colliders | 535 / 1,024 |
+| Room render LODs (0/1/2/3) / culled | 378 / 11 / 27 / 119 / 43 |
+| Room frame CPU p50 / p95 / p99 / worst | 0.165 / 0.185 / 0.290 / 0.429 ms |
+| Model cache | 100.8 MiB across 15 models, 289 ms import |
+| Animation pose per actor (64 joints, sample+blend) | 1.17 µs; 336 KiB pose buffers |
+| Large save | 100,000 items, 8,125 inventories, 25,000 placed, 10,000 drops, 20,000 actions |
+| Snapshot / placed-index estimate | 47.6 MiB / 16.4 MiB (689 B/record) |
+| `items.dat` / `actions.dat` | 735,546 / 267,135 B |
+| `items.dat` write / read | 78.6 / 38.6 ms |
+| `actions.dat` write / read | 25.4 / 17.6 ms |
+| Peak process RSS | 223.4 MiB (3.64% of the 6 GiB ceiling) |
+
+The item foundation therefore fits comfortably inside the NPC plan's memory
+budget at these counts; no pagination or instancing complexity is justified by
+this measurement. The GPU device scenes remain the place for draw-call and
+visual frame measurement.
+
+Hardening fixes found while running the matrix:
+
+- `ModelImport` generated LODs while holding a reference into `asset.lods`
+  (the first appended LOD could reallocate it) and passed the `ModelVertex`
+  size as the stride of a packed float3 position array. The next ratio pass
+  could read freed index data and meshoptimizer could read far past the
+  position buffer; Release shipped-model imports crashed and ASan caught the
+  second read. The authored ranges are copied and the packed stride is used.
+- `FALL` v3 records whether a checkpoint was already settling. A reload
+  resumes the deposit at the exact saved pose instead of simulating the body
+  again, so a large trunk cannot write a second partial copy of its wood a
+  fraction of a tile away. v1 and v2 checkpoints still decode.
+- `LocationManager::onPlayerRegionChanged` no longer adds another unload ring
+  when the new ring was deferred. Fast travel stays within the documented
+  `MaxUnloading` plus one predecessor ring instead of growing one ring past it.
+- Three generated-world cases that legitimately exceed the old CTest budget now
+  carry explicit 60–150 s timeouts instead of failing the full suite on a
+  slower machine.
+
+The full 888-case suite passes in Debug (Clang 22.1.8) and Release
+(GCC 16.2.1, `DEV_BUILD=OFF`). A GCC ASan + UBSan logic build passes the item,
+scripting, region-deferral and falling-settlement cases (LeakSanitizer is
+disabled in this sandbox). A clean CMake 4.4 configure builds `app`,
+`world_logic_tests` and `items_benchmark`. Opt-in GPU
+scenes (`item_icon_smoke`, `item_world_smoke`, `lod_render_smoke`) remain
+`EXCLUDE_FROM_ALL` and are never registered in CTest.
 
 ## 8. Final playable checkpoint
 

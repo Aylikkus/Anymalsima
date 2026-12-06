@@ -1032,9 +1032,11 @@ came to rest, for two independent reasons:
   is kept in a deferred list, its region is requested, and it is retried on
   later updates. Fallen wood therefore reaches the world (and the normal
   `TerrainEdits`/distant-terrain path) instead of being dropped. A save in
-  the middle of settlement writes the body at its rest pose; a reload skips
-  cells that are already occupied and finishes the rest. Cells outside the
-  world are discarded.
+  the middle of settlement records the settling body and its rest pose in
+  `FALL` v3; a reload resumes the deposit at that exact pose, so the remaining
+  cells land where the first run would have put them. Older v1/v2 saves still
+  load and finish against the occupied-cell check. Cells outside the world are
+  discarded.
 - **Catch-up is bounded.** At most four fixed substeps run per update; the
   remainder waits for the next frame instead of compounding a slow frame.
 - **Collider streaming.** `VoxelCollision::refresh` builds at most 1.5 ms of

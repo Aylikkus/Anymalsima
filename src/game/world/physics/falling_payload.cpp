@@ -1032,7 +1032,8 @@ std::vector<Record> Simulation::checkpoint() const {
                   {}},
                  body.hitActors,
                  true,
-                 SupportedSteps});
+                 SupportedSteps,
+                 true});
             continue;
         }
         auto pose = meshPose(body.id);
@@ -1059,9 +1060,26 @@ void Simulation::restore(std::vector<Record> records) {
             continue;
         const auto id = spawn(std::move(record.payload), record.motion);
         if (!id) throw std::runtime_error("cannot restore falling body");
-        bodies.back().hitActors = std::move(record.hitActors);
-        bodies.back().impacted = record.impacted;
-        bodies.back().supportedSteps = record.supportedSteps;
+        Body& body = bodies.back();
+        body.hitActors = std::move(record.hitActors);
+        body.impacted = record.impacted;
+        body.supportedSteps = record.supportedSteps;
+        if (!record.settling) continue;
+        // Resume the deposit at the exact saved pose. Simulating the body
+        // again would let it settle a fraction of a tile elsewhere and write
+        // a second partial copy of wood that the first run already placed.
+        body.depositPose = {
+            record.motion.position +
+                record.motion.rotation.rotate(body.centerOfMass),
+            record.motion.rotation};
+        body.depositCursor = 0;
+        body.depositSeen.clear();
+        body.deferred.clear();
+        body.settling = true;
+        body.done = false;
+        if (body.handle) world->removeBody(body.handle);
+        body.handle = 0;
+        body.enabled = false;
     }
 }
 

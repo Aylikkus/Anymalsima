@@ -1954,6 +1954,12 @@ void buildLods(ModelAsset& asset, const ModelImportOptions& options) {
         fail("too many LOD ratios requested");
     if (asset.vertices.size() < 32 || lod0.indices.size() < 48) return;
 
+    // Keep the authored ranges by value. Appending generated LODs below may
+    // reallocate asset.lods, and a reference to the first element would then
+    // point at freed storage (which Release optimization exposes as a crash).
+    const std::vector<std::uint32_t> baseIndices = lod0.indices;
+    const std::vector<ModelSubmeshRange> baseSubmeshes = lod0.submeshes;
+
     std::vector<float> positions;
     positions.resize(asset.vertices.size() * 3);
     for (std::size_t i = 0; i < asset.vertices.size(); ++i) {
@@ -1973,12 +1979,12 @@ void buildLods(ModelAsset& asset, const ModelImportOptions& options) {
         ModelLod lod;
         lod.error = 0.0f;
         bool reduced = false;
-        for (const ModelSubmeshRange& range : lod0.submeshes) {
-            if (range.first_index > lod0.indices.size() ||
-                range.index_count > lod0.indices.size() - range.first_index)
+        for (const ModelSubmeshRange& range : baseSubmeshes) {
+            if (range.first_index > baseIndices.size() ||
+                range.index_count > baseIndices.size() - range.first_index)
                 fail("LOD0 submesh range is invalid");
             const std::uint32_t* sourceIndices =
-                lod0.indices.data() + range.first_index;
+                baseIndices.data() + range.first_index;
             const std::size_t sourceCount = range.index_count;
             if (sourceCount < 3) continue;
             std::size_t target = static_cast<std::size_t>(
@@ -1987,9 +1993,12 @@ void buildLods(ModelAsset& asset, const ModelImportOptions& options) {
             target = std::min(target, sourceCount);
             std::vector<std::uint32_t> destination(sourceCount);
             float error = 0.0f;
+            // `positions` is a packed float3 array, not a ModelVertex array:
+            // keep the stride in step with the data actually passed.
+            constexpr std::size_t PositionStride = sizeof(float) * 3;
             std::size_t result = meshopt_simplify(
                 destination.data(), sourceIndices, sourceCount,
-                positions.data(), asset.vertices.size(), sizeof(ModelVertex),
+                positions.data(), asset.vertices.size(), PositionStride,
                 target, options.max_lod_error, 0, &error);
             bool valid =
                 result >= 3 && result <= sourceCount && result % 3 == 0;

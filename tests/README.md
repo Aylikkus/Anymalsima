@@ -18,7 +18,8 @@ cmake --build build --target world_logic_tests --parallel 4
 ctest --test-dir build -L gameplay --output-on-failure --no-tests=error
 ```
 
-There are 103 independently registered cases. Checks remain active in Release.
+The suite registers each case as its own CTest process; `ctest -N` lists the
+current count. Checks remain active in Release.
 Failures exit nonzero and report failed conditions or expected/actual values,
 including voxel coordinates for lighting. See [RESULTS.md](RESULTS.md) for the
 latest verification and the original failures that motivated these regressions.
@@ -527,6 +528,27 @@ The 2 ms dispatch budget makes counts hardware/load dependent. This benchmark is
 manual and has no timing pass/fail threshold in CTest. Source supports
 `LIGHTING_BASELINE` when compiled against saved pre-priority sources; it does not
 contain a duplicate lighting algorithm. See `RESULTS.md` for the comparison.
+
+## Item system benchmark
+
+`items_benchmark` loads the shipped definitions and CPU models, builds a dense
+wrapped placed-object room and a synthetic large save, and reports the step-20
+numbers: encoded and estimated spatial-index bytes, model and animation cache
+and pose cost, query/residency/full-cell cost, visible instances and render
+LODs, per-frame CPU percentiles, `items.dat`/`actions.dat` encode and atomic
+write/read time, and peak RSS against the NPC plan's 6 GB ceiling. It is a
+manual tool with no CTest threshold.
+
+```bash
+cmake --build build --target items_benchmark --parallel 8
+build/tests/items_benchmark [room_records] [save_items] [frames]
+```
+
+Defaults are 1024 room records, 100000 save items (a quarter placed, a tenth
+pending or settled drops and a fifth active actions) and 600 frames. The
+arguments set the room population, total unique save items and frame count.
+The frame figures are the same CPU store, model-selection and animation work
+gameplay calls; they do not include GPU submission or draw time.
 
 ## Distant terrain
 

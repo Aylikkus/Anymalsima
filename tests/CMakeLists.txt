@@ -594,6 +594,12 @@ set_tests_properties(game.world.coral_natural_seed_probe
     game.world.landform_natural_seed_probe
     game.world.vegetation_flags_natural_seed_mangrove
     game.world.landform_salt_clusters_form_a_flat_dent PROPERTIES TIMEOUT 60)
+# Both walk generated LOD halos and cliff candidates; they exceed the generic
+# 15 s world budget on slower machines.
+set_tests_properties(game.world.landform_lod_natural_seed_halo
+    PROPERTIES TIMEOUT 90)
+set_tests_properties(game.world.landform_cliff_natural_seed_probe
+    PROPERTIES TIMEOUT 60)
 add_test(NAME game.world.sunlight_generated_ocean
     COMMAND world_logic_tests sunlight_generated_ocean)
 set_tests_properties(game.world.sunlight_generated_ocean PROPERTIES
@@ -1008,6 +1014,21 @@ target_include_directories(tree_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/su
 target_compile_definitions(tree_benchmark PRIVATE
     SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 
+# End-to-end item-system benchmark: a dense wrapped room and a synthetic large
+# save with model, animation, spatial-index, codec, write and memory numbers
+# (docs/handoff/items.md, step 20). Manual tool; no devices.
+add_executable(items_benchmark EXCLUDE_FROM_ALL benchmarks/items_benchmark.cpp)
+target_link_libraries(items_benchmark PRIVATE world_logic_cpu)
+target_include_directories(items_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(items_benchmark PRIVATE
+    ITEM_MANIFEST_PATH="${PROJECT_SOURCE_DIR}/assets/definitions.json"
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}"
+    TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch"
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(items_benchmark PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+
 foreach(case fluid_profile_bottom_slab_capacity_and_openings
              fluid_profile_elevated_lid_seals_the_upper_pocket
              fluid_profile_middle_slab_distinguishes_disconnected_pockets
@@ -1092,6 +1113,9 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
 endforeach()
 set_tests_properties(game.world.hydrology_generated_drainage_replays_real_outlets
     PROPERTIES TIMEOUT 90)
+# A split lake at 7200x runs the full local flow budget before it drains.
+set_tests_properties(game.world.hydrology_split_lake_drains_channel_at_7200
+    PROPERTIES TIMEOUT 150)
 
 # Pinned dependency baseline (docs/handoff/items.md, step 1). This target
 # compiles a typed Luau chunk, loads it into a sandboxed state, and builds an

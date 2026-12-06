@@ -37,6 +37,11 @@ class LocationManager {
     // Call when the player crosses into a new region
     void onPlayerRegionChanged(const Vec2u& newRegion) {
         loadRegion(newRegion, 1);
+        // A deferred ring registered nothing new. Unloading its predecessor
+        // now would add another full ring beyond the bounded backlog that the
+        // deferral exists to protect. The next successful load unloads the
+        // distant regions normally.
+        if (deferredLoad) return;
         unloadDistant(newRegion, 2, true);
     }
 

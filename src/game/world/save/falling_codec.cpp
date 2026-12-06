@@ -103,8 +103,8 @@ void write(SectionContainer& sections, const Checkpoint& checkpoint) {
     BinaryWriter out;
     out.write(uint32_t(checkpoint.playerHealth));
     writeCount(out, checkpoint.records.size(), MaxFalls);
-    for (const auto& [payload, motion, hitActors, impacted, supportedSteps] :
-         checkpoint.records) {
+    for (const auto& [payload, motion, hitActors, impacted, supportedSteps,
+                      settling] : checkpoint.records) {
         out.write(payload.id);
         out.write(payload.source);
         out.write(payload.density);
@@ -130,15 +130,16 @@ void write(SectionContainer& sections, const Checkpoint& checkpoint) {
         out.write(payload.trunk);
         out.write(impacted);
         out.write(supportedSteps);
+        out.write(settling);
     }
-    sections.put("FALL", 2, out.take());
+    sections.put("FALL", 3, out.take());
 }
 
 Checkpoint read(const SectionContainer& sections) {
     Checkpoint checkpoint;
     const auto* section = sections.find("FALL");
     if (!section) return checkpoint;
-    if (section->version != 1 && section->version != 2)
+    if (section->version != 1 && section->version != 2 && section->version != 3)
         throw SerializationError("unsupported FALL version");
     BinaryReader in(section->data);
     checkpoint.playerHealth = in.read<uint32_t>();
@@ -148,7 +149,7 @@ Checkpoint read(const SectionContainer& sections) {
     std::unordered_set<uint64_t> ids;
     checkpoint.records.reserve(falls);
     for (uint32_t i = 0; i < falls; ++i) {
-        auto& [payload, motion, hitActors, impacted, supportedSteps] =
+        auto& [payload, motion, hitActors, impacted, supportedSteps, settling] =
             checkpoint.records.emplace_back();
         payload.id = in.read<uint64_t>();
         payload.source = in.read<uint64_t>();
@@ -180,13 +181,14 @@ Checkpoint read(const SectionContainer& sections) {
         hitActors.reserve(hits);
         for (uint32_t j = 0; j < hits; ++j)
             hitActors.push_back(in.read<uint64_t>());
-        if (section->version == 2) {
+        if (section->version >= 2) {
             payload.cut = in.read<uint16_t>();
             payload.trunk = in.read<bool>();
             impacted = in.read<bool>();
             supportedSteps = in.read<uint16_t>();
             if (supportedSteps > 240)
                 throw SerializationError("invalid FALL support timer");
+            if (section->version >= 3) settling = in.read<bool>();
         } else if (payload.source && payload.crown) {
             // Older snapshots did not record whether the logs had already
             // landed. Resume their motion with their fracture spent.

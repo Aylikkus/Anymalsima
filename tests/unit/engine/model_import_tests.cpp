@@ -158,6 +158,43 @@ Geometry cylinder(double radius, double height, int segments) {
     return result;
 }
 
+// A closed, indexed sphere. Its shared vertices let meshoptimizer reduce it
+// meaningfully; the welded-per-face cylinder fixture does not.
+Geometry sphere(double radius, int rings, int segments) {
+    Geometry result;
+    const auto push = [&](double x, double y, double z) {
+        result.positions.push_back(static_cast<float>(x * radius));
+        result.positions.push_back(static_cast<float>(y * radius));
+        result.positions.push_back(static_cast<float>(z * radius));
+        result.normals.push_back(static_cast<float>(x));
+        result.normals.push_back(static_cast<float>(y));
+        result.normals.push_back(static_cast<float>(z));
+        result.uvs.push_back(0.0f);
+        result.uvs.push_back(0.0f);
+    };
+    for (int ring = 0; ring <= rings; ++ring) {
+        const double phi = kPi * double(ring) / double(rings);
+        for (int segment = 0; segment <= segments; ++segment) {
+            const double theta = 2.0 * kPi * double(segment) / double(segments);
+            push(std::sin(phi) * std::cos(theta), std::cos(phi),
+                 std::sin(phi) * std::sin(theta));
+        }
+    }
+    const auto at = [&](int ring, int segment) {
+        return std::uint32_t(ring * (segments + 1) + segment);
+    };
+    for (int ring = 0; ring < rings; ++ring) {
+        for (int segment = 0; segment < segments; ++segment) {
+            const std::uint32_t a = at(ring, segment);
+            const std::uint32_t b = at(ring + 1, segment);
+            const std::uint32_t c = at(ring, segment + 1);
+            const std::uint32_t d = at(ring + 1, segment + 1);
+            result.indices.insert(result.indices.end(), {a, c, b, b, c, d});
+        }
+    }
+    return result;
+}
+
 class GlbBuilder {
    public:
     GlbBuilder() {
@@ -637,9 +674,9 @@ TEST(model_import_rejects_mesh_less_and_sheared_colliders) {
 TEST(model_import_lods_are_valid_and_collision_independent) {
     Scratch scratch("lods");
     GlbBuilder builder;
-    const Geometry sphere = cylinder(0.4, 1.0, 32);
+    const Geometry visualGeometry = sphere(0.4, 16, 24);
     const Geometry cube = unitCube();
-    const int visualMesh = builder.addMesh("Visual", sphere);
+    const int visualMesh = builder.addMesh("Visual", visualGeometry);
     const int cubeMesh = builder.addMesh("Cube", cube);
     const int visual = builder.addNode("VisualNode", visualMesh);
     builder.addRoot(visual);

@@ -63,6 +63,11 @@ struct Record {
     std::vector<uint64_t> hitActors;
     bool impacted = false;
     uint16_t supportedSteps = 0;
+    // True when the checkpoint was taken after the body stopped and began
+    // writing its cells back as tiles. A reload resumes that deposit at the
+    // saved pose instead of simulating the body again, so no cell is written
+    // twice at a slightly different rest pose.
+    bool settling = false;
 };
 
 struct Actor {
