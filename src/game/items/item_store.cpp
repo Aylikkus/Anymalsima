@@ -215,6 +215,32 @@ double ItemStore::itemMass(ItemId id) const {
     return unit < 0 ? 0.0 : unit * double(record->count);
 }
 
+double ItemStore::equipmentMass(ActorId holder) const {
+    double mass = 0.0;
+    for (const EquipmentRecord& equipment : equipmentFor(holder))
+        mass += itemMass(equipment.item);
+    return mass;
+}
+
+double ItemStore::cargoMass(ActorId holder) const {
+    const ItemId item = cargoItem(holder);
+    return item == 0 ? 0.0 : itemMass(item);
+}
+
+bool ItemStore::consumeItem(ItemId id, uint32_t count) {
+    const auto found = items_.find(id);
+    if (found == items_.end() || count == 0) return false;
+    ItemRecord& record = found->second;
+    if (record.reservation != 0 || count > record.count) return false;
+    if (count == record.count) {
+        detachLocation(record);
+        items_.erase(found);
+        return true;
+    }
+    record.count -= count;
+    return true;
+}
+
 ItemId ItemStore::allocateItemId() {
     while (next_item_id_ == 0 || items_.contains(next_item_id_))
         ++next_item_id_;

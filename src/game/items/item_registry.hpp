@@ -117,6 +117,11 @@ class ItemRegistry {
 
     const FoodDefinition* food(std::string_view itemKey) const;
 
+    // Deterministic tag lookup for data-only construction salvage: returns the
+    // valid definition with the lowest stable key that carries every tag.
+    const ItemDefinition* findFirstWithTags(
+        std::span<const std::string> tags) const;
+
    private:
     void addDiagnostic(RegistryDiagnosticSeverity severity, std::string path,
                        std::string item, std::string message);

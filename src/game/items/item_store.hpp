@@ -174,8 +174,14 @@ class ItemStore {
 
     std::span<const ItemId> inventoryEntries(InventoryId id) const;
     double inventoryMass(InventoryId id) const;
+    double equipmentMass(ActorId holder) const;
+    double cargoMass(ActorId holder) const;
     double itemMass(ItemId id) const;
     const ItemDefinition* definition(ItemId id) const;
+
+    // Consumes part or all of one stack for construction delivery or cooking.
+    // Reserved items refuse consumption so an action never loses its input.
+    bool consumeItem(ItemId id, uint32_t count);
 
     ItemId cargoItem(ActorId holder) const;
     ItemId equipmentItem(ActorId holder, std::string_view slot) const;

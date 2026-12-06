@@ -478,6 +478,27 @@ bool PlacedItemStore::setConstructionSite(PlacedItemId id,
     return true;
 }
 
+bool PlacedItemStore::assignItem(PlacedItemId id, items::ItemId item,
+                                 std::string* error) {
+    if (error) error->clear();
+    const auto found = records_.find(id);
+    if (found == records_.end()) {
+        fail(error, "placed item does not exist");
+        return false;
+    }
+    if (item == 0) {
+        fail(error, "a completed placed item needs a unique item id");
+        return false;
+    }
+    if (found->second.item != 0 && found->second.item != item) {
+        fail(error, "placed item already owns a unique item");
+        return false;
+    }
+    found->second.item = item;
+    bumpRevision(found->second);
+    return true;
+}
+
 bool PlacedItemStore::setLinks(PlacedItemId id, PlacedItemId support,
                                std::string support_part, PlacedItemId composite,
                                std::string composite_part, std::string* error) {

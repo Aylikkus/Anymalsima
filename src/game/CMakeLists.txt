@@ -100,11 +100,13 @@ add_library(game
     world/placeables/item_collider.cpp
     world/placeables/picking.cpp
     world/placeables/placed_item_collision.cpp
+    world/placeables/construction.cpp
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp
     items/item_registry.cpp
     items/item_store.cpp
+    items/carry.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )

@@ -76,6 +76,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/scripting/item_script_loader.cpp
     ${PROJECT_SOURCE_DIR}/src/game/items/item_registry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/items/item_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/items/carry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -90,6 +91,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/item_collider.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/picking.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_collision.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/construction.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -146,10 +148,12 @@ add_executable(world_logic_tests
     unit/game/scripting/item_script_loader_tests.cpp
     unit/game/items/item_registry_tests.cpp
     unit/game/items/item_store_tests.cpp
+    unit/game/items/carry_tests.cpp
     unit/game/world/placeable_store_tests.cpp
     unit/game/world/placement_tests.cpp
     unit/game/world/picking_tests.cpp
     unit/game/world/item_collision_tests.cpp
+    unit/game/world/construction_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1216,6 +1220,31 @@ foreach(case item_store_stacks_and_unique_properties
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;save" TIMEOUT 30)
+endforeach()
+
+# Actor weight load, anatomy equipment, cargo carrying and movement/stamina
+# penalties (docs/handoff/items.md, step 12).
+foreach(case carry_weight_inventory_uses_mass_not_slots
+             carry_weak_actor_reports_mass_grip_and_reach
+             carry_normal_actor_uses_cargo_and_blocks_tools
+             carry_telekinesis_override_ignores_hands
+             carry_equipment_respects_anatomy_and_conflicts
+             carry_interrupt_and_reload_preserve_one_location)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;carry" TIMEOUT 30)
+endforeach()
+
+# Mandatory on-site construction, material delivery, staged work and
+# deconstruction salvage (docs/handoff/items.md, step 12).
+foreach(case construction_blueprint_reserves_without_direct_creation
+             construction_accepts_partial_delivery_and_staged_work
+             construction_completed_table_fits_only_a_capable_cargo_actor
+             construction_deconstruction_returns_declared_salvage
+             construction_partial_site_and_cargo_survive_reload)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;construction" TIMEOUT 30)
 endforeach()
 
 # Placed-object store, wrapped spatial index, construction footprint

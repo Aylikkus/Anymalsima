@@ -263,6 +263,10 @@ class PlacedItemStore {
                               std::string* error = nullptr);
     bool setConstructionSite(PlacedItemId id, ConstructionSite site,
                              std::string* error = nullptr);
+    // Assigns the unique item instance produced by a completed blueprint. The
+    // record stays inactive until setConstructionPhase activates it.
+    bool assignItem(PlacedItemId id, items::ItemId item,
+                    std::string* error = nullptr);
     bool setLinks(PlacedItemId id, PlacedItemId support,
                   std::string support_part, PlacedItemId composite,
                   std::string composite_part, std::string* error = nullptr);

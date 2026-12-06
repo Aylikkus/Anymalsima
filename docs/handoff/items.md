@@ -1,15 +1,16 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–11 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–12 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
 pipeline, generated model icons with a persistent content-addressed cache,
 stable item identity with weight inventories, cargo/equipment references,
 action claims, and the base `items.dat` codec, the placed-object store with a
-seam-safe spatial index, placement validation with the support graph, and
-unified tile/item picking with static Jolt item colliders)
-landed; steps 12–20 are planned.** Build the
+seam-safe spatial index, placement validation with the support graph,
+unified tile/item picking with static Jolt item colliders, and weight
+inventory, cargo carrying, anatomy equipment and on-site construction)
+landed; steps 13–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -1050,6 +1051,42 @@ while species-specific animal garments equip correctly. Interrupt/reload during
 carry preserves one location. Building a large object requires all delivered
 materials and work before it collides or supports anything; deconstruction
 returns exactly its declared salvage.
+
+**Landed:** `items/carry.*` owns the actor-side carrying rules. `AnatomyProfile`
+supplies species, body layout, named sockets, reach, grip, body mass and base
+strength; `ActorCondition` adds stamina, health, named injuries and the
+telekinesis concentration check; `CarryOverride` raises mass/extent/reach and
+can declare telekinesis hand occupancy, movement and stamina terms. Effective
+limits and total load (weight inventory plus worn equipment plus cargo) feed
+`pickUp`, `drop`, `equip` and `loadEffects`. Pickup validates ownership,
+reservations, clearance, free hands, current load, mass, grip, reach, stamina
+and cargo occupancy before mutating the store, deducts its stamina cost, and
+releases the cargo slot only after the item leaves it. Equipment matching
+checks species, declared body layout, conflict groups and occupied sockets,
+chooses the first free hand/back/waist/holster alternative, and `handItems`
+returns nothing while two-handed cargo blocks both hands. The module keeps
+`ItemStore` authoritative and never stores transient handles.
+
+`world/placeables/construction.*` makes construction mandatory for a new item
+instance when its construction data opted in or its bounds exceed one tile.
+`admitInitialPlacement` rejects direct initial creation but allows a completed
+instance to be put down again. `createBlueprint` commits an item-less
+`Blueprint` record through normal placement validation, so it reserves pose,
+support, footprint and wrapped index entries without collision, support
+surfaces or capabilities. `deliverMaterials` consumes partial deliveries from
+a weight inventory and persists them (tag or exact-key matching) while
+`advanceConstruction` enforces full delivery, per-stage skill/tool gates and
+bounded work before creating the unique instance and activating the completed
+revision. `deconstruct` validates the worker, creates exactly the declared
+salvage, then retires the placed record and its original item; salvage that
+does not fit the destination inventory stays in the world. `items/item_store.*`
+adds equipment/cargo mass queries, reservation-aware `consumeItem`, and
+`ItemRegistry::findFirstWithTags` supplies deterministic data-only salvage
+resolution. Headless CTest covers weight loading, mass/grip/reach and injury
+reasons, cargo hand blocking and load penalties, telekinesis overrides,
+anatomy/species/conflict equipment checks, double-release/reload safety,
+blueprint reservation, partial delivery, staged work, direct-creation
+rejection, completed-item carry and deconstruction salvage.
 
 ### Step 13: support loss and loose drops
 

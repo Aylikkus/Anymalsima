@@ -540,6 +540,26 @@ const InteractionPoint* ItemRegistry::stationUsePoint(
     return nullptr;
 }
 
+const ItemDefinition* ItemRegistry::findFirstWithTags(
+    std::span<const std::string> tags) const {
+    if (tags.empty()) return nullptr;
+    const ItemDefinition* result = nullptr;
+    for (const ItemDefinition& item : items_) {
+        if (!item.valid) continue;
+        bool matches = true;
+        for (const std::string& tag : tags) {
+            if (std::find(item.tags.begin(), item.tags.end(), tag) ==
+                item.tags.end()) {
+                matches = false;
+                break;
+            }
+        }
+        if (!matches) continue;
+        if (!result || item.key < result->key) result = &item;
+    }
+    return result;
+}
+
 const FoodDefinition* ItemRegistry::food(std::string_view itemKey) const {
     const ItemDefinition* item = find(itemKey);
     if (!item || !item->valid || !item->food) return nullptr;
