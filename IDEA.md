@@ -66,6 +66,8 @@ Settlement growth and personal growth should reinforce each other. Becoming a ru
 
 ### World, geography, and history
 
+Anymalsima is a terrestrial torus. Seen from the equator, the world has a nearly round silhouette. At each pole the land curves inward around an opening. The inner surface joins the northern and southern rims, and the Ice Grave follows this passage from one end of the world to the other. A traveller heading east or west can circle either rim just as they can circle the equator.
+
 Generate a world map with terrain, climate, resources, settlements, and a history of interaction. Local regions provide detailed terrain and inhabitants. Wars, migration, collapse, exchange, and notable individuals should leave persistent traces.
 
 Societies should differ because of geography, available resources, people, institutions, knowledge, and history, rather than being only entries in a fixed faction-type list. The common origin of life is now the primordial fox's dispersal, described below. Societies can emerge from different sapient species, including awakened wild creatures. Colonization, migration, and technological decline remain possible histories within that cosmology; their place in the setting is not settled.
