@@ -4,10 +4,9 @@
 
 #include "core/profiling.hpp"
 
-void UIManager::setRoot(std::unique_ptr<BaseWidget> r)
-{
+void UIManager::setRoot(std::unique_ptr<BaseWidget> r) {
     if (root)
-        removeFromMapRecursive(root.get()); // clean up old root if replacing
+        removeFromMapRecursive(root.get());  // clean up old root if replacing
 
     WidgetID id = nextID();
     r->setID(id);
@@ -15,11 +14,9 @@ void UIManager::setRoot(std::unique_ptr<BaseWidget> r)
     root = std::move(r);
 }
 
-void UIManager::render(RenderTarget &target, const UIContext &context)
-{
+void UIManager::render(RenderTarget &target, const UIContext &context) {
     ANYM_PROFILE_ZONE_NAMED("UI/Render");
-    if (!root)
-        return;
+    if (!root) return;
 
     {
         ANYM_PROFILE_ZONE_NAMED("UI/Update layout");
@@ -31,56 +28,51 @@ void UIManager::render(RenderTarget &target, const UIContext &context)
     }
 }
 
-bool UIManager::handleInput(const InputEvent &e, const UIContext &context)
-{
+bool UIManager::handleInput(const InputEvent &e, const UIContext &context) {
     ANYM_PROFILE_ZONE_NAMED("UI/Handle input");
-    if (!root)
-        return false;
-    
+    if (!root) return false;
+
     root->resetHover();
     return root->handleInput(e, context);
 }
 
-UIManager::UIManager(UIContext &context)
-{
+UIManager::UIManager(UIContext &context) {
     size = context.getWindowSize();
-    context.onResize.connect([this](Vec2 newSize)
-                             { size = newSize; });
+    resizeSignal = &context.onResize;
+    resizeConnection =
+        context.onResize.connect([this](Vec2 newSize) { size = newSize; });
 }
 
-BaseWidget *UIManager::getWidget(WidgetID id)
-{
+UIManager::~UIManager() {
+    if (resizeSignal) resizeSignal->disconnect(resizeConnection);
+}
+
+BaseWidget *UIManager::getWidget(WidgetID id) {
     auto it = widgetMap.find(id);
     return it != widgetMap.end() ? it->second : nullptr;
 }
 
-void UIManager::destroyWidget(WidgetID id)
-{
+void UIManager::destroyWidget(WidgetID id) {
     auto it = widgetMap.find(id);
-    if (it == widgetMap.end())
-        return;
+    if (it == widgetMap.end()) return;
 
     BaseWidget *widget = it->second;
 
-    if (widget == root.get())
-        return;
+    if (widget == root.get()) return;
 
     BaseWidget *parent = widget->getParent();
-    if (!parent)
-        return;
+    if (!parent) return;
 
     removeFromMapRecursive(widget);
     parent->removeChildByID(id);
 }
 
-void UIManager::removeFromMapRecursive(BaseWidget *w)
-{
+void UIManager::removeFromMapRecursive(BaseWidget *w) {
     WidgetID id = w->getID();
     widgetMap.erase(id);
     freeIds.push(id);
 
-    for (auto &child : w->getChildren())
-    {
+    for (auto &child : w->getChildren()) {
         removeFromMapRecursive(child.get());
     }
 }

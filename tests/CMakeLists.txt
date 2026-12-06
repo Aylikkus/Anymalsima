@@ -77,6 +77,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/items/item_registry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/items/item_store.cpp
     ${PROJECT_SOURCE_DIR}/src/game/items/carry.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/actions/interaction.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -154,6 +155,7 @@ add_executable(world_logic_tests
     unit/game/items/item_registry_tests.cpp
     unit/game/items/item_store_tests.cpp
     unit/game/items/carry_tests.cpp
+    unit/game/items/interaction_tests.cpp
     unit/game/world/placeable_store_tests.cpp
     unit/game/world/full_cell_obstruction_tests.cpp
     unit/game/world/placement_tests.cpp
@@ -1256,6 +1258,18 @@ foreach(case carry_weight_inventory_uses_mass_not_slots
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;carry" TIMEOUT 30)
+endforeach()
+
+# Native interaction sessions and declarative local UI
+# (docs/handoff/items.md, step 16). Range, line of sight, permission, revision,
+# panel replacement and declared action requests are headless CPU logic.
+foreach(case interaction_session_opens_validated_panel_and_events
+             interaction_session_revalidates_range_revision_and_removal
+             interaction_session_rejects_forged_and_script_requests
+             interaction_session_native_station_and_storage_panels)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;interaction" TIMEOUT 30)
 endforeach()
 
 # Mandatory on-site construction, material delivery, staged work and

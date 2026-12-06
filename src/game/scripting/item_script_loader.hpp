@@ -102,6 +102,15 @@ struct ScriptDiagnostic {
     std::string message;
 };
 
+// One bounded event callback result. A callback that returns no value yields
+// ScriptValueKind::Nil; a missing callback leaves `ok` false with `error`
+// naming the absent field. Scripts never receive or return native handles.
+struct ScriptCallResult {
+    bool ok = false;
+    ScriptValue value;
+    std::string error;
+};
+
 struct ItemScriptLimits {
     std::size_t maxManifestBytes = 16 * 1024 * 1024;
     std::size_t maxSourceBytes = 256 * 1024;
@@ -164,6 +173,14 @@ class ItemScriptRegistry {
     void reset();
 
     const ScriptEntry* find(std::string_view id) const;
+    // True for a loaded definition that retained this top-level callback.
+    bool hasCallback(std::string_view id, std::string_view callback) const;
+    // Invokes one retained top-level callback with bounded plain-data
+    // arguments and converts its result back to bounded plain data. Scripts
+    // are never called by the registry during loading or by NPC queries; the
+    // interaction session calls these only after native validation.
+    ScriptCallResult call(std::string_view id, std::string_view callback,
+                          const ScriptValue& context);
     std::span<const ScriptEntry> entries() const { return entries_; }
     std::span<const ScriptDiagnostic> diagnostics() const {
         return diagnostics_;

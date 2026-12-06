@@ -1,6 +1,7 @@
 #pragma once
 #include <optional>
 
+#include "actions/interaction.hpp"
 #include "game.hpp"
 #include "game_state.hpp"
 #include "items/thermal_item.hpp"
@@ -41,8 +42,10 @@
 #include "world/weather/world_weather.hpp"
 #include "world_entry.hpp"
 
+class BaseWidget;
 class ChunkSnowTerrain;
 class ChunkIceTerrain;
+class UIManager;
 namespace anym::placeables {
 class ItemPresentation;
 class WorldItems;
@@ -112,6 +115,24 @@ class GameplayState : public IGameState {
     std::unique_ptr<ChunkManager> chunkManager;
     std::unique_ptr<anym::placeables::WorldItems> worldItems;
     std::unique_ptr<anym::placeables::ItemPresentation> itemPresentation;
+    // Local interaction session and its native widget tree. The session
+    // stores only stable IDs; widgets are rebuilt from its declarative panel
+    // whenever the ui revision changes and destroyed on close.
+    std::unique_ptr<anym::actions::InteractionEnvironment>
+        interactionEnvironment;
+    std::unique_ptr<anym::actions::InteractionSession> interaction;
+    std::unique_ptr<UIManager> interactionUi;
+    BaseWidget* interactionPanel = nullptr;
+    uint64_t interactionUiRevision = 0;
+    // Widget callbacks run inside the widget tree; defer destruction until
+    // the manager has finished dispatching input.
+    bool interactionClosePending = false;
+    void openInteraction(UIContext& context);
+    void closeInteraction();
+    void rebuildInteractionUi(UIContext& context);
+    void handleInteractionControl(std::string id, uint64_t revision);
+    anym::actions::InteractionActor interactionActor() const;
+    anym::items::InventoryId interactionStorage() const;
     Signal<const BlockChange&>::Connection itemTerrainEdit;
     std::vector<anym::placeables::WorldCell> itemTerrainChanges;
     std::string_view heldItemKey() const;

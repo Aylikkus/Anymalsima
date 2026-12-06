@@ -89,6 +89,9 @@ class ItemRegistry {
         return diagnostics_;
     }
     const scripting::ItemScriptRegistry& scripts() const { return scripts_; }
+    // The interaction session invokes validated event callbacks. Everything
+    // else queries only the compiled plain-data catalog.
+    scripting::ItemScriptRegistry& scripts() { return scripts_; }
 
     std::span<const ActionDefinition* const> actions() const {
         return actions_;

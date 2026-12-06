@@ -114,6 +114,7 @@ add_library(game
     items/item_registry.cpp
     items/item_store.cpp
     items/carry.cpp
+    actions/interaction.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )

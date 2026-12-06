@@ -12,7 +12,11 @@
 #ifdef ANYM_DEV_BUILD
 #include "states/dev_panel.hpp"
 #endif
+#include "composite/text_button.hpp"
 #include "core/profiling.hpp"
+#include "gettext_wrapper.hpp"
+#include "ui_manager.hpp"
+#include "widgets/text.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
@@ -68,6 +72,33 @@ bool inIceBasin(const std::optional<TilePos>& site, int x, int z) {
     return site && x >= site->x && x <= site->x + 6 && z >= site->z &&
            z <= site->z + 5;
 }
+
+// Interaction line of sight uses the same voxel ray as placement picking but
+// stops just short of the target point, so the target's own full cells cannot
+// obstruct it. Item colliders are not part of this check.
+class VoxelInteractionEnvironment final
+    : public anym::actions::InteractionEnvironment {
+   public:
+    explicit VoxelInteractionEnvironment(ChunkManager& chunks)
+        : chunks_(chunks) {}
+
+    bool lineOfSight(const Vec3d& from, const Vec3d& to) const override {
+        const Vec3d delta = to - from;
+        const double length = std::sqrt(delta.x * delta.x + delta.y * delta.y +
+                                        delta.z * delta.z);
+        if (!(length > 1e-6)) return true;
+        const double travel = std::max(0.0, length - 0.05);
+        if (!(travel > 1e-6)) return true;
+        const auto hit =
+            castTileRay(chunks_, from.x, from.y, from.z,
+                        float(delta.x / length), float(delta.y / length),
+                        float(delta.z / length), float(travel), false);
+        return !hit;
+    }
+
+   private:
+    ChunkManager& chunks_;
+};
 
 }  // namespace
 
@@ -2520,6 +2551,32 @@ void GameplayState::handleInput(Game& game, const InputEvent& e,
         e.button == InputEvent::RIGHT_BUTTON && !e.pressed)
         rotating = false;
     if (devPanelOpen && !devPanelPinned) return;
+    if (e.type == InputEvent::KeyPress && e.pressed) {
+        if (e.key == SDL_SCANCODE_ESCAPE && interaction) {
+            closeInteraction();
+            return;
+        }
+        if (e.key == SDL_SCANCODE_E) {
+            if (interaction)
+                closeInteraction();
+            else
+                openInteraction(context);
+            return;
+        }
+    }
+    if (interaction && interactionUi) {
+        const bool consumed = interactionUi->handleInput(e, context);
+        if (interactionClosePending) {
+            closeInteraction();
+            return;
+        }
+        if (consumed) return;
+        if (interactionPanel && interactionPanel->contains(e.x, e.y) &&
+            (e.type == InputEvent::MouseClick ||
+             e.type == InputEvent::MouseMove ||
+             e.type == InputEvent::MouseWheel))
+            return;
+    }
 
     switch (e.type) {
         case InputEvent::KeyPress:
@@ -2875,6 +2932,218 @@ std::string_view GameplayState::heldItemKey() const {
     if (!item) item = items.equipmentItem(PlayerActor, "hand_right");
     if (const auto* record = items.find(item)) return record->definition;
     return {};
+}
+
+anym::actions::InteractionActor GameplayState::interactionActor() const {
+    constexpr anym::items::ActorId PlayerActor = 1;
+    anym::actions::InteractionActor actor;
+    actor.id = PlayerActor;
+    actor.eye = camera.eyeD();
+    actor.reach_m = 3.0;
+    return actor;
+}
+
+anym::items::InventoryId GameplayState::interactionStorage() const {
+    // The player's weight inventory arrives with protagonist integration;
+    // until then a station/storage panel reports an empty native view.
+    return 0;
+}
+
+void GameplayState::openInteraction(UIContext& context) {
+    using namespace anym::placeables;
+    if (!cursor) return;
+    const auto ray = pointerRay(cursor->x, cursor->y);
+    if (!ray) return;
+    const auto hit =
+        castWorldRay(*chunkManager, &worldItems->placed, camera.eyeD(), *ray,
+                     camera.distance + 64.f, false, false, nullptr);
+    if (!hit || hit->kind != WorldRayHit::Kind::PlacedItem) {
+        lastBuildAction = "Aim at a placed item to interact";
+        return;
+    }
+
+    if (!interactionEnvironment)
+        interactionEnvironment =
+            std::make_unique<VoxelInteractionEnvironment>(*chunkManager);
+    interaction = std::make_unique<anym::actions::InteractionSession>(
+        worldItems->definitions, worldItems->instances, worldItems->placed,
+        *interactionEnvironment);
+
+    anym::actions::InteractionOpenRequest request;
+    request.actor = interactionActor();
+    request.placed = hit->item->id;
+    request.revision = hit->item->revision;
+    request.storage_inventory = interactionStorage();
+    const auto opened = interaction->open(request);
+    if (!opened) {
+        lastBuildAction = opened.reason;
+        interaction.reset();
+        return;
+    }
+    interactionClosePending = false;
+    rebuildInteractionUi(context);
+}
+
+void GameplayState::closeInteraction() {
+    interaction.reset();
+    interactionUi.reset();
+    interactionPanel = nullptr;
+    interactionUiRevision = 0;
+    interactionClosePending = false;
+}
+
+void GameplayState::handleInteractionControl(std::string id,
+                                             uint64_t revision) {
+    if (!interaction) return;
+    anym::actions::InteractionEvent event;
+    event.control = std::move(id);
+    event.ui_revision = revision;
+    const auto result = interaction->handle(interactionActor(), event);
+    if (!result.accepted) {
+        lastBuildAction = result.reason;
+        if (!interaction->active()) interactionClosePending = true;
+        return;
+    }
+    if (result.request) {
+        const auto& request = *result.request;
+        if (request.kind == anym::actions::InteractionRequestKind::Recipe)
+            lastBuildAction = "Requested recipe " + request.recipe;
+        else if (request.kind ==
+                 anym::actions::InteractionRequestKind::StorageItem)
+            lastBuildAction = "Selected stored item";
+        else
+            lastBuildAction = "Requested action " + request.action;
+    }
+}
+
+void GameplayState::rebuildInteractionUi(UIContext& context) {
+    if (!interaction || !interaction->active()) {
+        interactionUi.reset();
+        interactionPanel = nullptr;
+        interactionUiRevision = 0;
+        return;
+    }
+    const auto& state = interaction->state();
+    interactionUiRevision = state.ui_revision;
+    if (!interactionUi) interactionUi = std::make_unique<UIManager>(context);
+
+    auto root = std::make_unique<Panel>();
+    const int controlRows = static_cast<int>(state.ui.controls.size());
+    const int rows = std::max(6, controlRows + 5);
+    const float height =
+        std::min(760.f, std::max(220.f, 110.f + 42.f * controlRows));
+    root->setFixedSize(560.f, height, Pivot::Center);
+    root->setBackgroundColor({18, 20, 26, 236});
+    root->setGrid({12, rows});
+    Panel* rootPtr = root.get();
+
+    int row = 0;
+    auto* title =
+        interactionUi->createWidget(std::make_unique<Text>(), rootPtr);
+    title->setText(_(state.ui.title));
+    title->setFontSizeRole(FontSizeRole::Large);
+    title->setFontRole(FontRole::Bold);
+    title->setVerticalAlign(VerticalAlign::Middle);
+    title->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+
+    if (!state.ui.subtitle.empty()) {
+        auto* subtitle =
+            interactionUi->createWidget(std::make_unique<Text>(), rootPtr);
+        subtitle->setText(_(state.ui.subtitle));
+        subtitle->setFontSizeRole(FontSizeRole::Small);
+        subtitle->setColor({196, 200, 208, 255});
+        subtitle->setVerticalAlign(VerticalAlign::Middle);
+        subtitle->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+    }
+
+    for (const auto& control : state.ui.controls) {
+        switch (control.kind) {
+            case anym::items::InteractionControlKind::Separator: {
+                auto* line = interactionUi->createWidget(
+                    std::make_unique<Panel>(), rootPtr);
+                line->setBackgroundColor({62, 68, 82, 255});
+                line->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+                break;
+            }
+            case anym::items::InteractionControlKind::Button: {
+                auto* button = interactionUi->createWidget(
+                    std::make_unique<TextButton>(context, "ui.black.9slice",
+                                                 "mouse_click"),
+                    rootPtr);
+                button->setText(_(control.label));
+                button->setTextAlignment(TextAlign::Center,
+                                         VerticalAlign::Middle);
+                button->setFontRole(FontRole::Bold);
+                button->setFontSizeRole(FontSizeRole::Medium);
+                button->setEnabled(control.enabled);
+                button->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+                const std::string id = control.id;
+                const uint64_t revision = state.ui_revision;
+                button->onClick.connect([this, id, revision]() {
+                    handleInteractionControl(id, revision);
+                });
+                break;
+            }
+            case anym::items::InteractionControlKind::Progress: {
+                auto* label = interactionUi->createWidget(
+                    std::make_unique<Text>(), rootPtr);
+                label->setText(_(control.label));
+                label->setFontSizeRole(FontSizeRole::Small);
+                label->setVerticalAlign(VerticalAlign::Middle);
+                label->setGridPlacement({0, static_cast<float>(row), 7, 1});
+                auto* track = interactionUi->createWidget(
+                    std::make_unique<Panel>(), rootPtr);
+                track->setBackgroundColor({44, 48, 58, 255});
+                track->setGridPlacement({7, static_cast<float>(row++), 5, 1});
+                auto* fill = interactionUi->createWidget(
+                    std::make_unique<Panel>(), track);
+                fill->setAnchor(
+                    {0, 0, static_cast<float>(control.progress), 1});
+                fill->setBackgroundColor({84, 190, 122, 255});
+                break;
+            }
+            case anym::items::InteractionControlKind::ItemSlot: {
+                auto* slot = interactionUi->createWidget(
+                    std::make_unique<Text>(), rootPtr);
+                const anym::items::ItemDefinition* item =
+                    worldItems->definitions.find(control.item);
+                std::string name = item ? _(item->name_key) : control.item;
+                if (control.count > 0)
+                    name += " ×" + std::to_string(control.count);
+                slot->setText(std::move(name));
+                slot->setBackgroundColor({34, 37, 46, 255});
+                slot->setFontSizeRole(FontSizeRole::Small);
+                slot->setVerticalAlign(VerticalAlign::Middle);
+                slot->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+                break;
+            }
+            case anym::items::InteractionControlKind::Label:
+            default: {
+                auto* label = interactionUi->createWidget(
+                    std::make_unique<Text>(), rootPtr);
+                label->setText(_(control.label));
+                label->setFontSizeRole(FontSizeRole::Small);
+                label->setColor({220, 224, 232, 255});
+                label->setVerticalAlign(VerticalAlign::Middle);
+                label->setGridPlacement({0, static_cast<float>(row++), 12, 1});
+                break;
+            }
+        }
+        if (row >= rows - 1) break;
+    }
+
+    auto* close = interactionUi->createWidget(
+        std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
+        rootPtr);
+    close->setText(_("CLOSE"));
+    close->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
+    close->setFontRole(FontRole::Bold);
+    close->setFontSizeRole(FontSizeRole::Medium);
+    close->setGridPlacement({8, static_cast<float>(rows - 1), 4, 1});
+    close->onClick.connect([this]() { interactionClosePending = true; });
+
+    interactionUi->setRoot(std::move(root));
+    interactionPanel = rootPtr;
 }
 
 #ifdef ANYM_DEV_BUILD
@@ -3275,6 +3544,16 @@ void GameplayState::update(Game& game, float dt) {
         saveStructures();
     }
 
+    if (interactionClosePending) {
+        closeInteraction();
+    } else if (interaction) {
+        const auto stillValid = interaction->update(interactionActor());
+        if (!stillValid) {
+            lastBuildAction = stillValid.reason;
+            closeInteraction();
+        }
+    }
+
     // Keep the last world target while an interactive panel owns the pointer,
     // and keep the placement preview independent of any widget lifetime.
     if (!devPanelOpen || devPanelPinned) {
@@ -3514,6 +3793,15 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Glare and preview");
         lightRenderer->drawGlare(target, displayedCamera, viewport);
         renderPlacementPreview(target, *context.renderer);
+    }
+    if (interaction && !interactionClosePending && interaction->active()) {
+        if (!interactionUi ||
+            interactionUiRevision != interaction->state().ui_revision)
+            rebuildInteractionUi(context);
+        if (interactionUi) interactionUi->render(target, context);
+    } else if (interactionUi) {
+        interactionUi.reset();
+        interactionUiRevision = 0;
     }
 }
 

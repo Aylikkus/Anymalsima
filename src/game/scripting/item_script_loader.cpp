@@ -705,6 +705,78 @@ bool convertJsonValue(const Json& value, int depth, ConversionState& state,
     return false;
 }
 
+// Pushes bounded plain data as Luau values for an event context. This is the
+// same data model the loader accepts from definitions; functions and native
+// userdata never enter it.
+bool pushScriptValue(lua_State* L, const ScriptValue& value, int depth,
+                     const ItemScriptLimits& limits, std::string& error) {
+    if (depth > static_cast<int>(limits.maxValueDepth)) {
+        error = "event context is nested too deeply";
+        return false;
+    }
+    switch (value.kind) {
+        case ScriptValueKind::Nil:
+            lua_pushnil(L);
+            return true;
+        case ScriptValueKind::Boolean:
+            lua_pushboolean(L, value.boolean);
+            return true;
+        case ScriptValueKind::Number:
+            if (!std::isfinite(value.number)) {
+                error = "event context contains a non-finite number";
+                return false;
+            }
+            lua_pushnumber(L, value.number);
+            return true;
+        case ScriptValueKind::String:
+            if (value.string.size() > limits.maxStringBytes) {
+                error = "event context string exceeds the string byte limit";
+                return false;
+            }
+            lua_pushlstring(L, value.string.data(), value.string.size());
+            return true;
+        case ScriptValueKind::Array:
+            if (!lua_checkstack(L, 4)) {
+                error = "event context is too deep for the Luau stack";
+                return false;
+            }
+            lua_createtable(L, static_cast<int>(value.array.size()), 0);
+            for (std::size_t index = 0; index < value.array.size(); ++index) {
+                if (!pushScriptValue(L, value.array[index], depth + 1, limits,
+                                     error))
+                    return false;
+                lua_rawseti(L, -2, static_cast<int>(index + 1));
+            }
+            return true;
+        case ScriptValueKind::Object:
+            if (!lua_checkstack(L, 4)) {
+                error = "event context is too deep for the Luau stack";
+                return false;
+            }
+            lua_createtable(L, 0, static_cast<int>(value.object.size()));
+            for (const auto& [key, entry] : value.object) {
+                if (key.size() > limits.maxStringBytes) {
+                    error = "event context key is too long";
+                    return false;
+                }
+                if (entry.kind == ScriptValueKind::Function) {
+                    error = "event context contains a function";
+                    return false;
+                }
+                lua_pushlstring(L, key.data(), key.size());
+                if (!pushScriptValue(L, entry, depth + 1, limits, error))
+                    return false;
+                lua_settable(L, -3);
+            }
+            return true;
+        case ScriptValueKind::Function:
+            error = "event context contains a function";
+            return false;
+    }
+    error = "event context contains an unsupported value";
+    return false;
+}
+
 bool jsonItemId(const Json& object, std::string& id, std::string& error,
                 std::size_t maxBytes) {
     if (!object.is_object()) {
@@ -1415,6 +1487,70 @@ bool ItemScriptRegistry::hasCapabilities(std::string_view id) const {
     if (capabilities->kind == ScriptValueKind::Object)
         return !capabilities->object.empty();
     return false;
+}
+
+bool ItemScriptRegistry::hasCallback(std::string_view id,
+                                     std::string_view callback) const {
+    const ScriptEntry* entry = find(id);
+    if (!entry || entry->placeholder) return false;
+    return entry->definition.callbacks.contains(std::string(callback));
+}
+
+ScriptCallResult ItemScriptRegistry::call(std::string_view id,
+                                          std::string_view callback,
+                                          const ScriptValue& context) {
+    ScriptCallResult result;
+    const ScriptEntry* entry = find(id);
+    if (!entry || entry->placeholder) {
+        result.error = "item definition is unavailable";
+        return result;
+    }
+    const auto it = entry->definition.callbacks.find(std::string(callback));
+    if (it == entry->definition.callbacks.end()) {
+        result.error =
+            "item definition has no '" + std::string(callback) + "' callback";
+        return result;
+    }
+
+    lua_State* L = impl_->L;
+    const int stackBase = lua_gettop(L);
+    impl_->budget.begin(limits_);
+    impl_->budget.scriptBaseline = impl_->budget.used;
+    impl_->budget.scriptActive = true;
+
+    std::string pushError;
+    if (!pushScriptValue(L, context, 0, limits_, pushError)) {
+        impl_->budget.scriptActive = false;
+        lua_settop(L, stackBase);
+        result.error = std::move(pushError);
+        return result;
+    }
+    lua_rawgeti(L, LUA_REGISTRYINDEX, it->second);
+    lua_insert(L, -2);
+
+    const int status = lua_pcall(L, 1, 1, 0);
+    impl_->budget.scriptActive = false;
+    if (status != 0) {
+        result.error = luaErrorText(L) + budgetSuffix(impl_->budget);
+        lua_settop(L, stackBase);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        return result;
+    }
+
+    ConversionState conversion{limits_, nullptr};
+    ScriptValue value;
+    std::string conversionError;
+    if (!convertValue(L, -1, 0, conversion, value, conversionError)) {
+        result.error = std::move(conversionError);
+        lua_settop(L, stackBase);
+        lua_gc(L, LUA_GCCOLLECT, 0);
+        return result;
+    }
+    lua_settop(L, stackBase);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+    result.ok = true;
+    result.value = std::move(value);
+    return result;
 }
 
 }  // namespace anym::scripting

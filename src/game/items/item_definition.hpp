@@ -43,6 +43,7 @@ inline constexpr std::size_t ItemMaxSupportEntries = 32;
 inline constexpr std::size_t ItemMaxInteractionPoints = 16;
 inline constexpr std::size_t ItemMaxEquipmentSlots = 32;
 inline constexpr std::size_t ItemMaxConstructionStages = 32;
+inline constexpr std::size_t ItemMaxInteractionControls = 64;
 
 enum class PlacementMode : uint8_t { Snapped, Free };
 
@@ -205,6 +206,42 @@ struct FoodDefinition {
     double hydration = 0.0;
 };
 
+// Declarative local UI (items.md, step 16). Definitions and event callbacks
+// return only this bounded plain-data shape; native code builds widgets from
+// it and script code never receives or retains a widget. Controls name stable
+// localization keys or literal text, an optional declared action or recipe,
+// and an item/count for read-only slots.
+enum class InteractionControlKind : uint8_t {
+    Label,
+    Button,
+    Progress,
+    ItemSlot,
+    Separator,
+};
+
+struct InteractionControl {
+    InteractionControlKind kind = InteractionControlKind::Label;
+    std::string id;
+    std::string label;
+    std::string action;
+    std::string recipe;
+    std::string item;
+    // Native storage panels refer to a unique instance. Script-declared
+    // controls never populate this and cannot address another inventory.
+    uint64_t instance = 0;
+    int count = 0;
+    double progress = 0.0;
+    bool enabled = true;
+};
+
+struct InteractionUi {
+    std::string title;
+    std::string subtitle;
+    std::vector<InteractionControl> controls;
+    // True when native capability controls were added to the panel.
+    bool native = false;
+};
+
 // Equipment compatibility is anatomy data, not an inventory slot index. Slots
 // name anatomy sockets such as hand_left or tail; body_layouts restrict which
 // anatomy can use them; conflicts name disjoint garment groups.
@@ -254,6 +291,9 @@ struct ItemDefinition {
     std::vector<Capability> capabilities;
     std::vector<Recipe> recipes;
     std::optional<FoodDefinition> food;
+    // Optional declarative panel. A script's on_interact/on_ui result may
+    // replace it for one validated session; nothing here is executable.
+    std::optional<InteractionUi> ui;
 
     // Registry bookkeeping. Invalid definitions remain findable by stable key
     // so an existing save can preserve an unknown or broken item as inert.
@@ -912,6 +952,124 @@ inline FoodDefinition food(const Json& value) {
     return result;
 }
 
+inline bool optionalBoolean(const Json& parent, std::string_view key,
+                            bool fallback) {
+    if (!parent.contains(key)) return fallback;
+    const auto& value = parent.at(std::string(key));
+    if (!value.is_boolean()) fail(key, "expected a boolean");
+    return value.get<bool>();
+}
+
+inline std::string uiLabel(const Json& value, std::string_view key) {
+    const std::string text = optionalString(value, key);
+    if (text.empty()) return text;
+    if (text.size() > 256 || text.find('\0') != std::string::npos)
+        fail(key, "expected text up to 256 bytes");
+    return text;
+}
+
+inline InteractionControlKind interactionControlKind(std::string_view text) {
+    if (text == "label") return InteractionControlKind::Label;
+    if (text == "button") return InteractionControlKind::Button;
+    if (text == "progress") return InteractionControlKind::Progress;
+    if (text == "item_slot") return InteractionControlKind::ItemSlot;
+    if (text == "separator") return InteractionControlKind::Separator;
+    fail("ui.controls", "unknown control type '" + std::string(text) + "'");
+}
+
+inline void validateUiActionFields(InteractionControl& control,
+                                   const Json& value, std::string_view key) {
+    if (value.contains("action")) control.action = stableKey(value, "action");
+    if (value.contains("recipe")) {
+        control.recipe = string(value, "recipe");
+        if (!validStableKey(control.recipe))
+            fail(key, "recipe must be a namespaced stable key");
+    }
+}
+
+// Parses both `buttons = {{ id, label }}` shorthand and the fuller
+// `controls = {{ type, ... }}` array. Unknown fields are errors so a typo
+// cannot silently hide a control.
+inline InteractionUi interactionUi(const Json& value) {
+    known(value, "ui", {"title", "subtitle", "controls", "buttons"});
+    InteractionUi result;
+    result.title = uiLabel(value, "title");
+    result.subtitle = uiLabel(value, "subtitle");
+
+    if (value.contains("controls") && value.contains("buttons"))
+        fail("ui", "declare controls or buttons, not both");
+    if (!value.contains("controls") && !value.contains("buttons"))
+        return result;
+    const auto& list =
+        value.contains("controls") ? value.at("controls") : value.at("buttons");
+    const bool shorthand = value.contains("buttons");
+    if (!list.is_array()) fail("ui.controls", "expected an array");
+    if (list.size() > ItemMaxInteractionControls)
+        fail("ui.controls", "too many controls");
+    for (const auto& entry : list) {
+        if (!entry.is_object()) fail("ui.controls", "expected control objects");
+        if (shorthand) {
+            known(entry, "ui.buttons",
+                  {"id", "label", "action", "recipe", "enabled"});
+            InteractionControl control;
+            control.kind = InteractionControlKind::Button;
+            control.id = token(entry, "id");
+            control.label = uiLabel(entry, "label");
+            if (control.label.empty()) control.label = control.id;
+            validateUiActionFields(control, entry, "ui.buttons");
+            control.enabled = optionalBoolean(entry, "enabled", true);
+            result.controls.push_back(std::move(control));
+            continue;
+        }
+
+        known(entry, "ui.controls",
+              {"type", "id", "label", "text", "action", "recipe", "item",
+               "count", "progress", "value", "enabled"});
+        InteractionControl control;
+        control.kind = interactionControlKind(string(entry, "type"));
+        if (entry.contains("id")) control.id = token(entry, "id");
+        control.label = uiLabel(entry, "label");
+        if (control.label.empty()) control.label = uiLabel(entry, "text");
+        validateUiActionFields(control, entry, "ui.controls");
+        control.enabled = optionalBoolean(entry, "enabled", true);
+        if (entry.contains("item")) {
+            control.item = string(entry, "item");
+            if (!validStableKey(control.item))
+                fail("ui.controls", "item must be a namespaced stable key");
+        }
+        control.count = integer(entry, "count", 0, 0, ItemMaxStackSize);
+        control.progress = number(entry, "progress", 0.0, 0.0, 1.0);
+        if (entry.contains("value"))
+            control.progress = number(entry, "value", 0.0, 0.0, 1.0);
+
+        switch (control.kind) {
+            case InteractionControlKind::Button:
+                if (control.id.empty())
+                    fail("ui.controls", "a button needs an id");
+                if (control.label.empty()) control.label = control.id;
+                break;
+            case InteractionControlKind::Progress:
+                break;
+            case InteractionControlKind::ItemSlot:
+                if (control.id.empty())
+                    fail("ui.controls", "an item slot needs an id");
+                if (control.item.empty())
+                    fail("ui.controls", "an item slot needs an item key");
+                if (control.count <= 0) control.count = 1;
+                break;
+            case InteractionControlKind::Label:
+            case InteractionControlKind::Separator:
+                break;
+        }
+        result.controls.push_back(std::move(control));
+    }
+    std::unordered_set<std::string> ids;
+    for (const InteractionControl& control : result.controls)
+        if (!control.id.empty() && !ids.insert(control.id).second)
+            fail("ui.controls", "duplicate control id '" + control.id + "'");
+    return result;
+}
+
 // Named anatomy sockets used to validate equipment compatibility. Species and
 // body-layout definitions will grow with NPCs; items only name the layouts
 // they fit, so incompatible sockets fail before content reaches an actor.
@@ -1144,6 +1302,7 @@ inline ItemDefinition itemDefinition(const Json& j) {
     }
 
     if (j.contains("food")) result.food = food(j.at("food"));
+    if (j.contains("ui")) result.ui = interactionUi(j.at("ui"));
     return result;
 }
 

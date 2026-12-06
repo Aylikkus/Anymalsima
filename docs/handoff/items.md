@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–14 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–16 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -9,9 +9,10 @@ stable item identity with weight inventories, cargo/equipment references,
 action claims, and the base `items.dat` codec, the placed-object store with a
 seam-safe spatial index, placement validation with the support graph,
 unified tile/item picking with static Jolt item colliders, weight inventory,
-cargo carrying, anatomy equipment and on-site construction, and support loss
-with durable loose drops, and full-cell sky/light/water obstruction)
-landed; steps 15–20 are planned.** Build the
+cargo carrying, anatomy equipment and on-site construction, support loss
+with durable loose drops, full-cell sky/light/water obstruction, item
+rendering with LOD, light probes and emitters, and native interaction
+sessions with declarative local UI) landed; steps 17–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -110,7 +111,7 @@ merging the ownership rules:
 | Luau | `src/game/scripting/` | Built-in asset-script discovery, one sandboxed Luau state, per-script environments, API adapter, resource budgets, plain-data state conversion |
 | Inventory and identity | `src/game/items/` | Stable unique IDs, stacks, inventories, owner/holder/reservation references |
 | Placed records | `src/game/world/placeables/` | Persistent poses, spatial index, support graph, residency, occupancy revisions, composite links |
-| Item actions | `src/game/actions/` | Shared action descriptions, validation, claims, progress, interruption, commit results |
+| Item actions | `src/game/actions/` | Shared action descriptions, validation, claims, progress, interruption, commit results, interaction sessions and declarative UI requests |
 | Item presentation | `src/game/world/placeables/` | Placement preview, item renderer, light probes, emissive registration, loose-item visuals |
 | Persistence | `src/game/world/save/` | Versioned codecs and save-catalog access; no Luau objects or EnTT/Jolt/bgfx handles |
 
@@ -505,6 +506,20 @@ It closes on removal, unload of required local execution state, excessive
 range, actor death, or conflicting reservation. Native C++ builds labels,
 buttons, progress meters, and item slots through the existing widget tree.
 Every button event is validated again. NPCs call the same actions without a UI.
+
+A definition's `ui` table, or an `on_interact`/`on_ui` return value, is plain
+data: `title`/`subtitle` strings and `controls` (or the `buttons = {{ id,
+label }}` shorthand). Each control has a `type` of `label`, `button`,
+`progress`, `item_slot` or `separator`, an optional stable `id`, a
+localization-key or literal `label`/`text`, optional declared `action`/`recipe`
+keys, an `item` key plus `count` for a read-only slot, and a `progress` value
+from 0 to 1. Callback contexts carry only `event` (`interact` or `ui`),
+`actor`, `placed`, `item`, `definition`, `revision`, `point`, and for UI events
+`control`, `value` and `event_data = { id, ui_revision, value }`. A request is
+`{ kind = "action" | "craft" | "storage_item", action, recipe, item }`; the
+session accepts only actions/recipes the item already declares and storage
+instances in its supplied inventory. Native station and storage capabilities
+append recipe inputs/outputs and item slots automatically.
 
 ## 5. Persistence and spatial residency
 
@@ -1240,9 +1255,46 @@ for this small scene. Headless tests were running alongside the capture.
   declarative controls/events, native storage/crafting panels, and cancellation.
 
 **Acceptance:** a script can open its allowed panel and request a declared
- action, but cannot forge another item/actor, retain a widget, or commit after
- moving away/removing the station. Keyboard/pointer, UI scale, and language
- switching remain functional.
+action, but cannot forge another item/actor, retain a widget, or commit after
+moving away/removing the station. Keyboard/pointer, UI scale, and language
+switching remain functional.
+
+**Landed:** `actions/interaction.*` owns native interaction sessions. A session
+binds one durable actor and completed placed record to its revision, chosen
+interaction point, storage inventory, unique action claim and panel revision.
+`open`, `update` and `handle` revalidate actor liveness, the placed record and
+item instance, the observed revision, interaction range, the caller's
+permission (`InteractionEnvironment::canUse`) and voxel line of sight before
+anything else happens. Any failure closes the session, so a moved, removed or
+overwritten object cannot commit a stale request. Script `on_interact` and
+`on_ui` callbacks run on the owner thread through
+`ItemScriptRegistry::call` with the same safepoint/time/memory budgets as
+loading; the callback receives only opaque numbers for the actor/item/placed
+IDs and returns bounded plain data. `items/item_definition.hpp` adds the static
+`ui` schema and parses `label`, `button`, `progress`, `item_slot` and
+`separator` controls plus the `buttons = {{ id, label }}` shorthand. Script and
+static panels can return an action/recipe request, but only one already
+declared by the session item; requests naming another actor, placed ID,
+definition or owner are rejected, and storage requests must name an instance in
+the session's supplied inventory. Every accepted request carries the session's
+placed ID, observed revision and action claim so a later executor revalidates
+the same target before committing. Script panels replace the previous panel
+revision, so a control captured from an old widget tree cannot be replayed.
+Native station capabilities append recipe inputs/outputs and declared
+craft buttons; native storage capabilities append item slots from the supplied
+weight inventory.
+
+`states/gameplay_state.cpp` opens a session with **E** on the picked placed
+item, builds the declarative panel through `UIManager`/`Text`/`TextButton` on
+open and whenever the panel revision changes, and destroys the tree on close,
+**E**, **Escape**, invalidation or removal. Labels, progress bars and item slots
+use the existing UI scale and localization wrapper; mouse clicks are consumed
+by the widget tree while the session is revalidated every update.
+The headless CTest covers range, obstruction, permission, actor/item/revision
+forgery, stale panel events, static/`on_interact` replacement, undeclared
+actions and native station/storage panels. Device visuals and pointer
+behaviour remain manually exercised because the default suite starts no
+window.
 
 ### Step 17: mine, chop, and cook through the shared action service
 
