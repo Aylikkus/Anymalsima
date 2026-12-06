@@ -2,6 +2,8 @@ add_library(engine
     core/log.cpp
     core/input_system.cpp
     core/settings.cpp
+    render/model_cache.cpp
+    render/model_import.cpp
     render/render_target.cpp
     serialization/file_io.cpp
     serialization/saveable.cpp
@@ -27,3 +29,6 @@ target_link_libraries(engine PUBLIC i18n)
 target_link_libraries(engine PUBLIC fmt)
 target_link_libraries(engine PUBLIC nlohmann_json)
 target_link_libraries(engine PUBLIC libzstd_static)
+# glTF/OBJ import and discrete LOD generation stay implementation details of
+# engine/render/model_import.cpp.
+target_link_libraries(engine PRIVATE tinygltf tinyobjloader meshoptimizer)

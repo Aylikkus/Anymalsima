@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <filesystem>
 #include <map>
+#include <memory>
 #include <span>
 #include <string>
 #include <string_view>
@@ -16,6 +17,11 @@
 // built-in Lua and JSON definitions. It never invokes Luau and never exposes
 // script callbacks: queries operate on validated plain data (items.md, steps
 // 4-5). Main/simulation owner thread only, like ItemScriptRegistry.
+namespace anym::render {
+class ModelCache;
+struct ModelAsset;
+}  // namespace anym::render
+
 namespace anym::items {
 
 enum class RegistryDiagnosticSeverity { Warning, Error };
@@ -52,6 +58,19 @@ class ItemRegistry {
     // Compiles already-loaded script entries. Pointers in items() remain
     // valid until the next compile/load/reset.
     void compile(std::span<const scripting::ScriptEntry> entries);
+
+    // Imports each item model through the shared CPU cache and resolves the
+    // world-facing contracts that were deferred by step 5: gameplay bounds
+    // from COLLIDER_BOUNDS, model collision, support containment, and the
+    // mandatory-construction rule for resolved oversized bounds. Import or
+    // validation failures leave the item inert with a diagnostic. Call after
+    // load/compile and before item queries that need world geometry.
+    void resolveModels(render::ModelCache& cache,
+                       const std::filesystem::path& assetRoot = {});
+
+    // Immutable imported model for a valid item, or null for inert/invalid
+    // content. Owned by this registry and stable until the next reset/load.
+    const render::ModelAsset* model(std::string_view key) const;
 
     // Stable item keys present in an existing save. Unknown keys are compiled
     // as inert records with no capabilities, preserving them for a later
@@ -110,6 +129,7 @@ class ItemRegistry {
 
     scripting::ItemScriptRegistry scripts_;
     std::vector<ItemDefinition> items_;
+    std::map<std::string, std::shared_ptr<const render::ModelAsset>> models_;
     std::vector<RegistryDiagnostic> diagnostics_;
     std::map<std::string, std::size_t> index_;
     std::vector<const ActionDefinition*> actions_;

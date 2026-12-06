@@ -10,10 +10,7 @@ local item = {
     model = { path = "models/items/raw_berries.glb" },
     placeable = {
         placement = "free",
-        collision = {
-            { name = "berries", min = { -0.08, 0, -0.08 },
-              max = { 0.08, 0.1, 0.08 } }
-        },
+        collision = "model",
         support = { "floor" },
         unsupported = "drop"
     },

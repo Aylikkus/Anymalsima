@@ -1,10 +1,14 @@
 # Gameplay logic tests
 
 The `world_logic_tests` target runs production generation, meshing, chunk
-management, raycasting, and sunlight code. It does not link the game/UI/engine
-or bgfx libraries, initialize devices, open a window, or load runtime assets.
-Normal project configuration still requires vendored dependencies and
-Intl/Gettext. Synthetic asset definitions live in `support/test_assets.hpp`.
+management, raycasting, sunlight, item registry, and model-resolution code. It
+links the headless engine subset needed by item model import and animation, but
+does not link the game/UI/renderer libraries, initialize devices, open a
+window, or load runtime assets. Normal project configuration still requires
+vendored dependencies and Intl/Gettext. Synthetic asset definitions live in
+`support/test_assets.hpp`. The separate `animation_tests` and
+`model_import_tests` targets cover the ozz runtime and CPU glTF/OBJ pipeline
+without a GPU.
 
 From the repository root:
 

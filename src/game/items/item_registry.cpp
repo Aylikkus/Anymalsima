@@ -1,9 +1,12 @@
 #include "items/item_registry.hpp"
 
 #include <algorithm>
+#include <cmath>
 #include <set>
 #include <stdexcept>
 #include <utility>
+
+#include "render/model_cache.hpp"
 
 namespace anym::items {
 namespace {
@@ -47,6 +50,60 @@ std::string scriptId(const scripting::ScriptEntry& entry) {
     return entry.id;
 }
 
+LocalBounds localBounds(const render::ModelBounds& bounds) {
+    return {{bounds.min.x, bounds.min.y, bounds.min.z},
+            {bounds.max.x, bounds.max.y, bounds.max.z}};
+}
+
+bool boundsEqual(const LocalBounds& a, const LocalBounds& b) {
+    constexpr double epsilon = 1e-4;
+    return std::abs(a.min.x - b.min.x) <= epsilon &&
+           std::abs(a.min.y - b.min.y) <= epsilon &&
+           std::abs(a.min.z - b.min.z) <= epsilon &&
+           std::abs(a.max.x - b.max.x) <= epsilon &&
+           std::abs(a.max.y - b.max.y) <= epsilon &&
+           std::abs(a.max.z - b.max.z) <= epsilon;
+}
+
+SupportRole supportRole(render::ModelSupportRole role) {
+    switch (role) {
+        case render::ModelSupportRole::None:
+            return SupportRole::None;
+        case render::ModelSupportRole::Floor:
+            return SupportRole::Floor;
+        case render::ModelSupportRole::Wall:
+            return SupportRole::Wall;
+    }
+    return SupportRole::None;
+}
+
+SupportSurface supportSurface(const render::ModelSupportRegion& region) {
+    SupportSurface surface;
+    surface.role = supportRole(region.role);
+    surface.normal = region.normal;
+    surface.offset = region.offset;
+    surface.boundary = region.boundary;
+    return surface;
+}
+
+CollisionPart collisionPart(const render::ModelCollider& collider) {
+    CollisionPart part;
+    part.name = collider.name;
+    part.bounds = localBounds(collider.bounds);
+    part.support = supportRole(collider.role);
+    if (collider.kind == render::ModelColliderKind::Box) {
+        part.shape = CollisionShapeKind::Box;
+        part.box = collider.box;
+    } else {
+        part.shape = CollisionShapeKind::Hull;
+        part.hull = collider.hull;
+    }
+    part.support_surfaces.reserve(collider.support_regions.size());
+    for (const render::ModelSupportRegion& region : collider.support_regions)
+        part.support_surfaces.push_back(supportSurface(region));
+    return part;
+}
+
 }  // namespace
 
 void ItemRegistry::addDiagnostic(RegistryDiagnosticSeverity severity,
@@ -68,6 +125,7 @@ void ItemRegistry::invalidate(ItemDefinition& item, std::string message) {
 void ItemRegistry::loadFromManifest(const std::filesystem::path& manifestPath,
                                     const std::filesystem::path& assetRoot) {
     items_.clear();
+    models_.clear();
     diagnostics_.clear();
     index_.clear();
     actions_.clear();
@@ -105,6 +163,7 @@ void ItemRegistry::reset() {
     savedKeys_.clear();
     scripts_.reset();
     items_.clear();
+    models_.clear();
     diagnostics_.clear();
     index_.clear();
     actions_.clear();
@@ -114,6 +173,7 @@ void ItemRegistry::reset() {
 
 void ItemRegistry::compile(std::span<const scripting::ScriptEntry> entries) {
     items_.clear();
+    models_.clear();
     diagnostics_.clear();
     index_.clear();
     actions_.clear();
@@ -159,6 +219,124 @@ void ItemRegistry::compile(std::span<const scripting::ScriptEntry> entries) {
 
     validateReferences();
     buildCatalogs();
+}
+
+void ItemRegistry::resolveModels(render::ModelCache& cache,
+                                 const std::filesystem::path& assetRoot) {
+    models_.clear();
+    for (ItemDefinition& item : items_) {
+        if (!item.valid) continue;
+        if (!item.model || item.model->path.empty()) {
+            invalidate(item, "item model is missing");
+            continue;
+        }
+        if (!item.placeable) {
+            invalidate(item, "item has no placeable definition");
+            continue;
+        }
+        std::string error;
+        std::shared_ptr<const render::ModelAsset> asset =
+            cache.load(assetRoot, item.model->path, &error);
+        if (!asset) {
+            invalidate(item, "cannot import model '" + item.model->path +
+                                 "': " + error);
+            continue;
+        }
+
+        const std::optional<LocalBounds> marker =
+            asset->bounds_marker
+                ? std::optional<LocalBounds>(localBounds(*asset->bounds_marker))
+                : std::nullopt;
+        LocalBounds resolved;
+        if (item.placeable->bounds) {
+            resolved = *item.placeable->bounds;
+            if (marker && !boundsEqual(resolved, *marker)) {
+                invalidate(item,
+                           "explicit bounds conflict with the model's "
+                           "COLLIDER_BOUNDS marker");
+                continue;
+            }
+        } else {
+            if (!marker) {
+                invalidate(item,
+                           "model '" + item.model->path +
+                               "' has no COLLIDER_BOUNDS marker and the item "
+                               "declares no explicit bounds");
+                continue;
+            }
+            resolved = *marker;
+        }
+
+        try {
+            item_json::validateLocalBounds(resolved, "bounds");
+        } catch (const std::exception& failure) {
+            invalidate(item, failure.what());
+            continue;
+        }
+        item.placeable->bounds = resolved;
+
+        std::string geometryError;
+        if (item.placeable->model_collision) {
+            if (asset->colliders.empty()) {
+                geometryError =
+                    "model has no physical COLLIDER_<name> collider";
+            } else {
+                item.placeable->collision.clear();
+                item.placeable->collision.reserve(asset->colliders.size());
+                for (const render::ModelCollider& collider : asset->colliders) {
+                    CollisionPart part = collisionPart(collider);
+                    if (!item_json::contains(resolved, part.bounds)) {
+                        geometryError = "model collider '" + collider.name +
+                                        "' lies outside the resolved bounds";
+                        break;
+                    }
+                    item.placeable->collision.push_back(std::move(part));
+                }
+            }
+        } else {
+            for (const CollisionPart& part : item.placeable->collision) {
+                if (!item_json::contains(resolved, part.bounds)) {
+                    geometryError = "collision part '" + part.name +
+                                    "' lies outside the resolved bounds";
+                    break;
+                }
+            }
+        }
+        if (!geometryError.empty()) {
+            invalidate(item, std::move(geometryError));
+            continue;
+        }
+
+        for (const InteractionPoint& point :
+             item.placeable->interaction_points) {
+            if (!item_json::contains(resolved, point.position)) {
+                geometryError = "interaction point '" + point.id +
+                                "' lies outside the resolved bounds";
+                break;
+            }
+        }
+        if (!geometryError.empty()) {
+            invalidate(item, std::move(geometryError));
+            continue;
+        }
+
+        if (item_json::exceedsOneTile(resolved) && !item.construction) {
+            invalidate(item,
+                       "resolved bounds exceed one tile on an axis; "
+                       "construction data is required");
+            continue;
+        }
+
+        models_[item.key] = std::move(asset);
+    }
+
+    validateReferences();
+    buildCatalogs();
+}
+
+const render::ModelAsset* ItemRegistry::model(std::string_view key) const {
+    const auto found = models_.find(std::string(key));
+    return found == models_.end() ? nullptr : found->second.get();
 }
 
 void ItemRegistry::validateReferences() {
@@ -248,6 +426,9 @@ void ItemRegistry::validateReferences() {
 }
 
 void ItemRegistry::buildCatalogs() {
+    actions_.clear();
+    actionsById_.clear();
+    recipesById_.clear();
     std::size_t capabilityCount = 0;
     for (const ItemDefinition& item : items_)
         if (item.valid) capabilityCount += item.capabilities.size();

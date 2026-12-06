@@ -96,7 +96,7 @@ target_include_directories(world_logic_cpu SYSTEM PUBLIC
 )
 target_link_libraries(world_logic_cpu PUBLIC
     BS_thread_pool nlohmann_json i18n Threads::Threads libzstd_static bx physics
-    Luau.VM Luau.Compiler
+    Luau.VM Luau.Compiler engine
 )
 add_executable(world_logic_tests
     support/test_main.cpp
@@ -1082,6 +1082,37 @@ endforeach()
 set_tests_properties(engine.animation.skeletal_sampling_is_worker_independent
     PROPERTIES LABELS "unit;engine;animation;threading")
 
+# Validated glTF/OBJ import, authored collider helpers, mesh LODs, and glTF
+# skin/clip conversion (docs/handoff/items.md, step 6). CPU-only fixtures.
+add_executable(model_import_tests
+    support/test_main.cpp
+    unit/engine/model_import_tests.cpp
+)
+target_link_libraries(model_import_tests PRIVATE engine)
+target_include_directories(model_import_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(model_import_tests PRIVATE
+    TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(model_import_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+foreach(case model_import_static_gltf_bounds_and_colliders
+             model_import_cylinder_support_disk
+             model_import_rejects_invalid_collider_names
+             model_import_rejects_mesh_less_and_sheared_colliders
+             model_import_lods_are_valid_and_collision_independent
+             model_import_skinned_two_bone_and_clip
+             model_import_rejects_skeleton_mismatch
+             model_import_textures_and_model_cache
+             model_import_external_texture_and_cache_invalidation
+             model_import_rejects_escaping_texture_and_invalid_accessor
+             model_import_rejects_oversized_marker_and_missing_marker_is_retained
+             model_import_obj_static_and_axis_conversion)
+    add_test(NAME engine.model.${case} COMMAND model_import_tests ${case})
+    set_tests_properties(engine.model.${case} PROPERTIES
+        LABELS "unit;engine;model;animation" TIMEOUT 30)
+endforeach()
+
 # Sandboxed built-in item scripts (docs/handoff/items.md, step 3). The loader
 # runs one Luau state with per-script environments and budgets; failures
 # produce diagnostics and leave saved-key placeholders inert.
@@ -1115,6 +1146,8 @@ foreach(case item_registry_core_content_loads
              item_registry_manual_collision_support_roles
              item_registry_carry_and_equipment_profiles
              item_registry_preserves_saved_placeholders
+             item_registry_resolves_shipped_models
+             item_registry_model_resolution_rejects_invalid_geometry
              item_registry_shipped_manifest_has_item_content)
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES

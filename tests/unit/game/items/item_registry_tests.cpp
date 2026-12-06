@@ -9,6 +9,7 @@
 #include "actions/action_target.hpp"
 #include "flora_assets.hpp"
 #include "items/item_registry.hpp"
+#include "render/model_cache.hpp"
 #include "serialization/file_io.hpp"
 #include "test.hpp"
 
@@ -30,11 +31,20 @@ struct Scratch {
     }
 
     void write(std::string_view relative, std::string_view text) const {
+        write(relative, text.data(), text.size());
+    }
+
+    void write(std::string_view relative, const void* data,
+               std::size_t size) const {
         const std::filesystem::path path = root / relative;
         std::filesystem::create_directories(path.parent_path());
         std::ofstream output(path, std::ios::binary | std::ios::trunc);
-        output.write(text.data(), std::streamsize(text.size()));
+        output.write(static_cast<const char*>(data), std::streamsize(size));
         CHECK(output.good());
+    }
+
+    void writeText(std::string_view relative, std::string_view text) const {
+        write(relative, text);
     }
 
     void manifest(const std::vector<std::string>& scripts,
@@ -51,6 +61,10 @@ struct Scratch {
 
     std::filesystem::path root;
 };
+
+void require(bool condition, std::string_view message) {
+    if (!condition) throw std::runtime_error(std::string(message));
+}
 
 std::size_t errorCount(const ItemRegistry& registry) {
     std::size_t count = 0;
@@ -96,6 +110,64 @@ bool hasSupport(const PlaceableDefinition& placeable, SupportKind kind) {
                        [&](const SupportRequirement& requirement) {
                            return requirement.kind == kind;
                        });
+}
+
+void writeMarkerOnlyModel(const Scratch& scratch) {
+    constexpr float positions[] = {
+        -1, -1, -1, 1, -1, -1, 1, 1, -1, -1, 1, -1,
+        -1, -1, 1,  1, -1, 1,  1, 1, 1,  -1, 1, 1,
+    };
+    constexpr std::uint16_t indices[] = {
+        1, 2, 6, 1, 6, 5, 0, 4, 7, 0, 7, 3, 7, 6, 2, 7, 2, 3,
+        0, 1, 5, 0, 5, 4, 4, 5, 6, 4, 6, 7, 3, 2, 1, 3, 1, 0,
+    };
+    std::vector<std::uint8_t> binary;
+    const auto append = [&](const void* data, std::size_t size) {
+        const auto* bytes = static_cast<const std::uint8_t*>(data);
+        binary.insert(binary.end(), bytes, bytes + size);
+    };
+    append(positions, sizeof(positions));
+    append(indices, sizeof(indices));
+    scratch.write("assets/models/items/marker_only.bin", binary.data(),
+                  binary.size());
+
+    Json gltf;
+    gltf["asset"] = {{"version", "2.0"}};
+    gltf["scene"] = 0;
+    gltf["scenes"] = Json::array({Json{{"nodes", Json::array({0, 1})}}});
+    gltf["nodes"] =
+        Json::array({Json{{"name", "Visual"},
+                          {"mesh", 0},
+                          {"scale", Json::array({0.5, 0.5, 0.5})}},
+                     Json{{"name", "COLLIDER_BOUNDS"},
+                          {"mesh", 0},
+                          {"translation", Json::array({0.0, 0.35, 0.0})},
+                          {"scale", Json::array({0.6, 0.7, 0.8})}}});
+    gltf["meshes"] = Json::array({Json{
+        {"primitives", Json::array({Json{{"attributes", Json{{"POSITION", 0}}},
+                                         {"indices", 1},
+                                         {"mode", 4}}})}}});
+    gltf["accessors"] = Json::array({Json{{"bufferView", 0},
+                                          {"componentType", 5126},
+                                          {"count", 8},
+                                          {"type", "VEC3"},
+                                          {"min", Json::array({-1, -1, -1})},
+                                          {"max", Json::array({1, 1, 1})}},
+                                     Json{{"bufferView", 1},
+                                          {"componentType", 5123},
+                                          {"count", 36},
+                                          {"type", "SCALAR"}}});
+    gltf["bufferViews"] = Json::array({Json{{"buffer", 0},
+                                            {"byteOffset", 0},
+                                            {"byteLength", sizeof(positions)},
+                                            {"target", 34962}},
+                                       Json{{"buffer", 0},
+                                            {"byteOffset", sizeof(positions)},
+                                            {"byteLength", sizeof(indices)},
+                                            {"target", 34963}}});
+    gltf["buffers"] = Json::array(
+        {Json{{"uri", "marker_only.bin"}, {"byteLength", binary.size()}}});
+    scratch.writeText("assets/models/items/marker_only.gltf", gltf.dump());
 }
 
 constexpr std::string_view kMinimalLua = R"LUA(
@@ -972,6 +1044,130 @@ return item
     rock.target_tags = {"rock"};
     CHECK(registry.findCapabilities(anym::actions::blockActionTarget(rock))
               .size() == 1);
+}
+
+TEST(item_registry_resolves_shipped_models) {
+    ItemRegistry registry;
+    registry.loadFromManifest(ITEM_MANIFEST_PATH, ASSET_ROOT);
+    anym::render::ModelCache cache;
+    registry.resolveModels(cache, ASSET_ROOT);
+    requireNoErrors(registry);
+
+    for (const ItemDefinition& item : registry.items()) {
+        CHECK(item.valid);
+        CHECK(item.placeable.has_value());
+        CHECK(item.placeable->bounds.has_value());
+        const anym::render::ModelAsset* model = registry.model(item.key);
+        CHECK(model != nullptr);
+        if (model == nullptr) continue;
+        CHECK(model->bounds_marker.has_value() ||
+              (item.placeable->bounds.has_value() &&
+               !item.placeable->model_collision));
+        if (item.placeable->model_collision) {
+            CHECK(!item.placeable->collision.empty());
+            for (const CollisionPart& part : item.placeable->collision)
+                CHECK(!part.hull.empty() ||
+                      part.shape == CollisionShapeKind::Box);
+        } else {
+            CHECK(!item.placeable->collision.empty());
+        }
+    }
+
+    const ItemDefinition* table = requireItem(registry, "core:table");
+    require(table->placeable->bounds.has_value(), "table bounds");
+    const auto& tableCollision = table->placeable->collision;
+    CHECK(!tableCollision.empty());
+    bool foundFloor = false;
+    for (const CollisionPart& part : tableCollision) {
+        if (part.support != SupportRole::Floor) continue;
+        for (const SupportSurface& surface : part.support_surfaces) {
+            if (surface.role != SupportRole::Floor) continue;
+            foundFloor = true;
+            CHECK(surface.normal.y > 0.95);
+        }
+    }
+    CHECK(foundFloor);
+}
+
+TEST(item_registry_model_resolution_rejects_invalid_geometry) {
+    Scratch scratch("model_geometry");
+    std::filesystem::create_directories(scratch.root / "assets/models/items");
+    std::filesystem::copy_file(
+        std::filesystem::path(ASSET_ROOT) /
+            "assets/models/items/raw_berries.glb",
+        scratch.root / "assets/models/items/raw_berries.glb",
+        std::filesystem::copy_options::overwrite_existing);
+    std::filesystem::copy_file(
+        std::filesystem::path(ASSET_ROOT) / "assets/models/items/book.glb",
+        scratch.root / "assets/models/items/book.glb",
+        std::filesystem::copy_options::overwrite_existing);
+    writeMarkerOnlyModel(scratch);
+    scratch.write("assets/data/items/conflict.lua", R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:conflict",
+    name = "item.conflict.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/raw_berries.glb" },
+    placeable = {
+        placement = "free",
+        bounds = { min = { -0.5, -0.5, -0.5 }, max = { 0.5, 0.5, 0.5 } },
+        collision = "model"
+    }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/outside.lua", R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:outside",
+    name = "item.outside.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = {
+        placement = "free",
+        collision = {
+            { name = "too_big", min = { -4, -4, -4 }, max = { 4, 4, 4 } }
+        }
+    }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/marker_only.lua", R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:marker_only",
+    name = "item.marker_only.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/marker_only.gltf" },
+    placeable = { placement = "free" }
+}
+return item
+)LUA");
+    scratch.manifest({"assets/data/items/conflict.lua",
+                      "assets/data/items/outside.lua",
+                      "assets/data/items/marker_only.lua"});
+
+    ItemRegistry registry;
+    scratch.load(registry);
+    anym::render::ModelCache cache;
+    registry.resolveModels(cache, scratch.root);
+
+    const ItemDefinition* conflict = registry.find("core:conflict");
+    CHECK(conflict != nullptr);
+    CHECK(!conflict->valid);
+    CHECK(mentions(registry, "conflict"));
+    const ItemDefinition* outside = registry.find("core:outside");
+    CHECK(outside != nullptr);
+    CHECK(!outside->valid);
+    CHECK(mentions(registry, "outside the resolved bounds"));
+    const ItemDefinition* markerOnly = registry.find("core:marker_only");
+    CHECK(markerOnly != nullptr);
+    CHECK(!markerOnly->valid);
+    CHECK(mentions(registry, "no physical"));
 }
 
 TEST(item_registry_shipped_manifest_has_item_content) {

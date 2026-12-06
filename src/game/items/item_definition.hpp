@@ -89,10 +89,29 @@ struct LocalCell {
     bool operator==(const LocalCell&) const = default;
 };
 
+enum class CollisionShapeKind : uint8_t { Box, Hull };
+
+// A convex support patch exposed by a physical collider. Floor patches face
+// upward; wall patches face horizontally. Boundary points are item-local and
+// ordered around the patch.
+struct SupportSurface {
+    SupportRole role = SupportRole::None;
+    Vec3d normal{0.0, 1.0, 0.0};
+    double offset = 0.0;
+    std::vector<Vec3d> boundary;
+};
+
+// Manual JSON/Luau boxes keep identity-transform corners. Imported model
+// colliders may instead carry an oriented box or a convex hull; collision is
+// independent of render LODs either way.
 struct CollisionPart {
     std::string name;
     LocalBounds bounds;
     SupportRole support = SupportRole::None;
+    CollisionShapeKind shape = CollisionShapeKind::Box;
+    std::array<Vec3d, 8> box{};
+    std::vector<Vec3d> hull;
+    std::vector<SupportSurface> support_surfaces;
 };
 
 struct SupportRequirement {
@@ -412,6 +431,61 @@ inline bool contains(const LocalBounds& outer, const Vec3d& point) {
            point.z >= outer.min.z - epsilon && point.z <= outer.max.z + epsilon;
 }
 
+inline std::array<Vec3d, 8> boxCorners(const LocalBounds& bounds) {
+    std::array<Vec3d, 8> corners{};
+    for (int index = 0; index < 8; ++index) {
+        corners[static_cast<std::size_t>(index)] = {
+            (index & 1) ? bounds.max.x : bounds.min.x,
+            (index & 2) ? bounds.max.y : bounds.min.y,
+            (index & 4) ? bounds.max.z : bounds.min.z,
+        };
+    }
+    return corners;
+}
+
+// Axis-aligned manual boxes expose the same support roles as imported model
+// colliders. Floor support is the upward face; wall support is every vertical
+// side.
+inline std::vector<SupportSurface> boxSupportSurfaces(const LocalBounds& box,
+                                                      SupportRole role) {
+    std::vector<SupportSurface> result;
+    const auto corners = boxCorners(box);
+    if (role == SupportRole::Floor) {
+        SupportSurface floor;
+        floor.role = SupportRole::Floor;
+        floor.normal = {0.0, 1.0, 0.0};
+        floor.offset = box.max.y;
+        for (int index : {2, 6, 7, 3})
+            floor.boundary.push_back(corners[static_cast<std::size_t>(index)]);
+        result.push_back(std::move(floor));
+    } else if (role == SupportRole::Wall) {
+        struct Face {
+            Vec3d normal;
+            int corners[4];
+        };
+        const Face faces[] = {
+            {{1.0, 0.0, 0.0}, {1, 3, 7, 5}},
+            {{-1.0, 0.0, 0.0}, {0, 4, 6, 2}},
+            {{0.0, 0.0, 1.0}, {4, 5, 7, 6}},
+            {{0.0, 0.0, -1.0}, {0, 2, 3, 1}},
+        };
+        for (const Face& face : faces) {
+            SupportSurface surface;
+            surface.role = SupportRole::Wall;
+            surface.normal = face.normal;
+            surface.offset =
+                face.normal.x != 0.0
+                    ? (face.normal.x > 0.0 ? box.max.x : box.min.x)
+                    : (face.normal.z > 0.0 ? box.max.z : box.min.z);
+            for (int index : face.corners)
+                surface.boundary.push_back(
+                    corners[static_cast<std::size_t>(index)]);
+            result.push_back(std::move(surface));
+        }
+    }
+    return result;
+}
+
 inline PlacementMode placementMode(const Json& value) {
     std::string mode;
     if (value.is_string()) {
@@ -615,6 +689,10 @@ inline PlaceableDefinition placeable(const Json& item) {
                     part.support = supportRole(string(entry, "support"));
                 if (result.bounds && !contains(*result.bounds, part.bounds))
                     fail("collision", "a collision part lies outside bounds");
+                part.shape = CollisionShapeKind::Box;
+                part.box = boxCorners(part.bounds);
+                part.support_surfaces =
+                    boxSupportSurfaces(part.bounds, part.support);
                 result.collision.push_back(std::move(part));
             }
         } else {
