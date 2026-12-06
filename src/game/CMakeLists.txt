@@ -95,12 +95,16 @@ add_library(game
     world/save/sky_codec.cpp
     world/save/items_codec.cpp
     world/save/placeables_codec.cpp
+    world/save/loose_drops_codec.cpp
     world/placeables/placed_item_store.cpp
+    world/placeables/loose_drops.cpp
     world/placeables/placement.cpp
     world/placeables/item_collider.cpp
     world/placeables/picking.cpp
     world/placeables/placed_item_collision.cpp
     world/placeables/construction.cpp
+    world/placeables/support_loss.cpp
+    world/placeables/loose_drop_physics.cpp
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp

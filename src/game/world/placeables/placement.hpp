@@ -108,6 +108,21 @@ struct PlacementResult {
     explicit operator bool() const { return valid; }
 };
 
+// Revalidates only the support requirements of an existing placed record.
+// Collision and overlap are not checked: support loss must not fail because
+// the record is already at its own pose. `failure` distinguishes a genuinely
+// unsupported record from one whose terrain is merely unloaded, so a cascade
+// can leave an unloaded attachment untouched.
+struct RecordSupport {
+    bool supported = false;
+    PlacementFailure failure = PlacementFailure::None;
+    PlacementSupport support;
+};
+
+RecordSupport checkRecordSupport(const PlacedItemStore& store,
+                                 const PlacementTerrain& terrain,
+                                 const PlacedItemRecord& record);
+
 // A picked world surface. Step 11's unified tile/item raycast can build this
 // without exposing ChunkManager or an entity handle to item content.
 struct PlacementSurface {

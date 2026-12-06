@@ -7,6 +7,7 @@
 #include <optional>
 #include <tuple>
 
+#include "world/save/loose_drops_codec.hpp"
 #include "world/save/placeables_codec.hpp"
 
 namespace items_codec {
@@ -109,11 +110,20 @@ std::vector<anym::items::EquipmentRecord> sortedEquipment(
 
 Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
              const SectionContainer& extra) {
-    return encode(snapshot, anym::placeables::PlacedItemSnapshot{}, extra);
+    return encode(snapshot, anym::placeables::PlacedItemSnapshot{},
+                  anym::placeables::LooseDropSnapshot{}, extra);
 }
 
 Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
              const anym::placeables::PlacedItemSnapshot& placed,
+             const SectionContainer& extra) {
+    return encode(snapshot, placed, anym::placeables::LooseDropSnapshot{},
+                  extra);
+}
+
+Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
+             const anym::placeables::PlacedItemSnapshot& placed,
+             const anym::placeables::LooseDropSnapshot& drops,
              const SectionContainer& extra) {
     const auto items = sortedItems(snapshot.items);
     const auto inventories = sortedInventories(snapshot.inventories);
@@ -173,6 +183,8 @@ Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
     container.put("ITEM", ItemSectionVersion, out.take());
     container.put(placeables_codec::Tag.data(), placeables_codec::Version,
                   placeables_codec::encode(placed));
+    container.put(loose_drops_codec::Tag.data(), loose_drops_codec::Version,
+                  loose_drops_codec::encode(drops));
     return container.encode();
 }
 
@@ -277,6 +289,14 @@ File decode(ByteView bytes) {
             throw SerializationError("unsupported PLAC version");
         file.placed = placeables_codec::decode(placedSection->data);
         file.extra.remove(placeables_codec::Tag);
+    }
+
+    const auto* dropsSection = file.extra.find(loose_drops_codec::Tag);
+    if (dropsSection) {
+        if (dropsSection->version != loose_drops_codec::Version)
+            throw SerializationError("unsupported DROP version");
+        file.drops = loose_drops_codec::decode(dropsSection->data);
+        file.extra.remove(loose_drops_codec::Tag);
     }
     return file;
 }

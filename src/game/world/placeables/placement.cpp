@@ -4,6 +4,7 @@
 #include <array>
 #include <cmath>
 #include <limits>
+#include <set>
 #include <utility>
 
 #include "items/item_registry.hpp"
@@ -387,7 +388,8 @@ SupportProbe terrainWallSupport(const PlacementTerrain& terrain,
 
 SupportProbe ceilingSupport(const PlacedItemStore& store,
                             const PlacementTerrain& terrain,
-                            const WorldWrap& wrap, const WorldAabb& bounds) {
+                            const WorldWrap& wrap, const WorldAabb& bounds,
+                            const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedCeiling;
 
@@ -417,7 +419,8 @@ SupportProbe ceilingSupport(const PlacedItemStore& store,
                          [](const FullCell& entry, const WorldCell& value) {
                              return entry.cell < value;
                          });
-    if (found != cells.cells.end() && found->cell == cell) {
+    if (found != cells.cells.end() && found->cell == cell &&
+        !ignore.contains(found->owner)) {
         probe.failure = PlacementFailure::None;
         probe.support.kind = items::SupportKind::Ceiling;
         probe.support.supporter = found->owner;
@@ -430,7 +433,8 @@ SupportProbe ceilingSupport(const PlacedItemStore& store,
 
 SupportProbe placedFloorSupport(const PlacedItemStore& store,
                                 const WorldWrap& wrap, const WorldAabb& bounds,
-                                const Vec3d& reference) {
+                                const Vec3d& reference,
+                                const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedFloor;
 
@@ -453,6 +457,7 @@ SupportProbe placedFloorSupport(const PlacedItemStore& store,
     };
 
     for (PlacedItemId id : store.query(query)) {
+        if (ignore.contains(id)) continue;
         const PlacedItemRecord* record = store.find(id);
         if (!record || !record->active()) continue;
         const items::PlaceableDefinition* def = store.placeable(*record);
@@ -507,8 +512,8 @@ SupportProbe placedWallSupport(const PlacedItemStore& store,
                                const WorldWrap& wrap,
                                const items::LocalBounds& local,
                                const PoseTransform& transform,
-                               const WorldAabb& bounds,
-                               const Vec3d& reference) {
+                               const WorldAabb& bounds, const Vec3d& reference,
+                               const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedWall;
 
@@ -525,6 +530,7 @@ SupportProbe placedWallSupport(const PlacedItemStore& store,
     const Vec3d itemCenter = bounds.center();
 
     for (PlacedItemId id : store.query(query)) {
+        if (ignore.contains(id)) continue;
         const PlacedItemRecord* record = store.find(id);
         if (!record || !record->active()) continue;
         const items::PlaceableDefinition* def = store.placeable(*record);
@@ -817,6 +823,89 @@ std::optional<Pose> alignToSurface(const items::ItemDefinition& item,
     return Pose::freeAt(position, rotation);
 }
 
+RecordSupport checkRecordSupport(const PlacedItemStore& store,
+                                 const PlacementTerrain& terrain,
+                                 const PlacedItemRecord& record) {
+    RecordSupport result;
+    const items::ItemRegistry* registry = store.registry();
+    const items::ItemDefinition* definition =
+        registry ? registry->find(record.definition) : nullptr;
+    if (!definition || !definition->valid || !definition->placeable) {
+        result.failure = PlacementFailure::UnknownDefinition;
+        return result;
+    }
+    if (!definition->placeable->bounds) {
+        result.failure = PlacementFailure::UnresolvedBounds;
+        return result;
+    }
+    if (definition->placeable->mode != record.pose.mode) {
+        result.failure = PlacementFailure::PlacementModeMismatch;
+        return result;
+    }
+    if (!poseProblem(record.pose).empty()) {
+        result.failure = PlacementFailure::InvalidPose;
+        return result;
+    }
+
+    const items::PlaceableDefinition& placeable = *definition->placeable;
+    const PoseTransform transform = poseTransform(record.pose);
+    const WorldAabb bounds = transformedBounds(*placeable.bounds, transform);
+    if (!bounds.valid()) {
+        result.failure = PlacementFailure::InvalidPose;
+        return result;
+    }
+
+    // A record's own support surfaces and full cells cannot support it.
+    const std::set<PlacedItemId> ignore{record.id};
+    const Vec3d reference = bounds.center();
+    PlacementSupport support;
+    for (const items::SupportRequirement& requirement : placeable.support) {
+        SupportProbe probe;
+        switch (requirement.kind) {
+            case items::SupportKind::None:
+                continue;
+            case items::SupportKind::Floor:
+                probe = terrainFloorSupport(terrain, store.worldWrap(), bounds);
+                if (probe.failure != PlacementFailure::None) {
+                    const SupportProbe placed = placedFloorSupport(
+                        store, store.worldWrap(), bounds, reference, ignore);
+                    if (placed.failure == PlacementFailure::None)
+                        probe = placed;
+                }
+                break;
+            case items::SupportKind::Wall:
+                probe = terrainWallSupport(terrain, store.worldWrap(),
+                                           *placeable.bounds, transform);
+                if (probe.failure != PlacementFailure::None) {
+                    const SupportProbe placed = placedWallSupport(
+                        store, store.worldWrap(), *placeable.bounds, transform,
+                        bounds, reference, ignore);
+                    if (placed.failure == PlacementFailure::None)
+                        probe = placed;
+                }
+                break;
+            case items::SupportKind::Ceiling:
+                probe = ceilingSupport(store, terrain, store.worldWrap(),
+                                       bounds, ignore);
+                break;
+        }
+        if (probe.failure != PlacementFailure::None) {
+            result.failure = probe.failure;
+            result.support = support;
+            return result;
+        }
+        if (probe.support.supporter != 0 && support.supporter == 0)
+            support = probe.support;
+        else if (support.kind == items::SupportKind::None)
+            support = probe.support;
+    }
+
+    result.supported = true;
+    result.failure = PlacementFailure::None;
+    result.support = support;
+    return result;
+}
+
 PlacementResult previewPlacement(const PlacedItemStore& store,
                                  const PlacementTerrain& terrain,
                                  const PlacementRequest& request) {
@@ -884,6 +973,7 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
 
     const items::PlaceableDefinition& placeable = *definition->placeable;
     const Vec3d reference = result.world_bounds.center();
+    const std::set<PlacedItemId> noIgnore;
     PlacementSupport support;
     for (const items::SupportRequirement& requirement : placeable.support) {
         SupportProbe probe;
@@ -894,9 +984,9 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
                 probe = terrainFloorSupport(terrain, store.worldWrap(),
                                             result.world_bounds);
                 if (probe.failure != PlacementFailure::None) {
-                    const SupportProbe placed =
-                        placedFloorSupport(store, store.worldWrap(),
-                                           result.world_bounds, reference);
+                    const SupportProbe placed = placedFloorSupport(
+                        store, store.worldWrap(), result.world_bounds,
+                        reference, noIgnore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
@@ -907,14 +997,14 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
                 if (probe.failure != PlacementFailure::None) {
                     const SupportProbe placed = placedWallSupport(
                         store, store.worldWrap(), *placeable.bounds, transform,
-                        result.world_bounds, reference);
+                        result.world_bounds, reference, noIgnore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
                 break;
             case items::SupportKind::Ceiling:
                 probe = ceilingSupport(store, terrain, store.worldWrap(),
-                                       result.world_bounds);
+                                       result.world_bounds, noIgnore);
                 break;
         }
         if (probe.failure != PlacementFailure::None) {

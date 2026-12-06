@@ -278,6 +278,16 @@ void writeItems(const SaveSlot& slot,
                              items_codec::encode(snapshot, placed, extra));
 }
 
+void writeItems(const SaveSlot& slot,
+                const anym::items::ItemStoreSnapshot& snapshot,
+                const anym::placeables::PlacedItemSnapshot& placed,
+                const anym::placeables::LooseDropSnapshot& drops,
+                const SectionContainer& extra) {
+    FileIO::writeBytesAtomic(
+        slot.directory / ItemsFile,
+        items_codec::encode(snapshot, placed, drops, extra));
+}
+
 structures_codec::File readStructures(const SaveSlot& slot) {
     const auto path = slot.directory / StructuresFile;
     if (std::filesystem::exists(path))

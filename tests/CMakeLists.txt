@@ -86,12 +86,16 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/sky_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/items_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/placeables_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/save/loose_drops_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/loose_drops.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placement.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/item_collider.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/picking.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_collision.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/construction.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/support_loss.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/loose_drop_physics.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -154,6 +158,7 @@ add_executable(world_logic_tests
     unit/game/world/picking_tests.cpp
     unit/game/world/item_collision_tests.cpp
     unit/game/world/construction_tests.cpp
+    unit/game/world/support_loss_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1245,6 +1250,20 @@ foreach(case construction_blueprint_reserves_without_direct_creation
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;construction" TIMEOUT 30)
+endforeach()
+
+# Support loss, drop/break behavior, cascade idempotence, loose-drop
+# persistence and local Jolt bodies (docs/handoff/items.md, step 13).
+foreach(case support_loss_removing_table_drops_book_once
+             support_loss_terrain_wall_ceiling_and_floating
+             support_loss_break_retires_item_without_a_drop
+             support_loss_chain_and_batch_conserve_every_item
+             support_loss_reload_during_fall_conserves_items
+             support_loss_local_jolt_body_settles
+             support_loss_codec_rejects_malformed_data)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;placeable;save" TIMEOUT 60)
 endforeach()
 
 # Placed-object store, wrapped spatial index, construction footprint

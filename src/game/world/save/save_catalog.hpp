@@ -96,6 +96,13 @@ void writeItems(const SaveSlot& slot,
                 const anym::items::ItemStoreSnapshot& snapshot,
                 const anym::placeables::PlacedItemSnapshot& placed,
                 const SectionContainer& extra = {});
+// Writes the item store, placed records and loose drops into one atomic
+// items.dat ("ITEM", "PLAC" and "DROP").
+void writeItems(const SaveSlot& slot,
+                const anym::items::ItemStoreSnapshot& snapshot,
+                const anym::placeables::PlacedItemSnapshot& placed,
+                const anym::placeables::LooseDropSnapshot& drops,
+                const SectionContainer& extra = {});
 // structures.dat takes precedence. A missing file imports legacy trees.dat.
 structures_codec::File readStructures(const SaveSlot& slot);
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,

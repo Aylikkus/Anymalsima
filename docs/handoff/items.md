@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–12 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–13 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -8,9 +8,10 @@ pipeline, generated model icons with a persistent content-addressed cache,
 stable item identity with weight inventories, cargo/equipment references,
 action claims, and the base `items.dat` codec, the placed-object store with a
 seam-safe spatial index, placement validation with the support graph,
-unified tile/item picking with static Jolt item colliders, and weight
-inventory, cargo carrying, anatomy equipment and on-site construction)
-landed; steps 13–20 are planned.** Build the
+unified tile/item picking with static Jolt item colliders, weight inventory,
+cargo carrying, anatomy equipment and on-site construction, and support loss
+with durable loose drops)
+landed; steps 14–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -1098,6 +1099,28 @@ rejection, completed-item carry and deconstruction salvage.
  support loss cannot cycle or duplicate goods; reload during a fall and during
  a multi-item cascade conserves every item. Magical floating fixtures use
  `support = none`, not a loss exception.
+
+**Landed:** `world/placeables/support_loss.*` builds the support graph from a
+snapshot before any record is retired, revalidates dependents with
+`checkRecordSupport`, and applies each definition's `drop` or `break` behavior
+in a deterministic cascade. `removePlaced` retires already-picked-up roots
+without dropping their own items, `loseSupport` applies behavior to explicit
+roots, and `terrainChanged` revalidates terrain-supported floor, wall and
+ceiling attachments. Operation IDs are allocated once per cascade; a retried
+operation or an item that already owns a drop reuses it, so a save taken in the
+middle of a fall or a multi-item cascade cannot duplicate goods. Unloaded
+terrain leaves an attachment untouched for a later revalidation. Broken
+records are removed without remains; dropped records keep the same unique item
+and become one `LooseDrop`. `world/placeables/loose_drops.*` owns free drop
+poses, Falling/Settled state, motion and revisions. `SupportLoss::settleDrop`
+resolves the first resident solid cell below a distant drop, while
+`world/placeables/loose_drop_physics.*` owns one local Jolt body per Falling
+drop and wrapped image and reports its final pose when it sleeps. `items.dat`
+gains a `DROP` v1 section via `world/save/loose_drops_codec.*`, written
+atomically with `ITEM` and `PLAC`; missing files load as empty. Headless CTest
+covers table removal, wall/ceiling/floor tile loss, support-free fixtures,
+break without drops, chained and batched cascades, operation retry, save/reload
+during a fall, local Jolt settlement and malformed codecs.
 
 ### Step 14: full-cell sky, light, and water obstruction
 
