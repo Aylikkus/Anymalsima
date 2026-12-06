@@ -8,14 +8,19 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/signal.hpp"
 #include "world/chunk/camera_work_queue.hpp"
 #include "world/chunk/chunk_manager.hpp"
-#include "core/signal.hpp"
-#include "world/weather/polar_snow.hpp"
+#include "world/editing/terrain_edits.hpp"
 #include "world/sky/sky_column.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
 #include "world/structures/structure_voxels.hpp"
-#include "world/editing/terrain_edits.hpp"
+#include "world/weather/polar_snow.hpp"
+
+namespace anym::placeables {
+class FullCellOverlay;
+struct FullCellChange;
+}  // namespace anym::placeables
 
 class WorldEditor;
 class SunLightPropagator;
@@ -148,6 +153,8 @@ class SkyHeightMap {
     Signal<uint64_t>::Connection releasedConnection;
     Signal<const ReservoirChange&>::Connection waterConnection;
     Signal<const ChunkCoord&>::Connection readyConnection;
+    Signal<const anym::placeables::FullCellChange&>::Connection
+        fullCellConnection;
     std::unordered_map<uint64_t, Entry> entries;
     // Requested chunk columns waiting for a (re)build, as {x, 0, z}.
     CameraWorkQueue queue;

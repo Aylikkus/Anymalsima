@@ -7,6 +7,7 @@
 #include "core/profiling.hpp"
 #include "render/ui_context.hpp"
 #include "world/lighting/light_volume.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 #include "world/sky/sky_height_map.hpp"
 
 SunLightPropagator::SunLightPropagator(ChunkManager& chunks,
@@ -46,6 +47,13 @@ SunLightPropagator::SunLightPropagator(ChunkManager& chunks,
         [this](const ChunkCoord& coord) { ready(coord); });
     removedConnection = chunks.removed.connect(
         [this](const ChunkCoord& coord) { removed(coord); });
+    fullCellConnection = chunks.fullCellsChanged.connect(
+        [this](const anym::placeables::FullCellChange& change) {
+            for (const anym::placeables::PlacedChunk& chunk : change.chunks) {
+                if (chunk.x < 0 || chunk.z < 0) continue;
+                markColumnDirty(unsigned(chunk.x), unsigned(chunk.z));
+            }
+        });
     chunks.forEachReady(
         [this](const ChunkCoord& coord, Chunk&) { ready(coord); });
     if (sky) sky->voxelLight = this;
@@ -55,6 +63,7 @@ SunLightPropagator::~SunLightPropagator() {
     chunks.columnWaterChanged.disconnect(waterConnection);
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
+    chunks.fullCellsChanged.disconnect(fullCellConnection);
     if (sky) {
         sky->changed.disconnect(skyConnection);
         if (sky->voxelLight == this) sky->voxelLight = nullptr;
@@ -167,6 +176,14 @@ SunLightPropagator::snapshotColumn(uint64_t column) {
         if (!map) return std::nullopt;
     }
     int top = chunks.getColumnTopY(cx, cz);
+    const auto fullCells = chunks.fullCells();
+    if (fullCells) {
+        for (int z = 0; z < Z; ++z)
+            for (int x = 0; x < X; ++x)
+                if (const auto cell = fullCells->columnTop(int64_t(cx) * X + x,
+                                                           int64_t(cz) * Z + z))
+                    top = std::max(top, int(*cell));
+    }
     if (!sky)
         if (const auto terrain = chunks.generatedColumns(cx, cz))
             for (const auto& column : terrain->columns)
@@ -186,6 +203,12 @@ SunLightPropagator::snapshotColumn(uint64_t column) {
                 byBlock[block.id] = block.properties.opacity;
             opacities->shapes.capture(chunk, byBlock,
                                       chunks.environmentFor(coord).get());
+            if (fullCells) {
+                const anym::placeables::PlacedChunk bucket{
+                    int32_t(coord.x), int32_t(coord.y), int32_t(coord.z)};
+                const auto cells = fullCells->chunkCells(bucket);
+                opacities->fullCells.assign(cells.begin(), cells.end());
+            }
             for (int z = 0; z < Z; ++z)
                 for (int y = 0; y < Y; ++y)
                     for (int x = 0; x < X; ++x) {

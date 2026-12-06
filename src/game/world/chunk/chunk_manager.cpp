@@ -2,6 +2,7 @@
 
 #include <climits>
 #include <iostream>
+#include <limits>
 
 #include "core/profiling.hpp"
 #include "world/climate/world_clock.hpp"
@@ -11,6 +12,7 @@
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/world_meta.hpp"
@@ -1219,6 +1221,70 @@ void ChunkManager::markDirty(const ChunkCoord& coord, bool urgent,
     if (!waterOnly) handle.meshTopologyRevision = handle.meshRevision;
     if (mesher) meshQueue.insert(coord);
 }
+
+void ChunkManager::setFullCells(
+    std::shared_ptr<const anym::placeables::FullCellOverlay> overlay) {
+    if (!overlay)
+        overlay = std::make_shared<const anym::placeables::FullCellOverlay>();
+    const auto before =
+        fullCells_
+            ? fullCells_
+            : std::make_shared<const anym::placeables::FullCellOverlay>();
+    auto changed = anym::placeables::changedFullCellChunks(*before, *overlay);
+    fullCells_ = std::move(overlay);
+    if (changed.empty()) return;
+
+    const anym::placeables::FullCellChange update{fullCells_->revision(),
+                                                  changed};
+    for (const anym::placeables::PlacedChunk& chunk : changed) {
+        const auto merge =
+            [&](const anym::placeables::FullCellOverlay& source,
+                std::optional<anym::placeables::WorldAabb>& bounds) {
+                const auto next = source.chunkBounds(chunk);
+                if (!next) return;
+                if (!bounds) {
+                    bounds = *next;
+                } else {
+                    bounds->min.x = std::min(bounds->min.x, next->min.x);
+                    bounds->min.y = std::min(bounds->min.y, next->min.y);
+                    bounds->min.z = std::min(bounds->min.z, next->min.z);
+                    bounds->max.x = std::max(bounds->max.x, next->max.x);
+                    bounds->max.y = std::max(bounds->max.y, next->max.y);
+                    bounds->max.z = std::max(bounds->max.z, next->max.z);
+                }
+            };
+        std::optional<anym::placeables::WorldAabb> bounds;
+        merge(*before, bounds);
+        merge(*fullCells_, bounds);
+        if (bounds && reservoirs()) {
+            const auto cell = [](double value) {
+                return int(std::clamp(std::floor(value),
+                                      double(std::numeric_limits<int>::min()),
+                                      double(std::numeric_limits<int>::max())));
+            };
+            reservoirs()->wakeLocalBox(
+                {cell(bounds->min.x) - 1, cell(bounds->min.y) - 1,
+                 cell(bounds->min.z) - 1},
+                {cell(bounds->max.x) + 1, cell(bounds->max.y) + 1,
+                 cell(bounds->max.z) + 1},
+                wrap().tiles);
+        }
+        if (chunk.y < 0 || chunk.y >= Y_CHUNKS || chunk.x < 0 || chunk.z < 0)
+            continue;
+        const ChunkCoord coord{unsigned(chunk.x), unsigned(chunk.y),
+                               unsigned(chunk.z)};
+        markDirty(coord, false, true);
+        markLightChanged(coord);
+        waterChanged.emit(coord);
+    }
+    fullCellsChanged.emit(update);
+}
+
+bool ChunkManager::fullCellAt(int x, int y, int z) const {
+    if (!fullCells_ || fullCells_->empty()) return false;
+    return fullCells_->contains(wrap().wrapTile(x), y, wrap().wrapTileZ(z));
+}
+
 void ChunkManager::markModified(const ChunkCoord& coord) {
     auto it = chunks.find(coord);
     if (it == chunks.end() || it->second.state != ChunkState::Ready) return;
@@ -2777,6 +2843,10 @@ Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
         (terrainWorld.height && !wrap().wrapsZ() &&
          p.z >= int(terrainWorld.height) * 128))
         return Access::Blocked;
+    // A certified full-cell item is a whole-tile fluid barrier even though it
+    // is not a terrain tile and never enters a chunk.
+    if (fullCells_ && fullCells_->contains(p.x, p.y, p.z))
+        return Access::Blocked;
     const ChunkCoord coord{unsigned(p.x / Chunk::SIZE_X),
                            unsigned(p.y / Chunk::SIZE_Y),
                            unsigned(p.z / Chunk::SIZE_Z)};
@@ -2804,6 +2874,11 @@ Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
 
 std::optional<fluid::Profile> ChunkManager::fluidProfileAt(TilePos p) {
     if (!reservoirs()) return std::nullopt;
+    p.x = int(wrap().wrapTile(p.x));
+    p.z = canonicalTileZ(p.z);
+    if (p.x < 0 || p.z < 0) return std::nullopt;
+    if (fullCells_ && fullCells_->contains(p.x, p.y, p.z))
+        return fluid::Profile::closed();
     // Open air and liquid-only cells are the overwhelming majority of every
     // local sweep. Avoid the snapshot and geometry path for them; a cell
     // with a partial solid still goes through the exact profile.

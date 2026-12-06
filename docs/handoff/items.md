@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–13 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–14 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -10,8 +10,8 @@ action claims, and the base `items.dat` codec, the placed-object store with a
 seam-safe spatial index, placement validation with the support graph,
 unified tile/item picking with static Jolt item colliders, weight inventory,
 cargo carrying, anatomy equipment and on-site construction, and support loss
-with durable loose drops)
-landed; steps 14–20 are planned.** Build the
+with durable loose drops, and full-cell sky/light/water obstruction)
+landed; steps 15–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -1133,6 +1133,27 @@ during a fall, local Jolt settlement and malformed codecs.
  profile at both chunk and world seams; removal relights/reopens correctly. A
  book, chair, and partial lamp change neither sunlight nor water. No terrain edit
  is fabricated and save/reload produces the same light/fluid result.
+
+**Landed:** `world/placeables/full_cell_overlay.*` projects the placed store's
+certified `fullCellSnapshot()` into an immutable, revisioned overlay indexed by
+canonical chunk bucket and world column. `ChunkManager::setFullCells` publishes
+one overlay, wakes local reservoir cells, invalidates affected meshes/light and
+emits `fullCellsChanged`; it never writes chunk storage or marks a chunk
+persist-dirty, so save/reload rebuilds the same overlay from `items.dat`.
+`applyFullCells` merges opaque cubes into sky columns and chunk tiles without
+inventing terrain. `SkyHeightMap` includes the overlay in source builds and
+loaded-column scans and invalidates only changed columns; `SunLightPropagator`
+and `BlockLightPropagator` include overlay cells in their immutable per-chunk
+opacity snapshots, rescan/relight affected buckets, and keep partial-cell items
+out. `ChunkManager::fluidProfileAt` returns a closed profile and
+`waterAccess` a blocked cell for overlay cells, including X/Z wrapped images,
+while ordinary partial solids keep their exact profile. `RoomAir` treats full
+cells as walls and ceiling shelter and rescans on publication. Placement gains
+`LiquidDisplacement`: a completed full-cell item cannot overwrite existing
+liquid without a future accounted displacement operation. Headless CTest covers
+store projection and reload, chunk/global seam lookups, sky columns, the real
+`SkyHeightMap`, sunlight and block-light obstruction/relighting, sealed fluid
+profiles, partial-item non-obstruction, and liquid rejection.
 
 ### Step 15: item rendering, LOD, light probes, and emitters
 

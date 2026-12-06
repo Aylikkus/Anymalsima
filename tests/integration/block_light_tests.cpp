@@ -1,10 +1,13 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
+#include <vector>
 
+#include "world/editing/world_editor.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_sources.hpp"
-#include "world/editing/world_editor.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 #include "world_fixture.hpp"
 
 namespace {
@@ -480,4 +483,33 @@ TEST(block_light_shape_rotation_across_chunk_edge) {
     f.blockLight.update();
     f.expect(18, Y, Z, 0);
     shines(0);
+}
+
+TEST(block_light_full_cell_item_blocks_and_relights) {
+    LightFixture f;
+    f.air({0, 0, 0});
+    f.place(8, 8, 8, Lamp);
+    f.relight();
+    const int open = f.light(12, 8, 8);
+    CHECK(open > 0);
+
+    // A whole-cell placed item is a light barrier even though it is not a
+    // chunk tile. Cover one full X plane of the loaded slab.
+    std::vector<anym::placeables::WorldCell> cells;
+    cells.reserve(16 * 16);
+    for (int y = 0; y < 16; ++y)
+        for (int z = 0; z < 16; ++z)
+            cells.push_back(
+                anym::placeables::WorldCell{10, LightFixture::BASE_Y + y, z});
+    f.chunks.setFullCells(
+        std::make_shared<const anym::placeables::FullCellOverlay>(
+            std::move(cells)));
+    f.relight();
+    f.expect(11, 8, 8, 0);
+    f.expect(12, 8, 8, 0);
+    f.expect(15, 8, 8, 0);
+
+    f.chunks.setFullCells(nullptr);
+    f.relight();
+    EQUAL(f.light(12, 8, 8), open, "light returns after the item is removed");
 }

@@ -6,11 +6,12 @@
 #include <utility>
 
 #include "world/chunk/chunk.hpp"
-#include "world/consts.hpp"
-#include "world/world.hpp"
 #include "world/climate/world_climate.hpp"
+#include "world/consts.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 #include "world/weather/world_weather.hpp"
+#include "world/world.hpp"
 #include "world/world_wrap.hpp"
 
 namespace room {
@@ -88,11 +89,15 @@ RoomAir::RoomAir(const World& world, ChunkManager& chunks,
     : world(world),
       chunks(chunks),
       sources(sources),
-      barrier(std::move(barrier)) {}
+      barrier(std::move(barrier)) {
+    fullCellConnection = chunks.fullCellsChanged.connect(
+        [this](const anym::placeables::FullCellChange&) { invalidate(); });
+}
 
 RoomAir::~RoomAir() {
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
+    chunks.fullCellsChanged.disconnect(fullCellConnection);
     if (watchedEditor) watchedEditor->blockChanged.disconnect(editorConnection);
 }
 
@@ -122,6 +127,10 @@ double RoomAir::groundAt(double x, double y, double z) const {
 }
 
 bool RoomAir::loadedAir(int x, int y, int z, bool& loaded) const {
+    if (fullCell(x, y, z)) {
+        loaded = true;
+        return false;
+    }
     const Tile* tile = chunks.tileAt(x, y, z);
     if (!tile) {
         loaded = false;
@@ -131,12 +140,20 @@ bool RoomAir::loadedAir(int x, int y, int z, bool& loaded) const {
     return !tile->isSolid() && !tile->isLiquid();
 }
 
+bool RoomAir::fullCell(int x, int y, int z) const {
+    return chunks.fullCellAt(x, y, z);
+}
+
 bool RoomAir::sheltered(int x, int y, int z) {
     const TilePos key{x, y, z};
     if (shelterCache.contains(key)) return true;
     if (exposedCache.contains(key)) return false;
     const int top = std::min(WORLD_HEIGHT_Y - 1, y + params.ceilingHeight);
     for (int above = y + 1; above <= top; ++above) {
+        if (fullCell(x, above, z)) {
+            shelterCache.insert(key);
+            return true;
+        }
         const Tile* tile = chunks.tileAt(x, above, z);
         if (tile && tile->isSolid()) {
             shelterCache.insert(key);
@@ -258,6 +275,10 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
                 if (!neighbourLoaded) {
                     ++definition.leakFaces;
                     ++definition.approximateFaces;
+                    continue;
+                }
+                if (fullCell(nx, ny, nz)) {
+                    ++definition.wallFaces;
                     continue;
                 }
                 const Tile* tile = chunks.tileAt(nx, ny, nz);

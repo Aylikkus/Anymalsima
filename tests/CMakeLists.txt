@@ -88,6 +88,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/placeables_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/loose_drops_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/full_cell_overlay.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/loose_drops.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placement.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/item_collider.cpp
@@ -154,6 +155,7 @@ add_executable(world_logic_tests
     unit/game/items/item_store_tests.cpp
     unit/game/items/carry_tests.cpp
     unit/game/world/placeable_store_tests.cpp
+    unit/game/world/full_cell_obstruction_tests.cpp
     unit/game/world/placement_tests.cpp
     unit/game/world/picking_tests.cpp
     unit/game/world/item_collision_tests.cpp
@@ -437,8 +439,7 @@ set(world_cases
     sunlight_stale_result
 )
 list(APPEND world_cases
-    edit_natural_ground_shape_is_baseline
-    edit_dig_pit_lowers_ground
+    edit_natural_ground_shape_is_baseline    edit_dig_pit_lowers_ground
     edit_structure_overhang
     edit_structure_crosses_region
     edit_unloaded_slab_keeps_structure
@@ -463,6 +464,13 @@ foreach(case physics_box_drop_restart physics_contact_records_and_layers
     set_tests_properties(game.physics.${case} PROPERTIES
         LABELS "unit;gameplay;physics" TIMEOUT 30)
 endforeach()
+list(APPEND world_cases
+    full_cell_overlay_projects_store_seams_and_persists
+    full_cell_overlay_sky_columns_darken_below_and_clear
+    full_cell_overlay_sunlight_relights_when_removed
+    full_cell_overlay_fluid_profile_closes_at_world_seams
+    full_cell_placement_rejects_unaccounted_liquid
+)
 foreach(case IN LISTS world_cases)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
@@ -612,6 +620,7 @@ set(block_light_cases
     block_light_sealed_registry block_light_spot_sealed_by_front
     block_light_open_faces_neighbor_arrives light_registry_buckets
     block_light_shape_rotation_across_chunk_edge
+    block_light_full_cell_item_blocks_and_relights
     shadow_face_mapping shadow_tile_layout shadow_reachable_faces
     shadow_guard_band
     lod_light_map_splat lod_light_map_wraps block_light_far_spreads_directly

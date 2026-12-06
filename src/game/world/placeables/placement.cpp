@@ -744,6 +744,8 @@ const char* placementFailureText(PlacementFailure failure) {
             return "placement overlaps another placed item";
         case PlacementFailure::TerrainUnloaded:
             return "placement needs terrain that is not resident";
+        case PlacementFailure::LiquidDisplacement:
+            return "a full-cell item cannot displace existing liquid";
         case PlacementFailure::UnsupportedFloor:
             return "placement has no suitable floor support";
         case PlacementFailure::UnsupportedWall:
@@ -952,6 +954,24 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
         result.failure = PlacementFailure::InvalidPose;
         result.reason = "placement bounds are empty or invalid";
         return result;
+    }
+
+    if (request.phase == ConstructionPhase::Complete) {
+        for (const WorldCell& cell : fullCellWorldCells(
+                 *definition->placeable, result.pose, store.worldWrap())) {
+            const std::optional<bool> liquid =
+                terrain.liquidAt(cell.x, cell.y, cell.z);
+            if (!liquid) {
+                result.failure = PlacementFailure::TerrainUnloaded;
+                result.reason = placementFailureText(result.failure);
+                return result;
+            }
+            if (*liquid) {
+                result.failure = PlacementFailure::LiquidDisplacement;
+                result.reason = placementFailureText(result.failure);
+                return result;
+            }
+        }
     }
 
     const std::vector<WorldAabb> collisionParts =

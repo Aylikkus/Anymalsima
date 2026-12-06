@@ -235,6 +235,15 @@ bool finiteRotation(const Rotation& rotation);
 bool normalizedRotationValid(const Rotation& rotation, double epsilon = 1e-4);
 Vec3d rotatePoint(const Rotation& rotation, const Vec3d& point);
 
+// World cells a definition certifies as full at a canonical pose. Snapped
+// poses always qualify; a free pose qualifies only when its rotation is a
+// quarter turn and its position is integral within GridAlignEpsilon. Returns
+// an empty list otherwise, so a freely rotating object cannot claim a whole
+// world tile. Results are unique and deterministic.
+std::vector<WorldCell> fullCellWorldCells(
+    const items::PlaceableDefinition& definition, const Pose& pose,
+    const WorldWrap& wrap);
+
 // Authoritative main/simulation-owner placed store. No EnTT, Jolt, bgfx or
 // Luau handle ever enters a record or snapshot.
 class PlacedItemStore {
@@ -328,7 +337,6 @@ class PlacedItemStore {
     void rebuildRecordView();
     void clearDanglingLinks(PlacedItemId removed);
     bool validatePose(const Pose& pose, std::string* error) const;
-    std::optional<SnappedPose> cellPose(const PlacedItemRecord& record) const;
 
     const items::ItemRegistry* registry_ = nullptr;
     WorldWrap wrap_{};

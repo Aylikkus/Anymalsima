@@ -7,8 +7,8 @@
 #include <unordered_set>
 #include <vector>
 
-#include "world/chunk/chunk_manager.hpp"
 #include "core/signal.hpp"
+#include "world/chunk/chunk_manager.hpp"
 #include "world/climate/local_temperature.hpp"
 #include "world/tile_pos.hpp"
 
@@ -16,6 +16,10 @@ class World;
 class ChunkManager;
 class WorldEditor;
 struct BlockChange;
+
+namespace anym::placeables {
+struct FullCellChange;
+}  // namespace anym::placeables
 
 // Lumped thermal model for connected indoor air (docs/handoff/weather.md,
 // step 16). Only air cells that are sheltered by a solid ceiling are part of
@@ -167,6 +171,7 @@ class RoomAir {
     void rebuild(std::array<double, 3> focus);
     bool sheltered(int x, int y, int z);
     bool loadedAir(int x, int y, int z, bool& loaded) const;
+    bool fullCell(int x, int y, int z) const;
     void simulate(const Definition& definition, State& state, double worldDays,
                   std::unordered_set<uint64_t>& claimedThermostats);
     void updateUnclaimedThermostats(
@@ -199,6 +204,8 @@ class RoomAir {
     Signal<const ChunkCoord&>::Connection readyConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
     Signal<const BlockChange&>::Connection editorConnection;
+    Signal<const anym::placeables::FullCellChange&>::Connection
+        fullCellConnection;
     WorldEditor* watchedEditor = nullptr;
 };
 

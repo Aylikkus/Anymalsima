@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <future>
 #include <optional>
@@ -11,6 +12,10 @@
 #include "world/sky/sky_column.hpp"
 
 class SkyHeightMap;
+
+namespace anym::placeables {
+struct FullCellChange;
+}  // namespace anym::placeables
 
 // Main-thread scheduler. Workers receive owned opacity/direct-light snapshots;
 // they never access ChunkManager, live tiles, or the propagator itself.
@@ -74,7 +79,12 @@ class SunLightPropagator {
     struct Opacity {
         Light material{};
         voxel_light::Shapes shapes;
+        std::vector<uint16_t> fullCells;
         voxel_light::Cell at(int i) const {
+            if (!fullCells.empty() &&
+                std::binary_search(fullCells.begin(), fullCells.end(),
+                                   uint16_t(i)))
+                return {voxel_light::Opaque};
             return shapes.cell(i, material[i]);
         }
     };
@@ -195,6 +205,8 @@ class SunLightPropagator {
     Signal<uint64_t>::Connection waterConnection;
     Signal<const ChunkCoord&>::Connection readyConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
+    Signal<const anym::placeables::FullCellChange&>::Connection
+        fullCellConnection;
     std::unordered_map<ChunkCoord, State> states;
     std::unordered_map<uint64_t, uint64_t> columnRevisions;
     std::unordered_map<uint64_t, std::unordered_set<ChunkCoord>> columnChunks;

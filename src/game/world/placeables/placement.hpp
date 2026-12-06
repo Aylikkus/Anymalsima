@@ -28,6 +28,7 @@ enum class PlacementFailure : uint8_t {
     TerrainOverlap,
     ItemOverlap,
     TerrainUnloaded,
+    LiquidDisplacement,
     UnsupportedFloor,
     UnsupportedWall,
     UnsupportedCeiling,
@@ -56,6 +57,13 @@ class PlacementTerrain {
     // the store's WorldWrap before asking.
     virtual std::optional<bool> solidAt(int64_t x, int64_t y,
                                         int64_t z) const = 0;
+    // Whether a cell currently contains liquid. A certified full-cell item
+    // may not overwrite liquid without an explicit accounted displacement
+    // operation, which V1 does not have. std::nullopt means the cell is not
+    // resident. Partial-cell items do not call this.
+    virtual std::optional<bool> liquidAt(int64_t, int64_t, int64_t) const {
+        return false;
+    }
 };
 
 // Every cell is known air. Useful for placed-only content and tests.

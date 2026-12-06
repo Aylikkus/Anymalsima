@@ -7,6 +7,7 @@
 
 #include "core/profiling.hpp"
 #include "world/lighting/light_volume.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 
 namespace {
 constexpr int R = BlockLightPropagator::Range;
@@ -35,6 +36,19 @@ BlockLightPropagator::BlockLightPropagator(ChunkManager& chunks,
         [this](const ChunkCoord& coord) { ready(coord); });
     removedConnection = chunks.removed.connect(
         [this](const ChunkCoord& coord) { removed(coord); });
+    fullCellConnection = chunks.fullCellsChanged.connect(
+        [this](const anym::placeables::FullCellChange& change) {
+            for (const anym::placeables::PlacedChunk& chunk : change.chunks) {
+                if (chunk.x < 0 || chunk.y < 0 || chunk.z < 0 ||
+                    chunk.y >= Y_CHUNKS)
+                    continue;
+                const ChunkCoord coord{unsigned(chunk.x), unsigned(chunk.y),
+                                       unsigned(chunk.z)};
+                // The cached Inputs owns the old overlay cells. Rescan before
+                // invalidating neighbouring flood fills.
+                rescans.insert(coord);
+            }
+        });
     if (registry)
         entityConnection = registry->entityChanged.connect(
             [this](const LightSource& source) { entityChanged(source); });
@@ -46,6 +60,7 @@ BlockLightPropagator::~BlockLightPropagator() {
     chunks.waterChanged.disconnect(waterConnection);
     chunks.becameReady.disconnect(readyConnection);
     chunks.removed.disconnect(removedConnection);
+    chunks.fullCellsChanged.disconnect(fullCellConnection);
     if (registry) registry->entityChanged.disconnect(entityConnection);
     if (editor) editor->blockChanged.disconnect(editorConnection);
     for (auto& job : jobs) job.future.wait();
@@ -100,12 +115,19 @@ std::shared_ptr<const BlockLightPropagator::Inputs> BlockLightPropagator::scan(
     auto inputs = std::make_shared<Inputs>();
     std::vector<uint8_t> opacity(Cells);
     bool uniform = true;
+    const auto fullCells = chunks.fullCells();
     const bool found = chunks.withChunkLocked(coord, [&](const Chunk& chunk) {
         voxel_light::OpacityTable byBlock{};
         for (const auto& block : blocks.items)
             byBlock[block.id] = block.properties.opacity;
         inputs->shapes.capture(chunk, byBlock,
                                chunks.environmentFor(coord).get());
+        if (fullCells) {
+            const anym::placeables::PlacedChunk bucket{
+                int32_t(coord.x), int32_t(coord.y), int32_t(coord.z)};
+            const auto cells = fullCells->chunkCells(bucket);
+            inputs->fullCells.assign(cells.begin(), cells.end());
+        }
         for (int z = 0; z < Chunk::SIZE_Z; ++z)
             for (int y = 0; y < Chunk::SIZE_Y; ++y)
                 for (int x = 0; x < Chunk::SIZE_X; ++x) {

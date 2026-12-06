@@ -132,6 +132,22 @@ bool integerAligned(double value) {
     return std::abs(value - std::round(value)) <= GridAlignEpsilon;
 }
 
+std::optional<SnappedPose> gridSnappedPose(const Pose& pose) {
+    if (pose.mode == items::PlacementMode::Snapped) return pose.snapped;
+    const FreePose& free = pose.free;
+    const auto yaw = alignedYaw(free.rotation);
+    if (!yaw) return std::nullopt;
+    if (!integerAligned(free.position.x) || !integerAligned(free.position.y) ||
+        !integerAligned(free.position.z))
+        return std::nullopt;
+    SnappedPose snapped;
+    snapped.x = int64_t(std::llround(free.position.x));
+    snapped.y = int64_t(std::llround(free.position.y));
+    snapped.z = int64_t(std::llround(free.position.z));
+    snapped.yaw = *yaw;
+    return snapped;
+}
+
 }  // namespace
 
 Rotation yawRotation(uint8_t yaw) {
@@ -174,6 +190,28 @@ Vec3d rotatePoint(const Rotation& rotation, const Vec3d& point) {
         point.y + rotation.w * ty + rotation.z * tx - rotation.x * tz,
         point.z + rotation.w * tz + rotation.x * ty - rotation.y * tx,
     };
+}
+
+std::vector<WorldCell> fullCellWorldCells(
+    const items::PlaceableDefinition& definition, const Pose& pose,
+    const WorldWrap& wrap) {
+    std::vector<WorldCell> cells;
+    if (definition.full_cells.empty()) return cells;
+    const auto snapped = gridSnappedPose(pose);
+    if (!snapped) return cells;
+    cells.reserve(definition.full_cells.size());
+    for (const items::LocalCell& cell : definition.full_cells) {
+        const items::LocalCell rotated = rotateCell(cell, snapped->yaw);
+        cells.push_back({wrap.wrapTile(snapped->x + rotated.x),
+                         snapped->y + rotated.y,
+                         wrap.wrapTileZ(snapped->z + rotated.z)});
+    }
+    std::sort(cells.begin(), cells.end(),
+              [](const WorldCell& a, const WorldCell& b) {
+                  return std::tie(a.x, a.y, a.z) < std::tie(b.x, b.y, b.z);
+              });
+    cells.erase(std::unique(cells.begin(), cells.end()), cells.end());
+    return cells;
 }
 
 std::string validatePlacedItemSnapshot(const PlacedItemSnapshot& snapshot) {
@@ -758,39 +796,14 @@ Residency PlacedItemStore::residencyFor(
     return result;
 }
 
-std::optional<SnappedPose> PlacedItemStore::cellPose(
-    const PlacedItemRecord& record) const {
-    if (record.pose.mode == items::PlacementMode::Snapped)
-        return record.pose.snapped;
-    const FreePose& pose = record.pose.free;
-    const auto yaw = alignedYaw(pose.rotation);
-    if (!yaw) return std::nullopt;
-    if (!integerAligned(pose.position.x) || !integerAligned(pose.position.y) ||
-        !integerAligned(pose.position.z))
-        return std::nullopt;
-    SnappedPose snapped;
-    snapped.x = int64_t(std::llround(pose.position.x));
-    snapped.y = int64_t(std::llround(pose.position.y));
-    snapped.z = int64_t(std::llround(pose.position.z));
-    snapped.yaw = *yaw;
-    return snapped;
-}
-
 FullCellSnapshot PlacedItemStore::fullCellSnapshot() const {
     std::map<WorldCell, PlacedItemId> occupancy;
     for (const auto& [id, record] : records_) {
         if (!record.active()) continue;
         const items::PlaceableDefinition* definition = placeable(record);
         if (!definition || definition->full_cells.empty()) continue;
-        const auto pose = cellPose(record);
-        if (!pose) continue;
-        for (const items::LocalCell& cell : definition->full_cells) {
-            const items::LocalCell rotated = rotateCell(cell, pose->yaw);
-            const WorldCell world{
-                wrap_.wrapTile(pose->x + rotated.x),
-                pose->y + rotated.y,
-                wrap_.wrapTileZ(pose->z + rotated.z),
-            };
+        for (const WorldCell& world :
+             fullCellWorldCells(*definition, record.pose, wrap_)) {
             occupancy.emplace(world, id);
         }
     }

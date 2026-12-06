@@ -35,6 +35,20 @@ class ChunkPlacementTerrain final : public PlacementTerrain {
         return cell->cell.hasSolid();
     }
 
+    std::optional<bool> liquidAt(int64_t x, int64_t y,
+                                 int64_t z) const override {
+        if (x < std::numeric_limits<int>::min() ||
+            x > std::numeric_limits<int>::max() ||
+            y < std::numeric_limits<int>::min() ||
+            y > std::numeric_limits<int>::max() ||
+            z < std::numeric_limits<int>::min() ||
+            z > std::numeric_limits<int>::max())
+            return std::nullopt;
+        const Tile* tile = chunks_.tileAt(int(x), int(y), int(z));
+        if (!tile) return std::nullopt;
+        return tile->isLiquid();
+    }
+
    private:
     ChunkManager& chunks_;
 };

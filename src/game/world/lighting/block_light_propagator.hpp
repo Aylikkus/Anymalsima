@@ -1,5 +1,6 @@
 #pragma once
 
+#include <algorithm>
 #include <array>
 #include <future>
 #include <memory>
@@ -9,9 +10,13 @@
 #include <vector>
 
 #include "world/chunk/chunk_manager.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/lighting/light_sources.hpp"
 #include "world/lighting/voxel_light.hpp"
-#include "world/editing/world_editor.hpp"
+
+namespace anym::placeables {
+struct FullCellChange;
+}  // namespace anym::placeables
 
 // Near-field artificial light: flood-fills light from emissive tiles (and
 // entity lights) through the voxels, so walls, caves and translucent tiles
@@ -77,7 +82,12 @@ class BlockLightPropagator {
         uint8_t uniform = 0;           // opacity when `opacity` is empty
         std::vector<uint8_t> opacity;  // Cells entries, or empty
         voxel_light::Shapes shapes;
+        std::vector<uint16_t> fullCells;
         voxel_light::Cell at(int i) const {
+            if (!fullCells.empty() &&
+                std::binary_search(fullCells.begin(), fullCells.end(),
+                                   uint16_t(i)))
+                return {voxel_light::Opaque};
             return shapes.cell(i, opacity.empty() ? uniform : opacity[i]);
         }
         std::vector<LocalEmitter> emitters;
@@ -150,6 +160,8 @@ class BlockLightPropagator {
     std::array<const LightEmission*, 256> emissions{};
     Signal<const ChunkCoord&>::Connection waterConnection, readyConnection;
     Signal<const ChunkCoord&>::Connection removedConnection;
+    Signal<const anym::placeables::FullCellChange&>::Connection
+        fullCellConnection;
     Signal<const LightSource&>::Connection entityConnection;
     WorldEditor* editor = nullptr;
     Signal<const BlockChange&>::Connection editorConnection;

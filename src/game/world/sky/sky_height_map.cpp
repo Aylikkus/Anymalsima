@@ -9,6 +9,7 @@
 #include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
+#include "world/placeables/full_cell_overlay.hpp"
 
 namespace {
 // Builds in flight; each is a few milliseconds (an elder's column: one
@@ -20,6 +21,9 @@ struct BuildInputs {
     structure_voxels::ColumnPtr structures;
     std::shared_ptr<const ColumnEdit> edit;
     std::shared_ptr<const sky::OpacityTable> opacity;
+    std::shared_ptr<const anym::placeables::FullCellOverlay> fullCells;
+    int32_t chunkX = 0;
+    int32_t chunkZ = 0;
 };
 
 sky::Tile buildTile(const BuildInputs& in) {
@@ -34,7 +38,11 @@ sky::Tile buildTile(const BuildInputs& in) {
     }
     tile.structureTop =
         in.edit ? in.structures->skyTops(*in.edit) : in.structures->skyTops();
-    return sky::build(tile);
+    sky::Tile result = sky::build(tile);
+    if (in.fullCells && !in.fullCells->empty())
+        result = anym::placeables::applyFullCells(result, *in.fullCells,
+                                                  in.chunkX, in.chunkZ);
+    return result;
 }
 
 void keepOpaqueStructureTops(const structure_voxels::Source& source,
@@ -130,6 +138,15 @@ SkyHeightMap::SkyHeightMap(ChunkManager& chunks, TerrainEdits& edits,
         for (const auto& [index, column] : it->second)
             observations[key].insert(index);
     });
+    fullCellConnection = chunks.fullCellsChanged.connect(
+        [this](const anym::placeables::FullCellChange& change) {
+            for (const anym::placeables::PlacedChunk& chunk : change.chunks) {
+                if (chunk.x < 0 || chunk.z < 0) continue;
+                const auto key =
+                    columnKey(unsigned(chunk.x), unsigned(chunk.z));
+                invalidate(key);
+            }
+        });
 }
 
 SkyHeightMap::~SkyHeightMap() {
@@ -140,6 +157,7 @@ SkyHeightMap::~SkyHeightMap() {
     chunks.columnStructuresChanged.disconnect(structuresConnection);
     chunks.columnReleased.disconnect(releasedConnection);
     chunks.becameReady.disconnect(readyConnection);
+    chunks.fullCellsChanged.disconnect(fullCellConnection);
     for (auto& job : jobs) job.future.wait();
     if (occlusionJob) occlusionJob->wait();
 }
@@ -270,17 +288,18 @@ void SkyHeightMap::dispatch() {
             if (!source) continue;
             e.generation = ++nextGeneration;
             e.hasTrees = !chunks.treeSpecies().empty();
-            jobs.push_back({key, e.generation,
-                            pool.submit_task(
-                                [source = std::move(source),
-                                 edit = edits.find(key), opacity = opacity] {
-                                    auto inputs = source();
-                                    return buildTile({inputs.terrain,
-                                                      inputs.structures, edit,
-                                                      opacity});
-                                },
-                                BS::pr::low),
-                            true});
+            jobs.push_back(
+                {key, e.generation,
+                 pool.submit_task(
+                     [source = std::move(source), edit = edits.find(key),
+                      opacity = opacity, fullCells = chunks.fullCells(),
+                      cx = int32_t(coord.x), cz = int32_t(coord.z)] {
+                         auto inputs = source();
+                         return buildTile({inputs.terrain, inputs.structures,
+                                           edit, opacity, fullCells, cx, cz});
+                     },
+                     BS::pr::low),
+                 true});
             continue;
         }
         // Waits (stays queued) until terrain and trees are ready.
@@ -289,8 +308,9 @@ void SkyHeightMap::dispatch() {
         queue.erase(coord);
         e.generation = ++nextGeneration;
         e.hasTrees = sources->hasTrees;
-        BuildInputs inputs{sources->terrain, sources->structures,
-                           edits.find(key), opacity};
+        BuildInputs inputs{
+            sources->terrain,   sources->structures, edits.find(key), opacity,
+            chunks.fullCells(), int32_t(coord.x),    int32_t(coord.z)};
         jobs.push_back(
             {key, e.generation,
              pool.submit_task(
@@ -360,15 +380,23 @@ void SkyHeightMap::refreshEffective(uint64_t key, Entry& entry) {
 
 sky::Column SkyHeightMap::scanLoaded(unsigned cx, unsigned cz, int lx, int lz,
                                      const sky::Column& known) {
-    const int from =
-        std::min(WORLD_HEIGHT_Y - 1,
-                 std::max(known.top(), chunks.getColumnTopY(cx, cz)));
+    const auto fullCells = chunks.fullCells();
+    const int64_t wx = int64_t(cx) * Chunk::SIZE_X + lx;
+    const int64_t wz = int64_t(cz) * Chunk::SIZE_Z + lz;
+    int from = std::min(WORLD_HEIGHT_Y - 1,
+                        std::max(known.top(), chunks.getColumnTopY(cx, cz)));
+    if (fullCells)
+        if (const auto top = fullCells->columnTop(wx, wz))
+            from = std::max(from,
+                            int(std::min<int64_t>(*top, WORLD_HEIGHT_Y - 1)));
     // Opacity of the loaded slab being scanned, top-down; unloaded slabs
     // keep what the map knew there.
     int cachedSlab = -1;
     bool loaded = false;
     std::array<voxel_light::Cell, Chunk::SIZE_Y> slab{};
     return sky::scanColumn(from, 0, [&](int y) {
+        if (fullCells && fullCells->contains(wx, y, wz))
+            return voxel_light::Cell(sky::Opaque);
         const int s = y / Chunk::SIZE_Y;
         if (s != cachedSlab) {
             cachedSlab = s;

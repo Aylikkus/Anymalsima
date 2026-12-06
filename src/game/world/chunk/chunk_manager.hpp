@@ -27,6 +27,11 @@
 class WorldEditor;
 class TerrainEdits;
 
+namespace anym::placeables {
+class FullCellOverlay;
+struct FullCellChange;
+}  // namespace anym::placeables
+
 enum class ChunkState { Unloaded, Queued, Ready };
 enum class MeshState { None, Queued, Built };
 
@@ -109,6 +114,11 @@ class ChunkManager {
     Signal<const ChunkCoord&> lightChanged;
     Signal<const ChunkCoord&> waterChanged;
     Signal<uint64_t> columnWaterChanged;
+    // Published placed-item full cells changed. Consumers invalidate the
+    // listed buckets; the overlay itself is immutable and queried through
+    // fullCells(). Full cells are not terrain edits and never enter chunk
+    // storage or saves.
+    Signal<const anym::placeables::FullCellChange&> fullCellsChanged;
     const World& world() const { return terrainWorld; }
     Reservoirs* reservoirs() const { return terrainWorld.reservoirs.get(); }
     WaterVolume transferWater(uint32_t body, WaterVolume amount,
@@ -237,6 +247,20 @@ class ChunkManager {
     uint64_t environmentRevision() const { return environmentRevision_; }
     std::shared_ptr<const ChunkEnvironment> environmentFor(
         const ChunkCoord& coord) const;
+    // Placed-item full-cell overlay consumed by sky, light, fluid and room
+    // queries. Null means no certified full cells. Publishing a new overlay
+    // wakes local water and announces the affected buckets; it never marks a
+    // chunk persist-dirty because the placed records own the save data.
+    void setFullCells(
+        std::shared_ptr<const anym::placeables::FullCellOverlay> overlay);
+    std::shared_ptr<const anym::placeables::FullCellOverlay> fullCells() const {
+        return fullCells_;
+    }
+    bool fullCellAt(int x, int y, int z) const;
+    // Geometry of a cell that needs sub-cell water capacity. Nullopt means a
+    // uniform open cell (full 1 m capacity); a certified full-cell item is a
+    // closed profile even when its chunk is not resident.
+    std::optional<fluid::Profile> fluidProfileAt(TilePos pos);
     // In-memory storage edit for the owner thread. This invalidates mesh
     // snapshots. Gameplay edits go through WorldEditor for persistence
     // and notifications.
@@ -602,15 +626,13 @@ class ChunkManager {
     std::shared_ptr<const EnvironmentMap> environment =
         std::make_shared<const EnvironmentMap>();
     uint64_t environmentRevision_ = 0;
+    std::shared_ptr<const anym::placeables::FullCellOverlay> fullCells_;
     bool reconcileWater(Chunk& chunk, ChunkCoord coord,
                         const ChunkColumnInputs* columns,
                         bool refreshLocal = false,
                         const std::bitset<Chunk::SIZE_X * Chunk::SIZE_Z>*
                             dirty = nullptr) const;
     Reservoirs::CellAccess waterAccess(TilePos pos);
-    // Geometry of a cell that needs sub-cell water capacity. Nullopt means a
-    // uniform open cell (full 1 m capacity).
-    std::optional<fluid::Profile> fluidProfileAt(TilePos pos);
     // The standing body or reach owning a loaded reservoir water cell.
     WaterSurface waterSourceAt(TilePos pos);
     // Certifies dug channels whose local water links a standing body to a
