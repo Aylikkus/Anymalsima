@@ -12,7 +12,7 @@ local item = {
         collision = "model",
         support = { "floor" },
         interaction_points = {
-            { id = "use", position = { 0, 0.05, 0 }, radius = 1.5 }
+            { id = "use", position = { 0, 0.138, 0 }, radius = 1.5 }
         },
         unsupported = "break",
         light = {

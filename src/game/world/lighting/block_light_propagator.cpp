@@ -163,7 +163,8 @@ bool BlockLightPropagator::entityLightsNear(const ChunkCoord& coord) const {
         const double ox = coord.x * double(Chunk::SIZE_X);
         const double dx = wrap.deltaX(s.position[0], ox + 8) + 8;
         const double dy = s.position[1] - coord.y * double(Chunk::SIZE_Y);
-        const double dz = s.position[2] - coord.z * double(Chunk::SIZE_Z);
+        const double oz = coord.z * double(Chunk::SIZE_Z);
+        const double dz = wrap.deltaZ(s.position[2], oz + 8) + 8;
         near = dx > -R - 1 && dx < Chunk::SIZE_X + R + 1 && dy > -R - 1 &&
                dy < Chunk::SIZE_Y + R + 1 && dz > -R - 1 &&
                dz < Chunk::SIZE_Z + R + 1;
@@ -301,10 +302,11 @@ void BlockLightPropagator::removed(const ChunkCoord& coord) {
 
 void BlockLightPropagator::entityChanged(const LightSource& source) {
     const auto x = chunks.wrap().wrapX(source.position[0]);
-    if (x < 0 || source.position[1] < 0 || source.position[2] < 0) return;
+    const auto z = chunks.wrap().wrapZ(source.position[2]);
+    if (x < 0 || source.position[1] < 0 || z < 0) return;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(source.position[1] / Chunk::SIZE_Y),
-                           unsigned(source.position[2] / Chunk::SIZE_Z)};
+                           unsigned(z / Chunk::SIZE_Z)};
     for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
@@ -372,8 +374,8 @@ BlockLightPropagator::Input BlockLightPropagator::snapshot(
             emitter.x = int(std::floor(wrap.deltaX(s.position[0], ox + 8) + 8));
             emitter.y =
                 int(std::floor(s.position[1])) - int(coord.y) * Chunk::SIZE_Y;
-            emitter.z =
-                int(std::floor(s.position[2])) - int(coord.z) * Chunk::SIZE_Z;
+            const double oz = coord.z * double(Chunk::SIZE_Z);
+            emitter.z = int(std::floor(wrap.deltaZ(s.position[2], oz + 8) + 8));
             if (emitter.x < -R || emitter.x >= Chunk::SIZE_X + R ||
                 emitter.y < -R || emitter.y >= Chunk::SIZE_Y + R ||
                 emitter.z < -R || emitter.z >= Chunk::SIZE_Z + R)

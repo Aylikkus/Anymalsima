@@ -12,6 +12,8 @@ class RenderTarget {
    public:
     std::vector<Command> commands;
 
+    void drawMesh(DrawVertexBufferCmd draw);
+
     void drawRect(const Rect& r, const Color& c);
 
     void drawText(const std::string& text, const Rect& rect, FontRole role,

@@ -19,6 +19,7 @@ enum class DrawLayer {
     // World-space additive glow (light glare): drawn after GAME in its own
     // view, depth-tested against the world but never writing depth.
     GAME_GLOW,
+    GAME_TRANSLUCENT,
     GAME_DISTANT_WEATHER,
     // Near weather particles: world-space, depth-tested, alpha blended and
     // never writing depth. Drawn after the world and before glow.
@@ -85,6 +86,11 @@ struct DrawVertexBufferCmd {
     bgfx::IndirectBufferHandle indirect = BGFX_INVALID_HANDLE;
     uint32_t indirectStart = 0;
     uint32_t indirectCount = 1;
+    bgfx::DynamicVertexBufferHandle vertexOverride = BGFX_INVALID_HANDLE;
+    uint32_t firstIndex = 0;
+    uint32_t indexCount = UINT32_MAX;
+    uint32_t sortDepth = 0;
+    uint64_t stateSet = 0;
 };
 
 struct SetCameraCmd {

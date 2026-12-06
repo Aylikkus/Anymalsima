@@ -28,6 +28,7 @@
 #include "world/lighting/sunlight_propagator.hpp"
 #include "world/lod/terrain_lod_manager.hpp"
 #include "world/physics/falling_payload.hpp"
+#include "world/placeables/picking.hpp"
 #include "world/save/region_store.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/sky/sky_height_map.hpp"
@@ -42,6 +43,10 @@
 
 class ChunkSnowTerrain;
 class ChunkIceTerrain;
+namespace anym::placeables {
+class ItemPresentation;
+class WorldItems;
+}  // namespace anym::placeables
 #ifdef ANYM_DEV_BUILD
 class DevPanel;
 #endif
@@ -105,6 +110,22 @@ class GameplayState : public IGameState {
 
     std::unique_ptr<LocationGenerator> generator;
     std::unique_ptr<ChunkManager> chunkManager;
+    std::unique_ptr<anym::placeables::WorldItems> worldItems;
+    std::unique_ptr<anym::placeables::ItemPresentation> itemPresentation;
+    Signal<const BlockChange&>::Connection itemTerrainEdit;
+    std::vector<anym::placeables::WorldCell> itemTerrainChanges;
+    std::string_view heldItemKey() const;
+#ifdef ANYM_DEV_BUILD
+    std::string buildItemKey;
+    std::string debugHeldItem;
+    bool placeBlueprint = false;
+    int itemTurnDegrees = 0;
+    std::optional<anym::placeables::PlacementResult> itemPreview;
+    std::optional<anym::placeables::WorldRayHit> pickItemSurface(int x, int y);
+    std::optional<anym::placeables::PlacementResult> itemPlacementAt(int x,
+                                                                     int y);
+    void useItemTool(int x, int y);
+#endif
     // Snow simulation and its non-persistent environmental projection.
     // snowTerrain reads raw chunk solids, so settlement never sees its own
     // projection. Declared before the settlement that references it.
@@ -322,13 +343,25 @@ class GameplayState : public IGameState {
 
     // HUD block editing: a tool is armed from the developer panel and applied
     // with LMB through the existing validated editor.
-    enum class EditTool { None, Place, Remove, PlaceLight, Harvest, PlantTree };
+    enum class EditTool {
+        None,
+        Place,
+        Remove,
+        PlaceLight,
+        Harvest,
+        PlantTree,
+#ifdef ANYM_DEV_BUILD
+        PlaceItem,
+        RemoveItem,
+#endif
+    };
     EditTool tool = EditTool::None;
     // Debug light source (assets/data/blocks/test_light.json).
     static constexpr const char* TestLightBlock = "blocks.test_light";
     std::optional<uint8_t> testLightId;
     void setTool(EditTool value);
     void useTool(int mouseX, int mouseY);
+    std::optional<Vec3d> pointerRay(int mouseX, int mouseY) const;
     std::optional<TileRaycastHit> pickTile(int mouseX, int mouseY,
                                            bool liquids = false);
 

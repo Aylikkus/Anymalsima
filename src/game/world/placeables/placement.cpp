@@ -70,6 +70,7 @@ Vec3d normalizedOr(const Vec3d& value, const Vec3d& fallback) {
 std::string poseProblem(const Pose& pose) {
     if (pose.mode == items::PlacementMode::Snapped) {
         if (pose.snapped.yaw > 3) return "snapped yaw must be 0-3";
+        if (pose.snapped.halfSteps > 3) return "invalid snapped offset";
         return {};
     }
     if (pose.mode == items::PlacementMode::Free) {
@@ -94,12 +95,8 @@ Pose canonicalPose(Pose pose, const WorldWrap& wrap) {
 }
 
 PoseTransform poseTransform(const Pose& pose) {
-    if (pose.mode == items::PlacementMode::Snapped) {
-        return {{double(pose.snapped.x), double(pose.snapped.y),
-                 double(pose.snapped.z)},
-                yawRotation(pose.snapped.yaw)};
-    }
-    return {pose.free.position, pose.free.rotation};
+    const auto transform = resolvedPose(pose);
+    return {transform.position, transform.rotation};
 }
 
 WorldAabb transformedBounds(const items::LocalBounds& local,
@@ -805,24 +802,42 @@ std::optional<Pose> alignToSurface(const items::ItemDefinition& item,
                   (local.min.z + local.max.z) * 0.5};
     }
 
-    const Vec3d rotated = rotatePoint(rotation, anchor);
-    const Vec3d position = surface.point - rotated;
-
     if (item.placeable->mode == items::PlacementMode::Snapped) {
-        double quarter = yaw_radians / (Pi * 0.5);
-        int64_t index = int64_t(std::llround(quarter));
-        index %= 4;
-        if (index < 0) index += 4;
-        Pose pose =
-            Pose::anchored(int64_t(std::llround(position.x)),
-                           int64_t(std::llround(position.y)),
-                           int64_t(std::llround(position.z)), uint8_t(index));
+        const auto turns =
+            std::llround(std::fmod(yaw_radians, 2 * Pi) / (Pi * .5));
+        const auto yaw = uint8_t((turns % 4 + 4) % 4);
+        Vec3d point = surface.point;
+        const bool centerOnTile = item.placeable->full_cells.empty() &&
+                                  kind != items::SupportKind::Wall;
+        if (centerOnTile) {
+            point.x = (surface.terrain_tile ? double(surface.terrain_tile->x)
+                                            : std::floor(point.x)) +
+                      .5;
+            point.z = (surface.terrain_tile ? double(surface.terrain_tile->z)
+                                            : std::floor(point.z)) +
+                      .5;
+        }
+        const auto placementRotation =
+            kind == items::SupportKind::Wall ? rotation : yawRotation(yaw);
+        const auto position = point - rotatePoint(placementRotation, anchor);
+        const auto snapHorizontal = [centerOnTile](double coordinate) {
+            return centerOnTile ? std::round(coordinate * 2) * .5
+                                : std::round(coordinate);
+        };
+        const double x = snapHorizontal(position.x);
+        const double z = snapHorizontal(position.z);
+        auto pose = Pose::anchored(int64_t(std::floor(x)),
+                                   int64_t(std::llround(position.y)),
+                                   int64_t(std::floor(z)), yaw);
+        pose.snapped.halfSteps = uint8_t((x != std::floor(x) ? 1 : 0) |
+                                         (z != std::floor(z) ? 2 : 0));
         if (error) error->clear();
         return pose;
     }
 
     if (error) error->clear();
-    return Pose::freeAt(position, rotation);
+    return Pose::freeAt(surface.point - rotatePoint(rotation, anchor),
+                        rotation);
 }
 
 RecordSupport checkRecordSupport(const PlacedItemStore& store,
@@ -908,9 +923,10 @@ RecordSupport checkRecordSupport(const PlacedItemStore& store,
     return result;
 }
 
-PlacementResult previewPlacement(const PlacedItemStore& store,
-                                 const PlacementTerrain& terrain,
-                                 const PlacementRequest& request) {
+static PlacementResult validatePlacement(const PlacedItemStore& store,
+                                         const PlacementTerrain& terrain,
+                                         const PlacementRequest& request,
+                                         bool requireItem) {
     PlacementResult result;
     result.store_revision = store.revision();
     result.terrain_revision = terrain.revision();
@@ -940,7 +956,8 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
         result.reason = poseError;
         return result;
     }
-    if (request.phase == ConstructionPhase::Complete && request.item == 0) {
+    if (requireItem && request.phase == ConstructionPhase::Complete &&
+        request.item == 0) {
         result.failure = PlacementFailure::MissingItem;
         result.reason = placementFailureText(result.failure);
         return result;
@@ -1043,6 +1060,18 @@ PlacementResult previewPlacement(const PlacedItemStore& store,
     result.failure = PlacementFailure::None;
     result.reason = placementFailureText(PlacementFailure::None);
     return result;
+}
+
+PlacementResult previewPlacement(const PlacedItemStore& store,
+                                 const PlacementTerrain& terrain,
+                                 const PlacementRequest& request) {
+    return validatePlacement(store, terrain, request, true);
+}
+
+PlacementResult previewNewPlacement(const PlacedItemStore& store,
+                                    const PlacementTerrain& terrain,
+                                    const PlacementRequest& request) {
+    return validatePlacement(store, terrain, request, false);
 }
 
 PlacementResult commitPlacement(PlacedItemStore& store,

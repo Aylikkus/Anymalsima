@@ -26,6 +26,8 @@
 #include "world/climate/world_climate.hpp"
 #include "world/flora/flora_simulation.hpp"
 #include "world/hydrology/surface_ice.hpp"
+#include "world/placeables/item_presentation.hpp"
+#include "world/placeables/world_items.hpp"
 #include "world/voxels/tile_shape.hpp"
 #include "world/weather/weather_history.hpp"
 #include "world/weather/world_weather.hpp"
@@ -190,6 +192,7 @@ struct DevPanel::Impl {
     int jumpUnit = 0;  // 0 = game hours, 1 = game days
     double speed = 1.0;
     std::string feedback;
+    ImGuiTextFilter itemFilter;
 
     // Rectangle of the last built window, in ImGui/window pixels. Pointer
     // events over it belong to a pinned panel.
@@ -491,6 +494,10 @@ void DevPanel::build() {
         }
         if (ImGui::BeginTabItem("Build")) {
             buildBuild();
+            ImGui::EndTabItem();
+        }
+        if (ImGui::BeginTabItem("Items")) {
+            buildItems();
             ImGui::EndTabItem();
         }
         if (ImGui::BeginTabItem("Time & environment")) {
@@ -817,6 +824,98 @@ void DevPanel::buildBuild() {
             shapeDescription(preview.piece.shape).c_str());
         ImGui::Text("Status: %s", pieceStatus(preview.status).c_str());
     }
+}
+
+void DevPanel::buildItems() {
+    using Tool = GameplayState::EditTool;
+    auto& items = *owner.worldItems;
+    auto& selected = owner.buildItemKey;
+    if (selected.empty()) {
+        for (const auto& item : items.definitions.items()) {
+            if (item.valid && items.definitions.model(item.key)) {
+                selected = item.key;
+                break;
+            }
+        }
+    }
+
+    impl->itemFilter.Draw("Filter items");
+    if (ImGui::BeginChild("Item palette", {0, 220}, ImGuiChildFlags_Borders)) {
+        for (const auto& item : items.definitions.items()) {
+            const auto model = items.definitions.modelRef(item.key);
+            if (!model || !impl->itemFilter.PassFilter(item.key.c_str()))
+                continue;
+            ImGui::PushID(item.key.c_str());
+            constexpr float Size = 36.f;
+            // Resolve only rows in view. Leaving the tab pauses new requests.
+            if (ImGui::IsRectVisible({Size, Size})) {
+                const auto texture = owner.uiContext->renderer->itemIcon(
+                    item.key, item.icon, model);
+                if (bgfx::isValid(texture)) {
+                    ImGui::Image(ImTextureRef(ImTextureID(texture.idx)),
+                                 {Size, Size});
+                } else {
+                    const auto p = ImGui::GetCursorScreenPos();
+                    ImGui::GetWindowDrawList()->AddRect(
+                        p, {p.x + Size, p.y + Size},
+                        ImGui::GetColorU32(ImGuiCol_Border));
+                    ImGui::Dummy({Size, Size});
+                }
+            } else {
+                ImGui::Dummy({Size, Size});
+            }
+            ImGui::SameLine();
+            if (ImGui::Selectable(item.key.c_str(), selected == item.key, 0,
+                                  {0, Size}))
+                selected = item.key;
+            ImGui::PopID();
+        }
+    }
+    ImGui::EndChild();
+
+    const auto* definition = items.definitions.find(selected);
+    ImGui::BeginDisabled(!definition);
+    if (ImGui::Button("Arm placement")) owner.setTool(Tool::PlaceItem);
+    ImGui::SameLine();
+    if (ImGui::Button("Show in hand")) owner.debugHeldItem = selected;
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    if (ImGui::Button("Clear hand")) owner.debugHeldItem.clear();
+    if (ImGui::Button("Arm removal")) owner.setTool(Tool::RemoveItem);
+    ImGui::SameLine();
+    if (ImGui::Button("Disarm")) owner.setTool(Tool::None);
+
+    if (definition && definition->placeable) {
+        if (definition->placeable->mode ==
+            anym::items::PlacementMode::Snapped) {
+            int turns = (owner.itemTurnDegrees + 45) / 90 % 4;
+            if (ImGui::SliderInt("Quarter turns", &turns, 0, 3))
+                owner.itemTurnDegrees = turns * 90;
+        } else {
+            ImGui::SliderInt("Rotation", &owner.itemTurnDegrees, 0, 359, "%d°");
+        }
+    }
+    ImGui::Checkbox("Use blueprint for construction items",
+                    &owner.placeBlueprint);
+    if (owner.tool == Tool::PlaceItem) {
+        ImGui::TextWrapped("%s", owner.itemPreview
+                                     ? (owner.itemPreview->valid
+                                            ? "Ready to place"
+                                            : owner.itemPreview->reason.c_str())
+                                     : "Aim at a loaded surface");
+    } else if (owner.tool == Tool::RemoveItem) {
+        ImGui::TextUnformatted("Click a placed or loose item to remove it.");
+    }
+    if (!owner.lastBuildAction.empty())
+        ImGui::TextWrapped("%s", owner.lastBuildAction.c_str());
+
+    const auto& stats = owner.itemPresentation->stats();
+    ImGui::Text("Item draws %zu   Shadow draws %zu", stats.draws,
+                stats.shadowDraws);
+    ImGui::Text("GPU model meshes %zu   Mesh memory %.1f KiB", stats.models,
+                double(stats.meshBytes) / 1024);
+    ImGui::Text("Load and import %.2f ms   Item submission %.3f ms",
+                items.importMs, stats.submissionMs);
 }
 
 void DevPanel::buildTime() {

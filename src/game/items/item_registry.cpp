@@ -335,8 +335,13 @@ void ItemRegistry::resolveModels(render::ModelCache& cache,
 }
 
 const render::ModelAsset* ItemRegistry::model(std::string_view key) const {
-    const auto found = models_.find(std::string(key));
-    return found == models_.end() ? nullptr : found->second.get();
+    return modelRef(key).get();
+}
+
+std::shared_ptr<const render::ModelAsset> ItemRegistry::modelRef(
+    std::string_view key) const {
+    const auto found = models_.find(key);
+    return found == models_.end() ? nullptr : found->second;
 }
 
 void ItemRegistry::validateReferences() {

@@ -69,7 +69,8 @@ Bytes encode(const anym::placeables::PlacedItemSnapshot& snapshot) {
         out.write(record.pose.snapped.x);
         out.write(record.pose.snapped.y);
         out.write(record.pose.snapped.z);
-        out.write(record.pose.snapped.yaw);
+        out.write(uint8_t(record.pose.snapped.yaw |
+                          (record.pose.snapped.halfSteps << 2)));
         out.write(record.pose.free.position.x);
         out.write(record.pose.free.position.y);
         out.write(record.pose.free.position.z);
@@ -94,7 +95,9 @@ Bytes encode(const anym::placeables::PlacedItemSnapshot& snapshot) {
     return out.take();
 }
 
-anym::placeables::PlacedItemSnapshot decode(ByteView bytes) {
+anym::placeables::PlacedItemSnapshot decode(ByteView bytes, uint16_t version) {
+    if (version != 1 && version != Version)
+        throw SerializationError("unsupported PLAC version");
     BinaryReader in(bytes);
     anym::placeables::PlacedItemSnapshot snapshot;
     snapshot.next_placed_id = in.read<uint64_t>();
@@ -114,7 +117,11 @@ anym::placeables::PlacedItemSnapshot decode(ByteView bytes) {
         record.pose.snapped.x = in.read<int64_t>();
         record.pose.snapped.y = in.read<int64_t>();
         record.pose.snapped.z = in.read<int64_t>();
-        record.pose.snapped.yaw = in.read<uint8_t>();
+        const auto orientation = in.read<uint8_t>();
+        if (orientation > (version == 1 ? 3 : 15))
+            throw SerializationError("invalid PLAC snapped orientation");
+        record.pose.snapped.yaw = orientation & 3;
+        record.pose.snapped.halfSteps = orientation >> 2;
         record.pose.free.position.x = in.read<double>();
         record.pose.free.position.y = in.read<double>();
         record.pose.free.position.z = in.read<double>();

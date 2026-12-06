@@ -10,7 +10,7 @@
 //              stable ids, locations, owners, holders and reservations,
 //              inventory records with their ordered stack ids, the single
 //              cargo slot per holder, and anatomy equipment slots.
-//   "PLAC" v1: next placed id and revision, canonical snapped/free placed
+//   "PLAC" v2: next placed id and revision, canonical snapped/free placed
 //              records, construction sites and support/composite references.
 //   "DROP" v1: next drop/operation ids and revision, free drop poses,
 //              in-flight or settled state, motion and the operation that

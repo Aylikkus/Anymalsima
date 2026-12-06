@@ -49,6 +49,7 @@ class DevPanel final : public IDevPanel {
     void buildPerformance();
     void buildInspect();
     void buildBuild();
+    void buildItems();
     void buildTime();
     void buildWorldTools();
 

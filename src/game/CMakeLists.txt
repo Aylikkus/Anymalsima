@@ -96,6 +96,8 @@ add_library(game
     world/save/items_codec.cpp
     world/save/placeables_codec.cpp
     world/save/loose_drops_codec.cpp
+    world/placeables/item_presentation.cpp
+    world/placeables/world_items.cpp
     world/placeables/placed_item_store.cpp
     world/placeables/full_cell_overlay.cpp
     world/placeables/loose_drops.cpp

@@ -250,6 +250,7 @@ void LightShadows::render(RenderTarget& target, const Casters& casters,
 
             Face face;
             face.light = slot->image;
+            face.source = slot->id;
             face.radius = slot->radius;
             face.view = view;
             face.frustum = Frustum::fromViewProj(vp);

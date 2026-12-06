@@ -16,6 +16,10 @@
 #include "world/generation/ice_grave.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
+#include "world/placeables/chunk_placement_terrain.hpp"
+#include "world/placeables/construction.hpp"
+#include "world/placeables/item_presentation.hpp"
+#include "world/placeables/world_items.hpp"
 #include "world/save/falling_codec.hpp"
 #include "world/sky/day_night.hpp"
 #include "world/weather/polar_snow.hpp"
@@ -601,6 +605,16 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         return true;
     });
     blockLight->watch(*editor);
+    worldItems = std::make_unique<anym::placeables::WorldItems>(
+        this->slot, this->world->wrap());
+    itemPresentation = std::make_unique<anym::placeables::ItemPresentation>(
+        *context.renderer, *chunkManager, *blockLight, *skyMap);
+    worldItems->publish(*chunkManager, *lightSources, lightRenderer->shadows());
+    itemTerrainEdit =
+        editor->blockChanged.connect([this](const BlockChange& change) {
+            const auto& p = change.pos;
+            itemTerrainChanges.push_back({p.x, p.y, p.z});
+        });
     thermalTracker = std::make_unique<ThermalSourceTracker>(
         *chunkManager, context.assets->getStorage<Block>(), *thermalSources);
     thermalTracker->watch(*editor);
@@ -2252,6 +2266,9 @@ GameplayState::~GameplayState() {
     // The editor is destroyed before the heightmap.
     skyMap->unwatch();
     editor->blockChanged.disconnect(snowEditConnection);
+    editor->blockChanged.disconnect(itemTerrainEdit);
+    // Disconnect probe caches while chunk signals and light samplers live.
+    itemPresentation.reset();
     try {
         // Capture pending edits while their chunks are still loaded.
         treeSim->finishClears();
@@ -2264,6 +2281,7 @@ GameplayState::~GameplayState() {
         regionStore->flush();
         saveTerrainEdits(true);
         saveLightSources(true);
+        worldItems->save(slot);
         saveThermalSources(true);
         saveSky(true);
         writeMeta();
@@ -2471,6 +2489,7 @@ void GameplayState::updateAutosave(float dt) {
             saveStructures(true);
             saveTerrainEdits(false);
             saveLightSources(false);
+            worldItems->save(slot);
             saveThermalSources(false);
             saveSky(false);
             writeMeta();
@@ -2486,6 +2505,7 @@ void GameplayState::updateAutosave(float dt) {
         saveStructures(true);
         saveTerrainEdits(false);
         saveLightSources(false);
+        worldItems->save(slot);
         saveThermalSources(false);
         saveSky(false);
         writeMeta();
@@ -2692,6 +2712,7 @@ void GameplayState::toggleWalk() {
         if (!probe) {
             return;
         }
+        probe->setPlacedItems(&worldItems->placed);
         orbitDistance = camera.distance;
         camera.distance = 0;
         camera.nearPlane = .08f;
@@ -2734,12 +2755,10 @@ void GameplayState::checkIceLoad() {
         lastBuildAction = "Ice broke under the probe";
 }
 
-std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
-                                                      bool liquids) {
+std::optional<Vec3d> GameplayState::pointerRay(int mouseX, int mouseY) const {
     // Same view and 60 degree vertical field of view as render().
     const Vec2 viewport = uiContext->getWindowSize();
     if (viewport.x <= 0 || viewport.y <= 0) return std::nullopt;
-    const auto eye = camera.eyeD();
     const auto view = camera.direction();
     const bx::Vec3 forward{view.x, view.y, view.z};
     const bx::Vec3 right = bx::normalize(bx::cross(bx::Vec3{0, 1, 0}, forward));
@@ -2751,8 +2770,16 @@ std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
     const bx::Vec3 dir = bx::normalize(
         bx::add(forward, bx::add(bx::mul(right, ndcX * aspect * tanHalf),
                                  bx::mul(up, ndcY * tanHalf))));
-    return castTileRay(*chunkManager, eye.x, eye.y, eye.z, dir.x, dir.y, dir.z,
-                       camera.distance + 64.f, liquids);
+    return Vec3d{dir.x, dir.y, dir.z};
+}
+
+std::optional<TileRaycastHit> GameplayState::pickTile(int mouseX, int mouseY,
+                                                      bool liquids) {
+    const auto dir = pointerRay(mouseX, mouseY);
+    if (!dir) return std::nullopt;
+    const auto eye = camera.eyeD();
+    return castTileRay(*chunkManager, eye.x, eye.y, eye.z, dir->x, dir->y,
+                       dir->z, camera.distance + 64.f, liquids);
 }
 
 std::optional<GameplayState::PiecePlacement> GameplayState::placementAt(
@@ -2838,7 +2865,110 @@ void GameplayState::renderPlacementPreview(RenderTarget& target,
         DrawLayer::GAME_GLOW);
 }
 
+std::string_view GameplayState::heldItemKey() const {
+#ifdef ANYM_DEV_BUILD
+    if (!debugHeldItem.empty()) return debugHeldItem;
+#endif
+    constexpr anym::items::ActorId PlayerActor = 1;
+    const auto& items = worldItems->instances;
+    auto item = items.cargoItem(PlayerActor);
+    if (!item) item = items.equipmentItem(PlayerActor, "hand_right");
+    if (const auto* record = items.find(item)) return record->definition;
+    return {};
+}
+
+#ifdef ANYM_DEV_BUILD
+std::optional<anym::placeables::WorldRayHit> GameplayState::pickItemSurface(
+    int x, int y) {
+    const auto ray = pointerRay(x, y);
+    if (!ray) return std::nullopt;
+    const bool removing = tool == EditTool::RemoveItem;
+    return anym::placeables::castWorldRay(
+        *chunkManager, &worldItems->placed, camera.eyeD(), *ray,
+        camera.distance + 64.f, false, removing,
+        removing ? &worldItems->drops : nullptr);
+}
+
+std::optional<anym::placeables::PlacementResult> GameplayState::itemPlacementAt(
+    int x, int y) {
+    using namespace anym::placeables;
+    const auto* item = worldItems->definitions.find(buildItemKey);
+    if (!item || !item->valid) return std::nullopt;
+    const auto hit = pickItemSurface(x, y);
+    if (!hit) return std::nullopt;
+    const auto pose =
+        alignToSurface(*item, hit->surface, bx::toRad(float(itemTurnDegrees)));
+    if (!pose) return std::nullopt;
+    PlacementRequest request;
+    request.definition = buildItemKey;
+    request.pose = *pose;
+    if (placeBlueprint && requiresConstruction(*item))
+        request.phase = ConstructionPhase::Blueprint;
+    return previewNewPlacement(worldItems->placed,
+                               ChunkPlacementTerrain(*chunkManager), request);
+}
+
+void GameplayState::useItemTool(int x, int y) {
+    using namespace anym::placeables;
+    ChunkPlacementTerrain terrain(*chunkManager);
+    auto& placed = worldItems->placed;
+    auto& items = worldItems->instances;
+    if (tool == EditTool::RemoveItem) {
+        const auto hit = pickItemSurface(x, y);
+        if (hit && hit->drop) {
+            if (worldItems->support.removeDrop(hit->drop))
+                lastBuildAction = "Loose item removed";
+            return;
+        }
+        if (!hit || !hit->item) {
+            lastBuildAction = "Aim at a placed or loose item";
+            return;
+        }
+        const auto* record = placed.find(hit->item->id);
+        if (!record) return;
+        const auto item = record->item;
+        const auto removed =
+            worldItems->support.removePlaced(record->id, terrain);
+        if (removed.retired.empty()) {
+            lastBuildAction = "Item could not be removed";
+            return;
+        }
+        if (item) items.removeItem(item);
+        lastBuildAction = "Item removed";
+    } else {
+        const auto preview = itemPlacementAt(x, y);
+        if (!preview || !*preview) {
+            lastBuildAction =
+                preview ? preview->reason : "Aim at a loaded surface";
+            return;
+        }
+        const auto& definition = *worldItems->definitions.find(buildItemKey);
+        if (placeBlueprint && requiresConstruction(definition)) {
+            const auto result =
+                createBlueprint(placed, terrain, {buildItemKey, preview->pose});
+            lastBuildAction = result ? "Blueprint placed" : result.reason;
+        } else {
+            // The developer palette supplies an already completed instance.
+            const auto item =
+                items.createItem(buildItemKey, 1, {}, 0, &lastBuildAction);
+            if (!item) return;
+            const auto result = placeInstance(
+                placed, terrain, {buildItemKey, item, preview->pose});
+            if (!result) items.removeItem(item);
+            lastBuildAction = result ? "Item placed" : result.reason;
+        }
+    }
+    worldItems->publish(*chunkManager, *lightSources, lightRenderer->shadows());
+}
+#endif
+
 void GameplayState::useTool(int mouseX, int mouseY) {
+#ifdef ANYM_DEV_BUILD
+    if (tool == EditTool::PlaceItem || tool == EditTool::RemoveItem) {
+        useItemTool(mouseX, mouseY);
+        return;
+    }
+#endif
     auto hit = pickTile(mouseX, mouseY);
     if (!hit) {
         lastBuildAction = "No loaded piece in reach";
@@ -3152,6 +3282,32 @@ void GameplayState::update(Game& game, float dt) {
             cursor ? pickTile(cursor->x, cursor->y, tool == EditTool::None)
                    : std::nullopt;
     }
+    {
+        using namespace anym::placeables;
+        ChunkPlacementTerrain terrain(*chunkManager);
+        if (!itemTerrainChanges.empty()) {
+            worldItems->support.terrainChanged(itemTerrainChanges, terrain);
+            itemTerrainChanges.clear();
+        }
+        if (!worldItems->drops.records().empty())
+            SupportLoss::settleDrops(worldItems->drops, worldItems->placed,
+                                     terrain);
+        worldItems->publish(*chunkManager, *lightSources,
+                            lightRenderer->shadows());
+        const auto key = heldItemKey();
+        if (const auto* definition = worldItems->definitions.find(key)) {
+            const auto held = heldItemPose(camera, *definition);
+            worldItems->trackHeldLight(*lightSources, key, held.pose,
+                                       held.scale);
+        } else {
+            worldItems->trackHeldLight(*lightSources, {}, {}, {1, 1, 1});
+        }
+    }
+#ifdef ANYM_DEV_BUILD
+    itemPreview = tool == EditTool::PlaceItem && cursor
+                      ? itemPlacementAt(cursor->x, cursor->y)
+                      : std::nullopt;
+#endif
     placementPreview = tool == EditTool::Place && inspectTarget
                            ? placementAt(*inspectTarget)
                            : std::nullopt;
@@ -3232,6 +3388,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         shadowLodVersion = terrainLod->drawnVersion();
         lightRenderer->shadows().lodChanged();
     }
+    worldItems->refreshAnimatedShadows(lightRenderer->shadows(), now);
+    itemPresentation->begin(now, worldEye, water, *lightRenderer);
     renderShadowCasters(target, now);
     const auto eye = camera.eyeD();
     worldEye.setVec4(surfaceEye(eye, displayedCamera.viewDistance));
@@ -3247,6 +3405,37 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     Frustum frustum = Frustum::fromViewProj(vp);
 
     const WorldWrap wrap = world->wrap();
+
+    {
+        ANYM_PROFILE_ZONE_NAMED("Gameplay/Item draw");
+        using namespace anym::placeables;
+        const auto draw = [&](std::string_view key, const FreePose& pose,
+                              float ghost = 0) {
+            const auto* definition = worldItems->definitions.find(key);
+            if (auto model = worldItems->definitions.modelRef(key))
+                itemPresentation->draw(
+                    target, displayedCamera, frustum, viewport.y, model, pose,
+                    ghost, {1, 1, 1}, definition->model->light_probes);
+        };
+        for (const auto* record : worldItems->placed.records())
+            draw(record->definition, resolvedPose(record->pose),
+                 record->active() ? 0.f : 2.f);
+        for (const auto* drop : worldItems->drops.records())
+            draw(drop->definition, drop->pose);
+        if (const auto* definition =
+                worldItems->definitions.find(heldItemKey())) {
+            const auto held = heldItemPose(camera, *definition);
+            if (auto model = worldItems->definitions.modelRef(definition->key))
+                itemPresentation->draw(
+                    target, displayedCamera, frustum, viewport.y, model,
+                    held.pose, 0, held.scale, definition->model->light_probes);
+        }
+#ifdef ANYM_DEV_BUILD
+        if (itemPreview)
+            draw(buildItemKey, resolvedPose(itemPreview->pose),
+                 itemPreview->valid ? 1.f : -1.f);
+#endif
+    }
 
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk draw");
@@ -3362,6 +3551,21 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
                     false, LightShadowMath::translation(lx, ly, lz), face.view);
             });
             terrainLod->submitShadowCasters(t, face, *chunkManager);
+            using namespace anym::placeables;
+            if (worldItems->placed.records().empty()) return;
+            const Vec3d centre{l[0], l[1], l[2]};
+            const double range = face.radius + 16.0;
+            const Vec3d radius{range, range, range};
+            for (auto id :
+                 worldItems->placed.query({centre - radius, centre + radius})) {
+                const auto* record = worldItems->placed.find(id);
+                if (!record->active() || worldItems->emitter(id) == face.source)
+                    continue;
+                if (auto model =
+                        worldItems->definitions.modelRef(record->definition))
+                    itemPresentation->shadow(t, face, model,
+                                             resolvedPose(record->pose));
+            }
         },
         now);
 }

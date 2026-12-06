@@ -10,11 +10,12 @@
 // encodes the snapshot itself.
 namespace placeables_codec {
 
-inline constexpr uint16_t Version = 1;
+inline constexpr uint16_t Version = 2;
 inline constexpr std::string_view Tag = "PLAC";
 
 Bytes encode(const anym::placeables::PlacedItemSnapshot& snapshot);
 // Throws SerializationError on malformed or unsupported data.
-anym::placeables::PlacedItemSnapshot decode(ByteView bytes);
+anym::placeables::PlacedItemSnapshot decode(ByteView bytes,
+                                            uint16_t version = Version);
 
 }  // namespace placeables_codec

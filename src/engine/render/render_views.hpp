@@ -20,6 +20,7 @@ inline constexpr bgfx::ViewId Dev = 6;
 inline constexpr bgfx::ViewId ItemIcon = 7;
 inline constexpr bgfx::ViewId ItemIconReadback = 8;
 // Shadow caster passes (one cube face each) use ids from here on.
+inline constexpr bgfx::ViewId Translucent = 9;
 inline constexpr bgfx::ViewId ShadowBase = 16;
 // Shadow views reserved every frame (LightShadows budgets stay below).
 inline constexpr uint16_t MaxShadowViews = 16;
@@ -36,9 +37,11 @@ inline void applyOrder(uint16_t shadowViews) {
     uint16_t n = 0;
     for (uint16_t i = 0; i < shadowViews; ++i)
         order[n++] = bgfx::ViewId(ShadowBase + i);
-    for (bgfx::ViewId id : {Sky, World, DistantWeather, Weather, Glow, Ui, Dev})
+    for (bgfx::ViewId id :
+         {Sky, World, Translucent, DistantWeather, Weather, Glow, Ui, Dev})
         order[n++] = id;
-    for (bgfx::ViewId id = Dev + 1; id < ShadowBase; ++id) order[n++] = id;
+    for (bgfx::ViewId id = Dev + 1; id < ShadowBase; ++id)
+        if (id != Translucent) order[n++] = id;
     bgfx::setViewOrder(0, n, order);
 }
 }  // namespace RenderViews

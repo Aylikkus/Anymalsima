@@ -128,6 +128,7 @@ struct ItemModelReference {
     std::string path;
     std::string skeleton;
     std::string animation_set;
+    std::vector<Vec3d> light_probes;
 };
 
 struct HandTransform {
@@ -385,9 +386,7 @@ inline std::vector<std::string> tags(
     return result;
 }
 
-inline Vec3d vec3(const Json& parent, std::string_view key) {
-    if (!parent.contains(key)) fail(key, "missing");
-    const auto& value = parent.at(std::string(key));
+inline Vec3d vector3Value(const Json& value, std::string_view key) {
     if (!value.is_array() || value.size() != 3)
         fail(key, "expected three numbers");
     std::array<double, 3> out{};
@@ -397,6 +396,11 @@ inline Vec3d vec3(const Json& parent, std::string_view key) {
         if (!std::isfinite(out[i])) fail(key, "values must be finite");
     }
     return {out[0], out[1], out[2]};
+}
+
+inline Vec3d vec3(const Json& parent, std::string_view key) {
+    if (!parent.contains(key)) fail(key, "missing");
+    return vector3Value(parent.at(std::string(key)), key);
 }
 
 inline LocalBounds bounds(const Json& parent, std::string_view key,
@@ -762,7 +766,8 @@ inline PlaceableDefinition placeable(const Json& item) {
 
 inline ItemModelReference model(const Json& item) {
     const Json& value = object(item, "model");
-    known(value, "model", {"path", "skeleton", "animation_set"});
+    known(value, "model",
+          {"path", "skeleton", "animation_set", "light_probes"});
     ItemModelReference result;
     result.path = string(value, "path");
     validateAssetPath(result.path, "model.path");
@@ -776,6 +781,19 @@ inline ItemModelReference model(const Json& item) {
     result.animation_set = optionalString(value, "animation_set");
     if (!result.animation_set.empty() && !validToken(result.animation_set))
         fail("model.animation_set", "expected a token");
+    if (value.contains("light_probes")) {
+        constexpr std::string_view field = "model.light_probes";
+        const auto& probes = value.at("light_probes");
+        if (!probes.is_array() || probes.empty() || probes.size() > 8)
+            fail(field, "expected one to eight local positions");
+        for (const auto& probe : probes) {
+            const auto position = vector3Value(probe, field);
+            if (std::max({std::abs(position.x), std::abs(position.y),
+                          std::abs(position.z)}) > 32)
+                fail(field, "positions must be within 32 metres of the origin");
+            result.light_probes.push_back(position);
+        }
+    }
     return result;
 }
 

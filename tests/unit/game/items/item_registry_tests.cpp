@@ -1193,3 +1193,28 @@ TEST(item_registry_shipped_manifest_has_item_content) {
         CHECK(std::find(definitions.begin(), definitions.end(), path) ==
               definitions.end());
 }
+
+TEST(item_model_light_probes_validate_local_positions) {
+    Json definition = {{"model", {{"path", "models/test.glb"}}}};
+    CHECK(item_json::model(definition).light_probes.empty());
+    definition["model"]["light_probes"] = {{0, 0.5, 0}, {-1, 1, 1}};
+    const auto model = item_json::model(definition);
+    CHECK(model.light_probes.size() == 2);
+    CHECK(model.light_probes[1] == Vec3d(-1, 1, 1));
+
+    const auto rejects = [&](Json probes) {
+        definition["model"]["light_probes"] = std::move(probes);
+        try {
+            item_json::model(definition);
+        } catch (const std::exception&) {
+            return true;
+        }
+        return false;
+    };
+    CHECK(rejects(Json::array()));
+    CHECK(rejects({{1, 0}}));
+    CHECK(rejects({{33, 0, 0}}));
+    Json excessive = Json::array();
+    for (int i = 0; i < 9; ++i) excessive.push_back({0, 0, 0});
+    CHECK(rejects(excessive));
+}

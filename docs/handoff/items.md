@@ -197,7 +197,9 @@ ECS identity.
 ### 3.2 Pose and bounds
 
 Use metres/tiles, Y up, canonical stored X/Z, and double-precision world pose.
-Store a snapped pose as an integer anchor plus yaw index 0–3. Store a free pose
+Store a snapped pose as an integer anchor, optional half-tile offsets in X
+and Z, and yaw index 0–3. The PLAC v2 section stores these offsets. PLAC v1
+records retain their original integer positions. Store a free pose
 as double position plus normalized quaternion and its placement mode. Reject
 non-finite values and invalid scales during loading and placement.
 
@@ -945,7 +947,7 @@ and monotonic revisions. Records that cross chunk, region, X or Z seams are
 indexed under every covered canonical bucket and queried through the nearest
 wrapped image, so one placed ID is found once per query and one record appears
 once per residency set. Unknown saved definition keys remain preserved but
-unindexed and inert. `world/save/placeables_codec.*` writes the `PLAC` v1
+unindexed and inert. `world/save/placeables_codec.*` writes the `PLAC` v2
 section of `items.dat`; `items_codec` and `save_catalog::writeItems` publish
 `ITEM` and `PLAC` in one atomic file. Headless CTest covers chunk/region/X/Z
 seams, a rotated free object spanning more than eight chunks, construction
@@ -1168,6 +1170,69 @@ profiles, partial-item non-obstruction, and liquid rejection.
  emitters, shadow invalidation, and skinned attachment. Record draw calls, mesh
  memory, import time, and frame cost. Without a display, mark visuals unverified
  and provide reproduction steps.
+
+#### Testing item placement in gameplay
+
+Build with `DEV_BUILD=ON`. Enter a world, open the developer panel with **F3**,
+and choose **Items**. Pick an item from the icon palette and click **Arm
+placement**. Press **F4** to pin the panel, or close it with **F3**, then aim
+at the world and left-click. The model preview is green for an accepted pose
+and red for a rejected one. The panel shows the validator's rejection reason.
+Snapped items rotate in quarter turns and center on the selected floor tile.
+Full-cell objects use their authored voxel alignment. Free items use a degree slider and can
+attach to a picked collider surface, wall, or ceiling as their definition
+allows.
+
+- Place `core:table` on a flat voxel floor, then place `core:book` on its
+  tabletop. The developer palette supplies completed objects by default.
+  Enable **Use blueprint for construction items** to test the normal
+  construction admission path and its blue model.
+- Put `core:wall_lamp` against a vertical voxel face. Try the same lamp on
+  the ground to see its wall-support rejection. At night, use **Show in hand**
+  and move to see its light follow the debug attachment. **Clear hand**
+  removes that preview emitter.
+- Use **Arm removal** and click a placed item, blueprint, or fallen item.
+  Reload the world to check that remaining objects, construction sites, and
+  loose drops retain their records in `items.dat`.
+- The Items tab reports item draws, shadow draws, GPU mesh memory, model load
+  and import time, and CPU submission time.
+
+The shipped table and campfire models place their bounds bottoms at local
+Y = 0 so their snapped anchors can align with a flat voxel floor. New snapped
+floor models should use that same origin convention. Items with authored
+`model.light_probes` accept one to eight local XYZ positions within 32 metres
+of the origin. One probe supplies uniform lighting and multiple authored
+probes blend by inverse squared distance. Without authored positions, meshes
+up to one metre sample above their top centre. Larger meshes interpolate eight
+bounds-corner probes. Probe voxel samples wrap in X and Z and are invalidated
+by chunk readiness, light revisions, and eviction.
+
+The world and shadow passes use the same projected-error LOD selection. Models
+at 64 projected pixels and above keep the authored LOD so thin parts remain
+visible up close. Models below 0.75 projected pixels are culled. World draws
+use eye-relative transforms, including held items at the `hand_right`
+socket with the definition's `hand_transform`. The debug actor provides a
+static socket until a protagonist rig is available. Animated item instances
+of the same model share the first clip's looping presentation pose. Completed
+placed items cast far-light shadows. Changes to their pose or residency dirty
+the affected atlas faces. The voxel near field uses terrain and authored full
+cells for opacity.
+
+Run the opt-in `item_world_smoke` target with a display and Vulkan. It places
+objects near both world seams, moves and removes emitters, checks shadow
+invalidation and save/reload, and renders an animated mesh and placement ghost.
+It writes a TGA and reports draw, memory, import and frame timings.
+
+```bash
+cmake --build build --target item_world_smoke --parallel 8
+build/tests/item_world_smoke /tmp/anym-item-smoke
+```
+
+The 960×540 Debug Vulkan smoke on an RX 6600 recorded 16 peak item draws,
+14 peak shadow draws, and 168 KiB of GPU mesh buffers across four models.
+Load and import took 1.36 s and peak item submission took 68 ms, including
+GPU uploads. Warm frames averaged 0.77 ms of CPU time and 0.04 ms of GPU time
+for this small scene. Headless tests were running alongside the capture.
 
 ### Step 16: interaction sessions and declarative local UI
 

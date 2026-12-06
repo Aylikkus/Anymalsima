@@ -24,37 +24,25 @@ Vec3d normalizedOr(const Vec3d& value, const Vec3d& fallback) {
     return value * (1.0 / size);
 }
 
-Rotation recordRotation(const PlacedItemRecord& record) {
-    if (record.pose.mode == items::PlacementMode::Snapped)
-        return yawRotation(record.pose.snapped.yaw);
-    return record.pose.free.rotation;
-}
-
-Vec3d recordOrigin(const PlacedItemRecord& record) {
-    if (record.pose.mode == items::PlacementMode::Snapped)
-        return {double(record.pose.snapped.x), double(record.pose.snapped.y),
-                double(record.pose.snapped.z)};
-    return record.pose.free.position;
-}
-
 Vec3d inverseRotate(const Rotation& rotation, const Vec3d& point) {
     const Rotation inverse{-rotation.x, -rotation.y, -rotation.z, rotation.w};
     return rotatePoint(inverse, point);
 }
 
-Vec3d wrappedShift(const PlacedItemStore& store, const WorldAabb& bounds,
+Vec3d wrappedShift(WorldWrap wrap, const WorldAabb& bounds,
                    const Vec3d& reference) {
-    const WorldWrap wrap = store.worldWrap();
-    const Vec3d center = bounds.center();
-    const double shiftX =
-        wrap.tiles > 0
-            ? reference.x + wrap.deltaX(center.x, reference.x) - center.x
-            : 0.0;
-    const double shiftZ =
-        wrap.depth > 0
-            ? reference.z + wrap.deltaZ(center.z, reference.z) - center.z
-            : 0.0;
-    return {shiftX, 0.0, shiftZ};
+    const auto center = bounds.center();
+    return {wrap.imageX(center.x, reference.x) - center.x, 0,
+            wrap.imageZ(center.z, reference.z) - center.z};
+}
+
+WorldAabb rayBounds(const Vec3d& origin, const Vec3d& ray, double distance) {
+    const Vec3d end = origin + ray * distance;
+    constexpr double pad = 1e-6;
+    return {{std::min(origin.x, end.x) - pad, std::min(origin.y, end.y) - pad,
+             std::min(origin.z, end.z) - pad},
+            {std::max(origin.x, end.x) + pad, std::max(origin.y, end.y) + pad,
+             std::max(origin.z, end.z) + pad}};
 }
 
 items::SupportRole tileRole(const Vec3& normal) {
@@ -66,9 +54,7 @@ items::SupportRole tileRole(const Vec3& normal) {
 PlacementSurface surfaceForTile(const TileRaycastHit& hit) {
     PlacementSurface surface;
     surface.kind = PlacementSurface::Kind::TerrainTile;
-    surface.tile_x = hit.tx;
-    surface.tile_y = hit.ty;
-    surface.tile_z = hit.tz;
+    surface.terrain_tile = WorldCell{hit.tx, hit.ty, hit.tz};
     surface.point = Vec3d(hit.position);
     surface.normal = Vec3d(hit.normal);
     surface.role = tileRole(hit.normal);
@@ -98,32 +84,28 @@ bool closer(const PlacedRayHit& candidate, const PlacedRayHit* current) {
 std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
                                               const Vec3d& origin,
                                               const Vec3d& direction,
-                                              double maxDistance) {
+                                              double maxDistance,
+                                              bool includeBlueprints) {
     if (!(maxDistance > 0.0) || !finite(origin) || !finite(direction))
         return std::nullopt;
     const Vec3d ray = normalizedOr(direction, {});
     if (!(dot(ray, ray) > 0.5)) return std::nullopt;
 
-    const Vec3d end = origin + ray * maxDistance;
-    const double pad = 1e-6;
-    const WorldAabb area{
-        {std::min(origin.x, end.x) - pad, std::min(origin.y, end.y) - pad,
-         std::min(origin.z, end.z) - pad},
-        {std::max(origin.x, end.x) + pad, std::max(origin.y, end.y) + pad,
-         std::max(origin.z, end.z) + pad}};
+    const auto area = rayBounds(origin, ray, maxDistance);
 
     std::optional<PlacedRayHit> best;
     for (PlacedItemId id : store.query(area)) {
         const PlacedItemRecord* record = store.find(id);
-        if (!record || !record->active()) continue;
+        if (!record || (!record->active() && !includeBlueprints)) continue;
         const items::PlaceableDefinition* definition = store.placeable(*record);
         if (!definition || definition->collision.empty()) continue;
         const std::optional<WorldAabb> bounds = store.worldBounds(id);
         if (!bounds) continue;
 
-        const Vec3d shift = wrappedShift(store, *bounds, origin);
-        const Vec3d itemOrigin = recordOrigin(*record) + shift;
-        const Rotation rotation = recordRotation(*record);
+        const auto pose = resolvedPose(record->pose);
+        const Vec3d shift = wrappedShift(store.worldWrap(), *bounds, origin);
+        const Vec3d itemOrigin = pose.position + shift;
+        const Rotation rotation = pose.rotation;
         const Vec3d localOrigin = inverseRotate(rotation, origin - itemOrigin);
         const Vec3d localDirection = inverseRotate(rotation, ray);
         const double localDistance = maxDistance;
@@ -149,11 +131,36 @@ std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
     return best;
 }
 
-std::optional<WorldRayHit> castWorldRay(ChunkManager& chunks,
-                                        const PlacedItemStore* store,
-                                        const Vec3d& origin,
-                                        const Vec3d& direction,
-                                        double maxDistance, bool hitLiquids) {
+// Loose drops are reachable removal targets, but never placement supports.
+static void pickLooseDrop(WorldRayHit& result, const LooseDropStore& drops,
+                          const Vec3d& origin, const Vec3d& ray) {
+    for (const auto id : drops.query(rayBounds(origin, ray, result.distance))) {
+        const auto* drop = drops.find(id);
+        const auto* definition = drops.placeable(*drop);
+        const auto bounds = drops.worldBounds(*drop);
+        if (!definition || !bounds) continue;
+
+        const auto& pose = drop->pose;
+        const auto shift = wrappedShift(drops.worldWrap(), *bounds, origin);
+        const auto localOrigin =
+            inverseRotate(pose.rotation, origin - pose.position - shift);
+        const auto localRay = inverseRotate(pose.rotation, ray);
+        for (const auto& part : definition->collision) {
+            const auto hit = raycastCollisionPart(part, localOrigin, localRay,
+                                                  result.distance);
+            if (!hit || hit->distance >= result.distance) continue;
+            result = {};
+            result.kind = WorldRayHit::Kind::LooseDrop;
+            result.drop = id;
+            result.distance = hit->distance;
+        }
+    }
+}
+
+std::optional<WorldRayHit> castWorldRay(
+    ChunkManager& chunks, const PlacedItemStore* store, const Vec3d& origin,
+    const Vec3d& direction, double maxDistance, bool hitLiquids,
+    bool includeBlueprints, const LooseDropStore* drops) {
     if (!(maxDistance > 0.0) || !finite(origin) || !finite(direction))
         return std::nullopt;
     const Vec3d ray = normalizedOr(direction, {});
@@ -163,24 +170,25 @@ std::optional<WorldRayHit> castWorldRay(ChunkManager& chunks,
         castTileRay(chunks, origin.x, origin.y, origin.z, float(ray.x),
                     float(ray.y), float(ray.z), float(maxDistance), hitLiquids);
     const std::optional<PlacedRayHit> item =
-        store ? castPlacedItemRay(*store, origin, ray, maxDistance)
+        store ? castPlacedItemRay(*store, origin, ray, maxDistance,
+                                  includeBlueprints)
               : std::nullopt;
 
     WorldRayHit result;
+    result.distance = maxDistance;
     if (tile && (!item || item->distance >= double(tile->distance) - 1e-6)) {
         result.kind = WorldRayHit::Kind::Tile;
         result.distance = double(tile->distance);
         result.tile = tile;
         result.surface = surfaceForTile(*tile);
-        return result;
-    }
-    if (item) {
+    } else if (item) {
         result.kind = WorldRayHit::Kind::PlacedItem;
         result.distance = item->distance;
         result.item = item;
         result.surface = surfaceForItem(*item);
-        return result;
     }
+    if (drops) pickLooseDrop(result, *drops, origin, ray);
+    if (result.tile || result.item || result.drop) return result;
     return std::nullopt;
 }
 

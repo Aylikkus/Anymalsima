@@ -69,12 +69,20 @@ void LightSourceRegistry::place(Id id, std::array<double, 3> position,
     const auto it = sources.find(id);
     if (it == sources.end()) return;
     auto& source = it->second;
+    if (source.position == position && source.direction == direction) return;
     const LightSource before = source;
     unlink(id, source);
     source.position = position;
     source.direction = direction;
     link(id, source);
-    if (source.owner == LightSource::Owner::Entity) {
+    // The CPU near field is seeded per tile. Sub-tile translation updates
+    // glare and far lights without restarting identical flood-fill jobs.
+    const auto cell = [](const std::array<double, 3>& p) {
+        return std::array{std::floor(p[0]), std::floor(p[1]), std::floor(p[2])};
+    };
+    if (source.owner == LightSource::Owner::Entity &&
+        (cell(before.position) != cell(position) ||
+         (source.emission.cone && before.direction != direction))) {
         entityChanged.emit(before);
         entityChanged.emit(source);
     }

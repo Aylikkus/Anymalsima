@@ -11,6 +11,7 @@
 #include "render/item_icon.hpp"
 #include "render/model_cache.hpp"
 #include "render/model_import.hpp"
+#include "render/model_presentation.hpp"
 #include "serialization/serializable_api.hpp"
 #include "test.hpp"
 
@@ -1043,4 +1044,55 @@ TEST(model_import_obj_static_and_axis_conversion) {
     require(bool(converted), converted.error);
     CHECK(near(converted.asset->render_bounds.center().y, 0.0));
     CHECK(near(converted.asset->render_bounds.center().z, -1.0));
+}
+
+TEST(model_presentation_selects_lod_by_projected_error) {
+    ModelAsset model;
+    model.lods.resize(3);
+    model.lods[1].error = .03f;
+    model.lods[2].error = .15f;
+    CHECK(!selectModelLod(model, .5));
+    CHECK(selectModelLod(model, 3) == 2);
+    CHECK(selectModelLod(model, 12) == 1);
+    CHECK(selectModelLod(model, 80) == 0);
+    model.lods[2].error = .001f;
+    CHECK(selectModelLod(model, 80) == 0);
+}
+
+TEST(model_presentation_skins_vertices_and_resolves_named_hand) {
+    using namespace anym::animation;
+    SkeletonDefinition definition;
+    definition.joints = {{"root", -1, {}},
+                         {"hand_right", 0, {{1, 0, 0}, {}, {2, 1, 1}}}};
+    auto skeleton = SkeletonAsset::build(definition);
+    CHECK(skeleton);
+    Pose pose(skeleton);
+    const auto rest = pose.modelTransforms();
+
+    AnimationClipDefinition animation;
+    animation.tracks.resize(2);
+    animation.tracks[1].translations = {{0, {1, 0, 0}}, {1, {1, 2, 0}}};
+    animation.tracks[1].scales = {{0, {2, 1, 1}}, {1, {4, 1, 1}}};
+    auto clip = AnimationClipAsset::build(skeleton, animation);
+    CHECK(clip);
+    CHECK(pose.sample(*clip, 1));
+    ModelVertex vertex;
+    vertex.position = {3, 0, 0};
+    vertex.joints[0] = 1;
+    vertex.weights[0] = 1;
+    const auto skinned = skinModelVertex(vertex, rest, pose.modelTransforms());
+    // Ozz uses approximate reciprocal square roots when decomposing poses.
+    CHECK(near(skinned.position.x, 5, .001));
+    CHECK(near(skinned.position.y, 2, .001));
+
+    const Transform local{{.5f, 0, 0}};
+    const Transform fallback{{0, 1, 0}};
+    const auto attachment =
+        modelAttachment(&pose, "hand_right", local, fallback);
+    CHECK(attachment && near(attachment->translation.x, 3, .001));
+    CHECK(near(attachment->translation.y, 2, .001));
+    CHECK(!modelAttachment(&pose, "missing", local, fallback));
+    const auto debug = modelAttachment(nullptr, "hand_right", local, fallback);
+    CHECK(debug && near(debug->translation.x, .5));
+    CHECK(near(debug->translation.y, 1));
 }

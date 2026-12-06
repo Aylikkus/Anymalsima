@@ -57,6 +57,14 @@ struct SnappedPose {
     // Quarter turns around +Y, 0-3.
     uint8_t yaw = 0;
 
+    // Bit 0 and bit 1 add half a tile to X and Z, respectively.
+    uint8_t halfSteps = 0;
+
+    Vec3d origin() const {
+        return {double(x) + ((halfSteps & 1) ? .5 : 0.), double(y),
+                double(z) + ((halfSteps & 2) ? .5 : 0.)};
+    }
+
     bool operator==(const SnappedPose&) const = default;
 };
 
@@ -230,6 +238,7 @@ struct Residency {
 };
 
 Rotation yawRotation(uint8_t yaw);
+FreePose resolvedPose(const Pose& pose);
 Rotation normalizedRotation(Rotation rotation);
 bool finiteRotation(const Rotation& rotation);
 bool normalizedRotationValid(const Rotation& rotation, double epsilon = 1e-4);

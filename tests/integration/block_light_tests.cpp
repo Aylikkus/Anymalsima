@@ -513,3 +513,29 @@ TEST(block_light_full_cell_item_blocks_and_relights) {
     f.relight();
     EQUAL(f.light(12, 8, 8), open, "light returns after the item is removed");
 }
+
+TEST(block_light_entity_crosses_wrapped_z_on_add_move_remove) {
+    LightFixture f;
+    f.world.width = f.world.height = 1;
+    f.world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    f.air({0, 0, 7});
+    f.air({0, 0, 0});
+    f.relight();
+    LightSource lampSource;
+    lampSource.owner = LightSource::Owner::Entity;
+    lampSource.position = {8.5, LightFixture::BASE_Y + 8.5, 127.5};
+    const auto id = f.registry.add(lampSource);
+    f.relight();
+    f.expect(8, 8, 127, 15);
+    f.expect(8, 8, 0, lamp(1));
+
+    f.registry.place(id, {8.5, LightFixture::BASE_Y + 8.5, 3.5}, {0, -1, 0});
+    f.relight();
+    f.expect(8, 8, 127, lamp(4));
+    f.expect(8, 8, 3, 15);
+
+    f.registry.remove(id);
+    f.relight();
+    f.expect(8, 8, 127, 0);
+    f.expect(8, 8, 3, 0);
+}

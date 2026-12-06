@@ -455,8 +455,8 @@ TEST(placeable_codec_rejects_malformed_data) {
     // Unsupported PLAC version and trailing payload.
     {
         SectionContainer container;
-        container.put("PLAC", 2, placeables_codec::encode(valid));
-        expectCodecRejected(container.encode(), "PLAC version 2");
+        container.put("PLAC", 3, placeables_codec::encode(valid));
+        expectCodecRejected(container.encode(), "PLAC version 3");
     }
     {
         Bytes payload = placeables_codec::encode(valid);
@@ -483,6 +483,14 @@ TEST(placeable_save_catalog_roundtrip) {
     Fixture fixture("catalog");
     const PlacedItemId id =
         fixture.place("test:seam", Pose::anchored(127, 100, 1));
+    SectionContainer legacy;
+    const auto old = fixture.placed.snapshot();
+    legacy.put("PLAC", 1, placeables_codec::encode(old));
+    CHECK(items_codec::decode(legacy.encode()).placed == old);
+
+    auto centered = Pose::anchored(127, 100, 1);
+    centered.snapped.halfSteps = 3;
+    CHECK(fixture.placed.updatePose(id, centered));
     save_catalog::writeItems(slot, fixture.items.snapshot(),
                              fixture.placed.snapshot());
     const items_codec::File loaded = save_catalog::readItems(slot);

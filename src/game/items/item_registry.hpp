@@ -71,6 +71,8 @@ class ItemRegistry {
     // Immutable imported model for a valid item, or null for inert/invalid
     // content. Owned by this registry and stable until the next reset/load.
     const render::ModelAsset* model(std::string_view key) const;
+    std::shared_ptr<const render::ModelAsset> modelRef(
+        std::string_view key) const;
 
     // Stable item keys present in an existing save. Unknown keys are compiled
     // as inert records with no capabilities, preserving them for a later
@@ -134,7 +136,9 @@ class ItemRegistry {
 
     scripting::ItemScriptRegistry scripts_;
     std::vector<ItemDefinition> items_;
-    std::map<std::string, std::shared_ptr<const render::ModelAsset>> models_;
+    std::map<std::string, std::shared_ptr<const render::ModelAsset>,
+             std::less<>>
+        models_;
     std::vector<RegistryDiagnostic> diagnostics_;
     std::map<std::string, std::size_t> index_;
     std::vector<const ActionDefinition*> actions_;

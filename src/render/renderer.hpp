@@ -47,6 +47,9 @@ class Renderer : public IRenderer {
     ResourceManager& getResources();
     AudioSystem& getAudioSystem();
     anym::render::ItemIconRenderer& itemIcons();
+    bgfx::TextureHandle itemIcon(
+        std::string_view key, std::string_view icon,
+        std::shared_ptr<const anym::render::ModelAsset> model) override;
     void rebuild(TextLayoutState& state) const;
     void rebuildIncrementally(TextLayoutState& state) const;
     Vec2 caretPosition(TextLayoutState& state, size_t index,

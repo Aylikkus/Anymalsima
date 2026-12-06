@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 
+#include "world/placeables/loose_drops.hpp"
 #include "world/placeables/placement.hpp"
 #include "world/voxels/tile_raycast.hpp"
 
@@ -31,12 +32,13 @@ struct PlacedRayHit {
 };
 
 struct WorldRayHit {
-    enum class Kind : uint8_t { Tile, PlacedItem };
+    enum class Kind : uint8_t { Tile, PlacedItem, LooseDrop };
 
     Kind kind = Kind::Tile;
     double distance = 0.0;
     std::optional<TileRaycastHit> tile;
     std::optional<PlacedRayHit> item;
+    LooseDropId drop = 0;
     // Ready to hand to `alignToSurface` or an interaction session.
     PlacementSurface surface;
 };
@@ -47,12 +49,15 @@ struct WorldRayHit {
 std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
                                               const Vec3d& origin,
                                               const Vec3d& direction,
-                                              double maxDistance = 64.0);
+                                              double maxDistance = 64.0,
+                                              bool includeBlueprints = false);
 
 // Nearest tile or item surface. `store` may be null for a terrain-only world.
-// An exact distance tie keeps the tile hit, preserving existing tile picking.
+// Pass `drops` to include loose items for removal. A loose hit has an ID and
+// distance only. Ties prefer terrain, then placed items.
 std::optional<WorldRayHit> castWorldRay(
     ChunkManager& chunks, const PlacedItemStore* store, const Vec3d& origin,
-    const Vec3d& direction, double maxDistance = 64.0, bool hitLiquids = true);
+    const Vec3d& direction, double maxDistance = 64.0, bool hitLiquids = true,
+    bool includeBlueprints = false, const LooseDropStore* drops = nullptr);
 
 }  // namespace anym::placeables

@@ -128,6 +128,7 @@ vec3 decodeTangentNormal(vec4 texel)
 //   Z plane: uv = pos.xy  -> T = +X, B = +Y
 // N is the geometric normal, so mirrored (negative) faces stay correct and
 // smooth LOD normals blend like a UDN triplanar.
+#ifndef SURFACE_NO_MATERIAL_ARRAYS
 vec3 surfaceNormal(vec3 position, vec3 normal, float layer)
 {
     vec3 weights = triplanarWeights(normal);
@@ -142,6 +143,8 @@ vec3 surfaceNormal(vec3 position, vec3 normal, float layer)
     vec3 wz = vec3(nz.x, nz.y, 0.0) + normal * nz.z;
     return normalize(wx * weights.x + wy * weights.y + wz * weights.z);
 }
+
+#endif
 
 // Far lights (LightRenderer): lights reaching beyond the voxel near field,
 // evaluated per pixel. Four vec4 per light:
@@ -249,9 +252,10 @@ vec3 surfaceFarLight(vec3 position, vec3 normal, vec3 geometric, float nearField
         float strength = pow(max(1.0 - d / placement.w, 0.0), color.w);
         if (cone.w > -1.5)
             strength *= smoothstep(cone.w, extra.x, dot(-l, cone.xyz));
-        if (extra.y > 0.5 && nearField > 0.5)
-            strength *= smoothstep(SURFACE_NEAR_RANGE - 4.0,
-                                   SURFACE_NEAR_RANGE, d);
+        if (extra.y > 0.5 && nearField > 0.0) {
+            float fade = smoothstep(SURFACE_NEAR_RANGE - 4.0, SURFACE_NEAR_RANGE, d);
+            strength *= mix(1.0, fade, clamp(nearField, 0.0, 1.0));
+        }
         if (strength <= 0.0) continue;
         // A lamp at the center of its tile reaches the first face along the
         // original ray before any shadow-map bias. A solid tile across that
@@ -341,6 +345,7 @@ vec3 surfaceFog(vec3 position, vec3 color)
     float fog = smoothstep(u_world_eye.w * 0.45, u_world_eye.w, distanceToEye);
     return mix(color, skyHorizon(skySunDirection().y), fog);
 }
+#ifndef SURFACE_NO_MATERIAL_ARRAYS
 vec4 surfaceTexture(vec3 position, vec3 normal, float layer)
 {
     vec3 weights = triplanarWeights(normal);
@@ -348,6 +353,8 @@ vec4 surfaceTexture(vec3 position, vec3 normal, float layer)
          + texture2DArray(u_texture_array, vec3(position.xz, layer)) * weights.y
          + texture2DArray(u_texture_array, vec3(position.xy, layer)) * weights.z;
 }
+
+#endif
 
 // Ground cover (docs/handoff/flora.md), shared by voxel and distant terrain
 // so grass looks the same on both sides of the hand-over. The overlay alpha
@@ -391,6 +398,7 @@ float surfaceCoverSide(float density, float alpha, float fringe, float depth)
 // Paints the overlay of `layer` over albedo and normal, with broad painted
 // value variation across the tint (by XZ only, so smooth distant slopes
 // show no contour lines).
+#ifndef SURFACE_NO_MATERIAL_ARRAYS
 void surfaceApplyCover(vec3 position, vec3 geometric, float layer,
                        vec4 overlay, float coverage, vec3 coverTint,
                        inout vec3 color, inout vec3 normal)
@@ -401,3 +409,5 @@ void surfaceApplyCover(vec3 position, vec3 geometric, float layer,
     normal = normalize(mix(normal, surfaceNormal(position, geometric, layer),
                            coverage));
 }
+
+#endif

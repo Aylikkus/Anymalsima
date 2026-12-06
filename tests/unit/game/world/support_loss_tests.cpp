@@ -19,10 +19,12 @@
 #include "test.hpp"
 #include "world/placeables/loose_drop_physics.hpp"
 #include "world/placeables/loose_drops.hpp"
+#include "world/placeables/picking.hpp"
 #include "world/placeables/support_loss.hpp"
 #include "world/save/items_codec.hpp"
 #include "world/save/loose_drops_codec.hpp"
 #include "world/save/save_catalog.hpp"
+#include "world_fixture.hpp"
 
 using namespace anym;
 using namespace anym::placeables;
@@ -353,6 +355,57 @@ TEST(support_loss_removing_table_drops_book_once) {
     CHECK(rootDrop->source == standalone.id);
 }
 
+TEST(support_loss_can_pick_and_remove_each_fallen_book) {
+    Fixture fixture("remove_fallen_books");
+    fixture.terrain.solids.insert(Cell{5, 0, 5});
+    test::WorldFixture world;
+    world.load({0, 0, 0});
+    world.tile(5, 0, 5).block_id = 1;
+
+    const auto table = fixture.place("test:table", Pose::freeAt({5, 1, 5}));
+    std::array<Placement, 3> books;
+    for (size_t i = 0; i < books.size(); ++i) {
+        books[i] = fixture.place("test:book",
+                                 Pose::freeAt({5.05 + .25 * i, 1.8, 5.2}));
+        CHECK(fixture.placed.find(books[i].id)->support == table.id);
+    }
+
+    SupportLoss loss(fixture.placed, fixture.items, fixture.drops);
+    CHECK(loss.removePlaced(table.id, fixture.terrain).ok);
+    EQUAL(SupportLoss::settleDrops(fixture.drops, fixture.placed,
+                                   fixture.terrain),
+          books.size(), "settled books");
+
+    const auto before = items_codec::decode(
+        items_codec::encode(fixture.items.snapshot(), fixture.placed.snapshot(),
+                            fixture.drops.snapshot()));
+    fixture.drops.restore(before.drops);
+
+    const Vec3d down{0, -1, 0};
+    const Vec3d first{5.15, 5, 5.35};
+    const auto pick = [&](const Vec3d& origin) {
+        return castWorldRay(world.chunks, &fixture.placed, origin, down, 10,
+                            false, true, &fixture.drops);
+    };
+    world.tile(5, 2, 5).block_id = 1;
+    CHECK(pick(first)->kind == WorldRayHit::Kind::Tile);
+    world.tile(5, 2, 5).block_id = 0;
+    CHECK(castWorldRay(world.chunks, &fixture.placed, first, down)->kind ==
+          WorldRayHit::Kind::Tile);
+
+    for (size_t i = 0; i < books.size(); ++i) {
+        const Vec3d origin = first + Vec3d{.25 * i, 0, 0};
+        const auto hit = pick(origin);
+        CHECK(hit && hit->kind == WorldRayHit::Kind::LooseDrop);
+        CHECK(fixture.drops.find(hit->drop)->item == books[i].item);
+        CHECK(loss.removeDrop(hit->drop));
+        CHECK(!loss.removeDrop(hit->drop));
+        CHECK(!fixture.items.find(books[i].item));
+        CHECK(pick(origin)->kind == WorldRayHit::Kind::Tile);
+    }
+    CHECK(fixture.drops.records().empty());
+}
+
 TEST(support_loss_terrain_wall_ceiling_and_floating) {
     Fixture fixture("terrain_support");
     fixture.terrain.solids.insert(Cell{9, 0, 5});
@@ -361,9 +414,7 @@ TEST(support_loss_terrain_wall_ceiling_and_floating) {
 
     PlacementSurface wall;
     wall.kind = PlacementSurface::Kind::TerrainTile;
-    wall.tile_x = 9;
-    wall.tile_y = 0;
-    wall.tile_z = 5;
+    wall.terrain_tile = WorldCell{9, 0, 5};
     wall.point = {10.0, 0.1, 5.5};
     wall.normal = {1.0, 0.0, 0.0};
     wall.role = items::SupportRole::Wall;
@@ -372,9 +423,7 @@ TEST(support_loss_terrain_wall_ceiling_and_floating) {
 
     PlacementSurface ceiling;
     ceiling.kind = PlacementSurface::Kind::TerrainTile;
-    ceiling.tile_x = 5;
-    ceiling.tile_y = 10;
-    ceiling.tile_z = 5;
+    ceiling.terrain_tile = WorldCell{5, 10, 5};
     ceiling.point = {5.0, 10.0, 5.0};
     ceiling.normal = {0.0, -1.0, 0.0};
     const Placement light = fixture.placeSurface("test:ceiling_lamp", ceiling);

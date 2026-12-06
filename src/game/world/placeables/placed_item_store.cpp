@@ -31,6 +31,7 @@ bool finite(const Vec3d& value) {
 std::string poseError(const Pose& pose) {
     if (pose.mode == items::PlacementMode::Snapped) {
         if (pose.snapped.yaw > 3) return "snapped yaw must be 0-3";
+        if (pose.snapped.halfSteps > 3) return "invalid snapped offset";
         return {};
     }
     if (pose.mode == items::PlacementMode::Free) {
@@ -133,7 +134,10 @@ bool integerAligned(double value) {
 }
 
 std::optional<SnappedPose> gridSnappedPose(const Pose& pose) {
-    if (pose.mode == items::PlacementMode::Snapped) return pose.snapped;
+    if (pose.mode == items::PlacementMode::Snapped) {
+        if (pose.snapped.halfSteps) return std::nullopt;
+        return pose.snapped;
+    }
     const FreePose& free = pose.free;
     const auto yaw = alignedYaw(free.rotation);
     if (!yaw) return std::nullopt;
@@ -149,6 +153,11 @@ std::optional<SnappedPose> gridSnappedPose(const Pose& pose) {
 }
 
 }  // namespace
+
+FreePose resolvedPose(const Pose& pose) {
+    if (pose.mode == items::PlacementMode::Free) return pose.free;
+    return {pose.snapped.origin(), yawRotation(pose.snapped.yaw)};
+}
 
 Rotation yawRotation(uint8_t yaw) {
     const double angle = double(yaw & 3) * Pi * 0.5;
@@ -345,14 +354,8 @@ std::optional<WorldAabb> PlacedItemStore::worldBounds(
     const PlacedItemRecord& record) const {
     const auto local = localBounds(record);
     if (!local) return std::nullopt;
-    if (record.pose.mode == items::PlacementMode::Snapped) {
-        const SnappedPose& pose = record.pose.snapped;
-        return transformedBounds(
-            *local, Vec3d{double(pose.x), double(pose.y), double(pose.z)},
-            yawRotation(pose.yaw));
-    }
-    return transformedBounds(*local, record.pose.free.position,
-                             record.pose.free.rotation);
+    const auto pose = resolvedPose(record.pose);
+    return transformedBounds(*local, pose.position, pose.rotation);
 }
 
 std::optional<WorldAabb> PlacedItemStore::worldBounds(PlacedItemId id) const {

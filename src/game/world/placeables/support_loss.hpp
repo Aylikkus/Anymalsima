@@ -78,6 +78,9 @@ class SupportLoss {
                                    const PlacementTerrain& terrain,
                                    SupportLossOptions options = {});
 
+    // Retires a loose drop and its world item together.
+    bool removeDrop(LooseDropId id);
+
     // Explicitly loses support for these records. Each record runs its own
     // configured drop/break behavior, then its dependents are revalidated.
     SupportLossResult loseSupport(PlacedItemId id,

@@ -4,11 +4,17 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <memory>
+#include <string_view>
 #include <variant>
 #include <vector>
 
 #include "sky_state.hpp"
 #include "text_layout_state.hpp"
+
+namespace anym::render {
+struct ModelAsset;
+}
 
 enum class RenderCategory : uint8_t {
     TERRAIN_ROCK = 0,     // culled at z > camera_z
@@ -113,6 +119,12 @@ using MeshVariant = std::variant<StaticMesh, DynamicMesh>;
 class IRenderer {
    public:
     virtual ~IRenderer() = default;
+
+    virtual bgfx::TextureHandle itemIcon(
+        std::string_view, std::string_view,
+        std::shared_ptr<const anym::render::ModelAsset>) {
+        return BGFX_INVALID_HANDLE;
+    }
 
     template <typename VertexT>
     StaticMesh createStaticMesh(const VertexT* verts, size_t vertCount,

@@ -143,6 +143,15 @@ rm -rf cache/item_icons
 build/tests/item_icon_smoke
 ```
 
+`item_world_smoke` exercises the world and shadow item shaders, wrapped
+placement, moving and removed emitters, skinned drawing, and save/reload.
+Pass a fresh output directory for its screenshot and temporary save.
+
+```bash
+cmake --build build --target item_world_smoke --parallel 8
+build/tests/item_world_smoke /tmp/anym-item-smoke
+```
+
 ```bash
 cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights

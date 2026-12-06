@@ -615,6 +615,7 @@ set(block_light_cases
     block_light_late_neighbor block_light_removal_clears block_light_color
     block_light_spotlight block_light_far_registry
     block_light_far_registry_removed_with_block block_light_entity_source
+    block_light_entity_crosses_wrapped_z_on_add_move_remove
     block_light_wraps_x far_light_selection
     block_light_additive block_light_spot_into_wall
     block_light_sealed_registry block_light_spot_sealed_by_front
@@ -935,6 +936,11 @@ target_link_libraries(item_icon_smoke PRIVATE render game)
 target_include_directories(item_icon_smoke PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
+# DEVICE TARGET: world item passes and shadow atlas with Vulkan and a display.
+add_executable(item_world_smoke EXCLUDE_FROM_ALL benchmarks/item_world_smoke.cpp)
+target_link_libraries(item_world_smoke PRIVATE render game)
+target_include_directories(item_world_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+
 # Dev tool: PPM render of seeded terrain for inspecting coasts and mountains.
 add_executable(terrain_heightmap EXCLUDE_FROM_ALL benchmarks/terrain_heightmap.cpp)
 target_link_libraries(terrain_heightmap PRIVATE world_logic_cpu)
@@ -1147,7 +1153,9 @@ foreach(case model_import_static_gltf_bounds_and_colliders
              model_import_rejects_escaping_texture_and_invalid_accessor
              item_icon_fingerprint_tracks_external_texture
              model_import_rejects_oversized_marker_and_missing_marker_is_retained
-             model_import_obj_static_and_axis_conversion)
+             model_import_obj_static_and_axis_conversion
+             model_presentation_selects_lod_by_projected_error
+             model_presentation_skins_vertices_and_resolves_named_hand)
     add_test(NAME engine.model.${case} COMMAND model_import_tests ${case})
     set_tests_properties(engine.model.${case} PROPERTIES
         LABELS "unit;engine;model;animation" TIMEOUT 30)
@@ -1208,6 +1216,7 @@ foreach(case item_registry_core_content_loads
              item_registry_json_matches_lua_definition
              item_registry_json_linked_behavior_only
              item_registry_json_arrays_and_saved_keys
+             item_model_light_probes_validate_local_positions
              item_registry_bounds_optional_and_oversized_construction
              item_registry_manual_collision_support_roles
              item_registry_carry_and_equipment_profiles
@@ -1264,6 +1273,7 @@ endforeach()
 # Support loss, drop/break behavior, cascade idempotence, loose-drop
 # persistence and local Jolt bodies (docs/handoff/items.md, step 13).
 foreach(case support_loss_removing_table_drops_book_once
+             support_loss_can_pick_and_remove_each_fallen_book
              support_loss_terrain_wall_ceiling_and_floating
              support_loss_break_retires_item_without_a_drop
              support_loss_chain_and_batch_conserve_every_item

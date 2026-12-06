@@ -311,6 +311,13 @@ TEST(placement_floor_terrain_air_and_failure_parity) {
 
     PlacementRequest valid =
         fixture.request("test:book", Pose::freeAt({0, 0, 0}));
+    auto newItem = valid;
+    newItem.item = 0;
+    CHECK(previewNewPlacement(fixture.store, fixture.terrain, newItem).valid);
+    CHECK(commitPlacement(fixture.store, fixture.terrain, newItem).failure ==
+          PlacementFailure::MissingItem);
+    CHECK(fixture.store.records().empty());
+
     const PlacementResult preview =
         previewPlacement(fixture.store, fixture.terrain, valid);
     CHECK(preview.valid);
@@ -391,6 +398,33 @@ TEST(placement_shipped_table_floor_collider_supports_book) {
     PlacedItemStore store(&registry);
     store.setWorldWrap(WorldWrap::fromRegions(2, 2));
     EmptyPlacementTerrain terrain;
+
+    // A snapped floor asset must sit on a real voxel floor at an integer Y.
+    FakeTerrain fixtureFloor;
+    fixtureFloor.solids.insert(Cell{5, 99, 5});
+    for (const auto* key : {"core:table", "core:campfire"}) {
+        const auto* fixture = registry.find(key);
+        CHECK(fixture && fixture->valid);
+        PlacementSurface floor;
+        floor.terrain_tile = WorldCell{5, 99, 5};
+        // The ray reports tile 5 even when its hit point rounds to the far
+        // edge.
+        floor.point = {6, 100, 5.02};
+        for (int turn = 0; turn < 4; ++turn) {
+            const auto pose = alignToSurface(*fixture, floor, turn * kPi * .5);
+            CHECK(pose && pose->mode == items::PlacementMode::Snapped);
+            CHECK(resolvedPose(*pose).position == Vec3d(5.5, 100, 5.5));
+            PlacementRequest request;
+            request.definition = key;
+            request.pose = *pose;
+            const auto preview =
+                previewNewPlacement(store, fixtureFloor, request);
+            EQUAL(preview.valid, true, preview.reason);
+            const auto center = preview.world_bounds.center();
+            CHECK(near(center.x, 5.5, .01));
+            CHECK(near(center.z, 5.5, .01));
+        }
+    }
 
     PlacedItemInit tableInit;
     tableInit.definition = "core:table";
@@ -484,9 +518,7 @@ TEST(placement_wall_and_ceiling_attachment) {
 
     PlacementSurface wall;
     wall.kind = PlacementSurface::Kind::TerrainTile;
-    wall.tile_x = 9;
-    wall.tile_y = 0;
-    wall.tile_z = 5;
+    wall.terrain_tile = WorldCell{9, 0, 5};
     wall.point = {10.0, 0.1, 5.5};
     wall.normal = {1.0, 0.0, 0.0};
     wall.role = items::SupportRole::Wall;
@@ -542,9 +574,7 @@ TEST(placement_wall_and_ceiling_attachment) {
     CHECK(ceiling != nullptr);
     PlacementSurface ceilingSurface;
     ceilingSurface.kind = PlacementSurface::Kind::TerrainTile;
-    ceilingSurface.tile_x = 5;
-    ceilingSurface.tile_y = 10;
-    ceilingSurface.tile_z = 5;
+    ceilingSurface.terrain_tile = WorldCell{5, 10, 5};
     ceilingSurface.point = {5.0, 10.0, 5.0};
     ceilingSurface.normal = {0.0, -1.0, 0.0};
     const std::optional<Pose> ceilingPose =

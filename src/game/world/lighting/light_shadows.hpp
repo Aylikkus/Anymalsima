@@ -43,6 +43,7 @@ class LightShadows {
     // (coordinates relative to `light`) into `view` with drawShadowCaster.
     struct Face {
         std::array<double, 3> light;  // world, copy nearest the camera
+        LightSourceRegistry::Id source = 0;
         float radius = 0;
         uint16_t view = 0;
         Frustum frustum;

@@ -285,10 +285,8 @@ File decode(ByteView bytes) {
 
     const auto* placedSection = file.extra.find(placeables_codec::Tag);
     if (placedSection) {
-        if (placedSection->version != placeables_codec::Version)
-            throw SerializationError("unsupported PLAC version");
-        file.placed = placeables_codec::decode(placedSection->data);
-        file.extra.remove(placeables_codec::Tag);
+        file.placed = placeables_codec::decode(placedSection->data,
+                                               placedSection->version);
     }
 
     const auto* dropsSection = file.extra.find(loose_drops_codec::Tag);

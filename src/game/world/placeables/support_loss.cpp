@@ -10,17 +10,6 @@
 namespace anym::placeables {
 namespace {
 
-FreePose freePose(const Pose& pose) {
-    if (pose.mode == items::PlacementMode::Snapped) {
-        FreePose result;
-        result.position = {double(pose.snapped.x), double(pose.snapped.y),
-                           double(pose.snapped.z)};
-        result.rotation = yawRotation(pose.snapped.yaw);
-        return result;
-    }
-    return pose.free;
-}
-
 bool unsupportedDecisionKnown(PlacementFailure failure) {
     switch (failure) {
         case PlacementFailure::UnsupportedFloor:
@@ -42,6 +31,18 @@ std::string describe(const PlacedItemRecord& record) {
 SupportLoss::SupportLoss(PlacedItemStore& placed, items::ItemStore& items,
                          LooseDropStore& drops)
     : placed_(placed), items_(items), drops_(drops) {}
+
+bool SupportLoss::removeDrop(LooseDropId id) {
+    const auto* drop = drops_.find(id);
+    if (!drop) return false;
+    const auto item = drop->item;
+    if (!drops_.remove(id)) return false;
+    const auto* instance = items_.find(item);
+    if (instance && instance->location.kind == items::ItemLocationKind::World &&
+        instance->holder == 0)
+        items_.removeItem(item);
+    return true;
+}
 
 SupportLoss::Graph SupportLoss::buildGraph() const {
     Graph graph;
@@ -125,7 +126,7 @@ bool SupportLoss::retireWithBehavior(PlacedItemId id, const Graph&,
                 LooseDropInit init;
                 init.item = record.item;
                 init.definition = record.definition;
-                init.pose = freePose(record.pose);
+                init.pose = resolvedPose(record.pose);
                 init.operation = operation;
                 init.source = id;
                 std::string error;

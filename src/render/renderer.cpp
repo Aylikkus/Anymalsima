@@ -114,9 +114,13 @@ void Renderer::beginFrame() {
     bgfx::setViewTransform(RenderViews::Glow, view_g, proj_g);
     bgfx::setViewRect(RenderViews::Glow, 0, 0, (uint16_t)res.x,
                       (uint16_t)res.y);
-    // Both precipitation passes share the world camera and depth buffer.
+    bgfx::setViewMode(RenderViews::Translucent,
+                      bgfx::ViewMode::DepthDescending);
+    // Translucent models and both precipitation passes share the world camera
+    // and depth buffer.
     for (const auto weather :
-         {RenderViews::DistantWeather, RenderViews::Weather}) {
+         {RenderViews::Translucent, RenderViews::DistantWeather,
+          RenderViews::Weather}) {
         bgfx::setViewClear(weather, BGFX_CLEAR_NONE);
         bgfx::setViewTransform(weather, view_g, proj_g);
         bgfx::setViewRect(weather, 0, 0, (uint16_t)res.x, (uint16_t)res.y);
@@ -158,6 +162,15 @@ void Renderer::endFrame() {
 ResourceManager &Renderer::getResources() { return resources; }
 
 anym::render::ItemIconRenderer &Renderer::itemIcons() { return *itemIcons_; }
+bgfx::TextureHandle Renderer::itemIcon(
+    std::string_view key, std::string_view icon,
+    std::shared_ptr<const anym::render::ModelAsset> model) {
+    anym::render::ItemIconRenderer::Texture texture;
+    if (itemIcons_->find(key, texture)) return texture.handle;
+    itemIcons_->request(std::string(key), std::string(icon), std::move(model));
+    itemIcons_->find(key, texture);
+    return texture.handle;
+}
 
 void Renderer::clearTextCaches() { wrapCache.clear(); }
 
@@ -342,6 +355,11 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             state = BGFX_STATE_WRITE_RGB | BGFX_STATE_DEPTH_TEST_LESS |
                     BGFX_STATE_BLEND_ADD;
             break;
+        case DrawLayer::GAME_TRANSLUCENT:
+            view = RenderViews::Translucent;
+            state = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A |
+                    BGFX_STATE_DEPTH_TEST_LESS | BGFX_STATE_BLEND_ALPHA;
+            break;
         case DrawLayer::GAME_DISTANT_WEATHER:
         case DrawLayer::GAME_WEATHER:
             view = cmd.layer == DrawLayer::GAME_DISTANT_WEATHER
@@ -357,16 +375,22 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             break;
     }
 
+    state |= cmd.stateSet;
     bool need_clip = cmd.layer == DrawLayer::UI;
 
     if (cmd.isStaticMesh) {
         // Handle static mesh
         auto mesh = std::get<StaticMesh>(cmd.mesh);
 
-        if (cmd.shader && bgfx::isValid(mesh.vbh) && bgfx::isValid(mesh.ibh)) {
+        const bool animated = bgfx::isValid(cmd.vertexOverride);
+        if (cmd.shader && (animated || bgfx::isValid(mesh.vbh)) &&
+            bgfx::isValid(mesh.ibh)) {
             bgfx::setTransform(cmd.transform.data());
-            bgfx::setVertexBuffer(0, mesh.vbh);
-            bgfx::setIndexBuffer(mesh.ibh);
+            if (animated)
+                bgfx::setVertexBuffer(0, cmd.vertexOverride);
+            else
+                bgfx::setVertexBuffer(0, mesh.vbh);
+            bgfx::setIndexBuffer(mesh.ibh, cmd.firstIndex, cmd.indexCount);
 
             bgfx::ProgramHandle program = resources.getProgram(*cmd.shader);
             if (!bgfx::isValid(program)) {
@@ -392,7 +416,7 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
                 bgfx::submit(view, program, cmd.indirect, cmd.indirectStart,
                              cmd.indirectCount);
             } else {
-                bgfx::submit(view, program);
+                bgfx::submit(view, program, cmd.sortDepth);
             }
         }
     } else {
@@ -404,7 +428,8 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             mesh.activeIndices > 0) {
             bgfx::setTransform(cmd.transform.data());
             bgfx::setVertexBuffer(0, mesh.vbh, 0, mesh.activeVertices);
-            bgfx::setIndexBuffer(mesh.ibh, 0, mesh.activeIndices);
+            bgfx::setIndexBuffer(mesh.ibh, cmd.firstIndex,
+                                 std::min(cmd.indexCount, mesh.activeIndices));
 
             bgfx::ProgramHandle program = resources.getProgram(*cmd.shader);
             if (!bgfx::isValid(program)) {
@@ -418,7 +443,7 @@ void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
             bgfx::setState(state);
 
             if (need_clip) applyClip();
-            bgfx::submit(view, program);
+            bgfx::submit(view, program, cmd.sortDepth);
         }
     }
 }

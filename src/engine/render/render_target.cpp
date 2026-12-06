@@ -124,3 +124,6 @@ void RenderTarget::drawIndirect(MeshVariant mesh, const std::string* shader,
     cmd.data = std::move(draw);
     commands.push_back(std::move(cmd));
 }
+void RenderTarget::drawMesh(DrawVertexBufferCmd draw) {
+    commands.push_back({CommandType::DrawVertexBuffer, std::move(draw)});
+}

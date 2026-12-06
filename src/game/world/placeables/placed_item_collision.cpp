@@ -9,22 +9,10 @@
 namespace anym::placeables {
 namespace {
 
-Vec3d recordOrigin(const PlacedItemRecord& record) {
-    if (record.pose.mode == items::PlacementMode::Snapped)
-        return {double(record.pose.snapped.x), double(record.pose.snapped.y),
-                double(record.pose.snapped.z)};
-    return record.pose.free.position;
-}
-
-Rotation recordRotation(const PlacedItemRecord& record) {
-    if (record.pose.mode == items::PlacementMode::Snapped)
-        return yawRotation(record.pose.snapped.yaw);
-    return record.pose.free.rotation;
-}
-
 physics::Pose bodyPose(const PlacedItemRecord& record, const Vec3d& shift) {
-    const Vec3d origin = recordOrigin(record) + shift;
-    const Rotation rotation = recordRotation(record);
+    const auto transform = resolvedPose(record.pose);
+    const Vec3d origin = transform.position + shift;
+    const Rotation rotation = transform.rotation;
     physics::Pose pose;
     pose.position = {origin.x, origin.y, origin.z};
     pose.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};

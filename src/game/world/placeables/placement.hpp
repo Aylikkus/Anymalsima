@@ -138,9 +138,7 @@ struct PlacementSurface {
 
     Kind kind = Kind::TerrainTile;
     // TerrainTile: the solid tile that was hit.
-    int64_t tile_x = 0;
-    int64_t tile_y = 0;
-    int64_t tile_z = 0;
+    std::optional<WorldCell> terrain_tile;
     // PlacedCollider: the supporting record and collider part.
     PlacedItemId supporter = 0;
     std::string part;
@@ -154,7 +152,7 @@ struct PlacementSurface {
 
 // Aligns an item's local attachment face to a picked surface and returns the
 // pose a placement request should carry. Free items receive a continuous pose;
-// snapped items snap to the nearest integer anchor and quarter turn. The yaw is
+// snapped items use a grid anchor and quarter turn. The yaw is
 // applied around the surface's up axis. Returns nullopt for non-finite input or
 // an unknown support normal.
 std::optional<Pose> alignToSurface(const items::ItemDefinition& item,
@@ -166,6 +164,11 @@ std::optional<Pose> alignToSurface(const items::ItemDefinition& item,
 PlacementResult previewPlacement(const PlacedItemStore& store,
                                  const PlacementTerrain& terrain,
                                  const PlacementRequest& request);
+
+// Same geometry checks for callers that will create the instance on commit.
+PlacementResult previewNewPlacement(const PlacedItemStore& store,
+                                    const PlacementTerrain& terrain,
+                                    const PlacementRequest& request);
 
 // Validates again against the current store and terrain revisions, then
 // creates the record atomically with its support attachment.
