@@ -1,13 +1,14 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–9 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–10 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
 pipeline, generated model icons with a persistent content-addressed cache,
 stable item identity with weight inventories, cargo/equipment references,
-action claims, and the base `items.dat` codec, and the placed-object store with
-a seam-safe spatial index) landed; steps 10–20 are planned.** Build the
+action claims, and the base `items.dat` codec, the placed-object store with a
+seam-safe spatial index, and placement validation with the support graph)
+landed; steps 11–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -962,6 +963,20 @@ definitions, reload stability and malformed sections.
  air/wall/ceiling placement fails; chunk/region/world-seam supports work;
  supporter unload does not invalidate a valid attachment. Preview and commit
  return identical failure reasons for the same world revision.
+
+**Landed:** `world/placeables/placement.*` adds one validated candidate result
+for both pose modes. `PlacementTerrain` supplies wrapped solid-cell queries;
+`previewPlacement` checks canonical snapped/free poses, terrain and collider
+overlap, terrain floors/walls/ceilings, and model/manual floor and wall support
+regions (including convex hull/cylinder surfaces) through the nearest wrapped
+supporter image. `commitPlacement` revalidates against the captured store and
+terrain revisions and stores the supporter ID and collider part on the record.
+`alignToSurface` builds free or snapped poses from a picked surface.
+`PlacedItemStore::setLinks` and load-time snapshot validation reject support
+cycles. Headless CTest covers shipped table-cylinder support for a book, the
+same book on terrain, direct wall and ceiling attachment, unsupported air,
+gaps and open ceilings, X/Z/region seams, failure-reason parity, cycle
+rejection and attachment persistence across restore.
 
 ### Step 11: unified picking, placement preview, and Jolt collision
 

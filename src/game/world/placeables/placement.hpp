@@ -1,0 +1,154 @@
+#pragma once
+
+#include <cstdint>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "items/item_definition.hpp"
+#include "world/placeables/placed_item_store.hpp"
+
+// Placement validation and the support graph (docs/handoff/items.md, step 10).
+//
+// Both placement modes go through one candidate result. `previewPlacement`
+// and `commitPlacement` run the same validation against the same store and
+// terrain revisions, so a rejected preview and a rejected commit report the
+// same reason. Supported objects record the supporting placed ID and collider
+// part; terrain support records no link. Attachment links are ordinary saved
+// record data, so unloading the supporter's chunk does not invalidate them.
+namespace anym::placeables {
+
+enum class PlacementFailure : uint8_t {
+    None = 0,
+    UnknownDefinition,
+    UnresolvedBounds,
+    PlacementModeMismatch,
+    InvalidPose,
+    MissingItem,
+    TerrainOverlap,
+    ItemOverlap,
+    TerrainUnloaded,
+    UnsupportedFloor,
+    UnsupportedWall,
+    UnsupportedCeiling,
+    SupportCycle,
+    WorldChanged,
+    StoreRejected,
+};
+
+// Stable, human-readable failure text. UI and tests compare the enum plus this
+// string; the text never contains a transient pointer or address.
+const char* placementFailureText(PlacementFailure failure);
+
+// The world cells a placement validator may read. Return nullopt when the
+// containing chunk is not resident, so a caller can distinguish "air" from
+// "not known yet". The base terrain is a full cube per solid cell.
+class PlacementTerrain {
+   public:
+    virtual ~PlacementTerrain() = default;
+
+    // Global stamp for the terrain view. Zero disables the commit-time
+    // revision comparison; a non-zero stamp must change whenever a solid cell
+    // that could affect validation changes.
+    virtual uint64_t revision() const = 0;
+
+    // Canonical tile coordinates, Y up. The validator wraps X and Z through
+    // the store's WorldWrap before asking.
+    virtual std::optional<bool> solidAt(int64_t x, int64_t y,
+                                        int64_t z) const = 0;
+};
+
+// Every cell is known air. Useful for placed-only content and tests.
+class EmptyPlacementTerrain final : public PlacementTerrain {
+   public:
+    uint64_t revision() const override { return 1; }
+    std::optional<bool> solidAt(int64_t, int64_t, int64_t) const override {
+        return false;
+    }
+};
+
+struct PlacementSupport {
+    items::SupportKind kind = items::SupportKind::None;
+    // Zero for terrain. A non-zero value is a stable placed ID and is saved on
+    // the dependent record as its support attachment.
+    PlacedItemId supporter = 0;
+    // Supporter collider part name for model/manual collider support.
+    std::string part;
+    // World-space contact point and outward support normal.
+    Vec3d point{};
+    Vec3d normal{};
+
+    bool operator==(const PlacementSupport&) const = default;
+};
+
+struct PlacementRequest {
+    std::string definition;
+    // Required for a completed record. A blueprint may omit it until its
+    // construction completes.
+    items::ItemId item = 0;
+    Pose pose;
+    items::OwnerId owner = 0;
+    ConstructionPhase phase = ConstructionPhase::Complete;
+    ConstructionSite construction;
+};
+
+struct PlacementResult {
+    bool valid = false;
+    PlacementFailure failure = PlacementFailure::None;
+    std::string reason;
+    // Canonicalized pose returned by both preview and commit.
+    Pose pose;
+    WorldAabb world_bounds;
+    PlacementSupport support;
+    // Non-zero only after a successful commit.
+    PlacedItemId id = 0;
+    uint64_t store_revision = 0;
+    uint64_t terrain_revision = 0;
+
+    explicit operator bool() const { return valid; }
+};
+
+// A picked world surface. Step 11's unified tile/item raycast can build this
+// without exposing ChunkManager or an entity handle to item content.
+struct PlacementSurface {
+    enum class Kind : uint8_t { TerrainTile, PlacedCollider };
+
+    Kind kind = Kind::TerrainTile;
+    // TerrainTile: the solid tile that was hit.
+    int64_t tile_x = 0;
+    int64_t tile_y = 0;
+    int64_t tile_z = 0;
+    // PlacedCollider: the supporting record and collider part.
+    PlacedItemId supporter = 0;
+    std::string part;
+
+    // World-space hit point and outward support normal.
+    Vec3d point{};
+    Vec3d normal{0.0, 1.0, 0.0};
+    // Floor/wall when the hit identifies an authored support region.
+    items::SupportRole role = items::SupportRole::None;
+};
+
+// Aligns an item's local attachment face to a picked surface and returns the
+// pose a placement request should carry. Free items receive a continuous pose;
+// snapped items snap to the nearest integer anchor and quarter turn. The yaw is
+// applied around the surface's up axis. Returns nullopt for non-finite input or
+// an unknown support normal.
+std::optional<Pose> alignToSurface(const items::ItemDefinition& item,
+                                   const PlacementSurface& surface,
+                                   double yaw_radians,
+                                   std::string* error = nullptr);
+
+// Pure validation. Never mutates the store.
+PlacementResult previewPlacement(const PlacedItemStore& store,
+                                 const PlacementTerrain& terrain,
+                                 const PlacementRequest& request);
+
+// Validates again against the current store and terrain revisions, then
+// creates the record atomically with its support attachment.
+PlacementResult commitPlacement(PlacedItemStore& store,
+                                const PlacementTerrain& terrain,
+                                const PlacementRequest& request,
+                                std::string* error = nullptr);
+
+}  // namespace anym::placeables

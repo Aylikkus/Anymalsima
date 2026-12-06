@@ -96,6 +96,7 @@ add_library(game
     world/save/items_codec.cpp
     world/save/placeables_codec.cpp
     world/placeables/placed_item_store.cpp
+    world/placeables/placement.cpp
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp

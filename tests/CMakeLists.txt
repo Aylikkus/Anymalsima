@@ -86,6 +86,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/items_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/placeables_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placement.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -143,6 +144,7 @@ add_executable(world_logic_tests
     unit/game/items/item_registry_tests.cpp
     unit/game/items/item_store_tests.cpp
     unit/game/world/placeable_store_tests.cpp
+    unit/game/world/placement_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1224,4 +1226,20 @@ foreach(case placeable_snapped_free_seam_queries
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;placeable;save" TIMEOUT 30)
+endforeach()
+
+# Placement validation, terrain and collider-face support, direct wall/ceiling
+# attachment, the support graph and attachment persistence (docs/handoff/
+# items.md, step 10).
+foreach(case placement_floor_terrain_air_and_failure_parity
+             placement_snapped_quarter_turns_rotate_geometry
+             placement_shipped_table_floor_collider_supports_book
+             placement_wall_and_ceiling_attachment
+             placement_support_across_chunk_region_and_world_seams
+             placement_overlap_cycle_and_attachment_persistence
+             placement_chunk_terrain_adapter_uses_loaded_cells
+             placement_aligns_free_and_snapped_poses_to_surfaces)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;placeable" TIMEOUT 30)
 endforeach()

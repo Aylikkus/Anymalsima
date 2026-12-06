@@ -5,6 +5,7 @@
 #include <limits>
 #include <stdexcept>
 #include <tuple>
+#include <unordered_map>
 #include <unordered_set>
 
 #include "items/item_registry.hpp"
@@ -207,6 +208,31 @@ std::string validatePlacedItemSnapshot(const PlacedItemSnapshot& snapshot) {
             return "placed item names a missing supporter";
         if (record.composite != 0 && !ids.contains(record.composite))
             return "placed item names a missing composite";
+    }
+
+    // Support is a single-parent graph. A cycle has no valid resolution order
+    // for support loss and would keep every member attached forever. Walk each
+    // chain once: 1 marks the current path, 2 a finished chain.
+    std::unordered_map<PlacedItemId, PlacedItemId> support;
+    for (const PlacedItemRecord& record : snapshot.records)
+        support.emplace(record.id, record.support);
+    std::unordered_map<PlacedItemId, uint8_t> state;
+    for (const PlacedItemRecord& record : snapshot.records) {
+        std::vector<PlacedItemId> path;
+        PlacedItemId current = record.id;
+        while (current != 0) {
+            const auto found = state.find(current);
+            if (found != state.end()) {
+                if (found->second == 1)
+                    return "placed item support graph contains a cycle";
+                break;
+            }
+            state[current] = 1;
+            path.push_back(current);
+            const auto next = support.find(current);
+            current = next == support.end() ? 0 : next->second;
+        }
+        for (PlacedItemId id : path) state[id] = 2;
     }
     return {};
 }
@@ -476,6 +502,24 @@ bool PlacedItemStore::setLinks(PlacedItemId id, PlacedItemId support,
     if (!validPart(support_part) || !validPart(composite_part)) {
         fail(error, "link part name is invalid");
         return false;
+    }
+    if (support != 0) {
+        PlacedItemId current = support;
+        std::size_t guard = 0;
+        while (current != 0 && guard <= records_.size()) {
+            if (current == id) {
+                fail(error, "support attachment would create a cycle");
+                return false;
+            }
+            const auto next = records_.find(current);
+            if (next == records_.end()) break;
+            current = next->second.support;
+            ++guard;
+        }
+        if (current != 0 && guard > records_.size()) {
+            fail(error, "support graph already contains a cycle");
+            return false;
+        }
     }
     found->second.support = support;
     found->second.support_part = std::move(support_part);
