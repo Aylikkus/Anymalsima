@@ -2,7 +2,6 @@ local item = {
     api_version = 1,
     id = "core:iron_axe",
     name = "item.iron_axe.name",
-    icon = "items.iron_axe",
     stack_size = 1,
     tags = { "tool", "metal", "axe" },
     model = { path = "models/items/iron_axe.glb" },

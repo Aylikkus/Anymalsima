@@ -171,6 +171,16 @@ Items and other assets can belong to individuals or groups. An automatically sha
 
 Player authority must have limits that fit their role. Direct character control, companion orders, management commands, and institutional authority need distinct rules; the exact boundary between them is unresolved.
 
+### Inventory, equipment, and carried objects
+
+Every item has a physical 3D form, placement behavior, and mass; it can exist visibly in the world even if its holder cannot pick it up. Ordinary inventory is weight-based rather than slot-based, so a person can carry as many items as fit a mass capacity while stamina, movement, species size, and strength determine the practical burden. Stack limits group interchangeable goods; they do not replace carrying capacity.
+
+Equipment is anatomical. Species and creature body layouts define available sockets and item compatibility, such as head, face, torso, back, waist/holster, left/right hand, legs, feet, or species-specific points. Humanoid clothing can be incompatible with a body that lacks shoulders, while wolves, dragons, and other creatures may have their own wearable forms. Equipment slots are separate from weight inventory, though carried and worn mass still burdens the actor unless an ability says otherwise.
+
+Items that exceed one block on any axis must first be created on site from a blueprint, delivered materials, and work. Once built, the completed object is ordinary: a sufficiently strong actor can lift and carry it in a two-handed cargo slot, while an actor that cannot must deconstruct it into declared salvage and rebuild. A dedicated cargo slot and both hands are occupied while carrying bulky goods, with speed and stamina/energy costs. Construction is mandatory for initial creation, not a permanent ban on moving the object.
+
+Future abilities may extend these rules. Exceptional strength can raise lift limits while still requiring the cargo slot and both hands. Telekinesis can move heavy objects through its own range, concentration, hand, speed, and energy rules. Pocket-dimension or extradimensional storage abilities may hold objects, including large ones, beyond ordinary weight limits; capacity, nesting, access time, save identity, and item-ownership behavior remain to be defined.
+
 ### Settlement management and political leadership
 
 Two initial paths are under consideration:
@@ -282,6 +292,7 @@ Decide these when their first prototype requires an answer:
 - **Time abilities:** perception versus physical time effects, targeting, and NPC access. Current direction: perception (a longer decision window), with reaction speed as an actor stat (see *World time, reaction speed, and perception*).
 - **Day length setting:** whether players may change the 72-minute day, decided once time-based skills and settlement simulation are playable.
 - **Progression:** stats and points, class/tree structure, combination constraints, and how exceptional power interacts with social authority.
+- **Inventory and equipment:** mass-capacity curves and encumbrance thresholds; species/creature socket layouts and cross-species garment compatibility; cargo grip/reach limits; and whether pocket-dimension abilities have mass, volume, nesting, access-time, or ownership restrictions.
 - **Lore and progression:** the fox's name and fate; sources and transfer of energy; fixed versus conditional thresholds; humanoid transformation versus optional shapeshifting; aspect selection; the level-100 combat promise; and the undefined 1000–2000 band.
 - **Society and awakening:** how sapience develops into language, education, institutions, and recognition by other societies. Individual awakening need not instantly produce a functioning civilization.
 - **World form:** continuous versus linked local regions, how the fox-origin sequence is presented, technological range, and how far generated history must go initially.

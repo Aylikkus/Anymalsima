@@ -2,17 +2,11 @@ local item = {
     api_version = 1,
     id = "core:wall_lamp",
     name = "item.wall_lamp.name",
-    icon = "items.wall_lamp",
     stack_size = 1,
     tags = { "furniture", "light" },
     model = { path = "models/items/wall_lamp.glb" },
     placeable = {
         placement = "free",
-        bounds = { min = { -0.15, -0.15, -0.15 }, max = { 0.15, 0.2, 0.15 } },
-        collision = {
-            { name = "shade", min = { -0.15, -0.15, -0.15 },
-              max = { 0.15, 0.2, 0.15 } }
-        },
         support = {
             { kind = "item_surface", surface = "wall_mount" }
         },

@@ -2,16 +2,11 @@ local item = {
     api_version = 1,
     id = "core:campfire",
     name = "item.campfire.name",
-    icon = "items.campfire",
     stack_size = 1,
     tags = { "station", "cooking", "fire" },
     model = { path = "models/items/campfire.glb" },
     placeable = {
         placement = "snapped",
-        bounds = { min = { -0.5, 0, -0.5 }, max = { 0.5, 0.8, 0.5 } },
-        collision = {
-            { name = "base", min = { -0.4, 0, -0.4 }, max = { 0.4, 0.4, 0.4 } }
-        },
         support = { "floor" },
         interaction_points = {
             { id = "use", position = { 0, 0.4, 0 }, radius = 1.5 }

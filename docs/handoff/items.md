@@ -2,7 +2,7 @@
 
 **Status (6 December 2026): steps 1–4 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, and the native
-item/capability/action registry) landed; steps 5–17 are planned.** Build the
+item/capability/action registry) landed; steps 5–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -21,12 +21,39 @@ locomotion motion. [NPC plan](npc-v1.md) ·
     and other large objects.
   - `free`: a double-precision position and arbitrary quaternion for books,
     lamps, and other small objects that need visual placement freedom.
-- Every placeable also has an inventory representation. Use one
-  `ItemDefinition` with an optional `PlaceableDefinition`, rather than separate
-  inventory-item and placed-item keys that can drift apart.
-- A definition's local model/collision bounds must fit within **16×16×16 tiles**.
-  This is a local-space cap, not a requirement to occupy a whole chunk and not
-  a promise that an arbitrarily rotated world AABB spans only 2×2×2 chunks.
+- Every item has a required 3D model, a required `PlaceableDefinition`, local
+  gameplay bounds, and at least one physical collider. An item with no world
+  representation is not valid content. This lets every item be dropped, placed,
+  and rendered. Author one `ItemDefinition` in standalone Luau, standalone JSON
+  (`*.item.json`), or JSON with a linked behavior-only Luau script; all three
+  forms use the same native schema.
+- Every item declares a positive **mass in kilograms**. Carrying is separate
+  from being placeable. Required carry modes are:
+  - `inventory`: small goods and hand equipment; carried by total weight with
+    no fixed inventory slot count. `stack_size` limits grouping only.
+  - `two_handed`: one bulky instance in the dedicated cargo slot, occupying both
+    hands, with speed/stamina/energy penalties and actor-specific lift checks.
+- Construction is required for creation of any object with a local dimension
+  above one tile. It starts from a blueprint plus delivered materials/work and
+  activates only when complete. After that, the finished instance is ordinary:
+  a sufficiently capable actor may carry it in the cargo slot, or actors may
+  deconstruct and rebuild it. Construction does not make a completed item
+  intrinsically immovable, and direct creation from inventory/cargo is not an
+  alternative for oversized objects.
+- An actor's strength, body size/reach, species, injuries, equipment, and
+  abilities decide whether it can lift an item at all. Small species may fail to
+  grip even a light stool. Future strength or telekinesis abilities may raise
+  effective mass/dimension limits; normal handling must not assume any actor can
+  carry any item.
+- An explicit PNG icon always wins. If `icon` is absent, generate an icon from
+  the model on first use and cache it outside `assets/`; a changed model or icon
+  pipeline invalidates that generated cache entry.
+- A definition's resolved local gameplay bounds must fit within
+  **16×16×16 tiles**. Explicit `bounds` are optional overrides; otherwise a
+  dedicated `COLLIDER_BOUNDS` model node supplies them. This cap is local-space,
+  not a requirement
+  to occupy a whole chunk and not a promise that an arbitrarily rotated world
+  AABB spans only 2×2×2 chunks.
 - Losing support has per-definition `drop` or `break` behavior. There is no
   `remain` result. A genuinely floating/magical object declares no support
   requirement from the outset.
@@ -94,13 +121,29 @@ keys, never numeric Luau registry references or definition load-order IDs.
 
 `ItemDefinition` needs at least:
 
-- Namespaced `id`, localization key, PNG icon key, `tags`, stack limit, and
-  optional model/hand-attachment transform.
+- Namespaced `id`, localization key, optional explicit PNG icon key/path,
+  `tags`, stack limit, required model, and optional hand-attachment transform.
+  An item without an explicit icon derives one from its required model.
+- Required `mass_kg` and carry mode: `inventory` or `two_handed`. Carry mode
+  controls how the item travels, not whether it can ever be carried. Cargo
+  carrying declares hand occupancy, hold points/grip envelope, and optional
+  movement/stamina multipliers. Any item can use the cargo slot if the actor's
+  effective capacity, reach/grip, and current load permit it.
+- Required `PlaceableDefinition` and local bounds: placement mode, collision
+  with optional floor/wall support roles, full solid cells, interaction points,
+  unsupported behavior, light/thermal emission, and placement rules. Explicit
+  `bounds` may override the `COLLIDER_BOUNDS` marker; `icon` remains optional.
+- Required construction data for any item whose bounds exceed one tile on any
+  axis: blueprint footprint/materials, work stages, required skill/tools,
+  permissions, and deconstruction salvage. Construction is the only way to
+  create that initial instance. Once complete it is a normal persistent item
+  and can be carried if actor capacity permits. Smaller or awkward objects may
+  also opt into construction.
+- Equipment compatibility metadata: accepted anatomy slot tags, conflict groups,
+  species/body-layout restrictions, and attachment transforms. Ordinary
+  inventory slots do not decide equipment; anatomy does.
 - Optional unique-state fields such as durability, quality, or charges. Stack
   only interchangeable definitions with equivalent persistent properties.
-- Optional `PlaceableDefinition`: placement mode, local bounds, collision,
-  support requirements/providers, full solid cells, interaction points,
-  unsupported behavior, light/thermal emission, and placement rules.
 - Structured `capabilities` and native action/recipe references.
 - Optional bounded Luau event names and declarative UI definition.
 
@@ -110,6 +153,31 @@ orientation, owner, optional support attachment, optional composite link,
 revision, and validated native/script state. Owner, holder, and reservation are
 separate references, matching `npc-v1.md`; there is no universal shared colony
 inventory.
+
+Ordinary inventory is **weight-based**, not slot-based: its total item mass
+cannot exceed the holder's capacity, and item counts are unlimited except by
+that capacity, ownership, stack grouping, and gameplay restrictions. Carried
+and worn equipment contributes to physical load unless a future storage ability
+says otherwise. Equipment itself uses anatomy-defined slots described below,
+not generic inventory positions.
+
+An actor has one dedicated bulky-cargo slot in addition to weight inventory and
+equipment. A `two_handed` item occupies that slot and both hands while carried;
+it is moved as one persistent item instance, not converted into stack goods.
+Picking it up removes it from world collision/support/station use, preserves its
+state, and displays it in both hands. Cargo mass counts toward the actor's load
+and applies movement/stamina penalties. Putting it down or placing it validates
+support and space first. Death, incapacitation, or interruption drops or safely
+releases the carried instance exactly once.
+
+Each species/creature anatomy definition provides named equipment sockets such
+as head, face, torso, back, waist/holster, left/right hand, legs/feet, tail, or
+other species-specific points. Items declare compatible socket tags and
+conflict groups. Humanoid clothing can require a humanoid shoulder/torso layout;
+a species without that anatomy rejects it. Animals, wolves, and dragons likewise
+use their own layouts and species-specific garments. The same anatomy data
+supplies reach/grip and body-size inputs for cargo lift checks. Slots are not
+assumed to be humanoid and are never inferred from a generic inventory index.
 
 The current `components/inventory.hpp` and `ownership.hpp` are sketches using
 transient EnTT handles. Audit/replace them at the first real consumer rather
@@ -124,23 +192,35 @@ Store a snapped pose as an integer anchor plus yaw index 0–3. Store a free pos
 as double position plus normalized quaternion and its placement mode. Reject
 non-finite values and invalid scales during loading and placement.
 
-Keep separate local bounds for rendering, collision, support, and full-cell
-occupancy. Compute the transformed world AABB for indexing; never assume the
-number of covered chunks from the 16-tile local cap. Resolve the nearest wrapped
-image for drawing, physics, and queries with `WorldWrap`, including both X and Z
-and legacy bounded-Z saves.
+Keep separate local bounds for rendering, gameplay, collision, support, and
+full-cell occupancy. When `placeable.bounds` is present it overrides gameplay
+bounds. Otherwise exactly one `COLLIDER_BOUNDS` model node supplies them; do not
+scan visible geometry to infer them. Every item has a model, so every item gets
+bounds from that model or an explicit override. The marker must enclose
+selected/manual collision, support areas, and interaction points. Defer those
+checks until marker import, but do not reject an omitted `bounds` field during
+initial content loading.
 
-### 3.3 Collision, occupancy, and support are different data
+Compute the transformed world AABB for indexing; never assume the number of
+covered chunks from the 16-tile local cap. Resolve the nearest wrapped image for
+drawing, physics, and queries with `WorldWrap`, including both X and Z and legacy
+bounded-Z saves.
+
+### 3.3 Collision, occupancy, and support roles are different data
 
 - **Collision:** authored boxes/convex parts or full-cell-generated boxes. It is
   used by characters, placement overlap, item raycasts, and loose drops. Render
-  triangles are not the default collider.
+  triangles are not the default collider. Omitted collision automatically uses
+  named glTF collider nodes when present; JSON/Luau can instead declare manual
+  boxes or `collision = "model"` to require those nodes.
 - **Full solid cells:** sparse local grid cells explicitly certified by the
   author to fill a complete tile. These feed light/sky/fluid obstruction. A
   dense 16³ allocation per small item is forbidden; use sparse runs/lists and
   share immutable definition data.
-- **Support:** requirements and explicit support surfaces/sockets. It is not
-  inferred from whatever triangle a downward ray happens to hit.
+- **Support roles:** optional `floor` or `wall` metadata on a box collider.
+  A floor collider's upward face supports floor items; a wall collider's
+  vertical faces support wall items. No separate provider areas or table-top
+  records exist, and support is never inferred from render triangles.
 
 A free-posed definition may declare full cells only when its final transform is
 grid-aligned within a documented epsilon. Otherwise those cells cannot be
@@ -158,6 +238,8 @@ A capability can describe:
 - Tool action, accepted target tags, tool tier, work rate, and required skill.
 - Station action, recipe set, input/output inventory roles, and food/output tags.
 - Storage, seat/rest, support surface, light/heat source, or interaction slot.
+- Cargo handling requirements and construction/deconstruction actions, exposed
+  with the same expected-cost/effect vocabulary used by NPC decisions.
 
 An action description includes prerequisites, actor/tool/site/inventory roles,
 permission policy, expected duration/work, stamina cost, relevant skill,
@@ -183,17 +265,23 @@ Provide these query/executor seams before NPCs:
 
 ### 3.5 Support rules
 
-Support requirements include `none`, `floor`, `wall_mount`, `ceiling`, or an
-explicit item-surface kind. Providers describe floor/table-top areas, wall
-mounts, brackets, and attachment sockets. A bracket may attach to a suitable
-solid block and provide `wall_mount`; a bare wall does not satisfy that mount
-unless the item declares its own direct wall-anchor rule.
+Support requirements are only `none`, `floor`, `wall`, or `ceiling`. `floor`
+accepts a suitable terrain floor or an upward support region of a model/manual
+collider marked `floor`; `wall` accepts a suitable solid wall tile or a vertical
+support region of a collider marked `wall`; `ceiling` requires a suitable solid
+tile above. Regions may be rectangular or rounded convex surfaces, so a
+cylindrical table top supports items across its disk. Remove `item_surface`,
+`table_top`, `wall_mount`, provider arrays, and all bracket/provider enums. A
+book simply requires `floor`, so it can rest on terrain or a table's floor
+collider without a table-specific rule.
 
-Snapped placement validates transformed occupancy and required support cells.
-Free placement starts from a unified world raycast, aligns to the chosen
-surface/socket within its tolerances, and records the supporter ID plus local
-attachment transform where applicable. A table-top raycast is accepted only if
-the hit item advertises a compatible surface at that location.
+Snapped placement validates transformed occupancy and support contact cells.
+Free placement starts from a unified world raycast that identifies a tile or a
+placed item's collider part and local support surface. It aligns to the hit
+point/normal within tolerances and records the supporter ID, collider part,
+local contact point/normal, and attachment transform where applicable. A table
+accepts a book only on a surface actually marked `floor`, not on an arbitrary
+triangle or collider side.
 
 A supporter cannot move while dependents remain attached: picking it up first
 runs loss-of-support resolution. Placement rejects support cycles. Placement,
@@ -208,29 +296,89 @@ stable ID order, including unloaded records.
 - Save in-flight drops and operation IDs. Cascade resolution must not duplicate
   items after reload or when several supporters are removed in one operation.
 
+### 3.6 Carrying and on-site construction
+
+Carry modes and construction participate in the same placeable record lifecycle:
+
+- `inventory` items enter owned weight-limited inventories, or an
+  anatomy-compatible equipment slot when equipped. Dropping or placing creates
+  the same item's world form. Placement does not change its definition or saved
+  identity.
+- `two_handed` items use the one cargo slot. Pickup validates ownership,
+  reservation removal, free hands, reach/grip, clearance, mass and dimensions
+  against the actor's effective capacity, current load, and available stamina.
+  While carried the item has no world collider or support dependency. Movement
+  speed and stamina/energy drain use actor, load, and item modifiers, and both
+  hands remain blocked from tools, weapons, climbing, or other two-handed
+  actions. Dropping and placing release the slot only after the world record
+  commits.
+- Construction is mandatory for initial creation of any object whose bounds
+  exceed one tile on any axis. Place a saved blueprint with reserved
+  footprint/support and deliver the declared items/materials. Actors perform
+  staged work; only the completed revision activates collision, support, light,
+  rendering, and station capabilities. Partial sites expose only
+  blueprint/staging state. Deconstruction uses configured work/tool/skill checks
+  and emits declared salvage, which may be raw materials, components, or
+  nothing.
+- After a large object is completed, it is no longer construction-locked. A
+  capable actor may lift it from its completed pose into cargo, carry it, and
+  place it elsewhere. Actors that fail the capacity check must deconstruct it
+  and build a new instance. The same rule applies to smaller objects that opt
+  into construction data.
+
+Size is not an absolute carry prohibition, only a mandatory initial-construction
+rule. Above one tile, an item needs construction data and normally uses a
+two-handed cargo profile once it exists. A sufficiently strong actor can lift it;
+weak or small actors cannot and must deconstruct/rebuild. Equipment with a valid
+hand attachment remains equipment rather than furniture cargo.
+
+An actor's effective lift capacity comes from strength, body mass/size, anatomy
+reach/grip, injuries, worn equipment, current load, and abilities. Small species
+or weakened actors may fail to lift even a stool; the action reports the
+limiting requirement. Exceptional abilities may raise allowed mass/dimensions
+for any cargo: strength-based lifting still requires the cargo slot and both
+hands, while a future telekinesis method defines its own hand occupancy,
+concentration, range, speed, and energy costs. These are actor/action modifiers,
+not item prohibitions. Cancel, death, unload, or failed placement must leave the
+item in exactly one valid location.
+
 ## 4. Luau asset-content contract
 
 ### 4.1 Content layout and lifecycle
 
-V1 discovers only `assets/data/items/*.lua`, recursively if subdirectories are
-useful for organization. There is no `mods/` directory, mod manifest, mod
-dependency resolver, enabled-mod list, or external content permission UI.
-Namespaced keys such as `core:iron_pickaxe` provide stable save identities and
-leave room for future separately distributed mods without requiring that host
-now.
+V1 discovers built-in content beneath `assets/data/items/`; there is no `mods/`
+directory, mod manifest, dependency resolver, enabled-mod list, or external
+content permission UI. It accepts three authoring forms:
 
-Generate a deterministic, sorted `item_scripts` list in
-`assets/definitions.json`. Keep it separate from the existing JSON `data`
-entries, whose loaders call `FileIO::readJson`. The scripting loader reads these
-bounded text files itself; Luau never resolves arbitrary paths. Model and image
-references remain native asset keys constrained beneath `assets/`.
+1. `*.lua`: a complete definition table, as landed in step 4.
+2. `*.item.json`: one definition object or an array of definition objects using
+   exactly the same fields and native `item_json` validator. No Luau execution
+   is needed for a static item.
+3. `*.item.json` with `"script": "relative/behavior.lua"`: JSON owns the
+   complete declarative definition and the linked script supplies only
+   `api_version`, the allowed callbacks, and optionally `ui`. The path is
+   relative to `assets/data/items/`. A linked script returns no `id`, model,
+   capabilities, or other duplicate definition fields, so there is no merge
+   precedence to misread. JSON must not also define fields owned by its linked
+   behavior script.
 
-Load scripts in manifest order. Duplicate IDs are errors and silent overrides
-are forbidden. Save stable item keys and the item API version, not script
-load-order IDs. If a definition is removed or fails to load, its existing saved
-record becomes an inert placeholder and remains preserved. Never rewrite an
-unknown item as air or delete its inventory stack. Hot reload is a later
-development tool, not a runtime mutation mechanism in V1.
+The `.item.json` suffix keeps new definitions out of the legacy `thermal.json`
+loader and the existing JSON `data` array. Generate deterministic, sorted
+`item_scripts` and `item_definitions` arrays in `assets/definitions.json`.
+Exclude `*.item.json` from the legacy scan. The content loader first reads JSON
+definitions and collects linked script paths, then runs linked scripts in
+behavior mode and unlinked scripts in complete-definition mode. Each execution
+still receives a fresh environment, including when several JSON items reuse a
+generic behavior script.
+
+Model, PNG, and linked-script references remain native paths constrained to
+their approved asset roots; Luau never resolves arbitrary paths. Load entries
+in manifest order. Duplicate IDs are errors and silent overrides are forbidden.
+Save stable item keys and the item API version, not source load-order IDs. If a
+definition is removed or fails to load, its existing saved record becomes an
+inert placeholder and remains preserved. Never rewrite an unknown item as air
+or delete its inventory stack. Hot reload is a later development tool, not a
+runtime mutation mechanism in V1.
 
 Each script returns a definition table. Illustrative shape only—the validator,
 not this example, is authoritative:
@@ -240,9 +388,12 @@ local item = {
     api_version = 1,
     id = "core:iron_pickaxe",
     name = "item.iron_pickaxe.name",
-    icon = "items.iron_pickaxe",
     stack_size = 1,
+    mass_kg = 1.2,
+    carry_mode = "inventory",
     model = { path = "models/items/iron_pickaxe.glb" },
+    placeable = { placement = "free" },
+    equipment = { slots = { "hand_right", "hand_left" } },
     capabilities = {
         {
             action = "core:mine",
@@ -266,9 +417,31 @@ end
 return item
 ```
 
-A placeable table additionally declares `placement`, `collision`, `support`,
-`full_cells`, `interaction_points`, and station capabilities. Use arrays and
-explicit fields rather than functions that inspect terrain during registration.
+The equivalent static JSON definition uses the same keys. An explicit icon can
+be an existing texture key or an asset-relative PNG path; both bypass generated
+icons:
+
+```json
+{
+    "api_version": 1,
+    "id": "core:raw_berries",
+    "name": "item.raw_berries.name",
+    "icon": "textures/items/raw_berries.png",
+    "stack_size": 20,
+    "mass_kg": 0.01,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/raw_berries.glb" },
+    "placeable": { "placement": "free" },
+    "food": { "tags": ["food", "raw"], "nutrition": 4, "hydration": 1 }
+}
+```
+
+To attach behavior, add `"script": "food/berry_behavior.lua"` and keep only
+`api_version` and permitted behavior fields in that script. Because every item
+is placeable, each definition declares `handling` and `placeable`; objects may
+add collision, support, full cells, interaction points, station capabilities,
+and construction data as applicable. Use arrays and explicit fields rather than
+functions that inspect terrain during registration.
 
 ### 4.2 Sandbox and budgets
 
@@ -326,7 +499,8 @@ Every button event is validated again. NPCs call the same actions without a UI.
 
 Start with a world-scope, atomically written `items.dat` using
 `SectionContainer`: one authoritative record per unique item/placed object, next
-ID state, inventories, support/composite references, and loose drops. Keep item
+ID state, inventories, actor carry-slot references, construction blueprints and
+delivered materials, support/composite references, and loose drops. Keep item
 actions in a versioned `actions.dat` when the shared action service lands, so
 progress and claims have one owner. Derive in-memory spatial indexes on load;
 do not duplicate a placed record into every crossed region file.
@@ -356,7 +530,7 @@ one presentation instance; its nearest world image is selected per consumer.
 
 ## 6. Models, mesh LOD, lighting, and animation
 
-### 6.1 Import and LOD
+### 6.1 Import, authored colliders, and LOD
 
 Pin `tinygltf` for glTF 2.0 and `tinyobjloader` for OBJ. Support static opaque
 and alpha-cutout meshes, external/embedded images through the native asset
@@ -365,24 +539,124 @@ references, escaping paths, invalid accessors, NaNs, unsupported skin counts,
 and excessive vertex/index/texture/joint/clip counts. OBJ animation is out of
 scope.
 
-Import performs one explicit axis/unit conversion, applies the definition
-transform, and validates final local bounds against 16 tiles for placeables.
-Do not silently rescale an oversized workstation. Cache imported assets by
-content hash, import options, dependency version, and pipeline version.
+Import performs one explicit axis/unit conversion and applies the definition
+transform. Resolve omitted gameplay bounds solely from `COLLIDER_BOUNDS`, not
+from visible vertices. Explicit `bounds` remain an override. Validate the
+resolved bounds against 16 tiles and then validate support areas, collision,
+full cells, and interaction points against them. Do not silently rescale an
+oversized workstation. Cache imported assets by content hash, import options,
+dependency version, and pipeline version.
+
+Standard glTF is sufficient for authored colliders: scene nodes preserve names
+and transforms. Use this project convention, not a hypothetical glTF physics
+extension:
+
+- `COLLIDER_BOUNDS`: exactly one real box mesh for a placeable whose definition
+  omits `bounds`. Transform its mesh-local AABB into item space and use the
+  resulting item-local AABB as gameplay bounds. It is a bounds marker, not a
+  physical collider, and is never submitted to Jolt. The name is exact: a
+  trailing dot or other suffix is not a bounds marker. Missing or multiple
+  markers are errors when omitted bounds need resolution. Explicit `bounds`
+  make the marker unnecessary; supplying conflicting marker and explicit values
+  is an authoring error rather than a silent merge.
+- `COLLIDER_<name>`: a **physical collider** with its shape inferred from the
+  mesh. Transform its vertices into item space. Use an oriented box when they
+  form a box; otherwise use their convex hull. This accepts cylinders directly:
+  a cylindrical collider becomes a rounded polygonal convex collider, not a
+  rectangular one. Concave meshes become their convex approximation, so use
+  several collider objects when needed.
+- `COLLIDER_FLOOR_<name>`: a **physical collider** of any inferred convex shape
+  plus a `floor` support role. Derive the support region from its upward
+  boundary/top face: an oriented rectangle for a box, or a convex polygon/disk
+  approximation for a cylinder. Reject a floor role without a sufficiently
+  upward horizontal region. A round table uses this for its solid top and for
+  item support; it is not a trigger-only surface.
+- `COLLIDER_WALL_<name>`: a **physical collider** of any inferred convex shape
+  plus a `wall` support role on vertical boundary regions. Boxes support their
+  vertical sides; cylinders and other convex shapes support at the ray hit with
+  that surface's normal. Store the support contact and local normal rather than
+  assuming a single planar face. Reject wall regions that are not sufficiently
+  vertical. The collider still blocks characters and objects along its full
+  inferred volume.
+
+Collider names are case-sensitive and must match exactly one of:
+
+```text
+COLLIDER_BOUNDS
+COLLIDER_<name>
+COLLIDER_FLOOR_<name>
+COLLIDER_WALL_<name>
+```
+
+`<name>` is a non-empty case-sensitive token of ASCII letters, digits, or
+hyphens. It contains no underscore or whitespace. Any other `COLLIDER_*_*` form
+is rejected, including unknown roles and extra separators. There are no shape
+tokens in names; the importer always infers the physical shape from geometry.
+
+Keep collider objects as separate named mesh objects in Blender and include
+them in the glTF export. Do not join them into the render mesh or use an export
+filter that omits non-renderable/hidden helper objects; glTF preserves the node
+data only if the exporter writes it. Traverse every root listed by the active
+scene: Blender may export a collider as a sibling of the model root. These nodes
+never enter render meshes, render bounds, LODs, shadow casters, or icon captures.
+Omitted `collision` automatically uses named model colliders and must resolve
+to at least one physical collider for every item. `collision = "model"`
+requires one valid named node; an empty array is invalid for content. A
+non-empty manual array is mutually exclusive with model colliders. Manual box
+entries may also declare `support = "floor"` or `support = "wall"`; there is
+no separate provider schema. Extend the native collision record to represent
+transformed boxes and hulls while keeping existing manual AABBs as
+identity-transform boxes. Collision uses full authored
+geometry regardless of render LOD. Every item model must include the bounds
+marker and enough physical collider geometry to be dropped or placed; a bounds
+marker alone is not collision.
 
 Use `meshoptimizer` to generate discrete LODs, including skin-aware attribute
 preservation where applicable. The bgfx `12-lod` example supplies prebuilt-LOD
 switching/stipple ideas and `42-bunnylod` a specific progressive mesh approach;
-neither is a general importer. Keep collision/support at full authored fidelity
-and select render LOD by nearest wrapped bounds and screen-space error with
-hysteresis. Optional dither transitions must not change picking or collision.
+neither is a general importer. Select render LOD by nearest wrapped bounds and
+screen-space error with hysteresis. Optional dither transitions must not change
+picking or collision.
 
 Share CPU/GPU meshes by model key and LOD. Workers produce CPU results; the
 owner publishes them for upload. Follow existing bgfx ownership/deferred-delete
 rules and screen-size culling. Tiny distant objects should cull rather than
 remain drawn to the terrain horizon.
 
-### 6.2 Light and shadow integration
+### 6.2 Generated model icons and cache
+
+An explicit `icon` texture key or `.png` path always uses that PNG and performs
+no model render or cache lookup. Otherwise, on first inventory/UI request,
+render the model's LOD0 into a small dedicated offscreen bgfx target with an
+orthographic camera, transparent background, deterministic orientation, and
+simple neutral lighting. Fit from visible render bounds, not
+`COLLIDER_BOUNDS`: gameplay bounds may intentionally exclude small decorative
+details that an icon should still show. Exclude collider nodes and world
+lighting so icons do not depend on the current place or time. Queue a
+bounded number of captures/readbacks per frame rather than rendering every
+item during startup.
+
+Store generated files under **`cache/item_icons/`** in the Anymalsima working
+directory, never in `assets/` or a world save. Key each entry by the full model
+and external buffer/image dependency contents, import options, icon camera and
+resolution, and model/icon pipeline versions. Use a cryptographic content
+fingerprint in sidecar metadata and validate it on every cache hit; a path or
+timestamp alone is insufficient. Atomically publish the PNG and metadata after
+readback succeeds. Encode RGBA through the already vendored
+`bimg::imageWritePng`; bgfx readback requires `BGFX_TEXTURE_READ_BACK`, the
+`BGFX_CAPS_TEXTURE_READ_BACK` capability check, and waiting for the returned
+frame number.
+
+A model/dependency/pipeline hash mismatch regenerates the entry. Corrupt or
+partial cache files are ignored and rebuilt without blocking play. Load the
+result as a caller-owned runtime texture and release it through the normal GPU
+lifetime path; generated entries do not modify `assets/definitions.json`.
+`cache/` must be ignored by version control. To promote a liked icon, copy the
+PNG into `assets/textures/items/`, set the item's explicit `icon`, and regenerate
+the asset manifest. A model with neither an explicit icon nor a successful
+capture uses the ordinary missing-icon placeholder and reports a diagnostic.
+
+### 6.3 Light and shadow integration
 
 Create an item shader using `world_surface.sh` conventions and bind
 `LightRenderer::appendUniforms`, sky occlusion, material textures, and far-light
@@ -410,7 +684,7 @@ accounted displacement operation explicitly supports it. Never delete water as
 a side effect of placement. Partial objects retain the ordinary open fluid
 profile. Removal restores the profile and lets normal hydrology resolve flow.
 
-### 6.3 ozz-animation and locomotion
+### 6.4 ozz-animation and locomotion
 
 ozz 0.17.0 supplies runtime sampling/blending and offline
 skeleton/animation/track builders. Its 0.17.0 root CMake file requires
@@ -505,7 +779,7 @@ capability.
   validation, stable keys, icon/model references, food/target tags, and the
   action query interface.
 - Add block target tags and a tree-wood action-target adapter.
-- Add small core pickaxe, axe, campfire/oven, table, bracket, wall lamp, and book
+- Add small core pickaxe, axe, campfire/oven, table, wall lamp, and book
   fixtures; real art may initially be simple developer assets.
 
 **Acceptance:** registry queries identify the exact accepted rock/wood targets,
@@ -513,58 +787,145 @@ recipe inputs/outputs and food tags, required tool tiers, work costs, station
 use positions, and unsupported definitions. No NPC or Luau call is needed for
 these queries.
 
-### Step 5: model and animation asset pipeline
+### Step 5: JSON authoring and support-schema cleanup
 
-- Implement validated static glTF/OBJ import, textures/material subset, bounds,
-  shared model cache, meshoptimizer LODs, and malformed-input diagnostics.
+- Add deterministic `*.item.json` discovery and route standalone JSON through
+  the existing native `item_json` parser. Support one object or arrays, saved-key
+  placeholders, and behavior-only linked Luau scripts with no ambiguous field
+  merge. Keep `thermal.json` and all legacy loaders unchanged.
+- Accept explicit PNG paths as well as existing texture keys; leave `icon`
+  optional when a model can generate it later. Current model-only items are the
+  generated-icon fixtures; the berry PNGs remain explicit-icon fixtures.
+- Make `model`, `placeable`, `mass_kg`, and `carry_mode` required. Require
+  construction/salvage data for every item exceeding one tile on any axis, and
+  add equipment-compatibility data. Reject content without a world model,
+  positive mass, bounds source, physical collider, or required construction.
+  Add fixtures for weight inventory, two-handed cargo, and a large object that
+  must be built from a blueprint before a strong fixture can carry it. Content
+  lacking newly required world assets becomes inert until its model is supplied.
+- Make `placeable.bounds` optional. Preserve an explicit value as an override,
+  leave an omitted value unresolved until its model's `COLLIDER_BOUNDS` marker
+  is imported, and defer validation that needs it. Every item has a model;
+  model-less definitions are invalid rather than falling back to explicit
+  bounds.
+- Remove `ProviderKind`, `SupportProvider`, `providers`, `item_surface`,
+  `table_top`, and `wall_mount`; there is no bracket or standalone surface
+  provider left to migrate. Use `support = { "wall" }` for the wall lamp,
+  `support = { "floor" }` for the book/table, add direct ceiling-light coverage,
+  and add optional floor/wall roles to inferred convex collision data.
+
+**Acceptance:** equivalent Lua and JSON definitions compile to equivalent native
+records. Static JSON starts no script, JSON-linked behavior binds only its own
+callbacks, and duplicate IDs/fields and escaping script paths fail clearly.
+Definitions with neither `bounds` nor `icon` pass initial loading without being
+assigned placeholder assets or premature geometry errors, while missing
+`model`, `placeable`, `mass_kg`, `carry_mode`, or physical collision fails
+validation. Inventory and cargo profiles round-trip; every oversized model is
+rejected without construction data but remains carryable after construction by
+a capable actor. Equipment with incompatible anatomy slots is rejected. Wall
+lamps attach directly to declared wall support and ceiling lights to a solid
+ceiling. The provider-free table definition remains valid and gets its
+book-supporting floor surface only from its model/manual floor collider.
+
+### Step 6: model and animation asset pipeline
+
+- Implement validated static glTF/OBJ import, textures/material subset,
+  `COLLIDER_BOUNDS` resolution without visible-geometry scans, shared model
+  cache, meshoptimizer LODs, and malformed-input diagnostics.
+- Import `COLLIDER_BOUNDS`, `COLLIDER_<name>`, `COLLIDER_FLOOR_<name>`, and
+  `COLLIDER_WALL_<name>` nodes with item-local transforms. Names are
+  case-sensitive, `<name>` has no underscore, and any other `COLLIDER_*_*`
+  form is rejected. Infer box versus convex hull naturally from geometry.
+  Exclude helpers from every visual result, auto-detect physical colliders
+  when `collision` is omitted, keep floor/wall colliders physically solid while
+  exposing their rectangular/rounded support regions, and implement explicit
+  `collision = "model"` validation.
 - Convert glTF skins/clips to ozz assets, verify skeleton compatibility, extract
   optional motion, and return joint palettes/attachment data through the step-2
   API.
 
 **Acceptance:** CPU fixtures cover embedded/external textures, static and skinned
 meshes, coordinate conversion, oversized models, invalid accessors, LOD index
-validity/error bounds, and skeleton mismatch. A two-bone procedural asset bends
-as expected and a locomotion set blends without changing collision data.
+validity/error bounds, and skeleton mismatch. Fixtures without explicit bounds
+resolve solely from one exact marker; missing/multiple/suffixed markers fail
+clearly, and visible vertices cannot change that result. Every valid item model
+has one bounds marker and at least one physical collider; marker-only or
+collider-only models fail item validation. Collider fixtures cover omitted-field
+auto-detection, naturally inferred boxes and convex hulls, rotated/scaled boxes,
+cylindrical colliders, missing meshes, shear rejection, strict collider-name
+acceptance and `COLLIDER_*_*` rejection, visual exclusion of every helper node,
+and no LOD-dependent collision. Floor/wall fixtures are physically solid and
+expose only correct upward or vertical regions; a cylinder top blocks movement
+and accepts a book within its polygonal disk but rejects a pose beyond its rim.
+A two-bone procedural asset bends as expected and a locomotion set blends
+without changing collision data.
 
-### Step 6: item identity, inventory, claims, and base save codec
+### Step 7: generated model icons and persistent cache
 
-- Implement stable IDs, stack equivalence, unique properties, inventories,
+- Implement the bounded on-demand offscreen icon queue, deterministic camera and
+  neutral lighting, bgfx capability/readback handling, and runtime texture
+  ownership.
+- Implement atomic PNG/sidecar writes under `cache/item_icons/` with full model,
+  dependency, option, and pipeline hashes. Explicit PNGs bypass this system;
+  missing/corrupt entries rebuild. Add `cache/` to `.gitignore`.
+
+**Acceptance:** the first request for a model-only tool/placeable generates a
+valid RGBA PNG, the second reuses it without rendering, and changing the model,
+an external texture, or the icon pipeline regenerates it. Collider nodes never
+appear. Berry icons and every other explicit PNG remain untouched after model
+edits, failed readbacks leave no valid-looking partial cache, and a liked cached
+PNG can be promoted into `assets/textures/items/`.
+
+### Step 8: item identity, inventory, claims, and base save codec
+
+- Implement stable IDs, stack equivalence, unique properties, weight-limited
+  inventories, the separate single cargo slot, equipment references,
   owner/holder/reservation references, transfer validation, and `items.dat`.
+  Item instances move atomically between world, inventory/equipment, and cargo;
+  they are never duplicated.
 - Keep reservations tied to an action ID with explicit release on completion,
-  interruption, transfer, removal, or death.
+  interruption, transfer, removal, drop, or death.
 
-**Acceptance:** stack/unique transfers conserve counts and owners; two workers
-cannot reserve one unique tool; reload preserves IDs and claims; malformed and
-old/missing files follow the codec rules. Transient EnTT handles never appear in
-saves.
+**Acceptance:** stack/unique transfers conserve counts, mass, and owners;
+weight capacity rejects overloaded inventories; cargo mode rejects two bulky
+items at once; construction state does not change carry eligibility after
+completion; two workers cannot reserve one unique tool; reload preserves IDs,
+cargo occupancy and claims; malformed and old/missing files follow the codec
+rules. Transient EnTT handles never appear in saves.
 
-### Step 7: placed store and seam-safe spatial index
+### Step 9: placed store and seam-safe spatial index
 
-- Implement canonical snapped/free records, transformed AABBs, overlap indexes,
-  residency sets, full-cell snapshots, revisions, and save/load integration.
+- Implement canonical snapped/free records, reserved blueprint/site states,
+  transformed AABBs, overlap indexes, residency sets, full-cell snapshots,
+  revisions, and save/load integration.
 
 **Acceptance:** place one object across a chunk boundary, a region boundary, X
 wrap, and Z wrap; repeat with a rotated free object touching more than 2×2×2
-chunks. Every overlap query finds exactly one ID, drawing/collision residency
-has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
+chunks. A partial construction site reserves its footprint without activating
+collision/capabilities. Every overlap query finds exactly one ID, drawing/
+collision residency has no duplicates, legacy bounded Z is respected, and
+unload/reload is stable.
 
-### Step 8: placement validation and support graph
+### Step 10: placement validation and support graph
 
-- Implement snapped quarter turns, free surface/socket placement, unified
-  candidate results, collision overlap, support providers/requirements, bracket
-  mounts, cycle rejection, and attachment persistence.
+- Implement snapped quarter turns, free collider-face placement, unified
+  candidate results, collision overlap, terrain and collider-face support,
+  direct wall/ceiling attachment, cycle rejection, and attachment persistence.
 
-**Acceptance:** tables support valid objects; books retain arbitrary pose on a
- table; lamps require a bracket unless self-anchored; unsupported air/wall
- placement fails; chunk/region/world-seam supports work; supporter unload does
- not invalidate a valid attachment. Preview and commit return identical failure
- reasons for the same world revision.
+**Acceptance:** a table's physical `COLLIDER_FLOOR_*` cylinder blocks a
+ character and also supports a book without any provider field; the same book
+ can rest on terrain. Wall lamps attach only to terrain walls or physical
+ `COLLIDER_WALL_*` surfaces where their definition declares wall support;
+ ceiling lights require a suitable solid tile above; unsupported
+ air/wall/ceiling placement fails; chunk/region/world-seam supports work;
+ supporter unload does not invalidate a valid attachment. Preview and commit
+ return identical failure reasons for the same world revision.
 
-### Step 9: unified picking, placement preview, and Jolt collision
+### Step 11: unified picking, placement preview, and Jolt collision
 
 - Return a nearest-hit variant containing either `TileRaycastHit` or a placed
-  item ID/revision/local hit. Use authored item colliders and preserve tile hit
-  behavior.
+  item ID/revision, collider part, local surface point/normal, and support role.
+  Use authored item colliders and preserve tile hit behavior.
 - Add static item bodies to the shared active physics context, using the same
   wrapped images as characters. Invalidate by item revision, not mesh/LOD state.
 
@@ -572,17 +933,58 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  walk through a table but can pass partial spaces allowed by its collider;
  streaming and reload do not duplicate bodies; a far LOD never removes collision.
 
-### Step 10: support loss and loose drops
+### Step 12: weight inventory, cargo carrying, equipment, and construction
+
+- Implement weight-based inventories with no slot-count limit, per-unit item
+  mass, total-load validation, and carried/worn equipment contribution. Keep
+  `stack_size` as stack grouping only. Implement the one bulky-cargo slot and
+  atomic pickup/drop/place transitions for any item whose mass/dimensions fit
+  the actor's effective cargo capacity and grip envelope.
+- Implement anatomy-driven equipment socket layouts and item compatibility:
+  humanoid and nonhumanoid slots, required/conflicting tags, species restrictions,
+  hand/back/waist/holster alternatives, and wearables for animal body plans.
+- Validate reach, clearance, ownership, reservations, free hands, current load,
+  effective lift capacity, grip/body size, injuries, and stamina. Apply
+  movement and stamina/energy modifiers while loaded or carrying cargo, and
+  block hand/tool/weapon actions while both hands hold cargo. Release cargo
+  exactly once on interruption, death, or unloading.
+- Implement mandatory construction for items exceeding one tile on any axis:
+  reject direct initial placement from inventory/cargo, reserve support/footprint
+  for a saved blueprint, accept required deliveries, execute staged
+  work/tool/skill requirements, and activate the completed revision. After
+  completion the instance can be carried by any eligible actor. Deconstruction
+  emits declared salvage for actors that cannot or choose not to carry it.
+  Smaller objects may opt into the same construction path.
+- Expose capacity overrides for future strength/telekinesis abilities.
+  Strength-based lifting still uses the cargo slot and both hands; telekinesis
+  supplies its own hand, range, concentration, speed, and energy requirements.
+
+**Acceptance:** inventory contents fill by weight rather than slot count; adding
+one heavy item can exceed capacity while many light items fit. A weak/small
+actor fails to lift a stool for a reported mass, grip, or reach reason; a normal
+actor carries it in the cargo slot, cannot use a pickaxe meanwhile, moves
+slower, and spends stamina. Attempting to create a large workstation directly
+from inventory/cargo is rejected until its blueprint and construction complete;
+once built, a sufficiently strong fixture can pick it up and carry it with both
+hands, while a weaker actor must deconstruct/rebuild. A telekinesis fixture uses
+its declared method. Humanoid-only clothing rejects a shoulderless body plan,
+while species-specific animal garments equip correctly. Interrupt/reload during
+carry preserves one location. Building a large object requires all delivered
+materials and work before it collides or supports anything; deconstruction
+returns exactly its declared salvage.
+
+### Step 13: support loss and loose drops
 
 - Implement stable-order dependent revalidation, `drop`/`break`, local Jolt
   drops, durable distant settled drops, operation IDs, and save/resume.
 
-**Acceptance:** removing a table drops a book once; breaking a bracket applies
- the lamp's configured behavior; chained support loss cannot cycle or duplicate
- goods; reload during a fall and during a multi-item cascade conserves every
- item. Magical floating fixtures use `support = none`, not a loss exception.
+**Acceptance:** removing a table drops a book once; removing a supporting wall
+ or ceiling tile applies the attached item's configured behavior; chained
+ support loss cannot cycle or duplicate goods; reload during a fall and during
+ a multi-item cascade conserves every item. Magical floating fixtures use
+ `support = none`, not a loss exception.
 
-### Step 11: full-cell sky, light, and water obstruction
+### Step 14: full-cell sky, light, and water obstruction
 
 - Publish immutable full-cell overlays/revisions to sky heightmap, sunlight and
   block-light opacity snapshots, fluid profiles, and relevant room/path queries.
@@ -594,7 +996,7 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  book, chair, and partial lamp change neither sunlight nor water. No terrain edit
  is fabricated and save/reload produces the same light/fluid result.
 
-### Step 12: item rendering, LOD, light probes, and emitters
+### Step 15: item rendering, LOD, light probes, and emitters
 
 - Add static/skinned item draws, shared LOD selection, screen-size culling,
   dither/hysteresis if used, CPU light probes, far lights, shadow casters, and
@@ -608,7 +1010,7 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  memory, import time, and frame cost. Without a display, mark visuals unverified
  and provide reproduction steps.
 
-### Step 13: interaction sessions and declarative local UI
+### Step 16: interaction sessions and declarative local UI
 
 - Implement native range/line-of-sight/permission/revision checks, sessions,
   declarative controls/events, native storage/crafting panels, and cancellation.
@@ -618,7 +1020,7 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  moving away/removing the station. Keyboard/pointer, UI scale, and language
  switching remain functional.
 
-### Step 14: mine, chop, and cook through the shared action service
+### Step 17: mine, chop, and cook through the shared action service
 
 - Implement persistent action IDs/progress/claims and native executors for the
   three acceptance actions. Mining/chopping use `WorldEditor` and existing tree
@@ -632,7 +1034,7 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  Repeating with different executor batching and a local/distant handover gives
  the same inventory, terrain, claims, and next deadline.
 
-### Step 15: independently removable composite parts
+### Step 18: independently removable composite parts
 
 - Add optional composite definitions: group key, part definitions/local poses,
   required parts, and group capabilities. Validate group placement atomically;
@@ -643,31 +1045,43 @@ has no duplicates, legacy bounded Z is respected, and unload/reload is stable.
  capabilities whose requirements fail. Reload preserves damaged/incomplete
  groups and all remaining supports/actions.
 
-### Step 16: integrated sample content and Luau authoring documentation
+### Step 19: integrated sample content and Luau authoring documentation
 
 - Replace developer fixtures with a small coherent built-in set using the same
-  Luau API: one tool per gathering action, one cooking station/recipe, a table,
-  book, bracket, lamp, and one small composite.
-- Write `docs/modding/items.md` for asset-content authors, covering schema,
-  16-tile bounds, both placement modes, collision/support/full cells,
-  capabilities/actions, icons/models/LODs, local UI, save compatibility, and
-  Luau type/bit rules. Add an animation asset guide covering glTF joints/clips,
-  sockets, locomotion, root motion, and limits.
+  schema: one tool per gathering action, one cooking station/recipe, a table,
+  book, berries, direct wall lamp, direct ceiling light, and one small
+  composite. Every item gets its own model, bounds marker, physical collider,
+  positive mass, and placement mode. Demonstrate weight inventory, a two-handed
+  table/stool, and a large constructed workstation that ordinary actors cannot
+  lift but a strength fixture can. Use a mix of standalone JSON, standalone
+  Luau, and JSON-linked behavior.
+- Write `docs/modding/items.md` for asset-content authors, covering all three
+  authoring forms, explicit/`COLLIDER_BOUNDS` bounds and the 16-tile cap, both
+  placement modes, manual/model collision and collider-floor/wall support,
+  direct ceiling attachment, full cells, capabilities/actions, weight inventory,
+  carry modes, cargo-slot and lift requirements, anatomy equipment slots,
+  construction blueprints/materials/salvage, explicit and generated icons,
+  model LODs, local UI, save compatibility, and Luau type/bit rules. Document
+  the collider naming convention and Blender cube-mesh workflow. Add an
+  animation asset guide covering glTF joints/clips, sockets, locomotion,
+  root motion, and limits.
 - Update asset generation and module guides for the finalized layout. Document
   that separate-folder mods are future work.
 
-**Acceptance:** adding one Luau script under `assets/data/items/` and
- regenerating the manifest adds one placeable and recipe without changing C++.
- Removing that script preserves existing saves as described above. Generated
- manifests contain only intended changes.
+**Acceptance:** adding one JSON definition or Luau script under
+ `assets/data/items/` and regenerating the manifest adds one placeable and
+ recipe without changing C++. Every built-in item visibly drops and places with
+ its own model; no definition lacks model, mass, bounds, collision, placement,
+ or carry mode. Removing one source preserves existing saves as described above.
+ Generated manifests contain only intended changes.
 
-### Step 17: end-to-end hardening and measurements
+### Step 20: end-to-end hardening and measurements
 
 Run focused tests after every step, then the full suite at integration points:
 
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DBUILD_TESTING=ON
-cmake --build build --target app world_logic_tests --parallel
+cmake --build build --target app world_logic_tests --parallel 8
 ctest --test-dir build --output-on-failure -R 'item|placeable|script|model|animation|action'
 ctest --test-dir build --output-on-failure
 ```
@@ -678,10 +1092,21 @@ tests in default CTest.
 
 The final matrix includes:
 
+- Equivalent standalone JSON, standalone Luau, and JSON-linked behavior;
+  `COLLIDER_BOUNDS` resolution plus explicit-bounds override; explicit PNG
+  stability plus model/dependency/pipeline icon-cache invalidation.
+- Rotated/scaled glTF collider boxes and hulls, excluded from rendering and
+  icons, with no collision change across render LODs.
 - Both pose modes at chunk/region/X/Z seams, plus legacy bounded Z.
 - Save/reload with crossed regions unloaded, pending drops, active work, a
   removed item definition, and a composite missing one part.
 - Support loss while terrain and another item are removed in one operation.
+- Weight-limited inventory and anatomy-driven equipment slots, including
+  incompatible species/garments and worn-load effects.
+- Two-handed cargo and construction/deconstruction, including insufficient
+  lift/grip capacity, interruption/death while carrying, partial delivery,
+  reload, direct carriage of large objects by strong actors, and exceptional
+  carry overrides.
 - Full-cell versus partial-cell light/water behavior and no unaccounted fluid
   deletion.
 - Repeated local/distant action handoffs and cancellation during model/work jobs.
@@ -699,17 +1124,24 @@ be justified by these measurements.
 The item foundation is ready for NPC stage 3 when all of the following work
 without adding NPC-specific item fields later:
 
-1. Carry a pickaxe, axe, and food ingredients in distinct owned inventories.
-2. Place a snapped oven across a region seam and a free-posed book on a table;
-   attach a lamp to a bracket at an arbitrary valid wall position.
-3. Walk into item collision, interact through local UI, and observe correct
-   model LOD, light, and full-cell obstruction.
-4. Remove the table/bracket and reload during the resulting drop without losing
-   or duplicating anything.
-5. Have a headless fake actor perform the exact future NPC queries and complete
-   mine, chop, and cook actions with persistent claims and one atomic result.
-6. Remove one composite part and see only its dependent capabilities stop.
-7. Play a skinned glTF locomotion set through ozz with a held item attached to a
+1. Carry a pickaxe, axe, and food ingredients in owned inventory/equipment
+   slots; every one of them drops and places as its own 3D model.
+2. Carry a table or stool in the single two-handed cargo slot with the required
+   speed/stamina penalties; a weak actor fails the lift check. Place a snapped
+   oven across a region seam and a free-posed book on a table; attach a wall
+   lamp directly to a valid wall and a ceiling light to a solid ceiling.
+3. Build a large object from its required blueprint and delivered materials,
+   then lift it with a capable actor or deconstruct it into declared salvage.
+   Reload with partial delivery and while carrying bulky cargo.
+4. Walk into item collision, interact through local UI, and observe correct
+   model LOD, light, full-cell obstruction, and generated icons.
+5. Remove the table and the wall/ceiling support tiles, then reload during the
+   resulting drops without losing or duplicating anything.
+6. Have a headless fake actor perform the exact future NPC queries and complete
+   mine, chop, cook, carry, build, and deconstruct actions with persistent
+   claims and one atomic result. Exercise a strength/telekinesis carry override.
+7. Remove one composite part and see only its dependent capabilities stop.
+8. Play a skinned glTF locomotion set through ozz with a held item attached to a
    named joint; physics/action outcomes remain unchanged at every animation LOD.
 
 At that point NPC work can add perception, decisions, routing, social
