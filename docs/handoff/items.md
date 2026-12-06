@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–16 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–17 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -11,8 +11,9 @@ seam-safe spatial index, placement validation with the support graph,
 unified tile/item picking with static Jolt item colliders, weight inventory,
 cargo carrying, anatomy equipment and on-site construction, support loss
 with durable loose drops, full-cell sky/light/water obstruction, item
-rendering with LOD, light probes and emitters, and native interaction
-sessions with declarative local UI) landed; steps 17–20 are planned.** Build the
+rendering with LOD, light probes and emitters, native interaction sessions
+with declarative local UI, and the shared mine/chop/cook action service)
+landed; steps 18–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -526,9 +527,11 @@ append recipe inputs/outputs and item slots automatically.
 Start with a world-scope, atomically written `items.dat` using
 `SectionContainer`: one authoritative record per unique item/placed object, next
 ID state, inventories, actor carry-slot references, construction blueprints and
-delivered materials, support/composite references, and loose drops. Keep item
-actions in a versioned `actions.dat` when the shared action service lands, so
-progress and claims have one owner. Derive in-memory spatial indexes on load;
+delivered materials, support/composite references, and loose drops. Item
+actions live in a versioned `actions.dat` (`ACTN` v1) owned by the shared
+action service, so progress, next deadlines and claims have one owner;
+`items.dat` keeps the item reservations those claims use. Derive in-memory
+spatial indexes on load;
 do not duplicate a placed record into every crossed region file.
 
 This keeps seam behavior and V1 save coherence simple. Hide IO behind store
@@ -1309,6 +1312,37 @@ window.
  a pickaxe-only rule, and the station produces exactly the declared food once.
  Repeating with different executor batching and a local/distant handover gives
  the same inventory, terrain, claims, and next deadline.
+
+**Landed:** `actions/action_service.*` owns persistent action IDs, progress,
+next deadlines, tool/input/target claims and the three native executors.
+`reserve`, `start`, `advance`, `interrupt`, `resume`, `commit` and `cancel`
+revalidate the live target, its revision, the tool reservation and every input
+claim before changing anything. Mining and chopping do not finish on the first
+click: total work is native block data (`1 + hardness` work units), and the
+work rate is the tool's `work_rate` and tier multiplied by skill, raw strength,
+health, stamina and injury factors. Higher hardness therefore slows progress
+toward 100%, while a skilled, strong, healthy actor with a better tool moves
+faster. Recipes use the recipe `work` and a skill/condition rate without a
+strength term. `actions/world_action.*` is the `WorldEditor` adapter: it reads
+the live tile, resolves living wood to its tree species when the column is
+ready, and removes the block through the same editor that triggers the existing
+tree cut rules. Cooking snapshots the item store, consumes the planned stacks,
+creates the declared outputs and moves them into the source inventory in one
+commit; any failure restores the snapshot so no food is duplicated or lost.
+`ActionWorkSummary` exposes target tags, total/completed work, progress per
+second, seconds and next deadline, stamina cost and expected consumes/outputs
+for future AI and distant executors.
+
+`world/save/actions_codec.*` writes the versioned `actions.dat` `ACTN` v1
+section with next IDs, record revision, stable action/tool/target/station/
+recipe keys, progress, deadline, tool tier, resolved input claims and outputs.
+`save_catalog::readActions` treats a missing file as empty; `GameplayState`
+loads and saves it with `items.dat`, and a restored active action whose item
+claims are missing becomes interrupted rather than committing against a
+different resource. Headless CTest covers the power/hardness curve, wrong-tool
+rejection for rock and wood, non-immediate progress, claim release, exact
+once-only cooking, interrupt/save/resume, equal results under different
+executor batching, and codec corruption.
 
 ### Step 18: independently removable composite parts
 

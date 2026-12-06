@@ -52,15 +52,18 @@ inline ActionTarget blockActionTarget(const Block& block,
     return target;
 }
 
-inline ActionTarget treeWoodActionTarget(const Block& block, const Tree& tree,
-                                         uint64_t revision = 0) {
+// Living wood without a resolved species is still a valid target: a loaded
+// natural-growth block can be queried while its region tree job has not
+// produced the column yet. Tree rules stay native once the species is known.
+inline ActionTarget livingWoodActionTarget(const Block& block, const Tree* tree,
+                                           uint64_t revision = 0) {
     if (!block.properties.natural_growth)
         throw std::invalid_argument(
-            "treeWoodActionTarget requires a natural_growth block");
+            "livingWoodActionTarget requires a natural_growth block");
     ActionTarget target;
-    target.key = tree.name;
+    target.key = tree ? tree->name : block.name;
     target.block_key = block.name;
-    target.species = tree.name;
+    target.species = tree ? tree->name : std::string();
     target.tags = block.target_tags;
     // The adapter exposes the same query as a block while keeping the
     // species' native cut rules reachable on the target.
@@ -69,8 +72,13 @@ inline ActionTarget treeWoodActionTarget(const Block& block, const Tree& tree,
     target.hardness = block.properties.hardness;
     target.revision = revision;
     target.tree_wood = true;
-    target.tree = &tree;
+    target.tree = tree;
     return target;
+}
+
+inline ActionTarget treeWoodActionTarget(const Block& block, const Tree& tree,
+                                         uint64_t revision = 0) {
+    return livingWoodActionTarget(block, &tree, revision);
 }
 
 }  // namespace anym::actions

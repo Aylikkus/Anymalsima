@@ -302,6 +302,15 @@ TEST(item_registry_matches_rock_and_wood_targets) {
         [&] { anym::actions::treeWoodActionTarget(rock, spruceTree); },
         "tree adapter rejects non-living blocks");
 
+    const auto unresolved =
+        anym::actions::livingWoodActionTarget(spruce, nullptr, 11);
+    CHECK(unresolved.tree_wood);
+    CHECK(unresolved.tree == nullptr);
+    EQUAL(unresolved.key, spruce.name, "unresolved wood keeps the block key");
+    CHECK(unresolved.species.empty());
+    CHECK(unresolved.hasTag("tree_wood"));
+    EQUAL(unresolved.revision, uint64_t(11), "unresolved wood revision");
+
     const ItemDefinition* pickaxe = requireItem(registry, "core:iron_pickaxe");
     const ItemDefinition* axe = requireItem(registry, "core:iron_axe");
 

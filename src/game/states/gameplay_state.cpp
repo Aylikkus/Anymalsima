@@ -641,6 +641,21 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     itemPresentation = std::make_unique<anym::placeables::ItemPresentation>(
         *context.renderer, *chunkManager, *blockLight, *skyMap);
     worldItems->publish(*chunkManager, *lightSources, lightRenderer->shadows());
+    actionEnvironment =
+        std::make_unique<anym::actions::EditorActionEnvironment>(
+            *chunkManager, *editor, context.assets->getStorage<Block>());
+    actionService = std::make_unique<anym::actions::ActionService>(
+        worldItems->definitions, worldItems->instances, &worldItems->placed,
+        actionEnvironment.get());
+    try {
+        auto actionsFile = save_catalog::readActions(slot);
+        actionsExtra = std::move(actionsFile.extra);
+        const std::string problem = actionService->restore(actionsFile.actions);
+        if (!problem.empty())
+            std::cerr << "Restoring actions failed: " << problem << '\n';
+    } catch (const std::exception& error) {
+        std::cerr << "Loading actions failed: " << error.what() << '\n';
+    }
     itemTerrainEdit =
         editor->blockChanged.connect([this](const BlockChange& change) {
             const auto& p = change.pos;
@@ -2313,6 +2328,7 @@ GameplayState::~GameplayState() {
         saveTerrainEdits(true);
         saveLightSources(true);
         worldItems->save(slot);
+        saveActions();
         saveThermalSources(true);
         saveSky(true);
         writeMeta();
@@ -2474,6 +2490,16 @@ void GameplayState::loadLightSources(const DataStorage<Block>& blocks) {
     lightSources->dirty = false;
 }
 
+void GameplayState::saveActions() {
+    if (!actionService) return;
+    try {
+        save_catalog::writeActions(slot, actionService->snapshot(),
+                                   actionsExtra);
+    } catch (const std::exception& error) {
+        std::cerr << "Saving actions failed: " << error.what() << '\n';
+    }
+}
+
 void GameplayState::saveLightSources(bool wait) {
     using namespace std::chrono_literals;
     if (lightsWrite.valid()) {
@@ -2521,6 +2547,7 @@ void GameplayState::updateAutosave(float dt) {
             saveTerrainEdits(false);
             saveLightSources(false);
             worldItems->save(slot);
+            saveActions();
             saveThermalSources(false);
             saveSky(false);
             writeMeta();
@@ -2537,6 +2564,7 @@ void GameplayState::updateAutosave(float dt) {
         saveTerrainEdits(false);
         saveLightSources(false);
         worldItems->save(slot);
+        saveActions();
         saveThermalSources(false);
         saveSky(false);
         writeMeta();

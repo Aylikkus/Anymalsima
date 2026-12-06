@@ -96,6 +96,7 @@ add_library(game
     world/save/items_codec.cpp
     world/save/placeables_codec.cpp
     world/save/loose_drops_codec.cpp
+    world/save/actions_codec.cpp
     world/placeables/item_presentation.cpp
     world/placeables/world_items.cpp
     world/placeables/placed_item_store.cpp
@@ -115,6 +116,8 @@ add_library(game
     items/item_store.cpp
     items/carry.cpp
     actions/interaction.cpp
+    actions/action_service.cpp
+    actions/world_action.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )

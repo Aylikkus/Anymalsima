@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include "world/save/actions_codec.hpp"
 #include "world/save/items_codec.hpp"
 #include "world/save/light_sources_codec.hpp"
 #include "world/save/sky_codec.hpp"
@@ -103,6 +104,12 @@ void writeItems(const SaveSlot& slot,
                 const anym::placeables::PlacedItemSnapshot& placed,
                 const anym::placeables::LooseDropSnapshot& drops,
                 const SectionContainer& extra = {});
+// actions.dat: persistent mine/chop/cook progress, next deadlines and
+// claims. Empty when the file does not exist yet; throws on corrupt data.
+actions_codec::File readActions(const SaveSlot& slot);
+void writeActions(const SaveSlot& slot,
+                  const anym::actions::ActionSnapshot& snapshot,
+                  const SectionContainer& extra = {});
 // structures.dat takes precedence. A missing file imports legacy trees.dat.
 structures_codec::File readStructures(const SaveSlot& slot);
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,

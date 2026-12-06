@@ -2,6 +2,7 @@
 #include <optional>
 
 #include "actions/interaction.hpp"
+#include "actions/world_action.hpp"
 #include "game.hpp"
 #include "game_state.hpp"
 #include "items/thermal_item.hpp"
@@ -114,6 +115,13 @@ class GameplayState : public IGameState {
     std::unique_ptr<LocationGenerator> generator;
     std::unique_ptr<ChunkManager> chunkManager;
     std::unique_ptr<anym::placeables::WorldItems> worldItems;
+    // Mine/chop/cook progress and claims persist in actions.dat. The world
+    // adapter commits block removals through the same WorldEditor the player
+    // and future NPCs use.
+    std::unique_ptr<anym::actions::ActionEnvironment> actionEnvironment;
+    std::unique_ptr<anym::actions::ActionService> actionService;
+    SectionContainer actionsExtra;
+    void saveActions();
     std::unique_ptr<anym::placeables::ItemPresentation> itemPresentation;
     // Local interaction session and its native widget tree. The session
     // stores only stable IDs; widgets are rebuilt from its declarative panel
