@@ -46,7 +46,6 @@ not bundled components and no source code from them is compiled into the game.
 | [tinyobjloader](#tinyobjloader) | 2.0.0rc13 | MIT | OBJ import |
 | [Tracy](#tracy) | 0.15.0 (commit `f2a4f25`) | BSD-3-Clause | Profiling (opt-in) |
 | [zstd](#zstd) | 1.5.7 | BSD-3-Clause | Save-file compression |
-| [Noto fonts](#noto-fonts) | Noto Sans, Go Noto CJK | OFL-1.1 | UI and CJK text fonts |
 
 Optional and bundled libraries that are compiled as part of the components
 above are covered in [Transitive and bundled components](#transitive-and-bundled-components).
@@ -321,23 +320,6 @@ that was independently implemented, and the thanks owed to the authors.
   start-site views.
 - **Thanks:** to Martin O'Leary for the terrain-map work that both reference
   projects build on.
-
-## Bundled assets
-
-### Noto fonts
-
-- **Upstream:** <https://github.com/notofonts> and
-  <https://github.com/satbyy/go-noto-universal>
-- **Files:** `assets/fonts/noto_regular.ttf`, `assets/fonts/noto_bold.ttf`,
-  `assets/fonts/noto_universal_cjk_regular.ttf`,
-  `assets/fonts/noto_universal_cjk_bold.ttf`
-- **Copyright:** Copyright 2018, 2022 The Noto Project Authors. Noto is a
-  trademark of Google LLC.
-- **License:** SIL Open Font License, Version 1.1 (OFL-1.1)
-- **Full license:** `assets/fonts/LICENSE-NOTO`, distributed with the fonts
-
-The fonts are part of the game's assets and are covered by their own license,
-not by the project's CC BY-NC-SA asset license.
 
 ## Transitive and bundled components
 

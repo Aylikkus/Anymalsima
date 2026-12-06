@@ -1,4 +1,4 @@
-# Voxel World
+# Anymalsima
 
 A C++ real-time 3D voxel world project built with SDL3, bgfx and Vulkan.
 
@@ -239,12 +239,13 @@ Major areas currently implemented include rendering, procedural world generation
 
 ## AI Disclosure
 
-* **Art, Music & Idea:** All visual assets, sprites, sound effects, music in this project are created without diffusion models or image-generation AI. 
+* **Art, Music & Idea:** All textures, sound effects, music in this project are created without diffusion models or image-generation AI. 
+* **3d models:** Some of 3d models could have been created by AI. I downloaded them from various sites and didn't check throughly which was created with AI, and which are not. I only looked on triangle/vertex count.
 * **Visuals, shaders and procedural art:** Altough assets wasn't created with the use of classic generative AI, game's visual appearance are still mostly implemented by AI. For example some textures were created by AI writing procedural Python scripts to "draw" an image, with minimal corrections from my side. Shaders were also written by AI. Altough it required a lot of iterations and manual testing to achieve look that satisifes me. I plan to redraw manually all art that was created procedurally by AI in the future. Music is the only thing that is going to be made entirely by me (with the use of Bitwig DAW).
 * **Code & Development:** The codebase is actively developed using AI coding agents (such as Claude Code, Codex and Opencode) under strict human direction, architecture, review, and manual editing. Every feature, system design, and final commit is reviewed and tested.
 
 ## License
 
 * **Source Code (everything except `assets/` and `external/`):** Licensed under the [GNU GPL v3.0](LICENSE). You may fork, modify, and redistribute the code under GPLv3, and you may create and distribute open-source mods/plugins.
-* **Assets (`assets/`):** All artwork, sprites, audio, music are licensed under [CC BY-NC-SA 4.0](LICENSE-CC-BY-NC-SA).
+* **Assets (`assets/`):** All artwork, sprites, audio, music are licensed under [CC BY-SA 4.0](LICENSE-CC-BY-SA).
 * **Third-party components (`external/`):** Licenses and attribution for all bundled dependencies are listed in [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md).
