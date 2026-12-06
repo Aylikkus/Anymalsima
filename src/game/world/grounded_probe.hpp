@@ -7,6 +7,10 @@
 
 class ChunkManager;
 
+namespace anym::placeables {
+class PlacedItemStore;
+}
+
 // Upright, kinematic debug walker. Coordinates refer to the center of its feet.
 //
 // The collision body is a JPH::CharacterVirtual driven through the headless
@@ -28,6 +32,11 @@ class GroundedProbe {
     GroundedProbe& operator=(GroundedProbe&&) noexcept;
 
     void update(ChunkManager& chunks, Vec2 velocity, float dt);
+    // Adds completed placed-item colliders to this probe's active Jolt world,
+    // following each record's nearest wrapped image. The store must outlive
+    // the probe. Passing null removes the item bodies immediately.
+    void setPlacedItems(const anym::placeables::PlacedItemStore* store,
+                        int radiusChunks = 2);
     // Double-precision feet position for the camera: a float at x = 250000
     // is quantized to 1.5 cm, which becomes visible camera stutter.
     Vec3d feetD() const;

@@ -7,11 +7,16 @@
 #include "physics/physics.hpp"
 #include "world/chunk/chunk_manager.hpp"
 #include "world/physics/voxel_collision.hpp"
+#include "world/placeables/placed_item_collision.hpp"
+#include "world/placeables/placed_item_store.hpp"
 
 struct GroundedProbe::Impl {
     std::unique_ptr<physics::World> world;
     std::unique_ptr<physics::World::Character> character;
     std::unique_ptr<VoxelCollision> colliders;
+    std::unique_ptr<anym::placeables::PlacedItemCollision> items;
+    const anym::placeables::PlacedItemStore* itemStore = nullptr;
+    int itemRadiusChunks = 2;
     ChunkManager* chunks = nullptr;
     Vec3d position;
     double accumulator = 0;
@@ -54,12 +59,20 @@ GroundedProbe& GroundedProbe::operator=(const GroundedProbe& other) {
         return *this;
     impl->chunks = other.impl->chunks;
     impl->position = other.feetD();
+    impl->itemStore = other.impl->itemStore;
+    impl->itemRadiusChunks = other.impl->itemRadiusChunks;
     const auto feet = other.impl->character->feet();
     impl->world = std::make_unique<physics::World>();
     impl->world->setGravity({0, -GroundedProbe::Gravity, 0});
     impl->colliders = std::make_unique<VoxelCollision>(*impl->chunks);
     impl->colliders->refresh(
         *impl->world, {feet.x, feet.y + GroundedProbe::Height * .5, feet.z}, 3);
+    impl->items = std::make_unique<anym::placeables::PlacedItemCollision>();
+    if (impl->itemStore)
+        impl->items->refresh(
+            *impl->world, *impl->itemStore,
+            {feet.x, feet.y + GroundedProbe::Height * .5, feet.z},
+            impl->itemRadiusChunks);
     impl->character = impl->world->createCharacter(characterSettings(), feet);
     impl->world->refreshCharacter(*impl->character);
     return *this;
@@ -113,15 +126,48 @@ bool GroundedProbe::grounded() const {
     return impl->character && impl->character->supported();
 }
 
+void GroundedProbe::setPlacedItems(
+    const anym::placeables::PlacedItemStore* store, int radiusChunks) {
+    if (!impl) return;
+    impl->itemStore = store;
+    impl->itemRadiusChunks = radiusChunks;
+    if (!store) {
+        if (impl->items) impl->items->clear();
+        return;
+    }
+    if (!impl->world) return;
+    if (!impl->items)
+        impl->items = std::make_unique<anym::placeables::PlacedItemCollision>();
+    const auto feet = impl->character
+                          ? impl->character->feet()
+                          : physics::Vec3{impl->position.x, impl->position.y,
+                                          impl->position.z};
+    impl->items->refresh(*impl->world, *store,
+                         {feet.x, feet.y + GroundedProbe::Height * .5, feet.z},
+                         radiusChunks);
+    if (impl->character) impl->world->refreshCharacter(*impl->character);
+}
+
 void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
     if (!impl->character || dt <= 0) return;
     constexpr double step = 1.0 / 60.0;
     impl->accumulator = std::min(.25, impl->accumulator + dt);
     const auto feet = impl->character->feet();
     const auto revision = impl->colliders->revision();
+    const auto itemRevision =
+        impl->items ? impl->items->revision() : uint64_t(0);
     impl->colliders->refresh(*impl->world,
                              {feet.x, feet.y + Height * .5, feet.z}, 2);
-    if (revision != impl->colliders->revision())
+    if (impl->itemStore) {
+        if (!impl->items)
+            impl->items =
+                std::make_unique<anym::placeables::PlacedItemCollision>();
+        impl->items->refresh(*impl->world, *impl->itemStore,
+                             {feet.x, feet.y + Height * .5, feet.z},
+                             impl->itemRadiusChunks);
+    }
+    if (revision != impl->colliders->revision() ||
+        itemRevision != (impl->items ? impl->items->revision() : uint64_t(0)))
         impl->world->refreshCharacter(*impl->character);
     const physics::Vec3 horizontal{double(velocity.x), 0, double(velocity.y)};
     while (impl->accumulator + 1e-9 >= step) {

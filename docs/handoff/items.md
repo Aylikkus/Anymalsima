@@ -1,14 +1,15 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–10 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–11 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
 pipeline, generated model icons with a persistent content-addressed cache,
 stable item identity with weight inventories, cargo/equipment references,
 action claims, and the base `items.dat` codec, the placed-object store with a
-seam-safe spatial index, and placement validation with the support graph)
-landed; steps 11–20 are planned.** Build the
+seam-safe spatial index, placement validation with the support graph, and
+unified tile/item picking with static Jolt item colliders)
+landed; steps 12–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -989,6 +990,26 @@ rejection and attachment persistence across restore.
 **Acceptance:** nearest tile/item picking works across seams; a character cannot
  walk through a table but can pass partial spaces allowed by its collider;
  streaming and reload do not duplicate bodies; a far LOD never removes collision.
+
+**Landed:** `world/placeables/item_collider.*` converts manual and imported
+colliders to convex point sets and clips world rays against their hull planes;
+it also identifies the floor/wall support region under a hit.
+`world/placeables/picking.*` returns either the existing `TileRaycastHit` or a
+placed record's ID, revision, collider part, world/local surface point and
+normal, and support role, choosing the nearer hit and keeping the tile on an
+exact tie. `castPlacedItemRay` resolves every record's nearest wrapped image
+relative to the ray, and `castWorldRay` accepts a null store for the unchanged
+tile-only path. `world/placeables/placed_item_collision.*` keeps one static
+Jolt compound body per completed placed record and wrapped image in the
+caller's active physics world, skips blueprint/building sites, rebuilds only
+when the placed revision or image changes, and resolves body user data back to
+the record. `GroundedProbe::setPlacedItems` adds those bodies to the probe's
+existing world so characters collide with them alongside terrain. Headless
+CTest covers nearest tile/item hits, item-local surfaces and support roles,
+X/Z/region seams, rotated free poses, convex cylinder hulls and the shipped
+round table, a blocking table versus an authored gate opening, revision and
+wrapped-image reuse, construction activation, reload without duplicate bodies,
+and a shipped hull as a physical body.
 
 ### Step 12: weight inventory, cargo carrying, equipment, and construction
 

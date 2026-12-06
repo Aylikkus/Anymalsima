@@ -97,6 +97,9 @@ add_library(game
     world/save/placeables_codec.cpp
     world/placeables/placed_item_store.cpp
     world/placeables/placement.cpp
+    world/placeables/item_collider.cpp
+    world/placeables/picking.cpp
+    world/placeables/placed_item_collision.cpp
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp

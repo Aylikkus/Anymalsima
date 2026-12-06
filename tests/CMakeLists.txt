@@ -87,6 +87,9 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/placeables_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_store.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placement.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/item_collider.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/picking.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_collision.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -145,6 +148,8 @@ add_executable(world_logic_tests
     unit/game/items/item_store_tests.cpp
     unit/game/world/placeable_store_tests.cpp
     unit/game/world/placement_tests.cpp
+    unit/game/world/picking_tests.cpp
+    unit/game/world/item_collision_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1242,4 +1247,22 @@ foreach(case placement_floor_terrain_air_and_failure_parity
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;placeable" TIMEOUT 30)
+endforeach()
+
+# Unified tile/item picking and static placed-item physics bodies
+# (docs/handoff/items.md, step 11).
+foreach(case picking_returns_nearest_tile_or_placed_item
+             picking_reports_local_surface_and_support_role
+             picking_resolves_x_z_and_region_seams
+             picking_uses_convex_hull_colliders
+             picking_uses_a_rotated_free_pose
+             picking_shipped_table_hull_supports_a_floor_hit
+             item_collision_blocks_a_character_but_allows_authored_gaps
+             item_collision_reuses_bodies_and_follows_record_revisions
+             item_collision_uses_each_wrapped_image_exactly_once
+             item_collision_restores_without_duplicate_bodies
+             item_collision_accepts_a_shipped_hull_collider)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;placeable;physics" TIMEOUT 60)
 endforeach()
