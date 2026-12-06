@@ -22,7 +22,8 @@ This project includes third-party assets under permissive open-source and public
 * **models/items/iron_axe.glb** — Created by [teders](https://sketchfab.com/3d-models/iron-axe-d5b57b5b74904cc6874fd452cb41d6d1) (CC BY 4.0)
 * **models/items/campfire.glb** — Created by [scrampunk](https://sketchfab.com/3d-models/extinguished-campfire-free-download-b2108ef43be241e9b8ea716b47873bf5) (CC BY 4.0)
 * **models/items/table.glb** — Created by [sarmadsid](https://sketchfab.com/3d-models/tables-low-poly-5d27c65984ab4fe7bdabe72d058f4ac0) with one table removed and texture swapped (CC BY 4.0)
-* **models/items/wall_lamp.glb** — Created by [SaukrDev](https://sketchfab.com/3d-models/low-poly-psx-wall-lamp-b4990ad7ca994a97bc282657d3fce17e) with one table removed and texture swapped (CC BY 4.0)
+* **models/items/wall_lamp.glb** — Created by [SaukrDev](https://sketchfab.com/3d-models/low-poly-psx-wall-lamp-b4990ad7ca994a97bc282657d3fce17e) (CC BY 4.0)
+* **models/items/book.glb** — Created by [Busy Bat](https://sketchfab.com/3d-models/book-256973236f2b44fda894fa09d447031d) (CC BY 4.0)
 
 ### Fonts
 * **`fonts/noto_*` (Noto Fonts)** — Copyright The Noto Project Authors ([notofonts](https://github.com/notofonts)), licensed under **SIL Open Font License 1.1 (OFL-1.1)** (Full license text in `fonts/LICENSE-NOTO`)
