@@ -1,6 +1,9 @@
 #pragma once
-#include <entt/entt.hpp>
 
+#include "items/item_store.hpp"
+
+// Durable ownership reference. ECS entities may change; an OwnerId remains a
+// stable identity in item saves and future colony/settlement records.
 struct Ownership {
-    entt::entity owner;
+    anym::items::OwnerId owner = 0;
 };

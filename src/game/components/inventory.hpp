@@ -1,7 +1,9 @@
 #pragma once
-#include <vector>
-#include "ecs/entity.hpp"
 
+#include "items/item_store.hpp"
+
+// Reference from an ECS actor to its durable inventory. The transient EnTT
+// entity is never saved; `items.dat` stores the InventoryId and its contents.
 struct Inventory {
-    std::vector<Entity> items;
+    anym::items::InventoryId id = 0;
 };

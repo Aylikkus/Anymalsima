@@ -93,10 +93,12 @@ add_library(game
     world/save/structures_codec.cpp
     world/save/falling_codec.cpp
     world/save/sky_codec.cpp
+    world/save/items_codec.cpp
     items/soil.hpp
     items/soil_validation.hpp
     scripting/item_script_loader.cpp
     items/item_registry.cpp
+    items/item_store.cpp
     world/generation/soil_generator.hpp
     world/generation/layers_generator.hpp
 )

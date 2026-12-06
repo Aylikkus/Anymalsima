@@ -5,6 +5,7 @@
 #include <optional>
 #include <vector>
 
+#include "world/save/items_codec.hpp"
 #include "world/save/light_sources_codec.hpp"
 #include "world/save/sky_codec.hpp"
 #include "world/save/structures_codec.hpp"
@@ -82,6 +83,11 @@ void writeThermalSources(const SaveSlot& slot,
 sky_codec::File readSky(const SaveSlot& slot);
 void writeSky(const SaveSlot& slot, const sky::Overrides& overrides,
               const SectionContainer& extra = {});
+// items.dat: empty when the file does not exist yet. Throws on corrupt data.
+items_codec::File readItems(const SaveSlot& slot);
+void writeItems(const SaveSlot& slot,
+                const anym::items::ItemStoreSnapshot& snapshot,
+                const SectionContainer& extra = {});
 // structures.dat takes precedence. A missing file imports legacy trees.dat.
 structures_codec::File readStructures(const SaveSlot& slot);
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,

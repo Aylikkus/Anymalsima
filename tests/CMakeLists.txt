@@ -75,6 +75,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/states/world_entry.cpp
     ${PROJECT_SOURCE_DIR}/src/game/scripting/item_script_loader.cpp
     ${PROJECT_SOURCE_DIR}/src/game/items/item_registry.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/items/item_store.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/terrain_edits_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/light_sources_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/thermal_sources_codec.cpp
@@ -82,6 +83,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/structures_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/falling_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/sky_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/save/items_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -137,6 +139,7 @@ add_executable(world_logic_tests
     unit/game/world/world_dimensions_tests.cpp
     unit/game/scripting/item_script_loader_tests.cpp
     unit/game/items/item_registry_tests.cpp
+    unit/game/items/item_store_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1187,4 +1190,20 @@ foreach(case item_registry_core_content_loads
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items" TIMEOUT 30)
+endforeach()
+
+# Stable item identity, weight-limited inventories, the single cargo slot,
+# equipment/claim references and the world-scope items.dat codec
+# (docs/handoff/items.md, step 8).
+foreach(case item_store_stacks_and_unique_properties
+             item_store_weight_capacity_and_cargo_slot
+             item_store_equipment_claims_and_holder_loss
+             item_store_construction_data_does_not_change_carry
+             items_codec_roundtrip_preserves_ids_cargo_and_claims
+             items_codec_preserves_unknown_content_keys
+             items_codec_rejects_malformed_snapshots
+             items_save_catalog_missing_file_is_empty)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;save" TIMEOUT 30)
 endforeach()

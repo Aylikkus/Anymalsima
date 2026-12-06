@@ -1,11 +1,13 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–7 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–8 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
-pipeline, and generated model icons with a persistent content-addressed cache)
-landed; steps 8–20 are planned.** Build the
+pipeline, generated model icons with a persistent content-addressed cache, and
+stable item identity with weight inventories, cargo/equipment references,
+action claims, and the base `items.dat` codec) landed; steps 9–20 are
+planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -903,6 +905,20 @@ items at once; construction state does not change carry eligibility after
 completion; two workers cannot reserve one unique tool; reload preserves IDs,
 cargo occupancy and claims; malformed and old/missing files follow the codec
 rules. Transient EnTT handles never appear in saves.
+
+**Landed:** `items/item_store.*` owns stable `ItemId`/`InventoryId` records,
+stack equivalence by definition/state/owner, optional durability/quality/
+charges, weight capacity, one cargo slot per holder, anatomy equipment slots,
+owner/holder separation and action-ID reservations. Transfers validate fully
+before mutating, preserve unique IDs where possible, merge only equivalent
+stacks, and release claims exactly once on transfer, removal or holder loss.
+`world/save/items_codec.*` writes the world-scope `items.dat` `ITEM` v1
+section with next-ID counters, inventory membership, cargo/equipment slots and
+claims, preserves unknown sections and content keys, normalizes unsafe
+next-ID counters, and rejects duplicate IDs, dangling membership, bad
+locations, non-finite values and trailing data. `save_catalog::readItems`
+treats a missing file as empty. Headless CTest covers transfers, capacity,
+cargo occupancy, two-worker claims, reload and malformed inputs.
 
 ### Step 9: placed store and seam-safe spatial index
 

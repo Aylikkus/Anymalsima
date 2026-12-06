@@ -23,6 +23,7 @@ constexpr const char* StructuresFile = "structures.dat";
 constexpr const char* TreesFile = "trees.dat";
 constexpr const char* SkyFile = "sky.dat";
 constexpr const char* SnowFile = "snow.dat";
+constexpr const char* ItemsFile = "items.dat";
 
 uint64_t mapFingerprint(ByteView bytes) {
     uint64_t hash = 14695981039346656037ull;
@@ -253,6 +254,20 @@ void writeSky(const SaveSlot& slot, const sky::Overrides& overrides,
               const SectionContainer& extra) {
     FileIO::writeBytesAtomic(slot.directory / SkyFile,
                              sky_codec::encode(overrides, extra));
+}
+
+items_codec::File readItems(const SaveSlot& slot) {
+    const auto path = slot.directory / ItemsFile;
+    std::error_code ec;
+    if (!std::filesystem::exists(path, ec)) return {};
+    return items_codec::decode(FileIO::readBytes(path));
+}
+
+void writeItems(const SaveSlot& slot,
+                const anym::items::ItemStoreSnapshot& snapshot,
+                const SectionContainer& extra) {
+    FileIO::writeBytesAtomic(slot.directory / ItemsFile,
+                             items_codec::encode(snapshot, extra));
 }
 
 structures_codec::File readStructures(const SaveSlot& slot) {
