@@ -84,6 +84,8 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/save/falling_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/sky_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/items_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/save/placeables_codec.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_store.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/compression.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/section_container.cpp
@@ -140,6 +142,7 @@ add_executable(world_logic_tests
     unit/game/scripting/item_script_loader_tests.cpp
     unit/game/items/item_registry_tests.cpp
     unit/game/items/item_store_tests.cpp
+    unit/game/world/placeable_store_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
     integration/sunlight_boundary_tests.cpp
@@ -1206,4 +1209,19 @@ foreach(case item_store_stacks_and_unique_properties
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;save" TIMEOUT 30)
+endforeach()
+
+# Placed-object store, wrapped spatial index, construction footprint
+# reservations, residency and full-cell snapshots (docs/handoff/items.md,
+# step 9).
+foreach(case placeable_snapped_free_seam_queries
+             placeable_rotated_free_touches_many_chunks
+             placeable_construction_site_reserves_without_collision
+             placeable_full_cell_snapshot_tracks_revision
+             placeable_unload_reload_is_stable
+             placeable_codec_rejects_malformed_data
+             placeable_save_catalog_roundtrip)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;placeable;save" TIMEOUT 30)
 endforeach()

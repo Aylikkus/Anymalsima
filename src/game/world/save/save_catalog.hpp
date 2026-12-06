@@ -85,8 +85,16 @@ void writeSky(const SaveSlot& slot, const sky::Overrides& overrides,
               const SectionContainer& extra = {});
 // items.dat: empty when the file does not exist yet. Throws on corrupt data.
 items_codec::File readItems(const SaveSlot& slot);
+// Writes ITEM and an empty PLAC. Use the overload below whenever placed
+// records exist so the same file keeps both sections.
 void writeItems(const SaveSlot& slot,
                 const anym::items::ItemStoreSnapshot& snapshot,
+                const SectionContainer& extra = {});
+// Writes both the item store and placed-object records into one atomic
+// items.dat ("ITEM" and "PLAC").
+void writeItems(const SaveSlot& slot,
+                const anym::items::ItemStoreSnapshot& snapshot,
+                const anym::placeables::PlacedItemSnapshot& placed,
                 const SectionContainer& extra = {});
 // structures.dat takes precedence. A missing file imports legacy trees.dat.
 structures_codec::File readStructures(const SaveSlot& slot);

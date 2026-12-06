@@ -7,6 +7,8 @@
 #include <optional>
 #include <tuple>
 
+#include "world/save/placeables_codec.hpp"
+
 namespace items_codec {
 namespace {
 
@@ -107,6 +109,12 @@ std::vector<anym::items::EquipmentRecord> sortedEquipment(
 
 Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
              const SectionContainer& extra) {
+    return encode(snapshot, anym::placeables::PlacedItemSnapshot{}, extra);
+}
+
+Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
+             const anym::placeables::PlacedItemSnapshot& placed,
+             const SectionContainer& extra) {
     const auto items = sortedItems(snapshot.items);
     const auto inventories = sortedInventories(snapshot.inventories);
     const auto cargo = sortedCargo(snapshot.cargo);
@@ -163,6 +171,8 @@ Bytes encode(const anym::items::ItemStoreSnapshot& snapshot,
 
     SectionContainer container = extra;
     container.put("ITEM", ItemSectionVersion, out.take());
+    container.put(placeables_codec::Tag.data(), placeables_codec::Version,
+                  placeables_codec::encode(placed));
     return container.encode();
 }
 
@@ -170,93 +180,104 @@ File decode(ByteView bytes) {
     File file;
     file.extra = SectionContainer::decode(bytes);
     const auto* section = file.extra.find("ITEM");
-    if (!section) return file;
-    if (section->version != ItemSectionVersion)
+    if (section && section->version != ItemSectionVersion)
         throw SerializationError("unsupported ITEM version");
+    if (section) {
+        BinaryReader in(section->data);
+        auto& snapshot = file.store;
+        snapshot.next_item_id = in.read<uint64_t>();
+        snapshot.next_inventory_id = in.read<uint64_t>();
+        snapshot.next_action_id = in.read<uint64_t>();
 
-    BinaryReader in(section->data);
-    auto& snapshot = file.store;
-    snapshot.next_item_id = in.read<uint64_t>();
-    snapshot.next_inventory_id = in.read<uint64_t>();
-    snapshot.next_action_id = in.read<uint64_t>();
+        const uint32_t itemCount = readCount(in, MaxItems, 8, "ITEM item");
+        snapshot.items.reserve(itemCount);
+        for (uint32_t i = 0; i < itemCount; ++i) {
+            anym::items::ItemRecord record;
+            record.id = in.read<uint64_t>();
+            record.definition = in.readString(anym::items::ItemMaxKeyBytes);
+            record.count = in.read<uint32_t>();
+            record.properties.durability =
+                readOptionalDouble(in, "ITEM durability");
+            record.properties.quality = readOptionalDouble(in, "ITEM quality");
+            const auto hasCharges = in.read<uint8_t>();
+            if (hasCharges > 1) throw SerializationError("ITEM charges flag");
+            if (hasCharges) record.properties.charges = in.read<int32_t>();
+            record.owner = in.read<uint64_t>();
+            record.holder = in.read<uint64_t>();
+            record.location = readLocation(in);
+            record.reservation = in.read<uint64_t>();
+            snapshot.items.push_back(std::move(record));
+        }
 
-    const uint32_t itemCount = readCount(in, MaxItems, 8, "ITEM item");
-    snapshot.items.reserve(itemCount);
-    for (uint32_t i = 0; i < itemCount; ++i) {
-        anym::items::ItemRecord record;
-        record.id = in.read<uint64_t>();
-        record.definition = in.readString(anym::items::ItemMaxKeyBytes);
-        record.count = in.read<uint32_t>();
-        record.properties.durability =
-            readOptionalDouble(in, "ITEM durability");
-        record.properties.quality = readOptionalDouble(in, "ITEM quality");
-        const auto hasCharges = in.read<uint8_t>();
-        if (hasCharges > 1) throw SerializationError("ITEM charges flag");
-        if (hasCharges) record.properties.charges = in.read<int32_t>();
-        record.owner = in.read<uint64_t>();
-        record.holder = in.read<uint64_t>();
-        record.location = readLocation(in);
-        record.reservation = in.read<uint64_t>();
-        snapshot.items.push_back(std::move(record));
+        const uint32_t inventoryCount =
+            readCount(in, MaxInventories, 8, "ITEM inventory");
+        snapshot.inventories.reserve(inventoryCount);
+        for (uint32_t i = 0; i < inventoryCount; ++i) {
+            anym::items::InventoryRecord inventory;
+            inventory.id = in.read<uint64_t>();
+            inventory.owner = in.read<uint64_t>();
+            inventory.capacity_kg = in.read<double>();
+            const uint32_t entries =
+                readCount(in, MaxEntries, 8, "ITEM inventory entry");
+            inventory.entries.reserve(entries);
+            for (uint32_t j = 0; j < entries; ++j)
+                inventory.entries.push_back(in.read<uint64_t>());
+            snapshot.inventories.push_back(std::move(inventory));
+        }
+
+        const uint32_t cargoCount =
+            readCount(in, MaxSlots, 16, "ITEM cargo slot");
+        snapshot.cargo.reserve(cargoCount);
+        for (uint32_t i = 0; i < cargoCount; ++i) {
+            anym::items::CargoRecord record;
+            record.holder = in.read<uint64_t>();
+            record.item = in.read<uint64_t>();
+            snapshot.cargo.push_back(record);
+        }
+
+        const uint32_t equipmentCount =
+            readCount(in, MaxSlots, 8, "ITEM equipment slot");
+        snapshot.equipment.reserve(equipmentCount);
+        for (uint32_t i = 0; i < equipmentCount; ++i) {
+            anym::items::EquipmentRecord record;
+            record.holder = in.read<uint64_t>();
+            record.slot = in.readString(anym::items::ItemMaxSlotBytes);
+            record.item = in.read<uint64_t>();
+            snapshot.equipment.push_back(std::move(record));
+        }
+
+        if (!in.atEnd()) throw SerializationError("trailing ITEM data");
+        const std::string error =
+            anym::items::validateItemStoreSnapshot(snapshot);
+        if (!error.empty()) throw SerializationError("ITEM: " + error);
+
+        // A hand-edited or older next-id counter must never collide with a live
+        // record. Bumping is safe; dropping the file is not.
+        anym::items::ItemId maxItem = 0;
+        anym::items::InventoryId maxInventory = 0;
+        anym::items::ActionId maxAction = 0;
+        for (const auto& record : snapshot.items) {
+            maxItem = std::max(maxItem, record.id);
+            maxAction = std::max(maxAction, record.reservation);
+        }
+        for (const auto& inventory : snapshot.inventories)
+            maxInventory = std::max(maxInventory, inventory.id);
+        snapshot.next_item_id = std::max(snapshot.next_item_id, maxItem + 1);
+        snapshot.next_inventory_id =
+            std::max(snapshot.next_inventory_id, maxInventory + 1);
+        snapshot.next_action_id =
+            std::max(snapshot.next_action_id, maxAction + 1);
+
+        file.extra.remove("ITEM");
     }
 
-    const uint32_t inventoryCount =
-        readCount(in, MaxInventories, 8, "ITEM inventory");
-    snapshot.inventories.reserve(inventoryCount);
-    for (uint32_t i = 0; i < inventoryCount; ++i) {
-        anym::items::InventoryRecord inventory;
-        inventory.id = in.read<uint64_t>();
-        inventory.owner = in.read<uint64_t>();
-        inventory.capacity_kg = in.read<double>();
-        const uint32_t entries =
-            readCount(in, MaxEntries, 8, "ITEM inventory entry");
-        inventory.entries.reserve(entries);
-        for (uint32_t j = 0; j < entries; ++j)
-            inventory.entries.push_back(in.read<uint64_t>());
-        snapshot.inventories.push_back(std::move(inventory));
+    const auto* placedSection = file.extra.find(placeables_codec::Tag);
+    if (placedSection) {
+        if (placedSection->version != placeables_codec::Version)
+            throw SerializationError("unsupported PLAC version");
+        file.placed = placeables_codec::decode(placedSection->data);
+        file.extra.remove(placeables_codec::Tag);
     }
-
-    const uint32_t cargoCount = readCount(in, MaxSlots, 16, "ITEM cargo slot");
-    snapshot.cargo.reserve(cargoCount);
-    for (uint32_t i = 0; i < cargoCount; ++i) {
-        anym::items::CargoRecord record;
-        record.holder = in.read<uint64_t>();
-        record.item = in.read<uint64_t>();
-        snapshot.cargo.push_back(record);
-    }
-
-    const uint32_t equipmentCount =
-        readCount(in, MaxSlots, 8, "ITEM equipment slot");
-    snapshot.equipment.reserve(equipmentCount);
-    for (uint32_t i = 0; i < equipmentCount; ++i) {
-        anym::items::EquipmentRecord record;
-        record.holder = in.read<uint64_t>();
-        record.slot = in.readString(anym::items::ItemMaxSlotBytes);
-        record.item = in.read<uint64_t>();
-        snapshot.equipment.push_back(std::move(record));
-    }
-
-    if (!in.atEnd()) throw SerializationError("trailing ITEM data");
-    const std::string error = anym::items::validateItemStoreSnapshot(snapshot);
-    if (!error.empty()) throw SerializationError("ITEM: " + error);
-
-    // A hand-edited or older next-id counter must never collide with a live
-    // record. Bumping is safe; dropping the file is not.
-    anym::items::ItemId maxItem = 0;
-    anym::items::InventoryId maxInventory = 0;
-    anym::items::ActionId maxAction = 0;
-    for (const auto& record : snapshot.items) {
-        maxItem = std::max(maxItem, record.id);
-        maxAction = std::max(maxAction, record.reservation);
-    }
-    for (const auto& inventory : snapshot.inventories)
-        maxInventory = std::max(maxInventory, inventory.id);
-    snapshot.next_item_id = std::max(snapshot.next_item_id, maxItem + 1);
-    snapshot.next_inventory_id =
-        std::max(snapshot.next_inventory_id, maxInventory + 1);
-    snapshot.next_action_id = std::max(snapshot.next_action_id, maxAction + 1);
-
-    file.extra.remove("ITEM");
     return file;
 }
 

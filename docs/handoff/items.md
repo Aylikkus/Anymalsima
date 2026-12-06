@@ -1,13 +1,13 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–8 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–9 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
-pipeline, generated model icons with a persistent content-addressed cache, and
+pipeline, generated model icons with a persistent content-addressed cache,
 stable item identity with weight inventories, cargo/equipment references,
-action claims, and the base `items.dat` codec) landed; steps 9–20 are
-planned.** Build the
+action claims, and the base `items.dat` codec, and the placed-object store with
+a seam-safe spatial index) landed; steps 10–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -932,6 +932,21 @@ chunks. A partial construction site reserves its footprint without activating
 collision/capabilities. Every overlap query finds exactly one ID, drawing/
 collision residency has no duplicates, legacy bounded Z is respected, and
 unload/reload is stable.
+
+**Landed:** `world/placeables/placed_item_store.*` owns canonical snapped/free
+poses, `PlacedItemId` records, construction blueprint/building phases,
+transformed world AABBs, a three-dimensional wrapped chunk-bucket index with
+exact overlap queries, unique presentation/collision residency, sparse full-cell snapshots
+and monotonic revisions. Records that cross chunk, region, X or Z seams are
+indexed under every covered canonical bucket and queried through the nearest
+wrapped image, so one placed ID is found once per query and one record appears
+once per residency set. Unknown saved definition keys remain preserved but
+unindexed and inert. `world/save/placeables_codec.*` writes the `PLAC` v1
+section of `items.dat`; `items_codec` and `save_catalog::writeItems` publish
+`ITEM` and `PLAC` in one atomic file. Headless CTest covers chunk/region/X/Z
+seams, a rotated free object spanning more than eight chunks, construction
+footprint reservation without collision, full-cell revisions, unknown
+definitions, reload stability and malformed sections.
 
 ### Step 10: placement validation and support graph
 
