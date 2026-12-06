@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–17 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–18 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -12,8 +12,8 @@ unified tile/item picking with static Jolt item colliders, weight inventory,
 cargo carrying, anatomy equipment and on-site construction, support loss
 with durable loose drops, full-cell sky/light/water obstruction, item
 rendering with LOD, light probes and emitters, native interaction sessions
-with declarative local UI, and the shared mine/chop/cook action service)
-landed; steps 18–20 are planned.** Build the
+with declarative local UI, the shared mine/chop/cook action service, and
+independently removable composite parts) landed; steps 19–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -455,6 +455,33 @@ is placeable, each definition declares `handling` and `placeable`; objects may
 add collision, support, full cells, interaction points, station capabilities,
 and construction data as applicable. Use arrays and explicit fields rather than
 functions that inspect terrain during registration.
+
+A definition may also declare optional `composite` data:
+
+```json
+"composite": {
+  "group": "core:forge_group",
+  "parts": [
+    { "id": "hearth", "item": "core:forge_hearth", "anchor": true },
+    { "id": "bellows", "item": "core:forge_bellows", "offset": [1, 0, 0] },
+    { "id": "anvil", "item": "core:forge_anvil", "offset": [0, 0, 1],
+      "required": false }
+  ],
+  "capabilities": [
+    { "kind": "station", "action": "core:smith", "recipes": ["core:iron_ingot"],
+      "requires": ["hearth", "bellows"] }
+  ]
+}
+```
+
+Exactly one part is the `anchor` and must name the defining item at zero offset
+and yaw. Each other part names a normal item definition and a local `offset` in
+tiles plus an optional quarter-turn `yaw`; snapped parts land on a half-tile
+lattice, while free parts follow the anchor rotation. Every part is placed,
+indexed, saved and removed as its own record, so load-order ids never identify
+a group. A group capability is active only while its `requires` parts are
+present; omitting `requires` requires every `required` part. A placement
+commits all parts or none.
 
 ### 4.2 Sandbox and budgets
 
@@ -1354,6 +1381,32 @@ executor batching, and codec corruption.
  duplicates. Removing/damaging one part removes only that part and disables only
  capabilities whose requirements fail. Reload preserves damaged/incomplete
  groups and all remaining supports/actions.
+
+**Landed:** `items/item_definition.hpp` adds an optional `composite` block with a
+stable `group` key, a part list (`id`, `item`, local `offset`, `yaw`, `anchor`,
+`required`) and group `capabilities` whose `requires` entries name part ids.
+Exactly one part is the anchor, it names the defining item at the zero local
+pose, and every part names a normal item definition. `world/placeables/
+composites.*` resolves snapped parts on a half-tile lattice (rotating local
+offsets with the group yaw) and free parts through the anchor quaternion.
+`previewCompositePlacement` validates every part's own support and overlap and
+rejects sibling AABB overlap; `commitCompositePlacement` creates one ordinary
+placed record per part, links siblings to the anchor record through the saved
+`composite`/`composite_part` fields, and rolls the whole group back if any part
+fails. Each part therefore has its own spatial index entry, residency, support
+link, revision, full cells and save record, so a group can straddle chunk,
+region, X and Z seams without duplicate IDs. `CompositeGroupState` derives
+presence and completeness from the live store; a group capability is active
+only while all of its named parts are present, and an empty requirement list
+means every required part is present. Removing a part through the existing
+`SupportLoss` path removes only that record and its dependents; remaining parts
+and their own support/actions stay intact, while capabilities that name the
+missing part deactivate. `PLAC` v2 already round-trips the links; snapshot
+validation now rejects a dangling composite link, a missing part name and a
+part that is itself used as an anchor. Headless CTest covers definition and
+capability parsing, snapped/free local poses, atomic rejection and rollback,
+an assembly across chunk/region/X/Z seams without duplicate queries, selective
+capability deactivation after part removal, and incomplete-group reload.
 
 ### Step 19: integrated sample content and Luau authoring documentation
 

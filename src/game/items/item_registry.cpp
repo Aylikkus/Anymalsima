@@ -363,11 +363,14 @@ void ItemRegistry::validateReferences() {
         changed = false;
         std::set<std::string> validKeys;
         std::set<std::string> validRecipeIds;
+        std::map<std::string, std::string> compositeGroups;
         for (const ItemDefinition& item : items_) {
             if (!item.valid) continue;
             validKeys.insert(item.key);
             for (const Recipe& recipe : item.recipes)
                 validRecipeIds.insert(recipe.id);
+            if (item.composite)
+                compositeGroups.emplace(item.composite->group, item.key);
         }
 
         for (ItemDefinition& item : items_) {
@@ -391,36 +394,58 @@ void ItemRegistry::validateReferences() {
                 }
                 if (!failure.empty()) break;
             }
-            if (failure.empty()) {
-                for (const Capability& capability : item.capabilities) {
-                    if (capability.kind != CapabilityKind::Station) continue;
-                    for (const std::string& id : capability.recipes) {
-                        if (!validRecipeIds.contains(id)) {
-                            failure = std::string(
-                                          "station capability names unknown "
-                                          "recipe '") +
-                                      id + "'";
-                            break;
-                        }
-                    }
+            if (failure.empty() && item.composite) {
+                const auto found = compositeGroups.find(item.composite->group);
+                if (found != compositeGroups.end() &&
+                    found->second != item.key) {
+                    failure = "duplicate composite group key '" +
+                              item.composite->group + "'";
+                }
+                for (const CompositePartDefinition& part :
+                     item.composite->parts) {
                     if (!failure.empty()) break;
-                    if (capability.use_point.empty()) continue;
-                    const bool found =
-                        item.placeable &&
-                        std::any_of(item.placeable->interaction_points.begin(),
+                    if (!validKeys.contains(part.item)) {
+                        failure = "composite part '" + part.id +
+                                  "' names unknown item '" + part.item + "'";
+                    }
+                }
+            }
+            if (failure.empty()) {
+                const auto validateCapabilities =
+                    [&](const std::vector<Capability>& capabilities) {
+                        for (const Capability& capability : capabilities) {
+                            if (capability.kind != CapabilityKind::Station)
+                                continue;
+                            for (const std::string& id : capability.recipes) {
+                                if (!validRecipeIds.contains(id)) {
+                                    return std::string(
+                                               "station capability names "
+                                               "unknown recipe '") +
+                                           id + "'";
+                                }
+                            }
+                            if (capability.use_point.empty()) continue;
+                            const bool found =
+                                item.placeable &&
+                                std::any_of(
+                                    item.placeable->interaction_points.begin(),
                                     item.placeable->interaction_points.end(),
                                     [&](const InteractionPoint& point) {
                                         return point.id == capability.use_point;
                                     });
-                    if (!found) {
-                        failure =
-                            std::string(
-                                "station capability names unknown use point "
-                                "'") +
-                            capability.use_point + "'";
-                        break;
-                    }
-                }
+                            if (!found) {
+                                return std::string(
+                                           "station capability names unknown "
+                                           "use point '") +
+                                       capability.use_point + "'";
+                            }
+                        }
+                        return std::string{};
+                    };
+                failure = validateCapabilities(item.capabilities);
+                if (failure.empty() && item.composite)
+                    failure =
+                        validateCapabilities(item.composite->capabilities);
             }
             if (!failure.empty()) {
                 invalidate(item, std::move(failure));
@@ -435,27 +460,39 @@ void ItemRegistry::buildCatalogs() {
     actionsById_.clear();
     recipesById_.clear();
     std::size_t capabilityCount = 0;
-    for (const ItemDefinition& item : items_)
-        if (item.valid) capabilityCount += item.capabilities.size();
+    for (const ItemDefinition& item : items_) {
+        if (!item.valid) continue;
+        capabilityCount += item.capabilities.size();
+        if (item.composite)
+            capabilityCount += item.composite->capabilities.size();
+    }
     actions_.reserve(capabilityCount);
+
+    const auto compileAction = [this](ItemDefinition& item,
+                                      Capability& capability) {
+        if (capability.action.empty()) return;
+        ActionDefinition action;
+        action.id = capability.action;
+        action.item = item.key;
+        action.source = capability.kind;
+        action.target_tags = capability.target_tags;
+        action.tier = capability.tier;
+        action.work_rate = capability.work_rate;
+        action.stamina_cost = capability.stamina_cost;
+        action.skill = capability.skill;
+        capability.compiled_action = std::move(action);
+        const ActionDefinition* compiled = &*capability.compiled_action;
+        actions_.push_back(compiled);
+        actionsById_[compiled->id].push_back(compiled);
+    };
 
     for (ItemDefinition& item : items_) {
         if (!item.valid) continue;
-        for (Capability& capability : item.capabilities) {
-            if (capability.action.empty()) continue;
-            ActionDefinition action;
-            action.id = capability.action;
-            action.item = item.key;
-            action.source = capability.kind;
-            action.target_tags = capability.target_tags;
-            action.tier = capability.tier;
-            action.work_rate = capability.work_rate;
-            action.stamina_cost = capability.stamina_cost;
-            action.skill = capability.skill;
-            capability.compiled_action = std::move(action);
-            const ActionDefinition* compiled = &*capability.compiled_action;
-            actions_.push_back(compiled);
-            actionsById_[compiled->id].push_back(compiled);
+        for (Capability& capability : item.capabilities)
+            compileAction(item, capability);
+        if (item.composite) {
+            for (Capability& capability : item.composite->capabilities)
+                compileAction(item, capability);
         }
         for (const Recipe& recipe : item.recipes)
             recipesById_[recipe.id] = &recipe;

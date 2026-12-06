@@ -99,6 +99,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/picking.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/placed_item_collision.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/construction.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/placeables/composites.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/support_loss.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/placeables/loose_drop_physics.cpp
     ${PROJECT_SOURCE_DIR}/src/engine/serialization/binary_stream.cpp
@@ -166,6 +167,7 @@ add_executable(world_logic_tests
     unit/game/world/picking_tests.cpp
     unit/game/world/item_collision_tests.cpp
     unit/game/world/construction_tests.cpp
+    unit/game/world/composite_tests.cpp
     unit/game/world/support_loss_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
@@ -1297,6 +1299,19 @@ foreach(case construction_blueprint_reserves_without_direct_creation
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;construction" TIMEOUT 30)
+endforeach()
+
+# Independently removable composite parts, group identity, seam-safe
+# independent indexing, capability requirements and reload (docs/handoff/
+# items.md, step 18).
+foreach(case composite_definition_parses_group_parts_and_capabilities
+             composite_pose_resolution_covers_snapped_and_free_parts
+             composite_placement_is_atomic_and_seam_safe
+             composite_part_removal_disables_only_its_capabilities
+             composite_incomplete_group_and_links_survive_reload)
+    add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.items.${case} PROPERTIES
+        LABELS "unit;gameplay;items;placeable;composite" TIMEOUT 30)
 endforeach()
 
 # Support loss, drop/break behavior, cascade idempotence, loose-drop

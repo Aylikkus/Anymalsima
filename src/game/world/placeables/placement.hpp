@@ -98,6 +98,10 @@ struct PlacementRequest {
     items::OwnerId owner = 0;
     ConstructionPhase phase = ConstructionPhase::Complete;
     ConstructionSite construction;
+    // Set only when this record is one part of a composite group. The anchor is
+    // a separately placed record with no composite link of its own.
+    PlacedItemId composite = 0;
+    std::string composite_part;
 };
 
 struct PlacementResult {

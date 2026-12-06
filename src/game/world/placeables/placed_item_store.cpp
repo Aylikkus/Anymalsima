@@ -229,9 +229,11 @@ std::string validatePlacedItemSnapshot(const PlacedItemSnapshot& snapshot) {
     if (snapshot.revision == 0) return "revision must be non-zero";
 
     std::unordered_set<PlacedItemId> ids;
+    std::unordered_map<PlacedItemId, const PlacedItemRecord*> byId;
     for (const PlacedItemRecord& record : snapshot.records) {
         if (record.id == 0) return "placed item id must be non-zero";
         if (!ids.insert(record.id).second) return "duplicate placed item id";
+        byId.emplace(record.id, &record);
         if (!validKey(record.definition))
             return "placed item definition key is missing or too long";
         if (record.phase == ConstructionPhase::Complete && record.item == 0)
@@ -243,6 +245,8 @@ std::string validatePlacedItemSnapshot(const PlacedItemSnapshot& snapshot) {
         if (!validPart(record.support_part) ||
             !validPart(record.composite_part))
             return "placed item link part name is invalid";
+        if ((record.composite == 0) != record.composite_part.empty())
+            return "a composite link needs both a parent id and a part name";
         const std::string poseFailure = poseError(record.pose);
         if (!poseFailure.empty()) return poseFailure;
         const std::string constructionFailure =
@@ -253,8 +257,13 @@ std::string validatePlacedItemSnapshot(const PlacedItemSnapshot& snapshot) {
     for (const PlacedItemRecord& record : snapshot.records) {
         if (record.support != 0 && !ids.contains(record.support))
             return "placed item names a missing supporter";
-        if (record.composite != 0 && !ids.contains(record.composite))
-            return "placed item names a missing composite";
+        if (record.composite != 0) {
+            const auto target = byId.find(record.composite);
+            if (target == byId.end())
+                return "placed item names a missing composite";
+            if (target->second->composite != 0)
+                return "a composite part cannot itself be a group anchor";
+        }
     }
 
     // Support is a single-parent graph. A cycle has no valid resolution order
@@ -397,8 +406,14 @@ PlacedItemId PlacedItemStore::create(PlacedItemInit init, std::string* error) {
         return 0;
     }
     if (init.composite == 0 ? !init.composite_part.empty()
-                            : !records_.contains(init.composite)) {
+                            : init.composite_part.empty() ||
+                                  !records_.contains(init.composite)) {
         fail(error, "composite reference is invalid");
+        return 0;
+    }
+    if (init.composite != 0 &&
+        records_.find(init.composite)->second.composite != 0) {
+        fail(error, "a composite part cannot itself be a group anchor");
         return 0;
     }
     canonicalize(init.pose);
@@ -561,8 +576,16 @@ bool PlacedItemStore::setLinks(PlacedItemId id, PlacedItemId support,
         fail(error, "composite reference is invalid");
         return false;
     }
+    if (composite != 0 && records_.find(composite)->second.composite != 0) {
+        fail(error, "a composite part cannot itself be a group anchor");
+        return false;
+    }
     if (!validPart(support_part) || !validPart(composite_part)) {
         fail(error, "link part name is invalid");
+        return false;
+    }
+    if ((composite == 0) != composite_part.empty()) {
+        fail(error, "a composite link needs both a parent id and a part name");
         return false;
     }
     if (support != 0) {

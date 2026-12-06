@@ -44,6 +44,10 @@ inline constexpr std::size_t ItemMaxInteractionPoints = 16;
 inline constexpr std::size_t ItemMaxEquipmentSlots = 32;
 inline constexpr std::size_t ItemMaxConstructionStages = 32;
 inline constexpr std::size_t ItemMaxInteractionControls = 64;
+inline constexpr std::size_t ItemMaxCompositeParts = 64;
+// A composite part's local offset may span several chunks and regions, but it
+// is still bounded so a malformed definition cannot create an enormous query.
+inline constexpr double ItemMaxCompositeOffset = 1024.0;
 
 enum class PlacementMode : uint8_t { Snapped, Free };
 
@@ -196,6 +200,10 @@ struct Capability {
     std::string use_point;
     std::vector<std::string> roles;
     std::vector<std::string> surfaces;
+    // Composite group capabilities become active only while every named part
+    // is present. Empty means every required part is present. Ordinary item
+    // capabilities never populate this.
+    std::vector<std::string> required_parts;
     // Filled by ItemRegistry for capabilities that name an action.
     std::optional<ActionDefinition> compiled_action;
 };
@@ -274,6 +282,31 @@ struct ConstructionDefinition {
     std::vector<RecipePart> salvage;
 };
 
+// A composite is an optional authored assembly (items.md, step 18). The item
+// declaring it is the group anchor and is one of the parts. Every part names a
+// normal item definition and a local pose, so each part is placed, indexed,
+// saved, removed and damaged independently. Group capabilities activate only
+// while their required parts are present.
+struct CompositePartDefinition {
+    std::string id;
+    std::string item;
+    // Item-local offset from the anchor's resolved origin, in tiles.
+    Vec3d offset{0.0, 0.0, 0.0};
+    // Extra quarter turns around +Y relative to the anchor.
+    uint8_t yaw = 0;
+    bool anchor = false;
+    bool required = true;
+};
+
+struct CompositeDefinition {
+    // Stable group key. A placed anchor record carries the group identity;
+    // linked part records refer to that placed ID instead of a load-order
+    // index.
+    std::string group;
+    std::vector<CompositePartDefinition> parts;
+    std::vector<Capability> capabilities;
+};
+
 struct ItemDefinition {
     int api_version = 0;
     std::string key;
@@ -288,6 +321,7 @@ struct ItemDefinition {
     std::optional<PlaceableDefinition> placeable;
     std::optional<EquipmentDefinition> equipment;
     std::optional<ConstructionDefinition> construction;
+    std::optional<CompositeDefinition> composite;
     std::vector<Capability> capabilities;
     std::vector<Recipe> recipes;
     std::optional<FoodDefinition> food;
@@ -873,7 +907,7 @@ inline HandTransform handTransform(const Json& item) {
 inline Capability capability(const Json& value) {
     known(value, "capability",
           {"kind", "action", "target_tags", "tier", "work_rate", "stamina_cost",
-           "skill", "recipes", "use_point", "roles", "surfaces"});
+           "skill", "recipes", "use_point", "roles", "surfaces", "requires"});
     Capability result;
     result.kind = capabilityKind(string(value, "kind"));
     if (value.contains("action")) result.action = stableKey(value, "action");
@@ -899,6 +933,7 @@ inline Capability capability(const Json& value) {
         result.use_point = token(value, "use_point");
     result.roles = tags(value, "roles");
     result.surfaces = tags(value, "surfaces");
+    result.required_parts = tags(value, "requires");
     return result;
 }
 
@@ -1228,6 +1263,75 @@ inline ConstructionDefinition construction(const Json& value) {
     return result;
 }
 
+// Composite parts name other normal item definitions. Local offsets are in
+// tiles; snapped parts must land on a half-tile lattice and free parts accept
+// any finite offset. Exactly one part is the anchor and must be the defining
+// item itself at zero offset, so the group identity is a real placed record.
+inline CompositeDefinition composite(const Json& value,
+                                     std::string_view itemKey) {
+    known(value, "composite", {"group", "parts", "capabilities"});
+    CompositeDefinition result;
+    result.group = stableKey(value, "group");
+
+    if (!value.contains("parts")) fail("composite.parts", "missing");
+    const auto& parts = value.at("parts");
+    if (!parts.is_array() || parts.empty())
+        fail("composite.parts", "expected a non-empty array");
+    if (parts.size() > ItemMaxCompositeParts)
+        fail("composite.parts", "too many parts");
+    std::unordered_set<std::string> ids;
+    std::size_t anchors = 0;
+    for (const auto& entry : parts) {
+        known(entry, "composite.parts",
+              {"id", "item", "offset", "yaw", "anchor", "required"});
+        CompositePartDefinition part;
+        part.id = token(entry, "id");
+        if (!ids.insert(part.id).second)
+            fail("composite.parts", "duplicate part id '" + part.id + "'");
+        part.item = stableKey(entry, "item");
+        if (entry.contains("offset")) part.offset = vec3(entry, "offset");
+        for (double axis : {part.offset.x, part.offset.y, part.offset.z})
+            if (!std::isfinite(axis) || std::abs(axis) > ItemMaxCompositeOffset)
+                fail("composite.parts.offset",
+                     "offsets must be finite and within 1024 tiles");
+        part.yaw = uint8_t(integer(entry, "yaw", 0, 0, 3));
+        part.anchor = optionalBoolean(entry, "anchor", false);
+        part.required = optionalBoolean(entry, "required", true);
+        if (part.anchor) {
+            ++anchors;
+            if (part.item != itemKey)
+                fail("composite.parts",
+                     "the anchor part must name the defining item");
+            if (part.yaw != 0 || part.offset.x != 0.0 || part.offset.y != 0.0 ||
+                part.offset.z != 0.0)
+                fail("composite.parts",
+                     "the anchor part must use the zero local pose");
+            if (!part.required)
+                fail("composite.parts", "the anchor part cannot be optional");
+        }
+        result.parts.push_back(std::move(part));
+    }
+    if (anchors != 1)
+        fail("composite.parts", "exactly one part must be the anchor");
+
+    if (value.contains("capabilities")) {
+        const auto& capabilities = value.at("capabilities");
+        if (!capabilities.is_array())
+            fail("composite.capabilities", "expected an array");
+        if (capabilities.size() > ItemMaxCapabilities)
+            fail("composite.capabilities", "too many entries");
+        for (const auto& entry : capabilities) {
+            Capability capability = item_json::capability(entry);
+            for (const std::string& required : capability.required_parts)
+                if (!ids.contains(required))
+                    fail("composite.capabilities",
+                         "capability names unknown part '" + required + "'");
+            result.capabilities.push_back(std::move(capability));
+        }
+    }
+    return result;
+}
+
 inline bool exceedsOneTile(const LocalBounds& value) {
     constexpr double oneTile = 1.0 + 1e-6;
     return value.extentX() > oneTile || value.extentY() > oneTile ||
@@ -1235,13 +1339,17 @@ inline bool exceedsOneTile(const LocalBounds& value) {
 }
 
 inline ItemDefinition itemDefinition(const Json& j) {
-    known(j, "item", {"api_version",    "id",           "name",
-                      "icon",           "stack_size",   "mass_kg",
-                      "carry_mode",     "tags",         "model",
-                      "hand_transform", "placeable",    "equipment",
-                      "construction",   "capabilities", "recipes",
-                      "food",           "on_placed",    "on_removed",
-                      "on_interact",    "on_ui",        "ui"});
+    known(j, "item", {"api_version",  "id",
+                      "name",         "icon",
+                      "stack_size",   "mass_kg",
+                      "carry_mode",   "tags",
+                      "model",        "hand_transform",
+                      "placeable",    "equipment",
+                      "construction", "composite",
+                      "capabilities", "recipes",
+                      "food",         "on_placed",
+                      "on_removed",   "on_interact",
+                      "on_ui",        "ui"});
 
     ItemDefinition result;
     if (!j.contains("api_version")) fail("api_version", "missing");
@@ -1274,6 +1382,8 @@ inline ItemDefinition itemDefinition(const Json& j) {
         result.equipment = equipment(j.at("equipment"));
     if (j.contains("construction"))
         result.construction = construction(j.at("construction"));
+    if (j.contains("composite"))
+        result.composite = composite(j.at("composite"), result.key);
 
     // An explicit bounds override can decide the mandatory-construction rule
     // now. Model-supplied bounds defer that check until import.

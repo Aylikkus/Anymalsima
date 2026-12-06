@@ -107,6 +107,7 @@ add_library(game
     world/placeables/picking.cpp
     world/placeables/placed_item_collision.cpp
     world/placeables/construction.cpp
+    world/placeables/composites.cpp
     world/placeables/support_loss.cpp
     world/placeables/loose_drop_physics.cpp
     items/soil.hpp

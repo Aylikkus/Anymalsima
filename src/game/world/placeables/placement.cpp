@@ -1102,6 +1102,8 @@ PlacementResult commitPlacement(PlacedItemStore& store,
     init.construction = request.construction;
     init.support = result.support.supporter;
     init.support_part = result.support.part;
+    init.composite = request.composite;
+    init.composite_part = request.composite_part;
 
     std::string createError;
     const PlacedItemId id = store.create(std::move(init), &createError);

@@ -21,6 +21,7 @@
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
 #include "world/placeables/chunk_placement_terrain.hpp"
+#include "world/placeables/composites.hpp"
 #include "world/placeables/construction.hpp"
 #include "world/placeables/item_presentation.hpp"
 #include "world/placeables/world_items.hpp"
@@ -3201,6 +3202,23 @@ std::optional<anym::placeables::PlacementResult> GameplayState::itemPlacementAt(
     request.pose = *pose;
     if (placeBlueprint && requiresConstruction(*item))
         request.phase = ConstructionPhase::Blueprint;
+
+    if (item->composite && request.phase == ConstructionPhase::Complete) {
+        CompositePlacementRequest group;
+        group.definition = buildItemKey;
+        group.pose = request.pose;
+        const CompositePlacementResult composite = previewCompositePlacement(
+            worldItems->placed, ChunkPlacementTerrain(*chunkManager), group);
+        if (composite.ok && !composite.placements.empty() &&
+            composite.placements.front().valid)
+            return composite.placements.front();
+        PlacementResult rejected;
+        rejected.failure = composite.failure;
+        rejected.reason = composite.reason;
+        rejected.pose = request.pose;
+        return rejected;
+    }
+
     return previewNewPlacement(worldItems->placed,
                                ChunkPlacementTerrain(*chunkManager), request);
 }
@@ -3244,6 +3262,31 @@ void GameplayState::useItemTool(int x, int y) {
             const auto result =
                 createBlueprint(placed, terrain, {buildItemKey, preview->pose});
             lastBuildAction = result ? "Blueprint placed" : result.reason;
+        } else if (definition.composite) {
+            CompositePlacementRequest group;
+            group.definition = buildItemKey;
+            group.pose = preview->pose;
+            bool created = true;
+            for (const auto& part : definition.composite->parts) {
+                group.items.push_back(
+                    items.createItem(part.item, 1, {}, 0, &lastBuildAction));
+                if (group.items.back() == 0) {
+                    created = false;
+                    break;
+                }
+            }
+            CompositePlacementResult result;
+            if (created)
+                result = commitCompositePlacement(placed, terrain, group);
+            if (!result) {
+                for (const auto item : group.items)
+                    if (item != 0) items.removeItem(item);
+                lastBuildAction = result.reason.empty()
+                                      ? "Composite could not be placed"
+                                      : result.reason;
+            } else {
+                lastBuildAction = "Composite placed";
+            }
         } else {
             // The developer palette supplies an already completed instance.
             const auto item =
