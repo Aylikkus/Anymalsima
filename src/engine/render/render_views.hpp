@@ -15,6 +15,10 @@ inline constexpr bgfx::ViewId Weather = 4;
 inline constexpr bgfx::ViewId DistantWeather = 5;
 // DEV_BUILD in-world panel, after the game UI.
 inline constexpr bgfx::ViewId Dev = 6;
+// Offscreen generated-item-icon capture and its readback blit. Both use
+// their own framebuffer or texture and never draw into the visible frame.
+inline constexpr bgfx::ViewId ItemIcon = 7;
+inline constexpr bgfx::ViewId ItemIconReadback = 8;
 // Shadow caster passes (one cube face each) use ids from here on.
 inline constexpr bgfx::ViewId ShadowBase = 16;
 // Shadow views reserved every frame (LightShadows budgets stay below).

@@ -2,6 +2,7 @@ add_library(engine
     core/log.cpp
     core/input_system.cpp
     core/settings.cpp
+    render/item_icon.cpp
     render/model_cache.cpp
     render/model_import.cpp
     render/render_target.cpp
@@ -22,7 +23,7 @@ target_include_directories(engine PRIVATE
 
 target_link_libraries(engine PUBLIC anym_profile)
 target_link_libraries(engine PRIVATE ozz_animation ozz_animation_offline)
-target_link_libraries(engine PUBLIC bgfx bx bimg)
+target_link_libraries(engine PUBLIC bgfx bx bimg bimg_decode)
 target_link_libraries(engine PUBLIC SDL3::SDL3)
 target_link_libraries(engine PUBLIC BS_thread_pool)
 target_link_libraries(engine PUBLIC i18n)

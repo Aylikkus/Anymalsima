@@ -29,6 +29,7 @@ Renderer::Renderer(Platform &platform)
     u_uvRect = bgfx::createUniform("u_uvRect", bgfx::UniformType::Vec4);
     u_tex = bgfx::createUniform("u_tex", bgfx::UniformType::Sampler);
     skyRenderer = std::make_unique<SkyRenderer>(resources);
+    itemIcons_ = std::make_unique<anym::render::ItemIconRenderer>(resources);
 }
 
 void Renderer::draw(const RenderTarget &target) {
@@ -132,7 +133,9 @@ void Renderer::beginFrame() {
 
 void Renderer::endFrame() {
     ANYM_PROFILE_ZONE_NAMED("Render/End frame");
-    bgfx::frame();
+    if (itemIcons_) itemIcons_->submitFrame();
+    const std::uint32_t frame = bgfx::frame();
+    if (itemIcons_) itemIcons_->collect(frame);
 
     for (auto &mesh : pendingDeletes) {
         std::visit(
@@ -153,6 +156,8 @@ void Renderer::endFrame() {
 }
 
 ResourceManager &Renderer::getResources() { return resources; }
+
+anym::render::ItemIconRenderer &Renderer::itemIcons() { return *itemIcons_; }
 
 void Renderer::clearTextCaches() { wrapCache.clear(); }
 
@@ -1508,6 +1513,7 @@ void Renderer::buildSelectionRects(TextLayoutState &state, size_t selStart,
 AudioSystem &Renderer::getAudioSystem() { return audio_system; }
 
 void Renderer::clear() {
+    itemIcons_.reset();
     skyRenderer.reset();
     if (bgfx::isValid(u_tex)) bgfx::destroy(u_tex);
     if (bgfx::isValid(u_color)) bgfx::destroy(u_color);

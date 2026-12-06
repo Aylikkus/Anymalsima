@@ -7,7 +7,7 @@ See the [repository guidelines](../../AGENTS.md) for shared conventions.
 This module contains shared contracts and utilities:
 
 - `core/`: geometry, input, settings, signals, logging, and platform/asset interfaces.
-- `render/`: render commands, targets, vertices, text layout, grid helpers, and `UIContext`. `model_asset.*`, `model_import.*`, and `model_cache.*` own the CPU glTF/OBJ model contract: validated geometry and materials, `COLLIDER_BOUNDS`/`COLLIDER_*` helper resolution, discrete meshoptimizer LODs, shared content-hash caching, and glTF skin/clip conversion into the animation assets. They stay GPU-free; the renderer uploads the shared CPU results.
+- `render/`: render commands, targets, vertices, text layout, grid helpers, and `UIContext`. `model_asset.*`, `model_import.*`, and `model_cache.*` own the CPU glTF/OBJ model contract: validated geometry and materials, `COLLIDER_BOUNDS`/`COLLIDER_*` helper resolution, discrete meshoptimizer LODs, shared content-hash caching, and glTF skin/clip conversion into the animation assets. `item_icon.*` adds deterministic icon framing, SHA-256 content fingerprints and the atomic `cache/item_icons/` PNG/sidecar cache. They stay GPU-free; the renderer uploads the shared CPU results and generated icon textures.
 - `audio/`: the audio service interface.
 - `animation/`: tweens and animator implementation, plus the ozz-backed
   skeletal assets, poses, blending, locomotion and root-motion wrappers in

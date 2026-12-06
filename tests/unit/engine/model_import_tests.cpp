@@ -8,6 +8,7 @@
 #include <vector>
 
 #include "animation/locomotion.hpp"
+#include "render/item_icon.hpp"
 #include "render/model_cache.hpp"
 #include "render/model_import.hpp"
 #include "serialization/serializable_api.hpp"
@@ -886,6 +887,59 @@ TEST(model_import_external_texture_and_cache_invalidation) {
     scratch.write("assets/models/tex.png", different.data(), different.size());
     ModelImportResult bad = importModel(path, optionsFor(scratch));
     CHECK(!bad);
+}
+
+TEST(item_icon_fingerprint_tracks_external_texture) {
+    Scratch scratch("icon_external");
+    const std::uint8_t red[4] = {255, 0, 0, 255};
+    const std::uint8_t blue[4] = {0, 0, 255, 255};
+    std::vector<std::uint8_t> firstPng;
+    std::vector<std::uint8_t> secondPng;
+    require(encodeRgbaPng(red, 1, 1, firstPng), "encode first PNG");
+    require(encodeRgbaPng(blue, 1, 1, secondPng), "encode second PNG");
+    scratch.write("assets/models/tex.png", firstPng.data(), firstPng.size());
+
+    GlbBuilder builder;
+    const Geometry cube = unitCube();
+    const int mesh = builder.addMesh("Cube", cube);
+    addCubeNodes(builder, mesh);
+    const int image = builder.addExternalImage("tex.png");
+    const int texture = builder.addTexture(image);
+    builder.addMaterial("External", texture);
+    builder.json["meshes"][mesh]["primitives"][0]["material"] = 0;
+    const std::filesystem::path path =
+        scratch.write("assets/models/icon_external.glb", "", 0);
+    builder.write(path);
+
+    ModelCache models(optionsFor(scratch));
+    std::string error;
+    const auto first =
+        models.load(scratch.root, "models/icon_external.glb", &error);
+    require(bool(first), error);
+    ItemIconSettings settings;
+    settings.width = 4;
+    settings.height = 4;
+    const std::string firstFingerprint = itemIconFingerprint(*first, settings);
+
+    ItemIconCache icons(scratch.root / "cache");
+    const std::vector<std::uint8_t> pixels(4 * 4 * 4, 255);
+    ItemIconImage stored;
+    require(icons.store(*first, settings, pixels.data(), 4, 4, stored, &error),
+            error);
+    ItemIconImage cached;
+    require(icons.fetch(*first, settings, cached, &error), error);
+
+    // Editing the external texture changes the imported model content hash
+    // and therefore the icon fingerprint; the old PNG is not reused.
+    scratch.write("assets/models/tex.png", secondPng.data(), secondPng.size());
+    const auto second =
+        models.load(scratch.root, "models/icon_external.glb", &error);
+    require(bool(second), error);
+    CHECK(second.get() != first.get());
+    const std::string secondFingerprint =
+        itemIconFingerprint(*second, settings);
+    CHECK(firstFingerprint != secondFingerprint);
+    CHECK(!icons.fetch(*second, settings, cached, &error));
 }
 
 TEST(model_import_rejects_escaping_texture_and_invalid_accessor) {

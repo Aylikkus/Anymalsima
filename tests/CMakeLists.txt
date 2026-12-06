@@ -896,6 +896,14 @@ add_executable(lod_render_smoke EXCLUDE_FROM_ALL benchmarks/lod_render_smoke.cpp
 target_link_libraries(lod_render_smoke PRIVATE render game)
 target_include_directories(lod_render_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
+# DEVICE TARGET: generated item icons need bgfx readback and a display. Never
+# registered in CTest; see tests/README.md.
+add_executable(item_icon_smoke EXCLUDE_FROM_ALL
+    benchmarks/item_icon_smoke.cpp)
+target_link_libraries(item_icon_smoke PRIVATE render game)
+target_include_directories(item_icon_smoke PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
+
 # Dev tool: PPM render of seeded terrain for inspecting coasts and mountains.
 add_executable(terrain_heightmap EXCLUDE_FROM_ALL benchmarks/terrain_heightmap.cpp)
 target_link_libraries(terrain_heightmap PRIVATE world_logic_cpu)
@@ -1106,11 +1114,38 @@ foreach(case model_import_static_gltf_bounds_and_colliders
              model_import_textures_and_model_cache
              model_import_external_texture_and_cache_invalidation
              model_import_rejects_escaping_texture_and_invalid_accessor
+             item_icon_fingerprint_tracks_external_texture
              model_import_rejects_oversized_marker_and_missing_marker_is_retained
              model_import_obj_static_and_axis_conversion)
     add_test(NAME engine.model.${case} COMMAND model_import_tests ${case})
     set_tests_properties(engine.model.${case} PROPERTIES
         LABELS "unit;engine;model;animation" TIMEOUT 30)
+endforeach()
+
+# Generated item icons and their persistent cache (docs/handoff/items.md,
+# step 7). CPU-only: fingerprinting, deterministic framing, PNG round-trip,
+# atomic publication and corrupt/partial entry handling.
+add_executable(item_icon_tests
+    support/test_main.cpp
+    unit/engine/item_icon_tests.cpp
+)
+target_link_libraries(item_icon_tests PRIVATE engine)
+target_include_directories(item_icon_tests PRIVATE
+    ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(item_icon_tests PRIVATE
+    TEST_SCRATCH_DIR="${CMAKE_CURRENT_BINARY_DIR}/scratch")
+if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+    target_compile_options(item_icon_tests PRIVATE -Wall -Wextra -Wpedantic)
+endif()
+foreach(case item_icon_sha256_known_vectors
+             item_icon_camera_fits_visible_bounds
+             item_icon_fingerprint_is_stable_and_invalidates
+             item_icon_cache_roundtrip_and_reuse
+             item_icon_cache_rejects_corrupt_and_partial_entries
+             item_icon_explicit_sources_bypass_generation)
+    add_test(NAME engine.model.${case} COMMAND item_icon_tests ${case})
+    set_tests_properties(engine.model.${case} PROPERTIES
+        LABELS "unit;engine;model;icons" TIMEOUT 30)
 endforeach()
 
 # Sandboxed built-in item scripts (docs/handoff/items.md, step 3). The loader

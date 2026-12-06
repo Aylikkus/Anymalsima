@@ -8,6 +8,7 @@
 #include <utility>
 
 #include "audio_system.hpp"
+#include "item_icon_renderer.hpp"
 #include "platform.hpp"
 #include "render/render_target.hpp"
 #include "render/render_views.hpp"
@@ -45,6 +46,7 @@ class Renderer : public IRenderer {
 
     ResourceManager& getResources();
     AudioSystem& getAudioSystem();
+    anym::render::ItemIconRenderer& itemIcons();
     void rebuild(TextLayoutState& state) const;
     void rebuildIncrementally(TextLayoutState& state) const;
     Vec2 caretPosition(TextLayoutState& state, size_t index,
@@ -90,6 +92,7 @@ class Renderer : public IRenderer {
     bgfx::UniformHandle u_tex;
     bgfx::UniformHandle u_uvRect;
     std::unique_ptr<SkyRenderer> skyRenderer;
+    std::unique_ptr<anym::render::ItemIconRenderer> itemIcons_;
     MeshHandle rect;
     MeshHandle uv_rect;
 };

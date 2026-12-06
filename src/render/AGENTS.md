@@ -6,7 +6,7 @@ See the [repository guidelines](../../AGENTS.md) for shared conventions.
 
 `renderer.hpp/.cpp` implements `IRenderer`, submits bgfx drawing commands, manages clipping and deferred mesh deletion, and performs text layout. `render_cache.hpp` defines cache support. `resource_manager.hpp/.cpp` implements `IAssets`, loading textures, shaders, fonts, sound data, music paths, and material texture arrays. `Renderer` owns the resource manager and audio system.
 
-Shared command and vertex definitions live in `../engine/render/`. Shader sources live in `../../shaders/`, compiled binaries in `../../assets/shaders/`, and resource mappings in `../../assets/definitions.json`. Item models are imported and cached as immutable CPU assets by `../engine/render/model_import.*` and `model_cache.*`; this module only turns those shared LODs into bgfx resources and must delete them through the normal deferred path.
+Shared command and vertex definitions live in `../engine/render/`. Shader sources live in `../../shaders/`, compiled binaries in `../../assets/shaders/`, and resource mappings in `../../assets/definitions.json`. Item models are imported and cached as immutable CPU assets by `../engine/render/model_import.*` and `model_cache.*`; this module only turns those shared LODs into bgfx resources and must delete them through the normal deferred path. `item_icon_renderer.*` renders model-only item icons into a small offscreen target, reads them back through bimg and the engine cache, and owns the resulting runtime texture handles. Explicit PNG icons bypass it.
 
 ## Making Changes
 

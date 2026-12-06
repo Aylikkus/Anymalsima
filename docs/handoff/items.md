@@ -1,10 +1,11 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–6 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–7 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
-cleanup, and the validated glTF/OBJ model, collider, LOD, and skeletal-animation
-pipeline) landed; steps 7–20 are planned.** Build the
+cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
+pipeline, and generated model icons with a persistent content-addressed cache)
+landed; steps 8–20 are planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -877,6 +878,14 @@ an external texture, or the icon pipeline regenerates it. Collider nodes never
 appear. Berry icons and every other explicit PNG remain untouched after model
 edits, failed readbacks leave no valid-looking partial cache, and a liked cached
 PNG can be promoted into `assets/textures/items/`.
+
+**Landed:** `engine/render/item_icon.*` owns the deterministic framing,
+cryptographic fingerprint and atomic PNG/sidecar cache;
+`render/item_icon_renderer.*` owns the bounded queue, offscreen bgfx target,
+readback and runtime textures. Headless CTest covers framing, fingerprint
+invalidation, cache reuse/corruption and explicit-source bypass. The actual
+GPU capture path needs a display device; `tests/item_icon_smoke` exercises it
+when one is available.
 
 ### Step 8: item identity, inventory, claims, and base save codec
 

@@ -204,6 +204,7 @@
     "block": "assets/shaders/block",
     "color": "assets/shaders/color",
     "foliage": "assets/shaders/foliage",
+    "item_icon": "assets/shaders/item_icon",
     "light_glare": "assets/shaders/light_glare",
     "light_shadow": "assets/shaders/light_shadow",
     "sprite": "assets/shaders/sprite",

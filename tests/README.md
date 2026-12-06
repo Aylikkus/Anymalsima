@@ -131,6 +131,18 @@ headless checks of the same logic belong in `world_logic_tests` or
 `tree_benchmark`. Any future device test must stay out of the default suite
 the same way, or carry a `device` CTest label and be excluded from default runs.
 
+`item_icon_smoke` requests the shipped model-only and explicit item icons,
+drives the real offscreen capture/readback path, and verifies that generated
+PNGs land under `cache/item_icons/`, the second pass uses the cache, and berry
+icons bypass it. It needs a GPU with texture readback and a display. Delete
+`cache/item_icons/` first when checking first-use generation.
+
+```bash
+cmake --build build --target item_icon_smoke
+rm -rf cache/item_icons
+build/tests/item_icon_smoke
+```
+
 ```bash
 cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights

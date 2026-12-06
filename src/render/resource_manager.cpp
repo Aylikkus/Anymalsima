@@ -1,5 +1,9 @@
 #include "resource_manager.hpp"
 
+#include <bimg/bimg.h>
+#include <bimg/decode.h>
+#include <bx/allocator.h>
+#include <bx/error.h>
 #include <miniaudio.h>
 
 #include <fstream>
@@ -215,12 +219,31 @@ void ResourceManager::clear() {
 
 void ResourceManager::loadTexture(const std::string& key,
                                   const std::string& path, bool isMaterial) {
-    int w, h, channels;
-    stbi_uc* data = stbi_load(path.c_str(), &w, &h, &channels, 4);
-
-    if (!data) throw std::runtime_error("Failed to load texture: " + path);
-
-    std::vector<uint8_t> cpu(data, data + w * h * 4);
+    // Decode through bimg. tinygltf carries its own stb_image implementation,
+    // so a second stb_image translation unit would collide at link time.
+    const Bytes bytes = FileIO::readBytes(path);
+    if (bytes.size() > std::uint32_t(-1))
+        throw std::runtime_error("Texture is too large: " + path);
+    bx::DefaultAllocator allocator;
+    bx::Error decodeError;
+    bimg::ImageContainer* image =
+        bimg::imageParse(&allocator, bytes.data(), std::uint32_t(bytes.size()),
+                         bimg::TextureFormat::RGBA8, &decodeError);
+    if (!image || !image->m_data || image->m_width == 0 ||
+        image->m_height == 0 || image->m_format != bimg::TextureFormat::RGBA8) {
+        if (image) bimg::imageFree(image);
+        throw std::runtime_error("Failed to load texture: " + path);
+    }
+    const int w = int(image->m_width);
+    const int h = int(image->m_height);
+    if (std::uint64_t(w) * h * 4 > image->m_size) {
+        bimg::imageFree(image);
+        throw std::runtime_error("Invalid texture data: " + path);
+    }
+    std::vector<uint8_t> cpu(
+        static_cast<std::uint8_t*>(image->m_data),
+        static_cast<std::uint8_t*>(image->m_data) + std::size_t(w) * h * 4);
+    bimg::imageFree(image);
 
     if (!isMaterial) {
         textures[key] = {BGFX_INVALID_HANDLE, uint16_t(w), uint16_t(h),
@@ -235,8 +258,6 @@ void ResourceManager::loadTexture(const std::string& key,
         materialsTextures[key] = {BGFX_INVALID_HANDLE, uint16_t(w), uint16_t(h),
                                   std::move(cpu)};
     }
-
-    stbi_image_free(data);
 }
 
 void ResourceManager::loadSound(const std::string& key,

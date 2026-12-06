@@ -1,4 +1,5 @@
 add_library(render
+    item_icon_renderer.cpp
     resource_manager.cpp
     renderer.cpp
     sky_renderer.cpp
