@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <string>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 #include <vector>
@@ -19,7 +20,7 @@
 #include "serialization/serializable_api.hpp"
 
 // Native item, placeable, capability and recipe definitions compiled from the
-// sandboxed Luau content (docs/handoff/items.md, step 4). Script callbacks are
+// Lua/JSON content (docs/handoff/items.md, steps 4-5). Script callbacks are
 // never stored here: queries use plain data only.
 namespace anym::items {
 
@@ -27,6 +28,7 @@ namespace anym::items {
 // 16x16x16-tile box. This is a local-space cap, not a promise about a rotated
 // world AABB.
 inline constexpr double ItemMaxLocalExtent = 16.0;
+inline constexpr double ItemMaxMassKg = 1'000'000.0;
 inline constexpr int ItemMaxStackSize = 1'000'000;
 inline constexpr double ItemMaxWork = 1'000'000.0;
 inline constexpr std::size_t ItemMaxTagBytes = 64;
@@ -39,26 +41,27 @@ inline constexpr std::size_t ItemMaxCollisionParts = 64;
 inline constexpr std::size_t ItemMaxFullCells = 4096;
 inline constexpr std::size_t ItemMaxSupportEntries = 32;
 inline constexpr std::size_t ItemMaxInteractionPoints = 16;
+inline constexpr std::size_t ItemMaxEquipmentSlots = 32;
+inline constexpr std::size_t ItemMaxConstructionStages = 32;
 
 enum class PlacementMode : uint8_t { Snapped, Free };
 
-enum class SupportKind : uint8_t {
-    None,
-    Floor,
-    WallMount,
-    Ceiling,
-    ItemSurface,
-};
+// Support requirements are deliberately small: an item rests on a terrain or
+// collider floor, attaches to a wall or ceiling, or does not need support at
+// all. Item surfaces are not a separate kind; a table's floor collider is what
+// supports a book (items.md, section 3.5).
+enum class SupportKind : uint8_t { None, Floor, Wall, Ceiling };
 
-enum class ProviderKind : uint8_t {
-    Floor,
-    TableTop,
-    WallMount,
-    Bracket,
-    Socket,
-};
+// Optional role carried by a physical collider. The support geometry is
+// derived from the collider itself, so there is no standalone provider table.
+enum class SupportRole : uint8_t { None, Floor, Wall };
 
 enum class UnsupportedBehavior : uint8_t { Drop, Break };
+
+// How an item travels. Carry mode is independent of whether an item is
+// placeable: every item can be dropped or placed, but a two-handed item uses
+// the actor's single cargo slot instead of weight inventory.
+enum class CarryMode : uint8_t { Inventory, TwoHanded };
 
 enum class CapabilityKind : uint8_t {
     Tool,
@@ -89,17 +92,11 @@ struct LocalCell {
 struct CollisionPart {
     std::string name;
     LocalBounds bounds;
+    SupportRole support = SupportRole::None;
 };
 
 struct SupportRequirement {
     SupportKind kind = SupportKind::None;
-    std::string surface;
-};
-
-struct SupportProvider {
-    ProviderKind kind = ProviderKind::Floor;
-    std::string surface;
-    LocalBounds area;
 };
 
 struct InteractionPoint {
@@ -122,11 +119,16 @@ struct HandTransform {
 
 struct PlaceableDefinition {
     PlacementMode mode = PlacementMode::Snapped;
-    LocalBounds bounds;
+    // Explicit gameplay bounds override the model's COLLIDER_BOUNDS marker.
+    // Missing bounds are resolved from that marker after model import, so
+    // geometry checks that need them are deferred (items.md, step 5).
+    std::optional<LocalBounds> bounds;
+    // Manual collider boxes. When empty, collision comes from the model's
+    // named COLLIDER_<name> nodes; `model_collision` records that source.
     std::vector<CollisionPart> collision;
+    bool model_collision = false;
     std::vector<LocalCell> full_cells;
     std::vector<SupportRequirement> support;
-    std::vector<SupportProvider> providers;
     std::vector<InteractionPoint> interaction_points;
     UnsupportedBehavior unsupported = UnsupportedBehavior::Break;
     std::optional<LightEmission> light;
@@ -183,16 +185,52 @@ struct FoodDefinition {
     double hydration = 0.0;
 };
 
+// Equipment compatibility is anatomy data, not an inventory slot index. Slots
+// name anatomy sockets such as hand_left or tail; body_layouts restrict which
+// anatomy can use them; conflicts name disjoint garment groups.
+struct EquipmentDefinition {
+    std::vector<std::string> slots;
+    std::vector<std::string> conflicts;
+    std::vector<std::string> species;
+    std::vector<std::string> body_layouts;
+};
+
+// One staged contribution to a blueprint. Total work and tool/skill gates are
+// native data so an NPC can plan construction without calling Luau.
+struct ConstructionStage {
+    std::string id;
+    double work = 1.0;
+    std::string skill;
+    std::vector<std::string> tools;
+};
+
+// Mandatory for any item whose resolved local bounds exceed one tile on any
+// axis. A blueprint reserves the footprint first; only the completed instance
+// becomes a normal collidable, supporting item again.
+struct ConstructionDefinition {
+    std::optional<std::pair<double, double>> footprint;  // local X and Z
+    std::vector<RecipePart> materials;
+    std::vector<ConstructionStage> stages;
+    std::vector<std::string> skills;
+    std::vector<std::string> tools;
+    std::vector<std::string> permissions;
+    std::vector<RecipePart> salvage;
+};
+
 struct ItemDefinition {
     int api_version = 0;
     std::string key;
     std::string name_key;
     std::string icon;
     int stack_size = 1;
+    double mass_kg = 0.0;
+    CarryMode carry_mode = CarryMode::Inventory;
     std::vector<std::string> tags;
     std::optional<ItemModelReference> model;
     std::optional<HandTransform> hand_transform;
     std::optional<PlaceableDefinition> placeable;
+    std::optional<EquipmentDefinition> equipment;
+    std::optional<ConstructionDefinition> construction;
     std::vector<Capability> capabilities;
     std::vector<Recipe> recipes;
     std::optional<FoodDefinition> food;
@@ -392,27 +430,28 @@ inline PlacementMode placementMode(const Json& value) {
 inline SupportKind supportKind(std::string_view text) {
     if (text == "none") return SupportKind::None;
     if (text == "floor") return SupportKind::Floor;
-    if (text == "wall_mount") return SupportKind::WallMount;
+    if (text == "wall") return SupportKind::Wall;
     if (text == "ceiling") return SupportKind::Ceiling;
-    if (text == "item_surface") return SupportKind::ItemSurface;
-    fail("support",
-         "expected none, floor, wall_mount, ceiling or item_surface");
+    fail("support", "unknown support kind '" + std::string(text) +
+                        "' (expected none, floor, wall or ceiling)");
 }
 
-inline ProviderKind providerKind(std::string_view text) {
-    if (text == "floor") return ProviderKind::Floor;
-    if (text == "table_top") return ProviderKind::TableTop;
-    if (text == "wall_mount") return ProviderKind::WallMount;
-    if (text == "bracket") return ProviderKind::Bracket;
-    if (text == "socket") return ProviderKind::Socket;
-    fail("providers",
-         "expected floor, table_top, wall_mount, bracket or socket");
+inline SupportRole supportRole(std::string_view text) {
+    if (text == "floor") return SupportRole::Floor;
+    if (text == "wall") return SupportRole::Wall;
+    fail("collision.support", "expected \"floor\" or \"wall\"");
 }
 
 inline UnsupportedBehavior unsupportedBehavior(std::string_view text) {
     if (text == "drop") return UnsupportedBehavior::Drop;
     if (text == "break") return UnsupportedBehavior::Break;
     fail("unsupported", "expected \"drop\" or \"break\"");
+}
+
+inline CarryMode carryMode(std::string_view text) {
+    if (text == "inventory") return CarryMode::Inventory;
+    if (text == "two_handed") return CarryMode::TwoHanded;
+    fail("carry_mode", "expected \"inventory\" or \"two_handed\"");
 }
 
 inline CapabilityKind capabilityKind(std::string_view text) {
@@ -433,40 +472,11 @@ inline SupportRequirement supportRequirement(const Json& value) {
     if (value.is_string()) {
         result.kind = supportKind(value.get<std::string>());
     } else if (value.is_object()) {
-        known(value, "support", {"kind", "surface"});
+        known(value, "support", {"kind"});
         result.kind = supportKind(string(value, "kind"));
-        result.surface = optionalString(value, "surface");
     } else {
         fail("support", "expected a string or an object");
     }
-    if (result.kind == SupportKind::ItemSurface && result.surface.empty())
-        fail("support", "item_surface requires a surface name");
-    if (!result.surface.empty() && !validToken(result.surface))
-        fail("support.surface", "expected a token");
-    return result;
-}
-
-inline SupportProvider supportProvider(const Json& value) {
-    known(value, "providers", {"kind", "surface", "area"});
-    SupportProvider result;
-    result.kind = providerKind(string(value, "kind"));
-    switch (result.kind) {
-        case ProviderKind::Floor:
-            result.surface = "floor";
-            break;
-        case ProviderKind::TableTop:
-            result.surface = "table_top";
-            break;
-        case ProviderKind::WallMount:
-        case ProviderKind::Bracket:
-            result.surface = "wall_mount";
-            break;
-        case ProviderKind::Socket:
-            result.surface = "socket";
-            break;
-    }
-    if (value.contains("surface")) result.surface = token(value, "surface");
-    result.area = bounds(value, "area");
     return result;
 }
 
@@ -535,7 +545,17 @@ inline void validateAssetPath(std::string_view path, std::string_view key) {
 }
 
 inline void validateIcon(std::string_view icon) {
-    if (icon.empty() || icon.size() > ItemMaxKeyBytes)
+    if (icon.empty() || icon.size() > ItemMaxPathBytes)
+        fail("icon", "expected a non-empty asset key or PNG path");
+    // An explicit PNG path bypasses generated model icons. Existing texture
+    // keys stay valid for current content.
+    if (icon.find('/') != std::string_view::npos) {
+        validateAssetPath(icon, "icon");
+        if (!icon.ends_with(".png"))
+            fail("icon", "an icon path must end in .png");
+        return;
+    }
+    if (icon.size() > ItemMaxKeyBytes)
         fail("icon", "expected a non-empty asset key");
     if (icon.find('\0') != std::string_view::npos || icon.front() == '/' ||
         icon.find('\\') != std::string_view::npos ||
@@ -550,50 +570,60 @@ inline void validateIcon(std::string_view icon) {
 }
 
 inline PlaceableDefinition placeable(const Json& item) {
-    const Json* source = &item;
-    if (item.contains("placeable")) {
-        source = &object(item, "placeable");
-        for (const char* key :
-             {"placement", "bounds", "collision", "full_cells", "support",
-              "providers", "interaction_points", "unsupported", "light",
-              "thermal"})
-            if (item.contains(key))
-                fail("placeable",
-                     std::string("field '") + key +
-                         "' must live inside the placeable object");
-    }
+    const Json& source = object(item, "placeable");
+    known(source, "placeable",
+          {"placement", "bounds", "collision", "full_cells", "support",
+           "interaction_points", "unsupported", "light", "thermal"});
 
-    if (!source->contains("placement"))
+    if (!source.contains("placement"))
         fail("placement", "a placeable definition needs a placement mode");
 
     PlaceableDefinition result;
-    result.mode = placementMode(source->at("placement"));
-    result.bounds = bounds(*source, "bounds");
-    validateLocalBounds(result.bounds, "bounds");
+    result.mode = placementMode(source.at("placement"));
 
-    if (source->contains("collision")) {
-        const auto& collision = source->at("collision");
-        if (!collision.is_array()) fail("collision", "expected an array");
-        if (collision.size() > ItemMaxCollisionParts)
-            fail("collision", "too many parts");
-        for (const auto& entry : collision) {
-            known(entry, "collision", {"name", "min", "max"});
-            CollisionPart part;
-            part.name = optionalString(entry, "name");
-            if (!part.name.empty() && !validToken(part.name))
-                fail("collision.name", "expected a token");
-            LocalBounds partBounds;
-            partBounds.min = vec3(entry, "min");
-            partBounds.max = vec3(entry, "max");
-            validateLocalBounds(partBounds, "collision");
-            if (!contains(result.bounds, partBounds))
-                fail("collision", "a collision part lies outside bounds");
-            result.collision.push_back(std::move(part));
+    if (source.contains("bounds")) {
+        result.bounds = bounds(source, "bounds");
+        validateLocalBounds(*result.bounds, "bounds");
+    }
+
+    // Omitted collision uses the model's named collider nodes. Manual boxes
+    // are an alternative source, never a merge of both.
+    if (!source.contains("collision")) {
+        result.model_collision = true;
+    } else {
+        const auto& collision = source.at("collision");
+        if (collision.is_string()) {
+            if (collision.get<std::string>() != "model")
+                fail("collision", "expected \"model\" or an array of boxes");
+            result.model_collision = true;
+        } else if (collision.is_array()) {
+            if (collision.empty())
+                fail("collision",
+                     "a manual collision needs at least one physical part");
+            if (collision.size() > ItemMaxCollisionParts)
+                fail("collision", "too many parts");
+            for (const auto& entry : collision) {
+                known(entry, "collision", {"name", "min", "max", "support"});
+                CollisionPart part;
+                part.name = optionalString(entry, "name");
+                if (!part.name.empty() && !validToken(part.name))
+                    fail("collision.name", "expected a token");
+                part.bounds.min = vec3(entry, "min");
+                part.bounds.max = vec3(entry, "max");
+                validateLocalBounds(part.bounds, "collision");
+                if (entry.contains("support"))
+                    part.support = supportRole(string(entry, "support"));
+                if (result.bounds && !contains(*result.bounds, part.bounds))
+                    fail("collision", "a collision part lies outside bounds");
+                result.collision.push_back(std::move(part));
+            }
+        } else {
+            fail("collision", "expected \"model\" or an array of boxes");
         }
     }
 
-    if (source->contains("full_cells")) {
-        const auto& cells = source->at("full_cells");
+    if (source.contains("full_cells")) {
+        const auto& cells = source.at("full_cells");
         if (!cells.is_array()) fail("full_cells", "expected an array");
         if (cells.size() > ItemMaxFullCells)
             fail("full_cells", "too many cells");
@@ -609,33 +639,25 @@ inline PlaceableDefinition placeable(const Json& item) {
         }
     }
 
-    if (source->contains("support")) {
-        const auto& support = source->at("support");
+    if (source.contains("support")) {
+        const auto& support = source.at("support");
         if (!support.is_array()) fail("support", "expected an array");
         if (support.size() > ItemMaxSupportEntries)
             fail("support", "too many entries");
+        std::unordered_set<std::string> seen;
         for (const auto& entry : support) {
             SupportRequirement requirement = supportRequirement(entry);
-            if (requirement.kind != SupportKind::None)
-                result.support.push_back(std::move(requirement));
+            if (requirement.kind == SupportKind::None) continue;
+            const std::string key =
+                std::to_string(static_cast<int>(requirement.kind));
+            if (!seen.insert(key).second)
+                fail("support", "duplicate support requirement");
+            result.support.push_back(std::move(requirement));
         }
     }
 
-    if (source->contains("providers")) {
-        const auto& providers = source->at("providers");
-        if (!providers.is_array()) fail("providers", "expected an array");
-        if (providers.size() > ItemMaxSupportEntries)
-            fail("providers", "too many entries");
-        for (const auto& entry : providers) {
-            SupportProvider provider = supportProvider(entry);
-            if (!contains(result.bounds, provider.area))
-                fail("providers", "a support area lies outside bounds");
-            result.providers.push_back(std::move(provider));
-        }
-    }
-
-    if (source->contains("interaction_points")) {
-        const auto& points = source->at("interaction_points");
+    if (source.contains("interaction_points")) {
+        const auto& points = source.at("interaction_points");
         if (!points.is_array()) fail("interaction_points", "expected an array");
         if (points.size() > ItemMaxInteractionPoints)
             fail("interaction_points", "too many entries");
@@ -644,20 +666,19 @@ inline PlaceableDefinition placeable(const Json& item) {
             InteractionPoint point = interactionPoint(entry);
             if (!seen.insert(point.id).second)
                 fail("interaction_points", "duplicate id '" + point.id + "'");
-            if (!contains(result.bounds, point.position))
+            if (result.bounds && !contains(*result.bounds, point.position))
                 fail("interaction_points", "a point lies outside bounds");
             result.interaction_points.push_back(std::move(point));
         }
     }
 
-    if (source->contains("unsupported"))
-        result.unsupported =
-            unsupportedBehavior(string(*source, "unsupported"));
+    if (source.contains("unsupported"))
+        result.unsupported = unsupportedBehavior(string(source, "unsupported"));
 
-    if (source->contains("light"))
-        result.light = source->at("light").get<LightEmission>();
-    if (source->contains("thermal"))
-        result.thermal = source->at("thermal").get<ThermalEmission>();
+    if (source.contains("light"))
+        result.light = source.at("light").get<LightEmission>();
+    if (source.contains("thermal"))
+        result.thermal = source.at("thermal").get<ThermalEmission>();
     return result;
 }
 
@@ -795,15 +816,178 @@ inline FoodDefinition food(const Json& value) {
     return result;
 }
 
+// Named anatomy sockets used to validate equipment compatibility. Species and
+// body-layout definitions will grow with NPCs; items only name the layouts
+// they fit, so incompatible sockets fail before content reaches an actor.
+inline const std::vector<std::string>& anatomyLayoutSlots(
+    std::string_view layout) {
+    static const std::unordered_map<std::string, std::vector<std::string>>
+        layouts = {
+            {"humanoid",
+             {"head", "face", "neck", "torso", "back", "waist", "holster",
+              "shoulder_left", "shoulder_right", "hand_left", "hand_right",
+              "wrist_left", "wrist_right", "legs", "feet"}},
+            {"quadruped",
+             {"head", "face", "neck", "back", "waist", "tail", "leg_front_left",
+              "leg_front_right", "leg_back_left", "leg_back_right",
+              "paw_front_left", "paw_front_right", "paw_back_left",
+              "paw_back_right"}},
+            {"avian",
+             {"head", "face", "neck", "back", "tail", "wing_left", "wing_right",
+              "legs", "feet"}},
+            {"dragon",
+             {"head", "face", "neck", "torso", "back", "tail", "wing_left",
+              "wing_right", "leg_front_left", "leg_front_right",
+              "leg_back_left", "leg_back_right", "feet"}},
+        };
+    static const std::vector<std::string> empty;
+    const auto it = layouts.find(std::string(layout));
+    return it == layouts.end() ? empty : it->second;
+}
+
+inline EquipmentDefinition equipment(const Json& value) {
+    known(value, "equipment",
+          {"slots", "conflicts", "species", "body_layouts"});
+    EquipmentDefinition result;
+    result.slots =
+        tags(value, "slots", true, ItemMaxEquipmentSlots, ItemMaxTagBytes);
+    if (result.slots.empty()) fail("equipment.slots", "missing");
+    result.conflicts = tags(value, "conflicts", false, ItemMaxEquipmentSlots);
+    result.species = tags(value, "species", false, ItemMaxEquipmentSlots);
+    result.body_layouts =
+        tags(value, "body_layouts", false, ItemMaxEquipmentSlots);
+
+    std::unordered_set<std::string> allowed;
+    if (result.body_layouts.empty()) {
+        for (std::string_view layout :
+             {"humanoid", "quadruped", "avian", "dragon"})
+            for (const std::string& slot : anatomyLayoutSlots(layout))
+                allowed.insert(slot);
+    } else {
+        for (const std::string& layout : result.body_layouts) {
+            const auto& slots = anatomyLayoutSlots(layout);
+            if (slots.empty())
+                fail("equipment.body_layouts",
+                     "unknown anatomy layout '" + layout + "'");
+            allowed.insert(slots.begin(), slots.end());
+        }
+    }
+    for (const std::string& slot : result.slots)
+        if (!allowed.contains(slot))
+            fail("equipment.slots",
+                 "slot '" + slot +
+                     "' is not part of the declared anatomy layout");
+    return result;
+}
+
+inline RecipePart constructionPart(const Json& entry, std::string_view key) {
+    known(entry, key, {"item", "count", "tags", "role"});
+    RecipePart part;
+    part.item = optionalString(entry, "item");
+    if (!part.item.empty() && !validStableKey(part.item))
+        fail(key, "item must be a namespaced stable key");
+    part.count = integer(entry, "count", 1, 1, ItemMaxStackSize);
+    part.tags = tags(entry, "tags");
+    if (entry.contains("role")) part.role = token(entry, "role");
+    if (part.item.empty() && part.tags.empty())
+        fail(key, "needs an item key or matching tags");
+    return part;
+}
+
+inline ConstructionDefinition construction(const Json& value) {
+    known(value, "construction",
+          {"footprint", "materials", "stages", "work", "skills", "tools",
+           "permissions", "salvage"});
+    ConstructionDefinition result;
+
+    if (value.contains("footprint")) {
+        const auto& footprint = value.at("footprint");
+        double x = 0.0;
+        double z = 0.0;
+        if (footprint.is_array()) {
+            if (footprint.size() != 2)
+                fail("construction.footprint", "expected [x, z]");
+            if (!footprint[0].is_number() || !footprint[1].is_number())
+                fail("construction.footprint", "expected [x, z]");
+            x = footprint[0].get<double>();
+            z = footprint[1].get<double>();
+        } else if (footprint.is_object()) {
+            known(footprint, "construction.footprint", {"x", "z"});
+            x = number(footprint, "x", 0.0, 0, ItemMaxLocalExtent);
+            z = number(footprint, "z", 0.0, 0, ItemMaxLocalExtent);
+        } else {
+            fail("construction.footprint", "expected {x, z} or [x, z]");
+        }
+        if (!std::isfinite(x) || !std::isfinite(z) || !(x > 0) || !(z > 0) ||
+            x > ItemMaxLocalExtent || z > ItemMaxLocalExtent)
+            fail("construction.footprint",
+                 "expected positive local X and Z within 16 tiles");
+        result.footprint = std::pair<double, double>{x, z};
+    }
+
+    const auto parseParts = [&](std::string_view key,
+                                std::vector<RecipePart>& destination) {
+        if (!value.contains(key)) return;
+        const auto& list = value.at(std::string(key));
+        if (!list.is_array()) fail(key, "expected an array");
+        if (list.size() > ItemMaxRecipeParts) fail(key, "too many parts");
+        for (const auto& entry : list)
+            destination.push_back(constructionPart(entry, key));
+    };
+    parseParts("materials", result.materials);
+    parseParts("salvage", result.salvage);
+
+    if (value.contains("stages")) {
+        const auto& stages = value.at("stages");
+        if (!stages.is_array())
+            fail("construction.stages", "expected an array");
+        if (stages.empty())
+            fail("construction.stages", "a blueprint needs a work stage");
+        if (stages.size() > ItemMaxConstructionStages)
+            fail("construction.stages", "too many stages");
+        for (const auto& entry : stages) {
+            known(entry, "construction.stages",
+                  {"id", "work", "skill", "tools"});
+            ConstructionStage stage;
+            stage.id = optionalString(entry, "id");
+            if (!stage.id.empty() && !validToken(stage.id))
+                fail("construction.stages.id", "expected a token");
+            stage.work = number(entry, "work", 0.0, 0, ItemMaxWork);
+            if (!(stage.work > 0))
+                fail("construction.stages.work", "must be positive");
+            if (entry.contains("skill")) stage.skill = token(entry, "skill");
+            stage.tools = tags(entry, "tools");
+            result.stages.push_back(std::move(stage));
+        }
+    } else if (value.contains("work")) {
+        ConstructionStage stage;
+        stage.work = number(value, "work", 0.0, 0, ItemMaxWork);
+        if (!(stage.work > 0)) fail("construction.work", "must be positive");
+        result.stages.push_back(std::move(stage));
+    } else {
+        fail("construction", "a blueprint needs work stages");
+    }
+
+    result.skills = tags(value, "skills");
+    result.tools = tags(value, "tools");
+    result.permissions = tags(value, "permissions");
+    return result;
+}
+
+inline bool exceedsOneTile(const LocalBounds& value) {
+    constexpr double oneTile = 1.0 + 1e-6;
+    return value.extentX() > oneTile || value.extentY() > oneTile ||
+           value.extentZ() > oneTile;
+}
+
 inline ItemDefinition itemDefinition(const Json& j) {
-    known(j, "item",
-          {"api_version", "id",        "name",      "icon",
-           "stack_size",  "tags",      "model",     "hand_transform",
-           "placeable",   "placement", "bounds",    "collision",
-           "full_cells",  "support",   "providers", "interaction_points",
-           "unsupported", "light",     "thermal",   "capabilities",
-           "recipes",     "food",      "on_placed", "on_removed",
-           "on_interact", "ui"});
+    known(j, "item", {"api_version",    "id",           "name",
+                      "icon",           "stack_size",   "mass_kg",
+                      "carry_mode",     "tags",         "model",
+                      "hand_transform", "placeable",    "equipment",
+                      "construction",   "capabilities", "recipes",
+                      "food",           "on_placed",    "on_removed",
+                      "on_interact",    "on_ui",        "ui"});
 
     ItemDefinition result;
     if (!j.contains("api_version")) fail("api_version", "missing");
@@ -818,21 +1002,32 @@ inline ItemDefinition itemDefinition(const Json& j) {
     }
     result.stack_size = integer(j, "stack_size", 1, 1, ItemMaxStackSize);
     result.tags = tags(j, "tags");
-    if (j.contains("model")) result.model = model(j);
-    if (j.contains("hand_transform")) result.hand_transform = handTransform(j);
 
-    const bool hasPlaceable = j.contains("placeable");
-    const bool hasTopLevelPlacement = j.contains("placement");
-    const bool hasStrayPlaceableField =
-        j.contains("bounds") || j.contains("collision") ||
-        j.contains("full_cells") || j.contains("support") ||
-        j.contains("providers") || j.contains("interaction_points") ||
-        j.contains("unsupported");
-    if (hasStrayPlaceableField && !hasPlaceable && !hasTopLevelPlacement)
-        fail("placeable",
-             "placeable fields require a placement mode (or a placeable "
-             "object)");
-    if (hasPlaceable || hasTopLevelPlacement) result.placeable = placeable(j);
+    if (!j.contains("mass_kg")) fail("mass_kg", "missing");
+    result.mass_kg = number(j, "mass_kg", 0.0, 0, ItemMaxMassKg);
+    if (!(result.mass_kg > 0)) fail("mass_kg", "must be positive");
+    if (!j.contains("carry_mode")) fail("carry_mode", "missing");
+    result.carry_mode = carryMode(string(j, "carry_mode"));
+
+    // Every item has a world form: a required model and placeable definition.
+    // Bounds and collision may be resolved from that model after import.
+    if (!j.contains("model")) fail("model", "missing");
+    result.model = model(j);
+    if (!j.contains("placeable")) fail("placeable", "missing");
+    result.placeable = placeable(j);
+    if (j.contains("hand_transform")) result.hand_transform = handTransform(j);
+    if (j.contains("equipment"))
+        result.equipment = equipment(j.at("equipment"));
+    if (j.contains("construction"))
+        result.construction = construction(j.at("construction"));
+
+    // An explicit bounds override can decide the mandatory-construction rule
+    // now. Model-supplied bounds defer that check until import.
+    if (result.placeable->bounds && exceedsOneTile(*result.placeable->bounds) &&
+        !result.construction)
+        fail("construction",
+             "bounds exceed one tile on an axis; construction data is "
+             "required");
 
     if (j.contains("capabilities")) {
         const auto& capabilities = j.at("capabilities");

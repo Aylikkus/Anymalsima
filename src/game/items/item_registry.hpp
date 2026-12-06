@@ -13,9 +13,9 @@
 #include "scripting/item_script_loader.hpp"
 
 // Native item, placeable, capability and recipe catalog compiled from the
-// sandboxed built-in item scripts. It never invokes Luau and never exposes
-// script callbacks: queries operate on validated plain data (items.md, step
-// 4). Main/simulation owner thread only, like ItemScriptRegistry.
+// built-in Lua and JSON definitions. It never invokes Luau and never exposes
+// script callbacks: queries operate on validated plain data (items.md, steps
+// 4-5). Main/simulation owner thread only, like ItemScriptRegistry.
 namespace anym::items {
 
 enum class RegistryDiagnosticSeverity { Warning, Error };

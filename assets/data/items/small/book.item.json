@@ -1,0 +1,20 @@
+{
+    "api_version": 1,
+    "id": "core:book",
+    "name": "item.book.name",
+    "stack_size": 4,
+    "mass_kg": 0.8,
+    "carry_mode": "inventory",
+    "tags": ["book", "small"],
+    "model": { "path": "models/items/book.glb" },
+    "placeable": {
+        "placement": "free",
+        "collision": "model",
+        "support": ["floor"],
+        "interaction_points": [
+            { "id": "read", "position": [0, 0.04, 0], "radius": 0.5 }
+        ],
+        "unsupported": "drop"
+    },
+    "script": "small/book_behavior.lua"
+}

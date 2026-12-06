@@ -130,7 +130,46 @@ def scan_assets():
     return textures, music, sounds, shaders, compute, materials
 
 
-def scan_item_scripts():
+def scan_item_definitions():
+    items_root = os.path.join(ASSETS_DIR, "data", "items")
+    result = []
+
+    if not os.path.exists(items_root):
+        return result
+
+    for root, dirs, files in os.walk(items_root):
+        dirs.sort()
+        for file in sorted(files):
+            if not file.endswith(".item.json"):
+                continue
+            full_path = normalize(os.path.join(root, file))
+            rel_path = normalize(os.path.relpath(full_path, ASSETS_DIR))
+            result.append(f"assets/{rel_path}")
+
+    return sorted(result)
+
+
+def linked_item_scripts(definitions):
+    """Behavior scripts referenced by *.item.json, in manifest form."""
+    result = set()
+    for definition in definitions:
+        with open(definition, "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+        objects = data if isinstance(data, list) else [data]
+        for item in objects:
+            if not isinstance(item, dict):
+                continue
+            script = item.get("script")
+            if not isinstance(script, str):
+                continue
+            script = normalize(script)
+            if not script.startswith("assets/data/items/"):
+                script = "assets/data/items/" + script
+            result.add(script)
+    return result
+
+
+def scan_item_scripts(excluded):
     items_root = os.path.join(ASSETS_DIR, "data", "items")
     result = []
 
@@ -144,7 +183,12 @@ def scan_item_scripts():
                 continue
             full_path = normalize(os.path.join(root, file))
             rel_path = normalize(os.path.relpath(full_path, ASSETS_DIR))
-            result.append(f"assets/{rel_path}")
+            manifest_path = f"assets/{rel_path}"
+            # A behavior-only script runs from its JSON definition, never as
+            # a complete standalone definition.
+            if manifest_path in excluded:
+                continue
+            result.append(manifest_path)
 
     # The manifest is the loader's deterministic order. Keep it sorted even
     # when the filesystem enumerates entries differently.
@@ -170,6 +214,9 @@ def scan_data_assets(previous):
 
         for root, _, filenames in os.walk(type_path):
             for file in filenames:
+                # Item JSON is owned by the item loader, not legacy data.
+                if file.endswith(".item.json"):
+                    continue
                 ext = os.path.splitext(file)[1].lower()
                 if ext not in JSON_EXT:
                     continue
@@ -197,6 +244,8 @@ def main():
 
     textures, music, sounds, shaders, compute, materials = scan_assets()
     data = scan_data_assets(old_def.get("data", []))
+    item_definitions = scan_item_definitions()
+    item_scripts = scan_item_scripts(linked_item_scripts(item_definitions))
 
     new_def = {}
 
@@ -211,9 +260,12 @@ def main():
     new_def["shaders"] = dict(sorted(shaders.items()))
     new_def["compute_shaders"] = dict(sorted(compute.items()))
     new_def["data"] = data
-    # Lua item definitions are loaded by the sandboxed scripting loader, not
-    # by the JSON FileIO path. Keep the list separate from `data`.
-    new_def["item_scripts"] = scan_item_scripts()
+    # Item definitions are loaded by the item content loader: static JSON is
+    # parsed natively, standalone Lua runs in complete-definition mode, and a
+    # JSON definition's linked script runs in behavior mode. Keep both lists
+    # separate from legacy `data`.
+    new_def["item_definitions"] = item_definitions
+    new_def["item_scripts"] = item_scripts
 
     save_definitions(new_def)
 

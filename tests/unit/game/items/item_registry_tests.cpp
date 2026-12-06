@@ -37,9 +37,11 @@ struct Scratch {
         CHECK(output.good());
     }
 
-    void manifest(const std::vector<std::string>& paths) const {
+    void manifest(const std::vector<std::string>& scripts,
+                  const std::vector<std::string>& definitions = {}) const {
         Json json = Json::object();
-        json["item_scripts"] = paths;
+        json["item_definitions"] = definitions;
+        json["item_scripts"] = scripts;
         FileIO::writeJson((root / "assets/definitions.json").string(), json);
     }
 
@@ -89,6 +91,26 @@ void requireNoErrors(const ItemRegistry& registry) {
                                      ": " + diagnostic.message);
 }
 
+bool hasSupport(const PlaceableDefinition& placeable, SupportKind kind) {
+    return std::any_of(placeable.support.begin(), placeable.support.end(),
+                       [&](const SupportRequirement& requirement) {
+                           return requirement.kind == kind;
+                       });
+}
+
+constexpr std::string_view kMinimalLua = R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:minimal",
+    name = "item.minimal.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA";
+
 }  // namespace
 
 TEST(item_registry_core_content_loads) {
@@ -98,17 +120,23 @@ TEST(item_registry_core_content_loads) {
 
     for (const char* key :
          {"core:iron_pickaxe", "core:iron_axe", "core:campfire", "core:table",
-          "core:wall_bracket", "core:wall_lamp", "core:book",
+          "core:wall_lamp", "core:ceiling_light", "core:book",
           "core:raw_berries", "core:cooked_berries"})
         requireItem(registry, key);
 
     const ItemDefinition* pickaxe = requireItem(registry, "core:iron_pickaxe");
     CHECK(pickaxe->stack_size == 1);
-    EQUAL(pickaxe->icon, std::string("items.iron_pickaxe"), "pickaxe icon");
+    CHECK(pickaxe->icon.empty());
     CHECK(pickaxe->model.has_value());
     EQUAL(pickaxe->model->path, std::string("models/items/iron_pickaxe.glb"),
           "pickaxe model");
     CHECK(pickaxe->hand_transform.has_value());
+    EQUAL(pickaxe->mass_kg, 1.2, "pickaxe mass");
+    CHECK(pickaxe->carry_mode == CarryMode::Inventory);
+    CHECK(pickaxe->equipment.has_value());
+    CHECK(pickaxe->placeable.has_value());
+    CHECK(pickaxe->placeable->model_collision);
+    CHECK(!pickaxe->placeable->bounds.has_value());
 
     const ItemDefinition* axe = requireItem(registry, "core:iron_axe");
     EQUAL(axe->model->path, std::string("models/items/iron_axe.glb"),
@@ -117,35 +145,49 @@ TEST(item_registry_core_content_loads) {
     const ItemDefinition* table = requireItem(registry, "core:table");
     CHECK(table->placeable.has_value());
     CHECK(table->placeable->mode == PlacementMode::Snapped);
-    CHECK(table->placeable->providers.size() == 1);
-    CHECK(table->placeable->providers[0].kind == ProviderKind::TableTop);
-    EQUAL(table->placeable->providers[0].surface, std::string("table_top"),
-          "table provider surface");
-
-    const ItemDefinition* bracket = requireItem(registry, "core:wall_bracket");
-    CHECK(bracket->placeable.has_value());
-    CHECK(!bracket->placeable->support.empty());
-    CHECK(bracket->placeable->support[0].kind == SupportKind::WallMount);
-    CHECK(bracket->placeable->providers.size() == 1);
-    CHECK(bracket->placeable->providers[0].kind == ProviderKind::Bracket);
+    CHECK(table->placeable->model_collision);
+    CHECK(hasSupport(*table->placeable, SupportKind::Floor));
+    CHECK(!table->placeable->bounds.has_value());
+    EQUAL(table->mass_kg, 18.0, "table mass");
+    CHECK(table->carry_mode == CarryMode::TwoHanded);
+    CHECK(table->construction.has_value());
+    CHECK(table->construction->footprint.has_value());
+    CHECK(!table->construction->stages.empty());
+    CHECK(!table->construction->salvage.empty());
 
     const ItemDefinition* lamp = requireItem(registry, "core:wall_lamp");
     CHECK(lamp->placeable.has_value());
     CHECK(lamp->placeable->mode == PlacementMode::Free);
     CHECK(lamp->placeable->support.size() == 1);
-    CHECK(lamp->placeable->support[0].kind == SupportKind::ItemSurface);
-    EQUAL(lamp->placeable->support[0].surface, std::string("wall_mount"),
-          "lamp support surface");
+    CHECK(lamp->placeable->support[0].kind == SupportKind::Wall);
     CHECK(lamp->placeable->light.has_value());
+
+    const ItemDefinition* ceiling = requireItem(registry, "core:ceiling_light");
+    CHECK(ceiling->placeable.has_value());
+    CHECK(hasSupport(*ceiling->placeable, SupportKind::Ceiling));
+    CHECK(ceiling->placeable->light.has_value());
 
     const ItemDefinition* book = requireItem(registry, "core:book");
     CHECK(book->placeable.has_value());
     CHECK(book->placeable->mode == PlacementMode::Free);
     CHECK(book->placeable->unsupported == UnsupportedBehavior::Drop);
     CHECK(book->placeable->support.size() == 1);
-    CHECK(book->placeable->support[0].kind == SupportKind::ItemSurface);
-    EQUAL(book->placeable->support[0].surface, std::string("table_top"),
-          "book support surface");
+    CHECK(book->placeable->support[0].kind == SupportKind::Floor);
+    CHECK(book->placeable->model_collision);
+
+    const ItemDefinition* raw = requireItem(registry, "core:raw_berries");
+    CHECK(!raw->icon.empty());
+    EQUAL(raw->mass_kg, 0.01, "berry mass");
+    CHECK(raw->carry_mode == CarryMode::Inventory);
+    const ItemDefinition* cooked = requireItem(registry, "core:cooked_berries");
+    EQUAL(cooked->icon, std::string("textures/items/cooked_berries.png"),
+          "cooked berries explicit PNG path");
+
+    for (const ItemDefinition& item : registry.items()) {
+        CHECK(item.placeable.has_value());
+        CHECK(item.model.has_value());
+        CHECK(item.mass_kg > 0);
+    }
 }
 
 TEST(item_registry_matches_rock_and_wood_targets) {
@@ -278,128 +320,220 @@ TEST(item_registry_recipes_food_and_station_use) {
 
 TEST(item_registry_rejects_invalid_definitions) {
     Scratch scratch("invalid");
-    scratch.write("assets/data/items/good.lua", R"LUA(
+    scratch.write("assets/data/items/good.lua", kMinimalLua);
+    scratch.write("assets/data/items/missing_model.lua", R"LUA(
 local item = {
-    api_version = 1,
-    id = "core:good",
-    name = "item.good.name",
-    icon = "items.good",
-    stack_size = 1
+    api_version = 1, id = "core:missing_model", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/missing_placeable.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:missing_placeable", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/missing_mass.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:missing_mass", name = "item.bad.name",
+    carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/zero_mass.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:zero_mass", name = "item.bad.name",
+    mass_kg = 0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/missing_carry.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:missing_carry", name = "item.bad.name",
+    mass_kg = 1.0,
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/empty_collision.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:empty_collision", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = {} }
 }
 return item
 )LUA");
     scratch.write("assets/data/items/bad_placement.lua", R"LUA(
 local item = {
     api_version = 1, id = "core:bad_placement", name = "item.bad.name",
-    placeable = {
-        placement = "magnetic",
-        bounds = { min = {0, 0, 0}, max = {1, 1, 1} }
-    }
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "magnetic", collision = "model" }
 }
 return item
 )LUA");
     scratch.write("assets/data/items/oversized.lua", R"LUA(
 local item = {
     api_version = 1, id = "core:oversized", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
     placeable = {
-        placement = "snapped",
-        bounds = { min = {0, 0, 0}, max = {17, 1, 1} }
+        placement = "snapped", collision = "model",
+        bounds = { min = { 0, 0, 0 }, max = { 17, 1, 1 } }
     }
 }
 return item
 )LUA");
-    scratch.write("assets/data/items/outside_collision.lua", R"LUA(
+    scratch.write("assets/data/items/needs_construction.lua", R"LUA(
 local item = {
-    api_version = 1, id = "core:outside_collision", name = "item.bad.name",
+    api_version = 1, id = "core:needs_construction", name = "item.bad.name",
+    mass_kg = 10.0, carry_mode = "two_handed",
+    model = { path = "models/items/book.glb" },
     placeable = {
-        placement = "snapped",
-        bounds = { min = {0, 0, 0}, max = {1, 1, 1} },
-        collision = { { name = "body", min = {-2, 0, 0}, max = {0.5, 1, 1} } }
+        placement = "snapped", collision = "model",
+        bounds = { min = { 0, 0, 0 }, max = { 2, 1, 1 } }
     }
 }
 return item
 )LUA");
-    scratch.write("assets/data/items/bad_cell.lua", R"LUA(
+    scratch.write("assets/data/items/buildable.lua", R"LUA(
 local item = {
-    api_version = 1, id = "core:bad_cell", name = "item.bad.name",
+    api_version = 1, id = "core:buildable", name = "item.good.name",
+    mass_kg = 10.0, carry_mode = "two_handed",
+    model = { path = "models/items/book.glb" },
     placeable = {
-        placement = "snapped",
-        bounds = { min = {0, 0, 0}, max = {1, 1, 1} },
-        full_cells = { {17, 0, 0} }
-    }
-}
-return item
-)LUA");
-    scratch.write("assets/data/items/bad_model.lua", R"LUA(
-local item = {
-    api_version = 1, id = "core:bad_model", name = "item.bad.name",
-    model = { path = "../escape.glb" }
-}
-return item
-)LUA");
-    scratch.write("assets/data/items/bad_rotation.lua", R"LUA(
-local item = {
-    api_version = 1, id = "core:bad_rotation", name = "item.bad.name",
-    hand_transform = { position = {0, 0, 0}, rotation = {0, 0, 0, 0.5} }
-}
-return item
-)LUA");
-    scratch.write("assets/data/items/bad_recipe.lua", R"LUA(
-local item = {
-    api_version = 1, id = "core:bad_recipe", name = "item.bad.name",
-    capabilities = {
-        { kind = "station", action = "core:cook",
-          recipes = { "core:bad_recipe.cook" }, use_point = "use" }
+        placement = "snapped", collision = "model",
+        bounds = { min = { 0, 0, 0 }, max = { 2, 1, 2 } }
     },
-    recipes = {
-        { id = "core:bad_recipe.cook", action = "core:cook",
-          inputs = { { item = "core:good", count = 1 } },
-          outputs = { { item = "core:missing", count = 1 } } }
+    construction = {
+        footprint = { x = 2, z = 2 },
+        materials = { { tags = { "wood" }, count = 2 } },
+        stages = { { work = 1.0 } },
+        salvage = { { tags = { "wood" }, count = 1 } }
     }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/bad_support.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:bad_support", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = {
+        placement = "free", collision = "model",
+        support = { "wall_mount" }
+    }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/bad_equipment.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:bad_equipment", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" },
+    equipment = {
+        slots = { "tail" },
+        body_layouts = { "humanoid" }
+    }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/bad_icon.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:bad_icon", name = "item.bad.name",
+    icon = "../escape.png", mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
 }
 return item
 )LUA");
     scratch.write("assets/data/items/duplicate_points.lua", R"LUA(
 local item = {
     api_version = 1, id = "core:duplicate_points", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
     placeable = {
-        placement = "snapped",
-        bounds = { min = {0, 0, 0}, max = {1, 1, 1} },
+        placement = "snapped", collision = "model",
         interaction_points = {
-            { id = "use", position = {0, 0.5, 0} },
-            { id = "use", position = {0, 0.6, 0} }
+            { id = "use", position = { 0, 0.5, 0 } },
+            { id = "use", position = { 0, 0.6, 0 } }
         }
     }
 }
 return item
 )LUA");
+    scratch.write("assets/data/items/bad_recipe.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:bad_recipe", name = "item.bad.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" },
+    capabilities = {
+        { kind = "station", action = "core:cook",
+          recipes = { "core:bad_recipe.cook" }, use_point = "use" }
+    },
+    recipes = {
+        { id = "core:bad_recipe.cook", action = "core:cook",
+          inputs = { { item = "core:minimal", count = 1 } },
+          outputs = { { item = "core:missing", count = 1 } } }
+    }
+}
+return item
+)LUA");
     scratch.manifest(
-        {"assets/data/items/good.lua", "assets/data/items/bad_placement.lua",
+        {"assets/data/items/good.lua", "assets/data/items/missing_model.lua",
+         "assets/data/items/missing_placeable.lua",
+         "assets/data/items/missing_mass.lua",
+         "assets/data/items/zero_mass.lua",
+         "assets/data/items/missing_carry.lua",
+         "assets/data/items/empty_collision.lua",
+         "assets/data/items/bad_placement.lua",
          "assets/data/items/oversized.lua",
-         "assets/data/items/outside_collision.lua",
-         "assets/data/items/bad_cell.lua", "assets/data/items/bad_model.lua",
-         "assets/data/items/bad_rotation.lua",
-         "assets/data/items/bad_recipe.lua",
-         "assets/data/items/duplicate_points.lua"});
+         "assets/data/items/needs_construction.lua",
+         "assets/data/items/buildable.lua", "assets/data/items/bad_support.lua",
+         "assets/data/items/bad_equipment.lua",
+         "assets/data/items/bad_icon.lua",
+         "assets/data/items/duplicate_points.lua",
+         "assets/data/items/bad_recipe.lua"});
 
     ItemRegistry registry;
     scratch.load(registry);
-    EQUAL(registry.items().size(), std::size_t(9), "every entry is retained");
-    requireItem(registry, "core:good");
-    CHECK(errorCount(registry) >= 8);
+    EQUAL(registry.items().size(), std::size_t(16), "every entry is retained");
+    requireItem(registry, "core:minimal");
+    requireItem(registry, "core:buildable");
+    CHECK(errorCount(registry) >= 12);
+    CHECK(mentions(registry, "model"));
+    CHECK(mentions(registry, "placeable"));
+    CHECK(mentions(registry, "mass_kg"));
+    CHECK(mentions(registry, "positive"));
+    CHECK(mentions(registry, "carry_mode"));
+    CHECK(mentions(registry, "collision"));
     CHECK(mentions(registry, "placement"));
     CHECK(mentions(registry, "16x16x16"));
-    CHECK(mentions(registry, "outside bounds"));
-    CHECK(mentions(registry, "full_cells"));
-    CHECK(mentions(registry, "segments"));
-    CHECK(mentions(registry, "normalized quaternion"));
-    CHECK(mentions(registry, "unknown output item"));
+    CHECK(mentions(registry, "construction"));
+    CHECK(mentions(registry, "wall_mount"));
+    CHECK(mentions(registry, "anatomy layout"));
+    CHECK(mentions(registry, "icon"));
     CHECK(mentions(registry, "duplicate id"));
+    CHECK(mentions(registry, "unknown output item"));
 
     for (const char* key :
-         {"core:bad_placement", "core:oversized", "core:outside_collision",
-          "core:bad_cell", "core:bad_model", "core:bad_rotation",
-          "core:bad_recipe", "core:duplicate_points"}) {
+         {"core:missing_model", "core:missing_placeable", "core:missing_mass",
+          "core:zero_mass", "core:missing_carry", "core:empty_collision",
+          "core:bad_placement", "core:oversized", "core:needs_construction",
+          "core:bad_support", "core:bad_equipment", "core:bad_icon",
+          "core:duplicate_points", "core:bad_recipe"}) {
         const ItemDefinition* item = registry.find(key);
         CHECK(item != nullptr);
         CHECK(!item->valid);
@@ -412,6 +546,390 @@ return item
               .empty());
 }
 
+TEST(item_registry_json_matches_lua_definition) {
+    Scratch scratch("json_equivalence");
+    scratch.write("assets/data/items/twin.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:json_twin",
+    "name": "item.json_twin.name",
+    "mass_kg": 2.5,
+    "carry_mode": "two_handed",
+    "tags": ["furniture", "heavy"],
+    "model": { "path": "models/items/book.glb" },
+    "equipment": { "slots": ["hand_left", "hand_right"],
+                   "body_layouts": ["humanoid"] },
+    "placeable": {
+        "placement": "snapped",
+        "bounds": { "min": [0, 0, 0], "max": [2, 1, 1] },
+        "collision": "model",
+        "support": ["floor"],
+        "unsupported": "break"
+    },
+    "construction": {
+        "footprint": { "x": 2, "z": 1 },
+        "materials": [{ "tags": ["wood"], "count": 4 }],
+        "stages": [{ "work": 2.0, "skill": "carpentry" }],
+        "salvage": [{ "tags": ["wood"], "count": 2 }]
+    }
+}
+)JSON");
+    scratch.write("assets/data/items/twin.lua", R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:lua_twin",
+    name = "item.lua_twin.name",
+    mass_kg = 2.5,
+    carry_mode = "two_handed",
+    tags = { "furniture", "heavy" },
+    model = { path = "models/items/book.glb" },
+    equipment = { slots = { "hand_left", "hand_right" },
+                  body_layouts = { "humanoid" } },
+    placeable = {
+        placement = "snapped",
+        bounds = { min = {0, 0, 0}, max = {2, 1, 1} },
+        collision = "model",
+        support = { "floor" },
+        unsupported = "break"
+    },
+    construction = {
+        footprint = { x = 2, z = 1 },
+        materials = { { tags = { "wood" }, count = 4 } },
+        stages = { { work = 2.0, skill = "carpentry" } },
+        salvage = { { tags = { "wood" }, count = 2 } }
+    }
+}
+return item
+)LUA");
+    scratch.manifest({"assets/data/items/twin.lua"},
+                     {"assets/data/items/twin.item.json"});
+
+    ItemRegistry registry;
+    scratch.load(registry);
+    requireNoErrors(registry);
+    const ItemDefinition* json = requireItem(registry, "core:json_twin");
+    const ItemDefinition* lua = requireItem(registry, "core:lua_twin");
+    EQUAL(json->mass_kg, lua->mass_kg, "json/lua mass");
+    CHECK(json->carry_mode == lua->carry_mode);
+    EQUAL(json->stack_size, lua->stack_size, "json/lua stack");
+    EQUAL(json->model->path, lua->model->path, "json/lua model");
+    CHECK(json->equipment.has_value() && lua->equipment.has_value());
+    CHECK(json->equipment->slots == lua->equipment->slots);
+    CHECK(json->placeable.has_value() && lua->placeable.has_value());
+    CHECK(json->placeable->bounds.has_value());
+    CHECK(lua->placeable->bounds.has_value());
+    EQUAL(json->placeable->bounds->extentX(), lua->placeable->bounds->extentX(),
+          "json/lua bounds");
+    CHECK(json->construction.has_value() && lua->construction.has_value());
+    EQUAL(json->construction->stages.size(), lua->construction->stages.size(),
+          "json/lua construction stages");
+
+    // Static JSON never starts Luau and exposes no callbacks.
+    const anym::scripting::ScriptEntry* jsonEntry =
+        registry.scripts().find("core:json_twin");
+    CHECK(jsonEntry != nullptr);
+    CHECK(jsonEntry->definition.callbacks.empty());
+    CHECK(jsonEntry->definition.behaviorPath.empty());
+}
+
+TEST(item_registry_json_linked_behavior_only) {
+    Scratch scratch("json_behavior");
+    scratch.write("assets/data/items/behavior.lua", R"LUA(
+return {
+    api_version = 1,
+    ui = { title = "item.behaved.name" },
+    on_interact = function(context) return { title = context } end
+}
+)LUA");
+    scratch.write("assets/data/items/behaved.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:behaved",
+    "name": "item.behaved.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+}
+)JSON");
+    scratch.manifest({}, {"assets/data/items/behaved.item.json"});
+
+    ItemRegistry registry;
+    scratch.load(registry);
+    requireNoErrors(registry);
+    requireItem(registry, "core:behaved");
+    const anym::scripting::ScriptEntry* entry =
+        registry.scripts().find("core:behaved");
+    CHECK(entry != nullptr);
+    CHECK(entry->definition.callbacks.contains("on_interact"));
+    CHECK(entry->definition.behaviorPath == "assets/data/items/behavior.lua");
+    CHECK(entry->definition.value.find("ui") != nullptr);
+
+    // A behavior script may not own declarative fields.
+    Scratch redefines("json_redefine");
+    redefines.write("assets/data/items/behavior.lua", R"LUA(
+return { api_version = 1, id = "core:other" }
+)LUA");
+    redefines.write("assets/data/items/item.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:redefine",
+    "name": "item.redefine.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+}
+)JSON");
+    redefines.manifest({}, {"assets/data/items/item.item.json"});
+    ItemRegistry bad;
+    redefines.load(bad);
+    CHECK(bad.find("core:redefine") == nullptr);
+    CHECK(mentions(bad, "may not declare 'id'"));
+
+    // Duplicate fields between JSON and behavior are rejected, not merged.
+    Scratch duplicate("json_duplicate");
+    duplicate.write("assets/data/items/behavior.lua", R"LUA(
+return { api_version = 1, ui = { title = "from script" } }
+)LUA");
+    duplicate.write("assets/data/items/item.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:duplicate_field",
+    "name": "item.duplicate.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "ui": { "title": "from json" },
+    "script": "behavior.lua"
+}
+)JSON");
+    duplicate.manifest({}, {"assets/data/items/item.item.json"});
+    ItemRegistry duplicated;
+    duplicate.load(duplicated);
+    CHECK(duplicated.find("core:duplicate_field") == nullptr);
+    CHECK(mentions(duplicated, "declared by both"));
+
+    // Escaping behavior links fail before any file is opened.
+    Scratch escape("json_escape");
+    escape.write("outside.lua", R"LUA(return { api_version = 1 })LUA");
+    escape.write("assets/data/items/item.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:escape",
+    "name": "item.escape.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "../../outside.lua"
+}
+)JSON");
+    escape.manifest({}, {"assets/data/items/item.item.json"});
+    ItemRegistry escaped;
+    escape.load(escaped);
+    CHECK(escaped.find("core:escape") == nullptr);
+    CHECK(mentions(escaped, "segments"));
+
+    // A linked behavior script cannot also run as a complete definition.
+    Scratch listed("json_listed");
+    listed.write("assets/data/items/behavior.lua", R"LUA(
+return { api_version = 1, on_interact = function() end }
+)LUA");
+    listed.write("assets/data/items/item.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:listed",
+    "name": "item.listed.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+}
+)JSON");
+    listed.manifest({"assets/data/items/behavior.lua"},
+                    {"assets/data/items/item.item.json"});
+    ItemRegistry listedRegistry;
+    listed.load(listedRegistry);
+    requireItem(listedRegistry, "core:listed");
+    CHECK(errorCount(listedRegistry) >= 1);
+    CHECK(mentions(listedRegistry, "must not also be listed"));
+}
+
+TEST(item_registry_json_arrays_and_saved_keys) {
+    Scratch scratch("json_array");
+    scratch.write("assets/data/items/many.item.json", R"JSON(
+[
+  {
+    "api_version": 1, "id": "core:first", "name": "item.first.name",
+    "mass_kg": 1.0, "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" }
+  },
+  {
+    "api_version": 1, "id": "core:second", "name": "item.second.name",
+    "mass_kg": 1.0, "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" }
+  }
+]
+)JSON");
+    scratch.manifest({}, {"assets/data/items/many.item.json"});
+    ItemRegistry registry;
+    const std::vector<std::string> saved = {"core:first", "core:second",
+                                            "core:gone"};
+    registry.setSavedKeys(saved);
+    scratch.load(registry);
+    requireNoErrors(registry);
+    requireItem(registry, "core:first");
+    requireItem(registry, "core:second");
+    const ItemDefinition* gone = registry.find("core:gone");
+    CHECK(gone != nullptr);
+    CHECK(!gone->valid);
+    CHECK(gone->placeable == std::nullopt);
+}
+
+TEST(item_registry_bounds_optional_and_oversized_construction) {
+    Scratch scratch("bounds");
+    scratch.write("assets/data/items/deferred.lua", R"LUA(
+local item = {
+    api_version = 1, id = "core:deferred", name = "item.deferred.name",
+    mass_kg = 1.0, carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" }
+}
+return item
+)LUA");
+    scratch.write("assets/data/items/buildable.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:buildable_json",
+    "name": "item.buildable.name",
+    "mass_kg": 40.0,
+    "carry_mode": "two_handed",
+    "model": { "path": "models/items/table.glb" },
+    "placeable": {
+        "placement": "snapped",
+        "bounds": { "min": [-0.75, 0, -0.75], "max": [0.75, 0.9, 0.75] },
+        "collision": "model",
+        "support": ["floor"]
+    },
+    "construction": {
+        "footprint": { "x": 1.5, "z": 1.5 },
+        "materials": [{ "tags": ["wood"], "count": 4 }],
+        "stages": [{ "work": 4.0 }],
+        "salvage": [{ "tags": ["wood"], "count": 2 }]
+    }
+}
+)JSON");
+    scratch.write("assets/data/items/unbuildable.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:unbuildable_json",
+    "name": "item.unbuildable.name",
+    "mass_kg": 40.0,
+    "carry_mode": "two_handed",
+    "model": { "path": "models/items/table.glb" },
+    "placeable": {
+        "placement": "snapped",
+        "bounds": { "min": [-0.75, 0, -0.75], "max": [0.75, 0.9, 0.75] },
+        "collision": "model",
+        "support": ["floor"]
+    }
+}
+)JSON");
+    scratch.manifest({"assets/data/items/deferred.lua"},
+                     {"assets/data/items/buildable.item.json",
+                      "assets/data/items/unbuildable.item.json"});
+
+    ItemRegistry registry;
+    scratch.load(registry);
+    const ItemDefinition* deferred = requireItem(registry, "core:deferred");
+    CHECK(!deferred->placeable->bounds.has_value());
+    CHECK(deferred->icon.empty());
+    const ItemDefinition* buildable =
+        requireItem(registry, "core:buildable_json");
+    CHECK(buildable->placeable->bounds.has_value());
+    EQUAL(buildable->placeable->bounds->extentX(), 1.5, "explicit bounds");
+    CHECK(buildable->carry_mode == CarryMode::TwoHanded);
+    CHECK(buildable->construction.has_value());
+    const ItemDefinition* unbuildable = registry.find("core:unbuildable_json");
+    CHECK(unbuildable != nullptr);
+    CHECK(!unbuildable->valid);
+    CHECK(mentions(registry, "construction data is required"));
+}
+
+TEST(item_registry_manual_collision_support_roles) {
+    Scratch scratch("manual_collision");
+    scratch.write("assets/data/items/manual.lua", R"LUA(
+local item = {
+    api_version = 1,
+    id = "core:manual_support",
+    name = "item.manual_support.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = {
+        placement = "snapped",
+        bounds = { min = { 0, 0, 0 }, max = { 1, 1, 1 } },
+        collision = {
+            { name = "top", min = { 0, 0.8, 0 }, max = { 1, 1, 1 },
+              support = "floor" },
+            { name = "side", min = { 0, 0, 0 }, max = { 0.2, 1, 1 },
+              support = "wall" }
+        },
+        support = { "floor" }
+    }
+}
+return item
+)LUA");
+    scratch.manifest({"assets/data/items/manual.lua"});
+
+    ItemRegistry registry;
+    scratch.load(registry);
+    requireNoErrors(registry);
+    const ItemDefinition* item = requireItem(registry, "core:manual_support");
+    CHECK(item->placeable.has_value());
+    CHECK(!item->placeable->model_collision);
+    EQUAL(item->placeable->collision.size(), std::size_t(2),
+          "manual collision parts");
+    CHECK(item->placeable->collision[0].support == SupportRole::Floor);
+    CHECK(item->placeable->collision[1].support == SupportRole::Wall);
+    CHECK(item->placeable->bounds.has_value());
+    CHECK(hasSupport(*item->placeable, SupportKind::Floor));
+}
+
+TEST(item_registry_carry_and_equipment_profiles) {
+    ItemRegistry registry;
+    registry.loadFromManifest(ITEM_MANIFEST_PATH, ASSET_ROOT);
+    requireNoErrors(registry);
+
+    const ItemDefinition* berries = requireItem(registry, "core:raw_berries");
+    CHECK(berries->carry_mode == CarryMode::Inventory);
+    CHECK(berries->mass_kg > 0);
+    CHECK(berries->stack_size > 1);
+
+    const ItemDefinition* table = requireItem(registry, "core:table");
+    CHECK(table->carry_mode == CarryMode::TwoHanded);
+    CHECK(table->mass_kg > berries->mass_kg);
+    CHECK(table->construction.has_value());
+    CHECK(table->construction->footprint.has_value());
+
+    const ItemDefinition* pickaxe = requireItem(registry, "core:iron_pickaxe");
+    CHECK(pickaxe->equipment.has_value());
+    CHECK(pickaxe->equipment->slots.size() == 2);
+    CHECK(std::find(pickaxe->equipment->slots.begin(),
+                    pickaxe->equipment->slots.end(),
+                    "hand_right") != pickaxe->equipment->slots.end());
+    CHECK(std::find(pickaxe->equipment->body_layouts.begin(),
+                    pickaxe->equipment->body_layouts.end(),
+                    "humanoid") != pickaxe->equipment->body_layouts.end());
+}
+
 TEST(item_registry_preserves_saved_placeholders) {
     Scratch scratch("placeholders");
     scratch.write("assets/data/items/good.lua", R"LUA(
@@ -419,6 +937,10 @@ local item = {
     api_version = 1,
     id = "core:good",
     name = "item.good.name",
+    mass_kg = 1.0,
+    carry_mode = "inventory",
+    model = { path = "models/items/book.glb" },
+    placeable = { placement = "free", collision = "model" },
     capabilities = { { kind = "tool", action = "core:mine",
                        target_tags = { "rock" } } }
 }
@@ -452,11 +974,26 @@ return item
               .size() == 1);
 }
 
-TEST(item_registry_shipped_manifest_has_item_scripts) {
+TEST(item_registry_shipped_manifest_has_item_content) {
     const Json manifest = FileIO::readJson(ITEM_MANIFEST_PATH);
     CHECK(manifest.contains("item_scripts"));
     CHECK(manifest["item_scripts"].is_array());
-    const auto paths = manifest["item_scripts"].get<std::vector<std::string>>();
-    CHECK(!paths.empty());
-    CHECK(std::is_sorted(paths.begin(), paths.end()));
+    const auto scripts =
+        manifest["item_scripts"].get<std::vector<std::string>>();
+    CHECK(!scripts.empty());
+    CHECK(std::is_sorted(scripts.begin(), scripts.end()));
+
+    CHECK(manifest.contains("item_definitions"));
+    CHECK(manifest["item_definitions"].is_array());
+    const auto definitions =
+        manifest["item_definitions"].get<std::vector<std::string>>();
+    CHECK(!definitions.empty());
+    CHECK(std::is_sorted(definitions.begin(), definitions.end()));
+    for (const std::string& path : definitions) {
+        CHECK(path.starts_with("assets/data/items/"));
+        CHECK(path.ends_with(".item.json"));
+    }
+    for (const std::string& path : scripts)
+        CHECK(std::find(definitions.begin(), definitions.end(), path) ==
+              definitions.end());
 }

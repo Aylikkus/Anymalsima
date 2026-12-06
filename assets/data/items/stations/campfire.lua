@@ -3,10 +3,13 @@ local item = {
     id = "core:campfire",
     name = "item.campfire.name",
     stack_size = 1,
+    mass_kg = 12.0,
+    carry_mode = "two_handed",
     tags = { "station", "cooking", "fire" },
     model = { path = "models/items/campfire.glb" },
     placeable = {
         placement = "snapped",
+        collision = "model",
         support = { "floor" },
         interaction_points = {
             { id = "use", position = { 0, 0.4, 0 }, radius = 1.5 }
@@ -22,6 +25,20 @@ local item = {
             delta_c = 25,
             radius = 4,
             falloff = 1.5
+        }
+    },
+    construction = {
+        footprint = { x = 1.2, z = 1.2 },
+        materials = {
+            { tags = { "stone" }, count = 8, role = "material" },
+            { tags = { "wood" }, count = 2, role = "kindling" }
+        },
+        stages = {
+            { id = "ring", work = 3.0, skill = "survival" },
+            { id = "light", work = 1.0, skill = "survival" }
+        },
+        salvage = {
+            { tags = { "stone" }, count = 4, role = "salvage" }
         }
     },
     capabilities = {

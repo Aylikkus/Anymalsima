@@ -34,8 +34,10 @@ struct Scratch {
         CHECK(output.good());
     }
 
-    void manifest(const std::vector<std::string>& paths) const {
+    void manifest(const std::vector<std::string>& paths,
+                  const std::vector<std::string>& definitions = {}) const {
         Json json = Json::object();
+        json["item_definitions"] = definitions;
         json["item_scripts"] = paths;
         FileIO::writeJson((root / "assets/definitions.json").string(), json);
     }
@@ -519,6 +521,175 @@ this is not lua
     EQUAL(second.entries().size(), std::size_t(3), "three placeholders");
 }
 
+TEST(item_scripts_json_static_and_linked_definitions) {
+    Scratch scratch("json");
+    scratch.write("assets/data/items/static.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:static",
+    "name": "item.static.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" }
+}
+)JSON");
+    scratch.write("assets/data/items/behaved.item.json", R"JSON(
+[
+  {
+    "api_version": 1,
+    "id": "core:behaved",
+    "name": "item.behaved.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+  }
+]
+)JSON");
+    scratch.write("assets/data/items/behavior.lua", R"LUA(
+return {
+    api_version = 1,
+    ui = { title = "item.behaved.name" },
+    on_interact = function() return nil end
+}
+)LUA");
+    scratch.manifest({"assets/data/items/complete.lua"},
+                     {"assets/data/items/static.item.json",
+                      "assets/data/items/behaved.item.json"});
+    scratch.write("assets/data/items/complete.lua", R"LUA(
+return {
+    api_version = 1,
+    id = "core:complete",
+    name = "item.complete.name"
+}
+)LUA");
+
+    ItemScriptRegistry registry;
+    scratch.load(registry);
+    EQUAL(errorCount(registry), std::size_t(0), "JSON definitions load");
+    EQUAL(registry.entries().size(), std::size_t(3), "three definitions");
+    EQUAL(registry.entries()[0].id, std::string("core:static"),
+          "JSON manifest order first");
+    EQUAL(registry.entries()[1].id, std::string("core:behaved"),
+          "linked JSON order second");
+    EQUAL(registry.entries()[2].id, std::string("core:complete"),
+          "complete script last");
+
+    const ScriptEntry* staticItem = registry.find("core:static");
+    CHECK(staticItem != nullptr);
+    CHECK(staticItem->definition.callbacks.empty());
+    CHECK(staticItem->definition.behaviorPath.empty());
+    CHECK(staticItem->definition.value.find("placeable") != nullptr);
+
+    const ScriptEntry* behaved = registry.find("core:behaved");
+    CHECK(behaved != nullptr);
+    CHECK(behaved->definition.callbacks.contains("on_interact"));
+    CHECK(behaved->definition.value.find("ui") != nullptr);
+    CHECK(behaved->definition.value.find("script") == nullptr);
+    EQUAL(behaved->definition.sourcePath,
+          std::string("assets/data/items/behaved.item.json"),
+          "linked source is the JSON file");
+    EQUAL(behaved->definition.behaviorPath,
+          std::string("assets/data/items/behavior.lua"),
+          "linked behavior path");
+
+    // A reused behavior script gets a fresh environment every time.
+    Scratch reused("json_reused");
+    reused.write("assets/data/items/behavior.lua", R"LUA(
+leaked = "other"
+return { api_version = 1, on_interact = function() end }
+)LUA");
+    reused.write("assets/data/items/one.item.json", R"JSON(
+{
+    "api_version": 1, "id": "core:one", "name": "item.one.name",
+    "mass_kg": 1.0, "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+}
+)JSON");
+    reused.write("assets/data/items/two.item.json", R"JSON(
+{
+    "api_version": 1, "id": "core:two", "name": "item.two.name",
+    "mass_kg": 1.0, "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "behavior.lua"
+}
+)JSON");
+    reused.manifest({}, {"assets/data/items/one.item.json",
+                         "assets/data/items/two.item.json"});
+    ItemScriptRegistry shared;
+    reused.load(shared);
+    EQUAL(errorCount(shared), std::size_t(0), "shared behavior loads twice");
+    EQUAL(shared.entries().size(), std::size_t(2), "two items share a script");
+}
+
+TEST(item_scripts_json_rejects_escaping_and_duplicate_content) {
+    Scratch scratch("json_bad");
+    scratch.write("outside.lua", R"LUA(return { api_version = 1 })LUA");
+    scratch.write("assets/data/items/escape.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:escape",
+    "name": "item.escape.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "script": "../../outside.lua"
+}
+)JSON");
+    scratch.write("assets/data/items/duplicate.item.json", R"JSON(
+[
+  { "api_version": 1, "id": "core:dup", "name": "one" },
+  { "api_version": 1, "id": "core:dup", "name": "two" }
+]
+)JSON");
+    scratch.write("assets/data/items/missing_id.item.json", R"JSON(
+{ "api_version": 1, "name": "no id" }
+)JSON");
+    scratch.write("assets/data/items/complete.lua", kBeta);
+    scratch.manifest({"assets/data/items/complete.lua"},
+                     {"assets/data/items/escape.item.json",
+                      "assets/data/items/duplicate.item.json",
+                      "assets/data/items/missing_id.item.json"});
+
+    ItemScriptRegistry registry;
+    scratch.load(registry);
+    CHECK(mentions(registry, "segments"));
+    CHECK(mentions(registry, "duplicate item id"));
+    CHECK(mentions(registry, "string id"));
+    CHECK(registry.find("core:escape") == nullptr);
+    EQUAL(registry.find("core:dup")->id, std::string("core:dup"),
+          "first duplicate wins");
+
+    Scratch linked("json_link_duplicate");
+    linked.write("assets/data/items/behavior.lua", R"LUA(
+return { api_version = 1, ui = { title = "script" } }
+)LUA");
+    linked.write("assets/data/items/item.item.json", R"JSON(
+{
+    "api_version": 1,
+    "id": "core:linked",
+    "name": "item.linked.name",
+    "mass_kg": 1.0,
+    "carry_mode": "inventory",
+    "model": { "path": "models/items/book.glb" },
+    "placeable": { "placement": "free", "collision": "model" },
+    "ui": { "title": "json" },
+    "script": "behavior.lua"
+}
+)JSON");
+    linked.manifest({}, {"assets/data/items/item.item.json"});
+    ItemScriptRegistry duplicateFields;
+    linked.load(duplicateFields);
+    CHECK(duplicateFields.find("core:linked") == nullptr);
+    CHECK(mentions(duplicateFields, "declared by both"));
+}
+
 TEST(item_scripts_shipped_manifest) {
     const Json manifest = FileIO::readJson(ITEM_MANIFEST_PATH);
     CHECK(manifest.contains("item_scripts"));
@@ -531,10 +702,21 @@ TEST(item_scripts_shipped_manifest) {
         CHECK(path.ends_with(".lua"));
     }
 
+    CHECK(manifest.contains("item_definitions"));
+    CHECK(manifest["item_definitions"].is_array());
+    const auto definitions =
+        manifest["item_definitions"].get<std::vector<std::string>>();
+    CHECK(std::is_sorted(definitions.begin(), definitions.end()));
+    for (const std::string& path : definitions) {
+        CHECK(path.starts_with("assets/data/items/"));
+        CHECK(path.ends_with(".item.json"));
+        CHECK(std::find(paths.begin(), paths.end(), path) == paths.end());
+    }
+
     ItemScriptRegistry registry;
     registry.loadFromManifest(ITEM_MANIFEST_PATH, ASSET_ROOT);
     EQUAL(errorCount(registry), std::size_t(0),
-          "shipped item scripts load without errors");
+          "shipped item scripts and JSON load without errors");
 }
 
 }  // namespace

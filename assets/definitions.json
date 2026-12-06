@@ -6,6 +6,8 @@
     "bold_cjk": "assets/fonts/noto_universal_cjk_bold.ttf"
   },
   "textures": {
+    "items.cooked_berries": "assets/textures/items/cooked_berries.png",
+    "items.raw_berries": "assets/textures/items/raw_berries.png",
     "sky.moon": "assets/textures/sky/moon.png",
     "sky.sun": "assets/textures/sky/sun.png",
     "ui.black.9slice": "assets/textures/ui/black/9slice.png",
@@ -280,13 +282,15 @@
       ]
     }
   ],
+  "item_definitions": [
+    "assets/data/items/furniture/ceiling_light.item.json",
+    "assets/data/items/small/book.item.json"
+  ],
   "item_scripts": [
     "assets/data/items/food/cooked_berries.lua",
     "assets/data/items/food/raw_berries.lua",
     "assets/data/items/furniture/table.lua",
-    "assets/data/items/furniture/wall_bracket.lua",
     "assets/data/items/furniture/wall_lamp.lua",
-    "assets/data/items/small/book.lua",
     "assets/data/items/stations/campfire.lua",
     "assets/data/items/tools/iron_axe.lua",
     "assets/data/items/tools/iron_pickaxe.lua"

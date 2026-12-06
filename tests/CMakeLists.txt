@@ -1093,20 +1093,29 @@ foreach(case item_scripts_load_deterministically
              item_scripts_isolate_script_globals
              item_scripts_api_version_and_duplicates
              item_scripts_saved_key_placeholders
+             item_scripts_json_static_and_linked_definitions
+             item_scripts_json_rejects_escaping_and_duplicate_content
              item_scripts_shipped_manifest)
     add_test(NAME game.scripting.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.scripting.${case} PROPERTIES
         LABELS "unit;gameplay;scripting" TIMEOUT 30)
 endforeach()
 
-# Native item, placeable, capability and recipe catalog (docs/handoff/items.md,
-# step 4). Queries only read validated plain data; no Luau or NPC is needed.
+# Native item, placeable, capability and recipe catalog, including JSON
+# authoring and support-role cleanup (docs/handoff/items.md, steps 4-5).
+# Queries only read validated plain data; no Luau or NPC is needed.
 foreach(case item_registry_core_content_loads
              item_registry_matches_rock_and_wood_targets
              item_registry_recipes_food_and_station_use
              item_registry_rejects_invalid_definitions
+             item_registry_json_matches_lua_definition
+             item_registry_json_linked_behavior_only
+             item_registry_json_arrays_and_saved_keys
+             item_registry_bounds_optional_and_oversized_construction
+             item_registry_manual_collision_support_roles
+             item_registry_carry_and_equipment_profiles
              item_registry_preserves_saved_placeholders
-             item_registry_shipped_manifest_has_item_scripts)
+             item_registry_shipped_manifest_has_item_content)
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items" TIMEOUT 30)

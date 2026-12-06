@@ -3,12 +3,24 @@ local item = {
     id = "core:iron_pickaxe",
     name = "item.iron_pickaxe.name",
     stack_size = 1,
+    mass_kg = 1.2,
+    carry_mode = "inventory",
     tags = { "tool", "metal", "pickaxe" },
     model = { path = "models/items/iron_pickaxe.glb" },
     hand_transform = {
         position = { 0, 0, 0 },
         rotation = { 0, 0, 0, 1 },
         scale = { 1, 1, 1 }
+    },
+    equipment = {
+        slots = { "hand_left", "hand_right" },
+        body_layouts = { "humanoid" }
+    },
+    placeable = {
+        placement = "free",
+        collision = "model",
+        support = { "floor" },
+        unsupported = "drop"
     },
     capabilities = {
         {

@@ -3,13 +3,14 @@ local item = {
     id = "core:wall_lamp",
     name = "item.wall_lamp.name",
     stack_size = 1,
+    mass_kg = 1.5,
+    carry_mode = "inventory",
     tags = { "furniture", "light" },
     model = { path = "models/items/wall_lamp.glb" },
     placeable = {
         placement = "free",
-        support = {
-            { kind = "item_surface", surface = "wall_mount" }
-        },
+        collision = "model",
+        support = { "wall" },
         interaction_points = {
             { id = "use", position = { 0, 0, 0 }, radius = 1.0 }
         },

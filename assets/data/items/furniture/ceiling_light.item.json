@@ -1,0 +1,25 @@
+{
+    "api_version": 1,
+    "id": "core:ceiling_light",
+    "name": "item.ceiling_light.name",
+    "stack_size": 1,
+    "mass_kg": 2.5,
+    "carry_mode": "inventory",
+    "tags": ["furniture", "light", "ceiling"],
+    "model": { "path": "models/items/wall_lamp.glb" },
+    "placeable": {
+        "placement": "free",
+        "collision": "model",
+        "support": ["ceiling"],
+        "interaction_points": [
+            { "id": "use", "position": [0, 0, 0], "radius": 1.0 }
+        ],
+        "unsupported": "break",
+        "light": {
+            "radius": 12,
+            "falloff": 1.0,
+            "intensity": 1.0,
+            "color": [1, 0.95, 0.82]
+        }
+    }
+}

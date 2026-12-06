@@ -79,6 +79,20 @@ void ItemRegistry::loadFromManifest(const std::filesystem::path& manifestPath,
     if (!savedKeys_.empty()) scripts_.setSavedKeys(savedKeys_);
     scripts_.loadFromManifest(manifestPath, assetRoot);
     compile(scripts_.entries());
+    // Content-loader failures (escaping paths, behavior/JSON overlap, script
+    // budgets) belong in the same caller-facing diagnostic stream as native
+    // schema failures, while their entries stay in ItemScriptRegistry.
+    for (const scripting::ScriptDiagnostic& diagnostic :
+         scripts_.diagnostics()) {
+        diagnostics_.push_back(RegistryDiagnostic{
+            .severity = diagnostic.severity ==
+                                scripting::ScriptDiagnosticSeverity::Error
+                            ? RegistryDiagnosticSeverity::Error
+                            : RegistryDiagnosticSeverity::Warning,
+            .path = diagnostic.path,
+            .item = {},
+            .message = diagnostic.message});
+    }
 }
 
 void ItemRegistry::setSavedKeys(std::span<const std::string> keys) {

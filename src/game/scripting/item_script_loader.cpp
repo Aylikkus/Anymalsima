@@ -288,31 +288,30 @@ bool validItemId(std::string_view id, std::size_t maxBytes,
     return true;
 }
 
-bool validManifestPath(std::string_view path, std::size_t maxBytes,
-                       std::string& reason) {
+bool validItemAssetPath(std::string_view path, std::size_t maxBytes,
+                        std::string_view suffix, std::string& reason) {
     if (path.empty()) {
-        reason = "item script path must not be empty";
+        reason = "item asset path must not be empty";
         return false;
     }
     if (path.size() > maxBytes) {
-        reason = "item script path is too long";
+        reason = "item asset path is too long";
         return false;
     }
     if (path.find('\0') != std::string_view::npos) {
-        reason = "item script path contains a NUL byte";
+        reason = "item asset path contains a NUL byte";
         return false;
     }
     if (path.front() == '/' || path.find('\\') != std::string_view::npos ||
         (path.size() >= 2 && path[1] == ':')) {
-        reason = "item script path must be a relative POSIX path";
+        reason = "item asset path must be a relative POSIX path";
         return false;
     }
     constexpr std::string_view prefix = "assets/data/items/";
     if (!path.starts_with(prefix) || path.size() <= prefix.size() ||
-        !path.ends_with(".lua")) {
-        reason =
-            "item script path must be under assets/data/items and end "
-            "in .lua";
+        !path.ends_with(suffix)) {
+        reason = "item asset path must be under assets/data/items and end in " +
+                 std::string(suffix);
         return false;
     }
 
@@ -324,13 +323,82 @@ bool validManifestPath(std::string_view path, std::size_t maxBytes,
         const std::string_view segment = path.substr(start, end - start);
         if (segment.empty() || segment == "." || segment == "..") {
             reason =
-                "item script path must not contain empty, . or .. "
+                "item asset path must not contain empty, . or .. "
                 "segments";
             return false;
         }
         if (slash == std::string_view::npos) break;
         start = slash + 1;
     }
+    return true;
+}
+
+// Linked behavior paths are relative to assets/data/items/ but share the same
+// manifest representation and containment rules as complete scripts.
+bool validLinkedScriptPath(std::string_view relative, std::size_t maxBytes,
+                           std::string& manifestPath, std::string& reason) {
+    constexpr std::string_view prefix = "assets/data/items/";
+    std::string path(relative);
+    if (!path.starts_with(prefix)) path = std::string(prefix) + path;
+    if (!validItemAssetPath(path, maxBytes, ".lua", reason)) return false;
+    manifestPath = std::move(path);
+    return true;
+}
+
+std::filesystem::path itemRoot(const std::filesystem::path& assetRoot) {
+    return assetRoot.empty() ? std::filesystem::path("assets/data/items")
+                             : assetRoot / "assets/data/items";
+}
+
+bool strictlyInside(const std::filesystem::path& root,
+                    const std::filesystem::path& candidate);
+
+// Reads a script or JSON file without letting a symlink escape the item root.
+bool readItemAsset(const std::filesystem::path& assetRoot,
+                   const std::string& relative, std::size_t limit,
+                   std::string& text, std::string& error) {
+    const std::filesystem::path fullPath = assetRoot.empty()
+                                               ? std::filesystem::path(relative)
+                                               : assetRoot / relative;
+    std::error_code sizeError;
+    const std::uintmax_t size = std::filesystem::file_size(fullPath, sizeError);
+    if (sizeError) {
+        error = "cannot stat item asset: " + sizeError.message();
+        return false;
+    }
+    if (size > limit) {
+        error = "item asset exceeds its byte limit";
+        return false;
+    }
+
+    std::error_code rootError;
+    const std::filesystem::path canonicalRoot =
+        std::filesystem::weakly_canonical(itemRoot(assetRoot), rootError);
+    std::error_code canonicalError;
+    const std::filesystem::path canonicalPath =
+        std::filesystem::canonical(fullPath, canonicalError);
+    if (canonicalError) {
+        error = "cannot resolve item asset: " + canonicalError.message();
+        return false;
+    }
+    if (!rootError && !strictlyInside(canonicalRoot, canonicalPath)) {
+        error = "item asset resolves outside the asset root";
+        return false;
+    }
+
+    Bytes bytes;
+    try {
+        bytes = FileIO::readBytes(fullPath);
+    } catch (const std::exception& readError) {
+        error = "cannot read item asset: " + std::string(readError.what());
+        return false;
+    }
+    if (bytes.size() > limit) {
+        error = "item asset exceeds its byte limit";
+        return false;
+    }
+    text.assign(bytes.size(), '\0');
+    if (!bytes.empty()) std::memcpy(text.data(), bytes.data(), bytes.size());
     return true;
 }
 
@@ -552,6 +620,115 @@ bool convertValue(lua_State* L, int index, int depth, ConversionState& state,
     }
 }
 
+// Converts static JSON into the same bounded plain-data shape produced by a
+// Luau definition. JSON goes through the native item_json validator later;
+// this conversion only preserves values and enforces the shared budgets.
+bool convertJsonValue(const Json& value, int depth, ConversionState& state,
+                      ScriptValue& out, std::string& error) {
+    if (depth > static_cast<int>(state.limits.maxValueDepth)) {
+        error = "item definition is nested too deeply";
+        return false;
+    }
+    if (++state.nodes > state.limits.maxValueNodes) {
+        error = "item definition has too many values";
+        return false;
+    }
+
+    if (value.is_null()) {
+        out.kind = ScriptValueKind::Nil;
+        return true;
+    }
+    if (value.is_boolean()) {
+        out.kind = ScriptValueKind::Boolean;
+        out.boolean = value.get<bool>();
+        state.bytes += 1;
+        return true;
+    }
+    if (value.is_number()) {
+        const double number = value.get<double>();
+        if (!std::isfinite(number)) {
+            error = "item definition contains a non-finite number";
+            return false;
+        }
+        out.kind = ScriptValueKind::Number;
+        out.number = number;
+        state.bytes += sizeof(double);
+        return true;
+    }
+    if (value.is_string()) {
+        const std::string& text = value.get_ref<const std::string&>();
+        if (text.size() > state.limits.maxStringBytes) {
+            error = "item definition string exceeds the string byte limit";
+            return false;
+        }
+        state.bytes += text.size();
+        out.kind = ScriptValueKind::String;
+        out.string = text;
+        return true;
+    }
+    if (value.is_array()) {
+        out.kind = ScriptValueKind::Array;
+        out.array.reserve(value.size());
+        for (const auto& entry : value) {
+            ScriptValue converted;
+            if (!convertJsonValue(entry, depth + 1, state, converted, error))
+                return false;
+            out.array.push_back(std::move(converted));
+            if (state.bytes > state.limits.maxValueBytes) {
+                error = "item definition exceeds the value byte limit";
+                return false;
+            }
+        }
+        return true;
+    }
+    if (value.is_object()) {
+        out.kind = ScriptValueKind::Object;
+        for (auto it = value.begin(); it != value.end(); ++it) {
+            if (it.key().size() > state.limits.maxStringBytes) {
+                error = "item definition key is too long";
+                return false;
+            }
+            state.bytes += it.key().size();
+            ScriptValue converted;
+            if (!convertJsonValue(it.value(), depth + 1, state, converted,
+                                  error))
+                return false;
+            out.object.emplace(it.key(), std::move(converted));
+            if (state.bytes > state.limits.maxValueBytes) {
+                error = "item definition exceeds the value byte limit";
+                return false;
+            }
+        }
+        return true;
+    }
+    error = "item definition contains an unsupported JSON value";
+    return false;
+}
+
+bool jsonItemId(const Json& object, std::string& id, std::string& error,
+                std::size_t maxBytes) {
+    if (!object.is_object()) {
+        error = "an item definition must be a JSON object";
+        return false;
+    }
+    const auto it = object.find("id");
+    if (it == object.end() || !it->is_string()) {
+        error = "an item definition must declare a string id";
+        return false;
+    }
+    id = it->get<std::string>();
+    return validItemId(id, maxBytes, error);
+}
+
+bool isBehaviorField(std::string_view key) {
+    return key == "api_version" || key == "on_placed" || key == "on_removed" ||
+           key == "on_interact" || key == "on_ui" || key == "ui";
+}
+
+double apiVersionValue(const ScriptValue& value) {
+    return value.kind == ScriptValueKind::Number ? value.number : -1.0;
+}
+
 struct ScriptSource {
     std::string path;
     std::string text;
@@ -756,7 +933,9 @@ void ItemScriptRegistry::setSavedKeys(std::span<const std::string> keys) {
 }
 
 void ItemScriptRegistry::loadScript(const std::string& path,
-                                    std::string_view source) {
+                                    std::string_view source,
+                                    const ScriptValue* behaviorBase,
+                                    const std::string& sourcePath) {
     lua_State* L = impl_->L;
     const std::size_t headroom =
         std::min<std::size_t>(256 * 1024, impl_->budget.hardLimit / 8);
@@ -844,7 +1023,10 @@ void ItemScriptRegistry::loadScript(const std::string& path,
     if (!value.isObject()) {
         releaseCallbacks(L, callbacks);
         addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                      "item script must return a definition table");
+                      behaviorBase ? "linked behavior script must return a "
+                                     "table"
+                                   : "item script must return a definition "
+                                     "table");
         lua_gc(L, LUA_GCCOLLECT, 0);
         return;
     }
@@ -863,36 +1045,102 @@ void ItemScriptRegistry::loadScript(const std::string& path,
         return;
     }
 
-    const ScriptValue* id = value.find("id");
-    std::string idError;
-    if (!id || id->kind != ScriptValueKind::String ||
-        !validItemId(id->string, limits_.maxIdBytes, idError)) {
-        releaseCallbacks(L, callbacks);
-        addDiagnostic(
-            ScriptDiagnosticSeverity::Error, path,
-            idError.empty() ? "item script must declare a string id" : idError);
-        lua_gc(L, LUA_GCCOLLECT, 0);
-        return;
-    }
-
-    if (index_.contains(id->string)) {
-        releaseCallbacks(L, callbacks);
-        addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                      "duplicate item id '" + id->string + "'");
-        lua_gc(L, LUA_GCCOLLECT, 0);
-        return;
-    }
-
     ScriptEntry entry;
-    entry.id = id->string;
-    entry.definition.id = id->string;
     entry.definition.apiVersion = ItemScriptApiVersion;
-    entry.definition.sourcePath = path;
-    entry.definition.value = std::move(value);
-    entry.definition.callbacks = std::move(callbacks);
+    if (behaviorBase) {
+        // A linked behavior script owns only api_version, the allowed
+        // callbacks and ui. Declarative fields stay in the JSON definition;
+        // overlapping fields are errors rather than a merge precedence.
+        const ScriptValue* baseId = behaviorBase->find("id");
+        if (!baseId || baseId->kind != ScriptValueKind::String) {
+            releaseCallbacks(L, callbacks);
+            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                          "linked JSON definition has no item id");
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            return;
+        }
+        entry.id = baseId->string;
+        entry.definition.id = baseId->string;
+        entry.definition.sourcePath = sourcePath.empty() ? path : sourcePath;
+        entry.definition.behaviorPath = path;
+        entry.definition.value = *behaviorBase;
+
+        const ScriptValue* baseApiVersion =
+            entry.definition.value.find("api_version");
+        if (!baseApiVersion) {
+            entry.definition.value.object.emplace("api_version", *apiVersion);
+        } else if (apiVersionValue(*baseApiVersion) !=
+                   static_cast<double>(ItemScriptApiVersion)) {
+            releaseCallbacks(L, callbacks);
+            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                          "linked JSON definition has a mismatched "
+                          "api_version");
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            return;
+        }
+
+        for (auto& [key, field] : value.object) {
+            if (key == "api_version") continue;
+            if (!isBehaviorField(key)) {
+                releaseCallbacks(L, callbacks);
+                addDiagnostic(
+                    ScriptDiagnosticSeverity::Error, path,
+                    "linked behavior script may not declare '" + key +
+                        "'; the JSON definition owns declarative fields");
+                lua_gc(L, LUA_GCCOLLECT, 0);
+                return;
+            }
+            if (entry.definition.value.object.contains(key)) {
+                releaseCallbacks(L, callbacks);
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              "field '" + key +
+                                  "' is declared by both the JSON definition "
+                                  "and its linked behavior script");
+                lua_gc(L, LUA_GCCOLLECT, 0);
+                return;
+            }
+            entry.definition.value.object.emplace(key, std::move(field));
+        }
+        entry.definition.callbacks = std::move(callbacks);
+    } else {
+        const ScriptValue* id = value.find("id");
+        std::string idError;
+        if (!id || id->kind != ScriptValueKind::String ||
+            !validItemId(id->string, limits_.maxIdBytes, idError)) {
+            releaseCallbacks(L, callbacks);
+            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                          idError.empty()
+                              ? "item script must declare a string id"
+                              : idError);
+            lua_gc(L, LUA_GCCOLLECT, 0);
+            return;
+        }
+        entry.id = id->string;
+        entry.definition.id = id->string;
+        entry.definition.sourcePath = path;
+        entry.definition.value = std::move(value);
+        entry.definition.callbacks = std::move(callbacks);
+    }
+
+    addEntry(std::move(entry), path);
+    lua_gc(L, LUA_GCCOLLECT, 0);
+}
+
+void ItemScriptRegistry::addEntry(ScriptEntry entry, const std::string& path) {
+    if (index_.contains(entry.id)) {
+        releaseCallbacks(impl_->L, entry.definition.callbacks);
+        addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                      "duplicate item id '" + entry.id + "'");
+        return;
+    }
+    if (entries_.size() >= limits_.maxScripts) {
+        releaseCallbacks(impl_->L, entry.definition.callbacks);
+        addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                      "too many item definitions");
+        return;
+    }
     index_[entry.id] = entries_.size();
     entries_.push_back(std::move(entry));
-    lua_gc(L, LUA_GCCOLLECT, 0);
 }
 
 void ItemScriptRegistry::loadFromManifest(
@@ -920,112 +1168,232 @@ void ItemScriptRegistry::loadFromManifest(
     if (!manifest.is_object())
         throw std::runtime_error("item script manifest must be a JSON object");
 
+    const auto definitions = manifest.find("item_definitions");
     const auto scripts = manifest.find("item_scripts");
-    if (scripts == manifest.end()) {
+    if (definitions != manifest.end() && !definitions->is_array())
+        throw std::runtime_error(
+            "item_definitions in the item manifest must be an array");
+    if (scripts != manifest.end() && !scripts->is_array())
+        throw std::runtime_error(
+            "item_scripts in the script manifest must be an array");
+    if (definitions == manifest.end() && scripts == manifest.end()) {
         resolveSavedKeys();
         return;
     }
-    if (!scripts->is_array())
-        throw std::runtime_error(
-            "item_scripts in the script manifest must be an array");
 
-    const std::filesystem::path scriptRoot =
-        assetRoot.empty() ? std::filesystem::path("assets/data/items")
-                          : assetRoot / "assets/data/items";
-    std::error_code rootError;
-    const std::filesystem::path canonicalRoot =
-        std::filesystem::weakly_canonical(scriptRoot, rootError);
-
-    std::set<std::string> seenPaths;
+    struct PendingJson {
+        std::string path;
+        Json object;
+        std::string id;
+        std::string script;
+    };
+    std::vector<PendingJson> pending;
+    std::set<std::string> pendingIds;
+    std::set<std::string> linkedScripts;
     std::size_t processed = 0;
-    for (const Json& entry : *scripts) {
-        if (processed >= limits_.maxManifestEntries) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, {},
-                          "too many item script manifest entries");
-            break;
-        }
-        ++processed;
 
-        if (!entry.is_string()) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, {},
-                          "item_scripts entries must be strings");
-            continue;
-        }
-        const std::string path = entry.get<std::string>();
-        std::string pathError;
-        if (!validManifestPath(path, limits_.maxPathBytes, pathError)) {
+    const auto addJsonObject = [&](const std::string& path, Json object) {
+        std::string id;
+        std::string idError;
+        if (!jsonItemId(object, id, idError, limits_.maxIdBytes)) {
             addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          std::move(pathError));
-            continue;
+                          std::move(idError));
+            return;
         }
-        if (!seenPaths.insert(path).second) {
+        if (!pendingIds.insert(id).second) {
             addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "duplicate item script path");
-            continue;
+                          "duplicate item id '" + id + "'");
+            return;
         }
+
+        std::string script;
+        if (object.contains("script")) {
+            if (!object.at("script").is_string()) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              "item script link must be a string path");
+                pendingIds.erase(id);
+                return;
+            }
+            const std::string relative = object.at("script").get<std::string>();
+            object.erase("script");
+            std::string pathError;
+            if (!validLinkedScriptPath(relative, limits_.maxPathBytes, script,
+                                       pathError)) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              std::move(pathError));
+                pendingIds.erase(id);
+                return;
+            }
+            linkedScripts.insert(script);
+        }
+        pending.push_back(PendingJson{.path = path,
+                                      .object = std::move(object),
+                                      .id = id,
+                                      .script = std::move(script)});
+    };
+
+    if (definitions != manifest.end()) {
+        std::set<std::string> seenPaths;
+        for (const Json& entry : *definitions) {
+            if (processed >= limits_.maxManifestEntries) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, {},
+                              "too many item manifest entries");
+                break;
+            }
+            ++processed;
+            if (!entry.is_string()) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, {},
+                              "item_definitions entries must be strings");
+                continue;
+            }
+            const std::string path = entry.get<std::string>();
+            std::string pathError;
+            if (!validItemAssetPath(path, limits_.maxPathBytes, ".item.json",
+                                    pathError)) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              std::move(pathError));
+                continue;
+            }
+            if (!seenPaths.insert(path).second) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              "duplicate item definition path");
+                continue;
+            }
+
+            std::string text;
+            std::string readError;
+            if (!readItemAsset(assetRoot, path, limits_.maxJsonBytes, text,
+                               readError)) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              std::move(readError));
+                continue;
+            }
+
+            Json json;
+            try {
+                json = Json::parse(text);
+            } catch (const std::exception& error) {
+                addDiagnostic(
+                    ScriptDiagnosticSeverity::Error, path,
+                    "cannot parse item JSON: " + std::string(error.what()));
+                continue;
+            }
+            if (json.is_array()) {
+                for (const Json& object : json) addJsonObject(path, object);
+            } else {
+                addJsonObject(path, std::move(json));
+            }
+        }
+    }
+
+    // JSON definitions load first in manifest order. A linked behavior script
+    // runs in behavior mode with a fresh environment; a static JSON item does
+    // not start Luau at all.
+    for (PendingJson& item : pending) {
         if (entries_.size() >= limits_.maxScripts) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "too many item scripts");
+            addDiagnostic(ScriptDiagnosticSeverity::Error, item.path,
+                          "too many item definitions");
             break;
         }
-
-        const std::filesystem::path fullPath =
-            assetRoot.empty() ? std::filesystem::path(path) : assetRoot / path;
-        std::error_code sizeError;
-        const std::uintmax_t size =
-            std::filesystem::file_size(fullPath, sizeError);
-        if (sizeError) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "cannot stat item script: " + sizeError.message());
+        ConversionState conversion{limits_, nullptr};
+        ScriptValue value;
+        std::string error;
+        if (!convertJsonValue(item.object, 0, conversion, value, error)) {
+            addDiagnostic(ScriptDiagnosticSeverity::Error, item.path,
+                          std::move(error));
             continue;
         }
-        if (size > limits_.maxSourceBytes) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "item script exceeds the source byte limit");
+        if (!value.isObject()) {
+            addDiagnostic(ScriptDiagnosticSeverity::Error, item.path,
+                          "an item definition must be a JSON object");
             continue;
         }
 
-        std::error_code canonicalError;
-        const std::filesystem::path canonicalPath =
-            std::filesystem::canonical(fullPath, canonicalError);
-        if (canonicalError) {
-            addDiagnostic(
-                ScriptDiagnosticSeverity::Error, path,
-                "cannot resolve item script: " + canonicalError.message());
-            continue;
-        }
-        if (!rootError && !strictlyInside(canonicalRoot, canonicalPath)) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "item script resolves outside the asset root");
-            continue;
-        }
-
-        Bytes bytes;
-        try {
-            bytes = FileIO::readBytes(fullPath);
-        } catch (const std::exception& error) {
-            addDiagnostic(
-                ScriptDiagnosticSeverity::Error, path,
-                "cannot read item script: " + std::string(error.what()));
-            continue;
-        }
-        if (bytes.size() > limits_.maxSourceBytes) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "item script exceeds the source byte limit");
+        if (item.script.empty()) {
+            ScriptEntry entry;
+            entry.id = item.id;
+            entry.definition.id = item.id;
+            entry.definition.sourcePath = item.path;
+            if (const ScriptValue* api = value.find("api_version");
+                api && api->kind == ScriptValueKind::Number)
+                entry.definition.apiVersion = static_cast<int>(api->number);
+            entry.definition.value = std::move(value);
+            addEntry(std::move(entry), item.path);
             continue;
         }
 
-        std::string text(bytes.size(), '\0');
-        if (!bytes.empty())
-            std::memcpy(text.data(), bytes.data(), bytes.size());
+        std::string text;
+        std::string readError;
+        if (!readItemAsset(assetRoot, item.script, limits_.maxSourceBytes, text,
+                           readError)) {
+            addDiagnostic(ScriptDiagnosticSeverity::Error, item.script,
+                          std::move(readError));
+            continue;
+        }
         if (text.find('\0') != std::string::npos ||
             (!text.empty() && text.front() == '\x1b')) {
-            addDiagnostic(ScriptDiagnosticSeverity::Error, path,
-                          "item script must be Lua source text, not bytecode");
+            addDiagnostic(ScriptDiagnosticSeverity::Error, item.script,
+                          "linked behavior script must be Lua source text, not "
+                          "bytecode");
             continue;
         }
+        loadScript(item.script, text, &value, item.path);
+    }
 
-        loadScript(path, text);
+    if (scripts != manifest.end()) {
+        std::set<std::string> seenPaths;
+        for (const Json& entry : *scripts) {
+            if (processed >= limits_.maxManifestEntries) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, {},
+                              "too many item manifest entries");
+                break;
+            }
+            ++processed;
+
+            if (!entry.is_string()) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, {},
+                              "item_scripts entries must be strings");
+                continue;
+            }
+            const std::string path = entry.get<std::string>();
+            std::string pathError;
+            if (!validItemAssetPath(path, limits_.maxPathBytes, ".lua",
+                                    pathError)) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              std::move(pathError));
+                continue;
+            }
+            if (!seenPaths.insert(path).second) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              "duplicate item script path");
+                continue;
+            }
+            if (linkedScripts.contains(path)) {
+                addDiagnostic(
+                    ScriptDiagnosticSeverity::Error, path,
+                    "linked behavior script must not also be listed in "
+                    "item_scripts");
+                continue;
+            }
+
+            std::string text;
+            std::string readError;
+            if (!readItemAsset(assetRoot, path, limits_.maxSourceBytes, text,
+                               readError)) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              std::move(readError));
+                continue;
+            }
+            if (text.find('\0') != std::string::npos ||
+                (!text.empty() && text.front() == '\x1b')) {
+                addDiagnostic(ScriptDiagnosticSeverity::Error, path,
+                              "item script must be Lua source text, not "
+                              "bytecode");
+                continue;
+            }
+
+            loadScript(path, text);
+        }
     }
 
     resolveSavedKeys();

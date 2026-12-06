@@ -1,13 +1,17 @@
 #pragma once
 
-// Sandboxed loader for built-in item definitions written in Lua.
+// Loader for built-in item definitions written as Lua or JSON.
 //
-// V1 content lives in assets/data/items/*.lua and is listed by the generated
-// `item_scripts` array in assets/definitions.json. Every script runs in its
-// own environment inside one Luau state. The loader compiles bounded source,
-// loads the resulting bytecode, and converts the returned definition into
-// bounded plain data; Luau values never reach save files and scripts never
-// receive native pointers. Step 4 compiles these declarations into the native
+// V1 content lives beneath assets/data/items and is listed by the generated
+// `item_definitions` (*.item.json) and `item_scripts` (*.lua) arrays in
+// assets/definitions.json. A standalone Lua script returns a complete
+// definition. A JSON definition is converted natively; when it names a
+// behavior-only `script`, that script runs in its own environment and may
+// supply only api_version, callbacks and ui. Every Luau execution gets a fresh
+// environment inside one sandboxed state. The loader compiles bounded source,
+// loads the resulting bytecode, and converts the result into bounded plain
+// data; Luau values never reach save files and scripts never receive native
+// pointers. ItemRegistry compiles these declarations into the native
 // item/capability/action registry.
 //
 // Luau gives us a maintained sandbox (`luaL_sandbox`), typed source, and an
@@ -70,6 +74,9 @@ struct ScriptDefinition {
     std::string id;
     int apiVersion = 0;
     std::string sourcePath;
+    // Set only for a JSON definition whose behavior comes from a linked Luau
+    // script. The declarative fields always live in the JSON file.
+    std::string behaviorPath;
     ScriptValue value;
     // Top-level function fields keyed by their field name. These are Luau
     // registry references owned by ItemScriptRegistry; they are opaque to
@@ -98,6 +105,7 @@ struct ScriptDiagnostic {
 struct ItemScriptLimits {
     std::size_t maxManifestBytes = 16 * 1024 * 1024;
     std::size_t maxSourceBytes = 256 * 1024;
+    std::size_t maxJsonBytes = 1024 * 1024;
     std::size_t maxBytecodeBytes = 2 * 1024 * 1024;
     std::size_t maxManifestEntries = 4096;
     std::size_t maxScripts = 1024;
@@ -170,7 +178,10 @@ class ItemScriptRegistry {
     struct Impl;
     std::unique_ptr<Impl> impl_;
 
-    void loadScript(const std::string& path, std::string_view source);
+    void loadScript(const std::string& path, std::string_view source,
+                    const ScriptValue* behaviorBase = nullptr,
+                    const std::string& sourcePath = {});
+    void addEntry(ScriptEntry entry, const std::string& path);
     void setSavedKeyList(std::span<const std::string> keys);
     void resolveSavedKeys();
     void rebuildIndex();
