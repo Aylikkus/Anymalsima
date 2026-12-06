@@ -8,14 +8,15 @@
 #include "items/item_store.hpp"
 #include "world/placeables/placement.hpp"
 
-// Mandatory on-site construction for oversized items (items.md, step 12).
+// Optional on-site construction (items.md, step 12).
 //
-// A new oversized instance starts as a saved blueprint: it reserves support
-// and footprint but has no collision, support surface, light or station
-// capability. Materials are delivered from a weight inventory, stages consume
-// native work with tool/skill gates, and only the completed revision becomes a
-// normal carried/placed item. Deconstruction retires that instance and emits
-// the declared salvage.
+// Providing construction data declares a constructible item: a new instance
+// starts as a saved blueprint that reserves support and footprint but has no
+// collision, support surface, light or station capability. Materials are
+// delivered from a weight inventory, stages consume native work with tool/skill
+// gates, and only the completed revision becomes a normal carried/placed item.
+// Deconstruction retires that instance and emits the declared salvage. Items
+// without construction data are ordinary items, even when their model is large.
 namespace anym::placeables {
 
 enum class ConstructionFailure : uint8_t {
@@ -39,9 +40,8 @@ enum class ConstructionFailure : uint8_t {
 
 const char* constructionFailureText(ConstructionFailure failure);
 
-// True when a brand-new instance must be built from a blueprint. Construction
-// data opts an item in even when its bounds fit one tile; bounds above one
-// tile on any axis require that data.
+// True when a brand-new instance must be built from a blueprint. The presence
+// of construction data opts the item in; model size never does.
 bool requiresConstruction(const items::ItemDefinition& item);
 
 struct PlacementAdmission {

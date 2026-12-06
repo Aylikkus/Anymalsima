@@ -269,9 +269,10 @@ struct ConstructionStage {
     std::vector<std::string> tools;
 };
 
-// Mandatory for any item whose resolved local bounds exceed one tile on any
-// axis. A blueprint reserves the footprint first; only the completed instance
-// becomes a normal collidable, supporting item again.
+// Optional on-site construction. Providing this block declares the item as
+// constructible: a new instance starts as a saved blueprint, materials are
+// delivered, and staged work activates the completed revision. Items without
+// construction data are ordinary items regardless of their model size.
 struct ConstructionDefinition {
     std::optional<std::pair<double, double>> footprint;  // local X and Z
     std::vector<RecipePart> materials;
@@ -1384,14 +1385,6 @@ inline ItemDefinition itemDefinition(const Json& j) {
         result.construction = construction(j.at("construction"));
     if (j.contains("composite"))
         result.composite = composite(j.at("composite"), result.key);
-
-    // An explicit bounds override can decide the mandatory-construction rule
-    // now. Model-supplied bounds defer that check until import.
-    if (result.placeable->bounds && exceedsOneTile(*result.placeable->bounds) &&
-        !result.construction)
-        fail("construction",
-             "bounds exceed one tile on an axis; construction data is "
-             "required");
 
     if (j.contains("capabilities")) {
         const auto& capabilities = j.at("capabilities");

@@ -1236,11 +1236,12 @@ foreach(case item_registry_core_content_loads
              item_registry_json_linked_behavior_only
              item_registry_json_arrays_and_saved_keys
              item_model_light_probes_validate_local_positions
-             item_registry_bounds_optional_and_oversized_construction
+             item_registry_bounds_optional_and_construction_opt_in
              item_registry_manual_collision_support_roles
              item_registry_carry_and_equipment_profiles
              item_registry_preserves_saved_placeholders
              item_registry_resolves_shipped_models
+             item_registry_shipped_workbench_requires_construction_and_strength
              item_registry_model_resolution_rejects_invalid_geometry
              item_registry_shipped_manifest_has_item_content)
     add_test(NAME game.items.${case} COMMAND world_logic_tests ${case})

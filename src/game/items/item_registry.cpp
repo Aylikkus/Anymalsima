@@ -320,13 +320,6 @@ void ItemRegistry::resolveModels(render::ModelCache& cache,
             continue;
         }
 
-        if (item_json::exceedsOneTile(resolved) && !item.construction) {
-            invalidate(item,
-                       "resolved bounds exceed one tile on an axis; "
-                       "construction data is required");
-            continue;
-        }
-
         models_[item.key] = std::move(asset);
     }
 

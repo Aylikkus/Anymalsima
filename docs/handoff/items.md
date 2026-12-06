@@ -1,6 +1,6 @@
 # Handoff: items, placeables, Luau content, and skeletal animation
 
-**Status (6 December 2026): steps 1–18 (dependencies, build baseline, the ozz
+**Status (6 December 2026): steps 1–19 (dependencies, build baseline, the ozz
 runtime kernel, the sandboxed Luau asset-script loader, the native
 item/capability/action registry, JSON authoring with the support-schema
 cleanup, the validated glTF/OBJ model, collider, LOD, and skeletal-animation
@@ -12,8 +12,9 @@ unified tile/item picking with static Jolt item colliders, weight inventory,
 cargo carrying, anatomy equipment and on-site construction, support loss
 with durable loose drops, full-cell sky/light/water obstruction, item
 rendering with LOD, light probes and emitters, native interaction sessions
-with declarative local UI, the shared mine/chop/cook action service, and
-independently removable composite parts) landed; steps 19–20 are planned.** Build the
+with declarative local UI, the shared mine/chop/cook action service,
+independently removable composite parts, and the integrated sample content
+with Luau authoring documentation) landed; step 20 is planned.** Build the
 item foundation before NPCs, but make the first NPC plan executable without
 redesigning items.
 V1 succeeds when a player can carry and see a tool or prop, place snapped and
@@ -44,13 +45,14 @@ locomotion motion. [NPC plan](npc-v1.md) ·
     no fixed inventory slot count. `stack_size` limits grouping only.
   - `two_handed`: one bulky instance in the dedicated cargo slot, occupying both
     hands, with speed/stamina/energy penalties and actor-specific lift checks.
-- Construction is required for creation of any object with a local dimension
-  above one tile. It starts from a blueprint plus delivered materials/work and
-  activates only when complete. After that, the finished instance is ordinary:
-  a sufficiently capable actor may carry it in the cargo slot, or actors may
-  deconstruct and rebuild it. Construction does not make a completed item
-  intrinsically immovable, and direct creation from inventory/cargo is not an
-  alternative for oversized objects.
+- Construction is **opt-in per item**, not inferred from model size. Providing
+  construction data makes a new instance start from a blueprint plus delivered
+  materials/work and activate only when complete; an item without construction
+  data is an ordinary item even when its model is large. After completion the
+  finished instance is ordinary: a sufficiently capable actor may carry it in
+  the cargo slot, or actors may deconstruct and rebuild it. Construction does
+  not make a completed item intrinsically immovable, and direct creation from
+  inventory/cargo is not an alternative for constructible objects.
 - An actor's strength, body size/reach, species, injuries, equipment, and
   abilities decide whether it can lift an item at all. Small species may fail to
   grip even a light stool. Future strength or telekinesis abilities may raise
@@ -144,12 +146,13 @@ keys, never numeric Luau registry references or definition load-order IDs.
   with optional floor/wall support roles, full solid cells, interaction points,
   unsupported behavior, light/thermal emission, and placement rules. Explicit
   `bounds` may override the `COLLIDER_BOUNDS` marker; `icon` remains optional.
-- Required construction data for any item whose bounds exceed one tile on any
-  axis: blueprint footprint/materials, work stages, required skill/tools,
-  permissions, and deconstruction salvage. Construction is the only way to
-  create that initial instance. Once complete it is a normal persistent item
-  and can be carried if actor capacity permits. Smaller or awkward objects may
-  also opt into construction.
+- Optional construction data: blueprint footprint/materials, work stages,
+  required skill/tools, permissions, and deconstruction salvage. The presence
+  of this block declares the item constructible; model size never does.
+  Construction is the only way to create that initial instance. Once complete
+  it is a normal persistent item and can be carried if actor capacity permits.
+  Any item may opt into construction, including one whose bounds fit in a
+  single tile.
 - Equipment compatibility metadata: accepted anatomy slot tags, conflict groups,
   species/body-layout restrictions, and attachment transforms. Ordinary
   inventory slots do not decide equipment; anatomy does.
@@ -325,25 +328,28 @@ Carry modes and construction participate in the same placeable record lifecycle:
   hands remain blocked from tools, weapons, climbing, or other two-handed
   actions. Dropping and placing release the slot only after the world record
   commits.
-- Construction is mandatory for initial creation of any object whose bounds
-  exceed one tile on any axis. Place a saved blueprint with reserved
-  footprint/support and deliver the declared items/materials. Actors perform
-  staged work; only the completed revision activates collision, support, light,
-  rendering, and station capabilities. Partial sites expose only
-  blueprint/staging state. Deconstruction uses configured work/tool/skill checks
-  and emits declared salvage, which may be raw materials, components, or
-  nothing.
-- After a large object is completed, it is no longer construction-locked. A
-  capable actor may lift it from its completed pose into cargo, carry it, and
-  place it elsewhere. Actors that fail the capacity check must deconstruct it
-  and build a new instance. The same rule applies to smaller objects that opt
-  into construction data.
+- Construction is opt-in for initial creation: only an item that declares
+  construction data needs a saved blueprint with reserved footprint/support and
+  the declared items/materials. Actors perform staged work; only the completed
+  revision activates collision, support, light, rendering, and station
+  capabilities. Partial sites expose only blueprint/staging state.
+  Deconstruction uses configured work/tool/skill checks and emits declared
+  salvage, which may be raw materials, components, or nothing. An item without
+  construction data is created directly as an ordinary item even when its
+  model is large.
+- After a constructible object is completed, it is no longer
+  construction-locked. A capable actor may lift it from its completed pose into
+  cargo, carry it, and place it elsewhere. Actors that fail the capacity check
+  must deconstruct it and build a new instance. The same rule applies to any
+  smaller object that opted into construction.
 
-Size is not an absolute carry prohibition, only a mandatory initial-construction
-rule. Above one tile, an item needs construction data and normally uses a
-two-handed cargo profile once it exists. A sufficiently strong actor can lift it;
-weak or small actors cannot and must deconstruct/rebuild. Equipment with a valid
-hand attachment remains equipment rather than furniture cargo.
+Size is not an absolute carry prohibition. Construction is an opt-in authoring
+choice: an item that declares construction data starts from a blueprint and
+normally uses a two-handed cargo profile once it exists; an item without that
+data is created directly as an ordinary item. A sufficiently strong actor can
+lift a constructed object; weak or small actors cannot and must
+deconstruct/rebuild it. Equipment with a valid hand attachment remains
+equipment rather than furniture cargo.
 
 An actor's effective lift capacity comes from strength, body mass/size, anatomy
 reach/grip, injuries, worn equipment, current load, and abilities. Small species
@@ -852,13 +858,14 @@ these queries.
 - Accept explicit PNG paths as well as existing texture keys; leave `icon`
   optional when a model can generate it later. Current model-only items are the
   generated-icon fixtures; the berry PNGs remain explicit-icon fixtures.
-- Make `model`, `placeable`, `mass_kg`, and `carry_mode` required. Require
-  construction/salvage data for every item exceeding one tile on any axis, and
-  add equipment-compatibility data. Reject content without a world model,
-  positive mass, bounds source, physical collider, or required construction.
-  Add fixtures for weight inventory, two-handed cargo, and a large object that
-  must be built from a blueprint before a strong fixture can carry it. Content
-  lacking newly required world assets becomes inert until its model is supplied.
+- Make `model`, `placeable`, `mass_kg`, and `carry_mode` required. Keep
+  construction/salvage data optional and opt-in: only items that declare it
+  need a blueprint, regardless of model size. Add equipment-compatibility data.
+  Reject content without a world model, positive mass, bounds source, or
+  physical collider. Add fixtures for weight inventory, two-handed cargo, an
+  oversized regular item, and a large constructible object that must be built
+  from a blueprint before a strong fixture can carry it. Content lacking newly
+  required world assets becomes inert until its model is supplied.
 - Make `placeable.bounds` optional. Preserve an explicit value as an override,
   leave an omitted value unresolved until its model's `COLLIDER_BOUNDS` marker
   is imported, and defer validation that needs it. Every item has a model;
@@ -876,12 +883,14 @@ callbacks, and duplicate IDs/fields and escaping script paths fail clearly.
 Definitions with neither `bounds` nor `icon` pass initial loading without being
 assigned placeholder assets or premature geometry errors, while missing
 `model`, `placeable`, `mass_kg`, `carry_mode`, or physical collision fails
-validation. Inventory and cargo profiles round-trip; every oversized model is
-rejected without construction data but remains carryable after construction by
-a capable actor. Equipment with incompatible anatomy slots is rejected. Wall
-lamps attach directly to declared wall support and ceiling lights to a solid
-ceiling. The provider-free table definition remains valid and gets its
-book-supporting floor surface only from its model/manual floor collider.
+validation. Inventory and cargo profiles round-trip; construction data is
+optional, so an oversized model without it remains a regular directly
+placed/carried item, while a constructible model stays carryable after
+completion by a capable actor. Equipment with incompatible anatomy slots is
+rejected. Wall lamps attach directly to declared wall support and ceiling
+lights to a solid ceiling. The provider-free table definition remains valid and
+gets its book-supporting floor surface only from its model/manual floor
+collider.
 
 ### Step 6: model and animation asset pipeline
 
@@ -1075,13 +1084,13 @@ and a shipped hull as a physical body.
   movement and stamina/energy modifiers while loaded or carrying cargo, and
   block hand/tool/weapon actions while both hands hold cargo. Release cargo
   exactly once on interruption, death, or unloading.
-- Implement mandatory construction for items exceeding one tile on any axis:
-  reject direct initial placement from inventory/cargo, reserve support/footprint
-  for a saved blueprint, accept required deliveries, execute staged
-  work/tool/skill requirements, and activate the completed revision. After
-  completion the instance can be carried by any eligible actor. Deconstruction
-  emits declared salvage for actors that cannot or choose not to carry it.
-  Smaller objects may opt into the same construction path.
+- Implement opt-in construction for items that declare construction data:
+  reject direct initial placement from inventory/cargo for those items, reserve
+  support/footprint for a saved blueprint, accept required deliveries, execute
+  staged work/tool/skill requirements, and activate the completed revision.
+  Model size never opts an item in. After completion the instance can be
+  carried by any eligible actor. Deconstruction emits declared salvage for
+  actors that cannot or choose not to carry it.
 - Expose capacity overrides for future strength/telekinesis abilities.
   Strength-based lifting still uses the cargo slot and both hands; telekinesis
   supplies its own hand, range, concentration, speed, and energy requirements.
@@ -1115,14 +1124,15 @@ chooses the first free hand/back/waist/holster alternative, and `handItems`
 returns nothing while two-handed cargo blocks both hands. The module keeps
 `ItemStore` authoritative and never stores transient handles.
 
-`world/placeables/construction.*` makes construction mandatory for a new item
-instance when its construction data opted in or its bounds exceed one tile.
-`admitInitialPlacement` rejects direct initial creation but allows a completed
-instance to be put down again. `createBlueprint` commits an item-less
-`Blueprint` record through normal placement validation, so it reserves pose,
-support, footprint and wrapped index entries without collision, support
-surfaces or capabilities. `deliverMaterials` consumes partial deliveries from
-a weight inventory and persists them (tag or exact-key matching) while
+`world/placeables/construction.*` makes construction mandatory only when a
+definition provides construction data; item bounds never opt an item in.
+`admitInitialPlacement` rejects direct initial creation for constructible items
+but allows a completed instance to be put down again. `createBlueprint` commits
+an item-less `Blueprint` record through normal placement validation, so it
+reserves pose, support, footprint and wrapped index entries without collision,
+support surfaces or capabilities. `deliverMaterials` consumes partial
+deliveries from a weight inventory and persists them (tag or exact-key
+matching) while
 `advanceConstruction` enforces full delivery, per-stage skill/tool gates and
 bounded work before creating the unique instance and activating the completed
 revision. `deconstruct` validates the worker, creates exactly the declared
@@ -1437,6 +1447,28 @@ capability deactivation after part removal, and incomplete-group reload.
  its own model; no definition lacks model, mass, bounds, collision, placement,
  or carry mode. Removing one source preserves existing saves as described above.
  Generated manifests contain only intended changes.
+
+**Landed:** the built-in set now covers the full sample contract. Standalone
+Luau ships the pickaxe/axe, campfire and cooking recipe, table, wall lamp,
+campfire-kit composite, firewood part, material goods and the 150 kg
+constructed workbench; standalone JSON ships the ceiling light; the book keeps
+JSON-linked behavior. Every item has its own model with a `COLLIDER_BOUNDS`
+marker and at least one physical `COLLIDER_*` helper, positive mass, a carry
+mode and a placement mode. The workbench declares construction data, so it
+needs a blueprint, staged work and delivered wood/stone/metal before it exists
+(it also exceeds one tile on X); an ordinary human fails its lift check while
+a strength override carries it in the cargo slot. `core:campfire_kit` is the small composite: the fire pit and a
+separate firewood stack are indexed, supported, saved and removed
+independently, and the group cooking capability deactivates when the fuel part
+is removed. `docs/modding/items.md` documents all three authoring forms,
+bounds/colliders and the 16-tile cap, both pose modes, support and full cells,
+capabilities/recipes, weight inventory and cargo, anatomy equipment,
+construction, composites, icons, local UI, saves and Luau rules.
+`docs/modding/animation.md` documents glTF joints/clips, sockets, locomotion,
+root motion and import limits. Module guides and the asset generator point at
+the finalized layout. Headless CTest resolves every shipped model and proves
+the shipped construction tags are satisfiable, the composite graph is valid,
+and the workbench needs construction and a strength-capable carrier.
 
 ### Step 20: end-to-end hardening and measurements
 

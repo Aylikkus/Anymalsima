@@ -8,7 +8,9 @@
 
 #include "actions/action_target.hpp"
 #include "flora_assets.hpp"
+#include "items/carry.hpp"
 #include "items/item_registry.hpp"
+#include "items/item_store.hpp"
 #include "render/model_cache.hpp"
 #include "serialization/file_io.hpp"
 #include "test.hpp"
@@ -193,7 +195,9 @@ TEST(item_registry_core_content_loads) {
     for (const char* key :
          {"core:iron_pickaxe", "core:iron_axe", "core:campfire", "core:table",
           "core:wall_lamp", "core:ceiling_light", "core:book",
-          "core:raw_berries", "core:cooked_berries"})
+          "core:raw_berries", "core:cooked_berries", "core:workbench",
+          "core:campfire_kit", "core:firewood_stack", "core:wood_log",
+          "core:stone", "core:iron_ingot"})
         requireItem(registry, key);
 
     const ItemDefinition* pickaxe = requireItem(registry, "core:iron_pickaxe");
@@ -205,6 +209,7 @@ TEST(item_registry_core_content_loads) {
     CHECK(pickaxe->hand_transform.has_value());
     EQUAL(pickaxe->mass_kg, 1.2, "pickaxe mass");
     CHECK(pickaxe->carry_mode == CarryMode::Inventory);
+    CHECK(!pickaxe->construction.has_value());
     CHECK(pickaxe->equipment.has_value());
     CHECK(pickaxe->placeable.has_value());
     CHECK(pickaxe->placeable->model_collision);
@@ -213,6 +218,7 @@ TEST(item_registry_core_content_loads) {
     const ItemDefinition* axe = requireItem(registry, "core:iron_axe");
     EQUAL(axe->model->path, std::string("models/items/iron_axe.glb"),
           "axe model");
+    CHECK(!axe->construction.has_value());
 
     const ItemDefinition* table = requireItem(registry, "core:table");
     CHECK(table->placeable.has_value());
@@ -238,6 +244,46 @@ TEST(item_registry_core_content_loads) {
     CHECK(ceiling->placeable.has_value());
     CHECK(hasSupport(*ceiling->placeable, SupportKind::Ceiling));
     CHECK(ceiling->placeable->light.has_value());
+    EQUAL(ceiling->model->path, std::string("models/items/ceiling_light.glb"),
+          "ceiling light has its own model");
+
+    const ItemDefinition* workbench = requireItem(registry, "core:workbench");
+    CHECK(workbench->placeable.has_value());
+    CHECK(workbench->placeable->mode == PlacementMode::Snapped);
+    CHECK(workbench->placeable->model_collision);
+    CHECK(hasSupport(*workbench->placeable, SupportKind::Floor));
+    CHECK(workbench->carry_mode == CarryMode::TwoHanded);
+    CHECK(workbench->construction.has_value());
+    CHECK(workbench->construction->footprint.has_value());
+    CHECK(!workbench->construction->materials.empty());
+    CHECK(!workbench->construction->stages.empty());
+    CHECK(!workbench->construction->salvage.empty());
+    CHECK(workbench->mass_kg > 100.0);
+
+    const ItemDefinition* kit = requireItem(registry, "core:campfire_kit");
+    CHECK(kit->composite.has_value());
+    CHECK(kit->composite->group == "core:campfire_kit_group");
+    CHECK(kit->composite->parts.size() == 2);
+    CHECK(kit->composite->parts[0].anchor);
+    CHECK(kit->composite->parts[0].item == "core:campfire_kit");
+    CHECK(kit->composite->parts[1].item == "core:firewood_stack");
+    CHECK(kit->composite->parts[1].offset.x == 1.0);
+    CHECK(kit->composite->parts[1].required);
+    CHECK(kit->composite->capabilities.size() == 1);
+    CHECK(kit->composite->capabilities[0].kind == CapabilityKind::Station);
+    CHECK(kit->composite->capabilities[0].required_parts ==
+          std::vector<std::string>{"fuel"});
+    requireItem(registry, "core:firewood_stack");
+
+    for (const char* key : {"core:wood_log", "core:stone", "core:iron_ingot"}) {
+        const ItemDefinition* material = requireItem(registry, key);
+        CHECK(material->carry_mode == CarryMode::Inventory);
+        CHECK(material->stack_size > 1);
+        CHECK(material->mass_kg > 0);
+        CHECK(material->model.has_value());
+        CHECK(material->placeable.has_value());
+        CHECK(hasTag(material->tags, "material"));
+    }
 
     const ItemDefinition* book = requireItem(registry, "core:book");
     CHECK(book->placeable.has_value());
@@ -475,9 +521,9 @@ local item = {
 }
 return item
 )LUA");
-    scratch.write("assets/data/items/needs_construction.lua", R"LUA(
+    scratch.write("assets/data/items/regular_oversized.lua", R"LUA(
 local item = {
-    api_version = 1, id = "core:needs_construction", name = "item.bad.name",
+    api_version = 1, id = "core:regular_oversized", name = "item.good.name",
     mass_kg = 10.0, carry_mode = "two_handed",
     model = { path = "models/items/book.glb" },
     placeable = {
@@ -581,7 +627,7 @@ return item
          "assets/data/items/empty_collision.lua",
          "assets/data/items/bad_placement.lua",
          "assets/data/items/oversized.lua",
-         "assets/data/items/needs_construction.lua",
+         "assets/data/items/regular_oversized.lua",
          "assets/data/items/buildable.lua", "assets/data/items/bad_support.lua",
          "assets/data/items/bad_equipment.lua",
          "assets/data/items/bad_icon.lua",
@@ -593,6 +639,9 @@ return item
     EQUAL(registry.items().size(), std::size_t(16), "every entry is retained");
     requireItem(registry, "core:minimal");
     requireItem(registry, "core:buildable");
+    const ItemDefinition* regular =
+        requireItem(registry, "core:regular_oversized");
+    CHECK(!regular->construction.has_value());
     CHECK(errorCount(registry) >= 12);
     CHECK(mentions(registry, "model"));
     CHECK(mentions(registry, "placeable"));
@@ -602,7 +651,6 @@ return item
     CHECK(mentions(registry, "collision"));
     CHECK(mentions(registry, "placement"));
     CHECK(mentions(registry, "16x16x16"));
-    CHECK(mentions(registry, "construction"));
     CHECK(mentions(registry, "wall_mount"));
     CHECK(mentions(registry, "anatomy layout"));
     CHECK(mentions(registry, "icon"));
@@ -612,9 +660,9 @@ return item
     for (const char* key :
          {"core:missing_model", "core:missing_placeable", "core:missing_mass",
           "core:zero_mass", "core:missing_carry", "core:empty_collision",
-          "core:bad_placement", "core:oversized", "core:needs_construction",
-          "core:bad_support", "core:bad_equipment", "core:bad_icon",
-          "core:duplicate_points", "core:bad_recipe"}) {
+          "core:bad_placement", "core:oversized", "core:bad_support",
+          "core:bad_equipment", "core:bad_icon", "core:duplicate_points",
+          "core:bad_recipe"}) {
         const ItemDefinition* item = registry.find(key);
         CHECK(item != nullptr);
         CHECK(!item->valid);
@@ -874,7 +922,7 @@ TEST(item_registry_json_arrays_and_saved_keys) {
     CHECK(gone->placeable == std::nullopt);
 }
 
-TEST(item_registry_bounds_optional_and_oversized_construction) {
+TEST(item_registry_bounds_optional_and_construction_opt_in) {
     Scratch scratch("bounds");
     scratch.write("assets/data/items/deferred.lua", R"LUA(
 local item = {
@@ -907,11 +955,11 @@ return item
     }
 }
 )JSON");
-    scratch.write("assets/data/items/unbuildable.item.json", R"JSON(
+    scratch.write("assets/data/items/regular.item.json", R"JSON(
 {
     "api_version": 1,
-    "id": "core:unbuildable_json",
-    "name": "item.unbuildable.name",
+    "id": "core:regular_json",
+    "name": "item.regular.name",
     "mass_kg": 40.0,
     "carry_mode": "two_handed",
     "model": { "path": "models/items/table.glb" },
@@ -925,10 +973,11 @@ return item
 )JSON");
     scratch.manifest({"assets/data/items/deferred.lua"},
                      {"assets/data/items/buildable.item.json",
-                      "assets/data/items/unbuildable.item.json"});
+                      "assets/data/items/regular.item.json"});
 
     ItemRegistry registry;
     scratch.load(registry);
+    requireNoErrors(registry);
     const ItemDefinition* deferred = requireItem(registry, "core:deferred");
     CHECK(!deferred->placeable->bounds.has_value());
     CHECK(deferred->icon.empty());
@@ -938,10 +987,9 @@ return item
     EQUAL(buildable->placeable->bounds->extentX(), 1.5, "explicit bounds");
     CHECK(buildable->carry_mode == CarryMode::TwoHanded);
     CHECK(buildable->construction.has_value());
-    const ItemDefinition* unbuildable = registry.find("core:unbuildable_json");
-    CHECK(unbuildable != nullptr);
-    CHECK(!unbuildable->valid);
-    CHECK(mentions(registry, "construction data is required"));
+    const ItemDefinition* regular = requireItem(registry, "core:regular_json");
+    CHECK(regular->placeable->bounds.has_value());
+    CHECK(!regular->construction.has_value());
 }
 
 TEST(item_registry_manual_collision_support_roles) {
@@ -1080,6 +1128,15 @@ TEST(item_registry_resolves_shipped_models) {
         } else {
             CHECK(!item.placeable->collision.empty());
         }
+        // Every shipped construction blueprint can be satisfied by shipped
+        // item definitions, so the sample content is actually buildable.
+        if (!item.construction) continue;
+        for (const RecipePart& part : item.construction->materials) {
+            if (part.item.empty())
+                CHECK(registry.findFirstWithTags(part.tags) != nullptr);
+            else
+                CHECK(registry.find(part.item) != nullptr);
+        }
     }
 
     const ItemDefinition* table = requireItem(registry, "core:table");
@@ -1096,6 +1153,51 @@ TEST(item_registry_resolves_shipped_models) {
         }
     }
     CHECK(foundFloor);
+}
+
+TEST(item_registry_shipped_workbench_requires_construction_and_strength) {
+    ItemRegistry registry;
+    registry.loadFromManifest(ITEM_MANIFEST_PATH, ASSET_ROOT);
+    anym::render::ModelCache cache;
+    registry.resolveModels(cache, ASSET_ROOT);
+    requireNoErrors(registry);
+
+    const ItemDefinition* workbench = requireItem(registry, "core:workbench");
+    CHECK(workbench->placeable.has_value());
+    CHECK(workbench->placeable->bounds.has_value());
+    CHECK(item_json::exceedsOneTile(*workbench->placeable->bounds));
+    CHECK(workbench->construction.has_value());
+    CHECK(workbench->carry_mode == CarryMode::TwoHanded);
+    EQUAL(workbench->model->path, std::string("models/items/workbench.glb"),
+          "workbench model");
+
+    ItemStore store(&registry);
+    const ItemId item = store.createItem("core:workbench");
+    CHECK(item != 0);
+
+    ActorCarryProfile normal;
+    normal.id = 1;
+    normal.anatomy.species = "human";
+    normal.anatomy.layout = "humanoid";
+
+    CarryAttempt attempt;
+    attempt.actor = normal.id;
+    attempt.item = item;
+    attempt.distance_m = 0.5;
+
+    const CarryResult rejected = pickUp(store, normal, attempt);
+    CHECK(!rejected.ok);
+    CHECK(rejected.failure == CarryFailure::TooHeavy);
+    CHECK(rejected.max_mass_kg < workbench->mass_kg);
+
+    ActorCarryProfile strong = normal;
+    strong.id = 2;
+    strong.ability.max_mass_kg = 300.0;
+    strong.ability.max_extent = 4.0;
+    attempt.actor = strong.id;
+    const CarryResult lifted = pickUp(store, strong, attempt);
+    CHECK(lifted.ok);
+    CHECK(store.cargoItem(strong.id) == item);
 }
 
 TEST(item_registry_model_resolution_rejects_invalid_geometry) {

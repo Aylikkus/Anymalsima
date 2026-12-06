@@ -138,14 +138,34 @@ local item = {
 return item
 )LUA";
 
+constexpr std::string_view RegularWideItem = R"LUA(
+local item = {
+    api_version = 1,
+    id = "test:wide",
+    name = "item.test.wide.name",
+    mass_kg = 30.0,
+    carry_mode = "two_handed",
+    model = { path = "models/items/test_wide.glb" },
+    placeable = {
+        placement = "snapped",
+        bounds = { min = { 0, 0, 0 }, max = { 2.0, 1.0, 2.0 } },
+        collision = { { name = "body", min = { 0, 0, 0 },
+                        max = { 2.0, 1.0, 2.0 } } },
+        support = { "floor" }
+    }
+}
+return item
+)LUA";
+
 struct Fixture {
     explicit Fixture(std::string_view name) : scratch(name), store(&registry) {
         scratch.write("assets/data/items/table.lua", TableItem);
         scratch.write("assets/data/items/plank.lua", PlankItem);
         scratch.write("assets/data/items/book.lua", BookItem);
-        scratch.manifest({"assets/data/items/table.lua",
-                          "assets/data/items/plank.lua",
-                          "assets/data/items/book.lua"});
+        scratch.write("assets/data/items/wide.lua", RegularWideItem);
+        scratch.manifest(
+            {"assets/data/items/table.lua", "assets/data/items/plank.lua",
+             "assets/data/items/book.lua", "assets/data/items/wide.lua"});
         registry.loadFromManifest(scratch.root / "assets/definitions.json",
                                   scratch.root);
         items.setRegistry(&registry);
@@ -236,6 +256,14 @@ TEST(construction_blueprint_reserves_without_direct_creation) {
     CHECK(book != nullptr);
     CHECK(admitInitialPlacement(*book).allowed);
 
+    // Model size never forces construction. A large item without construction
+    // data is an ordinary item and may be created directly.
+    const items::ItemDefinition* wide = fixture.registry.find("test:wide");
+    CHECK(wide != nullptr && wide->valid);
+    CHECK(!wide->construction.has_value());
+    CHECK(!requiresConstruction(*wide));
+    CHECK(admitInitialPlacement(*wide).allowed);
+
     PlaceInstanceRequest direct;
     direct.definition = "test:table";
     direct.item = 900;
@@ -248,8 +276,24 @@ TEST(construction_blueprint_reserves_without_direct_creation) {
     CHECK(rejected.failure == ConstructionFailure::NotConstruction);
     CHECK(fixture.store.records().empty());
 
-    // A small item has no initial-construction gate, and a completed instance
-    // may always be put down again.
+    // Model size never forces construction. A large item without construction
+    // data is an ordinary item and may be created directly.
+    for (int64_t x = 20; x <= 21; ++x)
+        for (int64_t z = 20; z <= 21; ++z)
+            fixture.terrain.solids.push_back(Cell{x, -1, z});
+    PlaceInstanceRequest widePlacement;
+    widePlacement.definition = "test:wide";
+    widePlacement.item = 902;
+    widePlacement.pose = Pose::anchored(20, 0, 20);
+    widePlacement.owner = 1;
+    widePlacement.existing_instance = false;
+    const PlaceInstanceResult placedWide =
+        placeInstance(fixture.store, fixture.terrain, widePlacement);
+    CHECK(placedWide.ok);
+    CHECK(fixture.store.find(placedWide.placement.id) != nullptr);
+
+    // A non-construction item has no initial-construction gate, and a
+    // completed instance may always be put down again.
     fixture.terrain.solids.push_back(Cell{100, -1, 100});
     PlaceInstanceRequest bookPlacement;
     bookPlacement.definition = "test:book";

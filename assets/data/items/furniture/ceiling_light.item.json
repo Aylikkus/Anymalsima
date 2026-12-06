@@ -6,7 +6,7 @@
     "mass_kg": 2.5,
     "carry_mode": "inventory",
     "tags": ["furniture", "light", "ceiling"],
-    "model": { "path": "models/items/wall_lamp.glb" },
+    "model": { "path": "models/items/ceiling_light.glb" },
     "placeable": {
         "placement": "free",
         "collision": "model",

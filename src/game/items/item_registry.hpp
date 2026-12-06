@@ -61,8 +61,7 @@ class ItemRegistry {
 
     // Imports each item model through the shared CPU cache and resolves the
     // world-facing contracts that were deferred by step 5: gameplay bounds
-    // from COLLIDER_BOUNDS, model collision, support containment, and the
-    // mandatory-construction rule for resolved oversized bounds. Import or
+    // from COLLIDER_BOUNDS, model collision and support containment. Import or
     // validation failures leave the item inert with a diagnostic. Call after
     // load/compile and before item queries that need world geometry.
     void resolveModels(render::ModelCache& cache,

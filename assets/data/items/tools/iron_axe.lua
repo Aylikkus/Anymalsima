@@ -22,22 +22,6 @@ local item = {
         support = { "floor" },
         unsupported = "drop"
     },
-    -- The imported model is more than one tile long, so the initial instance
-    -- must be assembled from a blueprint before it can be carried.
-    construction = {
-        footprint = { x = 0.25, z = 0.25 },
-        materials = {
-            { tags = { "metal" }, count = 1, role = "head" },
-            { tags = { "wood" }, count = 1, role = "handle" }
-        },
-        stages = {
-            { id = "assemble", work = 2.0, skill = "crafting",
-              tools = { "hammer" } }
-        },
-        salvage = {
-            { tags = { "metal" }, count = 1, role = "salvage" }
-        }
-    },
     capabilities = {
         {
             kind = "tool",

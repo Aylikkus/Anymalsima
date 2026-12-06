@@ -294,7 +294,13 @@
     "assets/data/items/food/raw_berries.lua",
     "assets/data/items/furniture/table.lua",
     "assets/data/items/furniture/wall_lamp.lua",
+    "assets/data/items/furniture/workbench.lua",
+    "assets/data/items/resources/iron_ingot.lua",
+    "assets/data/items/resources/stone.lua",
+    "assets/data/items/resources/wood_log.lua",
     "assets/data/items/stations/campfire.lua",
+    "assets/data/items/stations/campfire_kit.lua",
+    "assets/data/items/stations/firewood_stack.lua",
     "assets/data/items/tools/iron_axe.lua",
     "assets/data/items/tools/iron_pickaxe.lua"
   ]

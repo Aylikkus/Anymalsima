@@ -11,7 +11,8 @@ This module contains shared contracts and utilities:
 - `audio/`: the audio service interface.
 - `animation/`: tweens and animator implementation, plus the ozz-backed
   skeletal assets, poses, blending, locomotion and root-motion wrappers in
-  `skeletal.*` and `locomotion.*`.
+  `skeletal.*` and `locomotion.*`. The authoring contract is
+  [docs/modding/animation.md](../../docs/modding/animation.md).
 - `serialization/`: JSON file access, saveable objects, storage interfaces, little-endian `BinaryWriter`/`BinaryReader`, zstd `compression`, the tagged `SectionContainer` save format, and atomic file writes.
 - `generation/` and `utils/`: noise, UTF-8, font, and enum helpers.
 

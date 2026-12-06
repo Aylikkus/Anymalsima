@@ -128,9 +128,7 @@ const char* constructionFailureText(ConstructionFailure failure) {
 
 bool requiresConstruction(const items::ItemDefinition& item) {
     if (!item.valid || !item.placeable) return true;
-    if (item.construction) return true;
-    if (!item.placeable->bounds) return false;
-    return items::item_json::exceedsOneTile(*item.placeable->bounds);
+    return item.construction.has_value();
 }
 
 PlacementAdmission admitInitialPlacement(const items::ItemDefinition& item,
@@ -148,8 +146,8 @@ PlacementAdmission admitInitialPlacement(const items::ItemDefinition& item,
     if (requiresConstruction(item)) {
         admission.failure = ConstructionFailure::NotConstruction;
         admission.reason =
-            "an oversized or construction item needs a blueprint before its "
-            "first instance exists";
+            "a construction item needs a blueprint before its first instance "
+            "exists";
         return admission;
     }
     admission.allowed = true;

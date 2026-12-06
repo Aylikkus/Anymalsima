@@ -131,6 +131,12 @@ def scan_assets():
 
 
 def scan_item_definitions():
+    """Return the sorted *.item.json list for the item content loader.
+
+    Item content lives beneath assets/data/items/ and is documented in
+    docs/modding/items.md. Static JSON is parsed natively; a linked behavior
+    script is listed separately so it is never also run as a complete item.
+    """
     items_root = os.path.join(ASSETS_DIR, "data", "items")
     result = []
 
@@ -170,6 +176,12 @@ def linked_item_scripts(definitions):
 
 
 def scan_item_scripts(excluded):
+    """Return standalone *.lua item scripts in deterministic order.
+
+    Linked behavior scripts are excluded: their JSON definition owns the
+    declarative fields, and the loader runs the script only for behavior. See
+    docs/modding/items.md.
+    """
     items_root = os.path.join(ASSETS_DIR, "data", "items")
     result = []
 
