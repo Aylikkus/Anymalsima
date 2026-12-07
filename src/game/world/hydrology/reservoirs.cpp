@@ -6,11 +6,10 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "core/profiling.hpp"
 #include "serialization/section_container.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-
-#include "core/profiling.hpp"
 
 namespace {
 constexpr auto MaxVolume = std::numeric_limits<WaterVolume>::max();
@@ -26,6 +25,18 @@ WaterVolume scale(WaterVolume rate, uint64_t steps) {
     if (!rate || !steps) return 0;
     return steps > uint64_t(MaxVolume / rate) ? MaxVolume
                                               : rate * WaterVolume(steps);
+}
+
+// Opening- and head-limited delivery. `rateQ` is water units * 1000 per game
+// second; `remainder` carries the sub-unit part between budget steps.
+WaterVolume scaledUnits(int64_t rateQ, uint64_t seconds, unsigned& remainder) {
+    if (rateQ <= 0 || !seconds) return 0;
+    const auto maxSeconds =
+        uint64_t(std::numeric_limits<int64_t>::max() / rateQ);
+    const auto used = std::min(seconds, maxSeconds);
+    const auto numerator = rateQ * int64_t(used) + remainder;
+    remainder = unsigned(numerator % 1000);
+    return WaterVolume(numerator / 1000);
 }
 }  // namespace
 
@@ -474,10 +485,18 @@ Reservoirs::Reservoirs(std::shared_ptr<const GeneratedHydrology> generated,
     buildNaturalBudget();
 }
 
+bool Reservoirs::seaBoundary() const {
+    return seaBoundary_ && generated &&
+           !stores.contains(GeneratedHydrology::Sea);
+}
+
 void Reservoirs::define(uint32_t body, StorageCurve curve) {
     if (!body || !curve.capacity() || curves.contains(body) ||
         stores.contains(body))
         throw std::invalid_argument("Invalid reservoir definition");
+    // An explicitly modelled sea is a finite body for fixtures that cross
+    // exact thresholds.
+    if (generated && body == GeneratedHydrology::Sea) seaBoundary_ = false;
     curves.emplace(body, std::move(curve));
 }
 
@@ -582,6 +601,9 @@ WaterVolume Reservoirs::transfer(uint32_t body, WaterVolume amount,
         return 0;
     const auto* shape = curve(body);
     if (!shape) return 0;
+    // An explicit ledger transfer may still move a modelled sea; gameplay
+    // breach drainage uses the boundary rule instead.
+    if (generated && body == GeneratedHydrology::Sea) seaBoundary_ = false;
     const auto before = volume(body);
     const auto accepted =
         std::clamp(amount, -before, shape->capacity() - before);
@@ -801,12 +823,30 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
 }  // namespace
 
 WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
-                                 const CellQuery& access, int periodX) {
+                                 const CellQuery& access, int periodX,
+                                 uint8_t opening) {
     const auto* shape = curve(body);
-    if (!shape || !elapsed || access(mouth) != CellAccess::Open) return 0;
+    if (!shape || !elapsed || !opening || access(mouth) != CellAccess::Open)
+        return 0;
     const auto before = volume(body);
-    const auto available = std::min(before - shape->volumeAt(mouth.y),
-                                    scale(WaterUnitsPerBlock, elapsed));
+    const int level = shape->levelAt(before);
+    if (level <= 0) return 0;
+    const auto topFill = shape->fillAtSurface(before);
+    const int64_t surfaceUnits = int64_t(level - 1) * 255 + topFill;
+    const int64_t headUnits =
+        std::max<int64_t>(0, surfaceUnits - int64_t(mouth.y) * 255);
+    const int64_t headMilli =
+        std::clamp<int64_t>(headUnits * 1000 / 255, 0, 1000);
+    if (!headMilli) return 0;
+    auto& remainder = cutRemainders[mouth];
+    auto available =
+        scaledUnits(int64_t(opening) * headMilli, elapsed, remainder);
+    const auto limit = before - shape->volumeAt(mouth.y);
+    if (limit <= 0) return 0;
+    if (available >= limit) {
+        available = limit;
+        remainder = 0;
+    }
     if (available <= 0) return 0;
     const int restingLayer =
         generated && (body == GeneratedHydrology::Sea || generated->basin(body))
@@ -849,9 +889,14 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                                distanceLimit, elapsed == 1 ? 512 : 4096, access,
                                periodX, capacity, connected);
     if (!moved) return 0;
-    stores[body] = before - moved;
+    if (seaBoundary() && body == GeneratedHydrology::Sea) {
+        totals[size_t(ReservoirExchange::Input)] =
+            add(totals[size_t(ReservoirExchange::Input)], moved);
+    } else {
+        stores[body] = before - moved;
+        updateLevel(*next, *shape, body, change);
+    }
     ++serial;
-    updateLevel(*next, *shape, body, change);
     publish(std::move(next), change);
     return moved;
 }
@@ -1825,7 +1870,8 @@ bool Reservoirs::detachLake(uint32_t parent, TilePos seed, BreachSurvey survey,
     }
     publishedFootprints.reset();
     curves.emplace(body, shape);
-    stores[parent] = volume(parent) - trapped;
+    const bool seaParent = seaBoundary() && parent == GeneratedHydrology::Sea;
+    if (!seaParent) stores[parent] = volume(parent) - trapped;
     stores[body] = trapped;
     auto next = std::make_shared<ReservoirSnapshot>(*snapshot());
     next->pools.emplace(body, PoolState{-1, 255, std::move(geometry), parent});
@@ -1844,7 +1890,7 @@ bool Reservoirs::detachLake(uint32_t parent, TilePos seed, BreachSurvey survey,
             });
         }
     }
-    updateLevel(*next, *parentCurve, parent, change);
+    if (!seaParent) updateLevel(*next, *parentCurve, parent, change);
     updateLevel(*next, shape, body, change);
     ++serial;
     publish(std::move(next), change);
@@ -2662,6 +2708,14 @@ void Reservoirs::receive(Sink to, WaterVolume amount,
                          std::shared_ptr<ReservoirSnapshot>& next,
                          ReservoirChange& change) {
     if (amount <= 0) return;
+    // A boundary sea absorbs arrivals without changing its level. The source
+    // debit already happened, so record the loss rather than inventing a
+    // store below the generated sea surface.
+    if (seaBoundary() && to.body == GeneratedHydrology::Sea) {
+        totals[size_t(ReservoirExchange::Disposal)] =
+            add(totals[size_t(ReservoirExchange::Disposal)], -amount);
+        return;
+    }
     if (to.reach) {
         // Joins the reach's delivery on the next budget step.
         if (!springRates.contains(to.reach)) return;
@@ -2708,16 +2762,44 @@ bool Reservoirs::setChannelMouth(uint32_t from, Sink to, TilePos mouth,
     auto& channel = channels[key];
     channel.from = from;
     channel.to = to;
-    Channel::Mouth certificate{threshold, std::move(path)};
+    Channel::Mouth certificate{threshold, std::move(path), 255};
+    const auto existing = channel.mouths.find(mouth);
+    if (existing != channel.mouths.end())
+        certificate.opening = existing->second.opening;
     auto [entry, inserted] =
         channel.mouths.try_emplace(mouth, std::move(certificate));
     if (!inserted) {
         if (entry->second == certificate) return true;
+        // A fresh survey keeps the measured opening of the same mouth.
         entry->second = std::move(certificate);
     }
     channelPathsChanged = true;
     ++serial;
     return true;
+}
+
+bool Reservoirs::setChannelOpening(TilePos mouth, uint8_t opening) {
+    for (auto& [key, channel] : channels) {
+        (void)key;
+        const auto it = channel.mouths.find(mouth);
+        if (it == channel.mouths.end() || it->second.opening == opening)
+            continue;
+        it->second.opening = opening;
+        channel.remainder = 0;
+        channelPathsChanged = true;
+        ++serial;
+        return true;
+    }
+    return false;
+}
+
+uint8_t Reservoirs::channelOpening(TilePos mouth) const {
+    for (const auto& [key, channel] : channels) {
+        (void)key;
+        const auto it = channel.mouths.find(mouth);
+        if (it != channel.mouths.end()) return it->second.opening;
+    }
+    return 0;
 }
 
 bool Reservoirs::hasChannelMouth(TilePos mouth) const {
@@ -2763,55 +2845,103 @@ void Reservoirs::drainChannels(uint64_t elapsed,
                                ReservoirChange& change) {
     std::set<TilePos, TilePosLess> moving;
     const auto previous = snapshot();
-    for (const auto& [key, channel] : channels) {
+    const bool seaFixed = seaBoundary();
+    for (auto& [key, channel] : channels) {
         const auto* shape = curve(channel.from);
         if (!shape) continue;
+        const bool seaSource =
+            seaFixed && channel.from == GeneratedHydrology::Sea;
         const auto before = volume(channel.from);
         auto current = before;
-        // Piecewise: the number of fed mouths changes as the surface drops
-        // past each mouth threshold, so a long skip uses the same rates as
-        // one-second steps.
-        for (uint64_t remaining = elapsed; remaining && current > 0;) {
-            const int level = shape->levelAt(current);
-            WaterVolume count = 0;
-            int floor = -1;
-            for (const auto& [mouth, cert] : channel.mouths)
-                if (cert.threshold < level) {
-                    ++count;
-                    floor = std::max(floor, cert.threshold);
-                }
-            if (!count) break;
-            const auto rate = ChannelUnitsPerMouth * count *
-                              (channel.to.body || channel.to.reach ? 1 : 8);
-            const auto limit = current - shape->volumeAt(floor);
+        const int initialLevel = shape->levelAt(before);
+        if (initialLevel <= 0) continue;
+        const auto initialFill = shape->fillAtSurface(before);
+        // The fixed sea keeps its own surface while a finite source falls.
+        const int64_t surfaceUnits =
+            int64_t(initialLevel - 1) * 255 + initialFill;
+        const int runoffFactor = channel.to.body || channel.to.reach ? 1 : 8;
+        uint64_t remaining = elapsed;
+        while (remaining && current > 0) {
+            const int level =
+                seaSource ? initialLevel : shape->levelAt(current);
+            if (level <= 0) break;
+            const auto fill =
+                seaSource ? initialFill : shape->fillAtSurface(current);
+            const int64_t bandSurface = int64_t(level - 1) * 255 + fill;
+            int64_t rateQ = 0;  // water units * 1000 per game second
+            int ceiling = -1;
+            for (const auto& [mouth, cert] : channel.mouths) {
+                (void)mouth;
+                if (cert.threshold >= level || !cert.opening) continue;
+                const int64_t headUnits = std::max<int64_t>(
+                    0, bandSurface - int64_t(cert.threshold) * 255);
+                const int64_t headMilli =
+                    std::clamp<int64_t>(headUnits * 1000 / 255, 0, 1000);
+                if (!headMilli) continue;
+                // Delivery is limited by the actual opening and the head
+                // above its sill. A full face and a full block of head
+                // deliver one block per second.
+                rateQ += int64_t(cert.opening) * headMilli * runoffFactor;
+                ceiling = std::max(ceiling, cert.threshold);
+            }
+            if (!rateQ || ceiling < 0) break;
+            // Drain to the highest active sill first so a shallow notch
+            // goes dry before a deeper cut keeps releasing water.
+            const auto limit = current - shape->volumeAt(ceiling);
             if (limit <= 0) break;
-            const uint64_t steps =
-                std::min<uint64_t>(remaining, uint64_t(1 + (limit - 1) / rate));
-            current -= std::min(limit, scale(rate, steps));
-            remaining -= steps;
+            auto proposed = scaledUnits(rateQ, remaining, channel.remainder);
+            const bool spent = proposed < limit;
+            if (!spent) {
+                proposed = limit;
+                channel.remainder = 0;
+            }
+            if (proposed <= 0) break;
+            current -= proposed;
+            if (spent) break;
+            // Approximate the time this band needed; a real-time step uses
+            // the same rates, and a bulk skip only advances to the next
+            // known sill. Integer division avoids overflowing a wide map's
+            // storage volume.
+            const auto perSecond = std::max<int64_t>(1, rateQ / 1000);
+            const auto used =
+                std::max<uint64_t>(1, uint64_t(limit / perSecond));
+            if (used >= remaining) break;
+            remaining -= used;
         }
-        // A depleted receiving lake may rise above the surveyed tailwater
-        // during one long step. Stop at equal head, even while unloaded.
-        if (const auto it = curves.find(channel.to.body); it != curves.end()) {
-            const auto& dest = it->second;
-            const auto stored = volume(channel.to.body);
-            WaterVolume low = 0, high = before - current;
-            while (low < high) {
-                const auto mid = low + (high - low) / 2 + 1;
-                const auto arrival =
-                    std::min(add(stored, mid), dest.capacity());
+        if (current == before) continue;
+        // A depleted receiving body may rise above the surveyed tailwater
+        // during one long step. Stop at equal head, even while unloaded. A
+        // runtime pool's crest and spill are handled below.
+        const bool runtimePool = previous->pools.contains(channel.to.body);
+        const bool seaDestination =
+            seaFixed && channel.to.body == GeneratedHydrology::Sea;
+        if (!seaDestination && !runtimePool)
+            if (const auto it = curves.find(channel.to.body);
+                it != curves.end()) {
+                const auto& dest = it->second;
+                const auto stored = volume(channel.to.body);
+                WaterVolume low = 0;
+                WaterVolume high = std::min<WaterVolume>(
+                    before - current,
+                    std::max<WaterVolume>(0, dest.capacity() - stored));
                 const auto head = [](const StorageCurve& shape, WaterVolume v) {
                     if (!v) return (shape.levelAt(1) - 1) * 255;
                     return (shape.levelAt(v) - 1) * 255 +
                            shape.fillAtSurface(v);
                 };
-                if (head(*shape, before - mid) >= head(dest, arrival))
-                    low = mid;
-                else
-                    high = mid - 1;
+                while (low < high) {
+                    const auto mid = low + (high - low) / 2 + 1;
+                    const auto arrival =
+                        std::min(add(stored, mid), dest.capacity());
+                    const auto sourceHead =
+                        seaSource ? surfaceUnits : head(*shape, before - mid);
+                    if (sourceHead >= head(dest, arrival))
+                        low = mid;
+                    else
+                        high = mid - 1;
+                }
+                current = before - low;
             }
-            current = before - low;
-        }
         const Channel* spill = nullptr;
         WaterVolume retained = before - current;
         if (const auto pool = previous->pools.find(channel.to.body);
@@ -2845,9 +2975,16 @@ void Reservoirs::drainChannels(uint64_t elapsed,
                                   curves.at(channel.to.body).capacity()))
                     moving.insert(mouth);
         }
-        stores[channel.from] = current;
-        if (!next) next = std::make_shared<ReservoirSnapshot>(*snapshot());
-        updateLevel(*next, *shape, channel.from, change);
+        if (seaSource) {
+            // The sea stays at its generated level. Water delivered over the
+            // bank is an explicit boundary input.
+            totals[size_t(ReservoirExchange::Input)] =
+                add(totals[size_t(ReservoirExchange::Input)], moved);
+        } else {
+            stores[channel.from] = current;
+            if (!next) next = std::make_shared<ReservoirSnapshot>(*snapshot());
+            updateLevel(*next, *shape, channel.from, change);
+        }
         if (spill && moved > retained) {
             receive(spill->to, moved - retained, next, change);
             const auto crest =
@@ -3373,12 +3510,14 @@ Bytes Reservoirs::encode() const {
         out.write(channel.to.body);
         out.write(channel.to.reach);
         out.write(int16_t(channel.to.surfaceY));
+        out.write(uint32_t(channel.remainder));
         out.write(uint32_t(channel.mouths.size()));
         for (const auto& [mouth, cert] : channel.mouths) {
             out.write(int32_t(mouth.x));
             out.write(int16_t(mouth.y));
             out.write(int32_t(mouth.z));
             out.write(int16_t(cert.threshold));
+            out.write(cert.opening);
             out.write(uint16_t(cert.path.size()));
             for (const auto p : cert.path) {
                 out.write(int32_t(p.x));
@@ -3450,14 +3589,14 @@ Bytes Reservoirs::encode() const {
         out.write(state.fractured);
     }
     SectionContainer file;
-    file.put("RSVR", 13, out.take());
+    file.put("RSVR", 14, out.take());
     return file.encode();
 }
 
 void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
     const auto* section = file.find("RSVR");
-    if (!section || section->version > 13 || !section->version)
+    if (!section || section->version > 14 || !section->version)
         throw SerializationError("Unsupported reservoir ledger");
     BinaryReader in(section->data);
     const auto savedStep = in.read<uint64_t>();
@@ -3666,6 +3805,10 @@ void Reservoirs::restore(ByteView bytes) {
             channel.to.body = in.read<uint32_t>();
             channel.to.reach = in.read<uint32_t>();
             channel.to.surfaceY = in.read<int16_t>();
+            channel.remainder =
+                section->version >= 14 ? in.read<uint32_t>() : 0;
+            if (channel.remainder >= 1000)
+                throw SerializationError("Invalid channel remainder");
             const auto mouths = in.read<uint32_t>();
             if (!channel.from || channel.from == channel.to.body ||
                 !savedCurve(channel.from) ||
@@ -3678,10 +3821,12 @@ void Reservoirs::restore(ByteView bytes) {
                 const TilePos mouth{in.read<int32_t>(), in.read<int16_t>(),
                                     in.read<int32_t>()};
                 const int threshold = in.read<int16_t>();
+                const auto opening =
+                    section->version >= 14 ? in.read<uint8_t>() : uint8_t(255);
                 const auto count = in.read<uint16_t>();
                 if (!count || count > 8194)
                     throw SerializationError("Invalid reservoir channel path");
-                Channel::Mouth cert{threshold, {}};
+                Channel::Mouth cert{threshold, {}, opening};
                 for (unsigned k = 0; k < count; ++k) {
                     const TilePos p{in.read<int32_t>(), in.read<int16_t>(),
                                     in.read<int32_t>()};
@@ -3833,6 +3978,9 @@ void Reservoirs::restore(ByteView bytes) {
     if (!recoveredOrder) throw SerializationError("Cyclic reservoir route");
     order = std::move(*recoveredOrder);
     stores = std::move(savedStores);
+    // A saved sea store means it was explicitly modelled; otherwise the new
+    // ledger keeps sea level as the breach boundary.
+    seaBoundary_ = !stores.contains(GeneratedHydrology::Sea);
     deliveries = std::move(savedDeliveries);
     totals = savedTotals;
     budgetStep = savedStep;

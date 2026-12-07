@@ -35,6 +35,21 @@ Move shore discovery out of the streaming path as a cause of flow. Residency may
 
 **Exit scene.** Cut a shallow notch in an isolated lake and fill a dug pond. Both waterlines move, the notch goes dry at its lip, and the pond persists after closure and reload. Repeat against the coast. The pond fills and the sea stays level. Repeat beside an untouched marsh and verify there are zero new intakes from travel alone.
 
+**Progress.** The vertical slice is in place. A certified mouth records its
+measured face opening; `Channels` deliver the lower of supply, destination
+head and capacity, scaled by that opening and the head above the sill, with a
+sub-unit remainder kept across steps. The sea is a boundary source for
+breach drainage, so a coastal pond fills while the ocean stays at its
+generated level; a finite lake or pond is debited and credited together and
+stops at equal levels. Loading a slab no longer scans its shoreline for
+intakes: only recorded player edits re-arm a cut. `RSVR` v14 saves the mouth
+opening and channel remainder. `hydrology_sea_boundary_feeds_pond_and_stays_level`,
+`hydrology_opening_and_head_limit_channel_delivery`,
+`hydrology_competing_outlets_share_one_supply`,
+`hydrology_shallow_notch_drains_only_its_layer`, the existing editor cases
+and the untouched-marsh case cover the slice headlessly. A graphics capture of
+the exit scene still needs the reference machine.
+
 ### 3. Bound a flood from excavation through rendering
 
 Use local cells where individual blocks decide the outcome: the moving front, drops, forks, ramps, obstructions and cavities. Put settled cells to sleep. Wake affected neighbors on transfer, edits or a real phase change. Once a receiving hollow has a verified footprint and spill height, fold its local volume into one stored level and retire those cells from the active queue. On a split, distribute the existing volume by occupied capacity on each side at the old level. On a join, transfer through the opening at its permitted rate.

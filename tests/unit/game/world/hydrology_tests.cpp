@@ -261,6 +261,150 @@ TEST(hydrology_channel_fast_forward_and_plug) {
     EQUAL(water.volume(receiver), capacity, "bulk drainage conserves water");
 }
 
+TEST(hydrology_sea_boundary_feeds_pond_and_stays_level) {
+    auto world = basinWorld();
+    auto hydro = GeneratedHydrology::build(world, {}, false);
+    Reservoirs water(hydro);
+    const auto seaBefore = water.volume(GeneratedHydrology::Sea);
+    const auto inputBefore = water.exchanged(ReservoirExchange::Input);
+    const TilePos gate{2, WaterSurface::SeaBoundary - 1, 3};
+    const Reservoirs::BreachSurvey bowl{WaterSurface::SeaBoundary,
+                                        {{{2, 3},
+                                          WaterSurface::SeaBoundary - 5,
+                                          WaterSurface::SeaBoundary - 4}}};
+    CHECK(water.connectValley(GeneratedHydrology::Sea, gate, {1, gate.y, 3},
+                              bowl, {{2, WaterSurface::SeaBoundary - 5, 3}}));
+    const auto pond = water.snapshot()->pools.begin()->first;
+    EQUAL(water.channelOpening(gate), 255,
+          "a full face is the default opening");
+    water.advanceTo(5);
+    EQUAL(water.volume(GeneratedHydrology::Sea), seaBefore,
+          "the sea holds its generated level");
+    EQUAL(water.volume(pond), 5 * WaterUnitsPerBlock,
+          "the wide pond reaches sea level and stops");
+    EQUAL(water.exchanged(ReservoirExchange::Input) - inputBefore,
+          5 * WaterUnitsPerBlock, "the fixed sea is an explicit input");
+
+    water.blockChannelCell(gate);
+    water.advanceTo(100);
+    EQUAL(water.volume(pond), 5 * WaterUnitsPerBlock,
+          "plugging the cut keeps the finite pond");
+    Reservoirs restored(hydro);
+    restored.restore(water.encode());
+    EQUAL(restored.volume(pond), 5 * WaterUnitsPerBlock,
+          "the pond survives reload");
+    EQUAL(restored.volume(GeneratedHydrology::Sea), seaBefore,
+          "reload keeps sea level fixed");
+}
+
+TEST(hydrology_opening_and_head_limit_channel_delivery) {
+    constexpr uint32_t lake = 42, pond = 43;
+    const auto build = [&](Reservoirs& water) {
+        water.define(lake, StorageCurve::constantArea(100, 400, 410));
+        water.define(pond, StorageCurve::constantArea(100, 300, 410));
+        water.transfer(pond, -water.volume(pond), ReservoirExchange::Disposal);
+        const TilePos mouth{1, 401, 1};
+        CHECK(water.setChannelMouth(lake, {pond, 0, -1}, mouth, mouth.y,
+                                    {mouth, {2, 401, 1}}));
+        // A half-open face carries half the water of a full block per second.
+        CHECK(water.setChannelOpening(mouth, 128));
+        EQUAL(water.channelOpening(mouth), 128, "opening is recorded");
+    };
+    Reservoirs water(nullptr);
+    build(water);
+    const auto before = water.volume(lake);
+    water.advanceTo(1);
+    EQUAL(before - water.volume(lake), 128,
+          "a half-open mouth delivers half a block");
+    EQUAL(water.volume(pond), 128, "debit and credit the same amount");
+    water.advanceTo(3);
+    EQUAL(before - water.volume(lake), 384,
+          "two more seconds keep the exact fraction");
+    EQUAL(water.volume(lake) + water.volume(pond), before,
+          "opening-limited delivery conserves volume");
+
+    // A source only half a block above its sill transmits a proportional
+    // rate. Advancing in one call and in one-second steps must agree.
+    const auto shallow = [&](Reservoirs& ledger) {
+        ledger.define(lake, StorageCurve::constantArea(100, 400, 402));
+        ledger.define(pond, StorageCurve::constantArea(100, 300, 402));
+        ledger.transfer(pond, -ledger.volume(pond),
+                        ReservoirExchange::Disposal);
+        // Half of the top block: the visible surface is 0.5 block above 401.
+        ledger.transfer(lake, -100 * 255 / 2, ReservoirExchange::Disposal);
+        const TilePos mouth{1, 401, 1};
+        CHECK(ledger.setChannelMouth(lake, {pond, 0, -1}, mouth, mouth.y,
+                                     {mouth, {2, 401, 1}}));
+        CHECK(ledger.setChannelOpening(mouth, 128));
+    };
+    Reservoirs bulk(nullptr), stepped(nullptr);
+    shallow(bulk);
+    shallow(stepped);
+    const auto shallowBefore = bulk.volume(lake);
+    bulk.advanceTo(5);
+    for (uint64_t step = 1; step <= 5; ++step) stepped.advanceTo(step);
+    EQUAL(bulk.volume(lake), stepped.volume(lake),
+          "one long step matches five one-second steps");
+    // 128 opening * 0.5 head = 64 units per second.
+    EQUAL(shallowBefore - bulk.volume(lake), 64 * 5,
+          "difference in water levels scales the rate");
+}
+
+TEST(hydrology_competing_outlets_share_one_supply) {
+    constexpr uint32_t lake = 70, first = 71, second = 72;
+    Reservoirs water(nullptr);
+    const auto shape = StorageCurve::constantArea(4, 400, 401);
+    water.define(lake, shape);
+    water.define(first, StorageCurve::constantArea(10, 300, 400));
+    water.define(second, StorageCurve::constantArea(10, 300, 400));
+    for (const auto body : {first, second})
+        water.transfer(body, -water.volume(body), ReservoirExchange::Disposal);
+    const TilePos one{1, 400, 1}, two{2, 400, 1};
+    CHECK(water.setChannelMouth(lake, {first, 0, -1}, one, one.y,
+                                {one, {1, 399, 1}}));
+    CHECK(water.setChannelMouth(lake, {second, 0, -1}, two, two.y,
+                                {two, {2, 399, 1}}));
+    const auto before = water.volume(lake);
+    water.advanceTo(1);
+    CHECK(water.volume(first) > 0 && water.volume(second) > 0);
+    EQUAL(water.volume(lake) + water.volume(first) + water.volume(second),
+          before, "both mouths spend the same finite store exactly once");
+    water.advanceTo(1000);
+    EQUAL(water.volume(lake), shape.volumeAt(400),
+          "the shared store stops at the lowest open sill");
+    EQUAL(water.volume(first) + water.volume(second), before,
+          "every delivered unit is credited");
+}
+
+TEST(hydrology_shallow_notch_drains_only_its_layer) {
+    constexpr uint32_t lake = 60, pond = 61;
+    constexpr int Bottom = 400, Top = 430;
+    for (const int depth : {1, 2}) {
+        Reservoirs water(nullptr);
+        const auto shape = StorageCurve::constantArea(100, Bottom, Top);
+        water.define(lake, shape);
+        // A broad receiving hollow never reaches equal head during the test,
+        // so the sill alone decides how much the lake releases.
+        water.define(pond, StorageCurve::constantArea(10000, 300, Top));
+        water.transfer(pond, -water.volume(pond), ReservoirExchange::Disposal);
+        const int sill = Top - depth;
+        const TilePos mouth{1, sill, 1};
+        CHECK(water.setChannelMouth(lake, {pond, 0, -1}, mouth, sill,
+                                    {mouth, {2, sill, 1}}));
+        const auto before = water.volume(lake);
+        water.advanceTo(100000);
+        const auto released = before - water.volume(lake);
+        EQUAL(released, WaterVolume(depth) * 100 * WaterUnitsPerBlock,
+              "a notch releases exactly the layers above its lip");
+        EQUAL(water.volume(pond), released, "the receiving pond is credited");
+        EQUAL(water.volume(lake), shape.volumeAt(sill),
+              "the lake keeps the water below the lip");
+        water.blockChannelCell(mouth);
+        water.advanceTo(200000);
+        EQUAL(water.volume(pond), released, "a plug keeps the pond");
+    }
+}
+
 TEST(hydrology_surface_runoff_reaches_the_sill) {
     Reservoirs water(nullptr), restored(nullptr);
     constexpr uint32_t lake = 42;
@@ -2189,6 +2333,7 @@ TEST(hydrology_finite_lake_and_coastal_pool) {
         {{2, 375, 3}, {2, 376, 3}, {2, 377, 3}, {2, 378, 3}, {2, 379, 3}}));
     const auto pool = water.snapshot()->pools.begin()->first;
     const auto ocean = water.volume(GeneratedHydrology::Sea);
+    const auto input = water.exchanged(ReservoirExchange::Input);
     water.advanceTo(13);
     const auto sheet =
         water.snapshot()->streams.at(ReservoirSnapshot::columnKey(2, 3));
@@ -2196,8 +2341,10 @@ TEST(hydrology_finite_lake_and_coastal_pool) {
     EQUAL(sheet.top, 380, "fall starts at the lip");
     EQUAL(water.volume(pool), 3 * WaterUnitsPerBlock,
           "three seconds of incoming seawater");
-    EQUAL(water.volume(GeneratedHydrology::Sea), ocean - water.volume(pool),
-          "ocean funds pool");
+    EQUAL(water.volume(GeneratedHydrology::Sea), ocean,
+          "sea level is a boundary condition");
+    EQUAL(water.exchanged(ReservoirExchange::Input) - input,
+          3 * WaterUnitsPerBlock, "the delivered seawater is a boundary input");
     Reservoirs restored(hydro);
     restored.restore(water.encode());
     restored.blockChannelCell(gate);
@@ -2680,14 +2827,25 @@ TEST(hydrology_editor_connects_generated_water) {
         CHECK(f.tile(cut).waterOrigin == WaterOrigin::Local);
         CHECK(f.tile(cut).liquidLevel > 0);
         const auto after = world.reservoirs->snapshot();
-        if (kind != 2) {
+        if (kind == 0) {
+            EQUAL(after->cells.at(cut), WaterUnitsPerBlock,
+                  "standing water feeds the opening from above");
+            EQUAL(world.reservoirs->volume(baseline.body), before,
+                  "the fixed sea does not drop");
+            EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input),
+                  WaterUnitsPerBlock, "the sea is an explicit boundary input");
+        } else if (kind == 1) {
             EQUAL(after->cells.at(cut), WaterUnitsPerBlock,
                   "standing water feeds the opening from above");
             EQUAL(world.reservoirs->volume(baseline.body),
-                  before - WaterUnitsPerBlock, "the body pays for the fill");
+                  before - WaterUnitsPerBlock,
+                  "the finite lake pays for the fill");
+            EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input), 0,
+                  "excavation transfers existing water");
+        } else {
+            EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input), 0,
+                  "river cuts spend reach delivery");
         }
-        EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input),
-              0, "excavation transfers existing water");
     }
 }
 

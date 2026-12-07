@@ -61,7 +61,6 @@ struct ChunkHandle {
     mutable std::optional<bool> edited;
     std::vector<uint32_t> waterBodies;
     std::vector<uint32_t> waterReaches;
-    std::vector<TilePos> shoreIntakes;
     // Generated structure voxels at the revision used to prepare this chunk.
     // Tree wood is reconciled separately through TreeStamp.
     std::shared_ptr<const structure_voxels::Slab> structureBaseline;
@@ -635,6 +634,9 @@ class ChunkManager {
     Reservoirs::CellAccess waterAccess(TilePos pos);
     // The standing body or reach owning a loaded reservoir water cell.
     WaterSurface waterSourceAt(TilePos pos);
+    // Open fraction (0..255) of the face joining two cells, using the same
+    // partial-solid geometry as local flow, meshing and collision.
+    uint8_t waterOpeningAt(TilePos from, TilePos to);
     // Certifies dug channels whose local water links a standing body to a
     // lower receiver; bounded per call.
     void surveyChannels(Reservoirs& water, size_t mouths);
@@ -648,7 +650,6 @@ class ChunkManager {
         TilePos pos, bool existing = false);
     std::optional<TilePos> riverMouthAnchor(Vec2i source, uint32_t reach) const;
     std::vector<TilePos> riverWallCandidates(TilePos source, uint32_t reach);
-    void findShoreIntakes(ChunkCoord coord, const Reservoirs& water);
     void tickWater(Reservoirs& water, uint64_t step);
     void reservoirChanged(const ReservoirChange& change);
     void indexWater(ChunkCoord coord, const ChunkColumnInputs& columns);
@@ -659,7 +660,6 @@ class ChunkManager {
     std::unordered_map<uint32_t, std::unordered_set<ChunkCoord>> waterChunks;
     std::unordered_map<uint32_t, std::unordered_set<ChunkCoord>>
         waterReachChunks;
-    std::unordered_set<ChunkCoord> pendingShoreChecks;
     bool lakeJoinsPending = false;
     std::set<TilePos, TilePosLess> waterEdits;
     std::set<TilePos, TilePosLess> waterTopologyEdits;

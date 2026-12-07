@@ -1086,6 +1086,10 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_split_lake_drains_channel_at_7200
              hydrology_reopens_detached_lake_on_reload
              hydrology_channel_fast_forward_and_plug
+             hydrology_sea_boundary_feeds_pond_and_stays_level
+             hydrology_opening_and_head_limit_channel_delivery
+             hydrology_competing_outlets_share_one_supply
+             hydrology_shallow_notch_drains_only_its_layer
              hydrology_surface_runoff_reaches_the_sill
              hydrology_editor_certifies_dry_downspout
              hydrology_river_fractional_top_matches_detail

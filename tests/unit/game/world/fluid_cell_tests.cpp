@@ -105,6 +105,15 @@ TEST(fluid_profile_closed_face_and_side_gap) {
     CHECK(!fluid::sharedOpening(gap, open, Face::PosZ));
     CHECK(fluid::sharedOpening(gap, open, Face::NegZ));
     CHECK(fluid::sharedOpening(open, gap, Face::PosZ));
+    // The reported area matches the opening that delivery uses: a fully
+    // blocked face is zero and a partial side keeps its own open fraction.
+    EQUAL(fluid::sharedOpeningArea(gap, open, Face::PosZ), 0.f,
+          "a blocked face shares no area");
+    CHECK(fluid::sharedOpeningArea(gap, open, Face::NegZ) > .9f);
+    CHECK(near(fluid::sharedOpeningArea(gap, open, Face::PosX),
+               gap.openingArea[uint8_t(Face::PosX)]));
+    EQUAL(fluid::sharedOpeningArea(open, open, Face::PosY), 1.f,
+          "two open cells share the full face");
 }
 
 TEST(fluid_profile_ramp_shoreline_is_submerged_up_to_the_head) {

@@ -434,9 +434,13 @@ class Reservoirs {
     // receiver (neither body nor reach means discharge onto open terrain).
     // It runs only above the threshold (mouth, path and tailwater sill).
     // The ledger moves volume directly, independently of chunk residency.
-    static constexpr WaterVolume ChannelUnitsPerMouth = WaterUnitsPerBlock;
     bool setChannelMouth(uint32_t from, Sink to, TilePos mouth, int threshold,
                          std::vector<TilePos> path);
+    // The open cross-section of an already certified mouth, in 255ths of a
+    // block face. Delivery scales with this area so a narrow cut or a partial
+    // solid limits the flow without inventing a second opening.
+    bool setChannelOpening(TilePos mouth, uint8_t opening);
+    uint8_t channelOpening(TilePos mouth) const;
     bool hasChannelMouth(TilePos mouth) const;
     bool feedsPool(TilePos mouth) const;
     void blockChannelCell(TilePos cell);
@@ -508,7 +512,8 @@ class Reservoirs {
                     WaterVolume trapped);
     void rejoinLake(uint32_t body);
     WaterVolume drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
-                         const CellQuery& access, int periodX);
+                         const CellQuery& access, int periodX,
+                         uint8_t opening = 255);
 
     struct ReachDelivery {
         unsigned percent = 100;
@@ -540,13 +545,24 @@ class Reservoirs {
     struct Channel {
         uint32_t from = 0;
         Sink to;
+        // Sub-unit delivery carried between budget steps.
+        unsigned remainder = 0;
         struct Mouth {
             int threshold;
             std::vector<TilePos> path;
+            // Open face area in 255ths; 255 is a full block face.
+            uint8_t opening = 255;
             bool operator==(const Mouth&) const = default;
         };
         std::map<TilePos, Mouth, TilePosLess> mouths;
     };
+    // Sea level is a boundary condition for breach drainage. An explicitly
+    // defined or transferred body store turns it back into a finite body so
+    // headless fixtures can still cross exact thresholds.
+    bool seaBoundary() const;
+    bool seaBoundary_ = true;
+    // Sub-unit remainder for a local cut's opening-limited delivery.
+    std::map<TilePos, unsigned, TilePosLess> cutRemainders;
     using ChannelKey = std::tuple<uint32_t, uint32_t, uint32_t>;
     std::map<ChannelKey, Channel> channels;
     std::set<TilePos, TilePosLess> flowingMouths;

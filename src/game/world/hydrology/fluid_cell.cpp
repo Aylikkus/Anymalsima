@@ -174,10 +174,8 @@ float Profile::levelForUnits(int units) const {
     return levelFor(std::clamp(units, 0, 255) / 255.f);
 }
 
-std::optional<float> sharedOpening(const Profile& a, const Profile& b,
-                                   Face face) {
-    if (!a.hasOpening(face) || !b.hasOpening(opposite(face)))
-        return std::nullopt;
+float sharedOpeningArea(const Profile& a, const Profile& b, Face face) {
+    if (!a.hasOpening(face) || !b.hasOpening(opposite(face))) return 0.f;
     // Two open faces may still miss each other when a partial piece covers
     // complementary parts of the shared square. The opening profiles retain
     // area and the lowest point, not horizontal extent. Require the smaller
@@ -185,17 +183,23 @@ std::optional<float> sharedOpening(const Profile& a, const Profile& b,
     // own opening. This is deliberately conservative for V1.
     const auto i = size_t(uint8_t(face));
     const auto j = size_t(uint8_t(opposite(face)));
-    const float lowest = std::max(a.openingLowest[i], b.openingLowest[j]);
-    const float area =
-        std::min(a.openingArea[i], b.openingArea[j]);  // conservative
-    // A full-face opener on either side leaves the other side's own area as
-    // the true opening; otherwise use the smaller area.
-    const float overlap = a.openingArea[i] >= 1.f - Tolerance ||
-                                  b.openingArea[j] >= 1.f - Tolerance
-                              ? std::max(a.openingArea[i], b.openingArea[j])
-                              : area;
-    if (overlap <= Tolerance) return std::nullopt;
-    return lowest;
+    // A full-face side passes the other side's own opening. Two partial
+    // sides keep the smaller area, which is deliberately conservative for
+    // V1 because the profiles do not store horizontal extent.
+    float overlap = std::min(a.openingArea[i], b.openingArea[j]);
+    if (a.openingArea[i] >= 1.f - Tolerance)
+        overlap = b.openingArea[j];
+    else if (b.openingArea[j] >= 1.f - Tolerance)
+        overlap = a.openingArea[i];
+    return overlap <= Tolerance ? 0.f : std::clamp(overlap, 0.f, 1.f);
+}
+
+std::optional<float> sharedOpening(const Profile& a, const Profile& b,
+                                   Face face) {
+    if (sharedOpeningArea(a, b, face) <= Tolerance) return std::nullopt;
+    const auto i = size_t(uint8_t(face));
+    const auto j = size_t(uint8_t(opposite(face)));
+    return std::max(a.openingLowest[i], b.openingLowest[j]);
 }
 
 }  // namespace fluid

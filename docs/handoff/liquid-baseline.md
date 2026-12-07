@@ -75,6 +75,12 @@ and can coalesce with other requests in the mesh queue. Report queue maxima
 and outstanding jobs alongside publication counts. Worker wall times sum
 across concurrent jobs. Upload timings measure CPU submission.
 
+Step 2 moved shore discovery out of streaming. A slab becoming ready no
+longer scans its shoreline, so later captures have no
+`Chunks/Water shore intake scan` or `Water/Pending shore checks`; recorded
+player edits re-arm a cut when their surface loads. Treat the rows above as
+historical for marsh captures from before that change.
+
 ## Historical marsh measurements
 
 `01122026-v2.tracy`, gameplay at 20–44 seconds from capture start. The

@@ -43,6 +43,11 @@ struct Profile {
     float levelForUnits(int units) const;
 };
 
+// Fraction of the shared face that both cells leave open. Both profiles
+// describe their own cell; `face` is the side of A that touches B. Returns
+// zero when the shared face is fully blocked.
+float sharedOpeningArea(const Profile& a, const Profile& b, Face face);
+
 // The lowest height at which the two cells share open area. Both profiles
 // describe their own cell; `face` is the side of A that touches B. Returns
 // nullopt when the shared face is fully blocked.

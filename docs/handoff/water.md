@@ -53,15 +53,25 @@ Pools created by players keep their collected volume when the supply is cut.
 
 Opening a surface bank beside standing water can connect it to a valley.
 The survey follows connected ground downhill, records the route, and
-measures how much the destination can hold at each elevation. Each open
-mouth supplies up to one block per game second. Separate cuts that reach
-the same pool increase delivery. Closing the gate or blocking the saved
-route stops its transfer. The water already delivered stays in the pool.
-Water along a certified feeding route is a visual projection of this
-delivery. Existing local water inside a newly surveyed pool joins its
-store. If the pond reaches a surveyed lip above a river, surplus flows
-over that lip into the reach. Plugging the spill path stops transfer once
-the pond is full. The sea no longer pays for disposal into unverified surface runoff.
+measures how much the destination can hold at each elevation. A full open
+mouth with a full block of head over its sill delivers up to one block per
+game second. A partial-block opening, or a source surface close to the
+sill, scales that rate down, and the sub-unit remainder is kept between
+steps so fast-forward and one-second ticks agree. The same accepted amount
+is debited from the source and credited to the receiver in one operation.
+Separate cuts that reach the same pool take from the same finite store in
+turn. Closing the gate or blocking the saved route stops its transfer. The
+water already delivered stays in the pool.
+
+The sea is a boundary condition: a cut fed by the sea keeps the sea at its
+generated level and records the delivered volume as an explicit input. A
+finite lake debits its own store, and a receiving pond stops when the two
+water levels meet. Water along a certified feeding route is a visual
+projection of this delivery and owns no additional volume. Existing local
+water inside a newly surveyed pool joins its store. If the pond reaches a
+surveyed lip above a river, surplus flows over that lip into the reach.
+Plugging the spill path stops transfer once the pond is full. The sea no
+longer pays for disposal into unverified surface runoff.
 
 The search is bounded to 8,192 samples. If the survey reaches an unknown
 rim, it can retain the lower elevations that it finished checking.
@@ -96,8 +106,12 @@ same marsh save at 2 fps: 1,695 local cells were being fed from three
 generated marsh pockets. `findShoreIntakes` treated an untouched natural
 bank as an excavated passage, so every streamed shoreline slab restarted
 the drain. Intakes now require the target cell to carry a player edit, and
-generator 35 adds a closed rim around swamp and marsh pockets. Old landform
-saves keep their banks but stop growing the leak.
+generator 35 adds a closed rim around swamp and marsh pockets. Shore
+discovery was then moved out of the streaming path entirely: a slab becoming
+ready no longer scans its shoreline. Only the recorded player edits re-arm a
+cut when their surface loads, so travel, camp returns and meshing an
+untouched bank cannot start a transfer. Old landform saves keep their banks
+but stop growing the leak.
 
 Partial solids share their cell with liquid in new worlds. A local cell's
 fill is absolute volume (255 units per cubic metre); the shared geometry
@@ -702,8 +716,10 @@ The first proxy shows only certified ocean: deep connected regions or
 ready shoreline masks. Low ground in a pending coastal survey stays dry
 until connectivity is known.
 
-`RSVR` v13 records fractured columns so seasonal ice stays open until local
-freezing rebuilds the lid. v12 adds per-column surface ice (owner, top water
+`RSVR` v14 records each certified channel mouth's measured opening and its
+residual sub-unit delivery, so an opening-limited flow continues exactly
+across a save. v13 records fractured columns so seasonal ice stays open until
+local freezing rebuilds the lid. v12 adds per-column surface ice (owner, top water
 cell, frozen water equivalent, signed sub-stage progress, mean waterline,
 visible thickness,
 stage and freeze-through/stranded flags). v11 adds freeze/thaw phase entries
@@ -853,7 +869,7 @@ detail cannot both apply a transfer. A full body keeps the surplus in
 overflow is booked as `Disposal`. `addMeltwater` and `addRain` convert bulk
 snow and liquid centimetres through an exact remainder
 (`InputRemainderDenominator = 5,000,000`). The cursors and remainder live in
-`RSVR` v13 beside freeze/thaw phase state and per-column surface ice. Surface
+`RSVR` v14 beside freeze/thaw phase state and per-column surface ice. Surface
 ice is projected from the waterline into the shared environment map and is
 not written into chunks. Rain is routed only where an exposure ray already
 hits liquid. Bare ground runoff, flood envelopes and unloaded inhabitants

@@ -1169,11 +1169,6 @@ void ChunkManager::unregister(const ChunkCoord& coord) {
                 waterEdits.erase(p);
                 lastChannelSurvey.erase(p);
             }
-        for (const auto p : found->second.shoreIntakes) {
-            waterEdits.erase(p);
-            lastChannelSurvey.erase(p);
-        }
-        pendingShoreChecks.erase(coord);
         const auto rc = found->second.regionCoord;
         for (const auto body : found->second.waterBodies) {
             auto it = waterChunks.find(body);
@@ -1994,7 +1989,6 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
                 waterTopologyEdits.insert(p);
             }
         }
-    if (reservoirs()) pendingShoreChecks.insert(coord);
     markDirty(coord);
     becameReady.emit(coord);
     if (data.baselineChanged) structureRebased.emit(coord);
@@ -2898,6 +2892,31 @@ std::optional<fluid::Profile> ChunkManager::fluidProfileAt(TilePos p) {
     return fluid::Profile::make(cell->cell.geometry());
 }
 
+uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
+    static const fluid::Profile open = fluid::Profile::open();
+    const auto profile = [&](TilePos p) {
+        const auto shape = fluidProfileAt(p);
+        return shape ? *shape : open;
+    };
+    const auto a = profile(from);
+    const auto b = profile(to);
+    int dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
+    if (wrap().tiles > 0)
+        dx = int(WorldWrap::delta(to.x, from.x, wrap().tiles));
+    Face face = Face::PosX;
+    if (dx)
+        face = dx > 0 ? Face::PosX : Face::NegX;
+    else if (dy)
+        face = dy > 0 ? Face::PosY : Face::NegY;
+    else if (dz)
+        face = dz > 0 ? Face::PosZ : Face::NegZ;
+    else
+        return 0;
+    return uint8_t(std::clamp(
+        int(std::lround(fluid::sharedOpeningArea(a, b, face) * 255.f)), 0,
+        255));
+}
+
 WaterSurface ChunkManager::waterSourceAt(TilePos p) {
     p.x = int(wrap().wrapTile(p.x));
     if (p.x < 0 || p.y < 0 || p.z < 0 || !reservoirs()) return {};
@@ -3050,10 +3069,13 @@ void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
                 target && (target->reach || target->body != source->body) &&
                 target->surfaceY < source->surfaceY) {
                 // Flow continues while the source stands above the mouth,
-                // the path sill and the receiver.
+                // the path sill and the receiver. The opening is the shared
+                // face between the cut and the wet source cell, so a partial
+                // solid or a narrow opening limits delivery.
                 water.setChannelMouth(source->body, *target, mouth,
                                       std::max(mouth.y, target->surfaceY),
                                       pathTo(q, p));
+                water.setChannelOpening(mouth, waterOpeningAt(mouth, intake));
                 return;
             }
             if (waterAccess(q) != Access::Open) continue;
@@ -3579,9 +3601,12 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                     return Reservoirs::Sink{0, reach.reach, reach.surfaceY};
                 });
             if (survey && !source.second.reach) {
-                water.connectValley(source.second.body, p, q, *survey,
-                                    std::move(route), std::move(outlet));
-                break;
+                if (water.connectValley(source.second.body, p, q, *survey,
+                                        std::move(route), std::move(outlet))) {
+                    if (water.hasChannelMouth(p))
+                        water.setChannelOpening(p, waterOpeningAt(p, q));
+                    break;
+                }
             }
             if (survey && water.openBreach(source.second.reach, p, *survey)) {
                 waterEdits.erase(p);
@@ -3963,86 +3988,15 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
     return {};
 }
 
-// Wake newly exposed shoreline faces, including across a loaded slab edge.
-void ChunkManager::findShoreIntakes(ChunkCoord coord, const Reservoirs& water) {
-    const auto wetSlab = [&](int dx, int dz) {
-        const auto cx = wrap().wrapChunk(int(coord.x) + dx);
-        const int cz = int(coord.z) + dz;
-        if (cx < 0 || cz < 0) return false;
-        const auto it = chunks.find({unsigned(cx), coord.y, unsigned(cz)});
-        return it != chunks.end() && (!it->second.waterBodies.empty() ||
-                                      !it->second.waterReaches.empty());
-    };
-    if (!wetSlab(0, 0) && !wetSlab(-1, 0) && !wetSlab(1, 0) &&
-        !wetSlab(0, -1) && !wetSlab(0, 1))
-        return;
-    ANYM_PROFILE_ZONE_NAMED("Chunks/Water shore intake scan");
-    const int y0 = int(coord.y) * Chunk::SIZE_Y;
-    const auto inspect = [&](TilePos from, TilePos to) {
-        const auto* a = waterColumnAt(from);
-        const auto* b = waterColumnAt(to);
-        if (!a || !b || !a->water.wet() ||
-            (a->water.body == b->water.body &&
-             a->water.reach == b->water.reach))
-            return;
-        // The lake and its outlet already exchange water through the graph.
-        // Only excavated passages should also draw from this connection.
-        if (water.hasLakeOutletFlow(a->water)) return;
-        const int floor =
-            std::max({y0, a->waterBedY() + 1, b->waterBedY() + 1});
-        const int top = std::min(y0 + Chunk::SIZE_Y, a->water.surfaceY);
-        for (int y = floor; y < top; ++y) {
-            from.y = to.y = y;
-            if (waterAccess(to) != Reservoirs::CellAccess::Open ||
-                waterSourceAt(to).wet() || !waterSourceAt(from).wet())
-                continue;
-            // A natural bank is not an intake. Only a player-made opening
-            // may connect a generated body to the local solver; otherwise a
-            // shallow marsh pocket above a low bank drains itself into an
-            // endless local sheet as soon as its chunk streams in.
-            const ChunkCoord targetCoord{unsigned(to.x / Chunk::SIZE_X),
-                                         unsigned(to.y / Chunk::SIZE_Y),
-                                         unsigned(to.z / Chunk::SIZE_Z)};
-            const auto* targetChunk = getChunk(targetCoord);
-            if (!targetChunk || !targetChunk->rootEdited(Chunk::cell(
-                                    to.x % Chunk::SIZE_X, to.y % Chunk::SIZE_Y,
-                                    to.z % Chunk::SIZE_Z)))
-                continue;
-            if (waterEdits.insert(to).second)
-                chunks
-                    .at({unsigned(to.x / Chunk::SIZE_X), coord.y,
-                         unsigned(to.z / Chunk::SIZE_Z)})
-                    .shoreIntakes.push_back(to);
-            break;
-        }
-    };
-    for (int z = 0; z < Chunk::SIZE_Z; ++z)
-        for (int x = 0; x < Chunk::SIZE_X; ++x) {
-            const TilePos p{int(coord.x) * Chunk::SIZE_X + x, y0,
-                            int(coord.z) * Chunk::SIZE_Z + z};
-            for (const auto d :
-                 std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
-                const TilePos q{int(wrap().wrapTile(p.x + d.x)), y0, p.z + d.y};
-                inspect(p, q);
-                if (x + d.x < 0 || x + d.x >= Chunk::SIZE_X || z + d.y < 0 ||
-                    z + d.y >= Chunk::SIZE_Z)
-                    inspect(q, p);
-            }
-        }
-}
-
 void ChunkManager::advanceWater(
     uint64_t targetStep, std::chrono::steady_clock::duration workBudget) {
     ANYM_PROFILE_ZONE_NAMED("Chunks/Advance water");
     auto* water = reservoirs();
     if (!water) return;
-    ANYM_PROFILE_PLOT("Water/Pending shore checks",
-                      int64_t(pendingShoreChecks.size()));
     ANYM_PROFILE_PLOT("Water/Tracked edits", int64_t(waterEdits.size()));
-    ANYM_PROFILE_PLOT("Water/Clock backlog (s)",
-                      double(targetStep > water->step()
-                                 ? targetStep - water->step()
-                                 : 0));
+    ANYM_PROFILE_PLOT(
+        "Water/Clock backlog (s)",
+        double(targetStep > water->step() ? targetStep - water->step() : 0));
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water topology");
         updateWaterTopology(*water);
@@ -4050,8 +4004,6 @@ void ChunkManager::advanceWater(
     const auto start = std::chrono::steady_clock::now();
     for (size_t i = 0; i < MaxWaterStepsPerUpdate && water->step() < targetStep;
          ++i) {
-        for (auto coord : pendingShoreChecks) findShoreIntakes(coord, *water);
-        pendingShoreChecks.clear();
         {
             ANYM_PROFILE_ZONE_NAMED("Chunks/Water channel survey");
             surveyChannels(*water, 4);
@@ -4106,6 +4058,7 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
             continue;
         // A wet face above or beside a cut is evidence of a connection.
         WaterSurface source;
+        TilePos sourceCell = p;
         bool belowDam = false;
         const auto state = water.snapshot();
         for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x - 1, p.y, p.z},
@@ -4120,6 +4073,7 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
             if (!face.body && !face.reach) continue;
             if (face.height() <= source.height()) continue;
             source = face;
+            sourceCell = q;
             q.x = int(wrap().wrapTile(q.x));
             const auto stage = state->riverStages.find(face.reach);
             const auto* column = waterColumnAt(q);
@@ -4132,7 +4086,8 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
         else if (source.body)
             water.drainCut(
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
-                [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles);
+                [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles,
+                waterOpeningAt(p, sourceCell));
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
@@ -4425,9 +4380,6 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
 #endif
         waterChanged.emit(coord);
     }
-    if (!change.reaches.empty() || !change.bodies.empty())
-        for (const auto coord : affected)
-            if (getChunk(coord)) pendingShoreChecks.insert(coord);
     ANYM_PROFILE_PLOT("Water/Remesh requests per publication",
                       int64_t(remesh.size()));
     ANYM_PROFILE_PLOT("Water/Light updates per publication", lightUpdates);
