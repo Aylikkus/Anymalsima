@@ -1,9 +1,13 @@
+#include <algorithm>
 #include <filesystem>
 #include <limits>
+#include <stdexcept>
+#include <string_view>
 
 #include "serialization/file_io.hpp"
 #include "serialization/section_container.hpp"
 #include "test.hpp"
+#include "world/hydrology/reservoirs.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/region_file.hpp"
 #include "world/save/save_catalog.hpp"
@@ -386,6 +390,64 @@ TEST(save_catalog_slots) {
 
     const auto loaded = save_catalog::readWorldMap(slots[1]);
     EQUAL(loaded->regions.size(), size_t(6), "world map regions");
+    std::filesystem::remove_all(root);
+}
+
+TEST(save_catalog_liquid_format_boundary) {
+    const auto root = scratch("liquid_format");
+    const auto current = save_catalog::create(smallWorld(), {1, 1}, root);
+    const TilePos cell{3, 401, 2};
+    Reservoirs water(nullptr);
+    EQUAL(water.creditLocal(cell, 64, ReservoirExchange::Input), 64,
+          "explicit input saved");
+    save_catalog::writeReservoirs(current, water);
+    const auto currentSlots = save_catalog::list(root);
+    EQUAL(currentSlots.size(), size_t(1), "new world listed");
+    const auto& slot = currentSlots.front();
+    CHECK(slot.meta.supportsWorldLoad());
+    CHECK(save_catalog::readWorldMap(slot)->regions.size() == 6);
+    Reservoirs loaded(nullptr);
+    save_catalog::readReservoirs(slot, loaded);
+    EQUAL(loaded.snapshot()->cells.at(cell), 64, "liquid round trip");
+    EQUAL(loaded.exchanged(ReservoirExchange::Input), 64,
+          "external input round trip");
+
+    const auto retired = root / "previous_format";
+    std::filesystem::create_directory(retired);
+    auto previousMeta = current.meta.serialize();
+    previousMeta["formatVersion"] = 3;
+    const auto metadata = retired / "world.json";
+    const auto map = retired / "world_map.dat";
+    const auto ledger = retired / "water.dat";
+    FileIO::writeJsonAtomic(metadata, previousMeta);
+    const Bytes sentinel{std::byte{0x42}};
+    FileIO::writeBytesAtomic(map, sentinel);
+    FileIO::writeBytesAtomic(ledger, sentinel);
+    const auto oldMetadata = FileIO::readBytes(metadata);
+    const auto slots = save_catalog::list(root);
+    EQUAL(slots.size(), size_t(2), "previous format remains visible");
+    const auto old = std::find_if(
+        slots.begin(), slots.end(),
+        [&](const auto& candidate) { return candidate.directory == retired; });
+    CHECK(old != slots.end());
+    CHECK(!old->meta.supportsWorldLoad());
+
+    const auto rejectedByFormat = [](auto load) {
+        try {
+            load();
+        } catch (const std::runtime_error& error) {
+            return std::string_view(error.what()) ==
+                   "Unsupported world format version 3";
+        }
+        return false;
+    };
+    CHECK(rejectedByFormat([&] { save_catalog::readWorldMap(*old); }));
+    CHECK(
+        rejectedByFormat([&] { save_catalog::readReservoirs(*old, loaded); }));
+    EQUAL(loaded.snapshot()->cells.at(cell), 64, "ledger untouched");
+    CHECK(FileIO::readBytes(metadata) == oldMetadata);
+    CHECK(FileIO::readBytes(map) == sentinel);
+    CHECK(FileIO::readBytes(ledger) == sentinel);
     std::filesystem::remove_all(root);
 }
 

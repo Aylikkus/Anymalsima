@@ -271,7 +271,6 @@ set(world_cases
     surface_ice_fractures_do_not_freeze_runoff_films
     surface_ice_loads_under_one_metre
     surface_ice_break_restores_only_the_contacted_patch
-    surface_ice_v12_records_restore_without_fractures
     climate_calendar_dates
     climate_year_curve_continuous
     climate_opposite_seasons_and_latitude
@@ -708,6 +707,7 @@ foreach(case chunk_codec_uniform chunk_codec_shapes chunk_codec_pieces chunk_cod
              chunk_codec_wide_palette chunk_codec_rejects_corrupt
              region_file_roundtrip world_seed_derivation world_map_roundtrip
              save_generator_version_gate save_catalog_slots
+             save_catalog_liquid_format_boundary
              start_tile_metadata_roundtrip start_tile_seams_share_the_camera_column
              start_tile_save_catalog_keeps_the_pin
              start_tile_generated_entry_samples_the_pin
@@ -1049,7 +1049,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_reservoir_reconciles_saved_and_unloaded_water
              hydrology_valley_spills_to_river_until_plugged
              hydrology_draining_lake_mesh_heights
-             hydrology_lake_seep_and_coastal_pool
+             hydrology_finite_lake_and_coastal_pool
              hydrology_still_local_pool_wakes_on_excavation
              hydrology_exposed_film_dries_after_supply_stops
              hydrology_local_flow_conserves_and_freezes_unknown_boundary
@@ -1057,12 +1057,10 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_partial_cell_closed_face_blocks_local_flow
              hydrology_partial_cell_sealed_upper_pocket_stays_dry
              hydrology_partial_cell_projection_uses_geometry
-             hydrology_partial_cell_legacy_flag_round_trips
              hydrology_water_phase_freeze_thaw_balance
              hydrology_water_input_once_and_remainder
              hydrology_water_input_full_destination_and_two_receivers
              hydrology_water_input_reaches_a_river_reach
-             hydrology_water_phase_legacy_ledger_has_no_ice
              hydrology_thin_films_park_until_evaporation
              hydrology_standing_body_never_raises_a_local_column
              hydrology_natural_marsh_bank_does_not_drain

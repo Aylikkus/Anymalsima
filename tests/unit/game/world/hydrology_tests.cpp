@@ -1431,25 +1431,24 @@ TEST(hydrology_river_continues_from_lake) {
     EQUAL(sampler.waterAt(x, z).reach, outlet->id,
           "a full lake feeds its outlet");
 
-    // Start the same course inside the lake so groundwater is its only
-    // supply. Retain the seep in the source until its deficit is repaid.
+    // Start the same course inside the lake, with no upstream source.
     scene.rivers.erase(scene.rivers.begin());
     const auto isolated = GeneratedHydrology::build(scene, {}, true, true, true,
                                                     true, true, true, true);
     const auto& routes = isolated->riverReaches();
-    const auto seepOutlet =
+    const auto isolatedOutlet =
         std::find_if(routes.begin(), routes.end(), [&](const auto& r) {
             return r.lakeSource && r.lakeSource->body == body;
         });
-    CHECK(seepOutlet != routes.end());
-    Reservoirs seep(isolated);
-    CHECK(seep.setReachDelivery(seepOutlet->id, 0));
-    seep.transfer(body, -64, ReservoirExchange::Disposal);
-    seep.advanceTo(2);
-    EQUAL(seep.held(seepOutlet->id), 0, "source refills before spilling");
-    seep.advanceTo(3);
-    EQUAL(seep.held(seepOutlet->id), 32,
-          "full groundwater lake feeds its outlet");
+    CHECK(isolatedOutlet != routes.end());
+    Reservoirs unserved(isolated);
+    CHECK(unserved.setReachDelivery(isolatedOutlet->id, 0));
+    unserved.transfer(body, -64, ReservoirExchange::Disposal);
+    const auto drained = unserved.volume(body);
+    unserved.advanceTo(86400);
+    EQUAL(unserved.held(isolatedOutlet->id), 0, "no implicit outlet supply");
+    EQUAL(unserved.volume(body), drained, "no implicit lake refill");
+    EQUAL(unserved.exchanged(ReservoirExchange::Input), 0, "no input");
 }
 
 TEST(hydrology_coastal_basin_fills_at_sea_level) {
@@ -2173,7 +2172,7 @@ TEST(hydrology_draining_lake_mesh_heights) {
     }
 }
 
-TEST(hydrology_lake_seep_and_coastal_pool) {
+TEST(hydrology_finite_lake_and_coastal_pool) {
     auto world = basinWorld();
     auto hydro = GeneratedHydrology::build(world, {}, false);
     Reservoirs water(hydro);
@@ -2181,8 +2180,8 @@ TEST(hydrology_lake_seep_and_coastal_pool) {
     water.transfer(lake, -1000, ReservoirExchange::Disposal);
     const auto drained = water.volume(lake);
     water.advanceTo(10);
-    EQUAL(water.volume(lake), drained + 320,
-          "basin receives bounded groundwater");
+    EQUAL(water.volume(lake), drained, "isolated basin stays drawn down");
+    EQUAL(water.exchanged(ReservoirExchange::Input), 0, "no implicit input");
     const TilePos gate{2, 380, 3};
     Reservoirs::BreachSurvey bowl{385, {{{2, 3}, 375, 375}}};
     CHECK(water.connectValley(
@@ -2412,43 +2411,6 @@ TEST(hydrology_partial_cell_projection_uses_geometry) {
           "a full cube is a fluid barrier");
     const auto* dry = f.chunks.tileAt(cube.x, cube.y, cube.z);
     CHECK(dry && dry->liquid == LiquidType::None);
-
-    // A legacy ledger keeps the partial cell sealed even when it is asked to
-    // accept a new local credit.
-    world.reservoirs->setPartialCellWater(false);
-    EQUAL(world.reservoirs->creditLocal(slab, 32, ReservoirExchange::Input), 0,
-          "legacy partial solids remain whole-cell barriers");
-}
-
-TEST(hydrology_partial_cell_legacy_flag_round_trips) {
-    Reservoirs water(nullptr);
-    CHECK(water.partialCellWater());
-    water.setPartialCellWater(false);
-    const auto bytes = water.encode();
-    Reservoirs restored(nullptr);
-    CHECK(restored.partialCellWater());
-    restored.restore(bytes);
-    CHECK(!restored.partialCellWater());
-    CHECK(restored.snapshot()->cells.empty());
-
-    // A v9 ledger has no partial-cell flag. Opening its saved partial
-    // barriers would drain an established body, so the whole-cell rule is
-    // retained after migration.
-    auto container = SectionContainer::decode(water.encode());
-    const auto* section = container.find("RSVR");
-    CHECK(section);
-    auto legacy = section->data;
-    // v10 appends the partial-cell flag; v11 appends the conversion
-    // remainder, removed-ice total, phase entries and input cursors; v12
-    // appends the empty surface-ice count. An empty v11 ledger therefore
-    // carries 1 + 8 + 8 + 4 + 4 extra bytes, and v12 adds four more.
-    constexpr size_t v12Tail = 29;
-    CHECK(legacy.size() >= v12Tail);
-    legacy.resize(legacy.size() - v12Tail);
-    container.put("RSVR", 9, legacy);
-    Reservoirs migrated(nullptr);
-    migrated.restore(container.encode());
-    CHECK(!migrated.partialCellWater());
 }
 
 TEST(hydrology_water_phase_freeze_thaw_balance) {
@@ -2622,27 +2584,6 @@ TEST(hydrology_water_input_reaches_a_river_reach) {
           "the reach cursor is once-only");
 }
 
-TEST(hydrology_water_phase_legacy_ledger_has_no_ice) {
-    Reservoirs water(nullptr);
-    constexpr uint32_t lake = 3;
-    water.define(lake, StorageCurve::constantArea(1, 400, 401));
-    auto container = SectionContainer::decode(water.encode());
-    const auto* section = container.find("RSVR");
-    CHECK(section);
-    // Keep the v10 partial-cell flag and strip the v11 remainder, removed
-    // ice, phase count and cursor count plus the v12 surface count.
-    constexpr size_t v12Tail = 28;
-    CHECK(section->data.size() >= v12Tail);
-    Bytes legacyBytes(section->data.begin(), section->data.end() - v12Tail);
-    container.put("RSVR", 10, std::move(legacyBytes));
-    Reservoirs legacy(nullptr);
-    legacy.define(lake, StorageCurve::constantArea(1, 400, 401));
-    legacy.restore(container.encode());
-    EQUAL(legacy.frozenTotal(), 0, "a v10 ledger starts without ice");
-    EQUAL(legacy.liquidTotal(), WaterUnitsPerBlock,
-          "the older liquid ledger is unchanged");
-}
-
 TEST(hydrology_local_flow_prefers_nearest_drop) {
     Reservoirs water(nullptr);
     using Access = Reservoirs::CellAccess;
@@ -2743,12 +2684,10 @@ TEST(hydrology_editor_connects_generated_water) {
             EQUAL(after->cells.at(cut), WaterUnitsPerBlock,
                   "standing water feeds the opening from above");
             EQUAL(world.reservoirs->volume(baseline.body),
-                  before - WaterUnitsPerBlock + (kind == 1 ? 32 : 0),
-                  "the body pays for the fill and its spring supplies "
-                  "groundwater");
+                  before - WaterUnitsPerBlock, "the body pays for the fill");
         }
         EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input),
-              kind == 1 ? 32 : 0, "only the lake seep adds water");
+              0, "excavation transfers existing water");
     }
 }
 
@@ -3709,14 +3648,15 @@ TEST(hydrology_split_lake_drains_channel_at_7200) {
     CHECK(water.volume(id) < initial);
     CHECK(water.snapshot()->pools.at(id).level <= mouth.y);
     CHECK(f.tile({site.x + 8, tunnelY, site.y}).isLiquid());
-    EQUAL(water.volume(lake.body),
-          before - initial + water.exchanged(ReservoirExchange::Input) - 32,
+    EQUAL(water.exchanged(ReservoirExchange::Input), 0,
+          "isolated lake receives no automatic refill");
+    EQUAL(water.volume(lake.body), before - initial,
           "the cut cannot draw from the other side of the wall");
     WaterVolume delivered = 0;
     water.snapshot()->cells.forEach(
         [&](TilePos, uint8_t fill) { delivered += fill; });
     EQUAL(delivered + water.volume(id),
-          initial + original - before + 32 +
+          initial + original - before +
               water.exchanged(ReservoirExchange::Evaporation),
           "the fast-forward keeps all the drained water in the channel");
     Reservoirs restored(world.hydrology);

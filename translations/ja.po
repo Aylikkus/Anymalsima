@@ -509,6 +509,14 @@ msgstr "3D惑星"
 msgid "Flat map"
 msgstr "平面地図"
 
+#: src/game/states/load_world_state.cpp
+msgid "Requires a new world"
+msgstr "新しいワールドが必要です"
+
+#: src/game/states/load_world_state.cpp
+msgid "Requires a newer game version"
+msgstr "より新しいバージョンのゲームが必要です"
+
 #~ msgid "Straight"
 #~ msgstr "直線"
 

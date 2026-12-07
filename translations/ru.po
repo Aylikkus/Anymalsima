@@ -510,6 +510,14 @@ msgstr "Планета в 3D"
 msgid "Flat map"
 msgstr "Плоская карта"
 
+#: src/game/states/load_world_state.cpp
+msgid "Requires a new world"
+msgstr "Требуется новый мир"
+
+#: src/game/states/load_world_state.cpp
+msgid "Requires a newer game version"
+msgstr "Требуется более новая версия игры"
+
 #~ msgid "Straight"
 #~ msgstr "Прямой"
 

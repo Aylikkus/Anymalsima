@@ -36,6 +36,7 @@ class LoadWorldState : public IGameState {
     std::vector<TextButton*> rows;
     std::optional<size_t> selected;
     Text* status = nullptr;
+    TextButton* loadButton = nullptr;
     struct LoadedWorld {
         std::unique_ptr<World> world;
         WorldEntry entry;

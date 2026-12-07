@@ -601,7 +601,6 @@ class Reservoirs {
     std::map<uint32_t, StorageCurve> curves;
     std::map<uint32_t, WaterVolume> stores;
     std::map<uint32_t, ReachDelivery> deliveries;
-    std::unordered_set<uint32_t> groundwaterOutlets;
     std::map<uint32_t, WaterVolume> lossRates;
     std::map<uint32_t, Spill> spills;
     struct Breach {

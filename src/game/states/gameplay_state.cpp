@@ -332,6 +332,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                              std::shared_ptr<World> world, SaveSlot saveSlot,
                              std::optional<WorldEntry> entry)
     : slot(std::move(saveSlot)) {
+    save_catalog::requireSupported(slot);
     // name, stage, texture_handle
     u_texture_array.initTexture("u_texture_array", 0,
                                 context.assets->getMaterialAlbedoArray());
@@ -1812,6 +1813,8 @@ void GameplayState::rebuildIceCover(const snow::ChunkColumns& columns) {
 
 void GameplayState::projectStreamingIce() {
     ANYM_PROFILE_ZONE_NAMED("Snow/Project streaming ice");
+    ANYM_PROFILE_PLOT("Ice/Pending projection columns",
+                      int64_t(iceDirtyColumns.size()));
     if (iceDirtyColumns.empty()) return;
     snow::ChunkColumns dirty;
     // Bound the rebuild after a long fast run: the rest of the notified

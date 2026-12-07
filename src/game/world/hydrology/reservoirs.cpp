@@ -10,9 +10,10 @@
 #include "world/chunk/chunk.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
+#include "core/profiling.hpp"
+
 namespace {
 constexpr auto MaxVolume = std::numeric_limits<WaterVolume>::max();
-constexpr WaterVolume LakeSeepRate = 32;
 constexpr uint64_t ReachFlag = uint64_t{1} << 32;
 
 WaterVolume add(WaterVolume a, WaterVolume b) {
@@ -2467,6 +2468,7 @@ void Reservoirs::wakeLocalBox(TilePos lo, TilePos hi, int periodX) {
 size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                         const SinkQuery& sink) {
     if (!budget || !access) return 0;
+    ANYM_PROFILE_PLOT("Water/Active cells", int64_t(activeCells.size()));
     const auto current = snapshot();
     // A parked film only needs another visit once its evaporation deadline
     // is due. Waking them in a bounded pass keeps a large thin spill from
@@ -2960,12 +2962,6 @@ void Reservoirs::buildNaturalBudget() {
             // At a full through-lake, leave half of normal inflow for its
             // outlet. A terminal body loses the entire normal delivery.
             const auto loss = next ? amount / 2 : amount;
-            // An outlet from a groundwater-fed lake also has a water
-            // budget when its source lake is full.
-            if (next && !amount && lakeOutletReaches.contains(uint32_t(node))) {
-                groundwaterOutlets.insert(uint32_t(node));
-                amount = LakeSeepRate;
-            }
             if (loss) lossRates[uint32_t(node)] = loss;
             amount -= loss;
         }
@@ -3045,38 +3041,6 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 totals[size_t(ReservoirExchange::Disposal)] =
                     add(totals[size_t(ReservoirExchange::Disposal)], -amount);
         pendingInflow.clear();
-    }
-    const auto seepBudget = scale(LakeSeepRate, elapsed);
-    for (const auto body : groundwaterOutlets) {
-        const Node reach = ReachFlag | lakeOutletReaches.at(body);
-        incoming[reach] = add(incoming[reach], seepBudget);
-    }
-    // A drawn-down natural basin exposes groundwater. Bound the seep to
-    // one eighth block per game second and stop exactly at its resting level.
-    for (auto& [body, stored] : stores) {
-        if (!generated || !generated->basin(body) || lossRates.contains(body))
-            continue;
-        const auto* shape = curve(body);
-        if (!shape) continue;
-        WaterVolume capacity = shape->capacity();
-        for (const auto& [p, breach] : breaches)
-            if (breach.parent == body &&
-                generated->waterAt(p.x, p.z).body == body)
-                capacity -= curves.at(breach.pool).capacity();
-        const auto supplied =
-            std::clamp<WaterVolume>(capacity - stored, 0, seepBudget);
-        if (!supplied) continue;
-        if (groundwaterOutlets.contains(body))
-            incoming[ReachFlag | lakeOutletReaches.at(body)] -= supplied;
-        const auto before = stored;
-        stored += supplied;
-        totals[size_t(ReservoirExchange::Input)] =
-            add(totals[size_t(ReservoirExchange::Input)], supplied);
-        if (shape->levelAt(before) == shape->levelAt(stored) &&
-            shape->fillAtSurface(before) == shape->fillAtSurface(stored))
-            continue;
-        if (!next) next = std::make_shared<ReservoirSnapshot>(*snapshot());
-        updateLevel(*next, *shape, body, change);
     }
     if (order.empty()) {
         if (next) publish(std::move(next), change);

@@ -506,3 +506,11 @@ msgstr ""
 #: src/game/states/main_menu_state.cpp:180
 msgid "Flat map"
 msgstr ""
+
+#: src/game/states/load_world_state.cpp
+msgid "Requires a new world"
+msgstr ""
+
+#: src/game/states/load_world_state.cpp
+msgid "Requires a newer game version"
+msgstr ""

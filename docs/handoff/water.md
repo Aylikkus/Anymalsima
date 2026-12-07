@@ -47,11 +47,9 @@ including shallow films with different fill levels. The tile inspector reports t
 sample the ripple at each fixed step, while storage tracks the mean stage. Water flowing over a dug ledge can draw a sheet down to
 the first ledge or tailwater visible to the chunk mesher.
 
-Lakes with river inlets receive their river delivery. A natural basin
-without that supply has a weak groundwater seep at its seed region's
-center. It replaces up to 32 units per game second after a drawdown.
-An exposed spring tile stays visibly wet. Pools created by players
-keep their collected volume when the supply is cut.
+Lakes with river inlets receive their river delivery. From world format 4,
+an isolated lake keeps its drawdown until an explicit input supplies water.
+Pools created by players keep their collected volume when the supply is cut.
 
 Opening a surface bank beside standing water can connect it to a valley.
 The survey follows connected ground downhill, records the route, and
@@ -668,9 +666,7 @@ keep the main bed wet downstream from their junctions. Replacing and
 removing a block in the original river footprint restores its projection
 without creating a new intake.
 
-A lake with an outlet and no natural river supply receives groundwater at
-32 units per game second. It refills its own deficit before sending the
-remaining water into the outlet.
+An outlet without upstream input has no automatic groundwater budget.
 
 A lake-fed outlet becomes shallower as the lake drains through its top
 storage band. Once the water falls below that band, the lake no longer

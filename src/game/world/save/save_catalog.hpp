@@ -37,8 +37,10 @@ inline constexpr double NewWorldStartDay = 8.0 / 24.0;
 
 inline const std::filesystem::path DefaultRoot = "saves";
 
-// Valid slots, most recently played first. Broken folders are skipped.
+// Discoverable slots, most recently played first, including old formats.
 std::vector<SaveSlot> list(const std::filesystem::path& root = DefaultRoot);
+// Reject unsupported metadata before opening any gameplay payload.
+void requireSupported(const SaveSlot& slot);
 // Creates a unique folder for a new world and fills createdAt/lastPlayed.
 SaveSlot create(const World& world, Vec2u startRegion,
                 const std::filesystem::path& root = DefaultRoot);

@@ -12,11 +12,9 @@
 // view. Unknown keys are preserved so newer saves round-trip through older
 // builds.
 struct WorldMeta : ISerializable {
-    static constexpr int FormatVersion = 3;
-    // Format 2 changed the vertical layout (1024-tall world); format 3 wraps
-    // the world on X (periodic terrain noise, 512-region default width).
-    // Older saves are not migrated.
-    static constexpr int MinFormatVersion = 3;
+    // Format 4 establishes the liquid revision's new-world boundary.
+    static constexpr int FormatVersion = 4;
+    bool supportsWorldLoad() const { return formatVersion == FormatVersion; }
     // Bump when chunk generation output changes. 6: ground cover on the
     // surface topsoil tile. 7: plants (FLOR). 8: trees (living wood).
     // 9: surface ceiling blended across region borders (no beach steps).

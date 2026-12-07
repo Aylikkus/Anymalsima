@@ -76,7 +76,8 @@ std::vector<SaveSlot> list(const std::filesystem::path& root) {
         try {
             SaveSlot slot{entry.path(), {}};
             slot.meta.deserialize(FileIO::readJson(metaPath.string()));
-            if (!std::filesystem::is_regular_file(entry.path() / MapFile))
+            if (slot.meta.supportsWorldLoad() &&
+                !std::filesystem::is_regular_file(entry.path() / MapFile))
                 throw std::runtime_error("missing world_map.dat");
             slots.push_back(std::move(slot));
         } catch (const std::exception& e) {
@@ -88,6 +89,12 @@ std::vector<SaveSlot> list(const std::filesystem::path& root) {
         return a.meta.lastPlayed > b.meta.lastPlayed;
     });
     return slots;
+}
+
+void requireSupported(const SaveSlot& slot) {
+    if (!slot.meta.supportsWorldLoad())
+        throw std::runtime_error("Unsupported world format version " +
+                                 std::to_string(slot.meta.formatVersion));
 }
 
 SaveSlot create(const World& world, Vec2u startRegion,
@@ -157,6 +164,7 @@ void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
 }
 
 std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
+    requireSupported(slot);
     std::unique_ptr<World> world;
     Bytes profiles;
     {
@@ -321,6 +329,7 @@ void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,
 }
 
 void readReservoirs(const SaveSlot& slot, Reservoirs& reservoirs) {
+    requireSupported(slot);
     const auto path = slot.directory / "water.dat";
     if (std::filesystem::exists(path))
         reservoirs.restore(FileIO::readBytes(path));

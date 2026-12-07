@@ -3,6 +3,7 @@
 #include <chrono>
 #include <cmath>
 #include <ctime>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -39,10 +40,13 @@ Json WorldMeta::serialize() const {
 
 void WorldMeta::deserialize(const Json& j) {
     if (!j.is_object()) throw std::runtime_error("world.json is not an object");
-    formatVersion = j.value("formatVersion", 0);
-    if (formatVersion < MinFormatVersion || formatVersion > FormatVersion)
-        throw std::runtime_error("unsupported world format version " +
-                                 std::to_string(formatVersion));
+    formatVersion = 0;
+    if (const auto version = j.find("formatVersion"); version != j.end()) {
+        if (!version->is_number_integer() || *version < 1 ||
+            *version > std::numeric_limits<int>::max())
+            throw std::runtime_error("invalid world format version");
+        formatVersion = version->get<int>();
+    }
     generatorVersion = j.value("generatorVersion", 1);
     seed = std::stoull(j.at("seed").get<std::string>());
     width = j.at("width").get<int>();

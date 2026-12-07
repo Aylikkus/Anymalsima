@@ -14,6 +14,12 @@ constexpr float RowGap = 6.f;
 constexpr Color RowColor{224, 224, 224, 255};
 constexpr Color SelectedColor{255, 210, 120, 255};
 
+std::string compatibilityLabel(const WorldMeta& meta) {
+    return meta.formatVersion > WorldMeta::FormatVersion
+               ? _("Requires a newer game version")
+               : _("Requires a new world");
+}
+
 std::string displayTime(std::string iso) {
     std::replace(iso.begin(), iso.end(), 'T', ' ');
     return iso;
@@ -57,10 +63,15 @@ LoadWorldState::LoadWorldState(Game& game, UIContext& context)
         row->setOffset({RowGap, top, RowGap, -(top + RowHeight)});
         row->setTextAlignment(TextAlign::Left, VerticalAlign::Middle);
         row->setTextColor(RowColor);
-        row->setText(fmt::format(
+        auto label = fmt::format(
             fmt::runtime(_("Seed {}  |  {}x{}  |  created {}  |  played {}")),
             meta.seed, meta.width, meta.height, displayTime(meta.createdAt),
-            displayTime(meta.lastPlayed)));
+            displayTime(meta.lastPlayed));
+        if (!meta.supportsWorldLoad()) {
+            label += "  |  ";
+            label += compatibilityLabel(meta);
+        }
+        row->setText(label);
         row->onClick.connect([this, i]() { select(i); });
         rows.push_back(row);
     }
@@ -69,14 +80,15 @@ LoadWorldState::LoadWorldState(Game& game, UIContext& context)
     status->setGridPlacement({1, 14, 12, 1});
     status->setText(slots.empty() ? _("No saved worlds") : "");
 
-    auto load_btn = ui_manager->createWidget(
+    loadButton = ui_manager->createWidget(
         std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
         root.get());
-    load_btn->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
-    load_btn->setText(_("LOAD"));
-    load_btn->setFontRole(FontRole::Bold);
-    load_btn->setGridPlacement({16, 14, 3, 1});
-    load_btn->onClick.connect([this]() { startLoading(); });
+    loadButton->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
+    loadButton->setText(_("LOAD"));
+    loadButton->setFontRole(FontRole::Bold);
+    loadButton->setGridPlacement({16, 14, 3, 1});
+    loadButton->setEnabled(false);
+    loadButton->onClick.connect([this]() { startLoading(); });
 
     auto return_btn = ui_manager->createWidget(
         std::make_unique<TextButton>(context, "ui.black.9slice", "mouse_click"),
@@ -104,10 +116,14 @@ void LoadWorldState::select(size_t index) {
         rows[*selected]->setTextColor(RowColor);
     selected = index;
     rows[index]->setTextColor(SelectedColor);
+    const auto& meta = slots[index].meta;
+    loadButton->setEnabled(meta.supportsWorldLoad());
+    status->setText(meta.supportsWorldLoad() ? "" : compatibilityLabel(meta));
 }
 
 void LoadWorldState::startLoading() {
     if (loading.valid() || !selected) return;
+    if (!slots[*selected].meta.supportsWorldLoad()) return;
     status->setText(_("Loading..."));
     loading = std::async(std::launch::async, [slot = slots[*selected],
                                               assets = context.assets]() {

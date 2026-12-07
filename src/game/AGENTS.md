@@ -292,6 +292,10 @@ Trees follow `docs/handoff/trees.md` (its Progress section lists what exists); m
 Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/save_catalog.hpp`):
 
 - `world.json`: `WorldMeta` (format/generator versions, master seed, timestamps, camera).
+  Format 4 is the liquid revision boundary. Load World lists earlier slots
+  as requiring a new world. The catalogue checks the format before opening
+  the world map or liquid ledger, and gameplay checks it before attaching the
+  ledger or creating a region store.
 - `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. Preview meshes are not stored.
 - `items.dat`: `items_codec` sections `ITEM` v1, `PLAC` v2 and `DROP` v1. `ITEM` stores the next item/inventory/action ID counters, unique item records (definition key, count, optional durability/quality/charges, owner, physical holder, location and action claim), inventory records with ordered stack IDs and weight capacity, one cargo slot per holder and anatomy equipment slots. `PLAC` stores the next placed ID and revision counter, canonical snapped/free placed records (including half-tile offsets for centered placement), construction site progress, support references, and composite group links; every composite part is its own record. `DROP` stores next drop/operation IDs and revision, free loose-drop poses, Falling/Settled state, motion and the support operation/source. Missing files are empty; malformed data throws. It never stores ECS/Jolt/bgfx/Luau handles. `save_catalog::readItems`/`writeItems` own the file; the overloads with placed records and loose drops write `ITEM`, `PLAC` and `DROP` atomically.
 - `actions.dat`: `actions_codec` section `ACTN` v1, the shared action service's next ID/revision and persistent action records (actor, stable action/tool/target/station/recipe keys, total and completed work, work rate, next deadline, tool tier, skill, resolved input claims and outputs). Missing files are empty; malformed data throws. Item reservations referenced by these records remain in `items.dat`; a restored active action with missing reservations becomes interrupted. No ECS/Jolt/bgfx/Luau handles.

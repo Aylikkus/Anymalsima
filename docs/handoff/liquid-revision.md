@@ -23,6 +23,8 @@ Record a seed, coordinates, camera route, simulation speed, build configuration 
 
 Set the support boundary in world metadata and the save catalogue before changing liquid ownership. Mark incompatible slots as requiring a new world before loading chunks or attaching a liquid ledger. Leave their files intact. Use fresh worlds for comparisons across the format break. Replace tests for retired migration and seep rules with tests for the new contract. Keep geometry, world wrapping, save round trips for the new format, and weather input accounting covered.
 
+World format 4 establishes the boundary. The [baseline handoff](liquid-baseline.md) records capture settings, routes, and the historical marsh timings.
+
 ### 2. Ship one complete vertical slice: sea, lake, trench, pond
 
 Start in [Reservoirs](../../src/game/world/hydrology/reservoirs.hpp), [cell geometry](../../src/game/world/hydrology/fluid_cell.cpp) and [ChunkManager](../../src/game/world/chunk/chunk_manager.cpp). Reuse the existing storage curves and partial-block face openings. Give each amount of liquid one owner: a finite body, a river section holding water in transit, or a local cell. Sea level is a boundary condition. A rendered sheet or generated wet tile is a projection and contributes no additional volume.

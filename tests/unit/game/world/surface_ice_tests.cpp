@@ -4,7 +4,6 @@
 #include <utility>
 
 #include "items/ice_strength.hpp"
-#include "serialization/section_container.hpp"
 #include "test.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/grounded_probe.hpp"
@@ -502,24 +501,16 @@ TEST(surface_ice_break_restores_only_the_contacted_patch) {
     fixture.chunks.setEnvironment(cover.environment());
     probe->update(fixture.chunks, {}, .25f);
     CHECK(!probe->grounded() && probe->feet().y < 9.f);
-}
 
-TEST(surface_ice_v12_records_restore_without_fractures) {
-    Reservoirs water(nullptr);
-    water.creditLocal({1, 400, 1}, 255, ReservoirExchange::Input);
-    SurfaceIceInput lid;
-    lid.cellY = 400;
-    lid.waterline = 401.f;
-    lid.thickness = .05f;
-    lid.stage = 1;
-    CHECK(water.freezeSurface({1, 1}, 12, lid, 9.) > 0);
-    const auto current = SectionContainer::decode(water.encode());
-    auto payload = current.find("RSVR")->data;
-    payload.pop_back();  // The v13 fracture flag on the only ice record.
-    SectionContainer legacy;
-    legacy.put("RSVR", 12, std::move(payload));
     Reservoirs loaded(nullptr);
-    loaded.restore(legacy.encode());
-    CHECK(!loaded.surfaceIceAt(1, 1)->fractured);
-    EQUAL(loaded.surfaceIceAt(1, 1)->frozen, 12, "v12 ice remains intact");
+    loaded.restore(water.encode());
+    const auto reopened = loaded.snapshot();
+    const auto* broken = reopened->surfaceIceAt(edge.x, edge.z);
+    CHECK(broken && broken->fractured);
+    const auto* adjacent = reopened->surfaceIceAt(neighbour.x, neighbour.z);
+    CHECK(adjacent && !adjacent->fractured);
+    EQUAL(adjacent->frozen, volume, "intact ice remains frozen after reload");
+    EQUAL(reopened->cells.fill(edge), 255, "fracture's liquid credit persists");
+    EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 510,
+          "restored balance");
 }

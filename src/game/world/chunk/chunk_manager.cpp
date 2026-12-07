@@ -3976,6 +3976,7 @@ void ChunkManager::findShoreIntakes(ChunkCoord coord, const Reservoirs& water) {
     if (!wetSlab(0, 0) && !wetSlab(-1, 0) && !wetSlab(1, 0) &&
         !wetSlab(0, -1) && !wetSlab(0, 1))
         return;
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Water shore intake scan");
     const int y0 = int(coord.y) * Chunk::SIZE_Y;
     const auto inspect = [&](TilePos from, TilePos to) {
         const auto* a = waterColumnAt(from);
@@ -4035,6 +4036,13 @@ void ChunkManager::advanceWater(
     ANYM_PROFILE_ZONE_NAMED("Chunks/Advance water");
     auto* water = reservoirs();
     if (!water) return;
+    ANYM_PROFILE_PLOT("Water/Pending shore checks",
+                      int64_t(pendingShoreChecks.size()));
+    ANYM_PROFILE_PLOT("Water/Tracked edits", int64_t(waterEdits.size()));
+    ANYM_PROFILE_PLOT("Water/Clock backlog (s)",
+                      double(targetStep > water->step()
+                                 ? targetStep - water->step()
+                                 : 0));
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water topology");
         updateWaterTopology(*water);
@@ -4051,7 +4059,10 @@ void ChunkManager::advanceWater(
         if (!water->needsFixedSteps()) {
             if (waterEdits.empty()) {
                 if (targetStep <= water->step()) return;
-                water->advanceTo(targetStep);
+                {
+                    ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
+                    water->advanceTo(targetStep);
+                }
                 // Local water is a frame-bounded sweep, not a per-second
                 // simulation. One budget per update keeps catch-up bounded
                 // even when the clock jumps by hundreds of seconds.
@@ -4341,6 +4352,7 @@ void ChunkManager::indexWater(ChunkCoord coord,
 }
 
 void ChunkManager::reservoirChanged(const ReservoirChange& change) {
+    ANYM_PROFILE_ZONE_NAMED("Chunks/Water chunk reconciliation");
     std::unordered_set<ChunkCoord> affected;
     for (const auto body : change.bodies)
         if (const auto it = waterChunks.find(body); it != waterChunks.end())
@@ -4377,6 +4389,9 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
     for (const auto p : change.locals) mark(p);
     std::unordered_set<uint64_t> columns;
     std::unordered_set<ChunkCoord> remesh;
+#ifdef TRACY_PROFILING
+    int64_t lightUpdates = 0;
+#endif
     for (const auto coord : affected) {
         const auto key = (uint64_t{coord.x} << 32) | coord.z;
         const auto it = columnInputs.find(key);
@@ -4405,11 +4420,17 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
                 remesh.insert({unsigned(x), unsigned(y), unsigned(z)});
         }
         markLightChanged(coord);
+#ifdef TRACY_PROFILING
+        ++lightUpdates;
+#endif
         waterChanged.emit(coord);
     }
     if (!change.reaches.empty() || !change.bodies.empty())
         for (const auto coord : affected)
             if (getChunk(coord)) pendingShoreChecks.insert(coord);
+    ANYM_PROFILE_PLOT("Water/Remesh requests per publication",
+                      int64_t(remesh.size()));
+    ANYM_PROFILE_PLOT("Water/Light updates per publication", lightUpdates);
     for (const auto coord : remesh) markDirty(coord, true, true);
     for (const auto key : columns) columnWaterChanged.emit(key);
 }
