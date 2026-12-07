@@ -132,21 +132,13 @@ class Simulation {
     // `dtDays` is game time since the previous call. A zero or negative
     // time step does nothing. Start and budget index row-major footprints,
     // including out-of-bounds positions, so a sweep can span several frames.
-    using ManagedFn = std::function<bool(int x, int z, WaterSurface water)>;
     UpdateStats update(Reservoirs& water, const Terrain& terrain,
                        const TemperatureFn& temperature, double day,
                        double dtDays, int centreX, int centreZ, int radius,
-                       size_t budget = 4096,
-                       const ManagedFn& featureManaged = {}, size_t start = 0);
+                       size_t budget = 4096, size_t start = 0);
     bool breakPatch(Reservoirs& water, const Terrain& terrain, TilePos contact,
                     double day);
-    void resetProgress(const SurfaceKey& key) { pendingProgress.erase(key); }
 
-   private:
-    // Sub-stage progress that has not crossed the persistence threshold yet.
-    // Keeping it here means the ledger write rate is bounded by visible
-    // stage or 1 cm changes rather than by the frame cadence.
-    std::map<SurfaceKey, int64_t> pendingProgress;
 };
 
 // Projects surface ice onto the same environment map as snow. The projection
@@ -158,13 +150,11 @@ class IceCover {
         int32_t top = 0;  // millionths of a metre
         float thickness = 0;
         bool bedSupported = false;
-        bool regional = false;
     };
 
     void rebuild(
         Reservoirs& water, const Terrain& terrain, uint8_t iceBlock,
-        const std::set<std::pair<unsigned, unsigned>>* changed = nullptr,
-        const std::function<float(int, int)>* regionalTarget = nullptr);
+        const std::set<std::pair<unsigned, unsigned>>* changed = nullptr);
     void clear();
     const std::shared_ptr<const EnvironmentMap>& environment() const {
         return environment_;
@@ -173,11 +163,6 @@ class IceCover {
     int iceTop(int x, int z) const;
     std::optional<TilePos> contactAt(int x, int z, Vec2 local,
                                      float feet) const;
-    // Generated solid ice is removed by the ordinary block-edit path.
-    void cutColumn(int x, int z);
-    const std::set<std::pair<int, int>>& cutColumns() const {
-        return cutColumns_;
-    }
     const std::vector<ChunkCoord>& changedChunks() const { return changed_; }
     uint64_t revision() const { return revision_; }
     const Lid* lidAt(int x, int z) const;
@@ -185,13 +170,13 @@ class IceCover {
     void fillTops(unsigned chunkX, unsigned chunkZ,
                   std::map<std::pair<int, int>, int32_t>& out) const;
     size_t cellCount() const;
+    bool hasLidsIn(std::pair<unsigned, unsigned> column) const;
 
    private:
     std::shared_ptr<const EnvironmentMap> environment_ =
         std::make_shared<const EnvironmentMap>();
     std::vector<ChunkCoord> changed_;
     std::map<std::pair<int, int>, Lid> lids_;
-    std::set<std::pair<int, int>> cutColumns_;
     uint64_t revision_ = 0;
 };
 

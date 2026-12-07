@@ -847,45 +847,13 @@ void TerrainLodManager::setSnow(
     const int before = snowSurface ? snowSurface->day : value->day;
     const int after = value->day;
     const bool seasonal = value->initialPacks && before != after;
-    const auto previousIce = snowSurface ? snowSurface->iceTargets : nullptr;
-    const auto nextIce = value->iceTargets;
-    const bool iceChanged = previousIce != nextIce;
     snowSurface = std::move(value);
     detailSampler.setSnow(snowSurface);
-    if (all || seasonal || iceChanged) {
+    if (all || seasonal) {
         const auto affects = [&](int x, int z, int width, int depth, int halo) {
-            if (all) return true;
-            if (seasonal && snow::polar::seasonChanges(
-                                world, x - halo, z - halo, x + width + halo,
-                                z + depth + halo, before, after))
-                return true;
-            if (!iceChanged) return false;
-            if (!previousIce || !nextIce ||
-                previousIce->size() != nextIce->size())
-                return true;
-
-            // Each region centre contributes one region in each direction
-            // to the bilinear seasonal target field.
-            constexpr int regionSize = WorldWrap::RegionSize;
-            const auto first = [&](int pos) {
-                return int(std::floor(double(pos - halo) / regionSize - .5));
-            };
-            const auto last = [&](int pos, int size) {
-                return int(
-                    std::floor(double(pos + size + halo) / regionSize + .5));
-            };
-            const auto wrap = world.wrap();
-            const int firstZ = periodZ > 0 ? first(z) : std::max(0, first(z));
-            const int lastZ = periodZ > 0
-                                  ? last(z, depth)
-                                  : std::min(world.height - 1, last(z, depth));
-            for (int rz = firstZ; rz <= lastZ; ++rz)
-                for (int rx = first(x); rx <= last(x, width); ++rx) {
-                    const auto i = size_t(wrap.wrapRegionZ(rz)) * world.width +
-                                   wrap.wrapRegion(rx);
-                    if ((*previousIce)[i] != (*nextIce)[i]) return true;
-                }
-            return false;
+            return all || snow::polar::seasonChanges(
+                              world, x - halo, z - halo, x + width + halo,
+                              z + depth + halo, before, after);
         };
         invalidatePatches(
             [&](const TerrainLod::Patch& p) {

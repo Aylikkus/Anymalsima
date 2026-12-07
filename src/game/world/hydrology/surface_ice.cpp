@@ -23,6 +23,16 @@ bool frozenFilm(const SurfaceIceState& state) {
            state.thickness < WaterFilmUnits / float(WaterUnitsPerBlock);
 }
 
+std::optional<int> thawCapacity(const Reservoirs& water, const Terrain& terrain,
+                                TilePos cell) {
+    const auto geometry = terrain.cell(cell);
+    if (!geometry) return std::nullopt;
+    if (geometry->empty()) return WaterUnitsPerBlock;
+    return water.partialCellWater()
+               ? fluid::Profile::make(*geometry).unitsAt(1.f)
+               : 0;
+}
+
 }  // namespace
 
 float stageThickness(uint8_t stage) {
@@ -170,14 +180,14 @@ float seasonalTargetAt(const World& world, double worldDays, int tileX,
 UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
                                const TemperatureFn& temperature, double day,
                                double dtDays, int centreX, int centreZ,
-                               int radius, size_t budget,
-                               const ManagedFn& featureManaged, size_t start) {
+                               int radius, size_t budget, size_t start) {
     UpdateStats stats;
     if (dtDays <= 0 || radius < 0 || budget == 0) return stats;
     const size_t side = size_t(radius) * 2 + 1;
     const size_t count = side * side;
     if (start >= count) return stats;
     const size_t end = start + std::min(budget, count - start);
+    std::vector<std::pair<SurfaceKey, SurfaceIceInput>> progressUpdates;
     for (size_t row = start / side; row * side < end; ++row) {
         const size_t rowStart = row * side;
         const size_t rowEnd = std::min(rowStart + side, end);
@@ -187,7 +197,6 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             const int x = terrain.wrapX(centreX + dx);
             const int z = terrain.wrapZ(centreZ + dz);
             if (x < 0 || z < 0 || !terrain.inBounds(x, z)) continue;
-            ++stats.visited;
             const auto sample = terrain.column(x, z);
             if (!sample) continue;
             const auto current = water.snapshot();
@@ -207,13 +216,12 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             }
             if ((!wet || sample->transientFilm) &&
                 (!prior || prior->frozen <= 0)) {
-                pendingProgress.erase(key);
                 if (prior && prior->progress != 0)
-                    water.setSurfaceIce(key, {.cellY = prior->cellY}, day);
+                    progressUpdates.emplace_back(
+                        key, SurfaceIceInput{.cellY = prior->cellY});
                 continue;
             }
-            if (featureManaged && !prior && featureManaged(x, z, sample->water))
-                continue;
+            ++stats.visited;
             const double surface =
                 wet ? sample->water.height() : double(prior->waterline);
             const int bed = wet && sample->water.edited &&
@@ -223,180 +231,138 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
             double depth = std::max(0.0, surface - bed);
             if (!wet) depth = std::max(depth, double(prior->thickness));
             if (depth <= 1e-6) continue;
-            const int cellY =
-                wet ? int(std::floor(surface - 1e-4)) : prior->cellY;
-            if (cellY < 0 || cellY >= terrain.maxY()) continue;
+            const bool frozen = prior && prior->frozen > 0;
+            SurfaceIceInput phase;
+            phase.body = frozen
+                             ? prior->body
+                             : (sample->water.reach ? 0 : sample->water.body);
+            phase.reach = frozen ? prior->reach : sample->water.reach;
+            phase.cellY =
+                frozen ? prior->cellY : int(std::floor(surface - 1e-4));
+            if (phase.cellY < 0 || phase.cellY >= terrain.maxY()) continue;
+            phase.thickness = frozen ? prior->thickness : 0.f;
+            phase.stage = frozen ? prior->stage : 0;
+            phase.through = frozen && prior->through;
+            phase.waterline = frozen ? prior->waterline : float(surface);
+            // Leave a lid in place when the underlying water retreats. A
+            // newly arriving surface can support it again at its underside.
+            phase.stranded =
+                frozen && !phase.through &&
+                (!wet || surface + .005 < phase.waterline - phase.thickness);
+            const bool sameSource =
+                wet && phase.reach == sample->water.reach &&
+                phase.body == (sample->water.reach ? 0 : sample->water.body) &&
+                (phase.body || phase.reach ||
+                 phase.cellY == sample->water.topTile());
+            if (sameSource && (phase.body || phase.reach))
+                phase.waterline = std::max(phase.waterline, float(surface));
 
-            const bool flowing =
-                wet ? sample->water.reach != 0 : prior->reach != 0;
-            const float temp = temperature(x, z, surface, day);
+            const float freezingPoint =
+                phase.body == GeneratedHydrology::Sea ? -2.f : 0.f;
+            const float temp =
+                temperature(x, z, phase.waterline, day) - freezingPoint;
             const double hours =
                 24. * (prior && prior->fractured
                            ? std::clamp(day - prior->appliedDay, 0., dtDays)
                            : dtDays);
             const double rate = temp < 0
                                     ? FreezeMetresPerHourPerC * -temp * hours *
-                                          (flowing ? FlowFreezeFactor : 1.)
+                                          (phase.reach ? FlowFreezeFactor : 1.)
                                     : -ThawMetresPerHourPerC * temp * hours;
-            int64_t progress = prior ? prior->progress : 0;
-            if (const auto pending = pendingProgress.find(key);
-                pending != pendingProgress.end())
-                progress = pending->second;
-            progress += int64_t(std::llround(rate * double(ProgressPerMetre)));
+            phase.progress = (prior ? prior->progress : 0) +
+                             int64_t(std::llround(std::clamp(rate, -2., 2.) *
+                                                  ProgressPerMetre));
 
-            bool stageChanged = false;
-            uint8_t stage = prior ? prior->stage : 0;
-            bool through = prior ? prior->through : false;
-            double thickness = prior ? prior->thickness : 0.;
-            double waterline = prior ? prior->waterline : surface;
-            bool stranded = prior ? prior->stranded : false;
-            if (!prior) waterline = surface;
-            // Floating ice follows a rising mean stage; a falling stage can
-            // leave it stranded on the shore once the liquid leaves its
-            // underside.
-            waterline = std::max(waterline, surface);
-            if (surface + .005 < waterline - thickness) stranded = true;
-            if (surface >= waterline - .005) stranded = false;
-            // A shallower basin freezes through before a deeper one reaches
-            // its first 5 cm lid.
-            if (through) thickness = std::min(thickness, depth);
-            thickness = std::max(0., thickness);
-            // Once the column is at its depth or the 1 m stage, further cold
-            // cannot add another layer. Keeping an unbounded positive budget
-            // would make a later thaw take as long as the whole cold spell.
             const double maxThickness =
                 std::min<double>(depth, StageThickness.back());
-            if (thickness >= maxThickness - 1e-5 && progress > 0) progress = 0;
-            // Generator-38 swamp/marsh water is plain tile water. Give a
-            // freezing column a local credit before subtracting ice from it;
-            // a warm sweep must not convert whole puddles just to visit them.
-            if (progress > 0 && temp < 0 && wet && !sample->water.body &&
-                !sample->water.reach && !sample->water.edited)
-                terrain.adoptWater(x, cellY, z);
-            if (progress > 0 && temp < 0) {
-                for (int step = 0; step < 8; ++step) {
-                    double target = 0.;
-                    unsigned next = 6;
-                    if (!through || thickness < depth - 1e-4) {
-                        next = stage < 6 ? stage + 1 : 6;
-                        target = std::min<double>(StageThickness[next], depth);
-                    }
-                    if (target <= thickness + 1e-5) break;
-                    const auto needed = int64_t(std::llround(
-                        (target - thickness) * double(ProgressPerMetre)));
-                    if (progress < needed) break;
-                    const auto amount = waterUnitsForMetres(target - thickness);
-                    if (amount <= 0) break;
-                    SurfaceIceInput input;
-                    input.body =
-                        wet ? (sample->water.reach ? 0 : sample->water.body)
-                            : prior->body;
-                    input.reach = wet ? sample->water.reach : prior->reach;
-                    input.cellY = int16_t(cellY);
-                    input.waterline = float(waterline);
-                    input.thickness = float(target);
-                    input.stage = target >= depth - 1e-4
-                                      ? ThroughStage
-                                      : uint8_t(std::min<unsigned>(next, 6));
-                    input.progress = progress - needed;
-                    input.through = target >= depth - 1e-4;
-                    input.stranded = stranded;
-                    const auto accepted =
-                        water.freezeSurface({x, z}, amount, input, day);
-                    if (accepted <= 0) break;
-                    const double gained =
-                        double(accepted) /
-                        (IceSpecificGravity * WaterUnitsPerBlock);
-                    thickness = std::min(target, thickness + gained);
-                    stage = input.stage;
-                    through = input.through;
-                    progress = input.progress;
-                    stats.frozen =
-                        std::max<WaterVolume>(0, stats.frozen + accepted);
-                    stageChanged = true;
-                    stats.changedColumns.push_back(key);
-                    ++stats.changed;
-                    if (accepted < amount) break;
+            WaterVolume remaining = frozen ? prior->frozen : 0;
+            for (size_t step = 0; step < StageThickness.size(); ++step) {
+                const bool growing = phase.progress > 0 && temp < 0 &&
+                                     sameSource && !phase.stranded;
+                const bool melting =
+                    phase.progress < 0 && temp > 0 && remaining;
+                if (!growing && !melting) break;
+                auto next = phase;
+                double target = 0.;
+                if (growing) {
+                    next.stage = std::min<uint8_t>(phase.stage + 1, 6);
+                    target =
+                        std::min<double>(StageThickness[next.stage], depth);
+                    next.through = target >= depth - 1e-4;
+                    if (next.through) next.stage = ThroughStage;
+                    if (target <= phase.thickness + 1e-5) break;
+                } else {
+                    next.stage =
+                        phase.through || phase.stage <= 1 ? 0 : phase.stage - 1;
+                    target = stageThickness(next.stage);
+                    next.through = false;
+                    if (target >= phase.thickness) break;
                 }
-            } else if (progress < 0 && temp > 0) {
-                for (int step = 0; step < 8; ++step) {
-                    double target = 0.;
-                    if (through) {
-                        target = 0.;
-                    } else if (stage > 0) {
-                        target = stage > 1 ? StageThickness[stage - 1] : 0.;
+                const auto needed = int64_t(std::llround(
+                    (target - phase.thickness) * ProgressPerMetre));
+                if (std::abs(phase.progress) < std::abs(needed)) break;
+                next.thickness = float(target);
+                next.progress -= needed;
+                const auto amount =
+                    melting && target == 0.
+                        ? remaining
+                        : std::abs(waterUnitsForMetres(target) -
+                                   waterUnitsForMetres(phase.thickness));
+                if (amount <= 0) break;
+
+                WaterVolume moved = 0;
+                if (growing) {
+                    if (!phase.body && !phase.reach && !sample->water.edited)
+                        terrain.adoptWater(x, phase.cellY, z);
+                    moved = water.freezeSurface(key, amount, next, day);
+                    stats.frozen += moved;
+                    remaining += moved;
+                } else {
+                    std::optional<int> capacity;
+                    if (!phase.body && !phase.reach) {
+                        capacity =
+                            thawCapacity(water, terrain, {x, phase.cellY, z});
+                        if (!capacity) break;
                     }
-                    if (thickness <= target + 1e-5) break;
-                    const auto needed = int64_t(std::llround(
-                        (thickness - target) * double(ProgressPerMetre)));
-                    if (-progress < needed) break;
-                    const auto amount = waterUnitsForMetres(thickness - target);
-                    if (amount <= 0) break;
-                    SurfaceIceInput input;
-                    input.body =
-                        wet ? (sample->water.reach ? 0 : sample->water.body)
-                            : prior->body;
-                    input.reach = wet ? sample->water.reach : prior->reach;
-                    input.cellY = int16_t(cellY);
-                    input.waterline = float(waterline);
-                    input.thickness = float(target);
-                    input.stage = target <= 1e-5
-                                      ? 0
-                                      : uint8_t(std::max<int>(stage - 1, 1));
-                    input.progress = progress + needed;
-                    input.through = false;
-                    input.stranded = stranded;
-                    const auto thawed =
-                        water.thawSurface({x, z}, amount, input, day);
-                    if (thawed <= 0) break;
-                    const double lost = double(thawed) / (IceSpecificGravity *
-                                                          WaterUnitsPerBlock);
-                    thickness = std::max(target, thickness - lost);
-                    stage = input.stage;
-                    through = false;
-                    progress = input.progress;
-                    stats.thawed =
-                        std::max<WaterVolume>(0, stats.thawed + thawed);
-                    stageChanged = true;
-                    stats.changedColumns.push_back(key);
-                    ++stats.changed;
-                    if (thawed < amount) break;
+                    moved = water.thawSurface(key, amount, next, day, capacity);
+                    stats.thawed += moved;
+                    remaining -= moved;
                 }
+                if (moved <= 0) break;
+                if (moved < amount) {
+                    const double fraction = double(moved) / double(amount);
+                    phase.thickness = float(
+                        std::lerp(double(phase.thickness), target, fraction));
+                    phase.progress -= int64_t(std::llround(needed * fraction));
+                    break;
+                }
+                phase = next;
             }
-            if (!prior && progress < 0) progress = 0;
-            if (thickness <= 1e-5 && progress < 0) progress = 0;
-            if (progress == 0 && thickness <= 1e-5 && !prior) {
-                pendingProgress.erase(key);
-                continue;
+            if ((phase.progress > 0 &&
+                 (!sameSource || phase.stranded ||
+                  phase.thickness >= maxThickness - 1e-5)) ||
+                (phase.progress < 0 && !remaining))
+                phase.progress = 0;
+            phase.progress =
+                std::clamp(phase.progress, -ProgressPerMetre, ProgressPerMetre);
+            const auto latest = water.snapshot();
+            const auto* applied = latest->surfaceIceAt(x, z);
+            if ((!applied && phase.progress != 0) ||
+                (applied && (applied->progress != phase.progress ||
+                             applied->thickness != phase.thickness ||
+                             applied->waterline != phase.waterline ||
+                             applied->stranded != phase.stranded)))
+                progressUpdates.emplace_back(key, phase);
+
+            if (remaining != (frozen ? prior->frozen : 0) ||
+                (remaining && (phase.waterline != prior->waterline ||
+                               phase.stranded != prior->stranded))) {
+                stats.changedColumns.push_back(key);
+                ++stats.changed;
             }
-            pendingProgress[key] = progress;
-            bool needWrite = !prior || stageChanged;
-            if (!needWrite && prior) {
-                needWrite = stage != prior->stage ||
-                            through != prior->through ||
-                            stranded != prior->stranded ||
-                            std::abs(thickness - prior->thickness) > 1e-5 ||
-                            std::abs(waterline - prior->waterline) > 1e-4 ||
-                            (thickness <= 1e-5 && progress == 0 &&
-                             (!prior->fractured || prior->progress != 0)) ||
-                            std::abs(progress - prior->progress) >=
-                                int64_t(ProgressPerMetre * .01);
-            }
-            if (!needWrite) continue;
-            SurfaceIceInput input;
-            input.body = wet ? (sample->water.reach ? 0 : sample->water.body)
-                             : prior->body;
-            input.reach = wet ? sample->water.reach : prior->reach;
-            input.cellY = int16_t(cellY);
-            input.waterline = float(waterline);
-            input.thickness = float(thickness);
-            input.stage = stage;
-            input.progress = progress;
-            input.through = through;
-            input.stranded = stranded;
-            if (water.setSurfaceIce(key, input, day)) ++stats.changed;
         }
     }
+    water.setSurfaceIce(progressUpdates, day);
     return stats;
 }
 
@@ -406,43 +372,36 @@ bool Simulation::breakPatch(Reservoirs& water, const Terrain& terrain,
     if (!terrain.inBounds(key.x, key.z)) return false;
     const auto current = water.snapshot();
     const auto* state = current->surfaceIceAt(key.x, key.z);
-    int capacity = 0;
-    if (state && state->frozen > 0 && !state->body && !state->reach) {
-        // Use the capacity after removing the lid. The live fluid profile
-        // still contains the ice until the transaction has committed.
-        const auto geometry = terrain.cell({key.x, state->cellY, key.z});
-        if (!geometry) return false;
-        if (geometry->empty())
-            capacity = WaterUnitsPerBlock;
-        else if (water.partialCellWater())
-            capacity = fluid::Profile::make(*geometry).unitsAt(1.f);
-    }
-    if (!water.breakSurface(key, contact.y, capacity, day)) return false;
-    resetProgress(key);
-    return true;
+    if (!state || state->frozen <= 0 ||
+        contact.y <
+            int(std::floor(state->waterline - state->thickness + 1e-5)) ||
+        contact.y > int(std::floor(state->waterline - 1e-5)))
+        return false;
+    const auto capacity =
+        state->body || state->reach
+            ? std::optional<int>{0}
+            : thawCapacity(water, terrain, {key.x, state->cellY, key.z});
+    return capacity && water.breakSurface(key, contact.y, *capacity, day);
 }
 
 void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                        uint8_t iceBlock,
-                       const std::set<std::pair<unsigned, unsigned>>* changed,
-                       const std::function<float(int, int)>* regionalTarget) {
+                       const std::set<std::pair<unsigned, unsigned>>* changed) {
     const auto current = water.snapshot();
     std::unordered_map<ChunkCoord, ChunkEnvironment> cells;
     const auto project =
         [&](const SurfaceKey& key, const SurfaceIceState& state,
-            std::unordered_map<ChunkCoord, ChunkEnvironment>& out,
-            bool regional = false) {
-            if (cutColumns_.contains({key.x, key.z})) return;
+            std::unordered_map<ChunkCoord, ChunkEnvironment>& out) {
             if (state.frozen <= 0 || state.thickness <= 0 || frozenFilm(state))
                 return;
             const double top = state.waterline;
             const double bottom = std::max(0., top - state.thickness);
             lids_[{key.x, key.z}] = {int32_t(std::llround(top * 1'000'000.0)),
-                                     state.thickness, state.through, regional};
+                                     state.thickness,
+                                     state.through && !state.stranded};
             if (!iceBlock) return;
             // Only loaded columns need near geometry. The distant top above is
             // kept so an unloaded frozen shore still reaches the height field.
-            if (!regional && !terrain.column(key.x, key.z)) return;
             const int first = std::max(0, int(std::floor(bottom + 1e-5)));
             const int last =
                 std::min(terrain.maxY() - 1, int(std::floor(top - 1e-5)));
@@ -516,41 +475,6 @@ void IceCover::rebuild(Reservoirs& water, const Terrain& terrain,
                     project(it->first, it->second, cells);
             }
         }
-        // Seasonal ice is derived from the target without ledger entries.
-        if (regionalTarget)
-            for (const auto& column : *changed) {
-                const int x0 = int(column.first) * Chunk::SIZE_X;
-                const int z0 = int(column.second) * Chunk::SIZE_Z;
-                const int x1 = x0 + Chunk::SIZE_X - 1;
-                const int z1 = z0 + Chunk::SIZE_Z - 1;
-                if (std::max({(*regionalTarget)(x0, z0),
-                              (*regionalTarget)(x1, z0),
-                              (*regionalTarget)(x0, z1),
-                              (*regionalTarget)(x1, z1)}) < .01f)
-                    continue;
-                for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z)
-                    for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
-                        if (const auto* state = current->surfaceIceAt(x, z);
-                            state && (state->frozen > 0 || state->fractured))
-                            continue;
-                        const auto sample = terrain.column(x, z);
-                        if (!sample) continue;
-                        const float target = regionalThickness(
-                            sample->water, (*regionalTarget)(x, z));
-                        if (target <= 0) continue;
-                        const double waterline = sample->water.height();
-                        const double depth =
-                            std::max(0.0, waterline - (sample->ground + 1));
-                        if (depth <= 1e-6) continue;
-                        SurfaceIceState state;
-                        state.frozen = 1;
-                        state.waterline = float(waterline);
-                        state.thickness =
-                            float(std::min<double>(depth, target));
-                        state.through = depth <= target;
-                        project({x, z}, state, cells, true);
-                    }
-            }
         std::erase_if(cells,
                       [](const auto& item) { return item.second.empty(); });
         changed_.clear();
@@ -623,11 +547,6 @@ std::optional<TilePos> IceCover::contactAt(int x, int z, Vec2 local,
     return std::nullopt;
 }
 
-void IceCover::cutColumn(int x, int z) {
-    cutColumns_.insert({x, z});
-    lids_.erase({x, z});
-}
-
 void IceCover::clear() {
     changed_.clear();
     for (const auto& [coord, chunk] : *environment_) {
@@ -636,7 +555,6 @@ void IceCover::clear() {
     }
     environment_ = std::make_shared<const EnvironmentMap>();
     lids_.clear();
-    cutColumns_.clear();
     ++revision_;
 }
 
@@ -646,9 +564,21 @@ void IceCover::fillTops(unsigned chunkX, unsigned chunkZ,
     const int z0 = int(chunkZ) * Chunk::SIZE_Z;
     for (int x = x0; x < x0 + Chunk::SIZE_X; ++x)
         for (int z = z0; z < z0 + Chunk::SIZE_Z; ++z) {
-            if (const auto* lid = lidAt(x, z); lid && !lid->regional)
+            if (const auto* lid = lidAt(x, z))
                 out.insert_or_assign(std::pair{x, z}, lid->top);
         }
+}
+
+bool IceCover::hasLidsIn(std::pair<unsigned, unsigned> column) const {
+    const int x0 = int(column.first) * Chunk::SIZE_X;
+    const int z0 = int(column.second) * Chunk::SIZE_Z;
+    for (int x = x0; x < x0 + Chunk::SIZE_X; ++x) {
+        const auto it = lids_.lower_bound({x, z0});
+        if (it != lids_.end() && it->first.first == x &&
+            it->first.second < z0 + Chunk::SIZE_Z)
+            return true;
+    }
+    return false;
 }
 
 size_t IceCover::cellCount() const {

@@ -102,6 +102,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
             const int i = ColumnEdit::index(lx, lz);
             const auto& baseline = inputs->columns[i];
             const int surface = baseline.surface_y;
+            const auto mobile = baseline.mobileWater();
             lowestSurface = std::min(lowestSurface, surface);
             int ground = -1, water = -1, reservoirTop = -1;
             bool projected = false;
@@ -135,7 +136,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                              oldWater == ColumnEdit::GeneratedWater)) {
                             projected = true;
                             const int ceiling =
-                                oldCap ? oldCap : baseline.water.surfaceY;
+                                oldCap ? oldCap : mobile.surfaceY;
                             reservoirTop = std::min(y + 1, ceiling);
                         }
                     } else {
@@ -160,14 +161,12 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                     shape = root ? root->shape : chunk->shapeAt(cell);
                     break;
                 }
-                const bool inReservoir =
-                    chunk->projectsWater &&
-                    (baseline.water.body || baseline.water.reach) &&
-                    baseline.water.fills(y, surface);
+                const bool inReservoir = chunk->projectsWater &&
+                                         (mobile.body || mobile.reach) &&
+                                         mobile.fills(y, surface);
                 projected |= inReservoir;
                 if (reservoirTop < 0 && inReservoir && !tile.isSolid() &&
-                    (baseline.water.reach ||
-                     baseline.water.body > GeneratedHydrology::Sea ||
+                    (mobile.reach || mobile.body > GeneratedHydrology::Sea ||
                      !chunk->rootEdited(cell)) &&
                     (!tile.isLiquid() ||
                      tile.waterOrigin == WaterOrigin::Reservoir))
@@ -182,7 +181,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
             generated &= ground == surface && shape == baseline.groundShape &&
                          block == chunks.generatedTerrainBlock(cx, cz, baseline,
                                                                surface);
-            const int generatedWater = baseline.water.surfaceY;
+            const int generatedWater = mobile.surfaceY;
             if (projected) {
                 const bool unchanged =
                     reservoirTop == generatedWater && water < 0;
@@ -192,7 +191,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                     next->reservoirCeiling[i] = int16_t(reservoirTop);
                 generated &= unchanged;
             } else {
-                next->waterY[i] = chunks.reservoirs() && !baseline.water.body &&
+                next->waterY[i] = chunks.reservoirs() && !mobile.body &&
                                           water == generatedWater
                                       ? ColumnEdit::GeneratedWater
                                       : int16_t(water);

@@ -271,6 +271,12 @@ covered water tops and suppress the animated river surface. Distant terrain
 reads the same ledger through `SurfaceSnapshot::ice`, uses the ice block
 material and hides water under the lid. Surface ice is never written into
 ordinary chunk saves or solid edits.
+Gameplay advances at most 128 nearby footprints in each thermal slice and
+publishes the changed lid geometry together. An unloaded lid keeps its saved
+mass and distant surface. Generated bed-fast water columns provide ordinary
+solid terrain and no mobile baseline. Their excavations stay in the terrain
+edit path, and a new wet surface can form if an actual mobile source reaches
+the excavation.
 
 `Reservoirs::applyInput` is the dated weather boundary: a `WaterInput` names a
 local cell, body or reach and is ignored when its key repeats for that

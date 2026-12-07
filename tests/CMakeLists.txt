@@ -266,7 +266,7 @@ set(world_cases
     surface_ice_projects_a_fractional_lid_and_distant_top
     surface_ice_fractional_lid_supports_weather_snow
     surface_ice_regional_features_supply_deep_and_sea_ice
-    surface_ice_feature_cover_projects_without_a_ledger_record
+    surface_ice_drained_lid_thaws_once_after_reload
     surface_ice_seasonal_cover_uses_water_source
     surface_ice_fractures_do_not_freeze_runoff_films
     surface_ice_loads_under_one_metre
@@ -1084,6 +1084,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_editor_dam_across_diagonal_reach
              hydrology_dam_transit_balances_with_a_tributary
              hydrology_headwater_dam_responds_to_crest_and_floor_edits
+             hydrology_bed_fast_seam_edit_stays_dry_on_reload
              hydrology_editor_reopens_saved_cut
              hydrology_time_speed_consumes_the_same_water_steps
              hydrology_water_time_budget_and_coarse_fast_forward

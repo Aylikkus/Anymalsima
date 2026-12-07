@@ -2824,3 +2824,15 @@ top at 441.53 m above a 4 mm ice lid. The fixed replay left a snow top at
 
 The maintainer accepted the snow refill and runoff ice fixes and approved
 closing Step 21. Playcheck J is signed off.
+
+
+### Seasonal ice and the liquid revision
+
+[Liquid revision step 5](liquid-revision.md#5-make-frozen-terrain-quiet-and-seasonal-ice-local)
+replaces the historical regional seasonal projection with local ledger
+updates at all clock speeds. A cold region can still preview ice, while
+gameplay displays each seasonal lid after a water debit. The ledger saves
+sub-stage progress and stranded lids, and streaming rebuilds geometry only
+where the ledger already contains ice. Permanent Ice Grave ice uses
+generated solids and saved block edits. The current [Ice Grave route](liquid-baseline.md#routes-and-edits)
+covers the polar crossing and trench.

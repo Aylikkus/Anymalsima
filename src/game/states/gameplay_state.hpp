@@ -194,7 +194,6 @@ class GameplayState : public IGameState {
     std::unique_ptr<surface_ice::Simulation> iceSimulation;
     std::unique_ptr<surface_ice::IceCover> iceCover;
     std::unique_ptr<surface_ice::Regional> iceRegional;
-    uint64_t iceRegionalRevision = UINT64_MAX;
     uint8_t iceId = 0;
     double seasonUpdateSeconds = 5;
     std::optional<IceStrength> iceStrength;
@@ -208,7 +207,6 @@ class GameplayState : public IGameState {
     };
     std::optional<IceSweep> iceSweep;
     std::set<snow::ChunkColumn> iceDirtyColumns;
-    bool iceSurfaceAll = false;
     std::optional<TilePos> iceFixtureSite;
     bool iceFixtureFillPending = false;
     bool iceFixtureCold = false;
@@ -218,7 +216,6 @@ class GameplayState : public IGameState {
     void visitIceSite();
     void aimAtIcePatch(int dx, int dz);
     bool iceFixtureColumn(int x, int z) const;
-    float regionalIceTarget(int x, int z) const;
     bool breakIcePatch(TilePos pos);
     void rebuildIceCover(const snow::ChunkColumns& columns);
     void checkIceLoad();

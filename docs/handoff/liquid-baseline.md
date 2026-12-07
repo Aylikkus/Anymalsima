@@ -64,8 +64,8 @@ window. Groups include nested zones, so use the parent for the overall total.
 | Work | Tracy zones and counters |
 | --- | --- |
 | Topology and input | `Chunks/Water topology`, `Chunks/Water shore intake scan`, `Chunks/Water channel survey`, `Water/Pending shore checks`, `Water/Tracked edits` |
-| Flow and reconciliation | `Gameplay/Water flow`, `Chunks/Water budget`, `Chunks/Water local flow`, `Chunks/Water reconcile`, `Chunks/Water chunk reconciliation`, `Water/Active cells`, `Water/Clock backlog (s)` |
-| Ice and snow | `Gameplay/Ice update`, `Gameplay/Ice projection`, `Ice/Pending projection columns`, `Gameplay/Snow advance and projection` |
+| Flow and reconciliation | `Gameplay/Water flow`, `Chunks/Water budget`, `Chunks/Water local flow`, `Chunks/Water reconcile`, `Chunks/Water chunk reconciliation`, `Water/Active cells`, `Water/Flow cell visits`, `Water/Clock backlog (s)` |
+| Ice and snow | `Gameplay/Ice update`, `Gameplay/Ice projection`, `Ice/Publish cover`, `Ice/Pending projection columns`, `Ice/Phase visits`, `Gameplay/Snow advance and projection` |
 | Mesh and light | `Water/Remesh requests per publication`, `Water/Light updates per publication`, `Chunks/Mesh queue`, `Chunks/Ready meshes`, `Gameplay/Lighting update`, `Sunlight/Pending columns`, `Sunlight/Pending chunks`, `Block light/Pending chunks` |
 | Workers and uploads | `Worker/Chunk mesh`, `Worker/Chunk generation`, `Worker/Terrain LOD patch`, `Worker/Sunlight column sweep`, `Worker/Sunlight spread`, `Worker/Block light flood`, `Gameplay/Uploads`, `LOD/Upload patches` |
 
@@ -80,6 +80,13 @@ longer scans its shoreline, so later captures have no
 `Chunks/Water shore intake scan` or `Water/Pending shore checks`; recorded
 player edits re-arm a cut when their surface loads. Treat the rows above as
 historical for marsh captures from before that change.
+
+For step 5, sum `Ice/Phase visits` and `Water/Flow cell visits` over
+each crossing direction, including the untouched core and the dry cut.
+Keep snow, chunk mesh and lighting timings separate. The headless seam
+regression observes zero phase visits, local flow visits and pending
+surveys on its frozen route before excavation, after excavation and
+after slab reload.
 
 ## Historical marsh measurements
 

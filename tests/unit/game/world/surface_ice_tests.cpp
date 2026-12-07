@@ -5,11 +5,12 @@
 
 #include "items/ice_strength.hpp"
 #include "test.hpp"
-#include "world/hydrology/generated_hydrology.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/grounded_probe.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/reservoirs.hpp"
-#include "world/weather/snow_settlement.hpp"
 #include "world/hydrology/surface_ice.hpp"
+#include "world/weather/snow_settlement.hpp"
 #include "world/world.hpp"
 #include "world_fixture.hpp"
 
@@ -103,7 +104,7 @@ TEST(surface_ice_sliced_sweep_matches_full_update) {
     for (size_t start = 0; start < 25; start += 7)
         visited += slicedSweep
                        .update(sliced, terrain, temperature, 10., .25, 1, 1, 2,
-                               7, {}, start)
+                               7, start)
                        .visited;
     EQUAL(visited, expected.visited, "each valid edge footprint is visited");
     CHECK(full.frozenTotal() > 0);
@@ -301,9 +302,12 @@ TEST(surface_ice_fractional_lid_supports_weather_snow) {
         int maxY() const override { return 420; }
     } bank;
     Reservoirs water(nullptr);
-    const std::set<std::pair<unsigned, unsigned>> changed{{0, 0}};
-    const std::function<float(int, int)> cold = [](int, int) { return .1f; };
-    snowy.ice.rebuild(water, bank, 7, &changed, &cold);
+    water.define(42, StorageCurve::constantArea(1, 399, 401));
+    surface_ice::Simulation simulation;
+    simulation.update(
+        water, bank, [](int, int, double, double) { return -10.f; }, 10., .25,
+        4, 4, 0);
+    snowy.ice.rebuild(water, bank, 7);
 
     snow::SnowSettlement settlement(snowy);
     CHECK(settlement.snowfall(4, 4, 419, 20'000) ==
@@ -336,46 +340,55 @@ TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
     CHECK(regional.targetAt(64, 300) < .75f);
 }
 
-TEST(surface_ice_feature_cover_projects_without_a_ledger_record) {
+TEST(surface_ice_drained_lid_thaws_once_after_reload) {
+    constexpr uint32_t body = 42;
     Reservoirs water(nullptr);
+    water.define(body, StorageCurve::constantArea(2, 399, 410));
+    const auto initial = water.volume(body);
     FakeTerrain terrain;
-    // A published standing-water surface, with local volume for the
-    // fracture/refreeze part of the fixture.
-    terrain.columns[{1, 1}] = {399, WaterSurface{401}};
-    water.creditLocal({1, 400, 1}, 255, ReservoirExchange::Input);
-    surface_ice::IceCover cover;
-    const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
-    const std::function<float(int, int)> target = [](int, int) { return .1f; };
-    cover.rebuild(water, terrain, 7, &dirty, &target);
-    CHECK(!cover.environment()->empty());
-    CHECK(cover.lidAt(1, 1));
-    CHECK(!water.snapshot()->surfaceIceAt(1, 1));
-
+    terrain.columns[{1, 1}] = {399, surface(body, 410)};
+    terrain.columns[{2, 1}] = {399, surface(body, 410)};
     surface_ice::Simulation simulation;
-    CHECK(simulation.breakPatch(water, terrain, {1, 400, 1}, 10.));
-    CHECK(!simulation.breakPatch(water, terrain, {1, 400, 1}, 10.));
-    EQUAL(water.liquidTotal(), 255, "a derived lid has no frozen debit");
+    const auto cold = [](int, int, double, double) { return -10.f; };
+    int publications = 0;
+    auto connection =
+        water.changed.connect([&](const ReservoirChange&) { ++publications; });
+    water.batchSurfaceIce([&] {
+        const auto frozen =
+            simulation.update(water, terrain, cold, 10., .25, 1, 1, 1);
+        EQUAL(frozen.changed, size_t(2), "two patches grew");
+    });
+    EQUAL(publications, 1, "one notification for two patches");
+
+    CHECK(simulation.breakPatch(water, terrain, {1, 409, 1}, 10.1));
+    CHECK(!simulation.breakPatch(water, terrain, {1, 409, 1}, 10.1));
+    const auto remaining = water.frozenTotal();
+    CHECK(remaining > 0);
+    const auto drained =
+        -water.transfer(body, -initial / 2, ReservoirExchange::Disposal);
+    CHECK(drained > 0);
+    terrain.columns[{1, 1}].water = {};
+    terrain.columns[{2, 1}].water = {};
+    const auto drainedUpdate =
+        simulation.update(water, terrain, cold, 10.2, .1, 1, 1, 1);
+    EQUAL(drainedUpdate.frozen, 0, "unsupported ice does not grow");
+    EQUAL(drainedUpdate.changed, size_t(1), "only the intact lid is stranded");
+    CHECK(water.surfaceIceAt(2, 1)->stranded);
+    surface_ice::IceCover cover;
+    cover.rebuild(water, terrain, 1);
+    CHECK(cover.lidAt(2, 1) && !cover.lidAt(2, 1)->bedSupported);
+    CHECK(!cover.lidAt(1, 1));
 
     Reservoirs loaded(nullptr);
+    loaded.define(body, StorageCurve::constantArea(2, 399, 410));
     loaded.restore(water.encode());
-    cover.rebuild(loaded, terrain, 7, &dirty, &target);
-    CHECK(!cover.cellAt({1, 400, 1}));
-    CHECK(loaded.surfaceIceAt(1, 1)->fractured);
-    EQUAL(loaded.surfaceIceAt(1, 1)->progress, 0, "the hole starts from zero");
-    const auto cold = [](int, int, double, double) { return -10.f; };
-    const auto managed = [](int, int, WaterSurface) { return true; };
-    simulation.update(loaded, terrain, cold, 10.05, .5, 1, 1, 0, 1, managed);
-    EQUAL(loaded.surfaceIceAt(1, 1)->frozen, 0,
-          "elapsed time before the break supplies no growth");
-    cover.rebuild(loaded, terrain, 7, &dirty, &target);
-    CHECK(!cover.lidAt(1, 1));
-    simulation.update(loaded, terrain, cold, 10.15, .1, 1, 1, 0, 1, managed);
-    cover.rebuild(loaded, terrain, 7, &dirty, &target);
-    CHECK(cover.lidAt(1, 1));
-    EQUAL(cover.lidAt(1, 1)->thickness, .05f,
-          "local freezing restores the first stage");
-    EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 255,
-          "refreeze debits the real liquid exactly once");
+    CHECK(loaded.surfaceIceAt(2, 1)->stranded);
+    freezeStep(loaded, simulation, terrain, 2., 10.f, 12.);
+    EQUAL(loaded.frozenTotal(), 0, "stranded lid thawed");
+    EQUAL(loaded.volume(body), initial - drained,
+          "break, drain and thaw balance exactly");
+    freezeStep(loaded, simulation, terrain, 1., 10.f, 13.);
+    EQUAL(loaded.volume(body), initial - drained, "thaw is not repeated");
 }
 
 TEST(surface_ice_seasonal_cover_uses_water_source) {
@@ -390,9 +403,7 @@ TEST(surface_ice_seasonal_cover_uses_water_source) {
     terrain.columns[{1, 1}] = {399, surface(0, 401, 1), true};
     water.creditLocal({1, 400, 1}, 1, ReservoirExchange::Input);
     surface_ice::IceCover cover;
-    const snow::ChunkColumns dirty{{0, 0}};
-    const std::function<float(int, int)> target = [](int, int) { return .5f; };
-    cover.rebuild(water, terrain, 7, &dirty, &target);
+    cover.rebuild(water, terrain, 7);
     CHECK(!cover.lidAt(1, 1));
     surface_ice::Simulation simulation;
     freezeStep(water, simulation, terrain, 1, -20);
@@ -483,7 +494,21 @@ TEST(surface_ice_break_restores_only_the_contacted_patch) {
     const auto intact = cover.cellAt(neighbour);
     CHECK(intact);
     water.setProfileQuery([](TilePos) { return fluid::Profile::closed(); });
-    CHECK(simulation.breakPatch(water, terrain, *contact, 10.));
+    WorldEditor editor(fixture.chunks, nullptr,
+                       fixture.assets.getStorage<Block>());
+    const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
+    editor.setEnvironmentRemoval([&](TilePos p, auto) {
+        if (!simulation.breakPatch(water, terrain, p, 10.)) return false;
+        cover.rebuild(water, terrain, 1, &dirty);
+        fixture.chunks.setEnvironment(cover.environment());
+        return true;
+    });
+    const auto solid = fixture.chunks.solidCellAt(*contact);
+    CHECK(solid && solid->cell.environment);
+    const auto pieces = solid->cell.environment->convexSolids();
+    CHECK(!pieces.empty());
+    CHECK(editor.removePiece(*contact, solid->revision, pieces.front().id) ==
+          CellPieceEdit::Applied);
     CHECK(!simulation.breakPatch(water, terrain, edge, 10.));
     EQUAL(water.thawSurface({edge.x, edge.z}, volume, {}, 10.), 0,
           "thaw cannot credit ice that has already broken");
@@ -493,8 +518,6 @@ TEST(surface_ice_break_restores_only_the_contacted_patch) {
           "adjacent water unchanged");
     EQUAL(state->surfaceIceAt(edge.x, edge.z)->progress, 0, "reset growth");
     EQUAL(water.liquidTotal() + water.frozenTotal(), 510, "closed balance");
-    const std::set<std::pair<unsigned, unsigned>> dirty{{0, 0}};
-    cover.rebuild(water, terrain, 1, &dirty);
     CHECK(!cover.cellAt(edge));
     CHECK(!cover.contactAt(edge.x, edge.z, {.5f, .5f}, 9.f));
     CHECK(cover.cellAt(neighbour) == intact);

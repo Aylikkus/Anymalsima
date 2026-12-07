@@ -112,6 +112,27 @@ Keep seasonal lid thickness and mobile liquid distinct. Freezing reserves the co
 
 **Exit scene.** Break thin ice over a winter pond, drain beneath it, thaw it and check the water balance. Dig the same trench into bed-fast ice. It remains dry, including after reload. Cross the polar seam in both directions and compare collision, visible cover, queue activity and frame times with the baseline.
 
+**Implementation.** Bed-fast generated columns keep their solid ice and
+saved cuts out of standing-water projection and source discovery. A local
+transfer can still wet a trench if it reaches a mobile source. Ice Grave
+columns without mobile water or a seasonal lid skip phase work. Near collision
+and distant terrain use the saved cuts at both sides of the polar seam.
+
+Nearby seasonal ice advances in slices of up to 128 footprints within 24 m
+of the camera. The same ledger records reserve the mass, project the lid,
+and preserve sub-stage progress or a stranded edge across a reload. A lid
+at a receding shoreline stays at its original height until it breaks or
+thaws. Breaking or thawing returns the corresponding credit once. Ice from
+a standing body or local pool debits that store, while sea and flowing-reach
+conversions use their existing accounted boundary inputs. Each slice
+reconciles its water changes together and projects its changed ice columns
+before the flow update.
+
+The headless exit checks cover a saved trench across the wrapped seam and a
+winter pond through freezing, breaking, drainage and thaw. The visual
+crossing and before-and-after frame-time captures still need the reference
+machine. See the [baseline route and counters](liquid-baseline.md#reporting).
+
 ### 6. Add a finite volcanic release
 
 Connect generated crater fill to finite storage. Reuse openings, bounded fronts, pond storage and destination acceptance for lava. Give lava its own lower delivery rate and cooling behavior. Project the actual lava fill in the chunk mesh, including the receding crater shoreline. Tie damage to a newly inundated tile or an actor entering or remaining in hot lava. Resolve vegetation destruction once per affected plant or tree. Schedule cooling for unfed deposits and cancel or revise it if fresh lava arrives. Solidification consumes the corresponding lava and produces collision geometry, with bounded mesh and light updates. For first-release water contact, a proposed simple rule is to solidify the contacting lava at the interface and recheck the opening; assign an explicit amount of rock per amount consumed before implementation.

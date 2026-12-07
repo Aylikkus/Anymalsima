@@ -1771,6 +1771,11 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.rockAt(originX + x, originZ + z)};
             auto& column = out.columns[z * Chunk::SIZE_X + x];
             column.floor_y = floorY;
+            // In a bed-fast column, the saturated surface ramp is solid
+            // too, including shallows that only occupy the ramp cell.
+            if (grave == 1.f && surfaceWater.wet())
+                column.iceDepth = std::max<int16_t>(column.iceDepth, 1);
+            if (column.bedFast()) column.groundShape = {};
             column.roofUnderY =
                 center.roofUnder >= 0 ? int(std::floor(center.roofUnder)) : -1;
             if (column.overhang()) {

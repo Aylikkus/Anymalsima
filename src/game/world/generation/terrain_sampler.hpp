@@ -397,6 +397,13 @@ struct ColumnGenerationInput {
 
     // Water occupies the space above the floor, not above a projecting roof.
     int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }
+    bool bedFast() const {
+        return water.wet() && iceDepth > 0 &&
+               iceDepth >= water.topTile() - waterBedY();
+    }
+    WaterSurface mobileWater() const {
+        return bedFast() ? WaterSurface{} : water;
+    }
     bool overhang() const { return roofUnderY >= 0; }
     bool solidAt(int y) const {
         return y <= waterBedY() ||

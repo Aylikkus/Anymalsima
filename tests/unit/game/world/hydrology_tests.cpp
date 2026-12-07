@@ -18,6 +18,7 @@
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/hydrology/surface_ice.hpp"
 #include "world/lod/terrain_lod.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -116,9 +117,9 @@ int inlandBasins(const World& world) {
 
 class WaterEditFixture {
    public:
-    explicit WaterEditFixture(World& world)
+    explicit WaterEditFixture(World& world, bool withIce = false)
         : world(world),
-          chunks(generator, pool, nullptr, world, &assets),
+          chunks(generator, pool, nullptr, world, configureAssets(withIce)),
           editor(chunks, nullptr, assets.getStorage<Block>()) {}
 
     void load(TilePos p, ChunkBlob blob = {}) {
@@ -150,6 +151,16 @@ class WaterEditFixture {
     ThreadPool pool{2};
     ChunkManager chunks;
     WorldEditor editor;
+
+   private:
+    test::Assets* configureAssets(bool withIce) {
+        if (withIce) {
+            auto blocks = assets.getStorage<Block>().items;
+            blocks.at(1).name = "blocks.ice";
+            assets.setData(std::move(blocks));
+        }
+        return &assets;
+    }
 };
 
 bool near(float a, float b, float epsilon = .01f) {
@@ -730,10 +741,10 @@ TEST(hydrology_wrapped_river_profiles_and_meshes) {
     frozen->initialPacks = false;
     frozen->block = 3;
     frozen->iceBlock = 1;
-    frozen->iceTargetWidth = world.width;
-    frozen->iceTargetHeight = world.height;
-    frozen->iceTargets =
-        std::make_shared<const std::vector<float>>(world.regions.size(), .2f);
+    auto ice = std::make_shared<snow::PackTops>();
+    (*ice)[{fx, fz}] = std::lround(double(lid) * snow::UnitsPerCubicMetre);
+    frozen->ice[{unsigned(fx / Chunk::SIZE_X), unsigned(fz / Chunk::SIZE_Z)}] =
+        ice;
     sampler.setSnow(frozen);
     CHECK(!sampler.waterAt(fx, fz).wet());
     EQUAL(TerrainLod::meshHeight({fx, fz, 2}, sampler, fx, fz), lid,
@@ -3657,6 +3668,114 @@ TEST(hydrology_junction_backwater_tapers_into_deep_bed) {
     }
     EQUAL(previous, (Ground + 1) * 255,
           "the taper meets the bed across the seam");
+}
+
+TEST(hydrology_bed_fast_seam_edit_stays_dry_on_reload) {
+    World world;
+    world.width = world.height = 2;
+    world.generatorVersion = WorldMeta::IceGraveVersion;
+    world.genSettings = WorldGenSettings::fromSeed(77);
+    world.min_temp_c = -40;
+    world.regions.resize(4);
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        auto& region = world.regions[i];
+        region = test::regionAt(330);
+        region.coord = {unsigned(i % 2), unsigned(i / 2)};
+        region.land = LandType::DEEP_WATER;
+        region.addFeature(FeatureMask::ICE_GRAVE);
+    }
+    world.hydrology = GeneratedHydrology::build(world, {}, false);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    WaterEditFixture f(world, true);
+    TerrainEdits edits;
+    TerrainEditTracker tracker(f.chunks, edits);
+    tracker.watch(f.editor);
+    f.chunks.setWaterTerrainEdits(&edits);
+
+    struct IceTerrain final : surface_ice::Terrain {
+        explicit IceTerrain(ChunkManager& chunks) : chunks(chunks) {}
+        std::optional<surface_ice::Column> column(int x, int z) const override {
+            if (const auto water = chunks.projectedWaterAt(x, z))
+                return surface_ice::Column{water->first, water->second};
+            return std::nullopt;
+        }
+        std::optional<tile_geometry::CellGeometry> cell(
+            TilePos p) const override {
+            return chunks.rawCellGeometryAt(p);
+        }
+        int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
+        bool inBounds(int x, int z) const override { return x >= 0 && z >= 0; }
+        int maxY() const override { return WORLD_HEIGHT_Y; }
+        ChunkManager& chunks;
+    } iceTerrain(f.chunks);
+
+    constexpr int x = 32;
+    const int lastZ = world.wrap().depth - 1;
+    const auto [ground, generated] = world.hydrology->sampleColumn(x, 0);
+    CHECK(generated.body == GeneratedHydrology::Sea);
+    const int top = generated.topTile();
+    CHECK(top > ground + 3);
+    const TilePos north{x, top, 0}, south{x, top, lastZ};
+    f.load({x, 0, 0});
+    f.load({x, 0, lastZ});
+    f.load(north);
+    f.load(south);
+    EQUAL(f.tile(north).block_id, 2, "north waterline is generated ice");
+    EQUAL(f.tile(south).block_id, 2, "south waterline is generated ice");
+    EQUAL(f.chunks.tileAt(x, top, -1), &f.tile(south),
+          "collision voxels wrap north to south");
+    EQUAL(f.chunks.tileAt(x, top, lastZ + 1), &f.tile(north),
+          "collision voxels wrap south to north");
+
+    auto& water = *world.reservoirs;
+    surface_ice::Simulation simulation;
+    const auto warm = [](int, int, double, double) { return 20.f; };
+    const auto assertQuiet = [&](uint64_t step) {
+        f.chunks.advanceWater(step);
+        EQUAL(f.chunks.lastWaterWorkStats().flowCells, size_t(0),
+              "frozen core has no local flow");
+        EQUAL(f.chunks.lastWaterWorkStats().pendingSurveys, size_t(0),
+              "no cut is fed by the generated ice");
+        const auto stats = simulation.update(water, iceTerrain, warm,
+                                             double(step), 1., x, 0, 2);
+        EQUAL(stats.visited, size_t(0), "no seasonal water to advance");
+        CHECK(water.snapshot()->surfaceIce.empty());
+        CHECK(water.snapshot()->cells.empty());
+    };
+    assertQuiet(1);
+    for (int z : {-1, 0})
+        for (int y = top; y >= top - 2; --y) {
+            f.load({x, y, f.chunks.canonicalTileZ(z)});
+            CHECK(f.editor.removeBlock({x, y, z}) == EditStatus::Applied);
+        }
+    assertQuiet(2);
+    tracker.update();
+
+    for (const auto p : {north, south}) {
+        const ChunkCoord slab{unsigned(p.x / Chunk::SIZE_X),
+                              unsigned(p.y / Chunk::SIZE_Y),
+                              unsigned(p.z / Chunk::SIZE_Z)};
+        const auto blob = std::make_shared<const Bytes>(
+            chunk_codec::encode(*f.chunks.getChunk(slab)));
+        f.chunks.unregister(slab);
+        f.load(p, blob);
+        CHECK(f.tile(p).isAir());
+        CHECK(!f.chunks.projectedWaterAt(p.x, p.z)->second.wet());
+    }
+    assertQuiet(3);
+
+    auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+    snow->block = 3;
+    snow->iceBlock = 2;
+    snow->initialPacks = false;
+    SurfaceSampler lod(world, f.assets);
+    lod.setSnow(snow);
+    lod.setEdits(edits.snapshot());
+    for (int z : {-1, 0}) {
+        CHECK(!lod.waterAt(x, z).wet());
+        EQUAL(lod.exteriorHeight(x, z), float(top - 2),
+              "LOD shows the edited ice floor on both sides of the seam");
+    }
 }
 
 TEST(hydrology_editor_reopens_saved_cut) {

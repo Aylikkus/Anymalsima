@@ -583,18 +583,69 @@ void Reservoirs::publish(std::shared_ptr<ReservoirSnapshot> next,
         for (const auto p : change.locals) wake(p);
     }
     view.store(std::move(next));
-    if (!emitted.bodies.empty() || !emitted.reaches.empty() || emitted.local ||
-        !emitted.locals.empty() || !emitted.phaseOwners.empty()) {
-        if (!emitted.pools && !emitted.bodies.empty() &&
-            !poolFootprints.empty()) {
-            if (!publishedFootprints)
-                publishedFootprints = std::make_shared<
-                    const std::map<uint32_t, std::vector<Vec2i>>>(
-                    poolFootprints);
-            emitted.pools = publishedFootprints;
-        }
-        changed.emit(emitted);
+    if (surfaceIceBatch) {
+        auto& batch = *surfaceIceBatch;
+        batch.bodies.insert(batch.bodies.end(), emitted.bodies.begin(),
+                            emitted.bodies.end());
+        batch.reaches.insert(batch.reaches.end(), emitted.reaches.begin(),
+                             emitted.reaches.end());
+        if (emitted.local) batch.locals.push_back(*emitted.local);
+        batch.locals.insert(batch.locals.end(), emitted.locals.begin(),
+                            emitted.locals.end());
+        batch.phaseOwners.insert(batch.phaseOwners.end(),
+                                 emitted.phaseOwners.begin(),
+                                 emitted.phaseOwners.end());
+        batch.surfaceOwners.insert(batch.surfaceOwners.end(),
+                                   emitted.surfaceOwners.begin(),
+                                   emitted.surfaceOwners.end());
+        return;
     }
+    notifyChange(emitted);
+}
+
+void Reservoirs::notifyChange(const ReservoirChange& change) {
+    if (change.bodies.empty() && change.reaches.empty() && !change.local &&
+        change.locals.empty() && change.phaseOwners.empty())
+        return;
+    if (!change.pools && !change.bodies.empty() && !poolFootprints.empty()) {
+        if (!publishedFootprints)
+            publishedFootprints =
+                std::make_shared<const std::map<uint32_t, std::vector<Vec2i>>>(
+                    poolFootprints);
+        auto withPools = change;
+        withPools.pools = publishedFootprints;
+        changed.emit(withPools);
+    } else {
+        changed.emit(change);
+    }
+}
+
+void Reservoirs::batchSurfaceIce(const std::function<void()>& update) {
+    if (surfaceIceBatch) {
+        update();
+        return;
+    }
+    ReservoirChange batch;
+    surfaceIceBatch = &batch;
+    const auto finish = [&] {
+        surfaceIceBatch = nullptr;
+        const auto deduplicate = [](auto& values, auto less) {
+            std::sort(values.begin(), values.end(), less);
+            values.erase(std::unique(values.begin(), values.end()),
+                         values.end());
+        };
+        deduplicate(batch.bodies, std::less<>{});
+        deduplicate(batch.reaches, std::less<>{});
+        deduplicate(batch.locals, TilePosLess{});
+        notifyChange(batch);
+    };
+    try {
+        update();
+    } catch (...) {
+        finish();
+        throw;
+    }
+    finish();
 }
 
 WaterVolume Reservoirs::transfer(uint32_t body, WaterVolume amount,
@@ -1038,6 +1089,11 @@ WaterVolume Reservoirs::freezeSurface(const SurfaceKey& key, WaterVolume amount,
     if (amount <= 0 || key.x < 0 || key.z < 0) return 0;
     if (input.body && input.reach) return 0;
     const auto current = snapshot();
+    const auto* prior = current->surfaceIceAt(key.x, key.z);
+    if (prior && prior->frozen > 0 &&
+        (prior->body != input.body || prior->reach != input.reach ||
+         (!input.body && !input.reach && prior->cellY != input.cellY)))
+        return 0;
     WaterVolume accepted = 0;
     auto next = std::make_shared<ReservoirSnapshot>(*current);
     ReservoirChange change;
@@ -1078,9 +1134,14 @@ WaterVolume Reservoirs::freezeSurface(const SurfaceKey& key, WaterVolume amount,
     state.frozen = add(state.frozen, accepted);
     state.progress = input.progress;
     state.waterline = input.waterline;
-    state.thickness = input.thickness;
-    state.stage = input.stage;
-    state.through = input.through;
+    if (accepted == amount) {
+        state.thickness = input.thickness;
+        state.stage = input.stage;
+        state.through = input.through;
+    } else {
+        state.thickness = std::lerp(state.thickness, input.thickness,
+                                    float(accepted) / float(amount));
+    }
     state.stranded = input.stranded;
     if (day >= 0) state.appliedDay = day;
     change.surfaceOwners.push_back(key);
@@ -1090,13 +1151,15 @@ WaterVolume Reservoirs::freezeSurface(const SurfaceKey& key, WaterVolume amount,
 }
 
 WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
-                                    const SurfaceIceInput& input, double day) {
-    return thawSurface(key, amount, input, day, std::nullopt);
+                                    const SurfaceIceInput& input, double day,
+                                    std::optional<int> openCapacity) {
+    return thawSurface(key, amount, input, day, openCapacity, false);
 }
 
 WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
                                     const SurfaceIceInput& input, double day,
-                                    std::optional<int> openCapacity) {
+                                    std::optional<int> openCapacity,
+                                    bool fracture) {
     if (amount <= 0 || key.x < 0 || key.z < 0) return 0;
     const auto current = snapshot();
     const auto found = current->surfaceIce.find(key);
@@ -1106,10 +1169,9 @@ WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
     auto next = std::make_shared<ReservoirSnapshot>(*current);
     auto& state = next->surfaceIce[key];
     WaterVolume accepted = 0;
-    bool supplied = false;
     ReservoirChange change;
     if (state.body && state.body <= GeneratedHydrology::Sea) {
-        supplied = true;
+        accepted = available;
         totals[size_t(ReservoirExchange::Input)] =
             add(totals[size_t(ReservoirExchange::Input)], -available);
     } else if (state.body) {
@@ -1122,6 +1184,10 @@ WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
             stores[state.body] = before + accepted;
             updateLevel(*next, *shape, state.body, change);
         }
+        if (accepted < available)
+            pendingInflow[state.body] =
+                add(pendingInflow[state.body], available - accepted);
+        accepted = available;
     } else if (state.reach) {
         accepted = available;
         totals[size_t(ReservoirExchange::Input)] =
@@ -1142,24 +1208,26 @@ WaterVolume Reservoirs::thawSurface(const SurfaceKey& key, WaterVolume amount,
             change.locals.push_back(cell);
         }
     }
-    const auto overflow = available - accepted;
-    state.frozen -= available;
+    if (accepted <= 0) return 0;
+    state.frozen -= accepted;
     state.progress = input.progress;
-    state.thickness = input.thickness;
-    state.stage = input.stage;
-    state.through = input.through;
+    if (accepted == available) {
+        state.thickness = input.thickness;
+        state.stage = input.stage;
+        state.through = input.through;
+    } else {
+        state.thickness = std::lerp(state.thickness, input.thickness,
+                                    float(accepted) / float(available));
+    }
     state.stranded = input.stranded;
-    if (openCapacity) state.fractured = true;
+    if (fracture) state.fractured = true;
     if (day >= 0) state.appliedDay = day;
-    if (overflow > 0 && !supplied)
-        totals[size_t(ReservoirExchange::Disposal)] =
-            add(totals[size_t(ReservoirExchange::Disposal)], -overflow);
     if (state.frozen <= 0 && state.progress == 0 && !state.fractured)
         next->surfaceIce.erase(key);
     change.surfaceOwners.push_back(key);
     ++serial;
     publish(std::move(next), change);
-    return available;
+    return accepted;
 }
 
 bool Reservoirs::breakSurface(const SurfaceKey& key, int cellY,
@@ -1171,7 +1239,7 @@ bool Reservoirs::breakSurface(const SurfaceKey& key, int cellY,
     const auto current = snapshot();
     const auto* state = current->surfaceIceAt(key.x, key.z);
     if (state && state->frozen > 0)
-        return thawSurface(key, state->frozen, {}, day, openCapacity) > 0;
+        return thawSurface(key, state->frozen, {}, day, openCapacity, true) > 0;
     if (state && state->fractured) return false;
 
     // A seasonal projection has no frozen credit. Its liquid is already
@@ -1189,74 +1257,36 @@ bool Reservoirs::breakSurface(const SurfaceKey& key, int cellY,
     return true;
 }
 
-bool Reservoirs::setSurfaceIce(const SurfaceKey& key,
-                               const SurfaceIceInput& input, double day) {
-    if (key.x < 0 || key.z < 0 || (input.body && input.reach)) return false;
-    const auto current = snapshot();
-    const auto found = current->surfaceIce.find(key);
-    if (found == current->surfaceIce.end()) {
-        if (input.progress == 0) return false;
-    } else {
-        const auto& state = found->second;
-        const bool unchanged =
-            state.body == input.body && state.reach == input.reach &&
-            state.cellY == input.cellY && state.progress == input.progress &&
-            state.waterline == input.waterline &&
-            state.thickness == input.thickness && state.stage == input.stage &&
-            state.through == input.through && state.stranded == input.stranded;
-        if (unchanged && (day < 0 || state.appliedDay == day)) return false;
-        if (state.frozen <= 0 && input.progress == 0 && !state.fractured) {
-            auto next = std::make_shared<ReservoirSnapshot>(*current);
+void Reservoirs::setSurfaceIce(
+    std::span<const std::pair<SurfaceKey, SurfaceIceInput>> updates,
+    double day) {
+    if (updates.empty()) return;
+    auto next = std::make_shared<ReservoirSnapshot>(*snapshot());
+    for (const auto& [key, input] : updates) {
+        auto& state = next->surfaceIce[key];
+        if (!state.frozen && !input.progress && !state.fractured) {
             next->surfaceIce.erase(key);
-            ReservoirChange change;
-            change.surfaceOwners.push_back(key);
-            ++serial;
-            publish(std::move(next), change);
-            return true;
-        }
-    }
-    auto next = std::make_shared<ReservoirSnapshot>(*current);
-    auto& state = next->surfaceIce[key];
-    state.body = input.body;
-    state.reach = input.reach;
-    state.cellY = input.cellY;
-    state.progress = input.progress;
-    state.waterline = input.waterline;
-    state.thickness = input.thickness;
-    state.stage = input.stage;
-    state.through = input.through;
-    state.stranded = input.stranded;
-    if (day >= 0) state.appliedDay = day;
-    ReservoirChange change;
-    change.surfaceOwners.push_back(key);
-    ++serial;
-    publish(std::move(next), change);
-    return true;
-}
-
-size_t Reservoirs::clearSurfaceIceWhere(
-    const std::function<bool(int, int)>& predicate) {
-    const auto current = snapshot();
-    auto next = std::make_shared<ReservoirSnapshot>(*current);
-    size_t removed = 0;
-    for (auto it = next->surfaceIce.begin(); it != next->surfaceIce.end();) {
-        if (!predicate(it->first.x, it->first.z)) {
-            ++it;
             continue;
         }
-        it = next->surfaceIce.erase(it);
-        ++removed;
+        state.body = input.body;
+        state.reach = input.reach;
+        state.cellY = input.cellY;
+        state.progress = input.progress;
+        state.waterline = input.waterline;
+        state.thickness = input.thickness;
+        state.stage = input.stage;
+        state.through = input.through;
+        state.stranded = input.stranded;
+        state.appliedDay = day;
     }
-    if (!removed) return 0;
-    ReservoirChange change;
     ++serial;
-    publish(std::move(next), change);
-    return removed;
+    publish(std::move(next), {});
 }
 
 bool Reservoirs::clearSurfaceIce(const SurfaceKey& key) {
     const auto current = snapshot();
-    if (!current->surfaceIce.contains(key)) return false;
+    const auto* state = current->surfaceIceAt(key.x, key.z);
+    if (!state || state->frozen > 0) return false;
     auto next = std::make_shared<ReservoirSnapshot>(*current);
     next->surfaceIce.erase(key);
     ReservoirChange change;
@@ -1397,16 +1427,20 @@ bool Reservoirs::clearLocal(TilePos cell) {
     const PhaseKey key{0, cell.x, int16_t(cell.y), cell.z};
     const int fill = current->cells.fill(cell);
     const auto found = current->phases.find(key);
-    const WaterVolume ice =
-        found == current->phases.end() ? 0 : found->second.frozen;
-    if (!fill && !ice && found == current->phases.end()) return false;
+    WaterVolume ice = found == current->phases.end() ? 0 : found->second.frozen;
+    const SurfaceKey column{cell.x, cell.z};
+    const auto* surface = current->surfaceIceAt(cell.x, cell.z);
+    const bool ownsSurface = surface && !surface->body && !surface->reach &&
+                             surface->cellY == cell.y;
+    if (!fill && !ice && found == current->phases.end() && !ownsSurface)
+        return false;
     auto next = std::make_shared<ReservoirSnapshot>(*current);
     next->cells.set(cell, 0);
     next->phases.erase(key);
-    if (const auto surface = next->surfaceIce.find({cell.x, cell.z});
-        surface != next->surfaceIce.end() && surface->second.body == 0 &&
-        surface->second.cellY == cell.y)
-        next->surfaceIce.erase(surface);
+    if (ownsSurface) {
+        ice = add(ice, surface->frozen);
+        next->surfaceIce.erase(column);
+    }
     if (fill)
         totals[size_t(ReservoirExchange::Disposal)] =
             add(totals[size_t(ReservoirExchange::Disposal)], -fill);
@@ -1415,6 +1449,7 @@ bool Reservoirs::clearLocal(TilePos cell) {
     change.local = cell;
     change.locals.push_back(cell);
     change.phaseOwners.push_back(key);
+    if (ownsSurface) change.surfaceOwners.push_back(column);
     ++serial;
     publish(std::move(next), change);
     return true;

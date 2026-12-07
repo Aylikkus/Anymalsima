@@ -72,8 +72,8 @@ void SurfaceSampler::setSnow(
 }
 
 bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
-    if (!snow || !snow->iceFeature || snow->iceTargetWidth != world.width ||
-        snow->iceTargetHeight != world.height)
+    if (!snow || !snow->iceFeature ||
+        snow->iceFeature->size() != world.regions.size())
         return false;
     const auto wrap = world.wrap();
     return featureIceDepthAt(
@@ -88,9 +88,7 @@ bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
 }
 
 SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
-    if (!snow || !snow->iceBlock || !snow->iceTargets ||
-        snow->iceTargetWidth <= 0 || snow->iceTargetHeight <= 0)
-        return {};
+    if (!snow || !snow->iceBlock || !snow->iceFeature) return {};
     x = wrapX(x);
     z = wrapZ(z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
@@ -98,35 +96,23 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
         return it->second;
 
     RegionalIce ice;
-    if (!snow->iceCuts || !snow->iceCuts->contains({x, z})) {
-        if (iceFeatureAt(x, z, true)) {
-            const auto* edit = editAt(x, z);
-            const auto* hydro = world.hydrology.get();
-            if (!edit && hydro && hydro->certifiedSeaAt(x, z).wet()) {
-                ice = {float(WaterSurface::SeaBoundary), true};
-            } else {
-                // A dry feature region has no surface ice to project.
-                const bool needsHeight = !hydro || hydro->riverAt(x, z);
-                const auto water =
-                    generatedWater(x, z, needsHeight ? groundBed(x, z) : -1);
-                const bool sea =
-                    !water.reach && water.body <= GeneratedHydrology::Sea;
-                ice.feature = water.wet() && (sea || iceFeatureAt(x, z, false));
-                if (ice.feature && water.topTile() > height(x, z) &&
-                    (!edit ||
-                     !edit->suppresses(x % Chunk::SIZE_X, water.topTile(),
-                                       z % Chunk::SIZE_Z)))
-                    ice.top = float(water.topTile() + 1);
-            }
-        }
-        const float target = ice.feature ? 0.f
-                                         : surface_ice::seasonalTargetAt(
-                                               world, *snow->iceTargets, x, z);
-        if (target >= .01f) {
-            const auto water = projectedWater(x, z, false);
-            if (surface_ice::regionalThickness(water, target) > 0 &&
-                (!editAt(x, z) || water.topTile() > height(x, z)))
-                ice.top = water.height();
+    if (iceFeatureAt(x, z, true)) {
+        const auto* edit = editAt(x, z);
+        const auto* hydro = world.hydrology.get();
+        if (!edit && hydro && hydro->certifiedSeaAt(x, z).wet()) {
+            ice = {float(WaterSurface::SeaBoundary), true};
+        } else {
+            // A dry feature region has no surface ice to project.
+            const bool needsHeight = !hydro || hydro->riverAt(x, z);
+            const auto water =
+                generatedWater(x, z, needsHeight ? groundBed(x, z) : -1);
+            const bool sea =
+                !water.reach && water.body <= GeneratedHydrology::Sea;
+            ice.feature = water.wet() && (sea || iceFeatureAt(x, z, false));
+            if (ice.feature && water.topTile() > height(x, z) &&
+                (!edit || !edit->suppresses(x % Chunk::SIZE_X, water.topTile(),
+                                            z % Chunk::SIZE_Z)))
+                ice.top = float(water.topTile() + 1);
         }
     }
     if (regionalIceTops.size() >= (size_t(1) << 17)) regionalIceTops.clear();
@@ -136,14 +122,35 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
 
 float SurfaceSampler::iceTop(int x, int z) {
     if (!snow || !snow->iceBlock) return 0;
-    const auto top = snow->iceTop(wrapX(x), wrapZ(z));
+    x = wrapX(x);
+    z = wrapZ(z);
+    const auto top = snow->iceTop(x, z);
     float result = top ? float(double(*top) / snow::UnitsPerCubicMetre)
                        : regionalIceAt(x, z).top;
     // The Ice Grave freezes every occupied water cell to the bed, so distant
     // water is covered even when no runtime feature or ledger record names it.
-    if (const float grave = ice_grave::weightAt(world, x, z); grave > 0.f) {
-        const auto water = generatedWater(x, z, groundBed(x, z));
-        if (water.wet()) result = std::max(result, float(water.topTile() + 1));
+    const float grave = ice_grave::weightAt(world, x, z);
+    if (grave > 0.f) {
+        const auto& terrain = samplerFor(x, z);
+        const int bed = terrain.floorSurface(x, z);
+        const auto water = generatedWater(x, z, bed);
+        if (water.wet()) {
+            int top = water.topTile();
+            const int ordinary =
+                grave == 1.f ? 0
+                             : terrain.featureIceDepth(
+                                   x, z,
+                                   !water.reach &&
+                                       water.body <= GeneratedHydrology::Sea);
+            const int thickness =
+                int(std::lround(ordinary + (top - bed - ordinary) * grave));
+            const int bottom = top - thickness + 1;
+            if (const auto* edit = editAt(x, z))
+                while (top >= bottom && edit->suppresses(x % Chunk::SIZE_X, top,
+                                                         z % Chunk::SIZE_Z))
+                    --top;
+            if (top >= bottom) result = std::max(result, float(top + 1));
+        }
     }
     return result;
 }
@@ -162,7 +169,9 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
                     unsigned(std::max(0, z1) / Chunk::SIZE_Z))
                 return true;
         }
-        if (x0 < 0 || x1 >= width()) return true;
+        if (x0 < 0 || x1 >= width() ||
+            (wrap.wrapsZ() && (z0 < 0 || z1 >= wrap.depth)))
+            return true;
     }
     constexpr int size = WorldWrap::RegionSize;
     // The surrounding region centres contribute to the interpolated stock.
@@ -179,8 +188,8 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
             if (snow->iceBlock &&
                 ((snow->iceFeature && i < snow->iceFeature->size() &&
                   (*snow->iceFeature)[i]) ||
-                 (snow->iceTargets && i < snow->iceTargets->size() &&
-                  (*snow->iceTargets)[i] >= .01f)))
+                 (i < world.regions.size() &&
+                  ice_grave::flagged(world.regions[i]))))
                 return true;
             if (includeSnow && snow->initialPacks &&
                 (ice_grave::regionWeight(world, rx, rz) > 0 ||
@@ -212,7 +221,7 @@ float SurfaceSampler::packTop(int x, int z) {
                                         z % Chunk::SIZE_Z));
         top = std::max(top, double(regional.top) + (cap ? 1. : 0.));
     }
-    return float(top);
+    return top > 0 ? float(top) : iceTop(x, z);
 }
 
 float SurfaceSampler::seasonalTop(int x, int z) {
@@ -708,6 +717,11 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
             }
         }
     }
+    // The map preview uses generated water to colour frozen coastal
+    // artwork. Gameplay projection exposes only the mobile surface.
+    const bool frozenCore = !preview && waterDetail != WaterDetail::Preview &&
+                            ice_grave::weightAt(world, x, z) >= 1.f;
+    if (frozenCore) result = {};
     if (reservoirs &&
         (reservoirs->levels.contains(result.body) ||
          reservoirs->riverStages.contains(result.reach) ||
@@ -735,7 +749,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
             result = reservoirs->projectLakeInflow(world.hydrology.get(), x, z,
                                                    ground, body);
     }
-    if (const auto* edit = editAt(x, z)) {
+    if (const auto* edit = editAt(x, z); edit && !frozenCore) {
         const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
         result = edit->waterAt(i, result);
     }

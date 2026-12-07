@@ -494,42 +494,37 @@ TEST(lod_ice_grave_refines_clipped_polar_root) {
 TEST(lod_seasonal_ice_hides_water_and_retains_snow) {
     test::Assets assets;
     auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
-    for (auto& region : world.regions) region.temperature_c = 5;
     SurfaceSampler sampler(world, assets);
     constexpr int x = 64, z = 0;
     const auto water = sampler.waterAt(x, z);
     CHECK(water.wet());
-    surface_ice::Regional regional(world);
-    const auto publish = [&](double day) {
-        CHECK(regional.update(day));
-        auto surface = std::make_shared<snow::polar::SurfaceSnapshot>();
-        surface->initialPacks = false;
-        surface->iceBlock = 1;
-        surface->block = 3;
-        surface->iceTargets =
-            std::make_shared<const std::vector<float>>(regional.targets());
-        surface->iceFeature =
-            std::make_shared<const std::vector<uint8_t>>(regional.features());
-        surface->iceTargetWidth = regional.width;
-        surface->iceTargetHeight = regional.height;
-        sampler.setSnow(surface);
-        return surface;
-    };
-    publish(world_calendar::DaysPerYear / 2);
+    auto open = std::make_shared<snow::polar::SurfaceSnapshot>();
+    open->initialPacks = false;
+    open->iceBlock = 1;
+    open->block = 3;
+    sampler.setSnow(open);
     CHECK(sampler.waterAt(x, z).wet());
-    auto cold = publish(world_calendar::DaysPerYear);
+
+    const snow::ChunkColumn column{x / Chunk::SIZE_X, z / Chunk::SIZE_Z};
+    auto lids = std::make_shared<snow::PackTops>();
+    (*lids)[{x, z}] =
+        std::lround(double(water.height()) * snow::UnitsPerCubicMetre);
+    auto cold = std::make_shared<snow::polar::SurfaceSnapshot>(*open);
+    cold->ice[column] = lids;
+    sampler.setSnow(cold);
     CHECK(!sampler.waterAt(x, z).wet());
     EQUAL(sampler.exteriorHeight(x, z), water.height(), "fractional lid");
     const auto ice = sampler.column(x, z).material;
+
     auto snow = std::make_shared<snow::PackTops>();
     const float cap = water.height() + .125f;
     (*snow)[{x, z}] = std::lround(double(cap) * snow::UnitsPerCubicMetre);
     auto snowy = std::make_shared<snow::polar::SurfaceSnapshot>(*cold);
-    snowy->loose[{x / Chunk::SIZE_X, z / Chunk::SIZE_Z}] = snow;
+    snowy->loose[column] = snow;
     sampler.setSnow(snowy);
     EQUAL(sampler.exteriorHeight(x, z), cap, "snow atop fractional ice");
     CHECK(sampler.column(x, z).material != ice);
-    publish(3 * world_calendar::DaysPerYear / 2);
+    sampler.setSnow(open);
     CHECK(sampler.waterAt(x, z).wet());
     CHECK(sampler.exteriorHeight(x, z) < water.height());
 }
@@ -590,12 +585,8 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
     surface->initialPacks = false;
     surface->iceBlock = 1;
     surface->block = 3;
-    surface->iceTargets =
-        std::make_shared<const std::vector<float>>(regional.targets());
     surface->iceFeature =
         std::make_shared<const std::vector<uint8_t>>(regional.features());
-    surface->iceTargetWidth = regional.width;
-    surface->iceTargetHeight = regional.height;
     sampler.setSnow(surface);
     const float sheetTop = float(water.topTile() + 2);
     for (int x : {32, 64, 103, sampler.width() + 64})
@@ -666,10 +657,6 @@ TEST(lod_feature_ice_margin_curves_and_matches_generation) {
     snow->block = 3;
     snow->initialPacks = false;
     snow->iceBlock = 1;
-    snow->iceTargetWidth = ice.width;
-    snow->iceTargetHeight = ice.height;
-    snow->iceTargets =
-        std::make_shared<const std::vector<float>>(ice.targets());
     snow->iceFeature =
         std::make_shared<const std::vector<uint8_t>>(ice.features());
     SurfaceSampler sampler(world, assets);

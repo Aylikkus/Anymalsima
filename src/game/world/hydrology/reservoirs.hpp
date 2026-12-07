@@ -332,15 +332,15 @@ class Reservoirs {
     WaterVolume freezeSurface(const SurfaceKey& key, WaterVolume amount,
                               const SurfaceIceInput& input, double day = -1);
     WaterVolume thawSurface(const SurfaceKey& key, WaterVolume amount,
-                            const SurfaceIceInput& input, double day = -1);
+                            const SurfaceIceInput& input, double day = -1,
+                            std::optional<int> openCapacity = std::nullopt);
+    void batchSurfaceIce(const std::function<void()>& update);
     bool breakSurface(const SurfaceKey& key, int cellY, int openCapacity,
                       double day);
-    bool setSurfaceIce(const SurfaceKey& key, const SurfaceIceInput& input,
-                       double day = -1);
+    void setSurfaceIce(
+        std::span<const std::pair<SurfaceKey, SurfaceIceInput>> updates,
+        double day);
     bool clearSurfaceIce(const SurfaceKey& key);
-    // Drop surface ice records matching a predicate in one immutable
-    // snapshot. Used when generated feature ice takes over a region.
-    size_t clearSurfaceIceWhere(const std::function<bool(int, int)>& predicate);
     const SurfaceIceState* surfaceIceAt(int x, int z) const;
     // Legacy independent water lives in chunk tiles with no ledger owner.
     // Adopt it before a phase change so the conversion cannot lose or
@@ -611,7 +611,7 @@ class Reservoirs {
     friend class ChunkManager;
     WaterVolume thawSurface(const SurfaceKey& key, WaterVolume amount,
                             const SurfaceIceInput& input, double day,
-                            std::optional<int> openCapacity);
+                            std::optional<int> openCapacity, bool fracture);
     WaterVolume divert(uint32_t body, TilePos recipient, WaterVolume amount);
     bool needsFixedSteps() const;
     bool detachLake(uint32_t parent, TilePos seed, BreachSurvey survey,
@@ -689,6 +689,8 @@ class Reservoirs {
                      uint32_t body, ReservoirChange& change);
     void publish(std::shared_ptr<ReservoirSnapshot> next,
                  const ReservoirChange& change);
+    void notifyChange(const ReservoirChange& change);
+    ReservoirChange* surfaceIceBatch = nullptr;
     using Node = uint64_t;
     struct Route {
         Node node;
