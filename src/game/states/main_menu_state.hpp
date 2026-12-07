@@ -4,6 +4,7 @@
 #include "ui_manager.hpp"
 #include "widgets/base_widget.hpp"
 #include "widgets/button.hpp"
+#include "widgets/checkbox.hpp"
 #include "widgets/text.hpp"
 #include "widgets/scroll_container.hpp"
 #include "widgets/scroll_bar.hpp"

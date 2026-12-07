@@ -59,8 +59,8 @@ private:
 
     float thumbLength = 30.0f;
 
-    void drawTrack(RenderTarget& targetRT, ScrollAxis a);
-    void drawThumb(RenderTarget& targetRT, ScrollAxis a);
+    void drawTrack(RenderTarget& targetRT, ScrollAxis a, const Color& tint);
+    void drawThumb(RenderTarget& targetRT, ScrollAxis a, const Color& tint);
     float getNormalized() const;
     ScrollAxis effectiveAxis() const;
 };

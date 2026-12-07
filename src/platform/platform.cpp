@@ -275,5 +275,5 @@ void Platform::setFpsLimit(int fps) {
         frameMinMs = 0;
         return;
     }
-    frameMinMs = 1000 / fps;
+    frameMinMs = 1000.0f / fps;
 }

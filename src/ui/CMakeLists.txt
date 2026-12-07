@@ -1,6 +1,7 @@
 add_library(ui
     widgets/base_widget.cpp
     widgets/button.cpp
+    widgets/checkbox.cpp
     widgets/text.cpp
     widgets/scroll_container.cpp
     widgets/scroll_bar.cpp

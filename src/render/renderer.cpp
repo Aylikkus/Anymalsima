@@ -16,13 +16,13 @@ Renderer::Renderer(Platform &platform)
     Vec2 res = platform.getWindowSize();
     init.resolution.width = res.x;
     init.resolution.height = res.y;
-    init.resolution.reset = BGFX_RESET_NONE;
+    init.resolution.reset = resetFlags;
 
     bool ok = bgfx::init(init);
     assert(ok);
 
-    platform.onResize.connect([](Vec2 newSize) {
-        bgfx::reset(newSize.x, newSize.y, BGFX_RESET_NONE);
+    platform.onResize.connect([this](Vec2 newSize) {
+        bgfx::reset((uint32_t)newSize.x, (uint32_t)newSize.y, resetFlags);
     });
 
     createRectMesh();
@@ -47,6 +47,15 @@ Renderer::Renderer(Platform &platform)
         bgfx::createUniform("u_atlas_shape", bgfx::UniformType::Vec4);
     skyRenderer = std::make_unique<SkyRenderer>(resources);
     itemIcons_ = std::make_unique<anym::render::ItemIconRenderer>(resources);
+}
+
+void Renderer::setVsync(bool enabled) {
+    uint32_t flags = enabled ? BGFX_RESET_VSYNC : BGFX_RESET_NONE;
+    if (flags == resetFlags) return;
+
+    resetFlags = flags;
+    Vec2 res = platform.getWindowSize();
+    bgfx::reset((uint32_t)res.x, (uint32_t)res.y, resetFlags);
 }
 
 void Renderer::draw(const RenderTarget &target) {

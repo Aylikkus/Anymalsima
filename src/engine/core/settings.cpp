@@ -29,6 +29,21 @@ void Settings::setSoundVolume(float v)
     onSoundVolumeChanged.emit(soundVolume);
 }
 
+void Settings::setFpsCap(int v)
+{
+    int clamped = std::clamp(v, MinFpsCap, UnlimitedFpsCap);
+    if (clamped == fpsCap) return;
+    fpsCap = clamped;
+    onFpsCapChanged.emit(fpsCap);
+}
+
+void Settings::setVsync(bool v)
+{
+    if (v == vsync) return;
+    vsync = v;
+    onVsyncChanged.emit(vsync);
+}
+
 void Settings::setLanguage(const std::string& v)
 {
     if (v == language) return;
@@ -56,6 +71,10 @@ float Settings::getSoundVolume()
     return soundVolume;
 }
 
+int Settings::getFpsCap() const { return fpsCap; }
+
+bool Settings::getVsync() const { return vsync; }
+
 std::string Settings::getLanguage()
 {
     return language;
@@ -71,6 +90,8 @@ Json Settings::serialize() const
     j["masterVolume"] = masterVolume;
     j["musicVolume"] = musicVolume;
     j["soundVolume"] = soundVolume;
+    j["fpsCap"] = fpsCap;
+    j["vsync"] = vsync;
     j["language"] = language;
 
     Json extra_obj = Json::object();
@@ -99,6 +120,10 @@ void Settings::deserialize(const Json &j)
         musicVolume = j["musicVolume"].get<float>();
     if (j.contains("soundVolume"))
         soundVolume = j["soundVolume"].get<float>();
+    if (j.contains("fpsCap"))
+        fpsCap = std::clamp(j["fpsCap"].get<int>(), MinFpsCap, UnlimitedFpsCap);
+    if (j.contains("vsync"))
+        vsync = j["vsync"].get<bool>();
     if (j.contains("language"))
         language = j["language"].get<std::string>();
 
@@ -106,6 +131,8 @@ void Settings::deserialize(const Json &j)
     onMasterVolumeChanged.emit(masterVolume);
     onMusicVolumeChanged.emit(musicVolume);
     onSoundVolumeChanged.emit(soundVolume);
+    onFpsCapChanged.emit(fpsCap);
+    onVsyncChanged.emit(vsync);
     onLanguageChanged.emit(language);
     
     // Older settings may have no extension object.

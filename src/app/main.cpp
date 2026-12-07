@@ -84,7 +84,28 @@ int main() {
         ItemsEnumMaps::buildLocalized();
     });
 
+    // VSync owns frame pacing while it is on, so the software limiter only
+    // applies the cap when VSync is off. Both take effect immediately.
+    auto applyFrameLimit = [&settings, &platform]() {
+        const int cap = settings.getVsync() || settings.isFpsUnlimited()
+                            ? 0
+                            : settings.getFpsCap();
+        platform.setFpsLimit(cap);
+    };
+
+    settings.onFpsCapChanged.connect(
+        [&applyFrameLimit](int) { applyFrameLimit(); });
+
+    settings.onVsyncChanged.connect(
+        [&renderer, &applyFrameLimit](bool enabled) {
+            renderer.setVsync(enabled);
+            applyFrameLimit();
+        });
+
     settings.loadIfExists("settings.json", true);
+
+    renderer.setVsync(settings.getVsync());
+    applyFrameLimit();
 
     Game game(context);
     platform.onFocusLost.connect([&game]() { game.clearHeldInput(); });
@@ -92,8 +113,6 @@ int main() {
 #ifdef TRACK_MEM_USAGE
     float mem_usage_timer = 0.0f;
 #endif
-
-    platform.setFpsLimit(0);
 
     while (platform.isRunning()) {
         float deltaTime = platform.deltaTime();

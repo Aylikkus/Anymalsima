@@ -33,6 +33,10 @@ class Renderer : public IRenderer {
     Renderer(Platform& platform);
     bool isOpen();
 
+    // Recreates the swapchain with or without BGFX_RESET_VSYNC. Callers keep
+    // the platform frame limiter disabled while VSync is on.
+    void setVsync(bool enabled);
+
     void beginFrame();
     void draw(const RenderTarget& target);
     void endFrame();
@@ -85,6 +89,9 @@ class Renderer : public IRenderer {
     std::vector<Rect> clipStack;
 
     std::vector<MeshVariant> pendingDeletes;
+
+    // Reset flags used for the swapchain, reused when the window resizes.
+    uint32_t resetFlags = BGFX_RESET_NONE;
 
     void createRectMesh();
     void createRectUVMesh();

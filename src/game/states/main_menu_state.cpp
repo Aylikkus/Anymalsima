@@ -1,5 +1,6 @@
 #include "main_menu_state.hpp"
 #include "game_state.hpp"
+#include <cmath>
 #include <fmt/xchar.h>
 #include <thread>
 #include "gettext_wrapper.hpp"
@@ -127,6 +128,53 @@ MainMenuState::MainMenuState(Game& game, UIContext& context)
     us_apply->onClick.connect([&context, us_slider, this](){
         context.playerSettings->setUiScale(us_slider->getValue());
     });
+
+    auto formatFpsCap = [](int cap) {
+        return std::string(_("FPS Limit")) + ": " +
+               (cap >= Settings::UnlimitedFpsCap ? _("Unlimited")
+                                                 : std::to_string(cap));
+    };
+
+    auto fps_text =
+        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
+    fps_text->setText(formatFpsCap(context.playerSettings->getFpsCap()));
+    fps_text->setGridPlacement({1, 7, 5, 1});
+    fps_text->setFontSizeRole(FontSizeRole::Title);
+    fps_text->setFontRole(FontRole::Bold);
+    fps_text->setVerticalAlign(VerticalAlign::Middle);
+
+    auto fps_slider = ui_manager->createWidget(std::make_unique<Slider>(
+        context, 
+        "ui.white.track_horizontal", 
+        "ui.white.thumb_circle"), settings_panel);
+    fps_slider->setRange((float)Settings::MinFpsCap,
+                         (float)Settings::UnlimitedFpsCap);
+    fps_slider->setStep(1.0f);
+    fps_slider->setGridPlacement({6, 7, 5, 1});
+    fps_slider->setAxis(ScrollAxis::Horizontal);
+    fps_slider->setValue((float)context.playerSettings->getFpsCap());
+    fps_slider->onValueChanged.connect(
+        [&context, fps_text, formatFpsCap](float newV) {
+            int cap = (int)std::lround(newV);
+            context.playerSettings->setFpsCap(cap);
+            fps_text->setText(formatFpsCap(cap));
+        });
+
+    // While VSync is on, the frame cap is unavailable.
+    auto vsync_check = ui_manager->createWidget(std::make_unique<Checkbox>(
+        context, "mouse_click"), settings_panel);
+    vsync_check->setGridPlacement({1, 9, 6, 1});
+    vsync_check->setText(_("VSync"));
+    vsync_check->setChecked(context.playerSettings->getVsync());
+
+    auto syncFpsControl = [fps_slider](bool vsyncOn) {
+        fps_slider->setEnabled(!vsyncOn);
+    };
+    vsync_check->onChanged.connect([&context, syncFpsControl](bool checked) {
+        context.playerSettings->setVsync(checked);
+        syncFpsControl(checked);
+    });
+    syncFpsControl(context.playerSettings->getVsync());
 
     auto language_dd = ui_manager->createWidget(std::make_unique<Dropdown<std::string>>(
         context,
@@ -299,6 +347,8 @@ MainMenuState::MainMenuState(Game& game, UIContext& context)
         musv_text->setText(_F("Music Vol. {0}", (int)context.audioSystem->getMusicVolume()));
         sv_text->setText(_F("Sound Vol. {0}", (int)context.audioSystem->getSoundVolume()));
         us_text->setText(_F("Text Scale {:.0f}%", context.playerSettings->getUiScale()*100));
+        fps_text->setText(formatFpsCap(context.playerSettings->getFpsCap()));
+        vsync_check->setText(_("VSync"));
         us_apply->setText(_("APPLY"));
         overview->setItemLabel(0, _("3D planet"));
         overview->setItemLabel(1, _("Flat map"));

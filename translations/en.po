@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-03 17:52+0300\n"
+"POT-Creation-Date: 2026-12-08 00:09+0300\n"
 "PO-Revision-Date: 2026-04-28 01:07+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -22,224 +22,254 @@ msgid "CREATE WORLD"
 msgstr "CREATE WORLD"
 
 #: src/game/states/create_or_load_state.cpp:36
-#: src/game/states/load_world_state.cpp:35
+#: src/game/states/load_world_state.cpp:41
 msgid "LOAD WORLD"
 msgstr "LOAD WORLD"
 
 #: src/game/states/create_or_load_state.cpp:49
-#: src/game/states/create_world_state.cpp:160
-#: src/game/states/load_world_state.cpp:85
+#: src/game/states/create_world_state.cpp:163
+#: src/game/states/load_world_state.cpp:97
 msgid "RETURN"
 msgstr "RETURN"
 
-#: src/game/states/create_world_state.cpp:36
-#: src/game/states/create_world_state.cpp:208
+#: src/game/states/create_world_state.cpp:39
+#: src/game/states/create_world_state.cpp:242
 msgid "Preparing the sea"
 msgstr "Preparing the sea"
 
-#: src/game/states/create_world_state.cpp:38
+#: src/game/states/create_world_state.cpp:41
 msgid "Shaping relief"
 msgstr "Shaping relief"
 
-#: src/game/states/create_world_state.cpp:40
+#: src/game/states/create_world_state.cpp:43
 msgid "Building climate"
 msgstr "Building climate"
 
-#: src/game/states/create_world_state.cpp:42
+#: src/game/states/create_world_state.cpp:45
 msgid "Tracing waterways"
 msgstr "Tracing waterways"
 
-#: src/game/states/create_world_state.cpp:44
+#: src/game/states/create_world_state.cpp:47
 msgid "Classifying biomes"
 msgstr "Classifying biomes"
 
-#: src/game/states/create_world_state.cpp:46
+#: src/game/states/create_world_state.cpp:49
 msgid "Carving rivers and lakes"
 msgstr "Carving rivers and lakes"
 
-#: src/game/states/create_world_state.cpp:48
+#: src/game/states/create_world_state.cpp:51
 msgid "Finalizing shores"
 msgstr "Finalizing shores"
 
-#: src/game/states/create_world_state.cpp:99
-#, c++-format
-msgid "Width: {0} regions"
-msgstr ""
-
-#: src/game/states/create_world_state.cpp:122
-#, c++-format
-msgid "Height: {0} regions"
-msgstr ""
-
-#: src/game/states/create_world_state.cpp:128
+#: src/game/states/create_world_state.cpp:129
 msgid "Seed"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:147
+#: src/game/states/create_world_state.cpp:150
 msgid "RANDOM"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:173
-#: src/game/states/create_world_state.cpp:323
-#: src/game/states/create_world_state.cpp:339
-#: src/game/states/create_world_state.cpp:350
+#: src/game/states/create_world_state.cpp:179
+#: src/game/states/create_world_state.cpp:372
+#: src/game/states/create_world_state.cpp:397
+#: src/game/states/create_world_state.cpp:415
 msgid "GENERATE"
 msgstr "GENERATE"
 
-#: src/game/states/create_world_state.cpp:186
-msgid "Seed must be a whole number"
-msgstr ""
-
-#: src/game/states/create_world_state.cpp:190
-#: src/game/states/create_world_state.cpp:379
-#: src/game/states/load_world_state.cpp:111
+#: src/game/states/create_world_state.cpp:188
+#: src/game/states/create_world_state.cpp:460
+#: src/game/states/load_world_state.cpp:127
 msgid "Loading..."
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:216
-#: src/game/states/create_world_state.cpp:425
+#: src/game/states/create_world_state.cpp:250
+#: src/game/states/create_world_state.cpp:554
 msgid "CHOOSE"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:225
+#: src/game/states/create_world_state.cpp:259
 msgid "BACK"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:247
+#: src/game/states/create_world_state.cpp:283
 msgid "Height"
 msgstr "Height"
 
-#: src/game/states/create_world_state.cpp:249
+#: src/game/states/create_world_state.cpp:285
 msgid "Temperature C"
 msgstr "Temperature C"
 
-#: src/game/states/create_world_state.cpp:251
+#: src/game/states/create_world_state.cpp:287
 msgid "Humidity"
 msgstr "Humidity"
 
-#: src/game/states/create_world_state.cpp:253
+#: src/game/states/create_world_state.cpp:289
 msgid "Biome"
 msgstr "Biome"
 
-#: src/game/states/create_world_state.cpp:257
+#: src/game/states/create_world_state.cpp:293
 msgid "Land"
 msgstr "Land"
 
-#: src/game/states/create_world_state.cpp:261
+#: src/game/states/create_world_state.cpp:297
 #: src/game/utils/items_enum_maps.hpp:26
 msgid "Vegetation"
 msgstr "Vegetation"
 
-#: src/game/states/create_world_state.cpp:267
-#: src/game/states/create_world_state.cpp:276
+#: src/game/states/create_world_state.cpp:303
 msgid "River"
 msgstr "River"
 
-#: src/game/states/create_world_state.cpp:268
+#: src/game/states/create_world_state.cpp:304
 msgid "Direction"
 msgstr "Direction"
 
-#: src/game/states/create_world_state.cpp:273
+#: src/game/states/create_world_state.cpp:309
 msgid "Flow Strength"
 msgstr "Flow Strength"
 
-#: src/game/states/create_world_state.cpp:279
+#: src/game/states/create_world_state.cpp:313
 msgid "Features"
 msgstr "Features"
 
-#: src/game/states/create_world_state.cpp:293
+#: src/game/states/create_world_state.cpp:327
 #: src/game/utils/region_enum_maps.hpp:147
 #: src/game/utils/region_enum_maps.hpp:177
 msgid "None"
 msgstr "None"
 
-#: src/game/states/create_world_state.cpp:332
-#: src/game/states/create_world_state.cpp:340
-#: src/game/states/create_world_state.cpp:383
-#: src/game/states/create_world_state.cpp:426
-#: src/game/states/load_world_state.cpp:136
+#: src/game/states/create_world_state.cpp:389
+#: src/game/states/create_world_state.cpp:398
+#: src/game/states/create_world_state.cpp:464
+#: src/game/states/create_world_state.cpp:555
+#: src/game/states/load_world_state.cpp:152
 msgid "This world could not be loaded"
 msgstr ""
 
-#: src/game/states/load_world_state.cpp:61
+#: src/game/states/create_world_state.cpp:477
+#, c++-format
+msgid "Width: {0} regions"
+msgstr ""
+
+#: src/game/states/create_world_state.cpp:481
+#, c++-format
+msgid "Height: {0} regions"
+msgstr ""
+
+#: src/game/states/gameplay_state.cpp:3119
+msgid "CLOSE"
+msgstr ""
+
+#: src/game/states/load_world_state.cpp:19
+msgid "Requires a newer game version"
+msgstr "Requires a newer game version"
+
+#: src/game/states/load_world_state.cpp:20
+msgid "Requires a new world"
+msgstr "Requires a new world"
+
+#: src/game/states/load_world_state.cpp:67
 #, c++-format
 msgid "Seed {}  |  {}x{}  |  created {}  |  played {}"
 msgstr ""
 
-#: src/game/states/load_world_state.cpp:70
+#: src/game/states/load_world_state.cpp:81
 msgid "No saved worlds"
 msgstr ""
 
-#: src/game/states/load_world_state.cpp:76
+#: src/game/states/load_world_state.cpp:87
 msgid "LOAD"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:36
-#: src/game/states/main_menu_state.cpp:52
-#: src/game/states/main_menu_state.cpp:283
+#: src/game/states/main_menu_state.cpp:37
+#: src/game/states/main_menu_state.cpp:53
+#: src/game/states/main_menu_state.cpp:345
 #, c++-format
 msgid "Master Volume {0}"
 msgstr "Master Volume {0}"
 
-#: src/game/states/main_menu_state.cpp:57
-#: src/game/states/main_menu_state.cpp:73
-#: src/game/states/main_menu_state.cpp:284
+#: src/game/states/main_menu_state.cpp:58
+#: src/game/states/main_menu_state.cpp:74
+#: src/game/states/main_menu_state.cpp:346
 #, c++-format
 msgid "Music Vol. {0}"
 msgstr "Music Vol. {0}"
 
-#: src/game/states/main_menu_state.cpp:78
-#: src/game/states/main_menu_state.cpp:94
-#: src/game/states/main_menu_state.cpp:285
+#: src/game/states/main_menu_state.cpp:79
+#: src/game/states/main_menu_state.cpp:95
+#: src/game/states/main_menu_state.cpp:347
 #, c++-format
 msgid "Sound Vol. {0}"
 msgstr "Sound Vol. {0}"
 
-#: src/game/states/main_menu_state.cpp:99
-#: src/game/states/main_menu_state.cpp:115
-#: src/game/states/main_menu_state.cpp:286
+#: src/game/states/main_menu_state.cpp:100
+#: src/game/states/main_menu_state.cpp:116
+#: src/game/states/main_menu_state.cpp:348
 #, c++-format
 msgid "Text Scale {:.0f}%"
 msgstr "Text Scale {:.0f}%"
 
-#: src/game/states/main_menu_state.cpp:123
-#: src/game/states/main_menu_state.cpp:287
+#: src/game/states/main_menu_state.cpp:124
+#: src/game/states/main_menu_state.cpp:351
 msgid "APPLY"
 msgstr "APPLY"
 
-#: src/game/states/main_menu_state.cpp:163
+#: src/game/states/main_menu_state.cpp:133
+msgid "FPS Limit"
+msgstr ""
+
+#: src/game/states/main_menu_state.cpp:134
+msgid "Unlimited"
+msgstr ""
+
+#: src/game/states/main_menu_state.cpp:166
+#: src/game/states/main_menu_state.cpp:350
+msgid "VSync"
+msgstr ""
+
+#: src/game/states/main_menu_state.cpp:210
 msgid "Terrain: Low"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:164
+#: src/game/states/main_menu_state.cpp:211
 msgid "Terrain: Medium"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:165
+#: src/game/states/main_menu_state.cpp:212
 msgid "Terrain: High"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:177
-#: src/game/states/main_menu_state.cpp:288
+#: src/game/states/main_menu_state.cpp:226
+#: src/game/states/main_menu_state.cpp:352
+msgid "3D planet"
+msgstr "3D planet"
+
+#: src/game/states/main_menu_state.cpp:227
+#: src/game/states/main_menu_state.cpp:353
+msgid "Flat map"
+msgstr "Flat map"
+
+#: src/game/states/main_menu_state.cpp:239
+#: src/game/states/main_menu_state.cpp:354
 msgid "SAVE"
 msgstr "SAVE"
 
-#: src/game/states/main_menu_state.cpp:202
+#: src/game/states/main_menu_state.cpp:264
 msgid "SAVED!"
 msgstr "SAVED!"
 
-#: src/game/states/main_menu_state.cpp:226
-#: src/game/states/main_menu_state.cpp:289
+#: src/game/states/main_menu_state.cpp:288
+#: src/game/states/main_menu_state.cpp:355
 msgid "PLAY"
 msgstr "PLAY"
 
-#: src/game/states/main_menu_state.cpp:242
-#: src/game/states/main_menu_state.cpp:290
+#: src/game/states/main_menu_state.cpp:304
+#: src/game/states/main_menu_state.cpp:356
 msgid "SETTINGS"
 msgstr "SETTINGS"
 
-#: src/game/states/main_menu_state.cpp:271
-#: src/game/states/main_menu_state.cpp:291
+#: src/game/states/main_menu_state.cpp:333
+#: src/game/states/main_menu_state.cpp:357
 msgid "EXIT"
 msgstr "EXIT"
 
@@ -498,22 +528,6 @@ msgstr "South-West"
 #: src/game/utils/region_enum_maps.hpp:182
 msgid "West"
 msgstr "West"
-
-#: src/game/states/main_menu_state.cpp:179
-msgid "3D planet"
-msgstr "3D planet"
-
-#: src/game/states/main_menu_state.cpp:180
-msgid "Flat map"
-msgstr "Flat map"
-
-#: src/game/states/load_world_state.cpp
-msgid "Requires a new world"
-msgstr "Requires a new world"
-
-#: src/game/states/load_world_state.cpp
-msgid "Requires a newer game version"
-msgstr "Requires a newer game version"
 
 #~ msgid "Rocky Shore"
 #~ msgstr "Rocky Shore"

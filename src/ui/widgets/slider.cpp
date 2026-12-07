@@ -161,19 +161,28 @@ bool Slider::handleInput(const InputEvent &e, const UIContext &)
 
 void Slider::draw(RenderTarget &targetRT, const UIContext &context)
 {
-    if (!enabled || !visible)
+    if (!visible)
         return;
 
     ScrollAxis a = effectiveAxis();
 
+    // Keep a disabled slider in place (dimmed) so the row does not jump.
+    Color trackTint = {255, 255, 255, 255};
+    Color thumbTint = hover ? hoverTint : normalTint;
+    if (!enabled)
+    {
+        trackTint = {102, 102, 102, 128};
+        thumbTint = {102, 102, 102, 128};
+    }
+
     // 1. TRACK
-    drawTrack(targetRT, a);
+    drawTrack(targetRT, a, trackTint);
 
     // 2. THUMB
-    drawThumb(targetRT, a);
+    drawThumb(targetRT, a, thumbTint);
 }
 
-void Slider::drawTrack(RenderTarget &targetRT, ScrollAxis a)
+void Slider::drawTrack(RenderTarget &targetRT, ScrollAxis a, const Color &tint)
 {
     const Rect &r = computedRect;
 
@@ -197,19 +206,19 @@ void Slider::drawTrack(RenderTarget &targetRT, ScrollAxis a)
         targetRT.drawSprite(
             Rect::makeRect(r.x, r.y, r.width, top),
             Rect::makeRect(u0, v0, u1, top),
-            &trackTexture);
+            &trackTexture, tint);
 
         // CENTER
         targetRT.drawSprite(
             Rect::makeRect(r.x, r.y + top, r.width, centerH),
             Rect::makeRect(u0, v1, u1, v2 - v1),
-            &trackTexture);
+            &trackTexture, tint);
 
         // BOTTOM
         targetRT.drawSprite(
             Rect::makeRect(r.x, r.y + top + centerH, r.width, bottom),
             Rect::makeRect(u0, v2, u1, bottom),
-            &trackTexture);
+            &trackTexture, tint);
     }
     else
     {
@@ -229,30 +238,25 @@ void Slider::drawTrack(RenderTarget &targetRT, ScrollAxis a)
         targetRT.drawSprite(
             Rect::makeRect(r.x, r.y, left, r.height),
             Rect::makeRect(u0, v0, left, v1),
-            &trackTexture);
+            &trackTexture, tint);
 
         // CENTER
         targetRT.drawSprite(
             Rect::makeRect(r.x + left, r.y, centerW, r.height),
             Rect::makeRect(u1, v0, u2 - u1, v1),
-            &trackTexture);
+            &trackTexture, tint);
 
         // RIGHT
         targetRT.drawSprite(
             Rect::makeRect(r.x + left + centerW, r.y, right, r.height),
             Rect::makeRect(u2, v0, right, v1),
-            &trackTexture);
+            &trackTexture, tint);
     }
 }
 
-void Slider::drawThumb(RenderTarget &targetRT, ScrollAxis a)
+void Slider::drawThumb(RenderTarget &targetRT, ScrollAxis a, const Color &tint)
 {
     const Rect &r = thumbRect;
-    Color tint = normalTint;
-    if (hover)
-    {
-        tint = hoverTint;
-    }
     const Vec2u& texSize = thumbTextureSize;
     targetRT.drawSprite(
         r,
