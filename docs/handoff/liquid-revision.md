@@ -86,6 +86,24 @@ Fill upstream to the lowest verified escape. An open bypass takes its capacity f
 
 **Exit scene.** Build a partial and then a complete dam upstream of a tributary. Observe the gap flowing, the old bed draining and the tributary remaining live. Try a narrow bypass, overtopping, then a wider diversion and dam removal. At a river-fed lake, close the inlet and time the outlet recession. Repeat across a wrapped seam and after unloading the dam. Check cumulative delivery at each junction against upstream supply plus released storage.
 
+**Implementation.** Dam surveys follow the connected wet faces at the mean
+river stage. A submerged gap passes a share of normal discharge before
+water accumulates upstream. Closing the last gap stops that delivery until
+the pool reaches a verified escape. The upstream store survives unloading
+and releases into the river when the obstruction is removed. Water already
+below the wall travels to the receiver through a saved transit store.
+Below-wall tributaries join without feeding the upstream pool. The closure
+survey converts water below verified downstream escape heights in its local
+window to ordinary local cells. Lake outlets draw from finite lake storage
+above the generated shore sill, so a blocked inlet can leave a live outlet
+and a lower lake. `RSVR` v15 saves submerged opening capacity, its fractional
+delivery remainder and the transit store.
+
+The travel time uses wrapped distance along the reach endpoints. Storage
+below the sill is resolved in the surveyed area around the wall. The exit
+scene still needs an in-game capture on the reference machine.
+
+
 ### 5. Make frozen terrain quiet and seasonal ice local
 
 Start with [surface ice](../../src/game/world/hydrology/surface_ice.cpp), the gameplay state's ice updates and the [Ice Grave handoff](ice-grave.md). Represent permanently bed-fast columns through generated solid cover plus sparse edits. Traversing an intact frozen core should schedule zero local flow visits and zero seasonal phase updates for those columns. Measure snow, mesh and lighting separately during the crossing.

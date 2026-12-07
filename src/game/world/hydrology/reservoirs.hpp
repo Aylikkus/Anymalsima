@@ -4,6 +4,7 @@
 #include <atomic>
 #include <climits>
 #include <cmath>
+#include <deque>
 #include <functional>
 #include <map>
 #include <memory>
@@ -161,6 +162,7 @@ struct ReservoirSnapshot {
         TilePos cut{};
         Vec2 downstream{0, 0};
         int periodX = 0;
+        int periodZ = 0;
         bool belowCut(int x, int z, int surface) const;
         std::optional<uint64_t> damAge{};
         bool isolatesLake(uint32_t body, int x, int z) const;
@@ -405,6 +407,11 @@ class Reservoirs {
         std::vector<BasinColumn> columns;
         // Sorted column keys reached from the source inside the dam survey.
         std::shared_ptr<const std::vector<uint64_t>> damUpstream{};
+        // Fraction of the generated cross-section connected at mean stage.
+        uint8_t damOpening = 0;
+        // Wet bed below verified downstream escape heights at closure.
+        // Converted into local water once, then saved as local cells.
+        std::vector<BasinColumn> downstreamPockets{};
     };
     using SurfaceFloor = std::function<std::optional<int>(Vec2i)>;
     // A resumable depression survey. Terrain floor samples are requested as
@@ -515,10 +522,12 @@ class Reservoirs {
     bool hasLakeOutletFlow(WaterSurface source) const;
     std::optional<size_t> lakeOutletIndex(uint32_t body) const;
     std::optional<TilePos> damAt(uint32_t reach) const;
+    std::optional<TilePos> riverControlAt(uint32_t reach) const;
     std::vector<std::pair<uint32_t, TilePos>> damSites() const;
     bool closeBreach(TilePos opening);
     bool hasBreach(TilePos opening) const;
     WaterVolume held(uint32_t reach) const;
+    WaterVolume inTransit(uint32_t reach) const;
     // Moves at most budget locally owned cells once. Unknown cells freeze the
     // boundary; the caller must certify loaded, empty recipients. Local water
     // resting on a reservoir cell (sink) merges into that body or reach.
@@ -548,6 +557,7 @@ class Reservoirs {
         bool blocked = false;  // undiverted delivery stays behind a dam
         WaterSurface head{WORLD_HEIGHT_Y};
         bool belowDam = false;
+        uint8_t opening = 255;
     };
     void advanceTo(uint64_t step, std::span<const RiverIntake> intakes = {},
                    const CellQuery& access = {}, int periodX = 0);
@@ -687,11 +697,26 @@ class Reservoirs {
     std::optional<std::vector<Route>> routes(
         const std::map<uint32_t, ReachDelivery>& state) const;
     void buildNaturalBudget();
+    WaterVolume lakeOutletRate(uint32_t body) const;
+    int lakeOutletSill(uint32_t body) const;
+    void beginRiverTransit(uint32_t reach, TilePos wall,
+                           const BreachSurvey& survey);
+    WaterVolume advanceRiverTransit(uint32_t reach, WaterVolume amount,
+                                    uint64_t elapsed);
+    struct TransitBand {
+        uint64_t seconds;
+        WaterVolume rate;
+    };
+    struct RiverTransit {
+        unsigned delay;
+        std::deque<TransitBand> bands;
+    };
+    std::map<uint32_t, RiverTransit> riverTransit;
     void updateRiverStage(uint32_t reach,
                           std::shared_ptr<ReservoirSnapshot>& next,
                           ReservoirChange& change);
     void applyBudget(uint32_t body, WaterVolume amount, WaterVolume loss,
-                     bool outlet, WaterVolume& overflow,
+                     bool outlet, uint64_t elapsed, WaterVolume& overflow,
                      std::shared_ptr<ReservoirSnapshot>& next,
                      ReservoirChange& change);
 
@@ -725,6 +750,7 @@ class Reservoirs {
         bool dam = false;
         uint32_t parent = 0;
         uint64_t closedAt = 0;
+        unsigned gapRemainder = 0;
     };
     bool openConnection(uint32_t reach, TilePos opening, BreachSurvey survey,
                         bool dam);

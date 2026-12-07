@@ -144,9 +144,9 @@ constexpr uint64_t RiverStageDuration = 100 * RiverStageInterval;
 constexpr uint64_t MaxRiverDelay = 43200;
 constexpr uint64_t MaxRiverAge = RiverStageDuration + MaxRiverDelay;
 
-uint64_t riverDelay(Vec2i start, Vec2i end, int period) {
-    const auto distance = std::abs(WorldWrap::delta(end.x, start.x, period)) +
-                          std::abs(int64_t(end.y) - start.y);
+uint64_t riverDelay(Vec2i start, Vec2i end, int periodX, int periodZ) {
+    const auto distance = std::abs(WorldWrap::delta(end.x, start.x, periodX)) +
+                          std::abs(WorldWrap::delta(end.y, start.y, periodZ));
     return std::min<uint64_t>(distance * 4, MaxRiverDelay);
 }
 
@@ -167,11 +167,11 @@ unsigned riverTransition(uint64_t age, uint64_t delay) {
 
 bool ReservoirSnapshot::RiverStage::belowCut(int x, int z, int surface) const {
     const auto dx = WorldWrap::delta(x, cut.x, periodX);
-    const auto dz = int64_t(z) - cut.z;
+    const auto dz = WorldWrap::delta(z, cut.z, periodZ);
     if (damUpstream && std::abs(dx) <= DamRadius && std::abs(dz) <= DamRadius)
-        return !std::binary_search(
-            damUpstream->begin(), damUpstream->end(),
-            columnKey(int(WorldWrap::mod(x, periodX)), z));
+        return !std::binary_search(damUpstream->begin(), damUpstream->end(),
+                                   columnKey(int(WorldWrap::mod(x, periodX)),
+                                             int(WorldWrap::mod(z, periodZ))));
     if (surface == head && (downstream.x || downstream.y))
         return dx * downstream.x + dz * downstream.y > 0;
     return surface <= head;
@@ -181,7 +181,8 @@ bool ReservoirSnapshot::RiverStage::isolatesLake(uint32_t body, int x,
                                                  int z) const {
     return body && outletLake == body && damUpstream &&
            std::abs(WorldWrap::delta(x, cut.x, periodX)) <= DamRadius &&
-           std::abs(int64_t(z) - cut.z) <= DamRadius && belowCut(x, z, head);
+           std::abs(WorldWrap::delta(z, cut.z, periodZ)) <= DamRadius &&
+           belowCut(x, z, head);
 }
 
 int ReservoirSnapshot::RiverStage::backwaterAt(int x, int z, int bottom,
@@ -269,9 +270,10 @@ WaterSurface ReservoirSnapshot::projectStanding(
         const bool belowCut = stage.belowCut(x, z, baseline.surfaceY);
         unsigned limit = belowCut ? stage.percent : 100;
         if (belowCut && stage.damAge) {
-            const auto delay =
-                riverDelay({stage.cut.x, stage.cut.z}, {x, z}, stage.periodX);
-            limit = 100 - riverTransition(*stage.damAge, delay);
+            const auto delay = riverDelay({stage.cut.x, stage.cut.z}, {x, z},
+                                          stage.periodX, stage.periodZ);
+            limit = 100 - (100 - stage.percent) *
+                              riverTransition(*stage.damAge, delay) / 100;
         }
         unsigned percent = stage.damAge && belowCut
                                ? limit * stage.lakeSupplyPercent / 100
@@ -279,8 +281,8 @@ WaterSurface ReservoirSnapshot::projectStanding(
         if (stage.receding || stage.recovering ||
             stage.lakeSupplyPercent < 100 || stage.damAge) {
             if (stage.receding || stage.recovering) {
-                const auto delay =
-                    riverDelay(stage.spring, {x, z}, stage.periodX);
+                const auto delay = riverDelay(stage.spring, {x, z},
+                                              stage.periodX, stage.periodZ);
                 if (stage.recovering && stage.recoveryAge >= delay) {
                     const auto deficit = riverTransition(stage.recessionAge, 0);
                     const auto recovered =
@@ -303,12 +305,16 @@ WaterSurface ReservoirSnapshot::projectStanding(
                     WorldWrap::delta(x, inlet.tile.x, stage.periodX);
                 if (baseline.surfaceY < inlet.height ||
                     dx * inlet.downstream.x +
-                            (int64_t(z) - inlet.tile.y) * inlet.downstream.y >=
+                            WorldWrap::delta(z, inlet.tile.y, stage.periodZ) *
+                                inlet.downstream.y >=
                         0)
                     tributaryPercent += inlet.percent;
             }
-            percent = std::max(percent, std::min(stage.damAge ? 100u : limit,
-                                                 tributaryPercent));
+            percent =
+                stage.damAge && belowCut
+                    ? std::min(100u, percent + tributaryPercent *
+                                                   (100 - percent) / 100)
+                    : std::max(percent, std::min(limit, tributaryPercent));
         }
         const int depthAtCenter =
             (std::max<int>(1, baseline.riverDepth) - 1) * 255 +
@@ -1943,13 +1949,42 @@ bool Reservoirs::openBreach(uint32_t reach, TilePos p, BreachSurvey survey) {
 bool Reservoirs::openDam(uint32_t reach, TilePos p, BreachSurvey survey,
                          const std::function<bool(TilePos)>& solid) {
     const auto before = snapshot();
+    const bool wasSealed = damAt(reach).has_value();
+    auto pockets = std::move(survey.downstreamPockets);
     if (!openConnection(reach, p, std::move(survey), true)) return false;
-    const auto current = snapshot();
+    auto current = snapshot();
     if (before == current) return true;
     const auto found = current->riverStages.find(reach);
-    if (found == current->riverStages.end() || !found->second.outletLake)
+    if (found == current->riverStages.end() || breaches.at(p).survey.damOpening)
         return true;
-    const auto& stage = found->second;
+    const auto stage = found->second;
+    if (!wasSealed && !pockets.empty()) {
+        std::shared_ptr<ReservoirSnapshot> next;
+        ReservoirChange change;
+        ProfileView profiles(profileQuery, generated->periodX());
+        for (const auto& pocket : pockets) {
+            const auto [bed, baseline] =
+                generated->sampleColumn(pocket.tile.x, pocket.tile.y);
+            const auto water = before->projectStanding(
+                generated.get(), pocket.tile.x, pocket.tile.y, bed, baseline);
+            for (int y = pocket.floor;
+                 y < std::min(pocket.sill, water.surfaceY); ++y) {
+                const TilePos cell{pocket.tile.x, y, pocket.tile.y};
+                if (solid && solid(cell)) continue;
+                const int fill =
+                    profiles.unitsAt(cell, water.fillAt(y, bed) / 255.f);
+                if (fill <= current->cells.fill(cell)) continue;
+                if (!next) next = std::make_shared<ReservoirSnapshot>(*current);
+                next->cells.set(cell, uint8_t(fill));
+                change.locals.push_back(cell);
+            }
+        }
+        if (next) {
+            publish(std::move(next), change);
+            current = snapshot();
+        }
+    }
+    if (!stage.outletLake) return true;
     const auto body = stage.outletLake;
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
@@ -1961,7 +1996,7 @@ bool Reservoirs::openDam(uint32_t reach, TilePos p, BreachSurvey survey,
     for (int dz = -radius; dz <= radius; ++dz)
         for (int dx = -radius; dx <= radius; ++dx) {
             const int x = int(WorldWrap::mod(p.x + dx, stage.periodX)),
-                      z = p.z + dz;
+                      z = int(WorldWrap::mod(p.z + dz, stage.periodZ));
             if (!stage.isolatesLake(body, x, z)) continue;
             if (const auto old = before->riverStages.find(reach);
                 old != before->riverStages.end() &&
@@ -2158,6 +2193,14 @@ std::optional<size_t> Reservoirs::lakeOutletIndex(uint32_t body) const {
 
 std::optional<TilePos> Reservoirs::damAt(uint32_t reach) const {
     for (const auto& [p, breach] : breaches)
+        if (breach.reach == reach && breach.open && breach.dam &&
+            !breach.survey.damOpening)
+            return p;
+    return {};
+}
+
+std::optional<TilePos> Reservoirs::riverControlAt(uint32_t reach) const {
+    for (const auto& [p, breach] : breaches)
         if (breach.reach == reach && breach.open && breach.dam) return p;
     return {};
 }
@@ -2186,7 +2229,8 @@ bool Reservoirs::openConnection(uint32_t reach, TilePos p, BreachSurvey survey,
                               (old.damUpstream && survey.damUpstream &&
                                *old.damUpstream == *survey.damUpstream);
         const bool same = old.head == survey.head &&
-                          old.columns == survey.columns && sameSide;
+                          old.columns == survey.columns && sameSide &&
+                          old.damOpening == survey.damOpening;
         if (!same && !dam) return false;
         if (same) {
             if (it->second.open) return true;
@@ -2239,7 +2283,8 @@ bool Reservoirs::openConnection(uint32_t reach, TilePos p, BreachSurvey survey,
         const uint64_t closedAt =
             replacing && existing->second.open &&
                     priorStage != current->riverStages.end() &&
-                    priorStage->second.damAge
+                    priorStage->second.damAge &&
+                    priorStage->second.percent < 100
                 ? existing->second.closedAt
                 : budgetStep;
         if (replacing)
@@ -2263,6 +2308,7 @@ bool Reservoirs::openConnection(uint32_t reach, TilePos p, BreachSurvey survey,
                                             true, false, dam, 0, closedAt});
     }
     ++serial;
+    if (dam) beginRiverTransit(reach, p, breaches.at(p).survey);
     updateRiverStage(reach, next, change);
     if (next) publish(std::move(next), change);
     return true;
@@ -2331,31 +2377,34 @@ void Reservoirs::updateRiverStage(uint32_t reach,
                                   std::shared_ptr<ReservoirSnapshot>& next,
                                   ReservoirChange& change) {
     ReservoirSnapshot::RiverStage stage;
+    stage.periodZ = generated->wrapPeriodZ();
     const auto& route = generated->riverReaches()[reachIndices.at(reach)];
     if (const auto it = deliveries.find(reach); it != deliveries.end())
         stage.percent = it->second.percent;
     bool hasBreachStage = false;
     for (const auto& [p, breach] : breaches)
         if (breach.reach == reach && breach.open &&
-            (volume(breach.pool) < breachLimit(breach) ||
-             (breach.dam && route.lakeSource))) {
+            (breach.dam || volume(breach.pool) < breachLimit(breach))) {
             if (breach.dam && stage.percent) {
                 const auto channel = generated->riverAt(p.x, p.z);
                 if (!channel) continue;
                 stage.head = channel->water.surfaceY;
-                stage.percent = 0;
+                stage.percent = unsigned(breach.survey.damOpening) * 100 / 255;
                 stage.cut = p;
                 stage.downstream = channel->water.flow;
                 stage.periodX = generated->periodX();
                 stage.damUpstream = breach.survey.damUpstream;
-                if (volume(breach.pool) >= breachLimit(breach))
+                if (volume(breach.pool) >= breachLimit(breach)) {
                     stage.percent = 100;
-                else
+                    stage.damAge = MaxRiverAge;
+                } else {
                     stage.damAge =
                         std::min(MaxRiverAge, (budgetStep - breach.closedAt) /
                                                   RiverStageInterval *
                                                   RiverStageInterval);
-                if (route.lakeSource) stage.outletLake = route.lakeSource->body;
+                }
+                if (route.lakeSource && !breach.survey.damOpening)
+                    stage.outletLake = route.lakeSource->body;
                 break;
             }
             if (stage.percent == 100 || hasBreachStage) {
@@ -2382,16 +2431,9 @@ void Reservoirs::updateRiverStage(uint32_t reach,
     stage.receding = sealedSprings.contains(reach);
     const auto reopened = springReopenedAt.find(reach);
     stage.recovering = reopened != springReopenedAt.end();
-    if (route.lakeSource) {
-        const auto body = route.lakeSource->body;
-        if (const auto store = stores.find(body); store != stores.end()) {
-            const auto& shape = curves.at(body);
-            stage.lakeSupplyPercent =
-                shape.levelAt(store->second) == shape.levelAt(shape.capacity())
-                    ? unsigned(shape.fillAtSurface(store->second)) * 100 / 255
-                    : 0;
-        }
-    }
+    if (route.lakeSource)
+        stage.lakeSupplyPercent =
+            lakeOutletRate(route.lakeSource->body) ? 100 : 0;
     if (stage.receding || stage.recovering || stage.lakeSupplyPercent < 100 ||
         stage.damAge) {
         stage.spring =
@@ -2415,35 +2457,23 @@ void Reservoirs::updateRiverStage(uint32_t reach,
             for (size_t index : it->second) {
                 const auto& branch = generated->riverReaches()[index];
                 auto rate = springRates.at(branch.id);
-                if (branch.lakeSource) {
-                    rate = naturalReachRates.at(branch.id);
-                    const auto lake = branch.lakeSource->body;
-                    if (stores.contains(lake)) {
-                        const auto& shape = curves.at(lake);
-                        const auto stored = stores.at(lake);
-                        rate = shape.levelAt(stored) ==
-                                       shape.levelAt(shape.capacity())
-                                   ? rate * shape.fillAtSurface(stored) / 255
-                                   : 0;
-                    }
-                }
+                if (branch.lakeSource)
+                    rate = lakeOutletRate(branch.lakeSource->body);
                 if (!rate || sealedSprings.contains(branch.id)) continue;
                 if (const auto open = springReopenedAt.find(branch.id);
                     open != springReopenedAt.end()) {
-                    const auto delay = riverDelay(branch.spring.tile,
-                                                  branch.outlet, stage.periodX);
+                    const auto delay =
+                        riverDelay(branch.spring.tile, branch.outlet,
+                                   stage.periodX, stage.periodZ);
                     rate = rate *
                            riverTransition(budgetStep - open->second, delay) /
                            100;
                 }
-                if (std::any_of(breaches.begin(), breaches.end(),
-                                [&](const auto& entry) {
-                                    const auto& b = entry.second;
-                                    return b.reach == branch.id && b.dam &&
-                                           b.open &&
-                                           volume(b.pool) < breachLimit(b);
-                                }))
-                    continue;
+                if (const auto control = riverControlAt(branch.id)) {
+                    const auto& dam = breaches.at(*control);
+                    if (volume(dam.pool) < breachLimit(dam))
+                        rate = rate * dam.survey.damOpening / 255;
+                }
                 if (const auto delivery = deliveries.find(branch.id);
                     delivery != deliveries.end()) {
                     if (delivery->second.receiver) continue;
@@ -2480,7 +2510,7 @@ void Reservoirs::updateRiverStage(uint32_t reach,
     const auto it = current->riverStages.find(reach);
     const bool natural = stage.percent == 100 && !stage.receding &&
                          !stage.recovering && stage.lakeSupplyPercent == 100 &&
-                         !stage.outletLake;
+                         !stage.outletLake && !stage.damAge;
     if (natural ? it == current->riverStages.end()
                 : it != current->riverStages.end() && it->second == stage)
         return;
@@ -2505,6 +2535,73 @@ void Reservoirs::updateRiverStage(uint32_t reach,
 WaterVolume Reservoirs::held(uint32_t reach) const {
     const auto it = deliveries.find(reach);
     return it == deliveries.end() ? 0 : it->second.held;
+}
+
+void Reservoirs::beginRiverTransit(uint32_t reach, TilePos wall,
+                                   const BreachSurvey& survey) {
+    if (riverTransit.contains(reach)) return;
+    const auto& route = generated->riverReaches()[reachIndices.at(reach)];
+    if (!route.receiver) return;
+    const auto channel = generated->riverAt(wall.x, wall.z);
+    if (!channel) return;
+    ReservoirSnapshot::RiverStage cut;
+    cut.cut = wall;
+    cut.head = channel->water.surfaceY;
+    cut.downstream = channel->water.flow;
+    cut.periodX = generated->periodX();
+    cut.periodZ = generated->wrapPeriodZ();
+    cut.damUpstream = survey.damUpstream;
+    const auto delay = unsigned(
+        riverDelay({wall.x, wall.z}, route.outlet, cut.periodX, cut.periodZ));
+    if (!delay) return;
+    auto rate = naturalReachRates.at(reach);
+    if (const auto it = tributaries.find(reach); it != tributaries.end())
+        for (const auto index : it->second) {
+            const auto& branch = generated->riverReaches()[index];
+            const auto join =
+                generated->riverAt(branch.outlet.x, branch.outlet.y);
+            if (join && cut.belowCut(branch.outlet.x, branch.outlet.y,
+                                     join->water.surfaceY))
+                rate -= naturalReachRates.at(branch.id);
+        }
+    riverTransit.emplace(reach, RiverTransit{delay, {{delay, rate}}});
+}
+
+WaterVolume Reservoirs::advanceRiverTransit(uint32_t reach, WaterVolume amount,
+                                            uint64_t elapsed) {
+    const auto it = riverTransit.find(reach);
+    if (it == riverTransit.end()) return amount;
+    auto& bands = it->second.bands;
+    const auto append = [&](uint64_t seconds, WaterVolume rate) {
+        if (!seconds) return;
+        if (!bands.empty() && bands.back().rate == rate &&
+            seconds <= UINT64_MAX - bands.back().seconds)
+            bands.back().seconds += seconds;
+        else
+            bands.push_back({seconds, rate});
+    };
+    const auto extra = uint64_t(amount) % elapsed;
+    const auto rate = WaterVolume(uint64_t(amount) / elapsed);
+    if (extra) append(extra, rate + 1);
+    append(elapsed - extra, rate);
+    WaterVolume delivered = 0;
+    while (elapsed && !bands.empty()) {
+        auto& band = bands.front();
+        const auto seconds = std::min(elapsed, band.seconds);
+        delivered = add(delivered, scale(band.rate, seconds));
+        elapsed -= seconds;
+        band.seconds -= seconds;
+        if (!band.seconds) bands.pop_front();
+    }
+    return delivered;
+}
+
+WaterVolume Reservoirs::inTransit(uint32_t reach) const {
+    WaterVolume amount = 0;
+    if (const auto it = riverTransit.find(reach); it != riverTransit.end())
+        for (const auto& band : it->second.bands)
+            amount = add(amount, scale(band.rate, band.seconds));
+    return amount;
 }
 
 bool Reservoirs::definePool(uint32_t body, const StorageCurve& shape,
@@ -3301,9 +3398,8 @@ void Reservoirs::buildNaturalBudget() {
             amount += springRates.at(uint32_t(node));
             naturalReachRates[uint32_t(node)] = amount;
         } else {
-            // At a full through-lake, leave half of normal inflow for its
-            // outlet. A terminal body loses the entire normal delivery.
-            const auto loss = next ? amount / 2 : amount;
+            // Through-lakes pass their normal inflow through the outlet.
+            const auto loss = next ? 0 : amount;
             if (loss) lossRates[uint32_t(node)] = loss;
             amount -= loss;
         }
@@ -3311,11 +3407,66 @@ void Reservoirs::buildNaturalBudget() {
     }
 }
 
+int Reservoirs::lakeOutletSill(uint32_t body) const {
+    const auto outlet = lakeOutletIndex(body);
+    const auto& source = *generated->riverReaches()[*outlet].lakeSource;
+    return generated->sampleColumn(source.tile.x, source.tile.y).first + 1;
+}
+
+WaterVolume Reservoirs::lakeOutletRate(uint32_t body) const {
+    const auto reach = lakeOutletReaches.at(body);
+    if (const auto it = deliveries.find(reach);
+        it != deliveries.end() && !it->second.percent)
+        return 0;
+    const auto rate = std::max<WaterVolume>(1, naturalReachRates.at(reach) / 2);
+    const auto stored = stores.find(body);
+    if (stored == stores.end()) return rate;
+    const auto& shape = curves.at(body);
+    return std::clamp(stored->second - shape.volumeAt(lakeOutletSill(body)),
+                      WaterVolume(0), rate);
+}
+
 void Reservoirs::applyBudget(uint32_t body, WaterVolume amount,
-                             WaterVolume loss, bool outlet,
+                             WaterVolume loss, bool outlet, uint64_t elapsed,
                              WaterVolume& overflow,
                              std::shared_ptr<ReservoirSnapshot>& next,
                              ReservoirChange& change) {
+    if (outlet && lakeOutletReaches.contains(body)) {
+        const auto reach = lakeOutletReaches.at(body);
+        const auto normal = naturalReachRates.at(reach);
+        const auto delivery = deliveries.find(reach);
+        const bool open =
+            delivery == deliveries.end() || delivery->second.percent;
+        // Leave room for inflow to refill a drawn-down lake. At full stage
+        // additional inflow passes over the sill without raising the lake.
+        const auto capacity =
+            open ? scale(std::max<WaterVolume>(1, normal / 2), elapsed) : 0;
+        if (!stores.contains(body) && open && normal &&
+            amount == scale(normal, elapsed)) {
+            overflow = amount;
+            return;
+        }
+        if (const auto* shape = curve(body)) {
+            const auto before = volume(body);
+            const auto available = add(before, amount);
+            const auto sill = shape->volumeAt(lakeOutletSill(body));
+            const auto delivered =
+                std::min(capacity, std::max<WaterVolume>(0, available - sill));
+            const auto after =
+                std::min(shape->capacity(), available - delivered);
+            overflow = available - after;
+            totals[size_t(ReservoirExchange::River)] =
+                add(totals[size_t(ReservoirExchange::River)], after - before);
+            if (after != before) {
+                stores[body] = after;
+                if (!next)
+                    next = std::make_shared<ReservoirSnapshot>(*snapshot());
+                updateLevel(*next, *shape, body, change);
+                if (after == shape->capacity()) stores.erase(body);
+            }
+            return;
+        }
+    }
     // A full, undisturbed basin can be balanced without surveying its curve.
     if (!stores.contains(body) && amount >= loss) {
         if (outlet)
@@ -3410,8 +3561,9 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 reopened != springReopenedAt.end()) {
                 const auto& reach =
                     generated->riverReaches()[reachIndices.at(id)];
-                const auto delay = riverDelay(reach.spring.tile, reach.outlet,
-                                              generated->periodX());
+                const auto delay =
+                    riverDelay(reach.spring.tile, reach.outlet,
+                               generated->periodX(), generated->wrapPeriodZ());
                 const auto age = budgetStep - reopened->second;
                 sourceTime =
                     recoveredSeconds(age, delay) -
@@ -3423,7 +3575,8 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 if (it == byReach.end()) return false;
                 bool blocked = false;
                 for (const auto* intake : it->second) {
-                    if (intake->belowDam != downstream) continue;
+                    if (intake->belowDam != downstream || !intake->opening)
+                        continue;
                     blocked |= intake->blocked;
                     const auto current = snapshot();
                     const auto& cells = next ? next->cells : current->cells;
@@ -3435,19 +3588,20 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                     const auto connected = [&](TilePos a, TilePos b) {
                         return profiles.opening(a, b).has_value();
                     };
-                    if (access && amount &&
+                    const auto offered =
+                        std::min(amount, scale(intake->opening, elapsed));
+                    if (access && offered &&
                         (elapsed > 1 || fill >= head(intake->cell, 0))) {
                         const auto distanceLimit =
                             elapsed == 1 ? uint64_t(MaxVolume) : elapsed;
-                        amount -=
-                            fillCut(*current, next, change, intake->cell,
-                                    std::min(amount, scale(255, elapsed)),
-                                    distanceLimit, elapsed == 1 ? 512 : 4096,
-                                    access, periodX, head, connected, nullptr);
+                        amount -= fillCut(*current, next, change, intake->cell,
+                                          offered, distanceLimit,
+                                          elapsed == 1 ? 512 : 4096, access,
+                                          periodX, head, connected, nullptr);
                         continue;
                     }
                     const auto accepted = std::clamp<WaterVolume>(
-                        int(head(intake->cell, 0)) - fill, 0, amount);
+                        int(head(intake->cell, 0)) - fill, 0, offered);
                     if (!accepted) continue;
                     if (!next)
                         next = std::make_shared<ReservoirSnapshot>(*current);
@@ -3463,16 +3617,68 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 amount = 0;
             }
             // Retained head releases once if the wall has been removed.
-            for (const auto& [opening, breach] : breaches) {
-                if (breach.reach != id || !breach.dam || breach.open) continue;
+            for (auto it = breaches.begin(); it != breaches.end();) {
+                const auto& breach = it->second;
+                if (breach.reach != id || !breach.dam || breach.open) {
+                    ++it;
+                    continue;
+                }
                 const auto before = volume(breach.pool);
                 const auto released = std::min(before, scale(255, elapsed));
-                if (!released) continue;
-                stores[breach.pool] = before - released;
                 amount = add(amount, released);
                 if (!next)
                     next = std::make_shared<ReservoirSnapshot>(*snapshot());
-                updateLevel(*next, curves.at(breach.pool), breach.pool, change);
+                // Keep the owner available to thaw water associated with
+                // the old pool. Its last liquid unit may be frozen elsewhere.
+                const auto ownsIce = [&](const auto& entry) {
+                    return entry.second.body == breach.pool;
+                };
+                const auto ownsPhase = [&](const auto& entry) {
+                    return entry.first.body == breach.pool;
+                };
+                if (released < before ||
+                    std::any_of(next->surfaceIce.begin(),
+                                next->surfaceIce.end(), ownsIce) ||
+                    std::any_of(next->phases.begin(), next->phases.end(),
+                                ownsPhase) ||
+                    std::any_of(
+                        next->portals.begin(), next->portals.end(),
+                        [&](const auto& entry) {
+                            return entry.second == breach.pool;
+                        }) ||
+                    std::any_of(
+                        deliveries.begin(), deliveries.end(),
+                        [&](const auto& entry) {
+                            return entry.second.receiver == breach.pool;
+                        }) ||
+                    std::any_of(
+                        spills.begin(), spills.end(),
+                        [&](const auto& entry) {
+                            return entry.second.pool == breach.pool ||
+                                   entry.second.body == breach.pool;
+                        })) {
+                    stores[breach.pool] = before - released;
+                    updateLevel(*next, curves.at(breach.pool), breach.pool,
+                                change);
+                    ++it;
+                    continue;
+                }
+                channelPathsChanged |=
+                    std::erase_if(channels, [&](const auto& entry) {
+                        return entry.second.from == breach.pool ||
+                               entry.second.to.body == breach.pool;
+                    }) != 0;
+                for (const auto& column : breach.survey.columns)
+                    for (int y = column.floor / Chunk::SIZE_Y;
+                         y <= (breach.survey.head - 1) / Chunk::SIZE_Y; ++y)
+                        change.locals.push_back(
+                            {column.tile.x, y * Chunk::SIZE_Y, column.tile.y});
+                stores.erase(breach.pool);
+                curves.erase(breach.pool);
+                poolFootprints.erase(breach.pool);
+                publishedFootprints.reset();
+                next->pools.erase(breach.pool);
+                it = breaches.erase(it);
             }
             for (auto& [opening, breach] : breaches) {
                 if (breach.reach != id || !breach.open) continue;
@@ -3489,8 +3695,18 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                     updateLevel(*next, shape, breach.pool, change);
                 }
                 if (before >= limit || !amount) continue;
+                auto available = amount;
+                if (breach.dam) {
+                    const auto normal = naturalReachRates.at(id);
+                    const auto gap = scale(normal, elapsed);
+                    const auto area = breach.survey.damOpening;
+                    const auto partial = gap % 255 * area + breach.gapRemainder;
+                    const auto passed = gap / 255 * area + partial / 255;
+                    breach.gapRemainder = unsigned(partial % 255);
+                    available -= std::min(available, passed);
+                }
                 const auto offered =
-                    breach.dam ? amount
+                    breach.dam ? available
                                : amount / 2 + (amount % 2 && breach.oddUnit);
                 if (!breach.dam) breach.oddUnit ^= bool(amount % 2);
                 const auto accepted = std::min(offered, limit - before);
@@ -3503,6 +3719,7 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 if (stores.at(breach.pool) == limit)
                     updateRiverStage(id, next, change);
             }
+            amount = advanceRiverTransit(id, amount, elapsed);
             if (const auto it = belowDam.find(node); it != belowDam.end())
                 amount = add(amount, it->second);
             offerIntakes(true);
@@ -3534,7 +3751,7 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
             applyBudget(
                 id, amount,
                 loss == lossRates.end() ? 0 : scale(loss->second, elapsed),
-                target != 0, overflow, next, change);
+                target != 0, elapsed, overflow, next, change);
             amount = overflow;
         }
         if (target && amount) {
@@ -3648,6 +3865,8 @@ Bytes Reservoirs::encode() const {
         if (upstream)
             for (const auto key : *upstream) out.write(key);
         out.write(breach.closedAt);
+        out.write(breach.survey.damOpening);
+        out.write(uint8_t(breach.gapRemainder));
     }
     const std::set<uint32_t> orderedSprings(sealedSprings.begin(),
                                             sealedSprings.end());
@@ -3793,15 +4012,25 @@ Bytes Reservoirs::encode() const {
         out.write(state.stranded);
         out.write(state.fractured);
     }
+    out.write(uint32_t(riverTransit.size()));
+    for (const auto& [reach, transit] : riverTransit) {
+        out.write(reach);
+        out.write(uint32_t(transit.delay));
+        out.write(uint32_t(transit.bands.size()));
+        for (const auto& band : transit.bands) {
+            out.write(uint32_t(band.seconds));
+            out.write(band.rate);
+        }
+    }
     SectionContainer file;
-    file.put("RSVR", 14, out.take());
+    file.put("RSVR", 15, out.take());
     return file.encode();
 }
 
 void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
     const auto* section = file.find("RSVR");
-    if (!section || section->version > 14 || !section->version)
+    if (!section || section->version > 15 || !section->version)
         throw SerializationError("Unsupported reservoir ledger");
     BinaryReader in(section->data);
     const auto savedStep = in.read<uint64_t>();
@@ -3864,7 +4093,8 @@ void Reservoirs::restore(ByteView bytes) {
                         if (!generated->containsColumn(x, z) ||
                             std::abs(WorldWrap::delta(
                                 x, p.x, generated->periodX())) > Radius ||
-                            std::abs(int64_t(z) - p.z) > Radius ||
+                            std::abs(WorldWrap::delta(
+                                z, p.z, generated->wrapPeriodZ())) > Radius ||
                             (!upstream->empty() && upstream->back() >= key))
                             throw SerializationError("Invalid dam cut column");
                         upstream->push_back(key);
@@ -3874,16 +4104,22 @@ void Reservoirs::restore(ByteView bytes) {
             }
             const uint64_t closedAt =
                 section->version >= 9 ? in.read<uint64_t>() : 0;
-            if (closedAt > savedStep)
-                throw SerializationError("Invalid dam closure time");
+            survey.damOpening = section->version >= 15 ? in.read<uint8_t>() : 0;
+            const auto gapRemainder =
+                section->version >= 15 ? in.read<uint8_t>() : 0;
+            if (closedAt > savedStep || gapRemainder >= 255 ||
+                (survey.damOpening &&
+                 (!(open & 2) || survey.damOpening == 255)))
+                throw SerializationError("Invalid dam state");
             next->pools.emplace(
                 body, PoolState{-1, 255, std::move(geometry), parent,
                                 (open & 2) && !(open & 1) ? head - 1 : -1});
             savedCurves.emplace(body, breachCurve(survey));
             if (!savedBreaches
-                     .emplace(p, Breach{reach, body, std::move(survey),
-                                        bool(open & 1), bool(odd),
-                                        bool(open & 2), parent, closedAt})
+                     .emplace(p,
+                              Breach{reach, body, std::move(survey),
+                                     bool(open & 1), bool(odd), bool(open & 2),
+                                     parent, closedAt, unsigned(gapRemainder)})
                      .second)
                 throw SerializationError("Duplicate river breach");
         }
@@ -4177,6 +4413,33 @@ void Reservoirs::restore(ByteView bytes) {
             }
         }
     }
+    std::map<uint32_t, RiverTransit> savedTransit;
+    if (section->version >= 15) {
+        const auto count = in.read<uint32_t>();
+        if (count > reachIndices.size())
+            throw SerializationError("Invalid river transit count");
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto reach = in.read<uint32_t>();
+            const auto delay = in.read<uint32_t>();
+            const auto count = in.read<uint32_t>();
+            if (!reachIndices.contains(reach) || !delay ||
+                delay > MaxRiverDelay || !count || count > delay ||
+                savedTransit.contains(reach))
+                throw SerializationError("Invalid river transit");
+            auto& transit = savedTransit.emplace(reach, RiverTransit{delay, {}})
+                                .first->second;
+            auto remaining = delay;
+            for (uint32_t b = 0; b < count; ++b) {
+                const auto seconds = in.read<uint32_t>();
+                const auto rate = in.read<WaterVolume>();
+                if (!seconds || seconds > remaining || rate < 0)
+                    throw SerializationError("Invalid river transit band");
+                remaining -= seconds;
+                transit.bands.push_back({seconds, rate});
+            }
+            if (remaining) throw SerializationError("Incomplete river transit");
+        }
+    }
     if (!in.atEnd()) throw SerializationError("Trailing reservoir data");
     partialCells = savedPartialCells;
     auto recoveredOrder = routes(savedDeliveries);
@@ -4189,6 +4452,7 @@ void Reservoirs::restore(ByteView bytes) {
     deliveries = std::move(savedDeliveries);
     totals = savedTotals;
     budgetStep = savedStep;
+    riverTransit = std::move(savedTransit);
     activeCells.clear();
     next->cells.forEach([&](TilePos p, uint8_t) { activeCells.insert(p); });
     flowCursor.reset();

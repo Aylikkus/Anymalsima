@@ -727,6 +727,12 @@ The first proxy shows only certified ocean: deep connected regions or
 ready shoreline masks. Low ground in a pending coastal survey stays dry
 until connectivity is known.
 
+`RSVR` v15 records a dam's connected submerged opening, its delivery
+remainder and the timed water inventory below the wall. Lake outlets use
+the shore sill and the current lake store. Local water trapped in surveyed
+downstream hollows uses the existing cell ledger. See [step 4 of the liquid
+revision](liquid-revision.md#4-put-rivers-dams-and-lake-outlets-on-the-same-delivery-rules).
+
 `RSVR` v14 records each certified channel mouth's measured opening and its
 residual sub-unit delivery, so an opening-limited flow continues exactly
 across a save. v13 records fractured columns so seasonal ice stays open until
@@ -880,7 +886,7 @@ detail cannot both apply a transfer. A full body keeps the surplus in
 overflow is booked as `Disposal`. `addMeltwater` and `addRain` convert bulk
 snow and liquid centimetres through an exact remainder
 (`InputRemainderDenominator = 5,000,000`). The cursors and remainder live in
-`RSVR` v14 beside freeze/thaw phase state and per-column surface ice. Surface
+`RSVR` v15 beside freeze/thaw phase state and per-column surface ice. Surface
 ice is projected from the waterline into the shared environment map and is
 not written into chunks. Rain is routed only where an exposure ray already
 hits liquid. Bare ground runoff, flood envelopes and unloaded inhabitants

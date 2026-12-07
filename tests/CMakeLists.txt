@@ -1082,6 +1082,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_editor_dam_backs_up_river
              hydrology_editor_staggered_dam_seals_deep_channel
              hydrology_editor_dam_across_diagonal_reach
+             hydrology_dam_transit_balances_with_a_tributary
              hydrology_headwater_dam_responds_to_crest_and_floor_edits
              hydrology_editor_reopens_saved_cut
              hydrology_time_speed_consumes_the_same_water_steps

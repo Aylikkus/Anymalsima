@@ -185,6 +185,7 @@ class GeneratedHydrology {
     const std::vector<Reach>& riverReaches() const { return reaches; }
     int periodX() const { return width * Side; }
     int periodZ() const { return height * Side; }
+    int wrapPeriodZ() const { return wrapZ ? periodZ() : 0; }
     bool containsColumn(int x, int z) const {
         if (wrapZ) z = int(WorldWrap::mod(z, periodZ()));
         if (wrapX) x = int(WorldWrap::mod(x, periodX()));

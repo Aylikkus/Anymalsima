@@ -7,7 +7,6 @@
 #include <queue>
 
 #include "core/profiling.hpp"
-#include "world/climate/world_clock.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/ground_cover_climate.hpp"
@@ -34,20 +33,23 @@ class SavedWaterTerrain {
             edits->find(editKey(x / Chunk::SIZE_X, z / Chunk::SIZE_Z));
         return it == edits->end() ? nullptr : it->second.get();
     }
-    bool addedSolid(TilePos p) {
+    const Chunk* slabAt(TilePos p) {
         const auto* edit = column(p.x, p.z);
-        if (!edit || p.y < 0 || p.y > edit->structureTopY()) return false;
+        if (!edit || p.y < 0 || p.y > edit->structureTopY()) return nullptr;
         const auto* blob = edit->slab(uint16_t(p.y / Chunk::SIZE_Y));
-        if (!blob || !*blob) return false;
+        if (!blob || !*blob) return nullptr;
         auto& slab = slabs[blob->get()];
         if (!slab) {
             slab = std::make_unique<Chunk>();
             chunk_codec::decode(**blob, *slab);
         }
-        return slab
-            ->tiles[p.z % Chunk::SIZE_Z][p.y % Chunk::SIZE_Y]
-                   [p.x % Chunk::SIZE_X]
-            .isSolid();
+        return slab.get();
+    }
+    bool addedSolid(TilePos p) {
+        const auto* slab = slabAt(p);
+        return slab && slab->tiles[p.z % Chunk::SIZE_Z][p.y % Chunk::SIZE_Y]
+                                  [p.x % Chunk::SIZE_X]
+                                      .isSolid();
     }
 
    private:
@@ -2942,6 +2944,7 @@ uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
     int dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
     if (wrap().tiles > 0)
         dx = int(WorldWrap::delta(to.x, from.x, wrap().tiles));
+    dz = int(wrap().deltaTileZ(to.z, from.z));
     Face face = Face::PosX;
     if (dx)
         face = dx > 0 ? Face::PosX : Face::NegX;
@@ -2958,9 +2961,10 @@ uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
 
 WaterSurface ChunkManager::waterSourceAt(TilePos p) {
     p.x = int(wrap().wrapTile(p.x));
+    p.z = canonicalTileZ(p.z);
     if (p.x < 0 || p.y < 0 || p.z < 0 || !reservoirs()) return {};
     const auto* tile = tileAt(p.x, p.y, p.z);
-    if (!tile || tile->isSolid() ||
+    if (!tile || (tile->isSolid() && !tile->isLiquid()) ||
         (tile->isLiquid() && tile->liquid != LiquidType::Water))
         return {};
     const auto* baseline = waterColumnAt(p);
@@ -3009,6 +3013,11 @@ WaterSurface ChunkManager::waterSourceAt(TilePos p) {
 
 std::optional<Reservoirs::Sink> ChunkManager::waterSinkAt(TilePos p) {
     const auto surface = waterSourceAt(p);
+    if (surface.reach) {
+        p.x = int(wrap().wrapTile(p.x));
+        p.z = canonicalTileZ(p.z);
+        if (reservoirs()->snapshot()->cells.fill(p)) return {};
+    }
     if (!surface.body && !surface.reach) return {};
     return Reservoirs::Sink{surface.reach ? 0 : surface.body, surface.reach,
                             surface.surfaceY};
@@ -3619,9 +3628,10 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
     };
     const auto nearby = [&](TilePos a, TilePos b, int radius) {
         return std::abs(WorldWrap::delta(a.x, b.x, wrap().tiles)) <= radius &&
-               std::abs(a.z - b.z) <= radius;
+               std::abs(wrap().deltaTileZ(a.z, b.z)) <= radius;
     };
     std::unordered_set<uint32_t> surveyedMouths;
+    std::unordered_set<TilePos> springMouthEdits;
     for (const auto p : waterTopologyEdits) {
         const auto* cell = tileAt(p.x, p.y, p.z);
         if (!cell) continue;
@@ -3634,11 +3644,12 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                     continue;
                 water.setSpringOpen(reach.id, !cell->isSolid());
                 springMouth = true;
+                springMouthEdits.insert(p);
                 // Sealing the supply does not open the dam it feeds.
                 waterDirectEdits.erase(p);
                 // An already built wall may only become certifiable when
                 // its nearby spring is unsealed.
-                if (!cell->isSolid() && !water.damAt(reach.id))
+                if (!cell->isSolid() && !water.riverControlAt(reach.id))
                     for (const auto q : riverWallCandidates(p, reach.id))
                         if (auto dam = riverDamAt(q);
                             dam &&
@@ -3650,11 +3661,11 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                              baseline->water.fills(p.y, baseline->waterBedY());
         if (cell->isSolid()) {
             water.blockChannelCell(p);
-            if (!inRiver || water.damAt(baseline->water.reach) != p)
+            if (!inRiver || water.riverControlAt(baseline->water.reach) != p)
                 water.closeBreach(p);
             if (inRiver) {
                 const auto reach = baseline->water.reach;
-                if (!springMouth && !water.damAt(reach))
+                if (!springMouth && !water.riverControlAt(reach))
                     if (auto dam = riverDamAt(p))
                         installDam(reach, p, std::move(dam->second));
                 waterEdits.erase(p);
@@ -3664,7 +3675,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                 const auto surveyMouth = [&](const auto& reach, Vec2i mouth) {
                     if (!nearby(p, {mouth.x, p.y, mouth.y},
                                 ReservoirSnapshot::RiverStage::DamRadius) ||
-                        water.damAt(reach.id) ||
+                        water.riverControlAt(reach.id) ||
                         !surveyedMouths.insert(reach.id).second)
                         return;
                     if (const auto anchor = riverMouthAnchor(mouth, reach.id))
@@ -3784,11 +3795,13 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         const bool direct = std::any_of(
             waterDirectEdits.begin(), waterDirectEdits.end(),
             [&](TilePos p) { return nearby(p, wall, DamSpillRadius); });
-        if (std::none_of(
-                waterTopologyEdits.begin(), waterTopologyEdits.end(),
-                [&](TilePos p) { return nearby(p, wall, DamSpillRadius); }))
+        if (std::none_of(waterTopologyEdits.begin(), waterTopologyEdits.end(),
+                         [&](TilePos p) {
+                             return !springMouthEdits.contains(p) &&
+                                    nearby(p, wall, DamSpillRadius);
+                         }))
             continue;
-        const auto active = water.damAt(reach);
+        const auto active = water.riverControlAt(reach);
         if (active && *active != wall) continue;
         if (auto dam = riverDamAt(wall, active.has_value()))
             installDam(reach, wall, std::move(dam->second));
@@ -3819,7 +3832,7 @@ std::optional<TilePos> ChunkManager::riverMouthAnchor(Vec2i source,
             for (int dx = -r; dx <= r; ++dx) {
                 if (std::max(std::abs(dx), std::abs(dz)) != r) continue;
                 TilePos q{int(wrap().wrapTile(source.x + dx)), 0,
-                          source.y + dz};
+                          int(wrap().wrapTileZ(source.y + dz))};
                 if (!hydro.containsColumn(q.x, q.z)) continue;
                 const auto* column = waterColumnAt(q);
                 const auto surface =
@@ -3837,7 +3850,8 @@ std::vector<TilePos> ChunkManager::riverWallCandidates(TilePos source,
     std::vector<TilePos> result;
     for (int dz = -16; dz <= 16; ++dz)
         for (int dx = -16; dx <= 16; ++dx) {
-            TilePos q{int(wrap().wrapTile(source.x + dx)), 0, source.z + dz};
+            TilePos q{int(wrap().wrapTile(source.x + dx)), 0,
+                      int(wrap().wrapTileZ(source.z + dz))};
             const auto* column = waterColumnAt(q);
             if (!column || column->water.reach != reach) continue;
             for (q.y = column->waterBedY() + 1; q.y < column->water.surfaceY;
@@ -3869,12 +3883,43 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
     constexpr float Port = 9;
     const auto along = [&](TilePos q) {
         return WorldWrap::delta(q.x, p.x, wrapX.tiles) * flow.x +
-               (q.z - p.z) * flow.y;
+               wrapX.deltaTileZ(q.z, p.z) * flow.y;
     };
     SavedWaterTerrain saved(waterTerrainEdits);
     const auto solid = [&](TilePos q) {
         if (const auto* cell = tileAt(q.x, q.y, q.z)) return cell->isSolid();
         return saved.addedSolid(q);
+    };
+    std::unordered_map<TilePos, fluid::Profile> profiles;
+    const auto& openProfile = fluid::Profile::open();
+    const auto& closedProfile = fluid::Profile::closed();
+    const auto profile = [&](TilePos q) -> const fluid::Profile& {
+        if (fullCells_ && fullCells_->contains(q.x, q.y, q.z))
+            return closedProfile;
+        if (!solid(q)) return openProfile;
+        if (const auto it = profiles.find(q); it != profiles.end())
+            return it->second;
+        if (auto shape = fluidProfileAt(q))
+            return profiles.emplace(q, *shape).first->second;
+        if (reservoirs()->partialCellWater())
+            if (const auto* slab = saved.slabAt(q)) {
+                const auto geometry =
+                    slab->solidCellAt(Chunk::cell(q.x % Chunk::SIZE_X,
+                                                  q.y % Chunk::SIZE_Y,
+                                                  q.z % Chunk::SIZE_Z))
+                        .geometry();
+                return profiles.emplace(q, fluid::Profile::make(geometry))
+                    .first->second;
+            }
+        return closedProfile;
+    };
+    const auto passable = [&](TilePos q) { return profile(q).capacity > 0; };
+    const auto faceBetween = [&](TilePos a, TilePos b) {
+        if (a.y != b.y) return a.y < b.y ? Face::PosY : Face::NegY;
+        if (a.z != b.z)
+            return wrapX.deltaTileZ(b.z, a.z) > 0 ? Face::PosZ : Face::NegZ;
+        return WorldWrap::delta(b.x, a.x, wrapX.tiles) > 0 ? Face::PosX
+                                                           : Face::NegX;
     };
     std::unordered_map<uint64_t, std::pair<int, WaterSurface>> columns;
     const auto columnAt = [&](TilePos q) {
@@ -3896,10 +3941,11 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         const TilePos source{route->spring.tile.x, route->spring.rockY + 1,
                              route->spring.tile.y};
         if (std::abs(WorldWrap::delta(source.x, p.x, wrapX.tiles)) <= Radius &&
-            std::abs(source.z - p.z) <= Radius && along(source) < Port) {
+            std::abs(wrapX.deltaTileZ(source.z, p.z)) <= Radius &&
+            along(source) < Port) {
             const auto [bed, surface] = columnAt(source);
             if (surface.reach == water.reach && surface.fills(source.y, bed) &&
-                (existing || !solid(source))) {
+                (existing || passable(source))) {
                 seen.insert(source);
                 pending.push_back(source);
             }
@@ -3915,14 +3961,15 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
                 route->end == GeneratedHydrology::RiverEnd::Lake
             ? route->receiver
             : 0;
-    const bool atInlet = receivingLake &&
-                         std::abs(WorldWrap::delta(route->outlet.x, p.x,
-                                                   wrapX.tiles)) < Radius &&
-                         std::abs(route->outlet.y - p.z) < Radius;
+    const bool atInlet =
+        receivingLake &&
+        std::abs(WorldWrap::delta(route->outlet.x, p.x, wrapX.tiles)) <
+            Radius &&
+        std::abs(wrapX.deltaTileZ(route->outlet.y, p.z)) < Radius;
     const auto perimeter = [&](TilePos q) {
         return std::max<int64_t>(
                    std::abs(WorldWrap::delta(q.x, p.x, wrapX.tiles)),
-                   std::abs(q.z - p.z)) == Radius;
+                   std::abs(wrapX.deltaTileZ(q.z, p.z))) == Radius;
     };
     // A final one-voxel bend can point across the inlet. At the mouth
     // the river and receiving lake identify the two ports directly.
@@ -3936,17 +3983,19 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         for (int dz = -Radius; dz <= Radius; ++dz)
             for (int dx = -Radius; dx <= Radius; ++dx) {
                 if (std::max(std::abs(dx), std::abs(dz)) != Radius) continue;
-                TilePos q{int(wrapX.wrapTile(p.x + dx)), 0, p.z + dz};
+                TilePos q{int(wrapX.wrapTile(p.x + dx)), 0,
+                          int(wrapX.wrapTileZ(p.z + dz))};
                 const auto [bed, surface] = columnAt(q);
                 if (surface.body != lakeBody) continue;
                 for (q.y = bed + 1; q.y < surface.surfaceY; ++q.y)
-                    if (!solid(q) && seen.insert(q).second)
+                    if (passable(q) && seen.insert(q).second)
                         pending.push_back(q);
             }
     bool downstream = false;
     for (int dz = -Radius; dz <= Radius; ++dz)
         for (int dx = -Radius; dx <= Radius; ++dx) {
-            TilePos q{int(wrapX.wrapTile(p.x + dx)), 0, p.z + dz};
+            TilePos q{int(wrapX.wrapTile(p.x + dx)), 0,
+                      int(wrapX.wrapTileZ(p.z + dz))};
             if (!hydro.containsColumn(q.x, q.z)) continue;
             const float distance = along(q);
             if (atInlet ? !perimeter(q) : std::abs(distance) < Port) continue;
@@ -3956,7 +4005,7 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
                             (!atInlet && distance > -Port)))
                 continue;
             for (q.y = bed + 1; q.y < surface.surfaceY; ++q.y) {
-                if (solid(q)) continue;
+                if (!passable(q)) continue;
                 if (target) {
                     downstream = true;
                     break;
@@ -3973,12 +4022,15 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
                                       {q.x, q.y, q.z + 1},
                                       {q.x, q.y - 1, q.z},
                                       {q.x, q.y + 1, q.z}}};
-        for (auto& cell : cells) cell.x = int(wrapX.wrapTile(cell.x));
+        for (auto& cell : cells) {
+            cell.x = int(wrapX.wrapTile(cell.x));
+            cell.z = int(wrapX.wrapTileZ(cell.z));
+        }
         return cells;
     };
     const auto inside = [&](TilePos q) {
         return std::abs(WorldWrap::delta(q.x, p.x, wrapX.tiles)) <= Radius &&
-               std::abs(q.z - p.z) <= Radius;
+               std::abs(wrapX.deltaTileZ(q.z, p.z)) <= Radius;
     };
     const auto wetNeighbor = [&](TilePos from,
                                  TilePos to) -> std::optional<TilePos> {
@@ -4015,32 +4067,112 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         to.y = surface.topTile();
         return to;
     };
-    // Flood the generated wet voxels, not a single line across them. An
-    // unloaded wet voxel is conservatively passable, never part of the wall.
+    // Build the connected wet approaches. Reverse edges identify cells
+    // with a delivery path to the downstream port, excluding blind pockets.
     bool touchesWall = false;
+    std::vector<TilePos> exits;
+    std::unordered_map<TilePos, std::vector<TilePos>> predecessors;
     for (size_t i = 0; i < pending.size(); ++i) {
         const auto q = pending[i];
-        if (downstreamPort(q, columnAt(q).second)) return {};
+        if (downstreamPort(q, columnAt(q).second)) {
+            exits.push_back(q);
+            continue;
+        }
         for (const auto neighbor : neighbors(q)) {
             const auto adjacent = wetNeighbor(q, neighbor);
             if (!adjacent) continue;
             const auto next = *adjacent;
+            const Face face = faceBetween(q, neighbor);
+            const auto& fromShape = profile(q);
+            const auto& toShape = profile(next);
+            const auto low = fluid::sharedOpening(fromShape, toShape, face);
+            const auto [bed, base] = columnAt(q);
+            const float fill = base.fillAt(q.y, bed) / 255.f;
+            const float area =
+                low && (q.y != neighbor.y || !fill || *low < fill)
+                    ? fluid::sharedOpeningArea(fromShape, toShape, face)
+                    : 0;
             if (!inside(next)) {
                 if (!atInlet && columnAt(next).second.reach == water.reach &&
-                    std::abs(along(next)) < Port && !solid(next))
+                    std::abs(along(next)) < Port && area > 0)
                     return {};
                 continue;
             }
-            if (solid(next)) {
-                if (neighbor.y == q.y &&
-                    (atInlet || std::abs(along(next)) < Port))
-                    touchesWall = true;
-            } else if (seen.insert(next).second) {
-                pending.push_back(next);
-            }
+            if (neighbor.y == q.y &&
+                (atInlet || std::abs(along(next)) < Port) &&
+                (solid(next) || solid(q)))
+                touchesWall = true;
+            if (area <= 0) continue;
+            predecessors[next].push_back(q);
+            if (seen.insert(next).second) pending.push_back(next);
         }
     }
     if (!touchesWall) return {};
+
+    uint8_t opening = 0;
+    if (!exits.empty()) {
+        std::unordered_set<TilePos> drains(exits.begin(), exits.end());
+        for (size_t i = 0; i < exits.size(); ++i)
+            if (const auto it = predecessors.find(exits[i]);
+                it != predecessors.end())
+                for (const auto q : it->second)
+                    if (drains.insert(q).second) exits.push_back(q);
+
+        // Take the smallest open fraction on the nearby cross-sections.
+        // Each face contributes only if water can reach it and continue
+        // downstream. A side route under the bed also contributes.
+        const bool alongX = std::abs(flow.x) >= std::abs(flow.y);
+        const int direction = (alongX ? flow.x : flow.y) > 0 ? 1 : -1;
+        std::array<float, 13> nominal{}, connected{};
+        const auto station = [&](TilePos q) {
+            return direction *
+                   (alongX ? int(WorldWrap::delta(q.x, p.x, wrapX.tiles))
+                           : int(wrapX.deltaTileZ(q.z, p.z)));
+        };
+        const auto across = [&](TilePos q) {
+            if (alongX)
+                q.x = int(wrapX.wrapTile(q.x + direction));
+            else
+                q.z = int(wrapX.wrapTileZ(q.z + direction));
+            return q;
+        };
+        for (int dz = -Radius; dz <= Radius; ++dz)
+            for (int dx = -Radius; dx <= Radius; ++dx) {
+                TilePos q{int(wrapX.wrapTile(p.x + dx)), 0,
+                          int(wrapX.wrapTileZ(p.z + dz))};
+                const int section = station(q) + 6;
+                if (section < 0 || section >= int(nominal.size())) continue;
+                auto to = across(q);
+                if (!inside(to)) continue;
+                const auto [bed, base] = columnAt(q);
+                const auto [otherBed, other] = columnAt(to);
+                if (base.reach != water.reach || other.reach != water.reach)
+                    continue;
+                for (q.y = std::max(bed, otherBed) + 1, to.y = q.y;
+                     q.y < std::min(base.surfaceY, other.surfaceY);
+                     ++q.y, ++to.y)
+                    nominal[section] += std::min(base.fillAt(q.y, bed),
+                                                 other.fillAt(to.y, otherBed)) /
+                                        255.f;
+            }
+        for (const auto q : pending) {
+            const int section = station(q) + 6;
+            if (section < 0 || section >= int(connected.size())) continue;
+            const auto faceCell = across(q);
+            const auto next = wetNeighbor(q, faceCell);
+            if (!next || !drains.contains(*next)) continue;
+            connected[section] += fluid::sharedOpeningArea(
+                profile(q), profile(*next), faceBetween(q, faceCell));
+        }
+        float fraction = 1;
+        for (size_t i = 0; i < nominal.size(); ++i)
+            if (nominal[i] > 0)
+                fraction = std::min(fraction, connected[i] / nominal[i]);
+        if (fraction >= .999f) return {};
+        opening = uint8_t(std::clamp(int(std::lround(255 * fraction)), 1, 254));
+        // Keep the approach on the upstream side for the impoundment.
+        std::erase_if(pending, [&](TilePos q) { return along(q) >= 0; });
+    }
 
     // Search column saddles across the banks as well as the channel. The
     // upstream flood already checked submerged openings through the wall.
@@ -4088,13 +4220,60 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         // exposing a free surface on top of the wall.
         const int floor = floorAt(q);
         if (q.y < floor || !costs.emplace(key, Cost{0, 0}).second) continue;
-        spill.push({{0, 0}, key});
+        const int initial = opening ? water.surfaceY : 0;
+        costs.at(key).first = initial;
+        spill.push({{initial, 0}, key});
         const int surface = std::max(floor, columnAt(q).second.surfaceY);
         upstream.emplace(key,
                          Reservoirs::BasinColumn{{q.x, q.z}, surface, surface});
     }
     std::sort(side->begin(), side->end());
     side->erase(std::unique(side->begin(), side->end()), side->end());
+    const auto downstreamPockets = [&] {
+        // Work back in from the open edge of the surveyed tail. The least
+        // high route to that edge is the waterline left in a bed hollow.
+        std::map<Column, int> escapes;
+        std::priority_queue<Step, std::vector<Step>, std::greater<>> queue;
+        const auto allowed = [&](TilePos q) {
+            return inside(q) && hydro.containsColumn(q.x, q.z) &&
+                   !std::binary_search(side->begin(), side->end(),
+                                       ReservoirSnapshot::columnKey(q.x, q.z));
+        };
+        for (int dz = -Radius; dz <= Radius; ++dz)
+            for (int dx = -Radius; dx <= Radius; ++dx) {
+                if (std::max(std::abs(dx), std::abs(dz)) != Radius) continue;
+                TilePos q{int(wrapX.wrapTile(p.x + dx)), 0,
+                          int(wrapX.wrapTileZ(p.z + dz))};
+                if (!allowed(q)) continue;
+                const int floor = floorAt(q);
+                const Column key{q.x, q.z};
+                escapes.emplace(key, floor);
+                queue.push({{floor, 0}, key});
+            }
+        std::vector<Reservoirs::BasinColumn> pockets;
+        while (!queue.empty()) {
+            const auto [cost, key] = queue.top();
+            queue.pop();
+            const int escape = cost.first;
+            if (escapes.at(key) != escape) continue;
+            const TilePos q{key.first, 0, key.second};
+            const auto surface = columnAt(q).second;
+            const int floor = floorAt(q);
+            if (surface.reach == water.reach && surface.surfaceY > floor &&
+                escape > floor)
+                pockets.push_back({{q.x, q.z}, floor, escape});
+            for (const auto to : neighbors(q)) {
+                if (to.y || !allowed(to)) continue;
+                const int sill = std::max(escape, floorAt(to));
+                const Column key{to.x, to.z};
+                const auto known = escapes.find(key);
+                if (known != escapes.end() && known->second <= sill) continue;
+                escapes.insert_or_assign(key, sill);
+                queue.push({{sill, 0}, key});
+            }
+        }
+        return pockets;
+    };
     while (!spill.empty()) {
         const auto [cost, key] = spill.top();
         spill.pop();
@@ -4104,7 +4283,11 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
         if (downstreamPort(q, columnAt(q).second) &&
             floorAt(q) < columnAt(q).second.surfaceY) {
             if (!crest || crest >= WORLD_HEIGHT_Y) return {};
-            Reservoirs::BreachSurvey survey{crest + 1, {}, std::move(side)};
+            auto pockets = !opening && !reservoirs()->damAt(water.reach)
+                               ? downstreamPockets()
+                               : std::vector<Reservoirs::BasinColumn>{};
+            Reservoirs::BreachSurvey survey{
+                crest + 1, {}, std::move(side), opening, std::move(pockets)};
             // Below the spill saddle, water can occupy every connected
             // low bank, including depressions reached across a lower sill.
             // Dijkstra has settled every cost below crest at this point.
@@ -4139,7 +4322,7 @@ ChunkManager::riverDamAt(TilePos p, bool existing) {
             if (neighbor.y ||
                 std::abs(WorldWrap::delta(neighbor.x, p.x, wrapX.tiles)) >
                     DamSpillRadius ||
-                std::abs(neighbor.z - p.z) > DamSpillRadius ||
+                std::abs(wrapX.deltaTileZ(neighbor.z, p.z)) > DamSpillRadius ||
                 !hydro.containsColumn(neighbor.x, neighbor.z))
                 continue;
             const Column target{neighbor.x, neighbor.z};
@@ -4266,23 +4449,21 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
             continue;
         // A wet face above or beside a cut is evidence of a connection.
         WaterSurface source;
-        TilePos sourceCell = p;
+        uint8_t opening = 0;
         bool belowDam = false;
         const auto state = water.snapshot();
         for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x - 1, p.y, p.z},
                        TilePos{p.x + 1, p.y, p.z}, TilePos{p.x, p.y, p.z - 1},
                        TilePos{p.x, p.y, p.z + 1}}) {
             auto face = waterSourceAt(q);
-            if (face.reach)
-                face.topFill = face.surfaceFill(
-                    q.x + .5f, q.z + .5f,
-                    float(step % 86400) *
-                        (WorldClock::DayLengthSeconds / 86400.));
             if (!face.body && !face.reach) continue;
             if (face.height() <= source.height()) continue;
+            const auto area = waterOpeningAt(q, p);
+            if (!area) continue;
+            opening = area;
             source = face;
-            sourceCell = q;
             q.x = int(wrap().wrapTile(q.x));
+            q.z = canonicalTileZ(q.z);
             const auto stage = state->riverStages.find(face.reach);
             const auto* column = waterColumnAt(q);
             belowDam = column && stage != state->riverStages.end() &&
@@ -4290,7 +4471,8 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
                        stage->second.belowCut(q.x, q.z, column->water.surfaceY);
         }
         if (source.reach)
-            intakes.push_back({source.reach, p, false, source, belowDam});
+            intakes.push_back(
+                {source.reach, p, false, source, belowDam, opening});
         else if (source.body && drainCellBudget > 0) {
             const auto limit =
                 std::min<size_t>(drainCellBudget, elapsed == 1 ? 512 : 4096);
@@ -4298,7 +4480,7 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
             const auto moved = water.drainCut(
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
                 [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles,
-                waterOpeningAt(p, sourceCell), limit, &visited);
+                opening, limit, &visited);
             drainCellBudget -= std::min(drainCellBudget, visited);
             waterWorkStats_.drainCells += visited;
         }
@@ -4446,12 +4628,17 @@ bool ChunkManager::reconcileWater(
                     profile = fluid::Profile::make(solid.geometry());
                     if (!profile || profile->capacity <= 1e-6f) continue;
                 }
-                // A player-placed partial solid stays a barrier for projected
-                // water until it carries a local credit. This preserves saved
-                // dams and the old whole-cell edit rule; generated ramps and
-                // shoreline pieces are not edited and take part in partial
-                // capacity.
-                if (partial && chunk.rootEdited(index) && !local) continue;
+                // Only project river water through a fitted obstruction
+                // when it has open faces on both sides of the flow.
+                if (partial && chunk.rootEdited(index) && !local) {
+                    if (!standing.reach) continue;
+                    const auto direction = standing.flow;
+                    const bool alongX =
+                        std::abs(direction.x) >= std::abs(direction.y);
+                    if (profile->closed(alongX ? Face::NegX : Face::NegZ) ||
+                        profile->closed(alongX ? Face::PosX : Face::PosZ))
+                        continue;
+                }
                 float level = 0;
                 if (y0 + y == c.surface_y && c.groundShape.code() &&
                     standing.wet())
