@@ -1,5 +1,7 @@
 # Rivers, lakes, and fluid simulation
 
+For the planned gameplay revision, start with [Liquid gameplay revision](liquid-revision.md). This document records the earlier design, implementation history, and profiling evidence.
+
 Ship rivers and lakes from voxel detail to the far terrain LOD before turning
 on fluid simulation. Use a regional water-body graph for standing water,
 directed reaches for rivers, and a bounded cell simulation for active water.

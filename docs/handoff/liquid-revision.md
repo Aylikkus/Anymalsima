@@ -1,0 +1,72 @@
+# Liquid gameplay revision
+
+**Status.** Proposed implementation plan for new worlds. Start with a player cutting a bank, watching both sides, then plugging it again. The cut height determines how much can drain. The opening limits delivery. Closing it stops new delivery and leaves the transferred liquid where it went. Use that interaction to judge every milestone.
+
+The [water handoff](water.md) records the existing implementation and historical captures. The [game vision](../../IDEA.md) calls for dangerous flooding, gradual freezing, vertical construction and travel between settlements. This revision prioritizes those experiences. Detailed pipe pressure, aquifer simulation and spreading forest fires can be designed separately.
+
+## What a player can count on
+
+| Feature | Rule the player can discover |
+| --- | --- |
+| Sea or ocean | Holds a fixed level. A narrow cut fills a connected cellar gradually up to sea level. Plugging the cut leaves a finite flooded cellar. Geographic identity determines which bodies are seas. |
+| Inland lake | Has finite storage regardless of size. A shallow notch drains only the layer above its sill. A deeper cut releases more. A river, spring, rain or melt can replace water through an identifiable input. Remove the automatic groundwater top-up from isolated lakes. |
+| Marsh or dug pond | Each hollow keeps what it receives. An adjoining hollow receives overflow once the first reaches the connecting saddle. A player can divert a stream into a pond, plug the inlet and keep the pond. |
+| River | Upstream sources supply a rate. Branches divide that rate according to their open capacity. A complete dam stops new delivery below it. Existing water drains downhill, leaving pools in hollows. Tributaries keep supplying their own downstream sections. |
+| Ice | Seasonal ice caps mobile water. A hole in the lid exposes water beneath it. A cut in ice frozen to the bed exposes solid ice and admits no water until it connects to mobile liquid. |
+| Volcano | A crater holds finite lava. A high breach releases a short flow, a low breach releases more. Thin abandoned flows cool to rock before deep pools. Cooled rock occupies space and can redirect the next flow. The underworld floor remains a separate permanent feature. |
+
+## Implementation order
+
+### 1. Establish the baseline and the save boundary
+
+Record a seed, coordinates, camera route, simulation speed, build configuration and repeatable edit sequence for a marsh breach, a large depression and an Ice Grave crossing. Include the same route before excavation and a comparable dry route. Capture frame-time p50, p95, p99 and worst frame, main-thread time in topology, flow, ice and reconciliation, dirty meshes, light updates, and pending work. Record worker and upload costs as well. The earlier marsh capture attributed a slowdown to repeated intake discovery. The cause of the current ice slowdown still needs measurement.
+
+Set the support boundary in world metadata and the save catalogue before changing liquid ownership. Mark incompatible slots as requiring a new world before loading chunks or attaching a liquid ledger. Leave their files intact. Use fresh worlds for comparisons across the format break. Replace tests for retired migration and seep rules with tests for the new contract. Keep geometry, world wrapping, save round trips for the new format, and weather input accounting covered.
+
+### 2. Ship one complete vertical slice: sea, lake, trench, pond
+
+Start in [Reservoirs](../../src/game/world/hydrology/reservoirs.hpp), [cell geometry](../../src/game/world/hydrology/fluid_cell.cpp) and [ChunkManager](../../src/game/world/chunk/chunk_manager.cpp). Reuse the existing storage curves and partial-block face openings. Give each amount of liquid one owner: a finite body, a river section holding water in transit, or a local cell. Sea level is a boundary condition. A rendered sheet or generated wet tile is a projection and contributes no additional volume.
+
+Make a terrain edit identify the affected opening and submit its final geometry. Use the lower of available supply and accepted downstream capacity, subject to opening size and the difference in water levels. Debit and credit the same accepted amount together. Stop at equal levels, a dry inlet or a plugged opening. Process competing outlets against the same available supply. Keep residual fractions across steps. A short submerged culvert must fill a lower cellar and stop at the source level, including across a chunk boundary.
+
+Move shore discovery out of the streaming path as a cause of flow. Residency may resume a previously recorded transfer once the adjacent geometry becomes known. Querying an untouched bank, returning to camp or building a mesh cannot create a breach. Give rendering, swimming, collision with ice, the tile inspector and distant terrain the same authoritative answer for the wet surface and solid cover.
+
+**Exit scene.** Cut a shallow notch in an isolated lake and fill a dug pond. Both waterlines move, the notch goes dry at its lip, and the pond persists after closure and reload. Repeat against the coast. The pond fills and the sea stays level. Repeat beside an untouched marsh and verify there are zero new intakes from travel alone.
+
+### 3. Bound a flood from excavation through rendering
+
+Use local cells where individual blocks decide the outcome: the moving front, drops, forks, ramps, obstructions and cavities. Put settled cells to sleep. Wake affected neighbors on transfer, edits or a real phase change. Once a receiving hollow has a verified footprint and spill height, fold its local volume into one stored level and retire those cells from the active queue. On a split, distribute the existing volume by occupied capacity on each side at the old level. On a join, transfer through the opening at its permitted rate.
+
+Survey large depressions incrementally from the inlet. Admit connected low ground in sections, retaining progress between updates. Expand across a saddle only when the upstream surface reaches it. A coarse terrain sample cannot establish a route through a wall or into a sealed room. An unresolved frontier accepts no transfer. Keep finite undelivered water upstream, and draw from the sea only when a destination accepts delivery. Revalidate the affected route when the player plugs or recuts it. Discard survey results for superseded terrain revisions.
+
+Bound **total frame work** across all active sites, including survey samples, cells visited, ice changes, reconciliation, dirty chunks, lighting and uploads. Prioritize the occupied breach and reserve progress for other active sites. Coalesce repeated edits and dirty each affected chunk once per publication. Use measured frame-time headroom from step 1 to set numeric limits on the reference machine. Report those limits with the captures. Work limits control how much gets resolved this frame. A gameplay flow rate is expressed per game second and stays reproducible at different render rates.
+
+**Exit scene.** Dig a one-tile ditch from the sea into a broad valley containing a walled yard and a second hollow behind a saddle. The ditch wets first, the yard stays dry and the second hollow fills only after overtopping. Plug the ditch during survey. Its stale work cannot deliver another drop. Verify bounded visits and dirty publications per frame, eventual progress at two simultaneous breaches and an idle flow queue after an isolated pond settles.
+
+### 4. Put rivers, dams and lake outlets on the same delivery rules
+
+Keep generated channel geometry and reach connectivity in [generated rivers](../../src/game/world/hydrology/generated_rivers.cpp). Use mean stage and bed geometry for intake decisions. Surface ripples belong to rendering. Resolve a partial obstruction against the remaining connected openings across the channel. A complete obstruction stores arriving water upstream. Track downstream water in transit so drying progresses along the bed and leaves trapped pools.
+
+Fill upstream to the lowest verified escape. An open bypass takes its capacity first. Excess inflow raises the impoundment until it overtops. Removing the dam releases the stored head through the breach, then discharge returns to normal supply. River inflow enters lake storage at the current shoreline. A lake outlet takes only available water above its sill. After an upstream dam closes, the lake can continue feeding the outlet until it reaches that sill.
+
+**Exit scene.** Build a partial and then a complete dam upstream of a tributary. Observe the gap flowing, the old bed draining and the tributary remaining live. Try a narrow bypass, overtopping, then a wider diversion and dam removal. At a river-fed lake, close the inlet and time the outlet recession. Repeat across a wrapped seam and after unloading the dam. Check cumulative delivery at each junction against upstream supply plus released storage.
+
+### 5. Make frozen terrain quiet and seasonal ice local
+
+Start with [surface ice](../../src/game/world/hydrology/surface_ice.cpp), the gameplay state's ice updates and the [Ice Grave handoff](ice-grave.md). Represent permanently bed-fast columns through generated solid cover plus sparse edits. Traversing an intact frozen core should schedule zero local flow visits and zero seasonal phase updates for those columns. Measure snow, mesh and lighting separately during the crossing.
+
+Keep seasonal lid thickness and mobile liquid distinct. Freezing reserves the corresponding water mass once. Thaw returns it once. Breaking a lid opens the contacted patch. Draining beneath a lid can leave unsupported thin ice at the retreating edge. Resolve that edge locally. Advance seasonal changes in bounded batches and publish changed surfaces together.
+
+**Exit scene.** Break thin ice over a winter pond, drain beneath it, thaw it and check the water balance. Dig the same trench into bed-fast ice. It remains dry, including after reload. Cross the polar seam in both directions and compare collision, visible cover, queue activity and frame times with the baseline.
+
+### 6. Add a finite volcanic release
+
+Connect generated crater fill to finite storage. Reuse openings, bounded fronts, pond storage and destination acceptance for lava. Give lava its own lower delivery rate and cooling behavior. Project the actual lava fill in the chunk mesh, including the receding crater shoreline. Tie damage to a newly inundated tile or an actor entering or remaining in hot lava. Resolve vegetation destruction once per affected plant or tree. Schedule cooling for unfed deposits and cancel or revise it if fresh lava arrives. Solidification consumes the corresponding lava and produces collision geometry, with bounded mesh and light updates. For first-release water contact, a proposed simple rule is to solidify the contacting lava at the interface and recheck the opening; assign an explicit amount of rock per amount consumed before implementation.
+
+**Exit scene.** Breach a crater through a forested slope. A high cut stops earlier than a low one, creatures in the path take damage, impacted trees die once and the thin tail cools first. Reopen a channel through cooled rock and verify that only remaining mobile lava can feed it. Save mid-eruption and compare the restored crater level, downstream deposits, cooling and damaged vegetation.
+
+## Completion checks
+
+- Persist source identity, finite stores, changed openings, in-transit volume, local deposits and outstanding phase or cooling state together at a consistent simulation step. Rebuild derived meshes and resumable survey work from that state. Across fast-forward, advance known transfers to the next change in conditions, such as reaching a sill. Keep unresolved work bounded when returning to a distant settlement.
+- Extend the [hydrology cases](../../tests/unit/game/world/hydrology_tests.cpp) and [ice cases](../../tests/unit/game/world/surface_ice_tests.cpp) through production edit and time-advance paths. At each transfer, account for source, destination, ice or rock conversion and explicit external inputs or losses. Repeat with mouths sharing a supply, a plug mid-transfer, accelerated time and unload/reload.
+- Build the affected targets with bounded parallelism, run the registered hydrology and surface-ice CTest cases, then build the app and play the exit scenes. Compare the same before/after routes on the reference machine, including opening the map and switching between near and distant terrain. Record captures, percentile frame times, maximum backlog and time to settle. Reject a faster run that loses water, stalls a distant flood indefinitely or leaves stale water visible after a plug.
