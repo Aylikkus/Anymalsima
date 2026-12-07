@@ -4,6 +4,7 @@
 #include <chrono>
 #include <functional>
 #include <future>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
@@ -141,6 +142,33 @@ class ChunkManager {
     // Allows cheap steps to keep up with x720 at 60 FPS. The time budget
     // takes precedence when steps are expensive.
     static constexpr size_t MaxWaterStepsPerUpdate = 256;
+    // Numeric work limits for one update. They bound the flood's total frame
+    // cost instead of letting one broad basin or a fast-forward sweep spend
+    // an arbitrary amount at once. The defaults are conservative headroom for
+    // the reference machine; callers may lower them in tests or diagnostics.
+    struct WaterWorkLimits {
+        size_t surveySites = 4;
+        size_t surveySamples = 2048;
+        size_t surveyTraceCells = 8192;
+        size_t flowCells = 65536;
+        size_t drainCells = 8192;
+    };
+    struct WaterWorkStats {
+        size_t surveySamples = 0;
+        size_t surveyTraceCells = 0;
+        size_t flowCells = 0;
+        size_t drainCells = 0;
+        size_t publications = 0;
+        size_t dirtyChunks = 0;
+        size_t pendingSurveys = 0;
+        bool limited = false;
+    };
+    void setWaterWorkLimits(WaterWorkLimits limits) {
+        waterWorkLimits = limits;
+    }
+    WaterWorkLimits waterLimits() const { return waterWorkLimits; }
+    WaterWorkStats lastWaterWorkStats() const { return waterWorkStats_; }
+    size_t pendingWaterSurveys() const;
     // Advance toward the clock's game seconds, leaving unprocessed seconds
     // on the ledger for later frames. Check the time budget between steps.
     void advanceWater(uint64_t targetStep,
@@ -638,9 +666,17 @@ class ChunkManager {
     // partial-solid geometry as local flow, meshing and collision.
     uint8_t waterOpeningAt(TilePos from, TilePos to);
     // Certifies dug channels whose local water links a standing body to a
-    // lower receiver; bounded per call.
+    // lower receiver. New mouths start a resumable survey; stepBasinSurveys
+    // advances them within the update's numeric budget.
     void surveyChannels(Reservoirs& water, size_t mouths);
-    void surveyChannel(Reservoirs& water, TilePos mouth);
+    bool surveyChannel(Reservoirs& water, TilePos mouth,
+                       size_t& traceCellBudget);
+    struct PendingBasinSurvey;
+    struct BasinFloorContext;
+    void stepBasinSurveys(Reservoirs& water, size_t& sampleBudget);
+    void cancelBasinSurveys(TilePos edited);
+    std::optional<int> basinFloorAt(BasinFloorContext& context, Vec2i column,
+                                    int head);
     const ColumnGenerationInput* waterColumnAt(TilePos pos) const;
     bool waterIntakeCandidate(TilePos pos);
     void updateWaterTopology(Reservoirs& water);
@@ -650,7 +686,8 @@ class ChunkManager {
         TilePos pos, bool existing = false);
     std::optional<TilePos> riverMouthAnchor(Vec2i source, uint32_t reach) const;
     std::vector<TilePos> riverWallCandidates(TilePos source, uint32_t reach);
-    void tickWater(Reservoirs& water, uint64_t step);
+    void tickWater(Reservoirs& water, uint64_t step, size_t& drainCellBudget,
+                   size_t& flowCellBudget);
     void reservoirChanged(const ReservoirChange& change);
     void indexWater(ChunkCoord coord, const ChunkColumnInputs& columns);
     std::shared_ptr<const ChunkColumnInputs> projectedColumns(
@@ -668,6 +705,11 @@ class ChunkManager {
     std::optional<TilePos> waterEditCursor;
     std::optional<TilePos> channelCursor;
     std::unordered_map<TilePos, uint64_t> lastChannelSurvey;
+    std::map<TilePos, std::shared_ptr<PendingBasinSurvey>, TilePosLess>
+        basinSurveys;
+    uint64_t waterTerrainRevision = 0;
+    WaterWorkLimits waterWorkLimits;
+    WaterWorkStats waterWorkStats_;
 
     struct ColumnCache {
         size_t registrations = 0;

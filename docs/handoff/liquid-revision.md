@@ -60,6 +60,24 @@ Bound **total frame work** across all active sites, including survey samples, ce
 
 **Exit scene.** Dig a one-tile ditch from the sea into a broad valley containing a walled yard and a second hollow behind a saddle. The ditch wets first, the yard stays dry and the second hollow fills only after overtopping. Plug the ditch during survey. Its stale work cannot deliver another drop. Verify bounded visits and dirty publications per frame, eventual progress at two simultaneous breaches and an idle flow queue after an isolated pond settles.
 
+**Progress.** `Reservoirs::BasinSurvey` resumes the climb, the admitted
+columns and the sample cache across updates. A column behind a saddle keeps
+its sill and gains storage only above it; a wall above the inlet admits
+nothing behind it; an unresolved frontier stays uncertified. Settled local
+cells sleep, wake on a neighbor transfer or edit, and thin films park until
+their evaporation deadline. `ChunkManager::WaterWorkLimits` bounds survey
+sites and fresh samples, trace cells, local flow visits and drain moves per
+update, prioritizes the occupied breach and reserves a share for other
+sites. A plug or recut bumps the terrain revision and drops affected frontier
+work; a published slab drops surveys whose footprint it overlaps. A finite
+inland cut now fills its receiving hollow through local cells instead of
+discarding the water as surface runoff. `hydrology_basin_survey_admits_in_sections_and_stops_at_walls`,
+`hydrology_incremental_survey_discards_on_plug` and
+`hydrology_two_breaches_progress_and_pond_idles` cover the bounded survey,
+the plug during survey, a walled/saddled basin and two simultaneous sites.
+The wider exit scene and its frame-time captures still need the reference
+machine.
+
 ### 4. Put rivers, dams and lake outlets on the same delivery rules
 
 Keep generated channel geometry and reach connectivity in [generated rivers](../../src/game/world/hydrology/generated_rivers.cpp). Use mean stage and bed geometry for intake decisions. Surface ripples belong to rendering. Resolve a partial obstruction against the remaining connected openings across the channel. A complete obstruction stores arriving water upstream. Track downstream water in transit so drying progresses along the bed and leaves trapped pools.

@@ -726,7 +726,7 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
                     WaterVolume remaining, uint64_t distanceLimit,
                     size_t cellLimit, const Reservoirs::CellQuery& access,
                     int periodX, const Capacity& capacity,
-                    const Connected& connected) {
+                    const Connected& connected, size_t* cellsMoved) {
     // Fill low ground first. Only a full cell can feed the cell above, and
     // only up to the source head. Unknown voxels have no receiving capacity.
     using Node = std::tuple<int, int, int, int>;
@@ -809,6 +809,7 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
             accepted = low;
         }
         if (accepted) {
+            if (cellsMoved) ++*cellsMoved;
             if (!next) next = std::make_shared<ReservoirSnapshot>(current);
             next->cells.set(p, uint8_t(fill + accepted));
             change.locals.push_back(p);
@@ -824,7 +825,8 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
 
 WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                                  const CellQuery& access, int periodX,
-                                 uint8_t opening) {
+                                 uint8_t opening, size_t cellLimit,
+                                 size_t* cellsVisited) {
     const auto* shape = curve(body);
     if (!shape || !elapsed || !opening || access(mouth) != CellAccess::Open)
         return 0;
@@ -885,9 +887,10 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
             : elapsed;
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
-    const auto moved = fillCut(*current, next, change, mouth, available,
-                               distanceLimit, elapsed == 1 ? 512 : 4096, access,
-                               periodX, capacity, connected);
+    const auto moved =
+        fillCut(*current, next, change, mouth, available, distanceLimit,
+                std::min<size_t>(cellLimit, elapsed == 1 ? 512 : 4096), access,
+                periodX, capacity, connected, cellsVisited);
     if (!moved) return 0;
     if (seaBoundary() && body == GeneratedHydrology::Sea) {
         totals[size_t(ReservoirExchange::Input)] =
@@ -1584,121 +1587,323 @@ bool Reservoirs::setSpringOpen(uint32_t reach, bool open) {
     return true;
 }
 
+Reservoirs::BasinSurvey::BasinSurvey(Vec2i opening, int head, int periodX,
+                                     SurfaceFloor floor, bool needRoute,
+                                     bool needOutlet, SinkQuery receiver,
+                                     size_t maxSamples)
+    : opening(opening),
+      head(head),
+      periodX(periodX),
+      floor(std::move(floor)),
+      needRoute(needRoute),
+      needOutlet(needOutlet),
+      receiver(std::move(receiver)),
+      maxSamples(maxSamples),
+      landing(opening) {
+    result.head = head;
+    if (!this->floor || head <= 0 || head > WORLD_HEIGHT_Y)
+        state = Status::Failed;
+}
+
+Reservoirs::BasinSurvey::Neighbors Reservoirs::BasinSurvey::neighbors(
+    Vec2i p) const {
+    Neighbors result{
+        {{p.x - 1, p.y}, {p.x + 1, p.y}, {p.x, p.y - 1}, {p.x, p.y + 1}}};
+    if (periodX > 0)
+        for (auto& q : result) q.x = int(WorldWrap::mod(q.x, periodX));
+    return result;
+}
+
+std::optional<int> Reservoirs::BasinSurvey::cached(Vec2i p) const {
+    const auto it = sampleCache.find(key(p));
+    return it == sampleCache.end() ? std::nullopt : it->second;
+}
+
+std::optional<int> Reservoirs::BasinSurvey::sample(Vec2i p) {
+    if (const auto it = sampleCache.find(key(p)); it != sampleCache.end())
+        return it->second;
+    if (usedThisStep >= sampleBudget) {
+        exhausted = true;
+        return std::nullopt;
+    }
+    if (sampleCache.size() >= maxSamples) {
+        capped = true;
+        return std::nullopt;
+    }
+    ++usedThisStep;
+    auto value = floor(p);
+    sampleCache.emplace(key(p), value);
+    minX = std::min(minX, p.x);
+    maxX = std::max(maxX, p.x);
+    minZ = std::min(minZ, p.y);
+    maxZ = std::max(maxZ, p.y);
+    return value;
+}
+
+bool Reservoirs::BasinSurvey::touches(int x, int z, int radius) const {
+    if (minX == INT_MAX) return true;  // nothing sampled yet
+    if (z < minZ - radius || z > maxZ + radius) return false;
+    if (periodX <= 0) return x >= minX - radius && x <= maxX + radius;
+    for (const int shift : {0, -periodX, periodX}) {
+        const int px = x + shift;
+        if (px >= minX - radius && px <= maxX + radius) return true;
+    }
+    return false;
+}
+
+bool Reservoirs::BasinSurvey::intersectsBox(int x0, int z0, int x1,
+                                            int z1) const {
+    if (minX == INT_MAX) return true;  // nothing sampled yet
+    if (maxZ < z0 || minZ > z1) return false;
+    if (periodX <= 0) return !(maxX < x0 || minX > x1);
+    for (const int shift : {0, -periodX, periodX})
+        if (!(maxX + shift < x0 || minX + shift > x1)) return true;
+    return false;
+}
+
+Reservoirs::BasinSurvey::Status Reservoirs::BasinSurvey::step(
+    size_t sampleBudget) {
+    if (state != Status::Running) return state;
+    usedThisStep = 0;
+    this->sampleBudget = sampleBudget;
+    exhausted = false;
+    capped = false;
+    if (sampleCache.size() >= maxSamples) {
+        state = Status::Blocked;
+        return state;
+    }
+    if (!started) {
+        const auto inlet = sample(opening);
+        if (exhausted) return state;
+        if (!inlet || *inlet >= head) {
+            state = Status::Failed;
+            return state;
+        }
+        elevation = *inlet;
+        landing = opening;
+        flatColumn = {opening};
+        flatSeen = {key(opening)};
+        climbIndex = 0;
+        neighborIndex = 0;
+        started = true;
+    }
+    if (phase == Phase::Climb) stepClimb();
+    if (state != Status::Running) return state;
+    if (capped) {
+        state = Status::Blocked;
+        return state;
+    }
+    if (exhausted) return state;
+    if (phase == Phase::Bowl) stepBowl();
+    if (state == Status::Running && capped) state = Status::Blocked;
+    return state;
+}
+
+void Reservoirs::BasinSurvey::stepClimb() {
+    // Find the nearest downhill exit on each flat. Don't start a lake in an
+    // unrelated low spot across a sill that the stream hasn't reached.
+    while (true) {
+        if (climbIndex >= flatColumn.size()) {
+            finishClimb();
+            return;
+        }
+        const Vec2i p = flatColumn[climbIndex];
+        const auto around = neighbors(p);
+        bool restarted = false;
+        while (neighborIndex < around.size()) {
+            const Vec2i q = around[neighborIndex];
+            const auto y = sample(q);
+            if (!y) {
+                if (exhausted || capped) return;
+                state = Status::Failed;  // unknown terrain
+                return;
+            }
+            ++neighborIndex;
+            if (*y < elevation) {
+                parents[key(q)] = p;
+                landing = q;
+                elevation = *y;
+                flatColumn = {q};
+                flatSeen = {key(q)};
+                climbIndex = 0;
+                neighborIndex = 0;
+                restarted = true;
+                break;
+            }
+            if (*y == elevation && flatSeen.insert(key(q)).second) {
+                parents[key(q)] = p;
+                flatColumn.push_back(q);
+            }
+        }
+        if (restarted) continue;
+        ++climbIndex;
+        neighborIndex = 0;
+    }
+}
+
+void Reservoirs::BasinSurvey::finishClimb() {
+    if (landing == opening && !needRoute) {
+        state = Status::Failed;
+        return;
+    }
+    if (needRoute) {
+        climbRoute.clear();
+        for (auto p = landing; p != opening;) {
+            const auto parent = parents.find(key(p));
+            if (parent == parents.end()) {
+                state = Status::Failed;
+                return;
+            }
+            const auto floorP = cached(p);
+            const auto floorParent = cached(parent->second);
+            if (!floorP || !floorParent) {
+                state = Status::Failed;
+                return;
+            }
+            for (int y = *floorP; y <= *floorParent; ++y) {
+                if (climbRoute.size() >= MaxRouteCells) {
+                    state = Status::Blocked;
+                    return;
+                }
+                climbRoute.push_back({p.x, y, p.y});
+            }
+            p = parent->second;
+        }
+    }
+    parents.clear();
+    pending = {};
+    bowlSeen = {key(landing)};
+    processed.clear();
+    const auto floorLanding = cached(landing);
+    if (!floorLanding) {
+        state = Status::Failed;
+        return;
+    }
+    pending.emplace(*floorLanding, landing.x, landing.y);
+    processing = false;
+    bowlNeighborIndex = 0;
+    phase = Phase::Bowl;
+}
+
+void Reservoirs::BasinSurvey::closeFrontier(int sill, Vec2i at) {
+    if (!needRoute) {
+        state = Status::Failed;
+        return;
+    }
+    result.head = sill;
+    std::erase_if(result.columns,
+                  [sill](const auto& col) { return col.sill >= sill; });
+    if (result.columns.empty()) {
+        state = Status::Failed;
+        return;
+    }
+    if (needOutlet && receiver) {
+        const auto sink = receiver({at.x, sill, at.y});
+        if (sink && sink->reach && sink->surfaceY <= sill) {
+            drain.receiver = *sink;
+            const auto floorAt = cached(at);
+            if (!floorAt) {
+                state = Status::Failed;
+                return;
+            }
+            for (int y = sink->surfaceY - 1; y <= *floorAt; ++y)
+                drain.path.push_back({at.x, y, at.y});
+            for (auto v = at;; v = parents.at(key(v))) {
+                const auto floorV = cached(v);
+                if (!floorV) {
+                    drain = {};
+                    break;
+                }
+                drain.path.push_back({v.x, *floorV, v.y});
+                if (v == landing) break;
+                const auto parent = parents.find(key(v));
+                if (parent == parents.end()) {
+                    drain = {};
+                    break;
+                }
+                const auto floorParent = cached(parent->second);
+                if (!floorParent) {
+                    drain = {};
+                    break;
+                }
+                for (int y = *floorV + 1; y <= *floorParent; ++y)
+                    drain.path.push_back({v.x, y, v.y});
+                if (drain.path.size() > MaxRouteCells) {
+                    drain = {};
+                    break;
+                }
+            }
+        }
+    }
+    state = Status::Complete;
+}
+
+void Reservoirs::BasinSurvey::stepBowl() {
+    // Certify the connected bowl and each column's admission height. If the
+    // frontier is unknown or too large, do not invent a closed reservoir.
+    while (true) {
+        if (!processing) {
+            while (!pending.empty()) {
+                const auto& top = pending.top();
+                const auto topKey =
+                    key(Vec2i{std::get<1>(top), std::get<2>(top)});
+                if (!processed.contains(topKey)) break;
+                pending.pop();
+            }
+            if (pending.empty()) break;
+            currentEntry = pending.top();
+            const auto [sill, x, z] = currentEntry;
+            const Vec2i p{x, z};
+            const auto floorP = cached(p);
+            if (!floorP) {
+                state = Status::Failed;
+                return;
+            }
+            result.columns.push_back({p, *floorP, sill});
+            processing = true;
+            bowlNeighborIndex = 0;
+        }
+        const auto [sill, x, z] = currentEntry;
+        const Vec2i p{x, z};
+        const auto around = neighbors(p);
+        while (bowlNeighborIndex < around.size()) {
+            const Vec2i q = around[bowlNeighborIndex];
+            const auto qkey = key(q);
+            if (bowlSeen.contains(qkey)) {
+                ++bowlNeighborIndex;
+                continue;
+            }
+            const auto y = sample(q);
+            if (!y) {
+                if (exhausted || capped) return;  // q stays unresolved
+                closeFrontier(sill, p);
+                return;
+            }
+            ++bowlNeighborIndex;
+            bowlSeen.insert(qkey);
+            if (*y < head) {
+                pending.emplace(std::max(sill, *y), q.x, q.y);
+                if (needOutlet) parents[qkey] = p;
+            }
+        }
+        processed.insert(key(p));
+        processing = false;
+    }
+    state = Status::Complete;
+}
+
 std::optional<Reservoirs::BreachSurvey> Reservoirs::surveyBreach(
     Vec2i opening, int head, int periodX, const SurfaceFloor& floor,
     std::vector<TilePos>* route, ValleyOutlet* outlet,
     const SinkQuery& receiver) {
-    if (!floor || head <= 0 || head > WORLD_HEIGHT_Y) return {};
-    constexpr size_t Budget = 8192;
-    const auto key = [](Vec2i p) {
-        return ReservoirSnapshot::columnKey(p.x, p.y);
-    };
-    const auto neighbors = [&](Vec2i p) {
-        std::array<Vec2i, 4> result{
-            {{p.x - 1, p.y}, {p.x + 1, p.y}, {p.x, p.y - 1}, {p.x, p.y + 1}}};
-        if (periodX > 0)
-            for (auto& q : result) q.x = (q.x + periodX) % periodX;
-        return result;
-    };
-    std::unordered_map<uint64_t, std::optional<int>> samples;
-    const auto at = [&](Vec2i p) -> std::optional<int> {
-        if (const auto it = samples.find(key(p)); it != samples.end())
-            return it->second;
-        if (samples.size() >= Budget) return {};
-        return samples.emplace(key(p), floor(p)).first->second;
-    };
-    const auto inlet = at(opening);
-    if (!inlet || *inlet >= head) return {};
-    auto landing = opening;
-    std::unordered_map<uint64_t, Vec2i> parents;
-    if (route) route->clear();
-    if (outlet) *outlet = {};
-    // Find the nearest downhill exit on each flat. Don't start a lake in
-    // an unrelated low spot across a sill that the stream hasn't reached.
-    for (int elevation = *inlet;;) {
-        std::vector<Vec2i> flat{landing};
-        std::unordered_set<uint64_t> seen{key(landing)};
-        bool descended = false;
-        for (size_t i = 0; i < flat.size() && !descended; ++i)
-            for (const auto q : neighbors(flat[i])) {
-                const auto y = at(q);
-                if (!y) return {};
-                if (*y < elevation) {
-                    if (route) parents[key(q)] = flat[i];
-                    landing = q;
-                    elevation = *y;
-                    descended = true;
-                    break;
-                }
-                if (*y == elevation && seen.insert(key(q)).second) {
-                    if (route) parents[key(q)] = flat[i];
-                    flat.push_back(q);
-                }
-            }
-        if (!descended) break;
+    BasinSurvey walker(opening, head, periodX, floor, route != nullptr,
+                       outlet != nullptr, receiver, 8192);
+    while (walker.step(4096) == BasinSurvey::Status::Running) {
     }
-    if (landing == opening && !route) return {};
-    if (route) {
-        for (auto p = landing; p != opening; p = parents.at(key(p))) {
-            const auto parent = parents.at(key(p));
-            for (int y = *at(p); y <= *at(parent); ++y) {
-                if (route->size() >= Budget) return {};
-                route->push_back({p.x, y, p.y});
-            }
-        }
-    }
-    // Certify the connected bowl and each column's admission height. If the
-    // frontier is unknown or too large, do not invent a closed reservoir.
-    using Entry = std::tuple<int, int, int>;
-    std::priority_queue<Entry, std::vector<Entry>, std::greater<>> pending;
-    pending.emplace(*at(landing), landing.x, landing.y);
-    std::unordered_set<uint64_t> seen{key(landing)};
-    parents.clear();
-    BreachSurvey result{head, {}};
-    while (!pending.empty()) {
-        const auto [sill, x, z] = pending.top();
-        pending.pop();
-        const Vec2i p{x, z};
-        result.columns.push_back({p, *at(p), sill});
-        for (const auto q : neighbors(p)) {
-            if (!seen.insert(key(q)).second) continue;
-            const auto y = at(q);
-            if (!y) {
-                if (!route) return {};
-                result.head = sill;
-                std::erase_if(result.columns, [sill](const auto& col) {
-                    return col.sill >= sill;
-                });
-                if (result.columns.empty()) return {};
-                if (outlet && receiver) {
-                    const auto sink = receiver({q.x, sill, q.y});
-                    if (sink && sink->reach && sink->surfaceY <= sill) {
-                        outlet->receiver = *sink;
-                        for (int y = sink->surfaceY - 1; y <= *at(p); ++y)
-                            outlet->path.push_back({q.x, y, q.y});
-                        for (auto v = p;; v = parents.at(key(v))) {
-                            const int floorY = *at(v);
-                            outlet->path.push_back({v.x, floorY, v.y});
-                            if (v == landing) break;
-                            const auto prev = parents.at(key(v));
-                            for (int y = floorY + 1; y <= *at(prev); ++y)
-                                outlet->path.push_back({v.x, y, v.y});
-                            if (outlet->path.size() > 8193) {
-                                *outlet = {};
-                                break;
-                            }
-                        }
-                    }
-                }
-                return result;
-            }
-            if (*y < head) {
-                pending.emplace(std::max(sill, *y), q.x, q.y);
-                if (outlet) parents[key(q)] = p;
-            }
-        }
-    }
-    return result;
+    if (walker.status() != BasinSurvey::Status::Complete) return {};
+    if (route) *route = walker.route();
+    if (outlet) *outlet = walker.outlet();
+    return walker.survey();
 }
 
 StorageCurve Reservoirs::breachCurve(const BreachSurvey& survey) {
@@ -3238,7 +3443,7 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                             fillCut(*current, next, change, intake->cell,
                                     std::min(amount, scale(255, elapsed)),
                                     distanceLimit, elapsed == 1 ? 512 : 4096,
-                                    access, periodX, head, connected);
+                                    access, periodX, head, connected, nullptr);
                         continue;
                     }
                     const auto accepted = std::clamp<WaterVolume>(

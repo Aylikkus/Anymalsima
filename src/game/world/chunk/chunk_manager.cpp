@@ -1,8 +1,10 @@
 #include "world/chunk/chunk_manager.hpp"
 
+#include <algorithm>
 #include <climits>
 #include <iostream>
 #include <limits>
+#include <queue>
 
 #include "core/profiling.hpp"
 #include "world/climate/world_clock.hpp"
@@ -415,6 +417,29 @@ std::vector<TileBox> changedStructureBoxes(
     return changed;
 }
 }  // namespace
+
+// Lazy generated-terrain floor samples shared by every resumable survey in
+// one topology update. It owns no references into the live world.
+struct ChunkManager::BasinFloorContext {
+    explicit BasinFloorContext(const TerrainEdits* edits) : saved(edits) {}
+    SavedWaterTerrain saved;
+    std::unordered_map<Vec2u, TerrainNeighborhood> neighborhoods;
+};
+
+// One basin certified over several updates. The survey keeps its own sample
+// cache and partial bowl; the revision protects the result from edits that
+// landed while it ran.
+struct ChunkManager::PendingBasinSurvey {
+    enum class Kind : uint8_t { Valley, SeaRunoff };
+    std::optional<Reservoirs::BasinSurvey> survey;
+    Kind kind = Kind::Valley;
+    TilePos mouth{};
+    TilePos intake{};
+    uint32_t source = 0;
+    std::vector<TilePos> prefix;
+    uint64_t revision = 0;
+    std::shared_ptr<BasinFloorContext> floor;
+};
 
 ChunkManager::ChunkManager(
     const LocationGenerator& gen, ThreadPool& pool, const ChunkMesher* mesher,
@@ -1959,6 +1984,20 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
         const TilePos base{int(coord.x) * Chunk::SIZE_X,
                            int(coord.y) * Chunk::SIZE_Y,
                            int(coord.z) * Chunk::SIZE_Z};
+        // Samples taken while this slab was unknown are superseded now that
+        // its voxels exist. Drop the affected frontier rather than resuming
+        // a route through geometry that was never verified.
+        for (auto it = basinSurveys.begin(); it != basinSurveys.end();) {
+            if (it->second->survey &&
+                it->second->survey->intersectsBox(base.x - 1, base.z - 1,
+                                                  base.x + Chunk::SIZE_X,
+                                                  base.z + Chunk::SIZE_Z)) {
+                lastChannelSurvey.erase(it->first);
+                it = basinSurveys.erase(it);
+            } else {
+                ++it;
+            }
+        }
         water->wakeLocalBox({base.x - 1, base.y - 1, base.z - 1},
                             {base.x + Chunk::SIZE_X, base.y + Chunk::SIZE_Y,
                              base.z + Chunk::SIZE_Z},
@@ -2975,7 +3014,8 @@ std::optional<Reservoirs::Sink> ChunkManager::waterSinkAt(TilePos p) {
                             surface.surfaceY};
 }
 
-void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
+bool ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth,
+                                 size_t& cellBudget) {
     const auto canonical = [&](TilePos p) {
         p.x = int(wrap().wrapTile(p.x));
         if (wrap().wrapsZ()) p.z = canonicalTileZ(p.z);
@@ -3007,7 +3047,8 @@ void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
     }
     // A mouth above the lowered surface no longer feeds; keep its record.
     using Access = Reservoirs::CellAccess;
-    if (!source || waterAccess(mouth) != Access::Open) return;
+    if (!source || waterAccess(mouth) != Access::Open) return true;
+    if (basinSurveys.contains(mouth)) return true;
     // Trace gravity through loaded cells. A fast-forwarded downspout may
     // have no stored water between its lip and the pool at the bottom.
     std::queue<TilePos> pending;
@@ -3025,6 +3066,8 @@ void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
         return path;
     };
     while (!pending.empty()) {
+        if (!cellBudget) return false;  // resume this trace next update
+        --cellBudget;
         const auto p = pending.front();
         pending.pop();
         const TilePos below{p.x, p.y - 1, p.z};
@@ -3076,7 +3119,7 @@ void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
                                       std::max(mouth.y, target->surfaceY),
                                       pathTo(q, p));
                 water.setChannelOpening(mouth, waterOpeningAt(mouth, intake));
-                return;
+                return true;
             }
             if (waterAccess(q) != Access::Open) continue;
             if (parent.size() >= Budget) {
@@ -3088,74 +3131,87 @@ void ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth) {
         }
     }
     // A tunnel may exit much farther downstream than the original bank.
-    // Use the confirmed passage to reach the valley, then survey its bowl.
+    // Use the confirmed passage to reach the valley, then survey its bowl
+    // incrementally so a broad depression is admitted in bounded sections.
     if (runoff && source->body == GeneratedHydrology::Sea) {
-        std::vector<TilePos> route;
-        Reservoirs::ValleyOutlet outlet;
-        auto bowl = Reservoirs::surveyBreach(
-            {runoff->x, runoff->z}, source->surfaceY, wrap().tiles,
-            [&](Vec2i at) -> std::optional<int> {
-                const auto* baseline = waterColumnAt({at.x, 0, at.y});
-                if (!baseline) return {};
-                if (baseline->water.body == source->body)
-                    return source->surfaceY;
-                if (baseline->water.wet()) return {};
-                // Read loaded voxels to include dams, excavation and ledges.
-                // A missing slab leaves this branch unverified.
-                for (int y = source->surfaceY - 1; y >= 0; --y) {
-                    const auto* tile = tileAt(at.x, y, at.y);
-                    if (!tile) return {};
-                    if (tile->isSolid()) return y + 1;
-                }
+        auto passage = pathTo(*runoff, parent.at(*runoff));
+        const uint32_t body = source->body;
+        const int head = source->surfaceY;
+        const auto sampleFloor = [this, body,
+                                  head](Vec2i at) -> std::optional<int> {
+            const auto* baseline = waterColumnAt({at.x, 0, at.y});
+            if (!baseline) return {};
+            if (baseline->water.body == body) return head;
+            if (baseline->water.wet()) return {};
+            // Read loaded voxels to include dams, excavation and ledges.
+            // A missing slab leaves this branch unverified.
+            for (int y = head - 1; y >= 0; --y) {
+                const auto* tile = tileAt(at.x, y, at.y);
+                if (!tile) return {};
+                if (tile->isSolid()) return y + 1;
+            }
+            return {};
+        };
+        const auto receiver =
+            [this](TilePos edge) -> std::optional<Reservoirs::Sink> {
+            const auto sink = waterSinkAt(edge);
+            if (sink && sink->reach) return sink;
+            const auto* column = waterColumnAt(edge);
+            if (!column || !column->water.reach ||
+                column->water.surfaceY > edge.y)
                 return {};
-            },
-            &route, &outlet,
-            [&](TilePos edge) -> std::optional<Reservoirs::Sink> {
-                const auto sink = waterSinkAt(edge);
-                if (sink && sink->reach) return sink;
-                const auto* column = waterColumnAt(edge);
-                if (!column || !column->water.reach ||
-                    column->water.surfaceY > edge.y)
-                    return {};
-                for (int y = column->water.topTile(); y <= edge.y; ++y) {
-                    const auto* tile = tileAt(edge.x, y, edge.z);
-                    if (!tile || tile->isSolid()) return {};
-                }
-                return Reservoirs::Sink{0, column->water.reach,
-                                        column->water.surfaceY};
-            });
-        if (bowl) {
-            auto passage = pathTo(*runoff, parent.at(*runoff));
-            route.insert(route.end(), passage.begin(), passage.end() - 2);
-            if (water.connectValley(source->body, mouth, intake,
-                                    std::move(*bowl), std::move(route),
-                                    std::move(outlet)))
-                return;
-        }
+            for (int y = column->water.topTile(); y <= edge.y; ++y) {
+                const auto* tile = tileAt(edge.x, y, edge.z);
+                if (!tile || tile->isSolid()) return {};
+            }
+            return Reservoirs::Sink{0, column->water.reach,
+                                    column->water.surfaceY};
+        };
+        auto pending = std::make_shared<PendingBasinSurvey>();
+        pending->kind = PendingBasinSurvey::Kind::SeaRunoff;
+        pending->mouth = mouth;
+        pending->intake = intake;
+        pending->source = body;
+        pending->prefix.assign(passage.begin(), passage.end() - 2);
+        pending->revision = waterTerrainRevision;
+        pending->survey.emplace(Vec2i{runoff->x, runoff->z}, head, wrap().tiles,
+                                sampleFloor, true, true, receiver);
+        basinSurveys[mouth] = std::move(pending);
+        return true;
     }
-    // Fully surveyed without a receiver: the channel is closed or pooled.
-    if (runoff && source->body != GeneratedHydrology::Sea)
-        water.setChannelMouth(source->body, {0, 0, runoff->y}, mouth, mouth.y,
-                              pathTo(*runoff, parent.at(*runoff)));
-    else if (!unknown)
-        water.clearChannelMouth(mouth);
+    // Fully surveyed without a receiver: a finite lake or pond drains into
+    // the receiving hollow through local flow and keeps what it transfers.
+    // Only the sea is a boundary source with a surveyed downstream bowl.
+    if (!unknown) water.clearChannelMouth(mouth);
+    return true;
 }
 
 void ChunkManager::surveyChannels(Reservoirs& water, size_t mouths) {
-    if (waterEdits.empty()) return;
+    if (waterEdits.empty() || !terrainWorld.hydrology) return;
     auto it = channelCursor ? waterEdits.upper_bound(*channelCursor)
                             : waterEdits.begin();
-    for (size_t i = 0; i < std::min(mouths, waterEdits.size()); ++i) {
+    size_t traceBudget = waterWorkLimits.surveyTraceCells;
+    size_t used = 0;
+    for (size_t i = 0;
+         i < std::min(mouths, waterEdits.size()) && traceBudget > 0; ++i) {
         if (it == waterEdits.end()) it = waterEdits.begin();
         const auto p = *it++;
         channelCursor = p;
-        if (water.feedsPool(p)) continue;
+        if (water.feedsPool(p) || basinSurveys.contains(p)) continue;
         const auto last = lastChannelSurvey.find(p);
         if (last != lastChannelSurvey.end() && water.step() - last->second < 60)
             continue;
-        surveyChannel(water, p);
+        const auto before = traceBudget;
+        if (!surveyChannel(water, p, traceBudget)) {
+            used += before;
+            traceBudget = 0;
+            waterWorkStats_.limited = true;
+            break;
+        }
+        used += before - traceBudget;
         lastChannelSurvey[p] = water.step();
     }
+    waterWorkStats_.surveyTraceCells += used;
 }
 
 const ColumnGenerationInput* ChunkManager::waterColumnAt(TilePos p) const {
@@ -3271,6 +3327,8 @@ bool ChunkManager::adoptWetlandWater(TilePos p, bool wake) {
 
 void ChunkManager::waterBlockEdited(TilePos p) {
     if (!reservoirs()) return;
+    // Any edit supersedes frontier work that sampled the affected columns.
+    cancelBasinSurveys(p);
     adoptWetlandWater(p);
     reservoirs()->wakeLocalBox({p.x - 1, p.y - 1, p.z - 1},
                                {p.x + 1, p.y + 1, p.z + 1}, wrap().tiles);
@@ -3438,6 +3496,108 @@ void ChunkManager::reconnectLakes(Reservoirs& water) {
     }
 }
 
+std::optional<int> ChunkManager::basinFloorAt(BasinFloorContext& context,
+                                              Vec2i column, int head) {
+    if (!terrainWorld.hydrology ||
+        !terrainWorld.hydrology->containsColumn(column.x, column.y))
+        return {};
+    if (const auto* edit = context.saved.column(column.x, column.y)) {
+        int y = edit->groundY[ColumnEdit::index(column.x % Chunk::SIZE_X,
+                                                column.y % Chunk::SIZE_Z)] +
+                1;
+        while (y < head && context.saved.addedSolid({column.x, y, column.y}))
+            ++y;
+        return y;
+    }
+    const Vec2u region{unsigned(column.x / WorldWrap::RegionSize),
+                       unsigned(column.y / WorldWrap::RegionSize)};
+    auto it = context.neighborhoods.find(region);
+    if (it == context.neighborhoods.end())
+        it = context.neighborhoods
+                 .emplace(region, TerrainNeighborhood::capture(
+                                      terrainWorld, region, *soilAssets))
+                 .first;
+    return int(std::floor(
+               TerrainSampler(it->second).surface(column.x, column.y))) +
+           1;
+}
+
+void ChunkManager::cancelBasinSurveys(TilePos edited) {
+    ++waterTerrainRevision;
+    for (auto it = basinSurveys.begin(); it != basinSurveys.end();) {
+        const auto& pending = *it->second;
+        const bool affected =
+            it->first == edited ||
+            (pending.survey && pending.survey->touches(edited.x, edited.z, 1));
+        if (!affected) {
+            ++it;
+            continue;
+        }
+        // The superseded mouth is a player edit again: rescan it immediately
+        // rather than leaving stale frontier work to deliver a later drop.
+        waterEdits.insert(it->first);
+        lastChannelSurvey.erase(it->first);
+        it = basinSurveys.erase(it);
+    }
+}
+
+void ChunkManager::stepBasinSurveys(Reservoirs& water, size_t& sampleBudget) {
+    waterWorkStats_.pendingSurveys = basinSurveys.size();
+    if (basinSurveys.empty()) return;
+    std::vector<TilePos> order;
+    order.reserve(basinSurveys.size());
+    for (const auto& entry : basinSurveys) order.push_back(entry.first);
+    // The occupied breach goes first; the rest split what remains so two
+    // simultaneous sites both make progress.
+    std::stable_sort(order.begin(), order.end(), [&](TilePos a, TilePos b) {
+        const bool directA = waterDirectEdits.contains(a);
+        const bool directB = waterDirectEdits.contains(b);
+        if (directA != directB) return directA;
+        return TilePosLess{}(a, b);
+    });
+    for (size_t i = 0; i < order.size() && sampleBudget > 0; ++i) {
+        const auto found = basinSurveys.find(order[i]);
+        if (found == basinSurveys.end()) continue;
+        auto pending = found->second;
+        if (!pending->survey || pending->revision != waterTerrainRevision) {
+            basinSurveys.erase(found);
+            continue;
+        }
+        const size_t sitesLeft = order.size() - i;
+        size_t share = i == 0 ? (sampleBudget + 1) / 2
+                              : sampleBudget / std::max<size_t>(1, sitesLeft);
+        share = std::min(share, sampleBudget);
+        if (!share) share = 1;
+        const auto before = pending->survey->samples();
+        const auto status = pending->survey->step(share);
+        const auto used = pending->survey->samples() - before;
+        sampleBudget -= std::min(sampleBudget, used);
+        waterWorkStats_.surveySamples += used;
+        if (status == Reservoirs::BasinSurvey::Status::Running) continue;
+        if (status == Reservoirs::BasinSurvey::Status::Complete) {
+            auto survey = pending->survey->survey();
+            std::vector<TilePos> route = pending->prefix;
+            const auto& tail = pending->survey->route();
+            route.insert(route.end(), tail.begin(), tail.end());
+            const auto outlet = pending->survey->outlet();
+            water.connectValley(pending->source, pending->mouth,
+                                pending->intake, std::move(survey),
+                                std::move(route), outlet);
+            if (water.hasChannelMouth(pending->mouth))
+                water.setChannelOpening(
+                    pending->mouth,
+                    waterOpeningAt(pending->mouth, pending->intake));
+        }
+        lastChannelSurvey[pending->mouth] = water.step();
+        basinSurveys.erase(found);
+    }
+    if (sampleBudget == 0 && !basinSurveys.empty())
+        waterWorkStats_.limited = true;
+    waterWorkStats_.pendingSurveys = basinSurveys.size();
+}
+
+size_t ChunkManager::pendingWaterSurveys() const { return basinSurveys.size(); }
+
 void ChunkManager::updateWaterTopology(Reservoirs& water) {
     if (!terrainWorld.hydrology || !soilAssets) return;
     if (waterTopologyEdits.empty()) {
@@ -3445,33 +3605,16 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         return;
     }
     const auto& hydro = *terrainWorld.hydrology;
-    SavedWaterTerrain saved(waterTerrainEdits);
+    auto floorContext = std::make_shared<BasinFloorContext>(waterTerrainEdits);
     const int depth = int(terrainWorld.height) * WorldWrap::RegionSize;
-    std::unordered_map<Vec2u, TerrainNeighborhood> neighborhoods;
     const auto floor = [&](Vec2i v, int head) {
-        if (const auto* edit = saved.column(v.x, v.y)) {
-            int y = edit->groundY[ColumnEdit::index(v.x % Chunk::SIZE_X,
-                                                    v.y % Chunk::SIZE_Z)] +
-                    1;
-            while (y < head && saved.addedSolid({v.x, y, v.y})) ++y;
-            return y;
-        }
-        const Vec2u region{unsigned(v.x / WorldWrap::RegionSize),
-                           unsigned(v.y / WorldWrap::RegionSize)};
-        auto it = neighborhoods.find(region);
-        if (it == neighborhoods.end())
-            it = neighborhoods
-                     .emplace(region, TerrainNeighborhood::capture(
-                                          terrainWorld, region, *soilAssets))
-                     .first;
-        return int(std::floor(TerrainSampler(it->second).surface(v.x, v.y))) +
-               1;
+        return basinFloorAt(*floorContext, v, head);
     };
     const auto installDam = [&](uint32_t reach, TilePos wall,
                                 Reservoirs::BreachSurvey survey) {
         return water.openDam(reach, wall, std::move(survey), [&](TilePos p) {
             const auto* tile = tileAt(p.x, p.y, p.z);
-            return tile ? tile->isSolid() : saved.addedSolid(p);
+            return tile ? tile->isSolid() : floorContext->saved.addedSolid(p);
         });
     };
     const auto nearby = [&](TilePos a, TilePos b, int radius) {
@@ -3577,6 +3720,47 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             const auto* neighbor = tileAt(q.x, p.y, q.z);
             if (neighbor && neighbor->isSolid()) continue;
             const int head = source.second.surfaceY;
+            if (!source.second.reach) {
+                if (basinSurveys.contains(p)) break;
+                const Vec2i opening{p.x, p.z};
+                const int openingY = p.y;
+                const uint32_t body = source.second.body;
+                const auto sampleFloor =
+                    [this, floorContext, opening, openingY, body, head,
+                     depth](Vec2i v) -> std::optional<int> {
+                    if (v.y < 0 || v.y >= depth) return {};
+                    if (v == opening) return openingY;
+                    const auto water =
+                        terrainWorld.hydrology->waterAt(v.x, v.y);
+                    if (water.body == body) return head;
+                    if (water.wet()) return {};
+                    return basinFloorAt(*floorContext, v, head);
+                };
+                const auto receiver =
+                    [this, floorContext,
+                     head](TilePos edge) -> std::optional<Reservoirs::Sink> {
+                    if (!terrainWorld.hydrology->containsColumn(edge.x, edge.z))
+                        return {};
+                    const auto reach =
+                        terrainWorld.hydrology->waterAt(edge.x, edge.z);
+                    if (!reach.reach ||
+                        basinFloorAt(*floorContext, {edge.x, edge.z}, head) >
+                            edge.y)
+                        return {};
+                    return Reservoirs::Sink{0, reach.reach, reach.surfaceY};
+                };
+                auto pending = std::make_shared<PendingBasinSurvey>();
+                pending->kind = PendingBasinSurvey::Kind::Valley;
+                pending->mouth = p;
+                pending->intake = q;
+                pending->source = body;
+                pending->revision = waterTerrainRevision;
+                pending->floor = floorContext;
+                pending->survey.emplace(opening, head, wrap().tiles,
+                                        sampleFloor, true, true, receiver);
+                basinSurveys[p] = std::move(pending);
+                break;
+            }
             std::vector<TilePos> route;
             Reservoirs::ValleyOutlet outlet;
             const auto survey = Reservoirs::surveyBreach(
@@ -3585,29 +3769,11 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                     if (v.y < 0 || v.y >= depth) return {};
                     if (v == Vec2i{p.x, p.z}) return p.y;
                     const auto water = hydro.waterAt(v.x, v.y);
-                    if (source.second.reach ? water.reach == source.second.reach
-                                            : water.body == source.second.body)
-                        return head;
+                    if (water.reach == source.second.reach) return head;
                     if (water.wet()) return {};
                     return floor(v, head);
                 },
-                source.second.reach ? nullptr : &route,
-                source.second.reach ? nullptr : &outlet,
-                [&](TilePos edge) -> std::optional<Reservoirs::Sink> {
-                    if (!hydro.containsColumn(edge.x, edge.z)) return {};
-                    const auto reach = hydro.waterAt(edge.x, edge.z);
-                    if (!reach.reach || floor({edge.x, edge.z}, head) > edge.y)
-                        return {};
-                    return Reservoirs::Sink{0, reach.reach, reach.surfaceY};
-                });
-            if (survey && !source.second.reach) {
-                if (water.connectValley(source.second.body, p, q, *survey,
-                                        std::move(route), std::move(outlet))) {
-                    if (water.hasChannelMouth(p))
-                        water.setChannelOpening(p, waterOpeningAt(p, q));
-                    break;
-                }
-            }
+                nullptr, nullptr);
             if (survey && water.openBreach(source.second.reach, p, *survey)) {
                 waterEdits.erase(p);
                 break;
@@ -3631,7 +3797,8 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
     }
     lastChannelSurvey.clear();
     waterTopologyEdits.clear();
-    waterDirectEdits.clear();
+    // Keep the directly occupied mouths until this update's surveys get a
+    // chance to prioritize them; advanceWater clears them afterwards.
     lakeJoinsPending = false;
     reconnectLakes(water);
     size_t tested = 0;
@@ -3997,20 +4164,38 @@ void ChunkManager::advanceWater(
     ANYM_PROFILE_PLOT(
         "Water/Clock backlog (s)",
         double(targetStep > water->step() ? targetStep - water->step() : 0));
+    waterWorkStats_ = {};
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water topology");
         updateWaterTopology(*water);
     }
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water channel survey");
+        surveyChannels(*water, waterWorkLimits.surveySites);
+        size_t sampleBudget = waterWorkLimits.surveySamples;
+        stepBasinSurveys(*water, sampleBudget);
+    }
+    waterDirectEdits.clear();
+    ANYM_PROFILE_PLOT("Water/Survey samples",
+                      int64_t(waterWorkStats_.surveySamples));
+    ANYM_PROFILE_PLOT("Water/Pending surveys",
+                      int64_t(waterWorkStats_.pendingSurveys));
+    size_t flowBudget = waterWorkLimits.flowCells;
+    size_t drainBudget = waterWorkLimits.drainCells;
     const auto start = std::chrono::steady_clock::now();
     for (size_t i = 0; i < MaxWaterStepsPerUpdate && water->step() < targetStep;
          ++i) {
-        {
-            ANYM_PROFILE_ZONE_NAMED("Chunks/Water channel survey");
-            surveyChannels(*water, 4);
-        }
         if (!water->needsFixedSteps()) {
             if (waterEdits.empty()) {
-                if (targetStep <= water->step()) return;
+                if (targetStep <= water->step()) {
+                    if (flowBudget) {
+                        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+                        const auto visited = flowWater(flowBudget);
+                        flowBudget -= std::min(flowBudget, visited);
+                        waterWorkStats_.flowCells += visited;
+                    }
+                    return;
+                }
                 {
                     ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
                     water->advanceTo(targetStep);
@@ -4018,8 +4203,12 @@ void ChunkManager::advanceWater(
                 // Local water is a frame-bounded sweep, not a per-second
                 // simulation. One budget per update keeps catch-up bounded
                 // even when the clock jumps by hundreds of seconds.
-                ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-                flowWater(512);
+                if (flowBudget) {
+                    ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+                    const auto visited = flowWater(flowBudget);
+                    flowBudget -= std::min(flowBudget, visited);
+                    waterWorkStats_.flowCells += visited;
+                }
                 return;
             }
             // A surveyed channel has a known sink and a storage curve. Only
@@ -4028,16 +4217,35 @@ void ChunkManager::advanceWater(
                 std::all_of(
                     waterEdits.begin(), waterEdits.end(),
                     [&](TilePos p) { return water->hasChannelMouth(p); })) {
-                tickWater(*water, targetStep);
+                tickWater(*water, targetStep, drainBudget, flowBudget);
+                if (flowBudget) {
+                    ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+                    const auto visited = flowWater(flowBudget);
+                    flowBudget -= std::min(flowBudget, visited);
+                    waterWorkStats_.flowCells += visited;
+                }
+                if (flowBudget == 0 || drainBudget == 0)
+                    waterWorkStats_.limited = true;
                 return;
             }
         }
-        tickWater(*water, water->step() + 1);
+        tickWater(*water, water->step() + 1, drainBudget, flowBudget);
         if (std::chrono::steady_clock::now() - start >= workBudget) break;
     }
+    if (flowBudget) {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+        const auto visited = flowWater(flowBudget);
+        flowBudget -= std::min(flowBudget, visited);
+        waterWorkStats_.flowCells += visited;
+    }
+    ANYM_PROFILE_PLOT("Water/Flow cell visits",
+                      int64_t(waterWorkStats_.flowCells));
+    ANYM_PROFILE_PLOT("Water/Drain cell budget",
+                      int64_t(waterWorkStats_.drainCells));
 }
 
-void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
+void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
+                             size_t& drainCellBudget, size_t& flowCellBudget) {
     const auto elapsed = step - water.step();
     std::vector<Reservoirs::RiverIntake> intakes;
     auto it = waterEditCursor ? waterEdits.upper_bound(*waterEditCursor)
@@ -4083,11 +4291,17 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
         }
         if (source.reach)
             intakes.push_back({source.reach, p, false, source, belowDam});
-        else if (source.body)
-            water.drainCut(
+        else if (source.body && drainCellBudget > 0) {
+            const auto limit =
+                std::min<size_t>(drainCellBudget, elapsed == 1 ? 512 : 4096);
+            size_t visited = 0;
+            const auto moved = water.drainCut(
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
                 [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles,
-                waterOpeningAt(p, sourceCell));
+                waterOpeningAt(p, sourceCell), limit, &visited);
+            drainCellBudget -= std::min(drainCellBudget, visited);
+            waterWorkStats_.drainCells += visited;
+        }
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
@@ -4099,9 +4313,14 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step) {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water reconcile");
         water.reconcile();
     }
-    {
+    // Spread what the drains just delivered. A full 512-cell sweep every
+    // second would dominate a long catch-up; every fourth step still settles
+    // the moving front while bounding the frame.
+    if (flowCellBudget > 0 && (step & 3) == 0) {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-        flowWater(512);
+        const auto visited = flowWater(std::min<size_t>(flowCellBudget, 512));
+        flowCellBudget -= std::min(flowCellBudget, visited);
+        waterWorkStats_.flowCells += visited;
     }
 }
 
@@ -4382,6 +4601,8 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
     }
     ANYM_PROFILE_PLOT("Water/Remesh requests per publication",
                       int64_t(remesh.size()));
+    waterWorkStats_.publications += 1;
+    waterWorkStats_.dirtyChunks += remesh.size();
     ANYM_PROFILE_PLOT("Water/Light updates per publication", lightUpdates);
     for (const auto coord : remesh) markDirty(coord, true, true);
     for (const auto key : columns) columnWaterChanged.emit(key);

@@ -1046,6 +1046,9 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              fluid_profile_closed_face_and_side_gap
              fluid_profile_ramp_shoreline_is_submerged_up_to_the_head
              fluid_profile_open_cell_is_uniform
+             hydrology_basin_survey_admits_in_sections_and_stops_at_walls
+             hydrology_incremental_survey_discards_on_plug
+             hydrology_two_breaches_progress_and_pond_idles
              hydrology_reservoir_reconciles_saved_and_unloaded_water
              hydrology_valley_spills_to_river_until_plugged
              hydrology_draining_lake_mesh_heights

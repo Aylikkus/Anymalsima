@@ -231,6 +231,18 @@ Chunk projection uses the geometry level, the mesher clips exposed water side
 quads against both cells' openings, and camera submersion tests the solid
 geometry. Sealed upper pockets are reported but not filled in V1.
 
+`Reservoirs::BasinSurvey` admits a dug receiving hollow in bounded sections:
+it keeps its climb route, admitted columns and sample cache between updates,
+adds a column behind a saddle only with that sill, and refuses a wall above
+the head or an unknown frontier. `ChunkManager` owns the pending surveys and
+`WaterWorkLimits` (survey sites/fresh samples, trace cells, local flow visits
+and drain moves per update). The occupied breach is served first and other
+sites share the remainder. A player edit bumps the terrain revision and drops
+affected surveys; a published slab drops surveys it overlaps, so stale work
+cannot deliver after a plug. Channel mouths keep measured openings and
+per-second rates for their selected receiver. A finite inland cut fills its
+receiving hollow through local cells rather than being treated as runoff.
+
 `Reservoirs` owns the phase ledger beside the liquid: a `PhaseKey` is a
 standing body or one local cell, and `PhaseState` stores frozen water
 equivalent (same 255-per-cubic-metre units), signed residual progress and the

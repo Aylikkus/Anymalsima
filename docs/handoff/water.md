@@ -73,14 +73,26 @@ surveyed lip above a river, surplus flows over that lip into the reach.
 Plugging the spill path stops transfer once the pond is full. The sea no
 longer pays for disposal into unverified surface runoff.
 
-The search is bounded to 8,192 samples. If the survey reaches an unknown
-rim, it can retain the lower elevations that it finished checking.
-A very broad flat with no verified receiving bowl still uses local water.
-The source cannot flood a whole map through an unknown passage. Edits
-at arbitrary distances inside an existing pool do not rebuild its entire
-storage curve. Terrain carving remains part of world generation.
+Basin surveys are resumable. The walker keeps the inlet, the fall route,
+the admitted columns and the sample cache between updates, so a large
+depression is admitted in bounded sections instead of one frame's flood
+fill. Each update resolves at most 2,048 fresh floor samples across at most
+four mouths, with a 32,768-sample cap per basin. A column whose path rises
+over a saddle is admitted with that sill; it takes storage only once the
+level reaches it. A wall above the head admits no column behind it. An
+unknown frontier, another water body or an exhausted budget leaves the
+basin uncertified and accepts no transfer. The source keeps its finite water
+upstream. A player plug or recut clears the affected frontier and bumps the
+terrain revision, so cached samples taken before the edit are discarded.
+A newly published slab also drops surveys whose sampled footprint it
+overlaps. The initial gravity trace is capped at 8,192 loaded cells per
+update. The converted survey retains the old synchronous 8,192-sample
+entry point for dam certification.
 
-Local flow visits at most 512 active cells per update. The budget graph is
+Local flow visits at most 512 active cells every fourth simulation step and
+at most 65,536 cells per update. A drain moves at most 8,192 cells per update,
+so a fast-forward cannot spend an unbounded amount of the frame in one cut.
+The budget graph is
 fast-forwarded to the current clock once per frame when only local water is
 active; one bounded sweep then moves the local cells. A thin film that found
 nowhere to go is parked until its evaporation deadline instead of being
@@ -615,16 +627,15 @@ its sill.
 
 A loaded downhill path from a lake cut to a lower body or river can
 become a persistent channel. Each mouth delivers up to one block of water
-per game second, debited from the source. A cut that drops onto broad,
-lower, open terrain can also discharge as surface runoff without a
-mapped receiving body. For inland lakes, the coarse runoff budget removes up to eight
-blocks per second per mouth and records the outflow as disposal; enclosed
-or unverified outlets still fill only the local space available.
-A raised outlet leaves the
-water below its sill in place. Plugging a cell on the certified path
-invalidates it, including after a reload. Uncertified paths still use
-local flow. River cuts spend the reach's delivery, which can renew from
-an open spring.
+per game second, debited from the source. A finite inland lake or pond
+whose cut reaches broad, lower open terrain now fills the receiving hollow
+through local cells and keeps what it transfers; it is not dismissed as
+surface runoff. Only the sea is a boundary source with a surveyed
+downstream bowl, so a coastal cut fills a pond while the sea stays at its
+generated level. A raised outlet leaves the water below its sill in place.
+Plugging a cell on the certified path invalidates it, including after a
+reload. Uncertified paths still use local flow. River cuts spend the
+reach's delivery, which can renew from an open spring.
 
 A river cut can still feed local cells, but a surface breach
 into a verified valley enters the reach budget directly. The survey

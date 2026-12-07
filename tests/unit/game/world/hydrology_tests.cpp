@@ -3665,6 +3665,150 @@ TEST(hydrology_time_speed_consumes_the_same_water_steps) {
     CHECK(run(7200) == normal);
 }
 
+TEST(hydrology_basin_survey_admits_in_sections_and_stops_at_walls) {
+    constexpr int W = 32, H = 12, Head = 20;
+    std::vector<int> floors(size_t(W) * H, 30);
+    const auto set = [&](int x, int z, int y) { floors[z * W + x] = y; };
+    // A downhill corridor from the opening.
+    for (int x = 2; x <= 10; ++x)
+        for (int z = 4; z <= 8; ++z) set(x, z, x < 4 ? 10 : 9);
+    for (int x = 11; x <= 18; ++x)
+        for (int z = 4; z <= 8; ++z) set(x, z, 9);
+    // A wall above the head seals a low yard behind it.
+    for (int z = 0; z < H; ++z) set(19, z, 25);
+    for (int x = 20; x < 28; ++x)
+        for (int z = 0; z <= 3; ++z) set(x, z, 8);
+    // A lower hollow is reachable only over a saddle above the corridor.
+    for (int x = 19; x < 28; ++x)
+        for (int z = 5; z <= 6; ++z) set(x, z, x == 19 ? 15 : 5);
+    const auto floor = [&](Vec2i p) -> std::optional<int> {
+        if (p.x < 0 || p.x >= W || p.y < 0 || p.y >= H) return {};
+        return floors[p.y * W + p.x];
+    };
+
+    // Inlet first, then the bowl. Seven fresh samples per update forces the
+    // basin to be admitted in sections.
+    Reservoirs::BasinSurvey survey({2, 6}, Head, 0, floor, true, false);
+    int steps = 0;
+    while (!survey.finished()) {
+        const auto before = survey.samples();
+        survey.step(7);
+        CHECK(survey.samples() - before <= 7);
+        ++steps;
+    }
+    EQUAL(int(survey.status()), int(Reservoirs::BasinSurvey::Status::Complete),
+          "the basin is certified");
+    CHECK(steps > 1);
+    CHECK(!survey.route().empty());
+    bool yard = false, hollow = false;
+    for (const auto& column : survey.survey().columns) {
+        if (column.tile.x >= 20 && column.tile.y <= 3) yard = true;
+        if (column.tile.x >= 20 && column.tile.y >= 5 && column.tile.y <= 6) {
+            hollow = true;
+            EQUAL(column.floor, 5, "the hollow floor is admitted");
+            EQUAL(column.sill, 15, "it fills only after the saddle is reached");
+        }
+    }
+    CHECK(!yard);
+    CHECK(hollow);
+
+    // A survey that cannot verify its frontier must not invent a basin.
+    const auto unknown = [&](Vec2i p) -> std::optional<int> {
+        if (p.x >= 19) return {};
+        return floor(p);
+    };
+    Reservoirs::BasinSurvey stopped({2, 6}, Head, 0, unknown, false, false);
+    while (!stopped.finished()) stopped.step(64);
+    EQUAL(int(stopped.status()), int(Reservoirs::BasinSurvey::Status::Failed),
+          "an unverified frontier is rejected");
+}
+
+TEST(hydrology_incremental_survey_discards_on_plug) {
+    auto world = basinWorld();
+    world.hydrology = GeneratedHydrology::build(world, {}, false);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    WaterEditFixture f(world);
+    auto& water = *world.reservoirs;
+    const auto site = center(First);
+    const auto [ground, lake] = world.hydrology->sampleColumn(site.x, site.y);
+    CHECK(lake.body > GeneratedHydrology::Sea);
+    const TilePos cut{site.x, ground, site.y};
+    const TilePos source{site.x, ground + 1, site.y};
+    f.load(cut);
+    f.load(source);
+
+    ChunkManager::WaterWorkLimits limits;
+    limits.surveySites = 1;
+    limits.surveySamples = 4;
+    limits.surveyTraceCells = 64;
+    limits.flowCells = 64;
+    limits.drainCells = 64;
+    f.chunks.setWaterWorkLimits(limits);
+    CHECK(f.editor.removeBlock(cut) == EditStatus::Applied);
+    f.chunks.advanceWater(1);
+    CHECK(f.chunks.lastWaterWorkStats().surveySamples <= limits.surveySamples);
+
+    // Plug before any further frame can resolve the retained frontier. The
+    // small local debit already made is not a new breach.
+    const auto stuck = water.volume(lake.body);
+    water.clearLocal(cut);
+    CHECK(f.editor.placeBlock(cut, 1) == EditStatus::Applied);
+    f.chunks.commitWaterEdits();
+    EQUAL(f.chunks.pendingWaterSurveys(), 0u, "the plug discards the survey");
+    CHECK(!water.hasBreach(cut));
+    EQUAL(water.channelCount(), 0u, "no channel was certified");
+    for (uint64_t step = 2; step <= 40; ++step) f.chunks.advanceWater(step);
+    EQUAL(water.volume(lake.body), stuck,
+          "stale survey work cannot keep draining the lake");
+
+    EQUAL(f.chunks.pendingWaterSurveys(), 0u,
+          "the plugged mouth leaves no work behind");
+}
+
+TEST(hydrology_two_breaches_progress_and_pond_idles) {
+    auto world = basinWorld();
+    world.hydrology = GeneratedHydrology::build(world, {}, false);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    WaterEditFixture f(world);
+    auto& water = *world.reservoirs;
+    struct Site {
+        TilePos cut;
+        uint32_t body;
+        WaterVolume before;
+    };
+    std::vector<Site> sites;
+    for (const int region : {First, Second}) {
+        const auto site = center(region);
+        const auto [ground, lake] =
+            world.hydrology->sampleColumn(site.x, site.y);
+        CHECK(lake.body > GeneratedHydrology::Sea);
+        const TilePos cut{site.x, ground, site.y};
+        f.load(cut);
+        f.load({site.x, ground + 1, site.y});
+        sites.push_back({cut, lake.body, water.volume(lake.body)});
+        CHECK(f.editor.removeBlock(cut) == EditStatus::Applied);
+    }
+
+    ChunkManager::WaterWorkLimits limits;
+    limits.surveySites = 2;
+    limits.surveySamples = 24;
+    f.chunks.setWaterWorkLimits(limits);
+    uint64_t step = 0;
+    for (int i = 0; i < 200; ++i) f.chunks.advanceWater(++step);
+    EQUAL(f.chunks.pendingWaterSurveys(), 0u,
+          "both simultaneous surveys finish");
+    for (const auto& site : sites) {
+        CHECK(water.volume(site.body) < site.before);
+        CHECK(water.hasBreach(site.cut) || !water.snapshot()->pools.empty() ||
+              !water.snapshot()->cells.empty());
+    }
+    // No active local front remains once the receiving hollows settle.
+    for (int i = 0; i < 40 && water.hasActiveLocalWater(); ++i)
+        f.chunks.flowWater(1024);
+    CHECK(!water.hasActiveLocalWater());
+    EQUAL(f.chunks.flowWater(512), 0u, "a settled pond idles the flow queue");
+}
+
 TEST(hydrology_water_time_budget_and_coarse_fast_forward) {
     auto world = basinWorld();
     world.hydrology = GeneratedHydrology::build(world, {}, false);

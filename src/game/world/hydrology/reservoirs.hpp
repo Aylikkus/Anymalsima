@@ -8,6 +8,7 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <queue>
 #include <set>
 #include <span>
 #include <tuple>
@@ -406,6 +407,101 @@ class Reservoirs {
         std::shared_ptr<const std::vector<uint64_t>> damUpstream{};
     };
     using SurfaceFloor = std::function<std::optional<int>(Vec2i)>;
+    // A resumable depression survey. Terrain floor samples are requested as
+    // the walker needs them; progress, admitted columns and the climb route
+    // survive between calls, so a large basin is admitted in bounded sections
+    // instead of one frame's flood fill. An unknown sample before the walker
+    // has certified a receiving footprint leaves the frontier unresolved and
+    // accepts no transfer.
+    class BasinSurvey {
+       public:
+        enum class Status : uint8_t {
+            Running,
+            Complete,
+            Blocked,  // sample cap reached before the basin was certified
+            Failed,   // unknown terrain or no downhill route
+        };
+        static constexpr size_t DefaultMaxSamples = 32768;
+        static constexpr size_t MaxRouteCells = 8193;
+
+        BasinSurvey(Vec2i opening, int head, int periodX, SurfaceFloor floor,
+                    bool needRoute, bool needOutlet, SinkQuery receiver = {},
+                    size_t maxSamples = DefaultMaxSamples);
+        // Runs until the budget of new terrain samples is spent, the basin is
+        // certified or the frontier is rejected. Cached samples are free.
+        Status step(size_t sampleBudget);
+        Status status() const { return state; }
+        bool finished() const { return state != Status::Running; }
+        const BreachSurvey& survey() const { return result; }
+        const std::vector<TilePos>& route() const { return climbRoute; }
+        const ValleyOutlet& outlet() const { return drain; }
+        size_t samples() const { return sampleCache.size(); }
+        size_t sampleLimit() const { return maxSamples; }
+        // True when any sampled column is within radius of this tile, on
+        // either side of the X seam. Used to discard superseded work.
+        bool touches(int x, int z, int radius = 1) const;
+        // True when the sampled footprint intersects this horizontal box,
+        // including across the X seam. A newly loaded slab uses it to drop
+        // samples that were taken while its voxels were unknown.
+        bool intersectsBox(int x0, int z0, int x1, int z1) const;
+
+       private:
+        enum class Phase : uint8_t { Climb, Bowl };
+        using Neighbors = std::array<Vec2i, 4>;
+        using Entry = std::tuple<int, int, int>;
+
+        std::optional<int> sample(Vec2i p);
+        std::optional<int> cached(Vec2i p) const;
+        Neighbors neighbors(Vec2i p) const;
+        void stepClimb();
+        void finishClimb();
+        void stepBowl();
+        void closeFrontier(int sill, Vec2i at);
+        static uint64_t key(Vec2i p) {
+            return ReservoirSnapshot::columnKey(p.x, p.y);
+        }
+
+        Vec2i opening{};
+        int head = 0;
+        int periodX = 0;
+        SurfaceFloor floor;
+        bool needRoute = false;
+        bool needOutlet = false;
+        SinkQuery receiver;
+        size_t maxSamples = DefaultMaxSamples;
+        size_t sampleBudget = 0;
+        size_t usedThisStep = 0;
+        bool exhausted = false;
+        bool capped = false;
+        bool started = false;
+        Status state = Status::Running;
+
+        std::unordered_map<uint64_t, std::optional<int>> sampleCache;
+        int minX = INT_MAX, minZ = INT_MAX;
+        int maxX = INT_MIN, maxZ = INT_MIN;
+
+        Phase phase = Phase::Climb;
+        int elevation = 0;
+        Vec2i landing{};
+        std::vector<Vec2i> flatColumn;
+        std::unordered_set<uint64_t> flatSeen;
+        std::unordered_map<uint64_t, Vec2i> parents;
+        size_t climbIndex = 0;
+        size_t neighborIndex = 0;
+
+        std::priority_queue<Entry, std::vector<Entry>, std::greater<>> pending;
+        std::unordered_set<uint64_t> bowlSeen;
+        // A same-sill neighbor can sort ahead of the column being processed.
+        // Keep that column explicit and retire it when it next reaches the top
+        // instead of assuming it is still pending.top().
+        std::unordered_set<uint64_t> processed;
+        Entry currentEntry{};
+        bool processing = false;
+        size_t bowlNeighborIndex = 0;
+        BreachSurvey result{0, {}};
+        std::vector<TilePos> climbRoute;
+        ValleyOutlet drain{};
+    };
     static std::optional<BreachSurvey> surveyBreach(
         Vec2i opening, int head, int periodX, const SurfaceFloor& floor,
         std::vector<TilePos>* route = nullptr, ValleyOutlet* outlet = nullptr,
@@ -513,7 +609,8 @@ class Reservoirs {
     void rejoinLake(uint32_t body);
     WaterVolume drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                          const CellQuery& access, int periodX,
-                         uint8_t opening = 255);
+                         uint8_t opening = 255, size_t cellLimit = 4096,
+                         size_t* cellsVisited = nullptr);
 
     struct ReachDelivery {
         unsigned percent = 100;
