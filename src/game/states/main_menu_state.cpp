@@ -169,6 +169,21 @@ MainMenuState::MainMenuState(Game& game, UIContext& context)
         context.playerSettings->setExtra("terrainDetail", value);
     });
 
+    auto overview = ui_manager->createWidget(
+        std::make_unique<Dropdown<WorldOverview>>(
+            context, "ui.black.9slice", "ui.black.9slice_thin", "mouse_click"),
+        settings_panel);
+    overview->setGridPlacement({8, 8, 3, 1});
+    overview->setHeaderFontSize(FontSizeRole::Large);
+    overview->setFontStyle(FontRole::Bold);
+    overview->addItem(context, _("3D planet"), WorldOverview::Planet);
+    overview->addItem(context, _("Flat map"), WorldOverview::FlatMap);
+    overview->setSelectedIndex(
+        context.playerSettings->worldOverview() == WorldOverview::Planet ? 0 : 1);
+    overview->onChanged.connect([&context](const WorldOverview& value) {
+        context.playerSettings->setWorldOverview(value);
+    });
+
     auto save_settings = ui_manager->createWidget(std::make_unique<TextButton>(
         context, 
         "ui.black.9slice", 
@@ -285,6 +300,8 @@ MainMenuState::MainMenuState(Game& game, UIContext& context)
         sv_text->setText(_F("Sound Vol. {0}", (int)context.audioSystem->getSoundVolume()));
         us_text->setText(_F("Text Scale {:.0f}%", context.playerSettings->getUiScale()*100));
         us_apply->setText(_("APPLY"));
+        overview->setItemLabel(0, _("3D planet"));
+        overview->setItemLabel(1, _("Flat map"));
         save_settings->setText(_("SAVE"));
         play->setText(_("PLAY"));
         settings->setText(_("SETTINGS"));

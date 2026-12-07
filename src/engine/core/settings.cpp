@@ -108,10 +108,12 @@ void Settings::deserialize(const Json &j)
     onSoundVolumeChanged.emit(soundVolume);
     onLanguageChanged.emit(language);
     
-    // capture unknown fields
-    for (auto &[key, value] : j["extra"].items())
-    {
-        extra[key] = value;
-        onExtraChanged.emit(key, extra[key]);
+    // Older settings may have no extension object.
+    const auto extensions = j.find("extra");
+    if (extensions != j.end() && extensions->is_object()) {
+        for (auto& [key, value] : extensions->items()) {
+            extra[key] = value;
+            onExtraChanged.emit(key, extra[key]);
+        }
     }
 }

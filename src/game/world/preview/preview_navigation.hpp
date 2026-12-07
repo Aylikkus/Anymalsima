@@ -199,6 +199,26 @@ class PreviewNavigation {
         return regionFromTile(pinTile_);
     }
 
+    // Both overview presentations open the same continuous regional centre.
+    PreviewAction openRegional(double x, double z) {
+        if (!interactive_ || view_ != PreviewView::World)
+            return PreviewAction::None;
+        regionalCenterX_ = x;
+        regionalCenterZ_ = z;
+        regionalZoom_ = RegionalStartZoom;
+        clampRegionalCenter();
+        view_ = PreviewView::Regional;
+        hasPin_ = false;
+        ++revision_;
+        return PreviewAction::EnteredRegional;
+    }
+
+    bool exceedsDragThreshold(Vec2 from, Vec2 to) const {
+        const double dx = double(to.x) - from.x;
+        const double dz = double(to.y) - from.y;
+        return dx * dx + dz * dz > thresholdSquared();
+    }
+
     // A left press starts a click-release gesture. Returns whether the event
     // belongs to the map. Right presses start a view restore immediately.
     bool pointerDown(float x, float y, int button,
@@ -241,10 +261,7 @@ class PreviewNavigation {
         setAction(action, PreviewAction::None);
         if (!interactive_ || !leftPressed_) return false;
 
-        const double dx = double(x) - double(pressX_);
-        const double dz = double(y) - double(pressY_);
-        const double threshold = thresholdSquared();
-        if (dx * dx + dz * dz > threshold) {
+        if (movedBeyondThreshold(x, y)) {
             if (view_ == PreviewView::Regional) {
                 dragging_ = true;
                 const PreviewTransform transform = regionTransform();
@@ -315,14 +332,7 @@ class PreviewNavigation {
                 double unitX = 0.0;
                 double unitZ = 0.0;
                 if (continuousUnitAt(regionTransform(), x, y, unitX, unitZ)) {
-                    regionalCenterX_ = unitX;
-                    regionalCenterZ_ = unitZ;
-                    regionalZoom_ = RegionalStartZoom;
-                    clampRegionalCenter();
-                    view_ = PreviewView::Regional;
-                    hasPin_ = false;
-                    ++revision_;
-                    setAction(action, PreviewAction::EnteredRegional);
+                    setAction(action, openRegional(unitX, unitZ));
                 }
             }
         }
@@ -423,9 +433,7 @@ class PreviewNavigation {
     }
 
     bool movedBeyondThreshold(float x, float y) const {
-        const double dx = double(x) - double(pressX_);
-        const double dz = double(y) - double(pressY_);
-        return dx * dx + dz * dz > thresholdSquared();
+        return exceedsDragThreshold({pressX_, pressY_}, {x, y});
     }
 
     static bool continuousUnitAt(const PreviewTransform& transform, float x,

@@ -28,13 +28,17 @@ void WorldPreview::setWorld(const World* w) {
     ++rasterSourceId;
     // Join the old atlas before its world pointer can be replaced.
     atlas.invalidate(rasterSourceId);
+    drawnPlanet.reset();
+    planetPress.reset();
+    planetDragging = false;
     atlasSourceId = ~uint64_t(0);
     atlasUploadedSerial = 0;
     world = w;
+    planetEpoch.reset();
     stage.reset();
     symbolData.reset();
     landmarkSites.reset();
-    hoveredRegion = nullptr;
+    clearHover();
     if (!world) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -55,13 +59,16 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
     ++rasterSourceId;
     // Join the old atlas before its stage/world inputs are released.
     atlas.invalidate(rasterSourceId);
+    drawnPlanet.reset();
+    planetPress.reset();
+    planetDragging = false;
     atlasSourceId = ~uint64_t(0);
     atlasUploadedSerial = 0;
     world = nullptr;
     stage = std::move(next);
     symbolData.reset();
     landmarkSites.reset();
-    hoveredRegion = nullptr;
+    clearHover();
     if (!stage) {
         navigation.reset(0, 0, WorldWrap{});
         onSelectionChanged.emit();
@@ -217,15 +224,22 @@ WorldWrap WorldPreview::mapWrap() const {
 }
 
 void WorldPreview::resetSelection() {
+    orbit = bx::Quaternion{bx::InitIdentity};
+    planetZoom = 1.f;
+    drawnPlanet.reset();
+    planetPress.reset();
+    planetDragging = false;
     navigation.clearSelection();
-    hoveredRegion = nullptr;
+    clearHover();
     onSelectionChanged.emit();
 }
 
 void WorldPreview::setInteractive(bool value) {
     navigation.setInteractive(value);
     if (!value) {
-        hoveredRegion = nullptr;
+        planetPress.reset();
+        planetDragging = false;
+        clearHover();
     }
     onSelectionChanged.emit();
 }
@@ -243,7 +257,7 @@ PreviewView WorldPreview::view() const { return navigation.view(); }
 
 bool WorldPreview::back() {
     if (!navigation.back()) return false;
-    hoveredRegion = nullptr;
+    clearHover();
     onSelectionChanged.emit();
     return true;
 }
@@ -256,12 +270,14 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
     navigation.setViewport(computedRect, context.scale());
     target.drawRect(computedRect, background);
 
-    // Every view draws a cached CPU raster now: one fitted quad for the
-    // overview and streamed tiles for the two closer views.
     if (navigation.view() == PreviewView::World) {
         const bool waterOnly = stage && stage->isWaterFrame();
         ensureRaster(context);
         if (!waterOnly && drawRiverClip(target)) return;
+        if (usesPlanet()) {
+            if (drawPlanet(target)) drawHoverPoint(target, context.scale());
+            return;
+        }
         const bool currentAtlas =
             bgfx::isValid(rasterTexture) &&
             (!previewGeneration ||
@@ -309,26 +325,31 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
 
     PreviewAction action = PreviewAction::None;
     bool consumed = false;
-    switch (e.type) {
-        case InputEvent::MouseClick:
-            if (e.pressed) {
-                consumed = navigation.pointerDown(float(e.x), float(e.y),
-                                                  e.button, &action);
-            } else {
-                consumed = navigation.pointerUp(float(e.x), float(e.y),
-                                                e.button, &action);
-            }
-            break;
-        case InputEvent::MouseMove:
-            consumed = navigation.pointerMove(float(e.x), float(e.y), &action);
-            updateHover(e.x, e.y);
-            break;
-        case InputEvent::MouseWheel:
-            consumed = navigation.wheel(float(e.x), float(e.y), double(e.delta),
-                                        &action);
-            break;
-        default:
-            break;
+    if (usesPlanet() && navigation.view() == PreviewView::World) {
+        consumed = handlePlanetInput(e, action);
+    } else {
+        switch (e.type) {
+            case InputEvent::MouseClick:
+                if (e.pressed) {
+                    consumed = navigation.pointerDown(float(e.x), float(e.y),
+                                                      e.button, &action);
+                } else {
+                    consumed = navigation.pointerUp(float(e.x), float(e.y),
+                                                    e.button, &action);
+                }
+                break;
+            case InputEvent::MouseMove:
+                consumed =
+                    navigation.pointerMove(float(e.x), float(e.y), &action);
+                updateHover(e.x, e.y);
+                break;
+            case InputEvent::MouseWheel:
+                consumed = navigation.wheel(float(e.x), float(e.y),
+                                            double(e.delta), &action);
+                break;
+            default:
+                break;
+        }
     }
 
     if (action == PreviewAction::Panned)
@@ -336,7 +357,7 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
     if (action != PreviewAction::None) {
         if (action == PreviewAction::ReturnedToWorld ||
             action == PreviewAction::ReturnedToRegional) {
-            hoveredRegion = nullptr;
+            clearHover();
         }
         if (runTrace) {
             if (action == PreviewAction::EnteredRegional) {
@@ -370,19 +391,31 @@ bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
     return consumed;
 }
 
+void WorldPreview::clearHover() {
+    if (!hoveredRegion) return;
+    hoveredRegion = nullptr;
+    onRegionHoverCleared.emit();
+}
+
 void WorldPreview::updateHover(int mx, int my) {
     if (!world) {
-        hoveredRegion = nullptr;
+        clearHover();
         return;
     }
 
     // Keeps the site-tile highlight in step with the same pointer position.
     navigation.updateHover(float(mx), float(my));
 
-    const auto region = navigation.regionAt(float(mx), float(my));
+    std::optional<Vec2i> region;
+    if (usesPlanet() && navigation.view() == PreviewView::World) {
+        if (const auto hit = pickPlanet(mx, my))
+            region = Vec2i{int(hit->x), int(hit->z)};
+    } else {
+        region = navigation.regionAt(float(mx), float(my));
+    }
     if (!region || region->x < 0 || region->x >= world->width ||
         region->y < 0 || region->y >= world->height) {
-        hoveredRegion = nullptr;
+        clearHover();
         return;
     }
 
@@ -933,6 +966,10 @@ void WorldPreview::releaseRasterTexture() {
     if (bgfx::isValid(rasterTerrainTexture))
         bgfx::destroy(rasterTerrainTexture);
     rasterTerrainTexture = BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(planetAtlas)) bgfx::destroy(planetAtlas);
+    planetAtlas = BGFX_INVALID_HANDLE;
+    if (bgfx::isValid(planetRelief)) bgfx::destroy(planetRelief);
+    planetRelief = BGFX_INVALID_HANDLE;
     rasterTextureSize = {};
 }
 
@@ -949,13 +986,20 @@ void WorldPreview::ensureRaster(const UIContext& context) {
     const float uiScale = std::max(1.0f, context.scale());
     const float longest = std::max(rect.width, rect.height) * uiScale;
     const int regions = std::max(mapWidth(), mapHeight());
-    const int minimum = regions <= 512 ? std::max(64, regions) : 64;
-    int target = std::clamp(int(std::lround(longest)), minimum, 1024);
+    const bool planet = usesPlanet();
+    const int minimum = planet           ? 1536
+                        : regions <= 512 ? std::max(64, regions)
+                                         : 64;
+    const int maximum = planet ? 2048 : 1024;
+    int target = std::clamp(int(std::lround(longest * (planet ? 2.f : 1.f))),
+                            minimum, maximum);
     target = ((target + 31) / 32) * 32;
     const float aspect = rect.width / std::max(rect.width, rect.height);
     const float inverseAspect = rect.height / std::max(rect.width, rect.height);
-    const int width = std::max(1, int(std::lround(target * aspect)));
-    const int height = std::max(1, int(std::lround(target * inverseAspect)));
+    const int shortSide = planet ? 1024 : 1;
+    const int width = std::max(shortSide, int(std::lround(target * aspect)));
+    const int height =
+        std::max(shortSide, int(std::lround(target * inverseAspect)));
 
     ensureAtlas(context, width, height);
     uploadRaster(width, height);
@@ -977,6 +1021,7 @@ void WorldPreview::ensureAtlas(const UIContext& context, int width,
         input->stage = stage;
         input->assets = context.assets;
         input->trace = runTrace;
+        input->planet = usesPlanet();
         if (stage) {
             input->featureSeed = stage->featureSeed;
         } else if (world) {
@@ -1043,6 +1088,21 @@ void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
         bgfx::destroy(rasterTerrainTexture);
         rasterTerrainTexture = BGFX_INVALID_HANDLE;
     }
+    const auto uploadPlanet = [&](bgfx::TextureHandle& handle,
+                                  const std::vector<uint8_t>& pixels) {
+        if (pixels.empty()) return uint32_t(0);
+        if (bgfx::isValid(handle)) bgfx::destroy(handle);
+        const uint32_t bytes = uint32_t(pixels.size());
+        // Repeat on both UV axes. The full mip chain comes from the worker.
+        handle =
+            bgfx::createTexture2D(uint16_t(width), uint16_t(height), true, 1,
+                                  bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE,
+                                  bgfx::copy(pixels.data(), bytes));
+        return bgfx::isValid(handle) ? bytes : 0;
+    };
+    const uint32_t planetBytes =
+        uploadPlanet(planetAtlas, result->planetRgba) +
+        uploadPlanet(planetRelief, result->planetReliefRgba);
     atlasUploadedSerial = serial;
     rasterTextureSource = rasterSourceId;
     rasterTextureGeneration = stage ? stage->generationId : previewGeneration;
@@ -1055,11 +1115,14 @@ void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
         anym::measure::snapshot("atlas interaction enabled");
     }
     anym::measure::count("atlas uploads");
-    anym::measure::noteScalar("atlas upload bytes", byteCount + terrainBytes);
+    anym::measure::noteScalar("atlas upload bytes",
+                              byteCount + terrainBytes + planetBytes);
     anym::measure::noteScalar(
         "atlas raster bytes",
         double(image.rgba.capacity() + image.wet.capacity() +
-               image.families.capacity() + result->terrainRgba.capacity()));
+               image.families.capacity() + result->terrainRgba.capacity() +
+               result->planetRgba.capacity() +
+               result->planetReliefRgba.capacity()));
 }
 
 const preview_symbols::Data* WorldPreview::worldSymbols(
@@ -1083,9 +1146,13 @@ WorldPreview::~WorldPreview() {
     resetSite();
     previewSurfaceInputs.reset();
     releaseRasterTexture();
+    releasePlanetTarget();
+    releasePlanetMesh();
 }
 
-WorldPreview::WorldPreview(const UIContext& context) { (void)context; }
+WorldPreview::WorldPreview(const UIContext& context)
+    : overview(context.playerSettings ? context.playerSettings->worldOverview()
+                                      : WorldOverview::Planet) {}
 
 std::optional<const Region*> WorldPreview::getSelectedRegion() {
     if (!world) return std::nullopt;

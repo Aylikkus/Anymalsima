@@ -498,3 +498,11 @@ msgstr ""
 #: src/game/utils/region_enum_maps.hpp:182
 msgid "West"
 msgstr ""
+
+#: src/game/states/main_menu_state.cpp:179
+msgid "3D planet"
+msgstr ""
+
+#: src/game/states/main_menu_state.cpp:180
+msgid "Flat map"
+msgstr ""

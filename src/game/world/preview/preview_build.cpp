@@ -237,6 +237,12 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     request.featureSeed = input.featureSeed;
     request.cancelled = cancelled;
     if (input.world) request.terrainRgba = &output.terrainRgba;
+    if (input.planet) {
+        request.planetRgba = &output.planetRgba;
+        request.planetReliefRgba = &output.planetReliefRgba;
+        request.refineSamplesPerAxis = 2;
+        request.smoothSurface = true;
+    }
 
     RegionalInput cellSource;
     cellSource.world = input.world;
@@ -343,6 +349,14 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     auto image = std::make_shared<preview_raster::Image>(
         preview_raster::rasterize(request));
     if (cancelled() || image->empty()) return output;
+    if (input.planet &&
+        (!preview_raster::appendPeriodicMipmaps(output.planetRgba,
+                                                 image->width, image->height,
+                                                 cancelled) ||
+         !preview_raster::appendPeriodicMipmaps(output.planetReliefRgba,
+                                                image->width, image->height,
+                                                cancelled)))
+        return output;
     if (input.trace)
         input.trace->mark(input.stage ? "stage atlas raster finished"
                                       : "final atlas raster finished");

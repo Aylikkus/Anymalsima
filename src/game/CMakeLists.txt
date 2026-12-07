@@ -19,6 +19,7 @@ add_library(game
     world/preview/preview_regional.cpp
     world/preview/preview_site.cpp
     world/preview/preview_atlas.cpp
+    world/preview/preview_planet.cpp
     world/preview/preview_build.cpp
     world/preview/preview_symbols.cpp
     world/generation/location_generator.cpp

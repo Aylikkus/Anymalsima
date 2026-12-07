@@ -131,7 +131,18 @@ struct Request {
     // Optional fitted-atlas terrain pixels, captured before the artwork.
     // The closer views can magnify this without magnifying the atlas stamps.
     std::vector<uint8_t>* terrainRgba = nullptr;
+    // A second composition from the same terrain pixels, using overhead
+    // artwork and periodic stamp placement for the torus.
+    std::vector<uint8_t>* planetRgba = nullptr;
+    bool planetSymbols = false;
+    // Tangent-space normal XY, height, and the upland mask in RGBA8.
+    std::vector<uint8_t>* planetReliefRgba = nullptr;
 };
+
+// Appends a full RGBA8 mip chain in upload order, sampling the map
+// periodically. Cancellation discards the whole worker result.
+bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
+                           const std::function<bool()>& cancelled);
 
 struct Image {
     int width = 0;

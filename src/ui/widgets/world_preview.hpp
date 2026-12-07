@@ -1,4 +1,5 @@
 #pragma once
+#include <chrono>
 #include <memory>
 #include <unordered_map>
 
@@ -8,6 +9,7 @@
 #include "render/vertex.hpp"
 #include "world/preview/preview_atlas.hpp"
 #include "world/preview/preview_navigation.hpp"
+#include "world/preview/preview_planet.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_regional.hpp"
 #include "world/preview/preview_river_clip.hpp"
@@ -28,6 +30,7 @@ class WorldPreview : public BaseWidget {
     ~WorldPreview();
 
     Signal<const Region&> onRegionHovered;
+    Signal<> onRegionHoverCleared;
     Signal<const Region&> onRegionSelected;
     // The view, pin or interaction state changed; actions may need resyncing.
     Signal<> onSelectionChanged;
@@ -74,6 +77,30 @@ class WorldPreview : public BaseWidget {
     int mapHeight() const;
     WorldWrap mapWrap() const;
 
+    bool usesPlanet() const;
+    bool drawPlanet(RenderTarget& target);
+    bool handlePlanetInput(const InputEvent& event, PreviewAction& action);
+    std::optional<preview_planet::MapPoint> pickPlanet(int x, int y) const;
+    void releasePlanetTarget();
+    void releasePlanetMesh();
+    bool ensurePlanetTarget(Vec2u size);
+    bool ensurePlanetMesh();
+
+    const WorldOverview overview;
+    bx::Quaternion orbit{bx::InitIdentity};
+    float planetZoom = 1.f;
+    std::optional<std::chrono::steady_clock::time_point> planetEpoch;
+    std::optional<preview_planet::Camera> drawnPlanet;
+    std::optional<Vec2> planetPress;
+    Vec2 planetLast{};
+    bool planetDragging = false;
+    StaticMesh planetMesh{BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
+    int planetShapeIndex = 0;
+    bgfx::FrameBufferHandle planetTarget = BGFX_INVALID_HANDLE;
+    Vec2u planetTargetSize{};
+    bgfx::TextureHandle planetAtlas = BGFX_INVALID_HANDLE;
+    bgfx::TextureHandle planetRelief = BGFX_INVALID_HANDLE;
+
     void ensureRaster(const UIContext& context);
     void releaseRasterTexture();
     void ensureAtlas(const UIContext& context, int width, int height);
@@ -109,6 +136,7 @@ class WorldPreview : public BaseWidget {
     void releaseSiteTexture();
     void buildSiteTexture(const UIContext& context);
     void updateHover(int mx, int my);
+    void clearHover();
     void drawHoverPoint(RenderTarget& target, float scale);
     void drawSiteTile(RenderTarget& target, int tileX, int tileZ,
                       const Color& color, float minimumSize);

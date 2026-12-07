@@ -7,12 +7,24 @@
 #include "serialization/file_io.hpp"
 #include "serialization/saveable.hpp"
 
+enum class WorldOverview { Planet, FlatMap };
+
 struct Settings : public Saveable {
 public:
     void setUiScale(float v);
     void setMasterVolume(float v);
     void setMusicVolume(float v);
     void setSoundVolume(float v);
+    WorldOverview worldOverview() const {
+        return getExtraOr<bool>("flatWorldAtlas", false)
+                   ? WorldOverview::FlatMap
+                   : WorldOverview::Planet;
+    }
+
+    void setWorldOverview(WorldOverview overview) {
+        setExtra("flatWorldAtlas", overview == WorldOverview::FlatMap);
+    }
+
     void setLanguage(const std::string& v);
 
     float getUiScale();

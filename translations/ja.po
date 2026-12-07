@@ -501,6 +501,14 @@ msgstr ""
 msgid "West"
 msgstr ""
 
+#: src/game/states/main_menu_state.cpp:179
+msgid "3D planet"
+msgstr "3DÏÇÀ±"
+
+#: src/game/states/main_menu_state.cpp:180
+msgid "Flat map"
+msgstr "Ê¿ÌÌÃÏ¿Ş"
+
 #~ msgid "Straight"
 #~ msgstr "Ä¾Àş"
 

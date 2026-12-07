@@ -24,3 +24,62 @@ The main-menu settings offer **3D planet** and **Flat map**. Read the preference
 - On a generated rectangular world, choose sites on the first and last Z rows at the same X. Confirm that regional detail and saved start tiles agree with the flat map and that walking across the Z boundary connects those rows. Repeat near the X join. Check a warm world for ordinary terrain around the opening.
 - Capture the equatorial silhouette, a tilted view into each opening and the site view of a picked inner-rim landmark. Check the overhead artwork, both texture joins and the co-rotating stars while dragging. At the smallest supported preview size, verify that each inner region can be targeted and every tile within it can receive the landing pin.
 - Reopen the preview in each menu setting, regenerate while an atlas is building, and return from Site to World. Verify the saved preference, selection and texture lifetime through those transitions. Run the affected preview and wrapping tests and build the app with bounded parallelism.
+
+## Implementation
+
+**3D planet** is the default when the settings file has no overview
+preference. The preview reads the option when it opens. Generation progress
+uses the existing flat stage views. Finished worlds with bounded Z open in the
+flat atlas.
+
+The torus uses the atlas streamer's terrain pixels and a second composition
+with overhead artwork. The renderer draws the stars and terrain into a
+depth-tested target the size of the preview panel. The texture stays cached
+while the player turns the planet. The picker intersects the same mesh and
+passes continuous region coordinates to the shared landing navigation. Back
+restores the previous orbit.
+
+## Validation
+
+The numbered fixture uses 16 columns and 32 rows in a 346 × 480 pixel viewport.
+All 512 cells, including both lips and both sides of each join, were the first
+hit along a ray through a viewport pixel. There were zero missed cells. The
+512 × 256 regression compares both presentations at the four seam corners,
+checks every tile in the four target regions, and round-trips the chosen start
+column through world metadata. The wrapping suite also crosses the polar
+boundary with the grounded player probe.
+The app built with eight build jobs and all 118 focused preview, wrapping,
+Ice Grave and world-dimension tests passed. The seed-42 app run saved a picked
+site, and the northern opening looked identical after returning from Site.
+
+For a visual reproduction, choose 3D planet and generate seed 42 at 512 × 256
+regions. Drag upward or downward across the middle of the atlas to see the
+openings. Tilt slightly away from the axis to expose the wall of the waist.
+Click the passage, open a Site and place a pin. Back twice returns to the
+same tilted view. Use **Save** in the main-menu settings before reopening the
+preview in Flat map mode.
+
+## Shape, zoom and lighting
+
+The atlas uses an elliptical torus with a wider opening for wider maps and a
+taller cross-section for deeper maps. The X and Z periods still map to one
+complete turn each. Z follows the arc length of the section with a small bias
+toward the waist so the Ice Grave rows stay distinct without a sudden change
+in scale. Scroll over the planet to zoom. Rotation, picking and zoom use the
+same camera, and the zoom is preserved when returning from a landing view.
+
+The atlas worker publishes the colour and packed relief textures at
+1536–2048 pixels on the long side, with periodic mip levels. The relief channels hold the tangent
+normal, height and upland mask. Water and ice have zero relief. Hills and
+mountains use preview-only shading and parallax, so the landing coordinates
+continue to follow the same surface triangles.
+
+The preview uses the in-game star and galaxy functions with a slow sky drift.
+The Sun winds once around each axis of the torus every 210 seconds of preview
+time. The Moon trails by half a cycle. Both bodies share the planet's depth
+test and the picker accounts for their occlusion. Ambient light keeps the
+night side readable.
+
+The pixel-picking regression covers every numbered cell at 1:2, 1:1 and
+2:1, with 1,280 cells recovered in total. The focused preview, wrapping,
+Ice Grave and dimension run passed all 121 tests.

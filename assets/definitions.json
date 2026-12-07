@@ -201,6 +201,7 @@
     "mouse_click": "assets/audio/sounds/mouse_click.mp3"
   },
   "shaders": {
+    "atlas_planet": "assets/shaders/atlas_planet",
     "block": "assets/shaders/block",
     "color": "assets/shaders/color",
     "foliage": "assets/shaders/foliage",

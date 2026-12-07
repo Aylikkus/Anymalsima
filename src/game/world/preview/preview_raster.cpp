@@ -560,13 +560,29 @@ void drawConiferOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
                 0.95f);
 }
 
+// Full-world planet art repeats the exact same stamp at each texture join.
+template <typename Draw>
+void drawPeriodicStamp(const Image& image, double x, double y, double reach,
+                       Draw draw) {
+    for (int dz = -1; dz <= 1; ++dz) {
+        const double cy = y + dz * image.height;
+        if (cy + reach < 0 || cy - reach >= image.height) continue;
+        for (int dx = -1; dx <= 1; ++dx) {
+            const double cx = x + dx * image.width;
+            if (cx + reach < 0 || cx - reach >= image.width) continue;
+            draw(cx, cy);
+        }
+    }
+}
+
 void drawVolcanoOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
-                         double y, double radius, const PreviewCell& cell) {
+                         double y, double radius, const PreviewCell& cell,
+                         bool planet = false) {
     const int x0 = int(std::floor(x - radius * 1.25)) - 1;
     const int x1 = int(std::ceil(x + radius * 1.25)) + 1;
     const int y0 = int(std::floor(y - radius * 1.25)) - 1;
     const int y1 = int(std::ceil(y + radius * 1.25)) + 1;
-    if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) return;
+    if (!planet && !bboxFits(image, occupied, x0, y0, x1, y1, true)) return;
 
     const Color outer = {96, 86, 76, 255};
     const Color inner = {126, 110, 96, 255};
@@ -575,23 +591,26 @@ void drawVolcanoOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
     fillEllipse(image, &occupied, x, y, radius, radius * 0.92, outer, 0.96f);
     fillEllipse(image, &occupied, x - radius * 0.10, y - radius * 0.08,
                 radius * 0.72, radius * 0.66, inner, 0.92f);
-    fillEllipse(image, &occupied, x - radius * 0.05, y - radius * 0.05,
-                radius * 0.36, radius * 0.33, rim, 0.92f);
-    fillEllipse(image, &occupied, x - radius * 0.03, y - radius * 0.04,
-                radius * 0.21, radius * 0.19, caldera, 0.96f);
+    fillEllipse(image, &occupied, x - radius * (planet ? 0.0 : 0.05),
+                y - radius * (planet ? 0.0 : 0.05), radius * 0.36,
+                radius * 0.33, rim, 0.92f);
+    fillEllipse(image, &occupied, x - radius * (planet ? 0.0 : 0.03),
+                y - radius * (planet ? 0.0 : 0.04), radius * 0.21,
+                radius * 0.19, caldera, 0.96f);
     if (snowCover(cell) > 0.12f)
         fillEllipse(image, &occupied, x + radius * 0.42, y - radius * 0.38,
                     radius * 0.32, radius * 0.26, {232, 239, 244, 255}, 0.86f);
 }
 
 void drawPeakOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
-                      double y, double size, const PreviewCell& cell) {
+                      double y, double size, const PreviewCell& cell,
+                      bool planet = false) {
     const double radius = std::max(1.0, size * 0.55);
     const int x0 = int(std::floor(x - radius * 1.4)) - 1;
     const int x1 = int(std::ceil(x + radius * 1.4)) + 1;
     const int y0 = int(std::floor(y - radius * 1.4)) - 1;
     const int y1 = int(std::ceil(y + radius * 1.4)) + 1;
-    if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) return;
+    if (!planet && !bboxFits(image, occupied, x0, y0, x1, y1, true)) return;
     const Color light = {146, 140, 130, 255};
     const Color shade = {88, 84, 78, 255};
     fillEllipse(image, &occupied, x + radius * 0.2, y + radius * 0.25,
@@ -659,6 +678,33 @@ Color landmarkWood(const PreviewCell& cell) {
 Color landmarkWoodShade(const PreviewCell& cell) {
     return snowyCrown(cell) ? mix({50, 42, 32, 255}, {150, 166, 170, 255}, .25f)
                             : Color{47, 35, 25, 255};
+}
+
+void drawPlanetCrown(Image& image, std::vector<uint8_t>& occupied,
+                     const preview_symbols::LandmarkTree& mark,
+                     const preview_symbols::LandmarkShape& shape,
+                     const Projection& projection, const PreviewCell& cell) {
+    const double scale =
+        std::clamp(shape.radius * projection.tileScale(), 5.0, 17.0) /
+        shape.radius;
+    const double x = projection.screenX(mark.x);
+    const double y = projection.screenZ(mark.z);
+    const double reach = shape.radius * scale + 2.0;
+    if (x + reach < 0 || y + reach < 0 || x - reach >= image.width ||
+        y - reach >= image.height)
+        return;
+
+    const Color body = mix(crownColor(cell), {34, 80, 42, 255}, .4f);
+    const Color shade = mix(body, {14, 41, 22, 255}, .48f);
+    fillEllipse(image, &occupied, x, y, reach * .85, reach * .85, shade, .28f);
+    for (const auto& crown : shape.crowns) {
+        const double cx = x + crown.x * scale;
+        const double cy = y + crown.z * scale;
+        const double radius = std::max(.55, crown.radius * scale);
+        fillEllipse(image, &occupied, cx, cy, radius, radius, shade, .9f);
+        fillEllipse(image, &occupied, cx - radius * .1, cy - radius * .15,
+                    radius * .8, radius * .8, body, .95f);
+    }
 }
 
 void drawLandmarkShapeOverhead(Image& image, std::vector<uint8_t>& occupied,
@@ -1073,12 +1119,14 @@ void drawVolcanoes(Image& image, const Request& request,
                    const Projection& projection,
                    std::vector<uint8_t>& occupied) {
     if (request.regionsX <= 0 || request.regionsZ <= 0) return;
-    const int64_t firstX = int64_t(std::floor(request.x0)) - 2;
-    const int64_t lastX = int64_t(std::ceil(request.x1)) + 2;
-    const int64_t firstZ = int64_t(std::floor(request.z0)) - 2;
-    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 2;
+    const int margin = request.planetSymbols ? 0 : 2;
+    const int64_t firstX = int64_t(std::floor(request.x0)) - margin;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + margin;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - margin;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + margin;
     std::vector<landforms::VolcanoOwner> volcanoes;
     for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        if (request.cancelled && request.cancelled()) return;
         const int64_t cz = canonicalSymbolZ(request, rz);
         if (cz < 0) continue;
         for (int64_t rx = firstX; rx < lastX; ++rx) {
@@ -1103,6 +1151,20 @@ void drawVolcanoes(Image& image, const Request& request,
     const double scale = projection.tileScale();
     for (const auto& volcano : volcanoes) {
         const double projectedWidth = volcano.outerRadius * 2.0 * scale;
+        if (request.planetSymbols) {
+            const double x = projection.screenX(volcano.centerX);
+            const double y = projection.screenZ(volcano.centerZ);
+            const double radius = std::clamp(projectedWidth * .5, 5.0, 15.0);
+            const PreviewCell cell = symbolCell(
+                request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
+                int64_t(volcano.centerZ) / WorldWrap::RegionSize);
+            drawPeriodicStamp(image, x, y, radius + 2,
+                              [&](double cx, double cy) {
+                                  drawVolcanoOverhead(image, occupied, cx, cy,
+                                                      radius, cell, true);
+                              });
+            continue;
+        }
         if (request.overheadSymbols && projectedWidth < 2.5) continue;
         // A planetary atlas projects a real cone to a fraction of a pixel.
         // The fitted map keeps a legible screen-pixel icon at the generated
@@ -1185,12 +1247,14 @@ void drawPeaks(Image& image, const Request& request,
         double score = 0.0;
         PreviewCell cell;
     };
-    const int64_t firstX = int64_t(std::floor(request.x0)) - 1;
-    const int64_t lastX = int64_t(std::ceil(request.x1)) + 1;
-    const int64_t firstZ = int64_t(std::floor(request.z0)) - 1;
-    const int64_t lastZ = int64_t(std::ceil(request.z1)) + 1;
+    const int margin = request.planetSymbols ? 0 : 1;
+    const int64_t firstX = int64_t(std::floor(request.x0)) - margin;
+    const int64_t lastX = int64_t(std::ceil(request.x1)) + margin;
+    const int64_t firstZ = int64_t(std::floor(request.z0)) - margin;
+    const int64_t lastZ = int64_t(std::ceil(request.z1)) + margin;
     std::vector<Candidate> candidates;
     for (int64_t rz = firstZ; rz < lastZ; ++rz) {
+        if (request.cancelled && request.cancelled()) return;
         const int64_t cz = canonicalSymbolZ(request, rz);
         if (cz < 0) continue;
         for (int64_t rx = firstX; rx < lastX; ++rx) {
@@ -1226,10 +1290,12 @@ void drawPeaks(Image& image, const Request& request,
             Candidate candidate;
             candidate.regionX = cx;
             candidate.regionZ = cz;
-            candidate.x = projection.screenX((double(cx) + 0.5 + jitterX) *
-                                             WorldWrap::RegionSize);
-            candidate.y = projection.screenZ((double(cz) + 0.5 + jitterZ) *
-                                             WorldWrap::RegionSize);
+            candidate.x = projection.screenX(
+                (double(cx) + 0.5 + (request.planetSymbols ? 0 : jitterX)) *
+                WorldWrap::RegionSize);
+            candidate.y = projection.screenZ(
+                (double(cz) + 0.5 + (request.planetSymbols ? 0 : jitterZ)) *
+                WorldWrap::RegionSize);
             candidate.score = double(cell.height) + double(relief) * 2.0;
             candidate.cell = cell;
             candidates.push_back(candidate);
@@ -1273,6 +1339,14 @@ void drawPeaks(Image& image, const Request& request,
                        request.overheadSymbols    ? 11.0
                        : request.illustratedAtlas ? 15.0
                                                   : 13.0);
+        if (request.planetSymbols) {
+            drawPeriodicStamp(image, candidate.x, candidate.y, size + 2,
+                              [&](double x, double y) {
+                                  drawPeakOverhead(image, occupied, x, y, size,
+                                                   candidate.cell, true);
+                              });
+            continue;
+        }
         if (request.overheadSymbols) {
             drawPeakOverhead(image, occupied, candidate.x, candidate.y, size,
                              candidate.cell);
@@ -1487,7 +1561,10 @@ void drawLandmarkTrees(Image& image, const Request& request,
              cell.hasFeature(FeatureMask::GLACIER) ||
              (cell.wet() && cell.temperatureC < 0.0f)))
             return;
-        if (shape && request.overheadSymbols) {
+        if (shape && request.planetSymbols && !shape->crowns.empty() &&
+            shape->radius > 0) {
+            drawPlanetCrown(image, occupied, mark, *shape, projection, cell);
+        } else if (shape && request.overheadSymbols) {
             drawLandmarkShapeOverhead(image, occupied, mark, *shape, projection,
                                       cell);
         } else if (shape) {
@@ -1685,6 +1762,70 @@ void drawBillboards(Image& image, const Request& request,
                   stamp.height);
 }
 
+void buildPlanetRelief(const Request& request, const Image& image,
+                       std::vector<uint8_t>& relief) {
+    const int width = image.width;
+    const int height = image.height;
+    const double stepX = (request.x1 - request.x0) / width;
+    const double stepZ = (request.z1 - request.z0) / height;
+    const auto sample = [&](int x, int z) {
+        const auto cell = symbolCell(request, x, z);
+        if (cell.wet() || isIce(cell) ||
+            cell.hasFeature(FeatureMask::ICE_GRAVE))
+            return 0.f;
+        return smoothstep(48.f, 430.f, float(cell.landHeightSeaM));
+    };
+
+    std::vector<float> heightField(size_t(width) * height);
+    for (int y = 0; y < height; ++y) {
+        if (frameCancelled(request)) return;
+        const double z = request.z0 + (y + .5) * stepZ - .5;
+        const int z0 = int(std::floor(z));
+        const float fz = float(z - z0);
+        for (int x = 0; x < width; ++x) {
+            const size_t index = size_t(y) * width + x;
+            const auto family = SurfaceFamily(image.families[index]);
+            if (image.wet[index] || family == SurfaceFamily::IceSheet ||
+                family == SurfaceFamily::SeaIce)
+                continue;
+            const double at = request.x0 + (x + .5) * stepX - .5;
+            const int x0 = int(std::floor(at));
+            const float fx = float(at - x0);
+            const auto cell = symbolCell(request, int(std::floor(at + .5)),
+                                         int(std::floor(z + .5)));
+            if (isIce(cell) || cell.hasFeature(FeatureMask::ICE_GRAVE))
+                continue;
+            const float top = std::lerp(sample(x0, z0), sample(x0 + 1, z0), fx);
+            const float bottom =
+                std::lerp(sample(x0, z0 + 1), sample(x0 + 1, z0 + 1), fx);
+            heightField[index] = std::lerp(top, bottom, fz);
+        }
+    }
+
+    relief.resize(heightField.size() * 4);
+    const auto at = [&](int x, int y) {
+        return heightField[size_t((y + height) % height) * width +
+                           size_t((x + width) % width)];
+    };
+    const float slopeX = float(std::clamp(.65 / stepX, .7, 4.5));
+    const float slopeZ = float(std::clamp(.65 / stepZ, .7, 4.5));
+    for (int y = 0; y < height; ++y) {
+        if (frameCancelled(request)) return;
+        for (int x = 0; x < width; ++x) {
+            const float elevation = at(x, y);
+            const float mask = smoothstep(0.f, .12f, elevation);
+            const float dx = (at(x - 1, y) - at(x + 1, y)) * slopeX * mask;
+            const float dz = (at(x, y - 1) - at(x, y + 1)) * slopeZ * mask;
+            const float scale = 127.f / std::sqrt(1.f + dx * dx + dz * dz);
+            auto* pixel = &relief[(size_t(y) * width + x) * 4];
+            pixel[0] = uint8_t(std::lround(128.f + dx * scale));
+            pixel[1] = uint8_t(std::lround(128.f + dz * scale));
+            pixel[2] = uint8_t(std::lround(elevation * 255.f));
+            pixel[3] = uint8_t(std::lround(mask * 255.f));
+        }
+    }
+}
+
 void drawSymbols(Image& image, const Request& request,
                  const Projection& projection) {
     std::vector<uint8_t> occupied(size_t(image.width) * size_t(image.height),
@@ -1706,7 +1847,8 @@ void drawSymbols(Image& image, const Request& request,
         drawRivers(image, request, projection, occupied);
         drawVolcanoes(image, request, projection, occupied);
         drawPeaks(image, request, projection, occupied);
-        drawBillboards(image, request, projection);
+        if (!request.planetSymbols)
+            drawBillboards(image, request, projection);
         drawLandmarkTrees(image, request, projection, occupied);
         return;
     }
@@ -3003,7 +3145,19 @@ Image rasterize(const Request& request) {
     }
 
     if (request.terrainRgba) *request.terrainRgba = image.rgba;
-    if (request.drawSymbols) {
+    if (request.planetReliefRgba)
+        buildPlanetRelief(request, image, *request.planetReliefRgba);
+    if (frameCancelled(request)) return {};
+    if (request.planetRgba) {
+        Image planet = image;
+        Request overhead = request;
+        overhead.overheadSymbols = true;
+        overhead.planetSymbols = true;
+        drawSymbols(planet, overhead,
+                    Projection(overhead, planet.width, planet.height));
+        *request.planetRgba = std::move(planet.rgba);
+    }
+    if (request.drawSymbols && (!request.cancelled || !request.cancelled())) {
         anym::measure::ScopedPhase symbolPhase(
             "Preview raster/symbols",
             size_t(image.width) * size_t(image.height));
@@ -3011,6 +3165,62 @@ Image rasterize(const Request& request) {
                     Projection(request, image.width, image.height));
     }
     return image;
+}
+
+bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
+                           const std::function<bool()>& cancelled) {
+    if (width <= 0 || height <= 0 ||
+        pixels.size() != size_t(width) * height * 4)
+        return false;
+
+    size_t base = 0;
+    size_t capacity = pixels.size();
+    for (int w = width, h = height; w > 1 || h > 1;) {
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+        capacity += size_t(w) * h * 4;
+    }
+    pixels.reserve(capacity);
+
+    while (width > 1 || height > 1) {
+        const int w = std::max(1, width / 2);
+        const int h = std::max(1, height / 2);
+        const size_t next = pixels.size();
+        pixels.resize(next + size_t(w) * h * 4);
+        for (int y = 0; y < h; ++y) {
+            if (cancelled && cancelled()) return false;
+            const float sy = (float(y) + .5f) * height / h - .5f;
+            const int j = int(std::floor(sy));
+            const int j1 = (j + 1) % height;
+            const float ty = sy - j;
+            for (int x = 0; x < w; ++x) {
+                const float sx = (float(x) + .5f) * width / w - .5f;
+                const int i = int(std::floor(sx));
+                const int i1 = (i + 1) % width;
+                const float tx = sx - i;
+                const auto pixel = [&](int px, int py) {
+                    return pixels.data() + base + (size_t(py) * width + px) * 4;
+                };
+                const auto* a = pixel(i, j);
+                const auto* b = pixel(i1, j);
+                const auto* c = pixel(i, j1);
+                const auto* d = pixel(i1, j1);
+                auto* out = pixels.data() + next + (size_t(y) * w + x) * 4;
+                for (int channel = 0; channel < 4; ++channel) {
+                    const float top =
+                        std::lerp(float(a[channel]), float(b[channel]), tx);
+                    const float bottom =
+                        std::lerp(float(c[channel]), float(d[channel]), tx);
+                    out[channel] =
+                        uint8_t(std::lround(std::lerp(top, bottom, ty)));
+                }
+            }
+        }
+        base = next;
+        width = w;
+        height = h;
+    }
+    return true;
 }
 
 }  // namespace preview_raster

@@ -32,6 +32,7 @@ struct AtlasInput {
     std::shared_ptr<const PreviewStage> stage;
     IAssets* assets = nullptr;
     uint32_t featureSeed = 0;
+    bool planet = false;
     std::shared_ptr<anym::measure::Trace> trace;
     // Only the atlas worker accesses these. Viewport size does not affect them.
     std::shared_ptr<const preview_symbols::Data> symbols;

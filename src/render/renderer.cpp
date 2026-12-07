@@ -1,6 +1,8 @@
 #include "renderer.hpp"
 
+#include <cmath>
 #include <iostream>
+#include <numbers>
 
 #include "core/profiling.hpp"
 #include "utils/font_resolver.hpp"
@@ -25,9 +27,24 @@ Renderer::Renderer(Platform &platform)
 
     createRectMesh();
     createRectUVMesh();
+    createAtlasBodyMesh();
     u_color = bgfx::createUniform("u_color", bgfx::UniformType::Vec4);
     u_uvRect = bgfx::createUniform("u_uvRect", bgfx::UniformType::Vec4);
     u_tex = bgfx::createUniform("u_tex", bgfx::UniformType::Sampler);
+    u_atlasProjection =
+        bgfx::createUniform("u_atlas_projection", bgfx::UniformType::Vec4);
+    u_atlasOrbit =
+        bgfx::createUniform("u_atlas_orbit", bgfx::UniformType::Vec4);
+    u_atlasPass = bgfx::createUniform("u_atlas_pass", bgfx::UniformType::Vec4);
+    u_atlasRelief =
+        bgfx::createUniform("u_atlas_relief", bgfx::UniformType::Sampler);
+    u_atlasSkySeed =
+        bgfx::createUniform("u_atlas_sky_seed", bgfx::UniformType::Vec4);
+    u_atlasEye = bgfx::createUniform("u_atlas_eye", bgfx::UniformType::Vec4);
+    u_atlasSun = bgfx::createUniform("u_atlas_sun", bgfx::UniformType::Vec4);
+    u_atlasMoon = bgfx::createUniform("u_atlas_moon", bgfx::UniformType::Vec4);
+    u_atlasShape =
+        bgfx::createUniform("u_atlas_shape", bgfx::UniformType::Vec4);
     skyRenderer = std::make_unique<SkyRenderer>(resources);
     itemIcons_ = std::make_unique<anym::render::ItemIconRenderer>(resources);
 }
@@ -52,6 +69,9 @@ void Renderer::draw(const RenderTarget &target) {
                 break;
             case CommandType::DrawVertexBuffer:
                 drawVB(std::get<DrawVertexBufferCmd>(cmd.data));
+                break;
+            case CommandType::DrawAtlasPlanet:
+                drawAtlasPlanet(std::get<DrawAtlasPlanetCmd>(cmd.data));
                 break;
             case CommandType::PushClip: {
                 auto clip = std::get<ClipRectCmd>(cmd.data).rect;
@@ -333,6 +353,52 @@ void Renderer::drawText(const DrawTextCmd &cmd) {
 
         y += lineHeight;
     }
+}
+
+void Renderer::drawAtlasPlanet(const DrawAtlasPlanetCmd &cmd) {
+    const auto program = resources.getProgram("atlas_planet");
+    const auto view = RenderViews::AtlasPlanet;
+    bgfx::setViewFrameBuffer(view, cmd.framebuffer);
+    bgfx::setViewRect(view, 0, 0, uint16_t(cmd.size.x), uint16_t(cmd.size.y));
+    bgfx::setViewClear(view, BGFX_CLEAR_COLOR | BGFX_CLEAR_DEPTH, 0x070b16ff,
+                       1.f, 0);
+    bgfx::setViewMode(view, bgfx::ViewMode::Sequential);
+
+    const float projection[] = {cmd.projectionScale.x, cmd.projectionScale.y,
+                                cmd.cameraDistance, 0.f};
+    const float angularPixel = 2.f / (cmd.projectionScale.y * cmd.size.y);
+    const auto uniforms = [&](float passIndex) {
+        const float pass[] = {passIndex, angularPixel, float(cmd.atlasSize.x),
+                              float(cmd.atlasSize.y)};
+        bgfx::setUniform(u_atlasPass, pass);
+        bgfx::setUniform(u_atlasProjection, projection);
+        bgfx::setUniform(u_atlasOrbit, cmd.orientation.data());
+        bgfx::setUniform(u_atlasSkySeed, cmd.skySeed.data());
+        bgfx::setUniform(u_atlasEye, cmd.eyeAndSkyDrift.data());
+        bgfx::setUniform(u_atlasSun, cmd.sun.data());
+        bgfx::setUniform(u_atlasMoon, cmd.moon.data());
+        bgfx::setUniform(u_atlasShape, cmd.shape.data());
+        bgfx::setTexture(0, u_tex, cmd.atlas);
+        bgfx::setTexture(1, u_atlasRelief,
+                         bgfx::isValid(cmd.relief) ? cmd.relief : cmd.atlas);
+    };
+
+    const auto draw = [&](StaticMesh mesh, float pass, uint64_t state) {
+        if (!bgfx::isValid(mesh.vbh) || !bgfx::isValid(mesh.ibh)) return;
+        bgfx::setVertexBuffer(0, mesh.vbh);
+        bgfx::setIndexBuffer(mesh.ibh);
+        uniforms(pass);
+        bgfx::setState(state);
+        bgfx::submit(view, program);
+    };
+    constexpr uint64_t color = BGFX_STATE_WRITE_RGB | BGFX_STATE_WRITE_A;
+    constexpr uint64_t depth =
+        color | BGFX_STATE_WRITE_Z | BGFX_STATE_DEPTH_TEST_LESS;
+    draw(std::get<StaticMesh>(uv_rect.get()), 1.f, color);
+    draw(cmd.surface, 0.f, depth);
+    const auto sphere = std::get<StaticMesh>(atlasBody.get());
+    draw(sphere, 2.f, depth);
+    draw(sphere, 3.f, depth);
 }
 
 void Renderer::drawVB(const DrawVertexBufferCmd &cmd) {
@@ -1541,11 +1607,21 @@ void Renderer::clear() {
     itemIcons_.reset();
     skyRenderer.reset();
     if (bgfx::isValid(u_tex)) bgfx::destroy(u_tex);
+    bgfx::destroy(u_atlasProjection);
+    bgfx::destroy(u_atlasOrbit);
+    bgfx::destroy(u_atlasPass);
+    bgfx::destroy(u_atlasRelief);
+    bgfx::destroy(u_atlasSkySeed);
+    bgfx::destroy(u_atlasEye);
+    bgfx::destroy(u_atlasSun);
+    bgfx::destroy(u_atlasMoon);
+    bgfx::destroy(u_atlasShape);
     if (bgfx::isValid(u_color)) bgfx::destroy(u_color);
     if (bgfx::isValid(u_uvRect)) bgfx::destroy(u_uvRect);
 
     rect.release();
     uv_rect.release();
+    atlasBody.release();
 
     for (auto &mesh : pendingDeletes) {
         std::visit(
@@ -1616,6 +1692,31 @@ void Renderer::createRectUVMesh() {
 
     uv_rect.initStatic(this, verts, std::size(verts), indices,
                        std::size(indices));
+}
+
+void Renderer::createAtlasBodyMesh() {
+    constexpr int Slices = 24;
+    constexpr int Rings = 12;
+    constexpr float Pi = std::numbers::pi_v<float>;
+    std::vector<PosVertex> vertices;
+    std::vector<uint16_t> indices;
+    for (int y = 0; y <= Rings; ++y) {
+        const float latitude = Pi * y / Rings;
+        for (int x = 0; x <= Slices; ++x) {
+            const float longitude = 2 * Pi * x / Slices;
+            vertices.push_back({std::sin(latitude) * std::cos(longitude),
+                                std::cos(latitude),
+                                std::sin(latitude) * std::sin(longitude)});
+            if (y == Rings || x == Slices) continue;
+            const uint16_t a = uint16_t(y * (Slices + 1) + x);
+            const uint16_t b = a + 1;
+            const uint16_t c = a + Slices + 1;
+            const uint16_t d = c + 1;
+            indices.insert(indices.end(), {a, c, b, b, c, d});
+        }
+    }
+    atlasBody.initStatic(this, vertices.data(), vertices.size(), indices.data(),
+                         indices.size(), true);
 }
 
 void Renderer::applyClip() {

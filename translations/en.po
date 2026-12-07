@@ -499,5 +499,13 @@ msgstr "South-West"
 msgid "West"
 msgstr "West"
 
+#: src/game/states/main_menu_state.cpp:179
+msgid "3D planet"
+msgstr "3D planet"
+
+#: src/game/states/main_menu_state.cpp:180
+msgid "Flat map"
+msgstr "Flat map"
+
 #~ msgid "Rocky Shore"
 #~ msgstr "Rocky Shore"

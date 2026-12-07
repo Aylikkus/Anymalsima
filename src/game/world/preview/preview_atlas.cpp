@@ -246,7 +246,8 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
                              Output output) {
     (void)revision;
     if (!output.success || !output.image || output.image->empty()) return false;
-    if (imageBytes(*output.image) + output.terrainRgba.capacity() >
+    if (imageBytes(*output.image) + output.terrainRgba.capacity() +
+            output.planetRgba.capacity() + output.planetReliefRgba.capacity() >
         config_.maxPendingBytes) {
         ++stats_.refused;
         return false;
@@ -260,6 +261,8 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
     result->landmarks = std::move(output.landmarks);
     result->image = std::move(output.image);
     result->terrainRgba = std::move(output.terrainRgba);
+    result->planetRgba = std::move(output.planetRgba);
+    result->planetReliefRgba = std::move(output.planetReliefRgba);
     result_ = std::move(result);
     hasFailure_ = false;
     ++stats_.completed;
@@ -289,10 +292,12 @@ std::shared_ptr<const Result> Streamer::result(uint64_t* serial) const {
 Stats Streamer::stats() const {
     std::lock_guard lock(mutex_);
     Stats copy = stats_;
-    copy.publishedBytes =
-        result_ && result_->image
-            ? imageBytes(*result_->image) + result_->terrainRgba.capacity()
-            : 0;
+    copy.publishedBytes = result_ && result_->image
+                              ? imageBytes(*result_->image) +
+                                    result_->terrainRgba.capacity() +
+                                    result_->planetRgba.capacity() +
+                                    result_->planetReliefRgba.capacity()
+                              : 0;
     return copy;
 }
 

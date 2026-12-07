@@ -78,6 +78,7 @@ class Renderer : public IRenderer {
     void drawTextLayout(const DrawTextLayoutCmd& cmd);
     void drawRect(const DrawRectCmd& cmd);
     void drawSprite(const DrawSpriteCmd& cmd);
+    void drawAtlasPlanet(const DrawAtlasPlanetCmd& cmd);
     void drawVB(const DrawVertexBufferCmd& cmd);
     void applyClip();
     std::unordered_map<WrapKey, std::vector<Line>> wrapCache;
@@ -87,10 +88,20 @@ class Renderer : public IRenderer {
 
     void createRectMesh();
     void createRectUVMesh();
+    void createAtlasBodyMesh();
 
     float view_g[16];
     float proj_g[16];
 
+    bgfx::UniformHandle u_atlasProjection;
+    bgfx::UniformHandle u_atlasOrbit;
+    bgfx::UniformHandle u_atlasPass;
+    bgfx::UniformHandle u_atlasRelief;
+    bgfx::UniformHandle u_atlasSkySeed;
+    bgfx::UniformHandle u_atlasEye;
+    bgfx::UniformHandle u_atlasSun;
+    bgfx::UniformHandle u_atlasMoon;
+    bgfx::UniformHandle u_atlasShape;
     bgfx::UniformHandle u_color;
     bgfx::UniformHandle u_tex;
     bgfx::UniformHandle u_uvRect;
@@ -98,4 +109,5 @@ class Renderer : public IRenderer {
     std::unique_ptr<anym::render::ItemIconRenderer> itemIcons_;
     MeshHandle rect;
     MeshHandle uv_rect;
+    MeshHandle atlasBody;
 };

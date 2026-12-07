@@ -276,6 +276,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         ui_manager->createWidget(std::make_unique<Text>(), cell_info_container);
     cell_info_text->setAnchor({0, 0, 1, 1});
 
+    preview->onRegionHoverCleared.connect(
+        [cell_info_text]() { cell_info_text->setText(""); });
     preview->onRegionHovered.connect([cell_info_text](const Region &r) {
         std::stringstream ss;
         ss << _("Height") << " " << fmt::format("{}", r.land_height_sea_m)

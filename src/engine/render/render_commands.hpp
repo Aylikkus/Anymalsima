@@ -93,6 +93,24 @@ struct DrawVertexBufferCmd {
     uint64_t stateSet = 0;
 };
 
+// Draw into the preview's private color/depth target before the UI samples it.
+struct DrawAtlasPlanetCmd {
+    bgfx::FrameBufferHandle framebuffer;
+    Vec2u size;
+    StaticMesh surface;
+    bgfx::TextureHandle atlas;
+    bgfx::TextureHandle relief;
+    Vec2u atlasSize;
+    std::array<float, 4> orientation;
+    Vec2 projectionScale;
+    float cameraDistance;
+    std::array<float, 4> skySeed;
+    std::array<float, 4> eyeAndSkyDrift;
+    std::array<float, 4> sun;
+    std::array<float, 4> moon;
+    std::array<float, 4> shape;
+};
+
 struct SetCameraCmd {
     Camera* camera;
 };
@@ -103,12 +121,14 @@ enum class CommandType {
     Text,
     TextLayout,
     DrawVertexBuffer,
+    DrawAtlasPlanet,
     PushClip,
     PopClip
 };
 
 using CommandVariant = std::variant<DrawRectCmd, DrawSpriteCmd, DrawTextCmd,
                                     DrawTextLayoutCmd, DrawVertexBufferCmd,
+                                    DrawAtlasPlanetCmd,
                                     ClipRectCmd  // PushClip/PopClip
                                     >;
 

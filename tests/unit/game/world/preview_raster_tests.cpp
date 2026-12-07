@@ -1051,6 +1051,70 @@ TEST(preview_atlas_smooths_pocket_material_boundaries_without_lattice) {
                             "uniform region seam");
 }
 
+TEST(preview_planet_artwork_repeats_at_both_texture_joins) {
+    Request request = makeRequest(16, 32, 0, 0, 16, 32, 96, 192,
+                                  [](int, int) { return landCell(); });
+    request.wrap = WorldWrap::fromRegions(16, 32);
+    request.illustratedAtlas = true;
+    request.drawSymbols = true;
+    preview_symbols::Data symbols;
+    preview_symbols::LandmarkShape shape;
+    shape.radius = 100;
+    shape.crowns.push_back({0, 30, 0, 95});
+    symbols.landmarkShapes.push_back(std::move(shape));
+    symbols.landmarkTrees.push_back({2, 2, 100, 0, 40, 0});
+    request.symbols = &symbols;
+
+    const auto flat = preview_raster::rasterize(request);
+    std::vector<uint8_t> terrain, planet;
+    request.terrainRgba = &terrain;
+    request.planetRgba = &planet;
+    CHECK(preview_raster::rasterize(request).rgba == flat.rgba);
+    CHECK(planet.size() == terrain.size());
+
+    // All four corners are the same crown crossing both texture joins.
+    for (int y : {0, request.pixelHeight - 1}) {
+        for (int x : {0, request.pixelWidth - 1}) {
+            const size_t pixel = (size_t(y) * request.pixelWidth + x) * 4;
+            CHECK(!std::equal(planet.begin() + pixel, planet.begin() + pixel + 3,
+                              terrain.begin() + pixel));
+        }
+    }
+}
+
+TEST(preview_planet_relief_keeps_water_and_ice_level) {
+    constexpr int Pixels = 160;
+    Request request =
+        makeRequest(8, 8, 0, 0, 8, 8, Pixels, Pixels, [](int x, int) {
+            if (x == 0) return waterCell();
+            PreviewCell cell = landCell();
+            cell.landHeightSeaM = x == 1 ? 25 : 400;
+            if (x == 5) cell.features = uint32_t(FeatureMask::GLACIER);
+            if (x == 6) cell.features = uint32_t(FeatureMask::ICE_GRAVE);
+            return cell;
+        });
+    request.wrap = WorldWrap::fromRegions(8, 8);
+    request.illustratedAtlas = true;
+    request.smoothSurface = true;
+    std::vector<uint8_t> relief;
+    request.planetReliefRgba = &relief;
+    CHECK(!preview_raster::rasterize(request).empty());
+    CHECK(relief.size() == Pixels * Pixels * 4);
+    for (int column : {10, 29, 110, 130}) {
+        const auto* pixel = &relief[(80 * Pixels + column) * 4];
+        CHECK(pixel[0] == 128 && pixel[1] == 128);
+        CHECK(pixel[2] == 0 && pixel[3] == 0);
+    }
+    const auto* peak = &relief[(80 * Pixels + 70) * 4];
+    CHECK(peak[2] > 210 && peak[3] == 255);
+    const auto* hillside = &relief[(80 * Pixels + 43) * 4];
+    CHECK(hillside[0] != 128 && hillside[2] > 0);
+    CHECK(preview_raster::appendPeriodicMipmaps(relief, Pixels, Pixels, {}));
+    CHECK(relief.size() == (160 * 160 + 80 * 80 + 40 * 40 + 20 * 20 + 10 * 10 +
+                            5 * 5 + 2 * 2 + 1) *
+                               4);
+}
+
 TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     constexpr int regions = 512;
     constexpr int pixels = 512;

@@ -13,10 +13,12 @@ public:
     {
         std::string label;
         T value;
+        TextButton* button;
     };
 
     // data
     void addItem(const UIContext& context, const std::string &label, const T &value);
+    void setItemLabel(int index, const std::string& label);
 
     // selection
     void setSelectedIndex(int index);
@@ -87,8 +89,6 @@ template <typename T>
 void Dropdown<T>::addItem(const UIContext& context, const std::string &label, const T &value)
 {
     int index = (int)items.size();
-    items.push_back({label, value});
-
     auto item = std::make_unique<TextButton>(context, itemTexture, clickSoundKey);
     item->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
     item->setText(label);
@@ -102,12 +102,22 @@ void Dropdown<T>::addItem(const UIContext& context, const std::string &label, co
         setOpen(false);
     });
 
+    items.push_back({label, value, item.get()});
     list->addChild(std::move(item));
 
     if (selectedIndex == -1) {
         selectedIndex = 0;
         rebuildHeader();
     }
+}
+
+template <typename T>
+void Dropdown<T>::setItemLabel(int index, const std::string& label)
+{
+    if (index < 0 || index >= int(items.size())) return;
+    items[index].label = label;
+    items[index].button->setText(label);
+    if (index == selectedIndex) rebuildHeader();
 }
 
 template <typename T>

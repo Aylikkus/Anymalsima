@@ -7,6 +7,7 @@ add_library(ui
     widgets/text_box.cpp
     widgets/slider.cpp
     widgets/world_preview.cpp
+    widgets/world_preview_planet.cpp
     ui_manager.cpp
     composite/text_button.cpp
 )

@@ -51,6 +51,8 @@ struct Output {
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<const preview_raster::Image> image;
     std::vector<uint8_t> terrainRgba;
+    std::vector<uint8_t> planetRgba;
+    std::vector<uint8_t> planetReliefRgba;
 };
 
 using Builder =
@@ -65,6 +67,8 @@ struct Result {
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<const preview_raster::Image> image;
     std::vector<uint8_t> terrainRgba;
+    std::vector<uint8_t> planetRgba;
+    std::vector<uint8_t> planetReliefRgba;
 
     bool matches(uint64_t source, int requestedWidth,
                  int requestedHeight) const {

@@ -21,6 +21,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_atlas.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_planet.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_build.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
@@ -148,6 +149,7 @@ add_executable(world_logic_tests
     unit/game/world/world_wrap_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
+    unit/game/world/preview_planet_tests.cpp
     unit/game/world/preview_stage_tests.cpp
     unit/game/world/preview_river_clip_tests.cpp
     unit/game/world/preview_raster_tests.cpp
@@ -497,6 +499,15 @@ foreach(case preview_transform_fit_roundtrip
              preview_navigation_right_click_and_back_restore
              preview_navigation_pin_and_hover_wrap_at_the_seam
              preview_navigation_resize_reset_and_interaction_gate
+             preview_planet_every_numbered_cell_is_visible
+             preview_planet_texture_joins_and_open_centre
+             preview_planet_trackball_crosses_either_pole
+             preview_planet_preference_defaults_and_round_trips
+             preview_planet_and_flat_map_pin_matching_seam_tiles
+             preview_planet_artwork_repeats_at_both_texture_joins
+             preview_planet_aspect_preserves_passage_scale
+             preview_planet_zoom_picking_and_orbit_clearance
+             preview_planet_relief_keeps_water_and_ice_level
              preview_stage_publishes_coherent_milestones
              preview_stage_screen_bounded_summary_keeps_world_coordinates
              preview_stage_barrier_pauses_and_resumes
