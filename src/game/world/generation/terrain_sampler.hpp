@@ -394,6 +394,7 @@ struct ColumnGenerationInput {
     // Substrate of the ordinary floor below a roof. Equal to soil elsewhere.
     SoilColumn floorSoil;
     RockColumn rock{};
+    uint64_t lavaOwner = 0;
 
     // Water occupies the space above the floor, not above a projecting roof.
     int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }

@@ -139,6 +139,43 @@ Connect generated crater fill to finite storage. Reuse openings, bounded fronts,
 
 **Exit scene.** Breach a crater through a forested slope. A high cut stops earlier than a low one, creatures in the path take damage, impacted trees die once and the thin tail cools first. Reopen a channel through cooled rock and verify that only remaining mobile lava can feed it. Save mid-eruption and compare the restored crater level, downstream deposits, cooling and damaged vegetation.
 
+**Implementation.** A terrain edit beside the generated vent registers a mouth
+against that volcano's finite store. The storage curve counts the generated wet
+cells at each elevation, including cells outside the loaded slabs. Delivery
+checks the live face opening, the crater head and the space available at the
+mouth. An open face passes up to 8 volume units per game second (255 units per
+cubic metre), with less delivery through a smaller opening or at lower head. Unknown geometry pauses delivery. Slab
+publication resumes recorded mouths and deposits. A downstream hollow holds
+the molten lava in local cells until it drains or cools.
+
+Fast-forward and day jumps batch up to 128 game seconds of delivery per
+event through verified openings. Delivery still uses the per-second rate
+and stops at the head, sill, accepted capacity or cooling deadline. New
+frontier cells each need a geometry check. A lava update visits at most
+32 due events and publishes up to 12 liquid slabs,
+with coalesced solid edits for basalt. New lava extends a deposit’s cooling deadline to at least 30 game seconds
+plus 4 seconds per stored unit from its arrival. A verified contact
+with water cools the lava in the sending cell immediately and leaves the water
+in place. Cooling converts one unit of lava into one unit of basalt, using a
+collision layer for partial cells. Local lava currently occupies open cells or
+space above flat, full-width floors. The ledger records liquid displaced by
+solid placement as buried volume.
+
+The chunk mesh projects the live crater level and downstream fill. First
+inundation removes affected plants and ordinary trees at their bases. The
+grounded player takes 10 damage on contact and every half second of continued
+contact. Region-scale animal groups currently have no tile-level actor to test
+for contact. The `LAVA` v1 section of `water.dat` saves source identity,
+remaining storage, mouths, deposits and deadlines alongside `RSVR`. Basalt and
+removed vegetation use the terrain and vegetation save paths.
+
+Headless tests exercise a generated vent cut through the editor, a slot and
+slab round trip, plugging and reopening, exact-volume basalt, high and low
+cuts, water contact, and partial-height mesh geometry. The visual exit scene
+and performance captures still need the reference machine. Dynamic lava
+projection is limited to chunk meshes.
+
+
 ## Completion checks
 
 - Persist source identity, finite stores, changed openings, in-transit volume, local deposits and outstanding phase or cooling state together at a consistent simulation step. Rebuild derived meshes and resumable survey work from that state. Across fast-forward, advance known transfers to the next change in conditions, such as reaching a sill. Keep unresolved work bounded when returning to a distant settlement.

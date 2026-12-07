@@ -1088,67 +1088,85 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
             }
         }
 
-    // Lava shares the liquid vertex stream so it follows the existing water
-    // draw and LOD handoff, but layer -5 selects the distinct molten surface
-    // in block.frag. It never enters LakeMeshSurface, waterTops, ice,
-    // reservoirs or submersion queries.
-    const auto emitLavaQuad = [&](float ox, float oy, float oz, float ux,
-                                  float uy, float uz, float vx, float vy,
-                                  float vz, Face face) {
+    // The shader uses the existing molten layer. Lava has no water surface
+    // ownership, so it does not participate in lake strips or water sampling.
+    const auto emitLava = [&](std::span<const Vec3> polygon, Vec3 normal) {
+        // Lake-only height correction moves the whole liquid mesh.
+        mesh.lakeSurface.mixed = true;
         const size_t first = mesh.water.vertices.size();
-        emitQuad(mesh.water, ox, oy, oz, ux, uy, uz, vx, vy, vz, face,
-                 {nullptr, UINT16_MAX, NeutralTint}, climate);
-        for (size_t i = first; i < mesh.water.vertices.size(); ++i) {
-            mesh.water.vertices[i].layer = -5.f;
-            mesh.water.vertices[i].tint = NeutralTint;
+        emitWaterPolygon(polygon, normal, {}, false);
+        for (auto& vertex : std::span(mesh.water.vertices).subspan(first)) {
+            vertex.layer = -5.f;
+            vertex.tint = NeutralTint;
         }
     };
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
-        for (int x = 0; x < Chunk::SIZE_X; ++x) {
-            const int wx = originX + x, wz = originZ + z;
-            const auto at = [&](int dx, int y, int dz) -> const Tile* {
-                const int xx = x + dx, zz = z + dz;
-                if (xx >= 0 && xx < Chunk::SIZE_X && zz >= 0 &&
-                    zz < Chunk::SIZE_Z && y >= 0 && y < Chunk::SIZE_Y)
-                    return &chunk.tiles[zz][y][xx];
-                return neighbour(wx + dx, originY + y, wz + dz).tile;
-            };
-            for (int y = 0; y < Chunk::SIZE_Y; ++y) {
+        for (int y = 0; y < Chunk::SIZE_Y; ++y)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
                 const auto& tile = chunk.tiles[z][y][x];
                 if (tile.liquid != LiquidType::Lava) continue;
-                const Tile* above = at(0, y + 1, 0);
-                if (!above ||
-                    (!above->isSolid() && above->liquid != LiquidType::Lava))
-                    emitLavaQuad(x, y + 1, z, 0, 0, 1, 1, 0, 0, Face::PosY);
+                const float height = WaterSurface::cellHeight(tile);
+                const Vec3 origin{float(x), float(y), float(z)};
+                const auto source = getNeighbour(x, y, z);
+                const auto above = getNeighbour(x, y + 1, z);
+                const bool covered =
+                    height >= 1 &&
+                    (above.hasSolid() ||
+                     (above.tile && above.tile->liquid == LiquidType::Lava));
+                if (!covered) {
+                    const float top = y + height;
+                    const std::array<Vec3, 4> surface{
+                        {{float(x), top, float(z)},
+                         {float(x), top, float(z + 1)},
+                         {float(x + 1), top, float(z + 1)},
+                         {float(x + 1), top, float(z)}}};
+                    emitLava(surface, {0, 1, 0});
+                }
+                const auto sourceSolid = source.solidCell();
+                const float floor = source.hasSolid() && sourceSolid
+                                        ? sourceSolid->geometry()
+                                              .supportHeight({0, 0}, {1, 1})
+                                              .value_or(1)
+                                        : 0;
                 for (size_t i = 0; i < sides.size(); ++i) {
                     const auto [dx, dz] = sides[i];
-                    const Tile* other = at(dx, y, dz);
-                    if (other &&
-                        (other->isSolid() || other->liquid == LiquidType::Lava))
+                    const auto neighbor = getNeighbour(x + dx, y, z + dz);
+                    float low = floor;
+                    if (neighbor.tile &&
+                        neighbor.tile->liquid == LiquidType::Lava)
+                        low = std::max(
+                            low, WaterSurface::cellHeight(*neighbor.tile));
+                    if (low >= height) continue;
+                    const auto& fd = FACES[uint8_t(faces[i])];
+                    const int a = dx ? 0 : 1;
+                    const int b = dx ? 3 : 0;
+                    const auto corner = [&](int j, float h) {
+                        return origin + Vec3{float(fd.corners[j][0]), h,
+                                             float(fd.corners[j][2])};
+                    };
+                    const std::array<Vec3, 4> side{
+                        {corner(a, low), corner(a, height), corner(b, height),
+                         corner(b, low)}};
+                    const Vec3 normal{fd.nx, fd.ny, fd.nz};
+                    if (!neighbor.hasSolid()) {
+                        emitLava(side, normal);
                         continue;
-                    switch (faces[i]) {
-                        case Face::PosX:
-                            emitLavaQuad(x + 1, y, z, 0, 1, 0, 0, 0, 1,
-                                         faces[i]);
-                            break;
-                        case Face::NegX:
-                            emitLavaQuad(x, y, z + 1, 0, 1, 0, 0, 0, -1,
-                                         faces[i]);
-                            break;
-                        case Face::PosZ:
-                            emitLavaQuad(x, y, z + 1, 1, 0, 0, 0, 1, 0,
-                                         faces[i]);
-                            break;
-                        case Face::NegZ:
-                            emitLavaQuad(x + 1, y, z, -1, 0, 0, 0, 1, 0,
-                                         faces[i]);
-                            break;
-                        default:
-                            break;
+                    }
+                    const auto solid = neighbor.solidCell();
+                    if (!solid ||
+                        (!neighbor.isCompound() && !neighbor.shape.code()))
+                        continue;
+                    for (auto opening : solid->geometry().boundaryOpenings(
+                             opposite(faces[i]))) {
+                        for (auto& point : opening)
+                            point =
+                                point + origin + Vec3{float(dx), 0, float(dz)};
+                        const auto clipped =
+                            tile_geometry::clipToFace(side, opening, normal);
+                        if (clipped.size() >= 3) emitLava(clipped, normal);
                     }
                 }
             }
-        }
 
     return mesh;
 }

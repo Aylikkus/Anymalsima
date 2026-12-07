@@ -289,7 +289,7 @@ bool differsFromGeneration(const Chunk& chunk, ChunkCoord coord,
                     (column.water.body || column.water.reach) &&
                     !actual.tile.isLiquid())
                     continue;
-                if (actual.tile.liquid != liquid) return true;
+                if (!lava && actual.tile.liquid != liquid) return true;
             }
         }
     return false;
@@ -468,6 +468,9 @@ ChunkManager::ChunkManager(
         if (const auto it = blocks.indexByName.find("blocks.ice");
             it != blocks.indexByName.end())
             iceBlockId = blocks.items[it->second].id;
+        if (const auto it = blocks.indexByName.find("blocks.basalt");
+            it != blocks.indexByName.end())
+            basaltBlockId = blocks.items[it->second].id;
         if (const auto it = blocks.indexByName.find("blocks.snow");
             it != blocks.indexByName.end())
             snowBlockId = blocks.items[it->second].id;
@@ -1955,6 +1958,7 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
         reconcileWater(*data.data, coord, inputs.get());
         if (data.data->projectsWater) indexWater(coord, *inputs);
     }
+    if (data.data && reservoirs()) projectLava(*data.data, coord, inputs.get());
     // Start new chunks with estimated sunlight until their sweep arrives.
     if (data.data) {
         auto projected = inputs;
@@ -2031,6 +2035,7 @@ void ChunkManager::publishGenerated(ChunkCoord coord, uint64_t identity,
             }
         }
     markDirty(coord);
+    resumeLava(coord);
     becameReady.emit(coord);
     if (data.baselineChanged) structureRebased.emit(coord);
 }
@@ -3340,6 +3345,7 @@ bool ChunkManager::adoptWetlandWater(TilePos p, bool wake) {
 
 void ChunkManager::waterBlockEdited(TilePos p) {
     if (!reservoirs()) return;
+    trackLavaEdit(p);
     // Any edit supersedes frontier work that sampled the affected columns.
     cancelBasinSurveys(p);
     adoptWetlandWater(p);
@@ -4611,6 +4617,7 @@ bool ChunkManager::reconcileWater(
                     baseline.fills(y0 + y, c.waterBedY()) &&
                     tile.liquid == LiquidType::Water &&
                     tile.liquidLevel == 255 && !chunk.rootEdited(index);
+                if (tile.liquid == LiquidType::Lava) continue;
                 const auto local = snapshot->cells.fill({wx, y0 + y, wz});
                 // Independent tile water stays independent unless it was
                 // adopted into the ledger (a broken swamp/marsh puddle).
@@ -4784,6 +4791,7 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
 #ifdef TRACY_PROFILING
         ++lightUpdates;
 #endif
+        resumeLava(coord);
         waterChanged.emit(coord);
     }
     ANYM_PROFILE_PLOT("Water/Remesh requests per publication",

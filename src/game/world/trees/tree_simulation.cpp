@@ -741,6 +741,33 @@ void TreeSimulation::blockChanged(const BlockChange& change) {
         checkBases(change);
 }
 
+void TreeSimulation::scorch(std::span<const TilePos> inundated) {
+    std::map<uint64_t, TreeColumn::Entry> dying;
+    for (const auto p : inundated) {
+        const auto column = chunks.treeColumn(unsigned(p.x / Chunk::SIZE_X),
+                                              unsigned(p.z / Chunk::SIZE_Z));
+        if (!column) continue;
+        for (const auto& entry : column->trees) {
+            const auto* rule = chunks.treeSpecies().find(entry.tree->species);
+            if (!rule || rule->species.immortal()) continue;
+            const auto& a = entry.anchor;
+            if (p.y < a.y || p.y > a.y + 1) continue;
+            const double dx = chunks.wrap().deltaTile(p.x, a.x);
+            const double dz = chunks.wrap().deltaTileZ(p.z, a.z);
+            const double reach = std::max(1.0, entry.tree->discRadius + .5);
+            if (dx * dx + dz * dz <= reach * reach)
+                dying.try_emplace(entry.tree->key, entry);
+        }
+    }
+    for (const auto& [key, entry] : dying) {
+        const auto overrides = chunks.treeOverrides();
+        const auto state = overrides->find(key);
+        if (state != overrides->end() && state->second.removed) continue;
+        kill(entry, {.pos = {entry.anchor.x, entry.anchor.y, entry.anchor.z},
+                     .fallingImpact = true});
+    }
+}
+
 void TreeSimulation::checkBases(const BlockChange& change) {
     auto pos = change.pos;
     const auto wrap = chunks.wrap();

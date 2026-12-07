@@ -4059,11 +4059,18 @@ Bytes Reservoirs::encode() const {
     }
     SectionContainer file;
     file.put("RSVR", 15, out.take());
+    if (lava.revision()) file.put("LAVA", 1, lava.encode());
     return file.encode();
 }
 
 void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
+    LavaFlow savedLava;
+    if (const auto* section = file.find("LAVA")) {
+        if (section->version != 1)
+            throw SerializationError("Unsupported lava ledger");
+        savedLava.restore(section->data);
+    }
     const auto* section = file.find("RSVR");
     if (!section || section->version > 15 || !section->version)
         throw SerializationError("Unsupported reservoir ledger");
@@ -4550,5 +4557,6 @@ void Reservoirs::restore(ByteView bytes) {
     inputRemainder_ = savedRemainder;
     removedIce_ = savedRemovedIce;
     view.store(std::move(next));
+    lava = std::move(savedLava);
     ++serial;
 }

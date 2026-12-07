@@ -74,6 +74,7 @@ class TreeSimulation {
     // false when the tile is not solid ground with air above, or a tree
     // already stands there.
     bool plant(TilePos ground, uint8_t species, double today);
+    void scorch(std::span<const TilePos> inundated);
     // A line about the tree a tile belongs to (debug panel), or empty.
     std::string describe(TilePos tile, double today) const;
 

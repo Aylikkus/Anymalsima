@@ -136,6 +136,8 @@ class ChunkManager {
     // it can spill and evaporate. Surface ice passes wake=false.
     bool adoptWetlandWater(TilePos pos, bool wake = true);
     void commitWaterEdits();
+    void advanceLava(uint64_t targetStep, WorldEditor& editor);
+    Signal<std::span<const TilePos>> lavaInundated;
     void setWaterTerrainEdits(const TerrainEdits* edits) {
         waterTerrainEdits = edits;
     }
@@ -659,6 +661,20 @@ class ChunkManager {
                         bool refreshLocal = false,
                         const std::bitset<Chunk::SIZE_X * Chunk::SIZE_Z>*
                             dirty = nullptr) const;
+    TilePos canonicalLava(TilePos p) const;
+    uint64_t generatedLavaOwner(TilePos pos) const;
+    void defineCrater(uint64_t owner);
+    void trackLavaEdit(TilePos pos);
+    void resumeLava(ChunkCoord coord);
+    void projectLava(Chunk& chunk, ChunkCoord coord,
+                     const ChunkColumnInputs* columns, bool dirty = false);
+    std::optional<int> lavaCapacity(TilePos pos);
+    void dirtyCrater(uint64_t owner);
+    void queueLavaProjection(ChunkCoord slab);
+    std::deque<ChunkCoord> lavaProjection;
+    std::unordered_set<ChunkCoord> queuedLavaProjection;
+    uint64_t lavaStep = 0;
+
     Reservoirs::CellAccess waterAccess(TilePos pos);
     // The standing body or reach owning a loaded reservoir water cell.
     WaterSurface waterSourceAt(TilePos pos);
@@ -761,6 +777,7 @@ class ChunkManager {
     const IAssets* soilAssets;
     uint8_t iceBlockId = 0;
     uint8_t snowBlockId = 0;
+    uint8_t basaltBlockId = 0;
     uint32_t soilSeed;
     Vec3 focus{0, 0, 0};
     CameraWorkQueue generationQueue;

@@ -369,6 +369,33 @@ void WorldEditor::recordChange(const BlockChange& change, Pending& pending) {
     pending.changes.push_back(change);
 }
 
+void WorldEditor::scorchFlora(std::span<const TilePos> inundated) {
+    Pending pending;
+    for (const auto p : inundated) {
+        forPlantsNear(
+            p.x, p.y, p.z,
+            [&](const ChunkCoord& slab, size_t index, const FloraInstance&,
+                const FloraVolume& volume, const FloraSpeciesRule&) {
+                if (volume.contains(p.x, p.y, p.z) ||
+                    volume.supportedBy(p.x, p.y, p.z))
+                    pending.plants[slab].push_back(index);
+            });
+        if (p.y == 0) continue;
+        const ChunkCoord below{unsigned(p.x / Chunk::SIZE_X),
+                               unsigned((p.y - 1) / Chunk::SIZE_Y),
+                               unsigned(p.z / Chunk::SIZE_Z)};
+        chunks.withChunkLocked(below, [&](Chunk& chunk) {
+            auto& tile =
+                chunk.tiles[p.z % Chunk::SIZE_Z][(p.y - 1) % Chunk::SIZE_Y]
+                           [p.x % Chunk::SIZE_X];
+            if (!tile.cover) return;
+            tile.clearCover();
+            pending.modified.insert(below);
+        });
+    }
+    commit(pending);
+}
+
 void WorldEditor::commit(Pending& pending) {
     for (auto& [coord, indices] : pending.plants) {
         const auto layer = chunks.flora(coord);
@@ -396,7 +423,8 @@ void WorldEditor::commit(Pending& pending) {
             sunlight->markColumnDirty(unsigned(column >> 32), unsigned(column));
     for (const auto& change : pending.changes) {
         if (change.before.block_id != change.after.block_id ||
-            change.before.liquid != change.after.liquid)
+            change.before.liquid != change.after.liquid ||
+            change.beforeShape != change.afterShape || change.piecesChanged)
             chunks.waterBlockEdited(change.pos);
         blockChanged.emit(change);
     }

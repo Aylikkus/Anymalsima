@@ -7,6 +7,7 @@
 #include "world/climate/local_temperature.hpp"
 #include "world/climate/thermal_source_tracker.hpp"
 #include "world/climate/thermal_sources.hpp"
+#include "world/climate/world_clock.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -593,7 +594,7 @@ TEST(volcano_lava_mesh_exposes_top_and_sides) {
     ChunkMesher mesher(assets);
     Chunk chunk{};
     chunk.tiles[5][1][5].liquid = LiquidType::Lava;
-    chunk.tiles[5][1][5].liquidLevel = 255;
+    chunk.tiles[5][1][5].liquidLevel = 102;
     static const Tile air{};
     const auto mesh = mesher.build(chunk, {0, 0, 0}, [](int, int, int) {
         return ChunkMesher::Neighbour{&air};
@@ -604,7 +605,7 @@ TEST(volcano_lava_mesh_exposes_top_and_sides) {
         ++lava;
         if (v.ny > .5f) {
             ++top;
-            CHECK(std::abs(v.y - 2.f) < 1e-5f);
+            CHECK(std::abs(v.y - 1.4f) < 1e-5f);
         } else if (std::abs(v.ny) < .5f) {
             ++sides;
         }
@@ -2750,4 +2751,226 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
     auto legacy = make(WorldMeta::DeltaVersion - 1, true, false);
     CHECK(legacy.hydrology != nullptr);
     if (legacy.hydrology) CHECK(legacy.hydrology->deltaFans().empty());
+}
+
+TEST(volcano_release_through_world_edit_and_reload) {
+    test::Assets assets;
+    auto world = volcanoWorld(true);
+    world.hydrology = GeneratedHydrology::build(world);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    LocationGenerator generator;
+    ThreadPool pool{2};
+    ChunkManager chunks(generator, pool, nullptr, world, &assets);
+    WorldEditor editor(chunks, nullptr, assets.getStorage<Block>());
+    const Vec2u region{2, 2};
+    const TerrainSampler sampler(
+        TerrainNeighborhood::capture(world, region, assets));
+    const int mid = 2 * WorldWrap::RegionSize + WorldWrap::RegionSize / 2;
+    TilePos cut;
+    for (int z = mid - 3; z <= mid + 3; ++z)
+        for (int x = mid - 3; x <= mid + 3; ++x)
+            if (sampler.volcanoAt(x, z).ventCenter)
+                cut = {x, sampler.sample(x, z).surface_y, z};
+    CHECK(cut.y > 0);
+    const TilePos source{cut.x, cut.y + 1, cut.z};
+    const auto slabOf = [](TilePos p) {
+        return ChunkCoord{unsigned(p.x / 16), unsigned(p.y / 16),
+                          unsigned(p.z / 16)};
+    };
+    const auto load = [&](TilePos p, ChunkBlob blob = {}) {
+        const auto slab = slabOf(p);
+        if (chunks.isReady(slab)) return;
+        chunks.registerChunk(
+            slab,
+            {region.x * CHUNKS_PER_REGION, 0, region.y * CHUNKS_PER_REGION},
+            &world.regions[region.y * world.width + region.x], std::move(blob));
+        for (int i = 0; i < 12 && !chunks.request(slab); ++i) {
+            chunks.update(&editor);
+            CHECK(pool.wait_for(std::chrono::seconds(5)));
+        }
+        CHECK(chunks.isReady(slab));
+    };
+    load(cut);
+    load(source);
+    const auto owner = sampler.volcanoAt(source.x, source.z).owner;
+    auto& lava = world.reservoirs->lava;
+    chunks.advanceLava(3, editor);
+    CHECK(!lava.crater(owner));
+    CHECK(chunks.tileAt(source.x, source.y, source.z)->liquid ==
+          LiquidType::Lava);
+    CHECK(editor.removeBlock(cut) == EditStatus::Applied);
+    CHECK(lava.crater(owner));
+    const int full = lava.crater(owner)->remaining;
+    chunks.advanceLava(4, editor);
+    const int transferred = lava.local(cut);
+    CHECK(transferred > 0 && transferred <= LavaFlow::UnitsPerSecond);
+    EQUAL(lava.crater(owner)->remaining + transferred, full,
+          "the newly opened vent debits exactly what the trench receives");
+    const auto* wet = chunks.tileAt(cut.x, cut.y, cut.z);
+    CHECK(wet->liquid == LiquidType::Lava);
+    EQUAL(int(wet->liquidLevel), transferred, "partial lava height");
+
+    Reservoirs restored(world.hydrology);
+    restored.restore(world.reservoirs->encode());
+    EQUAL(restored.lava.local(cut), transferred, "saved hot deposit");
+    EQUAL(restored.lava.crater(owner)->remaining, full - transferred,
+          "saved crater level");
+    CHECK(restored.lava.encode() == lava.encode());
+
+    const auto cutSlab = slabOf(cut);
+    const auto cutBlob = std::make_shared<const Bytes>(
+        chunk_codec::encode(*chunks.getChunk(cutSlab)));
+    Chunk decoded;
+    chunk_codec::decode(*cutBlob, decoded);
+    CHECK(decoded.tiles[cut.z % 16][cut.y % 16][cut.x % 16].isAir());
+    chunks.unregister(cutSlab);
+    world.reservoirs->restore(restored.encode());
+    load(cut, cutBlob);
+    const auto* reprojected = chunks.tileAt(cut.x, cut.y, cut.z);
+    CHECK(reprojected && reprojected->liquid == LiquidType::Lava);
+    EQUAL(int(reprojected->liquidLevel), transferred,
+          "the loaded slab projects the saved deposit");
+
+    const auto basalt = assets.getStorage<Block>().get("blocks.basalt").id;
+    CHECK(editor.placeBlock(cut, basalt) == EditStatus::Applied);
+    chunks.advanceLava(500, editor);
+    EQUAL(lava.crater(owner)->remaining, full - transferred, "plug stops feed");
+    CHECK(editor.removeBlock(cut) == EditStatus::Applied);
+    chunks.advanceLava(501, editor);
+    CHECK(lava.crater(owner)->remaining < full - transferred);
+
+    const TilePos pocket{cut.x, cut.y - 1, cut.z};
+    load(pocket);
+    CHECK(editor.removeBlock(pocket) == EditStatus::Applied);
+    for (uint64_t time = 502; time <= 507; ++time)
+        chunks.advanceLava(time, editor);
+    const int trapped = lava.local(pocket);
+    CHECK(trapped > 0 && trapped < 255);
+    CHECK(editor.placeBlock(cut, basalt) == EditStatus::Applied);
+    for (uint64_t time = 508; time <= 1600; ++time)
+        chunks.advanceLava(time, editor);
+    CHECK(!lava.local(pocket));
+    const auto rock = chunks.solidCellAt(pocket);
+    CHECK(rock && rock->cell.base.tile.block_id == basalt);
+    const auto geometry = rock->cell.geometry();
+    CHECK(std::abs(1 - geometry.freeVolumeBelow(1) - trapped / 255.f) < 1e-5);
+    EQUAL(lava.cooledVolume(), uint64_t(trapped),
+          "solidification consumes exactly the trapped amount");
+
+    // Reopen the inlet and jump the gameplay clock while the well is live.
+    CHECK(editor.removeBlock(cut) == EditStatus::Applied);
+    const auto beforeJump = lava.crater(owner)->remaining;
+    chunks.advanceLava(1600 + 3 * 86400, editor);
+    CHECK(beforeJump - lava.crater(owner)->remaining >= LavaFlow::Full);
+}
+
+TEST(volcano_finite_lava_sill_cooling_and_water_contact) {
+    const auto run = [](int cutY) {
+        LavaFlow lava;
+        lava.define(1, {{1, 1}, {2, 1}, {3, 1}});
+        const TilePos source{0, cutY, 0}, mouth{1, cutY, 0};
+        int rock = 0;
+        LavaFlow::Access access{
+            .canonical = [](TilePos p) { return p; },
+            .capacity = [&](TilePos p) -> std::optional<int> {
+                if (p == source) return 255;
+                if (p.x == 1 && p.y >= 0 && p.y <= cutY && !p.z) return 255;
+                return 0;
+            },
+            .water = [](TilePos) { return false; },
+            .craterCell = [&](TilePos p) { return p == source; },
+            .opening = [](TilePos,
+                          TilePos) { return LavaFlow::Passage{0, 255}; },
+            .solidify =
+                [&](TilePos, uint8_t amount) {
+                    rock += amount;
+                    return true;
+                },
+            .changed = [](TilePos, bool) {},
+            .craterChanged = [](uint64_t) {}};
+        lava.connect(1, source, mouth, 0);
+        for (int i = 0; i < 12; ++i) lava.advance(10'000, 128, access);
+        EQUAL(lava.crater(1)->remaining + rock, 3 * 255, "finite volume");
+        CHECK(!lava.local(mouth));
+        return rock;
+    };
+    CHECK(run(2) > run(3));
+
+    LavaFlow lava;
+    const TilePos source{0, 3, 0}, wet{1, 3, 0};
+    lava.define(7, {{3, 1}});
+    lava.connect(7, source, wet, 0);
+    uint8_t basalt = 0;
+    LavaFlow::Access access{
+        .canonical = [](TilePos p) { return p; },
+        .capacity = [](TilePos) -> std::optional<int> { return 255; },
+        .water = [&](TilePos p) { return p == wet; },
+        .craterCell = [&](TilePos p) { return p == source; },
+        .opening = [](TilePos, TilePos) { return LavaFlow::Passage{0, 255}; },
+        .solidify =
+            [&](TilePos p, uint8_t amount) {
+                CHECK(p == source);
+                basalt = amount;
+                return true;
+            },
+        .changed = [](TilePos, bool) {},
+        .craterChanged = [](uint64_t) {}};
+    lava.advance(10, 8, access);
+    EQUAL(int(basalt), 255, "interface lava forms equal-volume rock");
+    EQUAL(lava.cooledVolume(), 255u, "converted volume recorded once");
+    EQUAL(lava.crater(7)->remaining, 0, "quench consumes the molten store");
+    CHECK(!lava.local(wet));
+}
+
+TEST(volcano_lava_catches_up_after_clock_jumps) {
+    constexpr TilePos source{0, 3, 0}, basin{1, 3, 0};
+    constexpr size_t budget = 32;  // one gameplay update
+    const auto run = [&](uint64_t targetStep, bool realtime) {
+        LavaFlow lava;
+        constexpr int Area = 200;
+        lava.define(1, {{source.y, Area}});
+        lava.connect(1, source, basin, 0);
+        int basalt = 0;
+        LavaFlow::Access access{
+            .canonical = [](TilePos p) { return p; },
+            .capacity = [&](TilePos p) -> std::optional<int> {
+                return p == source || (p == basin && !basalt) ? LavaFlow::Full
+                                                              : 0;
+            },
+            .water = [](TilePos) { return false; },
+            .craterCell = [&](TilePos p) { return p == source; },
+            .opening =
+                [](TilePos, TilePos) {
+                    return LavaFlow::Passage{0, LavaFlow::Full};
+                },
+            .solidify =
+                [&](TilePos p, uint8_t amount) {
+                    CHECK(p == basin);
+                    CHECK(!basalt);
+                    basalt = amount;
+                    return true;
+                },
+            .changed = [](TilePos, bool) {},
+            .craterChanged = [](uint64_t) {}};
+        if (realtime)
+            for (uint64_t step = 1; step <= targetStep; ++step)
+                lava.advance(step, budget, access);
+        else
+            lava.advance(targetStep, budget, access);
+        EQUAL(lava.crater(1)->remaining + basalt + lava.local(basin),
+              Area * LavaFlow::Full, "clock advances conserve lava");
+        CHECK(!lava.local(basin));
+        return basalt;
+    };
+
+    WorldClock clock;
+    clock.setSpeed(7200);
+    clock.advance(1.0 / 60.0);
+    const auto acceleratedFrame = uint64_t(clock.days() * 86400);
+    const int settled = run(acceleratedFrame, true);
+    CHECK(settled >= 250);
+    EQUAL(run(acceleratedFrame, false), settled,
+          "one frame at x7200 settles and cools the same verified basin");
+    EQUAL(run(3 * 86400, false), settled,
+          "a day jump catches up without replaying one event per second");
 }

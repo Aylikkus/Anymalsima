@@ -8,6 +8,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/lava_flow.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/fluid_cell.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_hydrology.cpp
@@ -37,6 +38,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/physics/voxel_collision.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/physics/falling_payload.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk_mesher.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk_lava.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/chunk/chunk_manager.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/sunlight_propagator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/block_light_propagator.cpp
@@ -340,6 +342,9 @@ set(world_cases
     volcano_version_gate_keeps_legacy_surface
     volcano_lava_pool_and_vent_column
     volcano_lava_mesh_exposes_top_and_sides
+             volcano_release_through_world_edit_and_reload
+             volcano_finite_lava_sill_cooling_and_water_contact
+             volcano_lava_catches_up_after_clock_jumps
     volcano_height_classes_and_cluster_core
     volcano_overlapping_cones_merge_by_max
     volcano_lower_flank_keeps_real_soil

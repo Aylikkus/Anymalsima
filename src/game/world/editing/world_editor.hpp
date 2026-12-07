@@ -99,6 +99,7 @@ class WorldEditor {
 
    private:
     friend class ChunkManager;
+    void scorchFlora(std::span<const TilePos> inundated);
     struct Pending;
     CellPieceEdit editPiece(TilePos pos, SolidCellRevision expected,
                             tile_geometry::PieceId id,

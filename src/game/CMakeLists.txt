@@ -27,6 +27,7 @@ add_library(game
     world/generation/soil_quality.cpp
     world/generation/landforms.cpp
     world/generation/natural_shape.cpp
+    world/hydrology/lava_flow.cpp
     world/hydrology/reservoirs.cpp
     world/hydrology/fluid_cell.cpp
     world/hydrology/generated_hydrology.cpp
@@ -45,6 +46,7 @@ add_library(game
     world/physics/voxel_collision.cpp
     world/physics/falling_payload.cpp
     world/chunk/chunk_mesher.cpp
+    world/chunk/chunk_lava.cpp
     world/chunk/chunk_manager.cpp
     world/lighting/sunlight_propagator.cpp
     world/lighting/block_light_propagator.cpp

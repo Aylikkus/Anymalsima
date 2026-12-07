@@ -31,6 +31,8 @@
 #include "world/weather/world_weather.hpp"
 
 namespace {
+constexpr unsigned LavaContactDamage = 10;
+constexpr float LavaDamageInterval = .5f;
 
 using Profile = TileShapeProfile;
 // Each row lists run 1, both pieces of run 2, and all three of run 3.
@@ -702,6 +704,28 @@ GameplayState::GameplayState(Game& game, UIContext& context,
                                                  *this->world, *skyMap);
     floraSim->watch(*editor);
     treeSim = std::make_unique<TreeSimulation>(*chunkManager, *editor);
+    lavaInundationConnection = chunkManager->lavaInundated.connect(
+        [this](std::span<const TilePos> tiles) {
+            treeSim->scorch(tiles);
+            if (!probe || !playerHealth || lavaDamageCooldown > 0) return;
+            const auto feet = probe->feet();
+            const auto wrap = chunkManager->wrap();
+            const auto y = int(std::floor(feet.y + .001f));
+            const bool hit = std::ranges::any_of(tiles, [&](TilePos p) {
+                if (p.y != y) return false;
+                const double dx =
+                    std::max(0., std::abs(wrap.deltaX(p.x + .5, feet.x)) - .5);
+                const double dz =
+                    std::max(0., std::abs(wrap.deltaZ(p.z + .5, feet.z)) - .5);
+                return dx * dx + dz * dz <=
+                       GroundedProbe::Radius * GroundedProbe::Radius;
+            });
+            if (hit) {
+                playerHealth -= std::min(playerHealth, LavaContactDamage);
+                lavaDamageCooldown = LavaDamageInterval;
+                fallingDirty = true;
+            }
+        });
     falling = std::make_unique<falling::Simulation>(
         *chunkManager, *editor, context.assets->getStorage<Block>());
     auto checkpoint = falling_codec::read(structuresExtra);
@@ -2231,6 +2255,7 @@ GameplayState::~GameplayState() {
     // The previous camera borrows the weather texture from this state.
     uiContext->renderer->setCamera(Camera{});
     // Chunk systems outlive the light renderer these listeners use.
+    chunkManager->lavaInundated.disconnect(lavaInundationConnection);
     chunkManager->meshUploaded.disconnect(meshConnection);
     chunkManager->removed.disconnect(removedConnection);
     chunkManager->becameReady.disconnect(skyReadyConnection);
@@ -2248,9 +2273,9 @@ GameplayState::~GameplayState() {
         editTracker->update();
         chunkManager->commitWaterEdits();
         saveStructures(true);
-        saveReservoirs();
         locationMgr->saveAll(true);
         regionStore->flush();
+        saveReservoirs();
         saveTerrainEdits(true);
         saveLightSources(true);
         worldItems->save(slot);
@@ -2265,11 +2290,13 @@ GameplayState::~GameplayState() {
 
 void GameplayState::saveReservoirs() {
     if (!world->reservoirs ||
-        savedWaterRevision == world->reservoirs->revision())
+        (savedWaterRevision == world->reservoirs->revision() &&
+         savedLavaRevision == world->reservoirs->lava.revision()))
         return;
     try {
         save_catalog::writeReservoirs(slot, *world->reservoirs);
         savedWaterRevision = world->reservoirs->revision();
+        savedLavaRevision = world->reservoirs->lava.revision();
     } catch (const std::exception& e) {
         std::cerr << "Saving reservoirs failed: " << e.what() << '\n';
     }
@@ -3317,6 +3344,43 @@ void GameplayState::useTool(int mouseX, int mouseY) {
     }
 }
 
+void GameplayState::damageFromLava(float dt) {
+    if (!probe || !playerHealth) return;
+    const auto feet = probe->feet();
+    const bool wet = [&] {
+        const float y = feet.y + .001f;
+        const int tileY = int(std::floor(y));
+        for (const auto [dx, dz] :
+             std::array<Vec2, 5>{{{0, 0}, {1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
+            const float x = feet.x + dx * GroundedProbe::Radius;
+            const float z = feet.z + dz * GroundedProbe::Radius;
+            const int tileX = int(std::floor(x)), tileZ = int(std::floor(z));
+            const auto* tile = chunkManager->tileAt(tileX, tileY, tileZ);
+            if (!tile || tile->liquid != LiquidType::Lava ||
+                y - tileY >= WaterSurface::cellHeight(*tile) + .02f)
+                continue;
+            if (tile->isSolid()) {
+                const auto solid =
+                    chunkManager->solidCellAt({tileX, tileY, tileZ});
+                if (solid && solid->cell.geometry().contains(
+                                 {x - tileX, y - tileY, z - tileZ}))
+                    continue;
+            }
+            return true;
+        }
+        return false;
+    }();
+    if (!wet) {
+        lavaDamageCooldown = 0;
+        return;
+    }
+    lavaDamageCooldown -= dt;
+    if (lavaDamageCooldown > 0) return;
+    playerHealth -= std::min(playerHealth, LavaContactDamage);
+    lavaDamageCooldown = LavaDamageInterval;
+    fallingDirty = true;
+}
+
 void GameplayState::update(Game& game, float dt) {
     ANYM_PROFILE_ZONE_NAMED("Gameplay/Update");
     {
@@ -3496,7 +3560,12 @@ void GameplayState::update(Game& game, float dt) {
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Water flow");
-        chunkManager->advanceWater(uint64_t(clock.days() * 86400));
+        const auto step = uint64_t(clock.days() * 86400);
+        chunkManager->advanceWater(step);
+        // Keep basalt geometry and its ledger on the same side of the
+        // rolling region checkpoint.
+        if (autosaveQueue.empty()) chunkManager->advanceLava(step, *editor);
+        damageFromLava(dt);
         ANYM_PROFILE_PLOT("Water/Flow cell visits",
                           int64_t(chunkManager->lastWaterWorkStats().flowCells));
     }

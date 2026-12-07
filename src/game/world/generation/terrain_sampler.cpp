@@ -1771,6 +1771,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.rockAt(originX + x, originZ + z)};
             auto& column = out.columns[z * Chunk::SIZE_X + x];
             column.floor_y = floorY;
+            if (column.lavaTopY >= 0) column.lavaOwner = volcano.owner;
             // In a bed-fast column, the saturated surface ramp is solid
             // too, including shallows that only occupy the ramp cell.
             if (grave == 1.f && surfaceWater.wet())

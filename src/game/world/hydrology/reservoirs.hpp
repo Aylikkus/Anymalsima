@@ -20,6 +20,7 @@
 #include "core/signal.hpp"
 #include "serialization/binary_stream.hpp"
 #include "world/hydrology/fluid_cell.hpp"
+#include "world/hydrology/lava_flow.hpp"
 #include "world/hydrology/local_water_cells.hpp"
 #include "world/hydrology/water_surface.hpp"
 #include "world/tile_pos.hpp"
@@ -598,6 +599,7 @@ class Reservoirs {
     // owner thread between fixed steps.
     void reconcile();
 
+    LavaFlow lava;
     Bytes encode() const;
     void restore(ByteView bytes);
     // True while the local solver still owns cells that can move or

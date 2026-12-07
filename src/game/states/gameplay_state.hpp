@@ -316,11 +316,15 @@ class GameplayState : public IGameState {
     SectionContainer structuresExtra;
     bool fallingDirty = false;
     unsigned playerHealth = 100;
+    Signal<std::span<const TilePos>>::Connection lavaInundationConnection;
     uint64_t savedStructureOverrideRevision = 0;
     bool importLegacyStructures = false;
     std::chrono::steady_clock::time_point nextStructureSave{};
     void saveReservoirs();
     uint64_t savedWaterRevision = 0;
+    uint64_t savedLavaRevision = 0;
+    float lavaDamageCooldown = 0;
+    void damageFromLava(float dt);
     void saveStructures(bool force = false);
     size_t plantSpecies = 0;  // index into treeSpecies().species()
     std::string lastTreeAction;

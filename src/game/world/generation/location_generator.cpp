@@ -132,8 +132,8 @@ void LocationGenerator::generateColumn(
             tile.liquidLevel = 0;
 
         } else if (lavaTopY >= 0 && tileY > surfaceY && tileY <= lavaTopY) {
-            // Lava owns the vent cells above the pool bed. It is an
-            // independent liquid: no water body, freeze or reservoir path.
+            // Stamp the untouched vent fill. Chunk publication projects the
+            // finite crater level and local deposits from the lava ledger.
             tile.block_id = 0;
             tile.liquid = LiquidType::Lava;
             tile.liquidLevel = 255;
