@@ -3422,7 +3422,11 @@ void GameplayState::update(Game& game, float dt) {
     };
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Clock and snow season");
-        clock.advance(dt);
+        clock.advanceGameplay(dt);
+        ANYM_PROFILE_PLOT("Gameplay/Game speed", clock.speed());
+        ANYM_PROFILE_PLOT(
+            "Gameplay/Game seconds this update",
+            std::min(double(dt) * clock.speed(), WorldClock::MaxGameplaySpeed));
         seasonUpdateSeconds += dt;
         // At the fastest rates a five-day bucket can last less than a
         // second. Give visible replacements time to finish before publishing
@@ -3566,8 +3570,9 @@ void GameplayState::update(Game& game, float dt) {
         // rolling region checkpoint.
         if (autosaveQueue.empty()) chunkManager->advanceLava(step, *editor);
         damageFromLava(dt);
-        ANYM_PROFILE_PLOT("Water/Flow cell visits",
-                          int64_t(chunkManager->lastWaterWorkStats().flowCells));
+        ANYM_PROFILE_PLOT(
+            "Water/Flow cell visits",
+            int64_t(chunkManager->lastWaterWorkStats().flowCells));
     }
     if (measureSnow) account(snowWork.waterMs);
     {

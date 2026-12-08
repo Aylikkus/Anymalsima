@@ -464,6 +464,20 @@ at higher game speeds, and the cost grows with the seeding cycles replayed, so
 compare runs at a fixed value. `flora_update_us_per_layer` normalises to the
 number of loaded plant layers. Manual tool; no CTest threshold.
 
+## Fluid opening benchmark
+
+```bash
+cmake --build build --target fluid_benchmark --parallel 4
+./build/tests/fluid_benchmark
+```
+
+Compares the 65-bucket `fluid::Profile::make` used by the water ledger with
+the per-face `fluid::faceOpening` path lava uses for its crust neighbour
+checks. Four representative geometries (slab, sealed middle, full cube, two
+part crust) are built 50,000 times; the run prints both totals and the
+speedup. The lava access layer also caches geometry, capacity and faces once
+per update. Manual tool; no CTest threshold.
+
 ## Distant terrain patch benchmark
 
 ```bash

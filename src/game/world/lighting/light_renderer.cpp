@@ -111,11 +111,19 @@ void LightRenderer::update(const LightSourceRegistry& sources,
     shadowMaps->assign(visible);
     if (glow.stale(camera.position.x, camera.position.z, sources.version()) &&
         now - lastGlowBuild >= GlowRebuildSeconds) {
-        glow.build(sources, camera.position.x, camera.position.z, wrap.tiles,
-                   wrap.depth);
-        uploadGlow();
+        {
+            ANYM_PROFILE_ZONE_NAMED("Lighting/Glow build");
+            glow.build(sources, camera.position.x, camera.position.z,
+                       wrap.tiles, wrap.depth);
+        }
+        {
+            ANYM_PROFILE_ZONE_NAMED("Lighting/Glow upload");
+            uploadGlow();
+        }
         lastGlowBuild = now;
+        ANYM_PROFILE_PLOT("Lighting/Glow lights", int64_t(glow.lightCount()));
     }
+    ANYM_PROFILE_PLOT("Lighting/Registry lights", int64_t(sources.size()));
     if (glow.valid()) {
         const auto [x, z] = wrap.relativeWindow(
             glow.originX(), glow.originZ(), LodLightMap::Extent, eye.x, eye.z);
@@ -129,11 +137,21 @@ void LightRenderer::update(const LightSourceRegistry& sources,
 
 void LightRenderer::uploadGlow() {
     const auto& texels = glow.texels();
+    if (glowHalf.size() != texels.size()) glowHalf.assign(texels.size(), 0);
+    // Clear the texels the previous upload lit, then convert only the new
+    // lit set. The texture itself is uploaded whole but the expensive
+    // float-to-half pass now runs on thousands of texels, not 4.2 million.
+    for (const auto index : glowUploadedLit)
+        for (int c = 0; c < 4; ++c) glowHalf[size_t(index) * 4 + c] = 0;
+    for (const auto index : glow.litTexels())
+        for (int c = 0; c < 4; ++c)
+            glowHalf[size_t(index) * 4 + c] = bx::halfFromFloat(
+                std::min(texels[size_t(index) * 4 + c], 60000.f));
+    glowUploadedLit = glow.litTexels();
     const bgfx::Memory* memory =
-        bgfx::alloc(uint32_t(texels.size() * sizeof(uint16_t)));
-    auto* half = reinterpret_cast<uint16_t*>(memory->data);
-    for (size_t i = 0; i < texels.size(); ++i)
-        half[i] = bx::halfFromFloat(std::min(texels[i], 60000.f));
+        bgfx::alloc(uint32_t(glowHalf.size() * sizeof(uint16_t)));
+    std::memcpy(memory->data, glowHalf.data(),
+                glowHalf.size() * sizeof(uint16_t));
     bgfx::updateTexture2D(glowTexture, 0, 0, 0, 0, LodLightMap::Size,
                           LodLightMap::Size, memory);
 }

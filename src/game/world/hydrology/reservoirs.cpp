@@ -1,5 +1,6 @@
 #include "world/hydrology/reservoirs.hpp"
 
+#include <chrono>
 #include <limits>
 #include <queue>
 #include <set>
@@ -3556,7 +3557,12 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
     ProfileView profiles(profileQuery, periodX);
-    drainChannels(elapsed, next, change);
+    ANYM_PROFILE_PLOT("Water/Advance seconds", double(elapsed));
+    ANYM_PROFILE_PLOT("Water/Channels", int64_t(channels.size()));
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water drain channels");
+        drainChannels(elapsed, next, change);
+    }
     // Arrivals at full bodies continue through the budget graph; a body
     // outside it is terminal, so they leave as disposal.
     if (!pendingInflow.empty()) {
@@ -3581,6 +3587,8 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
         if (intake.cell.x >= 0 && intake.cell.z >= 0 && intake.cell.y >= 0 &&
             intake.cell.y < WORLD_HEIGHT_Y)
             byReach[intake.reach].push_back(&intake);
+    ANYM_PROFILE_PLOT("Water/Budget nodes", int64_t(order.size()));
+    const auto graphStarted = std::chrono::steady_clock::now();
     for (const auto [node, target] : order) {
         auto amount = incoming[node];
         if (node & ReachFlag) {
@@ -3811,6 +3819,10 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
             received = add(received, amount);
         }
     }
+    const double graphMs = std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - graphStarted)
+                               .count();
+    ANYM_PROFILE_PLOT("Water/Graph ms", graphMs);
     // Dam spills drain the reach's held delivery into their upstream pool
     // band by band until the pool reaches the crest; the surplus crosses
     // into the spill's receiver at a bounded rate. A full receiver holds

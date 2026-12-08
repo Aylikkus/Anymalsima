@@ -129,6 +129,39 @@ Profile Profile::make(const tile_geometry::CellGeometry& geometry) {
     return profile;
 }
 
+FaceOpening openFace() { return {1.f, 0.f}; }
+
+FaceOpening faceOpening(const tile_geometry::CellGeometry& geometry,
+                        Face face) {
+    float area = 0;
+    float lowest = std::numeric_limits<float>::infinity();
+    for (const auto& polygon : geometry.boundaryOpenings(face)) {
+        const float piece = polygonArea(polygon);
+        if (piece <= Tolerance) continue;
+        area += piece;
+        for (const auto point : polygon) lowest = std::min(lowest, point.y);
+    }
+    FaceOpening result;
+    result.area = std::clamp(area, 0.f, 1.f);
+    result.lowest =
+        result.area > Tolerance && std::isfinite(lowest) ? lowest : 0.f;
+    return result;
+}
+
+float sharedOpeningArea(const FaceOpening& a, const FaceOpening& b) {
+    float overlap = std::min(a.area, b.area);
+    if (a.area >= 1.f - Tolerance)
+        overlap = b.area;
+    else if (b.area >= 1.f - Tolerance)
+        overlap = a.area;
+    return overlap <= Tolerance ? 0.f : std::clamp(overlap, 0.f, 1.f);
+}
+
+std::optional<float> sharedOpening(const FaceOpening& a, const FaceOpening& b) {
+    if (sharedOpeningArea(a, b) <= Tolerance) return std::nullopt;
+    return std::max(a.lowest, b.lowest);
+}
+
 bool Profile::closed(Face face) const { return !hasOpening(face); }
 
 bool Profile::hasOpening(Face face) const {

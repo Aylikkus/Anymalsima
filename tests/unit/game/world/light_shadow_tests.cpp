@@ -104,6 +104,26 @@ TEST(lod_light_map_splat) {
     CHECK(map.stale(1000, 1000, registry.version()));
 }
 
+TEST(lod_light_map_caps_dense_lights) {
+    // A lava field or a dense town can hold thousands of small emitters.
+    // The distant glow map keeps the nearest set so a rebuild stays bounded.
+    LightSourceRegistry registry;
+    LightEmission torch;
+    torch.radius = 8;
+    for (int i = 0; i < 3000; ++i) {
+        const int dx = i % 60 - 30;
+        const int dz = i / 60 - 25;
+        registry.setBlockLight({1000 + dx, 70, 1000 + dz}, 1, torch);
+    }
+    LodLightMap map;
+    map.build(registry, 1000, 1000, 0);
+    CHECK(map.valid());
+    EQUAL(map.lightCount(), LodLightMap::MaxIncludedLights,
+          "dense light sets are capped");
+    CHECK(!map.litTexels().empty());
+    CHECK(map.at(1000.5, 1000.5)[0] > 0);
+}
+
 TEST(lod_light_map_wraps) {
     // A light just across the X seam lands next to the camera.
     LightSourceRegistry registry;

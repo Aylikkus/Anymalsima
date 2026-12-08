@@ -54,4 +54,18 @@ float sharedOpeningArea(const Profile& a, const Profile& b, Face face);
 std::optional<float> sharedOpening(const Profile& a, const Profile& b,
                                    Face face);
 
+// One cell face's opening. Lava only needs the lateral opening and sill, not
+// the water-ledger volume curve, so this avoids `Profile::make`'s 65 bucket
+// samples when a fluid sweeps a crust full of partial pieces.
+struct FaceOpening {
+    float area = 1.f;  // fraction of the face, 0..1
+    float lowest = 0.f;
+};
+
+constexpr Face oppositeFace(Face face) { return Face(uint8_t(face) ^ 1); }
+FaceOpening openFace();
+FaceOpening faceOpening(const tile_geometry::CellGeometry& geometry, Face face);
+float sharedOpeningArea(const FaceOpening& a, const FaceOpening& b);
+std::optional<float> sharedOpening(const FaceOpening& a, const FaceOpening& b);
+
 }  // namespace fluid

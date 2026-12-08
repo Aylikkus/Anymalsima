@@ -22,6 +22,10 @@ class LodLightMap {
     static constexpr int Extent = Size * TilesPerTexel;  // tiles per side
     // The map recentres on the camera in steps of this many tiles.
     static constexpr int Snap = 512;
+    // One barrel fire per texel radius is already more than the shader can
+    // show. Capping the splat set keeps a lava field or a dense town from
+    // turning a glow rebuild into a main-thread hitch.
+    static constexpr size_t MaxIncludedLights = 1024;
 
     // True when the snapped centre moved or the registry changed.
     bool stale(double eyeX, double eyeZ, uint64_t registryVersion) const;
@@ -35,6 +39,10 @@ class LodLightMap {
     double originZ() const { return minZ; }
     // RGBA floats, row-major (Z rows, X columns), Size x Size.
     const std::vector<float>& texels() const { return data; }
+    // Texel indices with a non-zero contribution. The renderer converts and
+    // uploads only these; a full 4M half-float conversion was a main-thread
+    // hitch on every lava-light rebuild.
+    const std::vector<uint32_t>& litTexels() const { return lit; }
     // Texel (rgb, height) covering world (x, z), or zeros outside.
     std::array<float, 4> at(double x, double z) const;
     size_t lightCount() const { return included; }
@@ -44,6 +52,9 @@ class LodLightMap {
         return std::floor(v / Snap) * Snap + Snap / 2.0;
     }
     std::vector<float> data;
+    std::vector<float> strongest;
+    std::vector<uint32_t> lit, nextLit;
+    std::vector<uint8_t> litMark;
     double minX = 0, minZ = 0;
     double centreX = 0, centreZ = 0;
     uint64_t version = 0;

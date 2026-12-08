@@ -704,7 +704,11 @@ cell volume. The path is bounded and does not reroute around player edits.
 Certified routes fast-forward from elapsed delivery and available storage.
 Local cuts and active parcels advance in one-game-second steps. The frame
 budget limits work per update and the ledger retains the outstanding time.
-At 7200×, local simulation can trail the world clock while a basin drains.
+At the x1000 gameplay cap, local simulation can trail the world clock while a
+basin drains. Exact profiles of partial cells are cached by solid-cell
+revision, and reconciliation skips `Profile::make` entirely for dry crust
+cells, so the 65-bucket curve is not rebuilt for every dry cell a water edit
+touches.
 A filled tunnel can feed higher parts of a cavern up to the source head.
 Breaking a block inside the generated lake or river footprint restores
 the projected water at its current level. Dug cells through a bank or bed

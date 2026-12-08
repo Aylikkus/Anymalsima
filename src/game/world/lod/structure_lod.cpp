@@ -31,7 +31,9 @@ StructureLod::~StructureLod() {
         }
     }
     for (auto& [key, structure] : structures) {
-        if (structure.job) structure.job->future.wait();
+        if (structure.job)
+            for (auto& future : structure.job->futures)
+                if (future.valid()) future.wait();
         if (structure.occupancyJob) structure.occupancyJob->wait();
     }
 }
@@ -155,50 +157,48 @@ void StructureLod::requestStructures() {
         auto& structure = *next;
         auto plan = std::make_shared<const std::unordered_set<ChunkCoord>>(
             std::move(structure.pendingPlan));
-        // The worker rasterizes the missing slabs and merges them with the
-        // built ones still planned (a massive tree has thousands: copying
-        // and re-marking them used to take milliseconds of the main thread).
-        auto future = pool.submit_task(
-            [source = structure.wanted, slabs = std::move(structure.pending),
-             plan, keep = structure.pendingKeep, old = structure.slabs,
-             wrap = world.wrap()] {
-                ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD slabs");
-                Built out;
-                auto next = std::make_shared<VoxelSlabs>();
-                std::unordered_set<ChunkCoord> rebuilt;
-                for (const auto& p : slabs) rebuilt.insert(p.key);
-                if (keep && old) {
-                    // Slabs still in the plan stay; rebuilt ones go.
-                    for (const auto& [coord, slab] : *old)
-                        if (plan->contains(coord) && !rebuilt.contains(coord))
-                            next->emplace(coord, slab);
-                        else
-                            out.changed.push_back(coord);
-                } else if (old) {
-                    for (const auto& [coord, slab] : *old)
-                        out.changed.push_back(coord);
-                }
-                for (const auto& p : slabs)
-                    if (auto slab = source->rasterize(levelOf(p.key), p.sx,
-                                                      p.sy, p.sz)) {
-                        out.changed.push_back(p.key);
-                        (*next)[p.key] = std::move(*slab);
+        // Split the rasterization into slices. A massive landmark can list
+        // thousands of slabs; one task used to pin a worker for tens of
+        // seconds while every other queue waited. The merge and enclosure
+        // pass stays on the collector (it needs the whole map anyway).
+        const size_t shardCount = std::clamp<size_t>(
+            (structure.pending.size() + SlabsPerVoxelJob - 1) /
+                SlabsPerVoxelJob,
+            1, MaxVoxelShards);
+        const size_t perShard =
+            (structure.pending.size() + shardCount - 1) / shardCount;
+        Structure::Build build{structure.wanted,
+                               std::move(plan),
+                               {},
+                               structure.pendingKeep,
+                               structure.slabs};
+        for (size_t shard = 0; shard < shardCount; ++shard) {
+            const size_t begin =
+                std::min(shard * perShard, structure.pending.size());
+            const size_t end =
+                std::min(begin + perShard, structure.pending.size());
+            std::vector<structure_voxels::Planned> slice(
+                structure.pending.begin() + begin,
+                structure.pending.begin() + end);
+            build.futures.push_back(pool.submit_task(
+                [source = structure.wanted, slabs = std::move(slice)] {
+                    ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD slabs");
+                    Built out;
+                    auto next = std::make_shared<VoxelSlabs>();
+                    for (const auto& p : slabs) {
+                        out.rebuilt.push_back(p.key);
+                        if (auto slab = source->rasterize(levelOf(p.key), p.sx,
+                                                          p.sy, p.sz)) {
+                            out.changed.push_back(p.key);
+                            (*next)[p.key] = std::move(*slab);
+                        }
                     }
-                // Enclosure depends on the neighbours: slabs whose flag
-                // flips change too.
-                std::unordered_map<ChunkCoord, bool> before;
-                for (const auto& [coord, slab] : *next)
-                    before.emplace(coord, slab.enclosed);
-                structure_voxels::markEnclosed(*next, wrap);
-                for (const auto& [coord, slab] : *next)
-                    if (before.at(coord) != slab.enclosed)
-                        out.changed.push_back(coord);
-                out.slabs = std::move(next);
-                return out;
-            },
-            BS::pr::low);
-        structure.job = Structure::Build{structure.wanted, std::move(plan),
-                                         std::move(future)};
+                    out.slabs = std::move(next);
+                    return out;
+                },
+                BS::pr::low));
+        }
+        structure.job = std::move(build);
         structure.pending.clear();
         structure.pendingPlan.clear();
         ++running;
@@ -212,25 +212,64 @@ void StructureLod::collectStructures() {
         if (slabs)
             for (const auto& [coord, slab] : *slabs) changed.push_back(coord);
     };
+    const auto wrap = world.wrap();
     for (auto it = structures.begin(); it != structures.end();) {
         auto& structure = it->second;
-        if (structure.job &&
-            structure.job->future.wait_for(0s) == std::future_status::ready) {
-            auto job = std::move(*structure.job);
-            structure.job.reset();
-            replan = true;
-            std::optional<Built> built;
-            try {
-                built = job.future.get();
-            } catch (const std::exception& e) {
-                std::cerr << "Structure voxels failed: " << e.what() << '\n';
-            }
-            if (built) {
-                changed.insert(changed.end(), built->changed.begin(),
-                               built->changed.end());
-                structure.slabs = std::move(built->slabs);
-                structure.built = std::move(job.source);
-                structure.covered = *job.plan;
+        if (structure.job) {
+            const bool ready = std::all_of(
+                structure.job->futures.begin(), structure.job->futures.end(),
+                [](const auto& future) {
+                    return future.wait_for(0s) == std::future_status::ready;
+                });
+            if (ready) {
+                auto job = std::move(*structure.job);
+                structure.job.reset();
+                replan = true;
+                auto next = std::make_shared<VoxelSlabs>();
+                std::unordered_set<ChunkCoord> rebuilt;
+                bool ok = true;
+                for (auto& future : job.futures) {
+                    try {
+                        auto part = future.get();
+                        if (!part.slabs) continue;
+                        for (const auto& coord : part.rebuilt)
+                            rebuilt.insert(coord);
+                        changed.insert(changed.end(), part.changed.begin(),
+                                       part.changed.end());
+                        for (auto& [coord, slab] : *part.slabs)
+                            (*next)[coord] = std::move(slab);
+                    } catch (const std::exception& e) {
+                        std::cerr << "Structure voxels failed: " << e.what()
+                                  << '\n';
+                        ok = false;
+                    }
+                }
+                if (ok && job.plan) {
+                    if (job.keep && job.old) {
+                        // Slabs still in the plan stay; rebuilt ones go.
+                        for (const auto& [coord, slab] : *job.old)
+                            if (job.plan->contains(coord) &&
+                                !rebuilt.contains(coord))
+                                next->emplace(coord, slab);
+                            else
+                                changed.push_back(coord);
+                    } else if (job.old) {
+                        for (const auto& [coord, slab] : *job.old)
+                            changed.push_back(coord);
+                    }
+                    // Enclosure depends on the neighbours: slabs whose flag
+                    // flips change too.
+                    std::unordered_map<ChunkCoord, bool> before;
+                    for (const auto& [coord, slab] : *next)
+                        before.emplace(coord, slab.enclosed);
+                    structure_voxels::markEnclosed(*next, wrap);
+                    for (const auto& [coord, slab] : *next)
+                        if (before.at(coord) != slab.enclosed)
+                            changed.push_back(coord);
+                    structure.slabs = std::move(next);
+                    structure.built = std::move(job.source);
+                    structure.covered = *job.plan;
+                }
             }
         }
         // Out of view: its slabs go once no job uses the entry.

@@ -72,9 +72,13 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
                              const snow::SnowTerrain& terrain,
                              const snow::SnowSettlement& snow) {
     ANYM_PROFILE_ZONE_NAMED("Weather/Render");
-    drawn = farDrawn = wetRegions = 0;
+    drawn = farDrawn = 0;
     const auto eye = camera.eyeD();
     updateWeatherMap(camera, world, frame);
+    if (++surfaceCacheAge >= 60) {
+        surfaceCache.clear();
+        surfaceCacheAge = 0;
+    }
     if (camera.underwater || !frame.drawPrecipitation) return;
 
     const float yaw = camera.yaw, pitch = camera.pitch;
@@ -111,6 +115,20 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
     if (count == 0) return;
     bgfx::allocInstanceDataBuffer(&instances, count, InstanceStride);
 
+    const auto surfaceAt =
+        [&](double x, double z) -> std::optional<precipitation::Surface> {
+        const int qx = int(std::floor(x * 2.0));
+        const int qz = int(std::floor(z * 2.0));
+        const uint64_t key = (uint64_t(uint32_t(qx)) << 32) | uint32_t(qz);
+        if (const auto it = surfaceCache.find(key); it != surfaceCache.end())
+            return it->second;
+        const auto surface = precipitation::firstSurface(
+            terrain, x, z,
+            snow.surfacePack(int(std::floor(x)), int(std::floor(z))));
+        surfaceCache.emplace(key, surface);
+        return surface;
+    };
+
     const double seconds = frame.visualDays * 86400.0;
     for (uint32_t i = 0; i < count; ++i) {
         const bool isSnow = i >= rainTarget;
@@ -146,9 +164,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
             isSnow ? .032f + .028f * size : .018f + .014f * size;
         const float halfHeight =
             isSnow ? halfWidth : .26f + .38f * unit(mix64(h ^ 5));
-        const auto surface = precipitation::firstSurface(
-            terrain, worldX, worldZ,
-            snow.surfacePack(int(std::floor(worldX)), int(std::floor(worldZ))));
+        const auto surface = surfaceAt(worldX, worldZ);
         if (!surface || (surface->height &&
                          double(eye.y) + y - halfHeight < *surface->height))
             continue;
@@ -200,39 +216,56 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
     const int x0 = regionAt(eye.x) - Field::Side / 2;
     const int z0 = regionAt(eye.z) - Field::Side / 2;
     const int reach = int(std::ceil(range / RegionSize)) + 1;
-    const auto channel = [](float n) {
-        return uint8_t(std::lround(std::clamp(n, 0.f, 1.f) * 255.f));
-    };
-    std::array<WeatherPixel, Field::Capacity> next{};
-    for (int z = Field::Side / 2 - reach; z <= Field::Side / 2 + reach; ++z)
-        for (int x = Field::Side / 2 - reach; x <= Field::Side / 2 + reach;
-             ++x) {
-            const auto summary =
-                field.at(world, x0 + x, z0 + z, frame.fixture, frame.force);
-            if (!summary) continue;
-            const auto& weather = summary->weather;
-            const auto rain =
-                channel(weather.visualDensity * (1.f - weather.snowFraction));
-            const auto snow =
-                channel(weather.visualDensity * weather.snowFraction);
-            const auto rz = wrap.wrapsZ()
-                                ? int(wrap.wrapRegionZ(z0 + z))
-                                : std::clamp(z0 + z, 0, world.height - 1);
-            const auto& region = world.regions[size_t(rz) * world.width +
-                                               wrap.wrapRegion(x0 + x)];
-            const float cloudBase = float(region.land_height_m) + 125.f;
-            next[size_t(z) * Field::Side + x] = {
-                channel(weather.cloudCover), rain, snow,
-                channel((cloudBase - MinCloudBase) /
-                        (MaxCloudBase - MinCloudBase))};
-            wetRegions += rain != 0 || snow != 0;
+    const int64_t interval = int64_t(std::floor(
+        std::max(0., frame.modelDays * weather_history::IntervalsPerDay - .5)));
+    const bool rebuild = !uploaded || x0 != mapX0 || z0 != mapZ0 ||
+                         range != mapRange || interval != mapInterval ||
+                         frame.force != mapForce ||
+                         frame.fixture.has_value() != mapFixture ||
+                         frame.firstCurrentWeatherInterval != mapFirstInterval;
+    if (rebuild) {
+        wetRegions = 0;
+        const auto channel = [](float n) {
+            return uint8_t(std::lround(std::clamp(n, 0.f, 1.f) * 255.f));
+        };
+        std::array<WeatherPixel, Field::Capacity> next{};
+        for (int z = Field::Side / 2 - reach; z <= Field::Side / 2 + reach; ++z)
+            for (int x = Field::Side / 2 - reach; x <= Field::Side / 2 + reach;
+                 ++x) {
+                const auto summary =
+                    field.at(world, x0 + x, z0 + z, frame.fixture, frame.force);
+                if (!summary) continue;
+                const auto& weather = summary->weather;
+                const auto rain = channel(weather.visualDensity *
+                                          (1.f - weather.snowFraction));
+                const auto snow =
+                    channel(weather.visualDensity * weather.snowFraction);
+                const auto rz = wrap.wrapsZ()
+                                    ? int(wrap.wrapRegionZ(z0 + z))
+                                    : std::clamp(z0 + z, 0, world.height - 1);
+                const auto& region = world.regions[size_t(rz) * world.width +
+                                                   wrap.wrapRegion(x0 + x)];
+                const float cloudBase = float(region.land_height_m) + 125.f;
+                next[size_t(z) * Field::Side + x] = {
+                    channel(weather.cloudCover), rain, snow,
+                    channel((cloudBase - MinCloudBase) /
+                            (MaxCloudBase - MinCloudBase))};
+                wetRegions += rain != 0 || snow != 0;
+            }
+        if (!uploaded || pixels != next) {
+            pixels = next;
+            bgfx::updateTexture2D(weatherTexture, 0, 0, 0, 0, Field::Side,
+                                  Field::Side,
+                                  bgfx::copy(pixels.data(), sizeof(pixels)));
+            uploaded = true;
         }
-    if (!uploaded || pixels != next) {
-        pixels = next;
-        bgfx::updateTexture2D(weatherTexture, 0, 0, 0, 0, Field::Side,
-                              Field::Side,
-                              bgfx::copy(pixels.data(), sizeof(pixels)));
-        uploaded = true;
+        mapX0 = x0;
+        mapZ0 = z0;
+        mapRange = range;
+        mapInterval = interval;
+        mapForce = frame.force;
+        mapFixture = frame.fixture.has_value();
+        mapFirstInterval = frame.firstCurrentWeatherInterval;
     }
     const int rx = regionAt(eye.x), rz = regionAt(eye.z);
     const double cloudX = wrap.wrapX(eye.x - 6.0 * drift[0]);

@@ -928,6 +928,7 @@ void DevPanel::buildTime() {
                 int((hours - int(hours)) * 60.0), owner.clock.days());
     ImGui::Text("Speed: x%.3f%s", owner.clock.speed(),
                 owner.clock.speed() == 0.0 ? " (paused)" : "");
+    ImGui::TextDisabled("Gameplay cap: x%.0f", WorldClock::MaxGameplaySpeed);
 
     impl->speed = owner.clock.speed();
     ImGui::SetNextItemWidth(160);
@@ -939,6 +940,9 @@ void DevPanel::buildTime() {
     if (ImGui::Button("Pause")) owner.clock.setSpeed(0.0);
     ImGui::SameLine();
     if (ImGui::Button("Normal")) owner.clock.setSpeed(1.0);
+    ImGui::SameLine();
+    if (ImGui::Button("Max"))
+        owner.clock.setSpeed(WorldClock::MaxGameplaySpeed);
 
     ImGui::SeparatorText("Time jump");
     ImGui::RadioButton("Game hours", &impl->jumpUnit, 0);

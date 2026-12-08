@@ -2964,7 +2964,7 @@ TEST(volcano_lava_catches_up_after_clock_jumps) {
     };
 
     WorldClock clock;
-    clock.setSpeed(7200);
+    clock.setOfflineSpeed(7200);
     clock.advance(1.0 / 60.0);
     const auto acceleratedFrame = uint64_t(clock.days() * 86400);
     const int settled = run(acceleratedFrame, true);

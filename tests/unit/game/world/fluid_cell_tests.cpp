@@ -1,3 +1,4 @@
+#include <array>
 #include <cmath>
 
 #include "test.hpp"
@@ -133,6 +134,41 @@ TEST(fluid_profile_ramp_shoreline_is_submerged_up_to_the_head) {
     CHECK(near(profile.openingLowest[uint8_t(Face::NegZ)], 0.f, .01f));
     // The uphill face is covered to the full height.
     CHECK(profile.closed(Face::PosZ));
+}
+
+TEST(fluid_face_openings_match_profiles) {
+    // Lava uses the lightweight face path instead of building a full water
+    // profile. Both must agree on every face and shared sill.
+    const std::array geometries{slab(), elevatedLid(), sealedMiddle(),
+                                closedCube(), wall()};
+    for (const auto& geometry : geometries) {
+        const auto profile = fluid::Profile::make(geometry);
+        for (uint8_t i = 0; i < 6; ++i) {
+            const auto face = Face(i);
+            const auto opening = fluid::faceOpening(geometry, face);
+            CHECK(near(opening.area, profile.openingArea[i]));
+            if (opening.area > 0.f)
+                CHECK(near(opening.lowest, profile.openingLowest[i]));
+        }
+    }
+    for (const auto& a : geometries)
+        for (const auto& b : geometries) {
+            const auto pa = fluid::Profile::make(a);
+            const auto pb = fluid::Profile::make(b);
+            for (uint8_t i = 0; i < 6; ++i) {
+                const auto face = Face(i);
+                const auto fa = fluid::faceOpening(a, face);
+                const auto fb =
+                    fluid::faceOpening(b, fluid::oppositeFace(face));
+                CHECK(near(fluid::sharedOpeningArea(fa, fb),
+                           fluid::sharedOpeningArea(pa, pb, face)));
+                const auto expected = fluid::sharedOpening(pa, pb, face);
+                const auto actual = fluid::sharedOpening(fa, fb);
+                EQUAL(actual.has_value(), expected.has_value(),
+                      "the shared sill exists on the same faces");
+                if (expected && actual) CHECK(near(*actual, *expected));
+            }
+        }
 }
 
 TEST(fluid_profile_open_cell_is_uniform) {

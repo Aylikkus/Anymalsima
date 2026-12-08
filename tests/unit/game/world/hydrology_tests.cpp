@@ -3829,7 +3829,7 @@ TEST(hydrology_time_speed_consumes_the_same_water_steps) {
         }
 
         WorldClock clock;
-        clock.setSpeed(speed);
+        clock.setOfflineSpeed(speed);
         uint64_t target = 0;
         for (int frame = 0; frame < 2000 && target < End; ++frame) {
             clock.advance(1.0 / 60);
@@ -4061,7 +4061,7 @@ TEST(hydrology_cavern_fills_up_from_submerged_tunnel) {
         const auto before = water.volume(lake.body);
         if (fast) {
             WorldClock clock;
-            clock.setSpeed(7200);
+            clock.setOfflineSpeed(7200);
             clock.advance(1.0 / 60);
             const auto target = uint64_t(clock.days() * 86400);
             while (water.step() < target)
@@ -4139,7 +4139,7 @@ TEST(hydrology_split_lake_drains_channel_at_7200) {
           "splitting moves existing water rather than creating it");
 
     WorldClock clock;
-    clock.setSpeed(7200);
+    clock.setOfflineSpeed(7200);
     clock.advance(1.0 / 60);
     const uint64_t target = uint64_t(clock.days() * 86400);
     CHECK(target > ChunkManager::MaxWaterStepsPerUpdate);

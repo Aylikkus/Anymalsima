@@ -141,8 +141,8 @@ class ChunkManager {
     void setWaterTerrainEdits(const TerrainEdits* edits) {
         waterTerrainEdits = edits;
     }
-    // Allows cheap steps to keep up with x720 at 60 FPS. The time budget
-    // takes precedence when steps are expensive.
+    // Allows cheap steps to keep up with the x1000 gameplay cap. The time
+    // budget takes precedence when steps are expensive.
     static constexpr size_t MaxWaterStepsPerUpdate = 256;
     // Numeric work limits for one update. They bound the flood's total frame
     // cost instead of letting one broad basin or a fast-forward sweep spend
@@ -290,6 +290,14 @@ class ChunkManager {
     // uniform open cell (full 1 m capacity); a certified full-cell item is a
     // closed profile even when its chunk is not resident.
     std::optional<fluid::Profile> fluidProfileAt(TilePos pos);
+    // Exact profiles of partial cells are expensive (65 volume buckets).
+    // Reuse them while the solid-cell revision is unchanged.
+    struct CachedFluidProfile {
+        SolidCellRevision revision;
+        fluid::Profile profile;
+    };
+    static constexpr size_t MaxCachedProfiles = 8192;
+    std::unordered_map<TilePos, CachedFluidProfile> profileCache;
     // In-memory storage edit for the owner thread. This invalidates mesh
     // snapshots. Gameplay edits go through WorldEditor for persistence
     // and notifications.
@@ -666,9 +674,11 @@ class ChunkManager {
     void defineCrater(uint64_t owner);
     void trackLavaEdit(TilePos pos);
     void resumeLava(ChunkCoord coord);
-    void projectLava(Chunk& chunk, ChunkCoord coord,
+    bool projectLava(Chunk& chunk, ChunkCoord coord,
                      const ChunkColumnInputs* columns, bool dirty = false);
-    std::optional<int> lavaCapacity(TilePos pos);
+    std::optional<int> lavaCapacity(
+        TilePos pos, const tile_geometry::CellGeometry* geometry = nullptr,
+        std::optional<int>* floor = nullptr);
     void dirtyCrater(uint64_t owner);
     void queueLavaProjection(ChunkCoord slab);
     std::deque<ChunkCoord> lavaProjection;
@@ -784,6 +794,15 @@ class ChunkManager {
     CameraWorkQueue meshQueue;
     uint64_t generationDispatches = 0;
     uint64_t meshDispatches = 0;
+    // Nearest-first generation order, reused while the camera stays in the
+    // same chunk. Ranking thousands of queued chunks every update was one of
+    // the largest fixed main-thread costs at an accelerated clock.
+    std::vector<ChunkCoord> generationOrder;
+    bool generationOrderValid = false;
+    ChunkCoord generationOrderFocus{};
+    int generationOrderFocusY = 0;
+    size_t generationOrderUses = 0;
+    size_t generationOrderQueueSize = 0;
     // In-flight worker caps, derived from the pool size.
     size_t maxGenerationJobs = 4;
     size_t maxMeshJobs = 2;

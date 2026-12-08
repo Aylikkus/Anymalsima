@@ -1143,6 +1143,9 @@ CellPieceEdit ChunkManager::setCellPieces(
                 replacement.front().origin.kind != PieceOrigin::Player);
         if (result != CellPieceEdit::Applied) return result;
         handle.data->addPieceRemovals(removals);
+        // Player edits do not bump meshTopologyRevision here; the cached
+        // partial-cell water profile must still go.
+        profileCache.erase({int(x), y, z});
         const auto* root = handle.data->rootAt(index);
         if (playerEdit &&
             (!root || std::ranges::none_of(replacement, [&](const auto& p) {
@@ -2053,7 +2056,31 @@ void ChunkManager::dispatchGeneration() {
                    ? coord
                    : target;
     };
-    const auto order = generationQueue.nearest(focus, anchor, DispatchWindow);
+    const int focusX = int(std::floor(focus.x)) / Chunk::SIZE_X;
+    const int focusY = int(std::floor(focus.y)) / Chunk::SIZE_Y;
+    const int focusZ = int(std::floor(focus.z)) / Chunk::SIZE_Z;
+    const ChunkCoord focusChunk{unsigned(std::max(0, focusX)),
+                                unsigned(std::max(0, focusY)),
+                                unsigned(std::max(0, focusZ))};
+    ++generationOrderUses;
+    const bool focusMoved = !generationOrderValid ||
+                            generationOrderFocus != focusChunk ||
+                            generationOrderFocusY != focusY;
+    // The queue can grow without the camera moving (a region opens and
+    // requests a whole column). Refresh then, or periodically so newly
+    // requested near chunks are not starved by the cached window.
+    const bool queueGrew =
+        generationQueue.size() > generationOrderQueueSize + DispatchWindow;
+    if (focusMoved || queueGrew || generationOrderUses >= 32) {
+        generationOrder =
+            generationQueue.nearest(focus, anchor, DispatchWindow);
+        generationOrderValid = true;
+        generationOrderFocus = focusChunk;
+        generationOrderFocusY = focusY;
+        generationOrderUses = 0;
+        generationOrderQueueSize = generationQueue.size();
+    }
+    const auto& order = generationOrder;
     started = std::chrono::steady_clock::now();
     // Whether the tree sets around a region are built, once per region and
     // update: with a landmark in the world a chunk reads sets up to
@@ -2108,7 +2135,12 @@ void ChunkManager::dispatchGeneration() {
             while (next < order.size() &&
                    !generationQueue.contains(order[next]))
                 ++next;
-            if (next == order.size()) break;
+            if (next == order.size()) {
+                // The cached window is spent (or every chunk in it is
+                // already running): rank the queue again next update.
+                generationOrderValid = false;
+                break;
+            }
             picked = order[next++];
         }
         const auto coord = *picked;
@@ -2935,7 +2967,14 @@ std::optional<fluid::Profile> ChunkManager::fluidProfileAt(TilePos p) {
         return cell->cell.hasSolid()
                    ? std::optional<fluid::Profile>(fluid::Profile::closed())
                    : std::nullopt;
-    return fluid::Profile::make(cell->cell.geometry());
+    if (const auto it = profileCache.find(p);
+        it != profileCache.end() && it->second.revision == cell->revision)
+        return it->second.profile;
+    auto profile = fluid::Profile::make(cell->cell.geometry());
+    if (profileCache.size() >= MaxCachedProfiles) profileCache.clear();
+    profileCache.insert_or_assign(p,
+                                  CachedFluidProfile{cell->revision, profile});
+    return profile;
 }
 
 uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
@@ -4627,25 +4666,6 @@ bool ChunkManager::reconcileWater(
                       tile.waterOrigin == WaterOrigin::Independent &&
                       !oldProjectedRiver && !local)))
                     continue;
-                std::optional<fluid::Profile> profile;
-                if (partial) {
-                    if (!reservoirs()->partialCellWater()) continue;
-                    auto solid = chunk.solidCellAt(index);
-                    solid.environment = environmentCell;
-                    profile = fluid::Profile::make(solid.geometry());
-                    if (!profile || profile->capacity <= 1e-6f) continue;
-                }
-                // Only project river water through a fitted obstruction
-                // when it has open faces on both sides of the flow.
-                if (partial && chunk.rootEdited(index) && !local) {
-                    if (!standing.reach) continue;
-                    const auto direction = standing.flow;
-                    const bool alongX =
-                        std::abs(direction.x) >= std::abs(direction.y);
-                    if (profile->closed(alongX ? Face::NegX : Face::NegZ) ||
-                        profile->closed(alongX ? Face::PosX : Face::PosZ))
-                        continue;
-                }
                 float level = 0;
                 if (y0 + y == c.surface_y && c.groundShape.code() &&
                     standing.wet())
@@ -4670,15 +4690,45 @@ bool ChunkManager::reconcileWater(
                     level = std::max(
                         level,
                         (y0 + y == stream->second.top ? 64 : 255) / 255.f);
-                // A submerged local credit still belongs to the ledger,
-                // but the voxel's surface is the higher of the two.
-                if (local)
-                    level = std::max(level,
-                                     profile ? profile->levelFor(local / 255.f)
-                                             : local / 255.f);
-                if (profile) {
+                const float localLevel = local ? local / 255.f : 0.f;
+                if (level <= 0.f && localLevel <= 0.f) {
+                    // Dry partial crust is common and Profile::make samples
+                    // 65 volume buckets. No water reaches this cell, so the
+                    // exact profile cannot change the (empty) result.
+                    if (tile.liquid == LiquidType::Water || tile.liquidLevel) {
+                        tile.liquid = LiquidType::None;
+                        tile.liquidLevel = 0;
+                        tile.waterOrigin = WaterOrigin::Independent;
+                        changed = true;
+                    }
+                    continue;
+                }
+                std::optional<fluid::Profile> profile;
+                if (partial) {
+                    if (!reservoirs()->partialCellWater()) continue;
+                    auto solid = chunk.solidCellAt(index);
+                    solid.environment = environmentCell;
+                    profile = fluid::Profile::make(solid.geometry());
+                    if (!profile || profile->capacity <= 1e-6f) continue;
+                    // Only project river water through a fitted obstruction
+                    // when it has open faces on both sides of the flow.
+                    if (chunk.rootEdited(index) && !local) {
+                        if (!standing.reach) continue;
+                        const auto direction = standing.flow;
+                        const bool alongX =
+                            std::abs(direction.x) >= std::abs(direction.y);
+                        if (profile->closed(alongX ? Face::NegX : Face::NegZ) ||
+                            profile->closed(alongX ? Face::PosX : Face::PosZ))
+                            continue;
+                    }
+                    // A submerged local credit still belongs to the ledger,
+                    // but the voxel's surface is the higher of the two.
+                    if (local)
+                        level = std::max(level, profile->levelFor(localLevel));
                     level = std::min(level, profile->ceiling);
                     if (profile->volumeAt(level) <= 1e-6f) level = 0;
+                } else if (local) {
+                    level = std::max(level, localLevel);
                 }
                 const auto fill = uint8_t(
                     std::clamp<int>(int(std::lround(level * 255)), 0, 255));

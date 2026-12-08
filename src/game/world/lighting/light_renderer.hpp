@@ -5,11 +5,11 @@
 #include <string>
 #include <vector>
 
+#include "render/render_target.hpp"
+#include "render/renderer_api.hpp"
 #include "world/lighting/light_shadows.hpp"
 #include "world/lighting/light_sources.hpp"
 #include "world/lighting/lod_light_map.hpp"
-#include "render/render_target.hpp"
-#include "render/renderer_api.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
 #include "world/world_wrap.hpp"
 
@@ -67,6 +67,11 @@ class LightRenderer {
     std::unique_ptr<LightShadows> shadowMaps;
     LodLightMap glow;
     bgfx::TextureHandle glowTexture = BGFX_INVALID_HANDLE;
+    // Persistent RGBA16F copy: only texels with a light contribution are
+    // reconverted and uploaded. The old full-map half conversion touched
+    // 4.2M floats on every rebuild and showed up as a ~600 ms hitch.
+    std::vector<uint16_t> glowHalf;
+    std::vector<uint32_t> glowUploadedLit;
     double lastGlowBuild = -1e9;
     ShaderProperty lights;
     ShaderProperty info;

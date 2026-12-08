@@ -28,6 +28,8 @@ class LavaFlow {
         std::set<PosKey> excluded;
         int head() const;
         uint8_t fill(TilePos pos) const;
+        // fill() with a head already computed for the whole column.
+        uint8_t fillAt(TilePos pos, int head) const;
         void exclude(TilePos pos);
     };
 
@@ -56,12 +58,19 @@ class LavaFlow {
     const Crater* crater(uint64_t id) const;
     void define(uint64_t id, std::map<int, int> area);
     uint8_t local(TilePos pos) const;
+    // Tracked positions (mobile deposits and mouths) inside one 16-tile
+    // slab, or null. Projection uses it instead of probing every slab cell.
+    const std::set<PosKey>* trackedInSlab(const PosKey& slab) const {
+        const auto it = tracked.find(slab);
+        return it == tracked.end() ? nullptr : &it->second;
+    }
     void wakeBox(TilePos lo, TilePos hi, uint64_t now);
     bool touchesSlab(TilePos base) const;
     bool excludeCrater(uint64_t id, TilePos pos);
     void connect(uint64_t id, TilePos source, TilePos target, uint64_t now);
     void wake(TilePos pos, uint64_t now);
-    void advance(uint64_t now, size_t budget, const Access& access);
+    // Returns the number of due events the budget allowed it to process.
+    size_t advance(uint64_t now, size_t budget, const Access& access);
 
     Bytes encode() const;
     void restore(ByteView bytes);

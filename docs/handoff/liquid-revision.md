@@ -153,7 +153,11 @@ event through verified openings. Delivery still uses the per-second rate
 and stops at the head, sill, accepted capacity or cooling deadline. New
 frontier cells each need a geometry check. A lava update visits at most
 32 due events and publishes up to 12 liquid slabs,
-with coalesced solid edits for basalt. New lava extends a deposit’s cooling deadline to at least 30 game seconds
+with coalesced solid edits for basalt. The access layer caches each solid
+cell's geometry, capacity and face openings for the update and reads the
+sill/area directly with `fluid::faceOpening`; building the 65-bucket water
+profile for every neighbour dominated the main thread. New lava extends a
+deposit's cooling deadline to at least 30 game seconds
 plus 4 seconds per stored unit from its arrival. A verified contact
 with water cools the lava in the sending cell immediately and leaves the water
 in place. Cooling converts one unit of lava into one unit of basalt, using a

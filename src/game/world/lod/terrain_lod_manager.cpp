@@ -162,9 +162,12 @@ bool TerrainLodManager::fallbackSatisfied(const TerrainLod::Patch& p) const {
 
 void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     const Vec3d eye = camera.eyeD();
-    const std::array<int, 6> focus{
-        int(eye.x) / 32, int(eye.z) / 32, int(eye.y) / 32, int(viewport.y),
-        int(camera.position.x) / 32, int(camera.position.z) / 32};
+    const std::array<int, 6> focus{int(eye.x) / 32,
+                                   int(eye.z) / 32,
+                                   int(eye.y) / 32,
+                                   int(viewport.y),
+                                   int(camera.position.x) / 32,
+                                   int(camera.position.z) / 32};
     const bool moved = focus != lastFocus;
     // Texture and structure backlogs do not hold up terrain's next
     // refinement. Cached meshes outside the drawn layout are reclaimable.
@@ -312,8 +315,8 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
 TerrainLod::BuildPriority TerrainLodManager::buildPriority(
     const TerrainLod::Patch& p, Vec3d focus) const {
     return TerrainLod::buildPriority(p, focus, quality.exactRadius,
-                                    world.height * WorldWrap::RegionSize,
-                                    periodX, periodZ);
+                                     world.height * WorldWrap::RegionSize,
+                                     periodX, periodZ);
 }
 
 void TerrainLodManager::markDrawable(const TerrainLod::Patch& p, int delta) {
@@ -486,10 +489,10 @@ void TerrainLodManager::collect() {
                 // Rebuilt after an edit: replaces the drawn mesh on upload.
                 auto& entry = *it->second;
                 if (entry.drawable && entry.stale &&
-                    job.editRevision >= entry.staleRevision &&
                     (!entry.replacement ||
                      entry.replacementRevision < job.editRevision ||
-                     !mesh.provisionalWater)) {
+                     (!mesh.provisionalWater &&
+                      entry.replacement->provisionalWater))) {
                     entry.stale = true;
                     entry.replacement = std::move(mesh);
                     entry.replacementRevision = job.editRevision;
@@ -530,7 +533,7 @@ void TerrainLodManager::request() {
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
                                          waterOnly, wrapZ, true);
             },
-            refiningWater ? BS::pr::low
+            refiningWater                             ? BS::pr::low
             : buildPriority(p, detailFocus).tier == 0 ? BS::pr::high
                                                       : BS::pr::normal);
         jobs.push_back({p, surfaceRevision, refiningWater, waterOnly,
@@ -540,9 +543,9 @@ void TerrainLodManager::request() {
         size_t(std::count_if(jobs.begin(), jobs.end(), [](const Job& job) {
             return !job.refiningWater;
         }));
-    const auto staged = size_t(std::count_if(
-        entries.begin(), entries.end(),
-        [](const auto& item) { return bool(item.second->cpu); }));
+    const auto staged = size_t(
+        std::count_if(entries.begin(), entries.end(),
+                      [](const auto& item) { return bool(item.second->cpu); }));
     if (terrainJobs + staged < maxJobs) {
         auto order = queue;
         for (const auto& p : drawn)
@@ -557,12 +560,13 @@ void TerrainLodManager::request() {
             const auto existing = entries.find(p);
             const bool rebuild =
                 existing != entries.end() && existing->second->needsBuild();
+            // One build per patch at a time. A newer edit no longer
+            // discards the in-flight result; the next request picks it up
+            // once this one is collected (and still behind the revision).
             if ((existing != entries.end() && !rebuild) ||
                 std::any_of(jobs.begin(), jobs.end(), [&](const auto& j) {
                     return !j.refiningWater && j.patch == p &&
-                           !j.cancel->load(std::memory_order_relaxed) &&
-                           (!rebuild ||
-                            j.editRevision >= existing->second->staleRevision);
+                           !j.cancel->load(std::memory_order_relaxed);
                 }))
                 continue;
             if (!rebuild && fallbackSatisfied(p)) continue;
@@ -768,7 +772,7 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
         size_t bytes = 0, previousBytes = 0;
         for (const auto& p : group) {
             const auto& entry = *entries.at(p);
-            if (entry.needsBuild()) return;
+            if (!entry.replacement) return;
             bytes += entry.replacement->bytes();
             previousBytes += entry.bytes;
         }
@@ -795,6 +799,13 @@ void TerrainLodManager::uploadReplacements(IRenderer& renderer) {
             fresh->provisionalWater = cpu.provisionalWater;
             fresh->weatherAffectsWater = cpu.weatherAffectsWater;
             fresh->lastDrawn = old.lastDrawn;
+            // Carry an edit that arrived while this replacement was being
+            // built (or uploaded): it must stay marked for another pass.
+            const bool behind = old.replacementRevision < old.staleRevision;
+            fresh->stale = old.stale && behind;
+            fresh->replaceWithNeighbors = old.replaceWithNeighbors;
+            fresh->staleRevision = behind ? old.staleRevision : 0;
+            fresh->replacementRevision = behind ? old.replacementRevision : 0;
             ready.push_back(std::move(fresh));
         }
         // Every buffer in the group now exists. Both sides of each visible
@@ -924,9 +935,12 @@ void TerrainLodManager::invalidatePatches(
     const std::function<bool(const TerrainLod::Patch&)>& touches,
     bool replaceWithNeighbors) {
     const auto revision = ++surfaceRevision;
-    for (auto& job : jobs)
-        if (touches(job.patch))
-            job.cancel->store(true, std::memory_order_relaxed);
+    // Do not cancel in-flight builds here. Their captured edit/water snapshot
+    // is immutable and safe to finish, and a lava front or a flowing river
+    // invalidates the same patch every update; cancelling restarted the work
+    // forever and discarded every result. `request` allows one job per patch,
+    // `collect` accepts the finished (possibly older) revision as a visible
+    // replacement, and the patch rebuilds again while it stays behind.
     for (auto it = entries.begin(); it != entries.end();) {
         if (!touches(it->first)) {
             ++it;

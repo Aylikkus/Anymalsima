@@ -1,10 +1,13 @@
 #pragma once
 
 #include <cstdint>
+#include <optional>
 #include <string>
+#include <unordered_map>
 
 #include "render/render_target.hpp"
 #include "render/renderer_api.hpp"
+#include "world/hydrology/precipitation.hpp"
 #include "world/weather/weather_presentation.hpp"
 
 namespace snow {
@@ -77,4 +80,18 @@ class WeatherRenderer {
     bool uploaded = false;
     uint32_t drawn = 0;
     uint32_t farDrawn = 0;
+    // The dated weather map only changes when its interval bucket, camera
+    // region or view range changes. Rebuilding the whole texel field every
+    // frame used to dominate the weather draw.
+    int mapX0 = 0, mapZ0 = 0;
+    float mapRange = -1.f;
+    int64_t mapInterval = INT64_MIN;
+    int mapForce = 0;
+    bool mapFixture = false;
+    int64_t mapFirstInterval = 0;
+    // Column surfaces are stable between frames. One fall trace per half
+    // metre column is reused for all drops that share it.
+    std::unordered_map<uint64_t, std::optional<precipitation::Surface>>
+        surfaceCache;
+    uint32_t surfaceCacheAge = 0;
 };

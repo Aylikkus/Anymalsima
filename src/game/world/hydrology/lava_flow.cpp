@@ -36,8 +36,12 @@ int LavaFlow::Crater::head() const {
 }
 
 uint8_t LavaFlow::Crater::fill(TilePos pos) const {
+    return fillAt(pos, head());
+}
+
+uint8_t LavaFlow::Crater::fillAt(TilePos pos, int head) const {
     if (excluded.contains(key(pos))) return 0;
-    return uint8_t(std::clamp(head() - pos.y * Full, 0, Full));
+    return uint8_t(std::clamp(head - pos.y * Full, 0, Full));
 }
 
 void LavaFlow::Crater::exclude(TilePos pos) {
@@ -318,12 +322,14 @@ void LavaFlow::stepDeposit(PosKey k, uint64_t step, int seconds,
     schedule(k, false, before != deposit.volume ? movedAt + 1 : deposit.coolAt);
 }
 
-void LavaFlow::advance(uint64_t now, size_t budget, const Access& access) {
+size_t LavaFlow::advance(uint64_t now, size_t budget, const Access& access) {
+    size_t processed = 0;
     while (budget-- && !events.empty() && std::get<0>(*events.begin()) <= now) {
         const auto [step, pos, mouth] = *events.begin();
         events.erase(events.begin());
         deadlines.erase({pos, mouth});
         ++revision_;
+        ++processed;
         // Normal time keeps one-second steps. A backlog uses bounded
         // windows, and every new frontier cell still needs its own event.
         const auto backlog = now - step;
@@ -334,6 +340,7 @@ void LavaFlow::advance(uint64_t now, size_t budget, const Access& access) {
         else
             stepDeposit(pos, step, seconds, access);
     }
+    return processed;
 }
 
 Bytes LavaFlow::encode() const {

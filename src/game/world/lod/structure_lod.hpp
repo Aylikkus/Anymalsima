@@ -373,8 +373,9 @@ class StructureLod {
     // A structure's rasterized slabs, merged with the ones it keeps on the
     // worker (a massive tree holds thousands).
     struct Built {
-        std::shared_ptr<const VoxelSlabs> slabs;
+        std::shared_ptr<VoxelSlabs> slabs;
         std::vector<ChunkCoord> changed;  // slabs added, replaced or gone
+        std::vector<ChunkCoord> rebuilt;  // every slab the shard processed
     };
 
     // One generated structure's voxels, planned per slab around the eye.
@@ -387,7 +388,12 @@ class StructureLod {
         struct Build {
             structure_voxels::SourcePtr source;
             std::shared_ptr<const std::unordered_set<ChunkCoord>> plan;
-            std::future<Built> future;
+            // One future per slice of `pending`. A single massive landmark
+            // used to pin one worker for over half a minute; slices let the
+            // pool share the rasterization.
+            std::vector<std::future<Built>> futures;
+            bool keep = false;
+            std::shared_ptr<const VoxelSlabs> old;
         };
         std::optional<Build> job;
         // Where the wanted source may hold voxels, computed on the pool.
@@ -465,4 +471,10 @@ class StructureLod {
     }
     static constexpr size_t MaxJobs = 4;
     static constexpr size_t MaxVoxelJobs = 2;
+    // Slabs per worker task, and the most slices one structure may occupy.
+    // A single level-0 slab of a massive tree is tens of milliseconds, so
+    // a slice must stay small enough that the slowest shard does not pin a
+    // worker for most of the build.
+    static constexpr size_t SlabsPerVoxelJob = 8;
+    static constexpr size_t MaxVoxelShards = 64;
 };

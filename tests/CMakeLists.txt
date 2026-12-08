@@ -936,6 +936,11 @@ add_executable(lod_benchmark EXCLUDE_FROM_ALL benchmarks/lod_benchmark.cpp)
 target_link_libraries(lod_benchmark PRIVATE world_logic_cpu)
 target_include_directories(lod_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
 
+# Dev tool: cost of the water profile vs the per-face opening path lava
+# uses for its crust neighbour checks (world/hydrology/fluid_cell.cpp).
+add_executable(fluid_benchmark EXCLUDE_FROM_ALL benchmarks/fluid_benchmark.cpp)
+target_link_libraries(fluid_benchmark PRIVATE world_logic_cpu)
+
 # Dev tool: main-thread cost of the plant simulation over real generated
 # chunks (world/flora/flora_simulation.cpp). No devices.
 add_executable(flora_benchmark EXCLUDE_FROM_ALL benchmarks/flora_benchmark.cpp)

@@ -1,11 +1,11 @@
 #include <cmath>
 
 #include "test.hpp"
-#include "world/save/world_meta.hpp"
-#include "world/world.hpp"
 #include "world/climate/world_calendar.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/climate/world_clock.hpp"
+#include "world/save/world_meta.hpp"
+#include "world/world.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {
@@ -213,6 +213,38 @@ TEST(climate_map_less_fallback) {
           "the fallback keeps the daily curve");
 }
 
+TEST(climate_clock_caps_gameplay_speed_at_x1000) {
+    constexpr double GameSecondsPerDay = 86400.0;
+    WorldClock clock;
+    clock.setSpeed(1e9);
+    EQUAL(clock.speed(), WorldClock::MaxGameplaySpeed,
+          "in-world time acceleration is capped at x1000");
+    clock.setSpeed(-5);
+    EQUAL(clock.speed(), 0.0, "negative speed stays paused");
+    clock.setSpeed(1000);
+    clock.advanceGameplay(1);
+    EQUAL(clock.speed(), 1000.0, "x1000 itself is allowed");
+    // x1000 is 1000x the normal day rate: one real second is 1000 normal
+    // seconds, i.e. 20000 game seconds (5h33m).
+    EQUAL(std::abs(clock.days() * GameSecondsPerDay - 20000.0) < 1e-6, true,
+          "x1000 passes 20000 game seconds in one real second");
+    // One game day needs 4.32 real seconds at the cap, so a frame cannot
+    // skip a day.
+    CHECK(clock.days() < 1.0);
+    // A long hitch is capped at that same one-second advancement.
+    clock.advanceGameplay(10);
+    EQUAL(std::abs(clock.days() * GameSecondsPerDay - 40000.0) < 1e-6, true,
+          "one update cannot dump more than x1000 covers in a second");
+    // Offline history simulation and tests are deliberately not capped.
+    clock.setOfflineSpeed(7200);
+    EQUAL(clock.speed(), 7200.0, "offline simulation bypasses the cap");
+    const double before = clock.days();
+    clock.advance(1);
+    EQUAL(
+        std::abs((clock.days() - before) * GameSecondsPerDay - 144000.0) < 1e-6,
+        true, "offline simulation advances a full x7200 update");
+}
+
 TEST(climate_clock_pause_and_midnight_save) {
     WorldClock clock;
     clock.set(29.999);
@@ -235,7 +267,7 @@ TEST(climate_clock_pause_and_midnight_save) {
           "the reloaded date matches before midnight");
 
     // 7200 game seconds per real second crosses midnight in one second.
-    clock.setSpeed(7200);
+    clock.setOfflineSpeed(7200);
     clock.advance(1);
     const auto after = world_calendar::fromDays(clock.days());
     EQUAL(after.month == 2 && after.day == 2, true,

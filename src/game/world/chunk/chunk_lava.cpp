@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <cmath>
 
 #include "core/profiling.hpp"
@@ -26,14 +27,16 @@ TilePos centerOf(uint64_t owner) {
             TerrainTuning::RegionZ / 2};
 }
 
-int flatFloor(const SolidCellSnapshot& cell) {
-    if (!cell.hasSolid()) return 0;
-    const auto geometry = cell.geometry();
+int flatFloor(const tile_geometry::CellGeometry& geometry) {
     const float top = geometry.supportHeight({0, 0}, {1, 1}).value_or(1);
     // A flat foundation can share a tile with lava and support an exact
     // basalt layer. Other terrain shapes bound the front at their faces.
     if (geometry.freeVolumeBelow(top) > 1e-5) return LavaFlow::Full;
     return int(std::ceil(top * LavaFlow::Full - 1e-5f));
+}
+
+int flatFloor(const SolidCellSnapshot& cell) {
+    return cell.hasSolid() ? flatFloor(cell.geometry()) : 0;
 }
 }  // namespace
 
@@ -159,7 +162,9 @@ void ChunkManager::resumeLava(ChunkCoord coord) {
     }
 }
 
-std::optional<int> ChunkManager::lavaCapacity(TilePos pos) {
+std::optional<int> ChunkManager::lavaCapacity(
+    TilePos pos, const tile_geometry::CellGeometry* geometry,
+    std::optional<int>* floor) {
     if (pos.x < 0 || pos.z < 0 || pos.y < 0 || pos.y >= WORLD_HEIGHT_Y)
         return 0;
     if (fullCellAt(pos.x, pos.y, pos.z)) return 0;
@@ -171,11 +176,16 @@ std::optional<int> ChunkManager::lavaCapacity(TilePos pos) {
                            pos.z % Chunk::SIZE_Z)))
         return 0;
     if (!tile->isSolid()) return LavaFlow::Full;
+    if (geometry) {
+        if (!floor) return LavaFlow::Full - flatFloor(*geometry);
+        if (!*floor) *floor = flatFloor(*geometry);
+        return LavaFlow::Full - **floor;
+    }
     const auto cell = solidCellAt(pos);
     return cell ? LavaFlow::Full - flatFloor(cell->cell) : 0;
 }
 
-void ChunkManager::projectLava(Chunk& chunk, ChunkCoord coord,
+bool ChunkManager::projectLava(Chunk& chunk, ChunkCoord coord,
                                const ChunkColumnInputs* columns, bool dirty) {
     const auto& lava = reservoirs()->lava;
     const TilePos base{int(coord.x) * Chunk::SIZE_X,
@@ -186,19 +196,62 @@ void ChunkManager::projectLava(Chunk& chunk, ChunkCoord coord,
             return c.lavaOwner && c.lavaTopY >= base.y &&
                    c.surface_y + 1 < base.y + Chunk::SIZE_Y;
         })))
-        return;
+        return false;
+
+    // Desired fill per local cell. Generated crater lava is written from
+    // the column inputs; mobile deposits and mouths come from the ledger.
+    // The old loop probed `lava.local` for every cell of every projected
+    // slab, which made a lava front the largest main-thread cost at an
+    // accelerated clock.
+    std::array<uint8_t, Chunk::SIZE_X * Chunk::SIZE_Y * Chunk::SIZE_Z>
+        desired{};
+    const auto index = [](int x, int y, int z) {
+        return size_t((z * Chunk::SIZE_Y + y) * Chunk::SIZE_X + x);
+    };
+    if (columns) {
+        for (int z = 0; z < Chunk::SIZE_Z; ++z)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                const auto& c = columns->columns[z * Chunk::SIZE_X + x];
+                if (!c.lavaOwner) continue;
+                const int y0 = std::max(0, c.surface_y + 1 - base.y);
+                const int y1 = std::min(Chunk::SIZE_Y, c.lavaTopY + 1 - base.y);
+                if (y0 >= y1) continue;
+                const auto* body = lava.crater(c.lavaOwner);
+                // The head is per column, not per cell (fill() used to scan
+                // the crater bands for every tile of every projected slab).
+                const int head = body ? body->head() : LavaFlow::Full;
+                if (head <= 0) continue;
+                for (int y = y0; y < y1; ++y) {
+                    if (chunk.tiles[z][y][x].isSolid()) continue;
+                    const int cellY = base.y + y;
+                    if (body && head <= cellY * LavaFlow::Full) continue;
+                    const TilePos pos{base.x + x, cellY, base.z + z};
+                    const int fill =
+                        body ? body->fillAt(pos, head) : LavaFlow::Full;
+                    if (fill) desired[index(x, y, z)] = uint8_t(fill);
+                }
+            }
+    }
+    const LavaFlow::PosKey slabKey{
+        base.x / Chunk::SIZE_X, base.y / Chunk::SIZE_Y, base.z / Chunk::SIZE_Z};
+    if (const auto* tracked = lava.trackedInSlab(slabKey))
+        for (const auto& key : *tracked) {
+            const auto [px, py, pz] = key;
+            const int x = px - base.x, y = py - base.y, z = pz - base.z;
+            if (x < 0 || y < 0 || z < 0 || x >= Chunk::SIZE_X ||
+                y >= Chunk::SIZE_Y || z >= Chunk::SIZE_Z)
+                continue;
+            const int fill = lava.local({px, py, pz});
+            if (fill) desired[index(x, y, z)] = uint8_t(fill);
+        }
+
+    bool changed = false;
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
-        for (int x = 0; x < Chunk::SIZE_X; ++x) {
-            const auto* c =
-                columns ? &columns->columns[z * Chunk::SIZE_X + x] : nullptr;
-            const auto* body = c ? lava.crater(c->lavaOwner) : nullptr;
-            for (int y = 0; y < Chunk::SIZE_Y; ++y) {
-                const TilePos pos{base.x + x, base.y + y, base.z + z};
+        for (int y = 0; y < Chunk::SIZE_Y; ++y)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
                 auto& tile = chunk.tiles[z][y][x];
-                int fill = lava.local(pos);
-                if (!fill && c && c->lavaOwner && pos.y > c->surface_y &&
-                    pos.y <= c->lavaTopY && !tile.isSolid())
-                    fill = body ? body->fill(pos) : LavaFlow::Full;
+                if (tile.liquid == LiquidType::Water) continue;
+                int fill = desired[index(x, y, z)];
                 if (fill && tile.isSolid()) {
                     const int floor =
                         flatFloor(chunk.solidCellAt(Chunk::cell(x, y, z)));
@@ -206,14 +259,22 @@ void ChunkManager::projectLava(Chunk& chunk, ChunkCoord coord,
                                ? std::min(LavaFlow::Full, floor + fill)
                                : 0;
                 }
-                if (tile.liquid == LiquidType::Water) continue;
-                if (!fill && tile.liquid != LiquidType::Lava) continue;
-                tile.liquid = fill ? LiquidType::Lava : LiquidType::None;
+                const bool wasLava = tile.liquid == LiquidType::Lava;
+                if (!fill) {
+                    if (!wasLava) continue;
+                    tile.liquid = LiquidType::None;
+                    tile.liquidLevel = 0;
+                    tile.waterOrigin = WaterOrigin::Independent;
+                    changed = true;
+                    continue;
+                }
+                if (wasLava && tile.liquidLevel == uint8_t(fill)) continue;
+                tile.liquid = LiquidType::Lava;
                 tile.liquidLevel = uint8_t(fill);
-                tile.waterOrigin =
-                    fill ? WaterOrigin::Reservoir : WaterOrigin::Independent;
+                tile.waterOrigin = WaterOrigin::Reservoir;
+                changed = true;
             }
-        }
+    return changed;
 }
 
 void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
@@ -224,9 +285,48 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
     std::vector<BlockChange> solidified;
     std::unordered_set<ChunkCoord> rockSlabs;
     std::set<TilePos, TilePosLess> inundated;
+    // Lava only needs each solid cell's face openings and flat floor. Cache
+    // the geometry once per update: the ledger asks for the same crust cell
+    // from both `capacity` and `opening`, and Profile::make sampled 65
+    // volume buckets per request.
+    struct CachedCell {
+        std::optional<tile_geometry::CellGeometry> geometry;
+        std::array<std::optional<fluid::FaceOpening>, 6> faces;
+        std::optional<int> floor;
+        std::optional<int> capacity;
+        bool capacityCached = false;
+    };
+    std::unordered_map<TilePos, CachedCell> cells;
+    const auto load = [&](TilePos p, CachedCell& entry) {
+        const auto cell = solidCellAt(p);
+        if (cell && cell->cell.hasSolid())
+            entry.geometry = cell->cell.geometry();
+    };
+    const auto faceOf = [&](TilePos p, Face face) -> fluid::FaceOpening {
+        auto [it, inserted] = cells.try_emplace(p);
+        auto& entry = it->second;
+        if (inserted) load(p, entry);
+        auto& slot = entry.faces[size_t(uint8_t(face))];
+        if (!slot)
+            slot = entry.geometry ? fluid::faceOpening(*entry.geometry, face)
+                                  : fluid::openFace();
+        return *slot;
+    };
     LavaFlow::Access access{
         .canonical = [this](TilePos p) { return canonicalLava(p); },
-        .capacity = [this](TilePos p) { return lavaCapacity(p); },
+        .capacity = [this, &cells, &load](TilePos p) -> std::optional<int> {
+            p = canonicalLava(p);
+            auto [it, inserted] = cells.try_emplace(p);
+            auto& entry = it->second;
+            if (!entry.capacityCached) {
+                if (inserted) load(p, entry);
+                entry.capacity =
+                    lavaCapacity(p, entry.geometry ? &*entry.geometry : nullptr,
+                                 &entry.floor);
+                entry.capacityCached = true;
+            }
+            return entry.capacity;
+        },
         .water =
             [this](TilePos p) {
                 const auto* tile = tileAt(p.x, p.y, p.z);
@@ -240,19 +340,7 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                        (!body || !body->excluded.contains(LavaFlow::key(p)));
             },
         .opening =
-            [this](TilePos from, TilePos to) {
-                static const auto open = fluid::Profile::open();
-                const auto profile =
-                    [&](TilePos pos) -> std::optional<fluid::Profile> {
-                    const auto* tile = tileAt(pos.x, pos.y, pos.z);
-                    if (!tile || !tile->isSolid()) return std::nullopt;
-                    const auto cell = solidCellAt(pos);
-                    return cell ? std::optional(fluid::Profile::make(
-                                      cell->cell.geometry()))
-                                : std::nullopt;
-                };
-                const auto a = profile(from);
-                const auto b = profile(to);
+            [this, &faceOf](TilePos from, TilePos to) {
                 const auto dx =
                     wrap().enabled()
                         ? WorldWrap::delta(to.x, from.x, wrap().tiles)
@@ -265,9 +353,10 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                                   : dx < 0      ? Face::NegX
                                   : dz > 0      ? Face::PosZ
                                                 : Face::NegZ;
-                const auto& source = a ? *a : open;
-                const auto& target = b ? *b : open;
-                const auto sill = fluid::sharedOpening(source, target, face);
+                const auto source = faceOf(canonicalLava(from), face);
+                const auto target =
+                    faceOf(canonicalLava(to), fluid::oppositeFace(face));
+                const auto sill = fluid::sharedOpening(source, target);
                 if (!sill) return LavaFlow::Passage{};
                 if (from.y == to.y) {
                     const auto* tile = tileAt(to.x, to.y, to.z);
@@ -275,8 +364,7 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                         WaterSurface::cellHeight(*tile) <= *sill)
                         return LavaFlow::Passage{};
                 }
-                const float area =
-                    fluid::sharedOpeningArea(source, target, face);
+                const float area = fluid::sharedOpeningArea(source, target);
                 return LavaFlow::Passage{
                     int(std::ceil(*sill * LavaFlow::Full)),
                     int(std::lround(area * LavaFlow::Full))};
@@ -304,6 +392,7 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                 if (setCellPieces(p, before->revision, replacement, true) !=
                     CellPieceEdit::Applied)
                     return false;
+                cells.erase(canonicalLava(p));
                 const auto after = cellAt(p.x, p.y, p.z).value();
                 solidified.push_back({p, before->cell.base.tile, after.tile,
                                       false, before->cell.base.shape,
@@ -317,31 +406,44 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                 if (firstWet) inundated.insert(p);
             },
         .craterChanged = [this](uint64_t owner) { dirtyCrater(owner); }};
-    lava.advance(targetStep, WorkPerUpdate, access);
-    editor.publishStructureChanges(solidified);
+    size_t processed = 0;
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Lava ledger");
+        processed = lava.advance(targetStep, WorkPerUpdate, access);
+    }
+    ANYM_PROFILE_PLOT("Chunks/Lava events", int64_t(processed));
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Lava edits");
+        editor.publishStructureChanges(solidified);
+    }
     std::unordered_set<ChunkCoord> remesh;
-    for (size_t i = 0; i < ProjectionsPerUpdate && !lavaProjection.empty();
-         ++i) {
-        const auto coord = lavaProjection.front();
-        lavaProjection.pop_front();
-        queuedLavaProjection.erase(coord);
-        const auto column =
-            columnInputs.find((uint64_t{coord.x} << 32) | coord.z);
-        if (!withChunkLocked(coord, [&](Chunk& chunk) {
-                projectLava(chunk, coord,
-                            column == columnInputs.end()
-                                ? nullptr
-                                : column->second.data.get(),
-                            true);
-            }))
-            continue;
-        if (!rockSlabs.contains(coord)) remesh.insert(coord);
-        for (const auto d : LavaFlow::Neighbors) {
-            const auto x = wrap().wrapChunk(int64_t(coord.x) + d.x);
-            const auto y = int64_t(coord.y) + d.y;
-            const auto z = canonicalChunkZ(int64_t(coord.z) + d.z);
-            if (x >= 0 && y >= 0 && z >= 0)
-                remesh.insert({unsigned(x), unsigned(y), unsigned(z)});
+    {
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Lava projections");
+        for (size_t i = 0; i < ProjectionsPerUpdate && !lavaProjection.empty();
+             ++i) {
+            const auto coord = lavaProjection.front();
+            lavaProjection.pop_front();
+            queuedLavaProjection.erase(coord);
+            const auto column =
+                columnInputs.find((uint64_t{coord.x} << 32) | coord.z);
+            bool changed = false;
+            if (!withChunkLocked(coord, [&](Chunk& chunk) {
+                    changed = projectLava(chunk, coord,
+                                          column == columnInputs.end()
+                                              ? nullptr
+                                              : column->second.data.get(),
+                                          true);
+                }))
+                continue;
+            if (!changed) continue;
+            if (!rockSlabs.contains(coord)) remesh.insert(coord);
+            for (const auto d : LavaFlow::Neighbors) {
+                const auto x = wrap().wrapChunk(int64_t(coord.x) + d.x);
+                const auto y = int64_t(coord.y) + d.y;
+                const auto z = canonicalChunkZ(int64_t(coord.z) + d.z);
+                if (x >= 0 && y >= 0 && z >= 0)
+                    remesh.insert({unsigned(x), unsigned(y), unsigned(z)});
+            }
         }
     }
     for (const auto slab : remesh) markDirty(slab, true, true);
