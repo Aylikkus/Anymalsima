@@ -1,0 +1,934 @@
+# Handoff: square-atlas octahedral sphere worlds
+
+Status: **proposed; no implementation steps are done**.
+Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
+quincuncial projections against the current world implementation.
+
+This is a plan for a second world-generation mode. The existing wrapped
+rectangular world remains **Torus** and remains the default. The new mode is
+**SphereOctahedral**. Its main gameplay goal is that a character can travel
+from the North Pole to the South Pole, build a home on either pole, save, and
+continue without a wall, duplicate persistent tile, lighting discontinuity,
+or camera snap.
+
+## 1. Decisions and scope
+
+### Projection and storage
+
+- Use the **normalized square-domain octahedral projection**, not Peirce.
+  Peirce's four equatorial inverse-scale singularities are unsuitable for a
+  uniform gameplay grid.
+- Use one canonical square tile atlas. Do **not** add triangular chunks,
+  triangular region files, face IDs, or separate per-face save formats.
+- The North Pole is the atlas centre. The South Pole is the identification of
+  its four corners. The equator is the inner diamond; its four octahedral
+  vertices touch the outer-side midpoints.
+- A sphere world has `width == height` regions. With `R = width`, its atlas is
+  `N x N` tiles, where `N = R * WorldWrap::RegionSize` (128). Existing region
+  steps already make `N` a multiple of the 2048-tile terrain LOD root.
+- Chunks remain 16x16x16. `ChunkCoord`, `TilePos`, canonical region filenames,
+  region-file local indices, vertical slabs, edit keys, and stable placed/item
+  IDs remain canonical and need no face component.
+
+### Gameplay geometry: one space, not two incompatible spaces
+
+**Authoritative gameplay remains atlas-Cartesian.** One tile is one gameplay
+metre, +Y is local radial up, and detailed blocks retain their current shapes.
+Physics, collision, DDA raycasts, support checks, water capacity, local light
+propagation, and placed-item geometry all use this same space.
+
+An **unwrapped surface image** is the infinite square tiling obtained by
+rotating alternate atlas copies through 180 degrees. A player,
+ray, physics world, or render view works in one continuous unwrapped chart.
+Chunks crossing its view are drawn as identity- or 180-degree-rotated images
+of their canonical data. A seam crossing is a coordinate/frame rebase, not a
+physical teleport.
+
+This is an **orbifold covering chart**, not a globally one-to-one flat map.
+At each equatorial side midpoint, two canonical tiles meet with quad-mesh
+valence 2 and total atlas-Cartesian angle `pi`. Arbitrarily small unwrapped
+neighborhoods there contain two required images of those canonical tiles.
+Rendering, physics, lighting, and LOD must retain both signed images while
+sharing canonical data. Saving or editing still touches the canonical object
+once. This local projection artifact must remain explicit; hiding it by
+canonical-ID deduplication leaves chart quadrants empty.
+
+The normalized sphere embedding is shared by:
+
+- the creation/overview planet and its picker;
+- latitude, climate, day/night, spherical noise, and other global scalar
+  fields;
+- diagnostics that report a spherical position.
+
+**Do not deform detailed gameplay vertices onto the sphere in this project.**
+Do not put a nonlinear vertex warp on top of flat collision, and do not switch
+Jolt to radial gravity. Distant terrain uses the same unwrapped atlas chart as
+near terrain, so the detail/LOD boundary does not change geometric models.
+
+Seeing geometrically curved terrain while standing on the planet is a separate
+future rendering/physics project. If that becomes a requirement, stop and
+write a new design covering curved collision, picking, items, fluids, and LOD;
+a shader-only warp is not an acceptable implementation.
+
+### Compatibility
+
+- Existing saves without a shape field are Torus. Existing bounded-Z saves
+  retain their generator-version behavior.
+- Sphere worlds are new worlds. There is no cell-for-cell Torus-to-sphere save
+  conversion.
+- Record the exact projection convention in save data. A later equal-area or
+  otherwise changed projection is a different projection version, not a silent
+  change to old worlds.
+- Keep the Torus preview and Torus generation byte-for-byte behavior wherever
+  practical. Add regression tests before branching shared code.
+- Do not carry the Torus-specific Ice Grave polar-band layout into sphere
+  mode. Sphere worlds use ordinary latitude-driven polar climate and snow.
+  Any sphere-specific lore for the Ice Grave is a separate maintainer
+  decision; this plan does not edit `IDEA.md`.
+
+## 2. Exact mathematical convention
+
+Implement this once in a CPU-only library and use it everywhere. Do not
+reimplement slightly different formulas in preview, generation, and gameplay.
+
+### 2.1 Atlas coordinates and cells
+
+For a continuous atlas point `(x,z)`:
+
+```text
+u = 2*x/N - 1
+v = 2*z/N - 1
+```
+
+Thus `(u,v)` normally lies in `[-1,1]^2`. Tile `(tx,tz)` owns the half-open
+cell `[tx,tx+1) x [tz,tz+1)`. Sample its centre at `(tx+0.5,tz+0.5)`.
+Because `N` is even, both poles and all four equatorial side midpoints are
+grid vertices, never tile centres. Do not move them onto a tile centre in a
+later convention revision.
+
+The sphere uses its own Cartesian coordinates `(sx,sy,sz)` with **+Y north**.
+This is distinct from a voxel's `(x,y,z)`, where Y is height above the local
+surface.
+
+### 2.2 Atlas point to unit sphere direction
+
+Let:
+
+```text
+s = abs(u) + abs(v)
+h = 1 - s
+signNZ(a) = a < 0 ? -1 : +1
+```
+
+For the northern inner diamond (`h >= 0`):
+
+```text
+q = (u, h, v)
+```
+
+For a southern outer triangle (`h < 0`), evaluate both assignments from the
+original `u,v`:
+
+```text
+qx = (1 - abs(v)) * signNZ(u)
+qy = h
+qz = (1 - abs(u)) * signNZ(v)
+q  = (qx, qy, qz)
+```
+
+Return `normalize(q)`. Consequently:
+
+```text
+atlas centre (0.5N,0.5N)       -> (0,+1,0), North Pole
+atlas corners                  -> (0,-1,0), South Pole
+side midpoints                 -> equatorial octahedron vertices
+|u| + |v| = 1                  -> equator
+```
+
+For an optional nominal embedding radius, use
+`radius = N / sqrt(4*pi)`, which makes total nominal sphere area equal `N^2`.
+At voxel height `y`, the nominal radial offset is `y - SEA_LEVEL_Y`. This
+radius is for preview/global calculations only; it does not change gameplay
+collision sizes.
+
+### 2.3 Unit direction to atlas point
+
+For unit direction `n = (nx,ny,nz)`:
+
+```text
+L = abs(nx) + abs(ny) + abs(nz)
+u = nx / L
+v = nz / L
+```
+
+If `ny < 0`, fold using the original `u,v`:
+
+```text
+u' = (1 - abs(v)) * signNZ(u)
+v' = (1 - abs(u)) * signNZ(v)
+```
+
+Otherwise `(u',v') = (u,v)`. Return:
+
+```text
+x = (u' + 1) * N/2
+z = (v' + 1) * N/2
+```
+
+The South Pole has four valid representations. The direction-to-atlas fold
+chooses `(N,N)` deterministically; topology helpers must understand the other
+three as equivalent positions, not as four copies of one tile.
+
+### 2.4 Integer tile/chunk/region canonicalization
+
+This is the authoritative discrete seam rule. It is exact integer arithmetic,
+not projection-and-round-back.
+
+For a signed integer tile coordinate `(x,z)`:
+
+```text
+ix = floorDiv(x, N)
+iz = floorDiv(z, N)
+rx = x - ix*N                 // in [0,N)
+rz = z - iz*N                 // in [0,N)
+turn = floorMod(ix + iz, 2) == 0 ? Identity : Rotate180
+```
+
+For `Identity`, canonical tile is `(rx,rz)`.
+For `Rotate180`, canonical tile is `(N-1-rx,N-1-rz)`.
+
+Apply the same rule in units of chunks or regions. This is valid because `N`
+is divisible by both. There is no chunk straddling an atlas boundary in
+storage.
+
+For a continuous point, first return `(x,z,Identity)` unchanged when it is
+already in the **closed** canonical square `[0,N]^2`. Otherwise use the same
+`ix,iz` and local remainders. In a `Rotate180` tile of the infinite tiling:
+
+```text
+canonicalX = N - rx
+canonicalZ = N - rz
+turn vector (dx,dz) = (-dx,-dz)
+```
+
+The initial closed-square rule makes continuous canonicalization idempotent,
+including at upper-boundary aliases. It also gives exact boundary points a
+deterministic identity frame; transit code still preserves the unwrapped
+direction rather than deriving its direction from that frame.
+
+A continuous canonical result may therefore lie on the closed upper boundary
+`N`. That is a valid boundary alias. **Continuous transforms are for positions,
+not cell ownership.** DDA and tile queries first identify the unwrapped cell,
+then apply the integer rule in section 2.4. Flooring the transformed position
+is side-incorrect at rotated integer grid lines. For example, the origin of
+unwrapped tile `N+1` maps to continuous `N-1`, while that unwrapped cell's
+integer rule selects canonical tile `N-2`.
+
+Do not independently wrap `N` to zero: on opposite outer edges that would
+select a different spherical point. The closed-boundary equivalences are:
+
+```text
+(N,z) ~ (N,N-z)       (0,z) ~ (0,N-z)
+(x,N) ~ (N-x,N)       (x,0) ~ (N-x,0)
+all four corners      ~ South Pole
+```
+
+At a side midpoint, an alias can have the same canonical coordinates with the
+opposite turn. This is why the continuous point alone is not a frame.
+
+Use distinct `CanonicalSurfacePoint` and `UnwrappedSurfacePoint` value types;
+do not pass a canonical continuous point back through the unwrapped-point
+canonicalizer by accident. The closed-square early return is a second line of
+defence, not a substitute for those types.
+
+`Rotate180` is its own inverse. Composition of these image transforms still
+produces only `Identity` or `Rotate180`; no 90-degree turn or reflection is
+needed for this convention.
+
+### 2.5 Local images and transforms
+
+Put `WorldShape` in the existing `world/enums.hpp`, so settings and save
+metadata do not include the topology implementation. Use small value types
+along these lines (names may be adjusted to local style):
+
+```cpp
+enum class WorldShape : uint8_t { Torus, SphereOctahedral };
+enum class SurfaceTurn : uint8_t { Identity, Rotate180 };
+
+struct TileImage {
+    TilePos canonical;       // y is unchanged
+    TilePos unwrapped;       // signed tile coordinate in the caller's chart
+    SurfaceTurn turn;        // unwrapped -> canonical
+};
+
+struct ChunkImage {
+    ChunkCoord canonical;
+    TilePos unwrapped;       // signed chunk coordinate in the caller's chart
+    SurfaceTurn turn;
+};
+
+struct SurfaceTransform {
+    // Integer translation and turn, with point and vector transforms,
+    // inverse, and composition. Y is never rotated.
+};
+```
+
+A canonical chunk's local mesh stays unchanged. For a 16-tile chunk, its image
+transform is either:
+
+```text
+Identity:  (lx,y,lz) -> unwrappedOrigin + (lx,y,lz)
+Rotate180: (lx,y,lz) -> unwrappedOrigin + (16-lx,y,16-lz)
+```
+
+Transform all eight AABB corners for render/physics bounds. Never rotate only
+an origin and reuse the canonical min/max.
+
+Object anchors use the **continuous origin transform**, not integer cell
+canonicalization. A rotated snapped or free anchor maps as `N-rx` and gains
+two quarter turns; its covered cells separately use `N-1-rx`. An anchor may
+legitimately retain closed upper alias `N`. Never modulo-wrap that anchor to
+zero. This distinction is required for asymmetric footprints, half-step poses,
+and tree anchors.
+
+### 2.6 Exact vertices, diagonals, and player transit
+
+- Four central tiles meet at the North Pole grid vertex. Ordinary continuous
+  movement through the centre needs no edge transform.
+- Four distinct corner tiles meet at the South Pole in a local unwrapped
+  neighbourhood. They are not four aliases of one tile.
+- Each equatorial side midpoint has **quad-mesh valence 2** and total
+  atlas-Cartesian angle `pi`. Its two adjacent canonical tiles each reach the
+  other through two different faces. Adjacency is therefore a face-labelled
+  multigraph there, not a set of unique canonical neighbor IDs. North and
+  South have ordinary valence 4.
+- Face neighbors are the primary rule. Construct a diagonal by composing two
+  face steps in the caller's unwrapped chart, then canonicalize once.
+  Deduplicate local coverage by full signed image, never solely by canonical
+  ID. Canonical-ID deduplication is for storage and mutations only.
+  For example, with `A=(N-1,N/2)` and `B=(N-1,N/2-1)`, both `down(A)` and
+  `right(A)` select canonical `B`, through different oriented faces.
+- A minimal circuit around a side midpoint returns to the same canonical pose
+  with `Rotate180` holonomy. Returning to the original signed unwrapped image
+  and `Identity` requires the doubled/full unwrapped circuit. Test both.
+- Preserve unwrapped position and direction while crossing an exact vertex.
+  The entered unwrapped tile selects the outgoing sector. Do not choose an
+  outgoing sector from a canonical corner alone.
+- Atlas +Z is not globally south, and a straight unwrapped line is not
+  necessarily a spherical geodesic. Compass/navigation output uses the shared
+  sphere direction. The basic North-to-South acceptance route goes from atlas
+  centre toward a corner; a centre-to-side-midpoint route is a separate
+  singularity test, not the definition of southward travel.
+- Grid-vertex DDA ties use the existing deterministic axis order. Pole tests
+  must include off-axis paths as well as exact-centre paths.
+
+## 3. Architecture to introduce
+
+Add `world/topology/` and register it in the game CMake target. Update
+`src/game/AGENTS.md` when the directory exists.
+
+### `sphere_octahedral.{hpp,cpp}`
+
+CPU-only, independent of World, renderer, assets, and jobs:
+
+- atlas/direction forward and inverse functions;
+- nominal radius/height helpers;
+- projection version constant;
+- optional analytic/finite-difference Jacobian diagnostics for tests and
+  future global vector fields.
+
+### `surface_topology.{hpp,cpp}`
+
+A value object constructed from `WorldShape`, `projectionVersion`, width,
+height, and generator version. It owns or delegates to the existing Torus
+`WorldWrap` behavior. The saved projection version selects the spherical
+projection strategy; generator version is not a substitute for it.
+
+Required operations:
+
+- shape, tile/chunk/region dimensions, and square-sphere validation;
+- canonical point/tile/chunk/region with turn;
+- identity and 180-degree transform composition/inversion;
+- signed unwrapped neighbor steps for tile/chunk/region;
+- chunk/region image transforms for rendering and physics;
+- nearby-image enumeration around a signed unwrapped focus;
+- local-frame conversion for points, directions, yaw, and item quarter turns;
+- spherical direction at a canonical or unwrapped point;
+- chart distance explicitly separate from spherical/geodesic distance.
+
+Do not give callers a single `nearestImage()` answer for every case. Ties
+occur along every outer edge, at South-corner aliases, and especially at side
+midpoints. Provide both a deterministic nearest helper with a total ordering
+over **all seam ties** for ordinary consumers and an enumeration API for local
+coverage, physics readiness, lighting halos, and other correctness-critical
+neighborhoods.
+
+Keep `WorldWrap` while migration is in progress. `World::topology()` becomes
+the new authority; `World::wrap()` remains as a compatibility shim for Torus
+and unmigrated fixtures. `ChunkManager` exposes the same topology value.
+
+### `surface_field.{hpp,cpp}`
+
+One generation-field entry point:
+
+- Torus: call the existing periodic `SoilGenerator::field`, periodic noise,
+  and hash paths unchanged.
+- Sphere: evaluate continuous scalar fields from the shared unit sphere
+  direction and a seeded 3D noise implementation in `src/engine/generation/`.
+- Independent per-cell random values may hash the canonical tile/region ID;
+  continuous fields must not hash one side of a seam independently.
+
+For a field whose old scale is `scale` tiles, a starting sphere-noise frequency
+is `N / (2*pi*scale)`. Tune appearance only after seam correctness; do not
+change Torus tuning.
+
+The noise is smooth on the sphere, but this projection generally makes it only
+**C0, not C1**, in atlas coordinates across the inner equator
+`|u|+|v|=1` and other octant boundaries. Accept those derivative creases in
+this version; do not claim a seamless derivative or silently blend terrain
+heights across a region-wide band. Tangent/weather conversion uses the
+piecewise projection Jacobian and the caller's unwrapped sector at a boundary.
+
+### Local frame and residency rules
+
+- Runtime camera/player/ray coordinates are signed unwrapped coordinates.
+  Canonicalize for storage and canonical lookup; do not modulo-wrap the player
+  independently on X and Z.
+- Rebase with the topology transform and apply the same transform to position,
+  horizontal velocity, camera yaw, rays, drops, and item frames. A 180-degree
+  image turn adds `pi` to chart-relative yaw and two quarter turns to snapped
+  item yaw.
+- Avoid repeated boundary rebase jitter by retaining unwrapped coordinates
+  between deliberate rebases. Rebase on region migration or when precision
+  requires it, with a deterministic boundary convention and hysteresis.
+- Canonical chunk data and GPU/light-volume resources are shared by all visible
+  images. Mesh and near-light jobs run only in the canonical chunk frame.
+  Residency keys for drawing/collision/LOD include canonical ID, signed
+  unwrapped image, and turn; persistence keys include only the canonical ID.
+- A duplicate means the same canonical ID inserted twice at the **same signed
+  image/pose**. The same ID at distinct required side-midpoint images is not a
+  duplicate. Interaction hits retain `(object ID, image ID)` until the nearest
+  hit is chosen; storage/mutation then uses the object ID once.
+
+## 4. Implementation steps
+
+Each step must build and run its focused tests before the next. Keep sphere
+creation hidden behind test fixtures until the final enablement step. Do not
+make a partially supported sphere mode selectable in normal play.
+
+### Step 1: baseline and projection/topology kernel
+
+**Files**
+
+- Add `world/topology/sphere_octahedral.*`, `surface_topology.*`; register
+  them in the game target and the headless `world_logic_cpu` test library.
+- Add `tests/unit/game/world/sphere_projection_tests.cpp` and
+  `sphere_topology_tests.cpp`; register each CTest case with the driver.
+- Run existing `world_wrap`, preview, persistence, and grounded-probe tests as
+  the Torus baseline. Record a small deterministic Torus region-array hash and
+  representative generated-chunk hashes before shared code is touched.
+
+**Work**
+
+1. Implement the formulas and integer parity canonicalization above.
+2. Implement transform inverse/composition and chunk image transforms.
+3. Keep Torus delegation behavior identical, including legacy bounded Z.
+4. Document closed upper-bound continuous aliases in the API comments.
+
+**Tests**
+
+- Direction round trips at deterministic random points and at centre, every
+  corner, every side midpoint, every octant edge, and values immediately to
+  either side.
+- Integer canonicalization over `[-2N,2N)^2`: exactly 16 preimages per
+  canonical tile, correct turn, and canonicalizing again is identity.
+- In test atlases with `N >= 16`, face-neighbor IDs are unique away from
+  exceptional tiles. At each side midpoint, assert the exact pair of adjacent
+  canonical tiles and the expected repeated neighbor through two faces.
+  Composing a face step with its opposite returns the original tile and frame.
+- A minimal side-midpoint circuit has `Rotate180` holonomy; the doubled
+  unwrapped circuit restores the signed image and `Identity`. Corner circuits
+  and all four South sectors are correct.
+- The two side-midpoint canonical tiles produce all four image quadrants in an
+  arbitrarily small local query. No quadrant is lost by image deduplication.
+- Continuous point/vector transforms agree with integer tile transforms,
+  including negative coordinates and exact grid lines. Continuous
+  canonicalization is idempotent at every closed upper-boundary alias. DDA
+  cell ownership always uses the unwrapped cell's integer rule, never
+  `floor(transformedPoint)`.
+- A North-to-South off-axis route and exact-vertex routes have no duplicate
+  signed image or missing visited tile. Required canonical-ID repetitions at
+  side midpoints are checked explicitly.
+
+### Step 2: versioned world shape and creation model
+
+**Files**
+
+- `world/world.hpp`, `world/save/world_meta.*`, save catalogue and codec tests.
+- `game/states/create_world_state.*` and its size-slider widgets. Keep one
+  settings model rather than adding a second sphere-only copy.
+
+**Work**
+
+1. Add `shape` and `projectionVersion` to `WorldGenSettings`, `World`, and
+   `WorldMeta`. Defaults are Torus and projection 0; this sphere convention is
+   projection 1.
+2. For sphere, force height from width and reject non-square or invalid saved
+   dimensions. Keep the existing region lattice.
+3. Advance the world container format to 5 with backward-compatible reading
+   of format 4. Change `supportsWorldLoad()` from exact equality to an explicit
+   supported set/range: accept 4 and 5, reject 3 and future versions. Format-4
+   saves are Torus; reject a hand-edited non-Torus shape in that format. Older
+   builds, which only accept format 4, must not be
+   allowed to reinterpret a format-5 sphere as Torus.
+4. Add generator version `SphereOctahedralVersion` after the current version.
+   Branch generation on shape; Torus output must remain unchanged.
+5. Store the shape in `World` before any generation pass. Do not infer sphere
+   topology merely from a new generator number. `save_catalog::create` copies
+   shape/projection from the world settings. `readWorldMap` installs them into
+   `World` **before** `GeneratedHydrology::build` or any terrain query.
+6. Make `world.json` the sole shape authority for existing `GENS` v1 payloads.
+   After decoding, overwrite `genSettings.shape` and projection from metadata
+   and validate dimensions. Do not let an absent `GENS` shape silently revert
+   the world to Torus.
+7. Save camera yaw in the canonical chart frame. On save, transform the
+   unwrapped runtime pose and yaw together. On load, restore that same frame.
+
+**Tests**
+
+- Missing shape reads as Torus; unknown JSON keys still round-trip.
+- Format-4 Torus loads; a format-4 sphere declaration is rejected; format-5
+  sphere round-trips; malformed shape, projection, dimensions, and camera
+  values are rejected.
+- New Torus generation matches the recorded pre-change fixture. Existing
+  generator-version feature gates retain their old behavior.
+
+### Step 3: topology-aware generation and climate
+
+**Files**
+
+- `world/generation/world_generator.cpp`, `terrain_sampler.*`,
+  `surface_sampler.*`, `soil_generator.hpp`, feature/landmark neighborhood
+  code, `world/climate/world_climate.hpp`, `world/sky/day_night.hpp`.
+- Add `world/topology/surface_field.*` and a seeded 3D noise primitive under
+  `src/engine/generation/`.
+
+**Work**
+
+1. Replace generation's direct modulo neighbor/index operations with signed
+   unwrapped region coordinates plus canonical lookup. A 5x5
+   `TerrainNeighborhood` stores the turn of each captured region.
+2. Keep scalar regional data scalar. Rotate vector data such as river flow or
+   wind when expressing it in the neighborhood's frame.
+3. Route continuous terrain, soil, vegetation, and feature fields through
+   `SurfaceField`. Preserve the existing Torus functions exactly.
+4. Compute sphere latitude from `direction.y` at region/tile centres, not from
+   region row. Seasonal sign and amplitude use spherical latitude.
+5. Add the shared CPU daylight helper `dot(sunDirection, surfaceDirection)`.
+   Keep overhead sky exposure separate from rendering's sun direction. Shader
+   presentation belongs to Steps 6 and 9, not this CPU generation step.
+6. Disable Torus Ice Grave band selection for sphere. Keep normal cold polar
+   regions, snow, sea ice, and buildable terrain at both poles.
+7. Make global BFS/DFS, distance-to-water, feature footprints, and landmark
+   queries work across oriented boundaries without clamping or losing a
+   face-labelled path. Use finite `(canonical ID,SurfaceTurn)` path states,
+   with a separate canonical ownership set for scalar generation. Full signed
+   image keys are reserved for bounded local neighborhoods; global searches
+   must not enumerate the infinite unwrapped tiling.
+8. Define oriented generated river paths now, before preview/chunk/LOD use.
+   Store anchor-relative signed points or per-segment frames, version `RIVR`,
+   and include shape/projection in `river_profiles.dat` cache validity. Old
+   Torus payloads continue to load.
+9. Make deterministic flora/tree candidates, anchor poses, directional
+   skeletons, and structure slab coverage topology-aware now. Canonical chunk
+   generation must never depend on which image requested it. Runtime item and
+   falling-tree physics remain in Step 8.
+
+**Tests**
+
+- Continuous fields agree when sampled from either side of every outer edge,
+  corner, and inner-equator diamond segment. Tests assert C0 continuity and
+  document the accepted derivative crease rather than requiring C1.
+- Polar climate is cold around all four central and all four corner regions;
+  equatorial seasonal amplitude approaches zero.
+- Rivers retain their frame across seams and agree between map, preview,
+  chunk, and LOD sampling. Cached profiles invalidate on shape/projection
+  changes.
+- Tree/flora anchors and generated slab contents agree from either image,
+  including asymmetric skeletons and footprints.
+- Global searches terminate with `(canonical ID,turn)` states, retain required
+  two-frame paths, and never expand an infinite signed-image sequence.
+- Same seed gives the same map under different worker counts/cancellation
+  retry order. No generation job reads live mutable World state.
+- Existing `wrap_terrain_seam`, climate, weather, and Ice Grave Torus tests
+  remain unchanged and pass.
+
+### Step 4: spherical creation/overview preview
+
+**Files**
+
+- Add `world/preview/preview_sphere.*`; reuse the shared projection library.
+- `ui/widgets/world_preview_planet.cpp`, `render/renderer.cpp`, atlas capture
+  and landing navigation.
+- Add `shaders/atlas_sphere/` if the Torus-specific `atlas_planet` relief and
+  clearance logic cannot be shared cleanly.
+- `tests/unit/game/world/preview_sphere_tests.cpp`.
+
+**Work**
+
+1. Build a sphere mesh from eight projected octant regions with identical
+   shared-edge samples. Split grid quads on every octant boundary; do not
+   interpolate one large quad across a fold.
+2. Use normalized sphere directions for smooth geometric normals. Terrain
+   relief is a preview-only radial offset.
+3. Pick triangles in 3D. Convert the hit direction back through the shared
+   inverse projection; do not barycentrically interpolate incompatible folded
+   UVs across a seam.
+4. Preserve the existing Torus preview path, orbit behavior, atlas textures,
+   landing pins, and flat-map navigation.
+5. Add a hidden debug sphere preview first. Do not expose the mode in the
+   normal creation menu yet.
+
+**Tests**
+
+- Every numbered region in a small atlas can be picked, including regions at
+  every outer edge/corner and around the North Pole.
+- Shared-edge vertices have identical positions within tolerance; no T-junction
+  or second pole copy produces a visible/pickable hole.
+- Flat-map and spherical landing selection name the same canonical tile.
+- Existing `preview_planet_tests.cpp` passes unchanged.
+
+### Step 5: chunk lookup, meshing, editing, raycast, and near light
+
+**Files**
+
+- `world/chunk/chunk_manager.*`, `chunk_mesher.*`, `location_manager.*`,
+  `camera_work_queue.hpp`.
+- `world/editing/*`, `world/voxels/tile_raycast.hpp`.
+- `world/lighting/sunlight_propagator.*`, `block_light_propagator.*`,
+  `light_sources.*`, `light_volume_manager.*`,
+  `world/sky/sky_height_map.*`.
+- Read-only generated-hydrology/reservoir projection used by chunk jobs.
+- Read-only `world/weather/snow_cover.*`, `surface_ice.*`, and polar-snow
+  selection/projection used by meshing.
+- Integration tests derived from `world_wrap_tests.cpp`.
+
+**Work**
+
+1. Move tile/chunk/region canonicalization behind `SurfaceTopology`. Keep
+   canonical `ChunkHandle` and region-store identity.
+2. Enumerate signed unwrapped region/chunk rings around the focus. Load each
+   canonical region once; multiple visible images share it.
+3. Build mesh and near-light results **only in the canonical chunk frame**,
+   using fixed face-labelled oriented canonical neighbors. Key jobs/results
+   only by canonical identity/revision, never by a requesting image.
+   Signed image transforms belong to drawing and collision residency.
+4. Build canonical halo windows as oriented chunk images, not independent X/Z
+   wraps. Include `LightVolumeManager`'s independent 27-chunk halo in this
+   migration. Enumerate emitter contributions as `(source ID,image ID,turn)`:
+   one canonical emitter can reach a side-midpoint target through two oriented
+   faces, while the resulting canonical light job still runs only once.
+   Keep worker inputs immutable and preserve revision rules.
+5. Add an oriented `SolidCellSnapshot`/halo adapter. A 180-degree neighbor
+   image rotates `TileShape`, compound pieces, environmental geometry, shape
+   opacity, fluid face openings, and returned normals. Rotate explicit cell
+   geometry or use a verified shape-rotation table; preserve provenance IDs.
+6. Run DDA in the caller's continuous unwrapped chart. Determine each cell
+   with the integer unwrapped rule, then transform ray origin and direction
+   into that canonical cell before shape/piece intersection. Transform the
+   hit normal back. Return canonical tile/placement data and unwrapped hit
+   position/normal as separate fields.
+7. Move read-only generated-hydrology, reservoir, snow, and ice projection
+   used by chunk jobs onto the same canonical/oriented queries. Replace
+   per-axis snow/ice selection with bounded multi-image selection. Runtime
+   flow and deposition remain Step 9.
+8. Route edits through canonical tile IDs while remeshing/relighting every
+   affected local image boundary. Full-cell overlay lookups remain canonical.
+9. Replace work-queue flat-period distance with nearest topology-image
+   distance and a deterministic total ordering over all seam ties.
+
+**Tests**
+
+For every outer edge, side midpoint, and South corner:
+
+- tile lookup from both sides selects the expected canonical cell;
+- meshed shared faces match with no duplicate signed-image face or crack;
+- a ray crosses, reports the canonical hit, and places on the correct adjacent
+  cell with the correct unwrapped normal;
+- asymmetric ramps, wedges, compound pieces, snow/ice, and partial-cell water
+  rotate geometry, opacity, openings, and local ray hits correctly;
+- direct and indirect sunlight and artificial light cross with the same
+  attenuation as an interior path. A side-midpoint emitter contributes through
+  every required `(source ID,image ID,turn)` while its canonical job runs once;
+- edits remesh both sides once per affected canonical chunk and survive codec
+  round trip;
+- two image requests share one canonical mesh/light job and result;
+- stale worker results cannot publish into a newer frame/revision.
+
+### Step 6: oriented rendering, streaming, and terrain LOD
+
+**Files**
+
+- `game/states/gameplay_state.cpp`, `engine/render/renderer_api.hpp`,
+  world renderers, `world/lod/*`, `world/structures/structure_voxels.*`.
+- `shaders/block/`, `shaders/terrain_lod/`, `shaders/sky_colors.sh`, and shared
+  world-surface code as needed.
+
+**Work**
+
+1. Replace `relativeTransform` for world geometry with a topology image
+   transform. Translate/rotate around local Y only. Transform mesh bounds and
+   use the existing eye-relative double-to-float boundary.
+2. Keep light-volume sampling in canonical chunk-local coordinates. Supply
+   canonical atlas position **and canonical material normal/tangent** for
+   triplanar/noise/world-phase effects. Compute triplanar weights, TBN, and the
+   normal-mapped result in that canonical frame, then rotate the resulting
+   normal back into the unwrapped shading frame. Eye-relative rotated
+   positions must not rotate the texture field differently across a seam.
+3. Give every required block/LOD/foliage/shadow draw the same image frame.
+   Derive local daylight from the canonical sphere direction. For normal-map
+   shading, transform the spherical sun vector into the atlas tangent frame
+   through the projection Jacobian at the vertex or patch, using the caller's
+   unwrapped sector at a singular vertex; do not reuse one
+   global +Y sun direction or one global daylight strength. Preserve bgfx
+   property lifetimes, shadow-view order, and scheduled resource deletion.
+4. Make LOD selection operate on signed unwrapped root patches. Canonicalize
+   patches for build/cache identity, retain image transform for drawing, and
+   apply 2:1 balance and skirts across seams. Sphere has no bounded-edge wall.
+5. Use `N >= 2*viewDistance + 2*rootSize` to bound the number of atlas copies
+   considered by distant selection, and clamp the effective sphere view/far
+   plane to satisfy it. This does **not** eliminate required canonical-ID
+   repetition at side midpoints, even within one chunk. Default-sized worlds
+   need no clamp; small worlds may lose High's full 8192-tile range.
+6. Rebase camera-centred sky, glow, cover, weather, and occlusion windows by
+   frame. On a turn change, rebuild through a double-buffered path rather than
+   pretending a 180-degree rotation is a translation.
+7. Move far-light, glow, and shadow-caster image selection here. Enumerate
+   every required `(source ID,image ID,turn)` for local coverage rather than
+   keeping one nearest image, while retaining canonical light/shadow budgets.
+8. Stream canonical regions with the existing bounded unload/save budgets.
+   Do not duplicate worker generation or region writes for another image.
+
+**Tests**
+
+- LOD selection covers the focus without a duplicate signed patch image,
+  world wall, T-junction, or >2:1 image neighbors across every seam. Required
+  side-midpoint images share canonical mesh/cache entries but are all drawn.
+- Detail joins, structure proxies, snow/ice, and far-light casters use the same
+  image transform as chunks. Every required far-light/glow image is present,
+  with no same-image duplicate or unbudgeted shadow allocation.
+- Canonical material normals/TBNs and normal-mapped results agree across a
+  rotated seam, including asymmetric normal maps and singular-sector sunlight.
+- Large-coordinate and million-tile Torus tests still pass. Sphere eye-relative
+  rendering remains finite after repeated seam rebases.
+- CPU mesh/light/cover data is identical whichever image requests it.
+
+### Step 7: player camera, physics, and seamless pole travel
+
+**Files**
+
+- `world/grounded_probe.*`, `world/physics/voxel_collision.*`,
+  `game/physics/*` only where a pose/rebase hook is needed,
+  `game/states/gameplay_state.cpp`.
+
+**Work**
+
+1. Keep the character upright in its unwrapped chart and gravity at local -Y.
+2. Build static terrain bodies at their oriented image poses. Key collision
+   residency by signed image and canonical revision. Placed-item stores and
+   bodies join in Step 8; do not leave a half-migrated item path enabled here.
+3. On deliberate rebase, transform character pose, camera position/yaw,
+   horizontal velocity, active ray, and nearby dynamic bodies together. Pitch
+   and vertical velocity are unchanged.
+4. Preserve the current readiness checks before movement and add all oriented
+   images touched by the character box. At a corner, wait for the whole
+   neighborhood rather than allowing a one-frame unsupported fall.
+5. Keep global +Y as the chart's camera up. A turn changes chart-relative yaw,
+  not the visible world direction.
+
+**Tests**
+
+- Repeat the existing grounded X/Z seam tests for every sphere edge and corner.
+- Walk continuously from north to south in a small flat fixture, including
+  exact and off-axis pole crossings. Feet stay supported, height is stable,
+  and reversing the path restores the original canonical tile and yaw.
+- Sprint across a corner and side midpoint while new chunks stream; no
+  unsupported frame, same-image body duplication, missing required image,
+  fall, or visible camera snap occurs.
+- Save/reload during and immediately after a crossing restores the same place
+  and view.
+
+### Step 8: placed items, drops, trees, and flora
+
+**Files**
+
+- `world/placeables/*`, `world/trees/*`, `world/flora/*`,
+  `world/physics/falling_payload.*`, related save codecs.
+
+**Work**
+
+1. Store an item's canonical anchor pose in its anchor chart. Transform the
+   anchor with the continuous origin rule, add two quarter turns on Rotate180,
+   and canonicalize covered cells with the integer rule. Evaluate footprints
+   in a continuous unwrapped frame. One object crossing a seam has one save ID.
+2. Replace single canonical-world AABB assumptions with oriented local bounds
+   plus canonical bucket coverage. Drawing, picking, collision, support, and
+   composite queries resolve the same anchor image.
+3. Canonicalize every authored full cell. Deduplicate persistent records by
+   placed ID, but presentation/collision residency by `(placed ID,image ID)`.
+   Never duplicate the saved object or its drops.
+4. Preserve snapped quarter-turn semantics. Free-placement surface frames use
+   the unwrapped hit normal and local chart up.
+5. Run loose-drop and falling-payload physics in the active unwrapped chart;
+   transform pose and linear/angular motion on rebase and canonicalize on
+   settlement/save.
+6. Run runtime tree growth/cuts against the topology-aware generated sources
+   from Step 3. Large sources expose topology-aware slab coverage, not a
+   single atlas AABB spanning a seam.
+7. Keep support graphs, action targets, ownership, revisions, and save IDs
+   canonical and unchanged.
+
+**Tests**
+
+- Place, pick, rotate, construct, support, remove, and reload multi-tile items
+  over every seam and both poles. No same-image collider/model duplication,
+  duplicate canonical full cell, or second salvage is produced. Required
+  side-midpoint images retain distinct `(item ID,image ID)` presentation and
+  collision entries.
+- Cover snapped anchors, half-step poses, free poses, asymmetric footprints,
+  and tree anchors at exact outer boundaries, including upper alias `N`.
+- Trees and large flora rooted beside a seam have identical generated wood and
+  instances from either side and after save/reload.
+- Falling trees/drops cross without a velocity flip, same-image duplicate
+  body, or second settlement. Existing item and tree suites retain Torus
+  behavior.
+
+### Step 9: hydrology, weather, sky, and world-scope simulations
+
+**Files**
+
+- `world/hydrology/*`, `world/weather/*`, `world/climate/*`, `world/sky/*`,
+  far-light and thermal-source registries, `world_map_codec.*` as required.
+
+**Work**
+
+1. Key water, snow, ice, thermal, room-air, and light-source state by canonical
+   tile/column IDs. All six-neighbor flow and room flood fills use topology.
+2. Preserve logical cell volumes and global Y water levels. Flow directions and
+   measured openings are transformed into the target chart before use. Reuse
+   the framed rivers and read-only projection from Steps 3 and 5.
+3. Move sphere weather scalar fields to spherical direction sampling. Advect
+   storm centres in a spherical/tangent model or another explicitly seamless
+   model; do not reuse independent X/Z plane-wave wrapping.
+4. Convert wind and emitter directions into the current unwrapped chart through
+   the piecewise projection Jacobian. At an octant boundary, use the caller's
+   unwrapped sector; do not average incompatible tangent frames. Precipitation
+   still traces local chart -Y. Connect the CPU daylight helper to sky/weather
+   presentation here and in Step 6.
+5. Keep far-light, sky-occlusion, thermal, and glow indices canonical. Reuse
+   Step 6's multi-image selection for far-light/glow rendering and apply the
+   same rule to thermal and local gameplay queries.
+
+**Tests**
+
+- Rivers and local/reservoir flow cross seams without teleporting, losing
+  volume, reversing a direction, or duplicating a body. Save/reload preserves
+  the ledger and polyline frames.
+- Weather, cloud cover, precipitation, wind, temperature, and polar snow are
+  continuous from both sides and at both poles.
+- Room air and heat propagate through a seam-built wall correctly; far lights
+  and their shadows use the same nearby image as geometry.
+
+### Step 10: enable creation and complete acceptance
+
+**Work**
+
+1. Add the world-shape selector. Torus is default. Sphere couples the size
+   sliders to a square and labels the projection clearly.
+2. Remove the hidden-development gate only after all previous tests pass.
+3. Update `src/game/AGENTS.md` for `world/topology/`, this handoff's Progress
+   section, and any affected modding/documentation conventions. Do not change
+   `IDEA.md` without maintainer approval.
+4. Record measured Torus/sphere generation time, chunk/mesh/light throughput,
+   LOD upload volume, draw count, and frame time at the same size and quality.
+   Profile seam-heavy travel with Tracy; do not optimize projection math before
+   measuring.
+
+**Required manual/device checks**
+
+- Create Torus and Sphere worlds with the same seed and verify their respective
+  previews and landing selection. Torus appearance must not regress.
+- Walk north-to-south and back at ordinary and high speed. Cross every edge,
+  side midpoint, and corner; check camera, terrain, textures, light, LOD, and
+  weather continuity.
+- Build and inhabit a multi-tile structure on each pole. Place walls, ceilings,
+  furniture, lamps, trees/plants, and water; mine and rebuild across boundaries.
+- Travel at least three regions away and back, autosave, exit, continue, and
+  verify all edits, item support, actions, fluids, weather deposits, camera,
+  and no `.tmp`/`.corrupt` leftovers.
+- Repeat while cancelling generation, streaming, and during application exit.
+
+## 5. Cross-cutting invariants
+
+These are review requirements, not optional cleanup:
+
+- **Canonical identity:** a tile/chunk/region/object has exactly one save ID.
+  Distinct required signed images share that ID and are not second persistent
+  objects. Only the same ID at the same signed image/pose is a duplicate.
+- **One gameplay geometry:** physics, picking, support, lighting, near meshes,
+  and LOD all use the same unwrapped chart and image transforms.
+- **No independent axis wrap:** sphere canonicalization always uses the joint
+  `(ix+iz)` parity. Independent X and Z modulo produces corner errors.
+- **No hidden clamp:** outside coordinates are canonicalized, never treated as
+  an empty world edge.
+- **Frame-explicit APIs:** names/types distinguish canonical, unwrapped local,
+  and spherical vectors. A bare `Vec3` at a subsystem boundary needs a comment
+  stating its frame.
+- **Determinism:** generation depends on canonical identity, seed, and explicit
+  frame, never worker order, pointer address, or whichever image requested it.
+- **Bounded jobs:** preserve immutable snapshots, revision rejection,
+  cancellation, and bounded dispatch/publication. A turn change must not cause
+  a whole-world rebuild.
+- **Compatibility:** Torus and map-less fixture behavior is not rewritten to
+  look more elegant; sphere behavior branches through the new abstraction.
+
+## 6. Build and validation commands
+
+Use bounded parallelism and the existing test registration:
+
+```bash
+cmake --build build --target app --parallel 8
+cmake --build build --target world_logic_tests --parallel 8
+ctest --test-dir build --output-on-failure -R 'sphere|wrap|preview'
+ctest --test-dir build --output-on-failure -L gameplay
+```
+
+Also run the affected engine/save/integration suites and a Release build for
+assertions that must remain active outside Debug. Device checks are separate
+from default CTest. If no display/GPU is available, report them as unverified
+and give the manual steps above rather than treating headless success as visual
+validation.
+
+## 7. Completion criteria
+
+Sphere mode is complete only when:
+
+1. All topology/projection invariants and subsystem seam tests pass in default
+   headless CTest and Release.
+2. Existing Torus tests and saves pass without behavior changes.
+3. A character can traverse both poles, reverse direction, build there, save,
+   reload, and continue with matching geometry, lighting, physics, and items.
+4. LOD and streaming show no seam wall, duplicate signed patch image, missing
+   required side-midpoint image, unsupported physics frame, or unbounded
+   rebuild.
+5. Manual rendering/device checks pass, or are explicitly reported as still
+   unverified.
+6. Measurements are recorded here and no unresolved correctness workaround
+   (shader-only curvature, per-axis modulo, pole teleport, hidden clamp)
+   remains.
+
+## Progress
+
+No implementation has started. Record the date, files, tests, measurements,
+and any maintainer-approved convention change under the corresponding step.
+Do not mark a step done solely because the application builds.
