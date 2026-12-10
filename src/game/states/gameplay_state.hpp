@@ -34,6 +34,7 @@
 #include "world/save/region_store.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/sky/sky_height_map.hpp"
+#include "world/topology/surface_sun_uniforms.hpp"
 #include "world/trees/tree_renderer.hpp"
 #include "world/trees/tree_simulation.hpp"
 #include "world/voxels/tile_raycast.hpp"
@@ -368,6 +369,10 @@ class GameplayState : public IGameState {
     ShaderProperty u_texture_array;
     ShaderProperty u_normal_array;
     ShaderProperty worldEye;
+    // Oriented sphere image frames for the near chunk pass (stable per-draw
+    // uniforms; reset once per frame).
+    ImageFrameUniforms imageFrames;
+    SurfaceSunUniforms surfaceSuns;
 
     std::string blockShader = "block";
 

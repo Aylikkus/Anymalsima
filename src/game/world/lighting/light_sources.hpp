@@ -12,6 +12,8 @@
 #include "items/light_emission.hpp"
 #include "world/tile_pos.hpp"
 
+class SurfaceTopology;
+
 // A placed or carried light: an emission definition at a world position.
 //
 // Block-owned sources mirror every emissive tile. Their near field is
@@ -130,3 +132,10 @@ std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
                                            std::array<double, 3> eye,
                                            double viewRange, int periodX,
                                            int periodZ = 0);
+// Shape-aware overload. A sphere enumerates every required signed image of a
+// light whose sphere can reach the eye, so a side midpoint can contribute
+// through both oriented faces. Shadow slots remain per source id.
+std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
+                                           std::array<double, 3> eye,
+                                           double viewRange,
+                                           const SurfaceTopology& topology);

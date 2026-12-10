@@ -7,6 +7,27 @@
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
 // x = flow time in seconds, y = eye submerged, z = debug LOD edges.
 uniform vec4 u_world_water;
+// Oriented sphere image frame (ImageFrameUniforms, step 6). For a Rotate180
+// image the mesh is drawn mirrored in XZ, but material fields must stay in
+// the canonical atlas and a normal-mapped result must return to the
+// unwrapped shading frame. xy = K with canonical = K - unwrapped (XZ),
+// w = 1 when the image is rotated.
+uniform vec4 u_image_frame;
+
+vec3 surfaceMaterialPosition(vec3 phase)
+{
+    return u_image_frame.w > 0.5
+        ? vec3(u_image_frame.x - phase.x, phase.y, u_image_frame.y - phase.z)
+        : phase;
+}
+
+// A 180-degree turn about Y is its own inverse, so this maps both ways.
+vec3 surfaceTurnNormal(vec3 normal)
+{
+    return u_image_frame.w > 0.5 ? vec3(-normal.x, normal.y, -normal.z)
+                                 : normal;
+}
+
 #include "shadow_sampling.sh"
 #include "water_fog.sh"
 
@@ -106,6 +127,19 @@ vec3 surfaceLavaColor(vec3 position, vec3 normal)
 #define NORMAL_GREEN_SIGN -1.0
 
 #include "sky_colors.sh"
+
+// Spherical per-draw sun in the atlas tangent frame (SurfaceSunUniforms).
+// xyz = direction, w = 1 when bound. Unbound (torus, sky, item programs)
+// falls back to the single global u_sky_sun direction.
+uniform vec4 u_surface_sun;
+vec3 surfaceSunDirection()
+{
+    return u_surface_sun.w > 0.5 ? u_surface_sun.xyz : skySunDirection();
+}
+float surfaceDirectSun()
+{
+    return smoothstep(-0.03, 0.16, surfaceSunDirection().y);
+}
 
 vec3 triplanarWeights(vec3 normal)
 {
@@ -294,8 +328,8 @@ vec3 surfaceLightTint(vec2 chroma)
 // canopies and in water, with the warm bands strongest under open sky.
 vec3 surfaceSunLight(vec3 geometric, float exposure)
 {
-    float facing = dot(geometric, skySunDirection());
-    float direct = skyDirectSun() * smoothstep(0.55, 0.95, exposure);
+    float facing = dot(geometric, surfaceSunDirection());
+    float direct = surfaceDirectSun() * smoothstep(0.55, 0.95, exposure);
     vec3 shade = vec3(0.49, 0.53, 0.63);
     vec3 ramp = mix(shade, vec3(0.76, 0.77, 0.80), surfaceBand(facing, 0.14));
     ramp = mix(ramp, vec3(1.0, 0.97, 0.91), surfaceBand(facing, 0.60));

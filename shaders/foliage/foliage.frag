@@ -81,7 +81,7 @@ void main()
     vec3 lit = surfaceLight(normal, normal, color, light, tint, normal, 0.0,
                             far, 0.0);
     // Translucency: sunlight through leaves seen against the sun.
-    float back = max(dot(-toEye, skySunDirection()), 0.0);
+    float back = max(dot(-toEye, surfaceSunDirection()), 0.0);
     lit += color * v_params.x * light.x * skyDaylight() * skyDirectSun()
          * (0.15 + 0.85 * back * back) * 0.3;
     gl_FragColor = vec4(surfaceFog(v_position, lit), 1.0);

@@ -2,7 +2,9 @@
 
 #include <algorithm>
 #include <cmath>
+#include <tuple>
 
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 uint8_t LightSource::frontFaces(const LightEmission& emission,
@@ -216,6 +218,48 @@ std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
     std::sort(result.begin(), result.end(), [&](const auto& a, const auto& b) {
         const double ra = reach(a), rb = reach(b);
         return ra != rb ? ra < rb : a.distance < b.distance;
+    });
+    return result;
+}
+
+std::vector<FarLightView> visibleFarLights(const LightSourceRegistry& registry,
+                                           std::array<double, 3> eye,
+                                           double viewRange,
+                                           const SurfaceTopology& topology) {
+    if (!topology.isSphere())
+        return visibleFarLights(registry, eye, viewRange, topology.tilesX(),
+                                topology.tilesZ());
+    std::vector<FarLightView> result;
+    registry.forEach(
+        [&](LightSourceRegistry::Id id, const LightSource& source) {
+            if (!source.emission.isFar() || source.sealed()) return;
+            const double span = viewRange + source.emission.radius;
+            const auto images = topology.pointImages(
+                source.position[0], source.position[2], eye[0] - span,
+                eye[2] - span, eye[0] + span, eye[2] + span);
+            for (const auto& image : images) {
+                FarLightView view;
+                view.source = &source;
+                view.id = id;
+                view.position = {image.x, source.position[1], image.z};
+                const double dx = view.position[0] - eye[0],
+                             dy = view.position[1] - eye[1],
+                             dz = view.position[2] - eye[2];
+                view.distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (view.distance >= viewRange) continue;
+                result.push_back(view);
+            }
+        });
+    auto reach = [](const FarLightView& v) {
+        return std::max(0.0, v.distance - v.source->emission.radius);
+    };
+    std::sort(result.begin(), result.end(), [&](const auto& a, const auto& b) {
+        const double ra = reach(a), rb = reach(b);
+        if (ra != rb) return ra < rb;
+        if (a.distance != b.distance) return a.distance < b.distance;
+        if (a.id != b.id) return a.id < b.id;
+        return std::tuple(a.position[0], a.position[2]) <
+               std::tuple(b.position[0], b.position[2]);
     });
     return result;
 }

@@ -119,9 +119,8 @@ picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
 generated sphere preview for development and disables CHOOSE until the later
 sphere gameplay steps land.
 
-Sphere world physics, hydrology carving, oriented foliage/tree/item frames,
-canonical-material shader work and the creation selector remain later steps, so
-the mode stays hidden behind test fixtures. A sphere world map has no
+Sphere world physics, hydrology carving and the creation selector remain later
+steps, so the mode stays hidden behind test fixtures. A sphere world map has no
 `GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere and
 coarse rivers are not carved into chunks.
 
@@ -135,9 +134,24 @@ enumerates signed chunk images around the eye with
 ID), and draws every required image from the shared canonical mesh and light
 volume. A `Rotate180` image adds no mesh, light or region work: light-volume
 binding stays canonical chunk-local. Distant terrain uses
-`SurfaceTopology::nearestPatchImage` for its signed draw image and rotation;
-`TerrainLod::sphereViewLimit` clamps the sphere view/far plane so the root ring
-fits inside one atlas period.
+`SurfaceTopology::patchImages` for every required signed patch image and
+rotation; `TerrainLod::sphereViewLimit` clamps the sphere view/far plane so the
+root ring fits inside one atlas period. `StructureLod` and the near shadow
+caster pass use the same image enumeration.
+
+`ImageFrameUniforms` (`u_image_frame`) keeps triplanar weights, texture/noise
+phases, cover, water/lava and normal maps in the canonical atlas for a rotated
+image (`canonical = K - unwrapped` in XZ) and `surfaceTurnNormal` rotates the
+normal-mapped result back. `SurfaceSunUniforms` (`u_surface_sun`) supplies the
+spherical sun in the local atlas tangent frame through
+`sphere_octahedral::sunInAtlasFrame`; shaders use it for normal-map sun facing
+and direct sunlight, falling back to `u_sky_sun` when unbound.
+`FloraRenderer`, `TreeRenderer`, `ItemPresentation` and `visibleFarLights` draw
+(or enumerate) their signed images through `chunkImages`/`pointImages`/
+`patchImages`/`regionImages` and add the image turn to instanced yaw or the
+free pose rotation. The detail-join band and camera-centred sky/glow/weather/
+occlusion windows still use `WorldWrap` and are migrated with the step 7
+unwrapped camera.
 
 ### X and Z wrapping
 

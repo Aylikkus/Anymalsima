@@ -308,17 +308,29 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
     billboardBytes = 0;
     const auto packStart = std::chrono::steady_clock::now();
     const auto wrap = chunks.wrap();
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology = chunks.topology();
     const double end = std::min<double>(BillboardEnd, camera.viewDistance);
     const double tiles = TerrainTuning::RegionX;
     std::unordered_map<uint8_t, std::vector<float>> groups;
     const auto coarseSky = skyMap ? skyMap->skyOcclusion() : nullptr;
     for (const auto& r : billboardRegions) {
-        const double x0 = ex + wrap.deltaX(r.region.x * tiles, ex);
-        const double z0 =
+        double x0 = ex + wrap.deltaX(r.region.x * tiles, ex);
+        double z0 =
             wrap.wrapsZ()
                 ? ez + wrap.deltaZ(r.region.y * tiles + tiles * 0.5, ez) -
                       tiles * 0.5
                 : r.region.y * tiles;
+        bool turn = false;
+        if (sphere) {
+            const RegionImage image =
+                topology.nearestRegionImage({int(r.region.x), int(r.region.y)},
+                                            int64_t(std::floor(ex / tiles)),
+                                            int64_t(std::floor(ez / tiles)));
+            x0 = double(image.unwrappedX) * tiles;
+            z0 = double(image.unwrappedZ) * tiles;
+            turn = image.turn == SurfaceTurn::Rotate180;
+        }
         const double cx = x0 + tiles * 0.5 - ex, cz = z0 + tiles * 0.5 - ez;
         const double d = std::sqrt(cx * cx + cz * cz);
         if (d - tiles * 0.71 > end) continue;
@@ -334,8 +346,11 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             1.0);
         const size_t count = size_t(std::ceil(share * double(r.set->size())));
         const float boost = float(std::min(1.8, 1 / std::sqrt(share)));
-        const double shift = x0 - r.region.x * tiles;
-        const double shiftZ = z0 - r.region.y * tiles;
+        const double sign = turn ? -1.0 : 1.0;
+        const double shift =
+            turn ? x0 + tiles + r.region.x * tiles : x0 - r.region.x * tiles;
+        const double shiftZ =
+            turn ? z0 + tiles + r.region.y * tiles : z0 - r.region.y * tiles;
         for (size_t i = 0; i < count; ++i) {
             const auto& b = (*r.set)[i];
             const double age =
@@ -352,10 +367,11 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
                                                      b.y + h * .75f, b.z)
                           : 1.f;
             const float data[16] = {
-                float(b.x + shift - ex),
+                float(sign * b.x + shift - ex),
                 float(b.y - ey),
-                float(b.z + shiftZ - ez),
-                float(b.hash & 0xFFFF) / 65536.f * 6.2831853f,
+                float(sign * b.z + shiftZ - ez),
+                float(b.hash & 0xFFFF) / 65536.f * 6.2831853f +
+                    (turn ? 3.14159265358979323846f : 0.f),
                 crown,
                 h,
                 crown,
@@ -521,7 +537,10 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         const TreeDraw* draw;
         double x, y, z;  // anchor point, nearest copy
         float yaw, wither, fade;
+        bool turn = false;  // Rotate180 image: adds pi to the instance yaw
     };
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology = chunks.topology();
     // Instances by the mesh they draw: their own when built, else the one
     // last drawn for the tree (a cut, a growth step or a detail change
     // never blinks a crown out while its next mesh builds).
@@ -539,10 +558,27 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
                              ? ez + wrap.deltaZ(tree.anchor.z + 0.5, ez)
                              : tree.anchor.z + 0.5;
         const double shiftZ = z - (tree.anchor.z + 0.5);
+        bool turn = false;
+        double drawX = x, drawZ = z;
+        if (sphere) {
+            const PointImage image = topology.nearestPointImage(
+                tree.anchor.x + 0.5, tree.anchor.z + 0.5, ex, ez);
+            drawX = image.x;
+            drawZ = image.z;
+            turn = image.turn == SurfaceTurn::Rotate180;
+        }
+        const double drawShift = drawX - (tree.anchor.x + 0.5);
+        const double drawShiftZ = drawZ - (tree.anchor.z + 0.5);
         const auto& b = tree.bounds;
-        const double nx = std::clamp(ex, b.x0 + shift, b.x1 + shift);
+        // A Rotate180 image mirrors the crown about the block centre; the
+        // instance is turned about its anchor instead, so widen the cull box
+        // by the larger horizontal extent.
+        const double pad = turn ? std::max(b.x1 - b.x0, b.z1 - b.z0) : 0.0;
+        const double nx =
+            std::clamp(ex, b.x0 + drawShift - pad, b.x1 + drawShift + pad);
         const double ny = std::clamp(ey, double(b.y0), double(b.y1));
-        const double nz = std::clamp(ez, b.z0 + shiftZ, b.z1 + shiftZ);
+        const double nz =
+            std::clamp(ez, b.z0 + drawShiftZ - pad, b.z1 + drawShiftZ + pad);
         const double near2 = (nx - ex) * (nx - ex) + (ny - ey) * (ny - ey) +
                              (nz - ez) * (nz - ez);
         const bool near = detailed(tree.anchor);
@@ -552,12 +588,13 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         const float fade =
             rule && rule->landmark ? camera.viewDistance : DistantEnd;
         if (near2 > double(fade) * fade) continue;
-        if (!frustum.intersects(AABB{float(b.x0 + shift - ex), float(b.y0 - ey),
-                                     float(b.z0 + shiftZ - ez),
-                                     float(b.x1 + shift - ex), float(b.y1 - ey),
-                                     float(b.z1 + shiftZ - ez)}))
+        if (!frustum.intersects(
+                AABB{float(b.x0 + drawShift - pad - ex), float(b.y0 - ey),
+                     float(b.z0 + drawShiftZ - pad - ez),
+                     float(b.x1 + drawShift + pad - ex), float(b.y1 - ey),
+                     float(b.z1 + drawShiftZ + pad - ez)}))
             continue;
-        const double ax = x - ex, az = z - ez;
+        const double ax = drawX - ex, az = drawZ - ez;
         // Landmarks with distant voxel wood never miss wood: their structure
         // slabs hide only where the chunk is drawn, so they need not wait.
         const bool voxelWood = voxelLandmarks && rule && rule->landmark;
@@ -603,9 +640,10 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             drawKey = last->second;
         }
         groups[drawKey].push_back(
-            {&draw, x, double(tree.anchor.y + 1), z,
-             tree.variant >= 0 ? float(tree.rotation) * QuarterTurn : 0.f,
-             wither, fade});
+            {&draw, drawX, double(tree.anchor.y + 1), drawZ,
+             (tree.variant >= 0 ? float(tree.rotation) * QuarterTurn : 0.f) +
+                 (turn ? 3.14159265358979323846f : 0.f),
+             wither, fade, turn});
     }
 
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,

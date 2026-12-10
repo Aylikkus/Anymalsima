@@ -111,6 +111,16 @@ struct RegionImage {
     bool operator==(const RegionImage&) const = default;
 };
 
+// One visible signed image of a continuous canonical point (an object centre
+// or other free anchor). `x/z` is the signed continuous chart position; a
+// Rotate180 image reflects the local offset inside the owning tile.
+struct PointImage {
+    double x = 0;
+    double z = 0;
+    SurfaceTurn turn = SurfaceTurn::Identity;
+    bool operator==(const PointImage&) const = default;
+};
+
 // One visible signed image of an axis-aligned square atlas patch (a terrain
 // LOD patch or any other size-aligned square). `unwrappedX/Z` is the signed
 // minimum corner in the caller's chart, not the canonical minimum. A
@@ -225,6 +235,18 @@ class SurfaceTopology {
     // enumeration APIs instead of this single answer.
     TileImage nearestTileImage(const TilePos& canonical, int64_t focusX,
                                int64_t focusZ) const;
+    // Deterministic nearest signed image of a continuous canonical point.
+    // The fractional offset inside the owning tile is reflected for a
+    // Rotate180 image, so this is the origin transform for a free object
+    // anchor (not a cell owner). Ties use the same ordering as the integer
+    // helpers.
+    PointImage nearestPointImage(double canonicalX, double canonicalZ,
+                                 double focusX, double focusZ) const;
+    // Every signed image of a canonical point inside the given chart
+    // rectangle. Bounded inputs; results are deduplicated by signed image.
+    std::vector<PointImage> pointImages(double canonicalX, double canonicalZ,
+                                        double minX, double minZ, double maxX,
+                                        double maxZ) const;
     ChunkImage nearestChunkImage(const ChunkCoord& canonical, int64_t focusX,
                                  int64_t focusZ) const;
     RegionImage nearestRegionImage(const RegionImage& canonical, int64_t focusX,
@@ -251,6 +273,13 @@ class SurfaceTopology {
     sphere_octahedral::SphereDirection directionAt(
         const CanonicalSurfacePoint& point) const;
     sphere_octahedral::SphereDirection directionAt(double x, double z) const;
+
+    // Sun direction expressed in the atlas tangent frame at a canonical
+    // point (see sphere_octahedral::sunInAtlasFrame). Torus returns a zero
+    // direction; callers branch on isSphere().
+    sphere_octahedral::SphereDirection sunInAtlasFrame(
+        const sphere_octahedral::SphereDirection& sun, double canonicalX,
+        double canonicalZ) const;
 
     // Straight unwrapped chart distance. This is not the geodesic distance and
     // deliberately does not search for a nearer image.

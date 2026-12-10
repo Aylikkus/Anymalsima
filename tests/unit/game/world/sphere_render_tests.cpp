@@ -10,7 +10,9 @@
 #include "render/renderer_api.hpp"
 #include "test.hpp"
 #include "world/chunk/chunk_coord.hpp"
+#include "world/lighting/light_sources.hpp"
 #include "world/lod/terrain_lod.hpp"
+#include "world/topology/sphere_octahedral.hpp"
 #include "world/topology/surface_topology.hpp"
 
 // Oriented drawing frames for the octahedral sphere
@@ -140,6 +142,115 @@ TEST(sphere_render_patch_images_keep_required_side_midpoint_images) {
         const auto high = image.transform().point(64, 64);
         CHECK(std::abs(std::abs(high.x - low.x) - 64.0) < 1e-9);
         CHECK(std::abs(std::abs(high.z - low.z) - 64.0) < 1e-9);
+    }
+    CHECK(identity);
+    CHECK(rotated);
+}
+
+TEST(sphere_render_image_frame_maps_rotated_world_to_canonical) {
+    // Canonical chunk (0,3) drawn as the rotated image at signed (-1,4).
+    // The material shader maps an unwrapped world point through K - p, so
+    // canonical positions (and their texture/normal fields) are identical
+    // on both sides of the side midpoint.
+    const auto k = imageFrameK(0, 48, -16, 64, 16, 16);
+    CHECK(near(k[0], 0));
+    CHECK(near(k[1], 128));
+    // Unwrapped (-3, 75) is canonical (3, 53): chunk-local (3,5).
+    CHECK(near(float(k[0] - (-3.0)), 3));
+    CHECK(near(float(k[1] - 75.0), 53));
+    // The identity image uses the unwrapped position directly (its frame is
+    // disabled, so the shader never applies K).
+    const auto identity = imageFrameK(0, 48, 0, 48, 16, 16);
+    CHECK(near(identity[0], 16));
+    CHECK(near(identity[1], 112));
+}
+
+TEST(sphere_render_nearest_point_image_reflects_local_offset) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    // Canonical point (0.5, 64.5) near the western side midpoint. The east
+    // identity image is at focus, the west rotated image sits one tile west
+    // with the fractional offset reflected.
+    const PointImage identity = topology.nearestPointImage(0.5, 64.5, 1, 64);
+    EQUAL(int(identity.turn), int(SurfaceTurn::Identity), "identity turn");
+    CHECK(std::abs(identity.x - 0.5) < 1e-9);
+    CHECK(std::abs(identity.z - 64.5) < 1e-9);
+    const PointImage rotated = topology.nearestPointImage(0.5, 64.5, -1, 64);
+    EQUAL(int(rotated.turn), int(SurfaceTurn::Rotate180), "rotated turn");
+    CHECK(std::abs(rotated.x - (-0.5)) < 1e-9);
+    CHECK(std::abs(rotated.z - 63.5) < 1e-9);
+}
+
+TEST(sphere_render_point_images_keep_side_midpoint_pair) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    const auto images = topology.pointImages(0.5, 64.5, -1.0, 63.0, 1.0, 65.0);
+    EQUAL(images.size(), size_t(2), "identity and rotated images");
+    bool identity = false, rotated = false;
+    for (const auto& image : images) {
+        if (image.turn == SurfaceTurn::Identity && image.x == 0.5 &&
+            image.z == 64.5)
+            identity = true;
+        if (image.turn == SurfaceTurn::Rotate180 && image.x == -0.5 &&
+            image.z == 63.5)
+            rotated = true;
+    }
+    CHECK(identity);
+    CHECK(rotated);
+}
+
+TEST(sphere_render_sun_frame_radial_component_is_local_daylight) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    const sphere_octahedral::SphereDirection sun = [] {
+        const double x = 0.3, y = 0.4, z = 0.5;
+        const double l = std::sqrt(x * x + y * y + z * z);
+        return sphere_octahedral::SphereDirection{x / l, y / l, z / l};
+    }();
+    // Several interior points, both hemispheres and near the inner equator.
+    for (const auto& [x, z] : {std::pair<double, double>{64, 64},
+                               {20.5, 30.5},
+                               {100.5, 40.5},
+                               {10.5, 118.5}}) {
+        const auto frame = topology.sunInAtlasFrame(sun, x, z);
+        const auto n = topology.directionAt(x, z);
+        const double radial = sun.x * n.x + sun.y * n.y + sun.z * n.z;
+        CHECK(std::abs(frame.y - radial) < 1e-6);
+        const double length = std::sqrt(frame.x * frame.x + frame.y * frame.y +
+                                        frame.z * frame.z);
+        CHECK(std::abs(length - 1.0) < 1e-6);
+    }
+}
+
+TEST(sphere_render_sun_frame_at_north_pole_is_global) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    sphere_octahedral::SphereDirection sun{0.2, 0.7, -0.3};
+    const double length =
+        std::sqrt(sun.x * sun.x + sun.y * sun.y + sun.z * sun.z);
+    sun = {sun.x / length, sun.y / length, sun.z / length};
+    const auto frame = topology.sunInAtlasFrame(sun, 64.0, 64.0);
+    // The atlas centre maps to +Y; the tangent frame is the atlas frame.
+    CHECK(std::abs(frame.y - sun.y) < 1e-6);
+    CHECK(std::abs(frame.x - sun.x) < 1e-6);
+    CHECK(std::abs(frame.z - sun.z) < 1e-6);
+}
+
+TEST(sphere_render_far_light_images_keep_side_midpoint_pair) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    LightSourceRegistry registry;
+    LightSource source;
+    source.position = {0.5, 64.0, 64.5};
+    source.emission.radius = 64;
+    registry.add(source);
+    // The eye is west of the side midpoint, in the rotated block (-1,0).
+    const auto views =
+        visibleFarLights(registry, {-20.0, 64.0, 64.5}, 40.0, topology);
+    EQUAL(views.size(), size_t(2), "identity and rotated light images");
+    bool identity = false, rotated = false;
+    for (const auto& view : views) {
+        if (std::abs(view.position[0] - 0.5) < 1e-9 &&
+            std::abs(view.position[2] - 64.5) < 1e-9)
+            identity = true;
+        if (std::abs(view.position[0] - (-0.5)) < 1e-9 &&
+            std::abs(view.position[2] - 63.5) < 1e-9)
+            rotated = true;
     }
     CHECK(identity);
     CHECK(rotated);

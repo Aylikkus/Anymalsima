@@ -11,6 +11,7 @@
 #include "world/lighting/light_sources.hpp"
 #include "world/lighting/lod_light_map.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 // Main-thread GPU side of lights beyond the voxel near field:
@@ -40,8 +41,10 @@ class LightRenderer {
 
     // Selects far lights and shadow slots, and refreshes the distant glow.
     // Call once per frame before any world draw. now: monotonic seconds.
+    // A sphere enumerates required oriented light images; shadow slots stay
+    // per canonical source.
     void update(const LightSourceRegistry& registry, const Camera& camera,
-                WorldWrap wrap, double now);
+                const SurfaceTopology& topology, double now);
     // Renders due shadow faces (casters draw them) and finalizes this
     // frame's light uniforms. Call after update(), before world draws.
     void renderShadows(RenderTarget& target,
@@ -90,6 +93,7 @@ class LightRenderer {
     const LightSourceRegistry* registry = nullptr;
     std::vector<FarLightView> visible;
     WorldWrap wrap;
+    SurfaceTopology topology;
     Vec3d eye;
     int activeLights = 0;
     int activeGlares = 0;

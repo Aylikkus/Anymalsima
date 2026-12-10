@@ -1092,6 +1092,12 @@ foreach(case sphere_projection_cardinal_points
              sphere_render_patch_images_use_signed_rotation
              sphere_render_chunk_images_keep_required_duplicates
              sphere_render_patch_images_keep_required_side_midpoint_images
+             sphere_render_image_frame_maps_rotated_world_to_canonical
+             sphere_render_nearest_point_image_reflects_local_offset
+             sphere_render_point_images_keep_side_midpoint_pair
+             sphere_render_sun_frame_radial_component_is_local_daylight
+             sphere_render_sun_frame_at_north_pole_is_global
+             sphere_render_far_light_images_keep_side_midpoint_pair
              sphere_render_lod_view_limit_fits_one_atlas_copy
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})

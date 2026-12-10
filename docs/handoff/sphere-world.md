@@ -1,9 +1,10 @@
 # Handoff: square-atlas octahedral sphere worlds
 
 Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
-implemented; step 6 (oriented near rendering and LOD placement) partially
-implemented; later steps proposed**. See Progress for the recorded Torus
-baseline.
+implemented; step 6 (oriented near rendering, canonical material/sun frames
+and LOD placement) implemented except the detail-join band and the
+camera-window rebase that follows step 7; later steps proposed**. See Progress
+for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1283,7 +1284,7 @@ Deliberately deferred and explicit limitations:
   region storage; they do not yet enumerate duplicate side-midpoint images for
   global searches.
 
-### Step 6 — oriented rendering, streaming and terrain LOD (partial, 2026-12-10)
+### Step 6 — oriented rendering, streaming and terrain LOD (2026-12-10)
 
 Done:
 
@@ -1292,18 +1293,35 @@ Done:
   for a `Rotate180` image, rotates it 180 degrees about the square's vertical
   centre. The transform is built in double like `relativeTransform`; Y is
   never rotated and the signed square keeps the same axis-aligned bounds.
-- Added `PatchImage`, `SurfaceTopology::nearestPatchImage` and
-  `SurfaceTopology::patchImages`: the deterministic nearest signed image of an
-  axis-aligned square patch, the 180-degree turn and atlas-period tie ordering,
-  and enumeration of every required signed image intersecting a bounded chart
-  rectangle. At a side midpoint one canonical patch contributes two distinct
+- Added `PatchImage`, `PointImage`, `SurfaceTopology::nearestPatchImage`,
+  `patchImages`, `nearestPointImage` and `pointImages`. They return the
+  deterministic nearest signed image of a square patch or continuous point
+  (with the fractional offset reflected for a `Rotate180` image) and enumerate
+  every required signed image intersecting a bounded chart rectangle. At a
+  side midpoint one canonical object legitimately contributes two distinct
   images; both are drawn from one canonical cache entry.
-- `GameplayState` now draws near chunks in the sphere's caller chart. It
-  enumerates signed images with `SurfaceTopology::chunkImages` around the eye,
-  deduplicates by signed image rather than canonical ID, and draws each image
-  from the shared canonical mesh. A side midpoint legitimately draws the same
-  canonical chunk twice, with opposite turns. Light volumes stay canonical
-  chunk-local, so rotated images add no mesh, light or region work.
+- `GameplayState` draws near chunks in the sphere's caller chart. It
+  enumerates signed images with `chunkImages` around the eye, deduplicates by
+  signed image rather than canonical ID, and draws each image from the shared
+  canonical mesh. A side midpoint legitimately draws the same canonical chunk
+  twice, with opposite turns. Light volumes stay canonical chunk-local, so
+  rotated images add no mesh, light or region work.
+- **Canonical material frame.** `ImageFrameUniforms` supplies a stable
+  per-draw `u_image_frame` uniform. A rotated image's material shader maps the
+  unwrapped world position back with `canonical = K - unwrapped`
+  (`K = canonicalOrigin + unwrappedOrigin + size` in XZ), so triplanar
+  weights, texture phases, ground cover, water/lava patterns and normal maps
+  sample the canonical atlas on both sides of a seam. The normal-mapped result
+  is rotated back into the unwrapped shading frame. Identity draws share a
+  disabled uniform. Covered by
+  `sphere_render_image_frame_maps_rotated_world_to_canonical`.
+- **Spherical sun frame.** `sphere_octahedral::sunInAtlasFrame` expresses the
+  sun in the local atlas tangent frame through the forward projection
+  Jacobian (Gram-Schmidt orthonormalized), and `SurfaceSunUniforms` caches a
+  per-draw `u_surface_sun`. `surfaceSunLight` and foliage translucency use it,
+  so normal-map sun facing and direct-sun strength follow the local sphere
+  direction instead of one global chart `+Y`; unbound programs still fall
+  back to `u_sky_sun`. Covered by the two `sphere_render_sun_frame_*` cases.
 - Distant terrain enumerates every required signed image of each canonical LOD
   patch with `patchImages` and applies the image turn in the model and
   shadow-caster transforms, while keeping the mesh, material/cover/water maps
@@ -1314,36 +1332,59 @@ Done:
   unchanged on default-sized worlds. Patch selection already measures
   wrapped distance, so canonical patches on both sides of a seam refine
   together.
-- Added `tests/unit/game/world/sphere_render_tests.cpp`, registered as
-  `game.world.sphere_render_*` with label `sphere`: image-transform rotation
-  about the vertical centre, nearest signed patch rotation, canonical chunk-ID
-  repetition with distinct signed images at a side midpoint, the two required
-  signed patch images at a side midpoint, and the LOD view clamp.
+- **Structures and casters.** `StructureLod` enumerates `patchImages` for each
+  drawn slab and shadow caster, rotates the canonical mesh and material frame,
+  and keeps one canonical proxy. The near chunk shadow-caster pass in
+  `GameplayState` enumerates `chunkImages` around each light and places every
+  required image with the same transform as the main pass.
+- **Foliage, trees and items.** `FloraRenderer` enumerates signed chunk images
+  around the eye, draws each required image from the shared plant cache, and
+  adds `pi` to instanced yaw for a rotated image. `TreeRenderer` places crowns
+  and billboards at the nearest `PointImage`/`RegionImage` and turns their
+  yaw; culling widens for the mirrored crown. `ItemPresentation::relativePose`
+  places a free/snapped pose at `nearestPointImage` and composes a 180-degree
+  Y rotation, so placed models and drops keep one canonical ID.
+- **Far lights and glare.** `visibleFarLights` gained a topology overload:
+  on a sphere it enumerates every required signed image of a far light that
+  reaches the eye, so a side-midpoint emitter contributes through both
+  oriented faces while shadow slots remain per canonical source. `drawGlare`
+  does the same and turns a spotlight cone for a rotated image. Covered by
+  `sphere_render_far_light_images_keep_side_midpoint_pair`.
+- `tests/unit/game/world/sphere_render_tests.cpp` was extended with six
+  cases: the material K mapping, nearest point-image reflection, the two
+  required point images, the local sun radial component, the North-Pole sun
+  frame, and the two far-light images.
 
 Validation on 2026-12-10:
 
-- `ctest -R 'game.world.sphere_render_'` passed 5/5.
-- `ctest -R 'sphere|wrap|preview|torus_baseline'` passed 190/190.
+- `ctest -R 'game.world.sphere_render_'` passes 11/11.
+- `ctest -R 'sphere|wrap|preview|torus_baseline'` passed 196/196.
 - `ctest -R 'terrain_lod|lod_'` passed 47/47.
-- `ctest -L save` passed 67/67.
-- `ctest -L gameplay` passed 923/923 in the configured Release build.
-- `cmake --build build --target world_logic_tests app --parallel 8` succeeds.
-  No device or visual checks were performed in this headless environment.
+- `ctest -L save` passed 67/67; `ctest -L gameplay` passed 928/929 with one
+  pre-existing load-timing test flaking under load (it passes alone).
+- `cmake --build build --target world_logic_tests app --parallel 8` succeeds
+  and `python3 generate_assets.py` compiles the changed shaders. No device or
+  visual checks were performed in this headless environment.
 
 Deliberately deferred and explicit limitations:
 
-- **Canonical material frames and sun conversion are not in the shaders yet.**
-  Triplanar weights, TBN and normal maps still use the unwrapped shading frame;
-  `u_sky_sun` is not transformed through the projection Jacobian per patch. The
-  light-volume bind itself is already canonical.
-- Foliage, tree and placed-item renderers still use the nearest `WorldWrap`
-  image; their oriented image frames and the `(item ID,image ID)` far-light,
-  glow and shadow-caster enumeration remain. Instanced yaw needs the image
-  turn added at the same time.
-- Camera-centred sky, glow, cover, weather and occlusion windows are not
-  rebased through a double-buffered turn change yet.
-- Structure LOD proxies still use their existing canonical/wrapped placement;
-  they are part of the same oriented-image migration.
+- **Detail joins.** The join mesh still uses `WorldWrap::relativeWindow`, so a
+  join window that crosses an atlas edge is drawn at the wrapped translation
+  rather than through the oriented topology image. Chunks, patches,
+  structures, foliage, trees, items, far lights and shadow casters are
+  oriented; the near/detail join band is the remaining renderer.
+- **Camera-centred texture windows.** Sky occlusion, distant glow, the
+  weather map and the sky/cover windows still recentre on canonical camera
+  coordinates. `GameplayState` continues to wrap `camera.position`
+  independently until step 7 introduces the signed unwrapped runtime pose, so
+  no 180-degree window-turn can occur yet. When step 7 lands, these windows
+  need the double-buffered turn rebuild.
+- The far-light shadow atlas keeps one cube per canonical source id; a
+  side-midpoint duplicate image contributes its per-pixel term and glare but
+  shares that source's shadow map.
+- No device or GPU validation has been performed. The shader material frame
+  and spherical sun are compiled and CPU-tested but not visually verified, so
+  rotated texture/normal continuity and per-image daylight remain unverified
+  on hardware.
 - Streaming evaluates canonical regions; `RegionStore` still owns one copy per
-  region, which is preserved intentionally. No device or GPU validation has
-  been performed, so the rotated chunk/LOD presentation is unverified visually.
+  region, which is preserved intentionally.

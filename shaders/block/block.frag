@@ -98,24 +98,38 @@ void main()
     }
     vec3 geometric = normalize(v_normal);
     vec3 phase = v_position + u_world_eye.xyz;
+    // Material sampling stays canonical across a Rotate180 image (step 6).
+    // Identity draws keep their unwrapped/loose source, so Torus output and
+    // loose falling-tree meshes are byte-for-byte unchanged.
+    const vec3 phaseMaterial = surfaceMaterialPosition(phase);
+    vec3 materialNormal = surfaceTurnNormal(geometric);
     vec3 color;
     vec3 normal = geometric;
     if (v_layer < -4.5) {
-        color = surfaceLavaColor(phase, geometric);
+        color = surfaceLavaColor(phaseMaterial, materialNormal);
     } else if (v_layer < -1.5) {
-        color = surfaceWaterColor(phase, v_position, geometric, v_cover,
-                                  v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
+        color = surfaceWaterColor(phaseMaterial, v_position, materialNormal,
+                                  v_cover, v_layer < -2.5, v_color0.a,
+                                  1.0 - v_color0.r);
     } else {
+        const vec3 material = surfaceMaterialPosition(
+            u_image_frame.w > 0.5 ? phase : v_tex_position);
         float layer = floor(v_layer + 0.5);
-        color = surfaceTexture(v_tex_position, geometric, layer).rgb;
-        normal = surfaceNormal(v_tex_position, geometric, layer);
+        color = surfaceTexture(material, materialNormal, layer).rgb;
+        normal = surfaceTurnNormal(
+            surfaceNormal(material, materialNormal, layer));
         // Without cover the vertex colour is a plain multiplier; with
         // cover it is the cover tint.
-        if (v_cover.x > -0.5)
-            applyCover(phase, v_light, v_owner, v_cover, v_color0.rgb,
-                       geometric, color, normal);
-        else
+        if (v_cover.x > -0.5) {
+            vec3 materialColor = color;
+            vec3 materialNormalOut = materialNormal;
+            applyCover(phaseMaterial, v_light, v_owner, v_cover, v_color0.rgb,
+                       materialNormal, materialColor, materialNormalOut);
+            color = materialColor;
+            normal = surfaceTurnNormal(materialNormalOut);
+        } else {
             color *= v_color0.rgb;
+        }
     }
     vec2 light = vec2(1.0, 0.0);
     vec3 tint = vec3_splat(1.0);

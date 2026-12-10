@@ -1364,6 +1364,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                                const snow::ChunkColumns* pendingSnow) {
     ANYM_PROFILE_ZONE_NAMED("LOD/Render");
     uploaded = 0;
+    imageFrames.beginFrame();
+    surfaceSuns.beginFrame();
     if (selectionDirty) {
         selectDrawn();
         releaseOutOfView();
@@ -1439,6 +1441,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 bgfx::getCaps()->homogeneousDepth);
     bx::mtxMul(vp, view, proj);
     const auto frustum = Frustum::fromViewProj(vp);
+    const SurfaceTopology topology =
+        world.isSphere() ? world.topology() : SurfaceTopology{};
     const auto drawPatchImage = [&](const TerrainLod::Patch& p, double patchX,
                                     double patchZ, bool rotate) {
         auto& entry = *entries.at(p);
@@ -1474,6 +1478,15 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                                               &entry.coverInfo,
                                               &entry.waterMapUniform,
                                               &water};
+        // Keep material sampling in the canonical atlas for a rotated image.
+        auto* imageFrame =
+            imageFrames.get(double(p.x), double(p.z), patchX, patchZ,
+                            double(p.size()), double(p.zExtent()), rotate);
+        uniforms.push_back(imageFrame);
+        if (auto* sun = surfaceSuns.get(
+                topology, camera.sky.sun, double(p.x) + p.size() * 0.5,
+                double(p.z) + p.zExtent() * 0.5, rotate))
+            uniforms.push_back(sun);
         uniforms.insert(uniforms.end(), extraUniforms.begin(),
                         extraUniforms.end());
         if (groundVisible)
@@ -1489,8 +1502,6 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                     : relativeTransform(eye, patchX, waterOffset, patchZ),
                 DrawLayer::GAME);
     };
-    const SurfaceTopology topology =
-        world.isSphere() ? world.topology() : SurfaceTopology{};
     for (const auto& p : drawn) {
         if (!world.isSphere()) {
             drawPatchImage(p, p.x + patchShift(p, eye.x, periodX),

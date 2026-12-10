@@ -61,6 +61,14 @@ AtlasUv uvFromDirection(const SphereDirection& direction);
 // Unit direction -> continuous atlas point. The South Pole chooses (N,N).
 AtlasPoint atlasFromDirection(const SphereDirection& direction, int atlasSize);
 
+// Express a spherical sun direction in the atlas tangent frame at an atlas
+// point: x is the +atlas-X tangent, y the local radial (up), z the +atlas-Z
+// tangent. The forward projection Jacobian orthonormalized by Gram-Schmidt
+// removes the non-conformal shear. Renderers use this for local daylight and
+// normal-map shading on the sphere; a torus has no spherical embedding.
+SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
+                                double atlasZ, int atlasSize);
+
 // N / sqrt(4*pi), which makes the nominal sphere area equal N^2 tiles. This
 // is for preview and global calculations only; it never changes gameplay
 // collision sizes.

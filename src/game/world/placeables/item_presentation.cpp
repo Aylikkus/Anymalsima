@@ -91,21 +91,47 @@ struct ViewPose {
     Vec3d center;
 };
 
+Rotation multiplyRotation(const Rotation& a, const Rotation& b) {
+    return normalizedRotation({a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                               a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                               a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                               a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z});
+}
+
 ViewPose relativePose(const ModelAsset& model, const FreePose& pose,
-                      WorldWrap wrap, Vec3d reference, Vec3 scale) {
+                      const SurfaceTopology& topology, Vec3d reference,
+                      Vec3 scale) {
     const auto centerInModel = model.render_bounds.center();
-    const Vec3d localCenter = rotatePoint(
-        pose.rotation, {centerInModel.x * scale.x, centerInModel.y * scale.y,
-                        centerInModel.z * scale.z});
-    const auto center = pose.position + localCenter;
-    const Vec3d origin{wrap.imageX(center.x, reference.x) - localCenter.x,
-                       pose.position.y,
-                       wrap.imageZ(center.z, reference.z) - localCenter.z};
+    const Vec3d scaledCenter{centerInModel.x * scale.x,
+                             centerInModel.y * scale.y,
+                             centerInModel.z * scale.z};
+    const Vec3d canonicalCenter =
+        pose.position + rotatePoint(pose.rotation, scaledCenter);
+    // A Rotate180 image turns the whole object about Y; the model is placed
+    // at the image of its canonical centre.
+    Rotation rotation = pose.rotation;
+    Vec3d imageCenter;
+    if (topology.isSphere()) {
+        const PointImage image = topology.nearestPointImage(
+            canonicalCenter.x, canonicalCenter.z, reference.x, reference.z);
+        imageCenter = {image.x, canonicalCenter.y, image.z};
+        if (image.turn == SurfaceTurn::Rotate180)
+            rotation = multiplyRotation(yawRotation(2), rotation);
+    } else {
+        const WorldWrap wrap = topology.wrap();
+        imageCenter = {wrap.imageX(canonicalCenter.x, reference.x),
+                       canonicalCenter.y,
+                       wrap.imageZ(canonicalCenter.z, reference.z)};
+    }
+    const Vec3d localCenter = rotatePoint(rotation, scaledCenter);
+    const Vec3d origin{imageCenter.x - localCenter.x,
+                       imageCenter.y - localCenter.y,
+                       imageCenter.z - localCenter.z};
     auto matrix = relativeTransform(reference, origin.x, origin.y, origin.z);
     const std::array<Vec3d, 3> axes{
         {{scale.x, 0, 0}, {0, scale.y, 0}, {0, 0, scale.z}}};
     for (size_t axis = 0; axis < axes.size(); ++axis) {
-        const auto rotated = rotatePoint(pose.rotation, axes[axis]);
+        const auto rotated = rotatePoint(rotation, axes[axis]);
         matrix[4 * axis] = float(rotated.x);
         matrix[4 * axis + 1] = float(rotated.y);
         matrix[4 * axis + 2] = float(rotated.z);
@@ -420,8 +446,8 @@ void ItemPresentation::draw(RenderTarget& target, const Camera& camera,
                             std::span<const Vec3d> probes) {
     if (!model) return;
     const auto started = Clock::now();
-    const auto view =
-        relativePose(*model, pose, impl->chunks.wrap(), camera.eyeD(), scale);
+    const auto view = relativePose(*model, pose, impl->chunks.topology(),
+                                   camera.eyeD(), scale);
     if (!frustum.intersects(view.bounds)) return;
     const auto extent = model->render_bounds.extent();
     const auto look = camera.direction();
@@ -449,7 +475,7 @@ void ItemPresentation::shadow(RenderTarget& target,
     if (!model) return;
     const auto started = Clock::now();
     const auto& p = face.light;
-    const auto view = relativePose(*model, pose, impl->chunks.wrap(),
+    const auto view = relativePose(*model, pose, impl->chunks.topology(),
                                    {p[0], p[1], p[2]}, scale);
     const auto& b = view.bounds;
     if (!LightShadowMath::reaches(b.minX, b.minY, b.minZ, b.maxX, b.maxY,

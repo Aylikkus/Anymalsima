@@ -37,6 +37,41 @@ SphereDirection directionFromAtlas(double x, double z, int atlasSize) {
     return directionFromUv(2.0 * x / n - 1.0, 2.0 * z / n - 1.0);
 }
 
+SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
+                                double atlasZ, int atlasSize) {
+    if (atlasSize <= 0) return {};
+    const double eps = 0.5;
+    const SphereDirection n = directionFromAtlas(atlasX, atlasZ, atlasSize);
+    const auto dx = [&](double direction) {
+        const SphereDirection a =
+            directionFromAtlas(atlasX + direction * eps, atlasZ, atlasSize);
+        const SphereDirection b =
+            directionFromAtlas(atlasX - direction * eps, atlasZ, atlasSize);
+        return SphereDirection{a.x - b.x, a.y - b.y, a.z - b.z};
+    };
+    const auto dz = [&](double direction) {
+        const SphereDirection a =
+            directionFromAtlas(atlasX, atlasZ + direction * eps, atlasSize);
+        const SphereDirection b =
+            directionFromAtlas(atlasX, atlasZ - direction * eps, atlasSize);
+        return SphereDirection{a.x - b.x, a.y - b.y, a.z - b.z};
+    };
+    const auto dot = [](const SphereDirection& a, const SphereDirection& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    SphereDirection fx = dx(1);
+    const double fxRadial = dot(fx, n);
+    fx = normalized(fx.x - n.x * fxRadial, fx.y - n.y * fxRadial,
+                    fx.z - n.z * fxRadial);
+    SphereDirection fz = dz(1);
+    const double fzRadial = dot(fz, n);
+    const double fzFx = dot(fz, fx);
+    fz = normalized(fz.x - n.x * fzRadial - fx.x * fzFx,
+                    fz.y - n.y * fzRadial - fx.y * fzFx,
+                    fz.z - n.z * fzRadial - fx.z * fzFx);
+    return normalized(dot(sun, fx), dot(sun, n), dot(sun, fz));
+}
+
 AtlasUv uvFromDirection(const SphereDirection& direction) {
     const double l =
         std::abs(direction.x) + std::abs(direction.y) + std::abs(direction.z);

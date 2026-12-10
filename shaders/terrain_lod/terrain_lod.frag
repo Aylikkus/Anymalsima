@@ -97,11 +97,13 @@ void main()
     bool skirt = patchEdge && v_cover.y < 1.5;
     vec3 normal = skirt ? vec3(0.0, 1.0, 0.0) : normalize(v_normal);
     vec3 phase = v_position + u_world_eye.xyz;
+    vec3 material = surfaceMaterialPosition(phase);
+    vec3 materialNormal = surfaceTurnNormal(normal);
     vec3 color;
     vec3 surface = normal;
     float layer = floor(v_layer + 0.5);
     if (v_layer < -1.5) {
-        color = surfaceWaterColor(phase, v_position, normal, v_cover,
+        color = surfaceWaterColor(material, v_position, materialNormal, v_cover,
                                   v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
     } else {
         if (v_layer < -0.5) {
@@ -111,8 +113,9 @@ void main()
             layer = normal.y > 0.65 ? encoded.r + encoded.g * 256.0
                                     : encoded.b + encoded.a * 256.0;
         }
-        color = surfaceTexture(phase, normal, layer).rgb;
-        surface = surfaceNormal(phase, normal, layer);
+        color = surfaceTexture(material, materialNormal, layer).rgb;
+        surface = surfaceTurnNormal(
+            surfaceNormal(material, materialNormal, layer));
         // Ground cover on tops, and the fringe on stepped walls (v_cover.x:
         // the column top). Distant walls use one full-height fringe length.
         bool top = normal.y > 0.65;
@@ -120,7 +123,8 @@ void main()
         if (top || wall) {
             CoverSample cover = sampleCover(owner);
             if (cover.layer >= 0.0) {
-                vec4 overlay = surfaceTexture(phase, normal, cover.layer);
+                vec4 overlay = surfaceTexture(material, materialNormal,
+                                              cover.layer);
                 float coverage = top
                     ? surfaceCoverTop(cover.density, overlay.a)
                     : surfaceCoverSide(
@@ -128,8 +132,11 @@ void main()
                                            u_lod_cover.x),
                                      u_lod_cover.x).density,
                           overlay.a, 0.9, v_cover.x - phase.y);
-                surfaceApplyCover(phase, normal, cover.layer, overlay,
-                                  coverage, cover.tint, color, surface);
+                vec3 materialSurface = materialNormal;
+                surfaceApplyCover(material, materialNormal, cover.layer,
+                                  overlay, coverage, cover.tint, color,
+                                  materialSurface);
+                surface = surfaceTurnNormal(materialSurface);
             }
         }
     }

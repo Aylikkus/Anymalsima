@@ -100,14 +100,15 @@ void LightRenderer::bindOcclusionOrigin() {
 }
 
 void LightRenderer::update(const LightSourceRegistry& sources,
-                           const Camera& camera, WorldWrap worldWrap,
-                           double now) {
+                           const Camera& camera,
+                           const SurfaceTopology& topology, double now) {
     ANYM_PROFILE_ZONE_NAMED("Lighting/Far lights update");
     registry = &sources;
-    wrap = worldWrap;
+    wrap = topology.wrap();
+    this->topology = topology;
     eye = camera.eyeD();
     visible = visibleFarLights(sources, {eye.x, eye.y, eye.z},
-                               camera.viewDistance, wrap.tiles, wrap.depth);
+                               camera.viewDistance, topology);
     shadowMaps->assign(visible);
     if (glow.stale(camera.position.x, camera.position.z, sources.version()) &&
         now - lastGlowBuild >= GlowRebuildSeconds) {
@@ -232,20 +233,34 @@ void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,
         LightSourceRegistry::Id id;
         std::array<double, 3> position;
         double distance;
+        bool turn = false;
     };
     std::vector<Candidate> candidates;
+    const double range = camera.viewDistance;
     registry->forEachNear(
-        eye.x, eye.z, camera.viewDistance, wrap.tiles,
+        eye.x, eye.z, range, wrap.tiles,
         [&](LightSourceRegistry::Id id, const LightSource& s) {
             if (!s.emission.emits() || s.sealed()) return;
-            std::array<double, 3> p = s.position;
-            p[0] = eye.x + wrap.deltaX(p[0], eye.x);
-            if (wrap.wrapsZ()) p[2] = eye.z + wrap.deltaZ(p[2], eye.z);
-            const double dx = p[0] - eye.x, dy = p[1] - eye.y,
-                         dz = p[2] - eye.z;
-            const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
-            if (d <= GlareNear || d >= camera.viewDistance) return;
-            candidates.push_back({&s, id, p, d});
+            const auto add = [&](double px, double pz, bool turn) {
+                const double dx = px - eye.x, dy = s.position[1] - eye.y,
+                             dz = pz - eye.z;
+                const double d = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (d <= GlareNear || d >= range) return;
+                candidates.push_back(
+                    {&s, id, {px, s.position[1], pz}, d, turn});
+            };
+            if (!topology.isSphere()) {
+                std::array<double, 3> p = s.position;
+                p[0] = eye.x + wrap.deltaX(p[0], eye.x);
+                if (wrap.wrapsZ()) p[2] = eye.z + wrap.deltaZ(p[2], eye.z);
+                add(p[0], p[2], false);
+                return;
+            }
+            const auto images = topology.pointImages(
+                s.position[0], s.position[2], eye.x - range, eye.z - range,
+                eye.x + range, eye.z + range);
+            for (const auto& image : images)
+                add(image.x, image.z, image.turn == SurfaceTurn::Rotate180);
         },
         wrap.depth);
     if (candidates.size() > size_t(MaxGlares)) {
@@ -285,9 +300,15 @@ void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,
         float cone = 1;
         if (e.cone) {
             const float len = float(c.distance);
+            std::array<float, 3> direction = c.source->direction;
+            // A Rotate180 image turns a spotlight's facing about Y.
+            if (c.turn) {
+                direction[0] = -direction[0];
+                direction[2] = -direction[2];
+            }
             cone = e.coneFactor({float(-rel[0]) / len, float(-rel[1]) / len,
                                  float(-rel[2]) / len},
-                                c.source->direction);
+                                direction);
         }
         const float k = float(fade) * e.intensity * cone;
         const int slot = far ? shadowMaps->slot(c.id) : -1;

@@ -221,41 +221,101 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     const int tallest = std::max(1, chunks.floraSpecies().maxHeight());
     const double reach = FadeEnd + Chunk::SIZE_X;
 
-    using PlantDraw = std::pair<const Plant*, std::pair<double, double>>;
+    using PlantDraw = struct {
+        const Plant* plant;
+        double signX, shiftX, signZ, shiftZ;
+        bool rotate;
+    };
     std::unordered_map<uint32_t, std::vector<PlantDraw>> groups;
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology = chunks.topology();
+    // Every required signed image of a canonical chunk that can reach the
+    // eye (a side midpoint legitimately lists one chunk twice).
+    std::unordered_map<uint64_t, std::vector<ChunkImage>> images;
+    if (sphere) {
+        const int radius = int(std::ceil(reach / double(Chunk::SIZE_X))) + 1;
+        const int64_t centreX = int64_t(std::floor(ex / Chunk::SIZE_X));
+        const int64_t centreZ = int64_t(std::floor(ez / Chunk::SIZE_Z));
+        for (const auto& image :
+             topology.chunkImages(centreX - radius, centreZ - radius,
+                                  centreX + radius + 1, centreZ + radius + 1)) {
+            const uint64_t key =
+                uint64_t(image.canonical.x) << 32 | image.canonical.z;
+            images[key].push_back(image);
+        }
+    }
     int rebuilds = ChunkRebuildsPerFrame;
     for (const auto& coord : withPlants) {
-        // The chunk's copy nearest the eye (X wraps).
-        const double ox =
-            ex + wrap.deltaX(double(coord.x) * Chunk::SIZE_X + 8, ex) - 8;
+        const double canonicalX = double(coord.x) * Chunk::SIZE_X;
+        const double canonicalZ = double(coord.z) * Chunk::SIZE_Z;
         const double oy = double(coord.y) * Chunk::SIZE_Y;
-        const double oz =
-            wrap.wrapsZ()
-                ? ez + wrap.deltaZ(double(coord.z) * Chunk::SIZE_Z + 8, ez) - 8
-                : double(coord.z) * Chunk::SIZE_Z;
-        const double dx = std::max({ox - ex, 0.0, ex - ox - Chunk::SIZE_X});
-        const double dz = std::max({oz - ez, 0.0, ez - oz - Chunk::SIZE_Z});
-        const double dy =
-            std::max({oy - ey, 0.0, ey - oy - Chunk::SIZE_Y - tallest});
-        if (dx * dx + dy * dy + dz * dz > reach * reach) continue;
-        if (!frustum.intersects(AABB{float(ox - ex), float(oy - ey),
-                                     float(oz - ez),
-                                     float(ox - ex + Chunk::SIZE_X),
-                                     float(oy - ey + Chunk::SIZE_Y + tallest),
-                                     float(oz - ez + Chunk::SIZE_Z)}))
-            continue;
+        const auto visible = [&](double ox, double oz) {
+            const double dx = std::max({ox - ex, 0.0, ex - ox - Chunk::SIZE_X});
+            const double dz = std::max({oz - ez, 0.0, ez - oz - Chunk::SIZE_Z});
+            const double dy =
+                std::max({oy - ey, 0.0, ey - oy - Chunk::SIZE_Y - tallest});
+            if (dx * dx + dy * dy + dz * dz > reach * reach) return false;
+            return frustum.intersects(
+                AABB{float(ox - ex), float(oy - ey), float(oz - ez),
+                     float(ox - ex + Chunk::SIZE_X),
+                     float(oy - ey + Chunk::SIZE_Y + tallest),
+                     float(oz - ez + Chunk::SIZE_Z)});
+        };
+        struct DrawImage {
+            double ox, oz, signX, signZ;
+            bool rotate;
+        };
+        std::array<DrawImage, 4> origins{};
+        int originCount = 0;
+        if (!sphere) {
+            const double ox = ex + wrap.deltaX(canonicalX + 8, ex) - 8;
+            const double oz = wrap.wrapsZ()
+                                  ? ez + wrap.deltaZ(canonicalZ + 8, ez) - 8
+                                  : canonicalZ;
+            origins[originCount++] = {ox, oz, 1, 1, false};
+        } else {
+            const uint64_t key = uint64_t(coord.x) << 32 | coord.z;
+            if (const auto found = images.find(key); found != images.end())
+                for (const auto& image : found->second) {
+                    if (originCount >= int(origins.size())) break;
+                    const bool rotate = image.turn == SurfaceTurn::Rotate180;
+                    origins[originCount++] = {
+                        double(image.unwrapped.x) * Chunk::SIZE_X,
+                        double(image.unwrapped.z) * Chunk::SIZE_Z,
+                        rotate ? -1.0 : 1.0, rotate ? -1.0 : 1.0, rotate};
+                }
+        }
+        bool anyVisible = false;
+        for (int i = 0; i < originCount; ++i)
+            anyVisible = anyVisible ||
+                         visible(origins[size_t(i)].ox, origins[size_t(i)].oz);
+        if (!anyVisible) continue;
         auto& cache = caches[coord];
         if (!cache.valid) {
             if (rebuilds-- <= 0) continue;
             rebuild(coord, cache, today);
         }
-        const double shift = ox - double(coord.x) * Chunk::SIZE_X;
-        const double shiftZ = oz - double(coord.z) * Chunk::SIZE_Z;
-        for (const auto& plant : cache.plants) {
-            const double px = plant.x + shift - ex, py = plant.y - ey,
-                         pz = plant.z + shiftZ - ez;
-            if (px * px + py * py + pz * pz > plant.fade * plant.fade) continue;
-            groups[plant.mesh].push_back({&plant, {shift, shiftZ}});
+        for (int i = 0; i < originCount; ++i) {
+            const auto& image = origins[size_t(i)];
+            if (!visible(image.ox, image.oz)) continue;
+            // Identity images add the signed origin offset; Rotate180
+            // reflects the local offset about the square's centre.
+            const double shiftX = image.rotate
+                                      ? image.ox + Chunk::SIZE_X + canonicalX
+                                      : image.ox - canonicalX;
+            const double shiftZ = image.rotate
+                                      ? image.oz + Chunk::SIZE_Z + canonicalZ
+                                      : image.oz - canonicalZ;
+            for (const auto& plant : cache.plants) {
+                const double px = image.signX * plant.x + shiftX - ex,
+                             py = plant.y - ey,
+                             pz = image.signZ * plant.z + shiftZ - ez;
+                if (px * px + py * py + pz * pz > plant.fade * plant.fade)
+                    continue;
+                groups[plant.mesh].push_back({&plant, image.signX, shiftX,
+                                              image.signZ, shiftZ,
+                                              image.rotate});
+            }
         }
     }
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
@@ -273,13 +333,15 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
         auto& buffer = instances.emplace_back();
         bgfx::allocInstanceDataBuffer(&buffer, count, InstanceStride);
         for (uint32_t i = 0; i < count; ++i) {
-            const auto& [plant, shift] = plants[i];
+            const auto& in = plants[i];
             auto* v = reinterpret_cast<float*>(buffer.data +
                                                size_t(i) * InstanceStride);
-            v[0] = float(plant->x + shift.first - ex);
-            v[1] = float(plant->y - ey);
-            v[2] = float(plant->z + shift.second - ez);
-            std::copy(plant->data, plant->data + 12, v + 3);
+            v[0] = float(in.signX * in.plant->x + in.shiftX - ex);
+            v[1] = float(in.plant->y - ey);
+            v[2] = float(in.signZ * in.plant->z + in.shiftZ - ez);
+            std::copy(in.plant->data, in.plant->data + 12, v + 3);
+            // A rotated image turns instanced yaw (data[0] lands at v[3]).
+            if (in.rotate) v[3] += 3.14159265358979323846f;
             v[15] = 0;
         }
         target.drawInstanced(entry->gpu.get(), &shader, std::vector(base), true,

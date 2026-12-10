@@ -4,8 +4,10 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
+#include <deque>
 #include <memory>
 #include <string_view>
+#include <unordered_map>
 #include <variant>
 #include <vector>
 
@@ -491,4 +493,70 @@ struct ShaderProperty {
     std::variant<bgfx::TextureHandle, float, std::array<float, 4>,
                  std::array<float, 16>, std::vector<float>>
         data;
+};
+
+// K for the material image frame: canonical = K - unwrapped (XZ) for a
+// Rotate180 image. Exposed separately so the mapping can be tested without
+// creating a GPU uniform.
+inline std::array<float, 2> imageFrameK(double canonicalX, double canonicalZ,
+                                        double unwrappedX, double unwrappedZ,
+                                        double sizeX, double sizeZ) {
+    return {float(canonicalX + unwrappedX + sizeX),
+            float(canonicalZ + unwrappedZ + sizeZ)};
+}
+
+// Stable per-draw `u_image_frame` uniforms for oriented sphere images.
+//
+// A world mesh is stored in canonical local coordinates. A Rotate180 image
+// draws it rotated about the square's vertical centre. The material shaders
+// (triplanar texture, noise phases, normal maps) must keep sampling the
+// canonical atlas field: for a rotated image the fragment shader maps the
+// unwrapped world position back with `canonical = K - unwrapped`, where
+// `K = canonicalOrigin + unwrappedOrigin + size` in XZ. `get()` returns a
+// property whose value is that frame; for an identity image it returns a
+// shared disabled property (the shader then uses the unwrapped position).
+//
+// Queued draw commands keep pointers, so properties live in a deque with
+// stable addresses until the next beginFrame().
+class ImageFrameUniforms {
+   public:
+    void beginFrame() {
+        // The previous frame's queued commands have been submitted by now;
+        // their property pointers are no longer needed. Recreate the pool so
+        // unique image origins over a long session cannot grow it forever.
+        map.clear();
+        pool.clear();
+        disabled = nullptr;
+    }
+
+    ShaderProperty* identity() {
+        if (!disabled) {
+            disabled = &pool.emplace_back();
+            disabled->initVec4("u_image_frame", {0, 0, 0, 0});
+        }
+        return disabled;
+    }
+
+    // canonicalOrigin/unwrappedOrigin: the minimum corner of the local
+    // [0,size) square in the canonical atlas and in the signed chart.
+    ShaderProperty* get(double canonicalX, double canonicalZ, double unwrappedX,
+                        double unwrappedZ, double sizeX, double sizeZ,
+                        bool rotate180) {
+        if (!rotate180) return identity();
+        const double kx = canonicalX + unwrappedX + sizeX;
+        const double kz = canonicalZ + unwrappedZ + sizeZ;
+        const uint64_t key = uint64_t(uint32_t(std::llround(kx))) << 32 |
+                             uint64_t(uint32_t(std::llround(kz)));
+        if (const auto found = map.find(key); found != map.end())
+            return found->second;
+        auto* property = &pool.emplace_back();
+        property->initVec4("u_image_frame", {float(kx), float(kz), 0, 1});
+        map.emplace(key, property);
+        return property;
+    }
+
+   private:
+    std::deque<ShaderProperty> pool;
+    std::unordered_map<uint64_t, ShaderProperty*> map;
+    ShaderProperty* disabled = nullptr;
 };

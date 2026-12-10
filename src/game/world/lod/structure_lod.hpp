@@ -22,6 +22,7 @@
 #include "world/generation/surface_sampler.hpp"
 #include "world/lighting/light_shadow_math.hpp"
 #include "world/structures/structure_voxels.hpp"
+#include "world/topology/surface_sun_uniforms.hpp"
 
 // Voxel proxies for built structures at distance: one mesh per structure
 // slab (16x16x16) of every ColumnEdit in view. A structure is just its
@@ -81,24 +82,40 @@ class StructureLod {
               const Camera& camera, const std::string* shader,
               const std::vector<ShaderProperty*>& uniforms, HiddenFn&& hidden) {
         const auto eye = camera.eyeD();
+        imageFrames.beginFrame();
+        surfaceSuns.beginFrame();
+        const SurfaceTopology topology =
+            world.isSphere() ? world.topology() : SurfaceTopology{};
         forEachDrawn(hidden, [&](const Drawable& d) {
-            // Drawn at the copy nearest the eye (X wraps).
-            const double x = drawTileX(d.x0, d.width, eye.x);
-            const double z = drawTileZ(d.z0, d.width, eye.z);
-            const auto& b = d.bounds;
-            const double dx = x - d.x0 - eye.x, dz = z - d.z0 - eye.z;
-            const AABB bounds{float(b.minX + dx),    float(b.minY - eye.y),
-                              float(b.minZ + dz),    float(b.maxX + dx),
-                              float(b.maxY - eye.y), float(b.maxZ + dz)};
-            if (!frustum.intersects(bounds)) return;
-            // Meshes are local (ChunkMesher, in cells); place them by the
-            // eye.
-            auto transform = relativeTransform(eye, x, d.y0, z);
-            scale(transform, d.level);
-            auto bound = uniforms;
-            target.drawVertexBuffer(d.mesh->get(), shader, std::move(bound),
-                                    false, std::move(transform),
-                                    DrawLayer::GAME);
+            forEachImage(
+                d, eye.x, eye.z, camera.viewDistance,
+                [&](double x, double z, bool rotate) {
+                    const auto& b = d.bounds;
+                    const double dx = x - d.x0 - eye.x, dz = z - d.z0 - eye.z;
+                    const AABB bounds{
+                        float(b.minX + dx),    float(b.minY - eye.y),
+                        float(b.minZ + dz),    float(b.maxX + dx),
+                        float(b.maxY - eye.y), float(b.maxZ + dz)};
+                    if (!frustum.intersects(bounds)) return;
+                    // Meshes are local (ChunkMesher, in cells); place them by
+                    // the eye. A rotated image shares the canonical mesh.
+                    auto transform =
+                        world.isSphere()
+                            ? imageRelativeTransform(eye, x, d.y0, z, rotate,
+                                                     d.width, d.width)
+                            : relativeTransform(eye, x, d.y0, z);
+                    scale(transform, d.level);
+                    auto bound = uniforms;
+                    bound.push_back(imageFrames.get(d.x0, d.z0, x, z, d.width,
+                                                    d.width, rotate));
+                    if (auto* sun = surfaceSuns.get(
+                            topology, camera.sky.sun, d.x0 + d.width * 0.5,
+                            d.z0 + d.width * 0.5, rotate))
+                        bound.push_back(sun);
+                    target.drawVertexBuffer(
+                        d.mesh->get(), shader, std::move(bound), false,
+                        std::move(transform), DrawLayer::GAME);
+                });
         });
     }
     // Shadow caster pass of one light cube face (LightShadows): slabs inside
@@ -110,26 +127,37 @@ class StructureLod {
                     const std::vector<ShaderProperty*>& uniforms, uint16_t view,
                     HiddenFn&& hidden) {
         forEachDrawn(hidden, [&](const Drawable& d) {
-            const double x = drawTileX(d.x0, d.width, light[0]);
-            const double z = drawTileZ(d.z0, d.width, light[2]);
-            const auto& b = d.bounds;
-            const double shift = x - d.x0;
-            const double shiftZ = z - d.z0;
-            const double lx = b.minX + shift - light[0], ly = b.minY - light[1],
-                         lz = b.minZ + shiftZ - light[2];
-            const double hx = b.maxX + shift - light[0], hy = b.maxY - light[1],
-                         hz = b.maxZ + shiftZ - light[2];
-            if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz, radius))
-                return;
-            if (!frustum.intersects(AABB{float(lx), float(ly), float(lz),
-                                         float(hx), float(hy), float(hz)}))
-                return;
-            auto transform = LightShadowMath::translation(
-                x - light[0], d.y0 - light[1], z - light[2]);
-            scale(transform, d.level);
-            target.drawShadowCaster(d.mesh->get(), shader,
-                                    std::vector(uniforms), false,
-                                    std::move(transform), view);
+            forEachImage(
+                d, light[0], light[2], radius,
+                [&](double x, double z, bool rotate) {
+                    const auto& b = d.bounds;
+                    const double shift = x - d.x0;
+                    const double shiftZ = z - d.z0;
+                    const double lx = b.minX + shift - light[0],
+                                 ly = b.minY - light[1],
+                                 lz = b.minZ + shiftZ - light[2];
+                    const double hx = b.maxX + shift - light[0],
+                                 hy = b.maxY - light[1],
+                                 hz = b.maxZ + shiftZ - light[2];
+                    if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz,
+                                                  radius))
+                        return;
+                    if (!frustum.intersects(AABB{float(lx), float(ly),
+                                                 float(lz), float(hx),
+                                                 float(hy), float(hz)}))
+                        return;
+                    auto transform =
+                        world.isSphere()
+                            ? imageRelativeTransform(
+                                  {light[0], light[1], light[2]}, x, d.y0, z,
+                                  rotate, d.width, d.width)
+                            : LightShadowMath::translation(
+                                  x - light[0], d.y0 - light[1], z - light[2]);
+                    scale(transform, d.level);
+                    target.drawShadowCaster(d.mesh->get(), shader,
+                                            std::vector(uniforms), false,
+                                            std::move(transform), view);
+                });
         });
     }
     size_t residentBytes() const {
@@ -311,6 +339,25 @@ class StructureLod {
         double width;       // tiles along X, for the copy nearest the eye
         AABB bounds;        // tiles, canonical X
     };
+    // Every required signed image of a drawn slab. A torus uses the single
+    // copy nearest the eye; a sphere enumerates the signed images that can
+    // reach the reference and rotates the canonical mesh for each.
+    template <typename Fn>
+    void forEachImage(const Drawable& d, double refX, double refZ, double range,
+                      Fn&& fn) const {
+        if (!world.isSphere()) {
+            fn(drawTileX(d.x0, d.width, refX), drawTileZ(d.z0, d.width, refZ),
+               false);
+            return;
+        }
+        const auto images = world.topology().patchImages(
+            int(d.x0), int(d.z0), int(d.width), refX - range - d.width,
+            refZ - range - d.width, refX + range + d.width,
+            refZ + range + d.width);
+        for (const auto& image : images)
+            fn(double(image.unwrappedX), double(image.unwrappedZ),
+               image.turn == SurfaceTurn::Rotate180);
+    }
     // Meshes to draw this frame: level 0 proxies not waiting for a retired
     // proxy over them and retired level 0 proxies, then the groups (their
     // members were chosen by the same rule on upload).
@@ -426,6 +473,9 @@ class StructureLod {
     const World& world;
     IAssets& assets;
     ThreadPool& pool;
+    // Oriented sphere image frames for proxy draws (reset per pass).
+    ImageFrameUniforms imageFrames;
+    SurfaceSunUniforms surfaceSuns;
     std::shared_ptr<SurfaceInputCache> inputs;
     ChunkMesher mesher;
     size_t budget;

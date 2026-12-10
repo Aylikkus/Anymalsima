@@ -338,6 +338,81 @@ TileImage SurfaceTopology::nearestTileImage(const TilePos& canonical,
     return {canonical, {int(bestX), canonical.y, int(bestZ)}, bestTurn};
 }
 
+PointImage SurfaceTopology::nearestPointImage(double canonicalX,
+                                              double canonicalZ, double focusX,
+                                              double focusZ) const {
+    if (!isSphere() || tilesX() <= 0) {
+        const double x = focusX + wrap_.deltaf(canonicalX, focusX, wrap_.tiles);
+        const double z = focusZ + wrap_.deltaf(canonicalZ, focusZ, wrap_.depth);
+        return {x, z, SurfaceTurn::Identity};
+    }
+    const int64_t period = tilesX();
+    // The closed upper alias N belongs to the last owned tile with local
+    // offset 1. A cell owner would use the integer rule instead.
+    int64_t tileX = int64_t(std::floor(canonicalX));
+    int64_t tileZ = int64_t(std::floor(canonicalZ));
+    double localX = canonicalX - double(tileX);
+    double localZ = canonicalZ - double(tileZ);
+    if (tileX >= period) {
+        tileX = period - 1;
+        localX += 1;
+    }
+    if (tileZ >= period) {
+        tileZ = period - 1;
+        localZ += 1;
+    }
+    tileX = std::clamp<int64_t>(tileX, 0, period - 1);
+    tileZ = std::clamp<int64_t>(tileZ, 0, period - 1);
+    const TileImage image = nearestTileImage(TilePos{int(tileX), 0, int(tileZ)},
+                                             int64_t(std::floor(focusX)),
+                                             int64_t(std::floor(focusZ)));
+    const bool rotate = image.turn == SurfaceTurn::Rotate180;
+    return {double(image.unwrapped.x) + (rotate ? 1 - localX : localX),
+            double(image.unwrapped.z) + (rotate ? 1 - localZ : localZ),
+            image.turn};
+}
+
+std::vector<PointImage> SurfaceTopology::pointImages(double canonicalX,
+                                                     double canonicalZ,
+                                                     double minX, double minZ,
+                                                     double maxX,
+                                                     double maxZ) const {
+    std::vector<PointImage> images;
+    if (maxX < minX || maxZ < minZ) return images;
+    if (!isSphere() || tilesX() <= 0) {
+        const double x = wrap_.imageX(canonicalX, (minX + maxX) * .5);
+        const double z = wrap_.imageZ(canonicalZ, (minZ + maxZ) * .5);
+        if (x >= minX && x <= maxX && z >= minZ && z <= maxZ)
+            images.push_back({x, z, SurfaceTurn::Identity});
+        return images;
+    }
+    const int64_t period = tilesX();
+    const int64_t firstX = floorDiv(int64_t(std::floor(minX)), period) - 1;
+    const int64_t lastX = floorDiv(int64_t(std::ceil(maxX)), period) + 1;
+    const int64_t firstZ = floorDiv(int64_t(std::floor(minZ)), period) - 1;
+    const int64_t lastZ = floorDiv(int64_t(std::ceil(maxZ)), period) + 1;
+    for (int64_t blockZ = firstZ; blockZ <= lastZ; ++blockZ)
+        for (int64_t blockX = firstX; blockX <= lastX; ++blockX) {
+            const bool rotate = floorMod(blockX + blockZ, 2) != 0;
+            const double x =
+                double(blockX * period) +
+                (rotate ? double(period) - canonicalX : canonicalX);
+            const double z =
+                double(blockZ * period) +
+                (rotate ? double(period) - canonicalZ : canonicalZ);
+            if (x < minX || x > maxX || z < minZ || z > maxZ) continue;
+            images.push_back(
+                {x, z,
+                 rotate ? SurfaceTurn::Rotate180 : SurfaceTurn::Identity});
+        }
+    std::sort(images.begin(), images.end(),
+              [](const PointImage& a, const PointImage& b) {
+                  return std::tuple(a.x, a.z, turnOrder(a.turn)) <
+                         std::tuple(b.x, b.z, turnOrder(b.turn));
+              });
+    images.erase(std::unique(images.begin(), images.end()), images.end());
+    return images;
+}
 ChunkImage SurfaceTopology::nearestChunkImage(const ChunkCoord& canonical,
                                               int64_t focusX,
                                               int64_t focusZ) const {
@@ -554,6 +629,14 @@ sphere_octahedral::SphereDirection SurfaceTopology::directionAt(
     const CanonicalSurfacePoint& point) const {
     if (!isSphere() || tilesX() <= 0) return {};
     return sphere_octahedral::directionFromAtlas(point.x, point.z, tilesX());
+}
+
+sphere_octahedral::SphereDirection SurfaceTopology::sunInAtlasFrame(
+    const sphere_octahedral::SphereDirection& sun, double canonicalX,
+    double canonicalZ) const {
+    if (!isSphere() || tilesX() <= 0) return {};
+    return sphere_octahedral::sunInAtlasFrame(sun, canonicalX, canonicalZ,
+                                              tilesX());
 }
 
 sphere_octahedral::SphereDirection SurfaceTopology::directionAt(

@@ -15,6 +15,7 @@
 #include "world/lod/detail_coverage.hpp"
 #include "world/lod/lod_cover.hpp"
 #include "world/lod/structure_lod.hpp"
+#include "world/topology/surface_sun_uniforms.hpp"
 
 class LightVolumeManager;
 
@@ -280,6 +281,9 @@ class TerrainLodManager {
     int uploadedDetailX = 0, uploadedDetailZ = 0;
     bgfx::TextureHandle detailMap = BGFX_INVALID_HANDLE;
     ShaderProperty detailUniform, detailOrigin, textureArray, fogUniform;
+    // Oriented sphere image frames for patch and join draws (step 6).
+    ImageFrameUniforms imageFrames;
+    SurfaceSunUniforms surfaceSuns;
     ShaderProperty water;
     float flowSeconds = 0;
     bool underwater = false;

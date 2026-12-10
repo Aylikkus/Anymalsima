@@ -3700,7 +3700,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
         camera.sky.cloudDrift = {cloudDriftX, cloudDriftZ};
         lightRenderer->setSky(camera.sky);
-        lightRenderer->update(*lightSources, camera, world->wrap(), now);
+        lightRenderer->update(*lightSources, camera, world->topology(), now);
         lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
     }
     {
@@ -3805,6 +3805,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
 
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk draw");
+        imageFrames.beginFrame();
+        surfaceSuns.beginFrame();
         const auto drawChunkImage = [&](const ChunkCoord& coord, double wx,
                                         double wy, double wz, bool rotate) {
             auto* ground = terrainLod->drawsChunk(coord)
@@ -3840,6 +3842,16 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                                           LightRenderer::Program::Block);
             // Without a light volume the chunk would render unlit; skip it.
             if (!lightVolumes->bind(coord, uniforms)) return;
+            uniforms.push_back(imageFrames.get(double(coord.x) * Chunk::SIZE_X,
+                                               double(coord.z) * Chunk::SIZE_Z,
+                                               wx, wz, Chunk::SIZE_X,
+                                               Chunk::SIZE_Z, rotate));
+            if (auto* sun = surfaceSuns.get(
+                    world->topology(), displayedCamera.sky.sun,
+                    double(coord.x) * Chunk::SIZE_X + Chunk::SIZE_X / 2.0,
+                    double(coord.z) * Chunk::SIZE_Z + Chunk::SIZE_Z / 2.0,
+                    rotate))
+                uniforms.push_back(sun);
             const auto transform = imageRelativeTransform(
                 eye, wx, wy, wz, rotate, Chunk::SIZE_X, Chunk::SIZE_Z);
             if (ground)
@@ -3935,21 +3947,36 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
 void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
     ANYM_PROFILE_ZONE_NAMED("Gameplay/Shadow casters");
     const WorldWrap wrap = world->wrap();
+    const bool sphere = world->isSphere();
+    const SurfaceTopology topology = world->topology();
     lightRenderer->renderShadows(
         target,
         [&](RenderTarget& t, const LightShadows::Face& face) {
             const auto& l = face.light;
-            // The detailed chunks drawn this frame (render()'s selection),
-            // placed at their copy nearest the light.
-            chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
-                if (!terrainLod->drawsChunk(coord)) return;
-                const double ox = double(coord.x) * Chunk::SIZE_X;
-                const double wx = l[0] + wrap.deltaX(ox + 8, l[0]) - 8;
+            // Detailed chunks near the light, at every required signed image
+            // (a side midpoint needs two oriented copies of one canonical
+            // chunk; the mesh stays shared).
+            std::unordered_map<uint64_t, std::vector<ChunkImage>> images;
+            if (sphere) {
+                const int radius =
+                    int(std::ceil(face.radius / double(Chunk::SIZE_X))) + 1;
+                const int64_t centreX =
+                    int64_t(std::floor(l[0] / Chunk::SIZE_X));
+                const int64_t centreZ =
+                    int64_t(std::floor(l[2] / Chunk::SIZE_Z));
+                for (const auto& image : topology.chunkImages(
+                         centreX - radius, centreZ - radius,
+                         centreX + radius + 1, centreZ + radius + 1)) {
+                    const uint64_t key =
+                        uint64_t(image.canonical.x) << 32 | image.canonical.z;
+                    images[key].push_back(image);
+                }
+            }
+            const auto drawCaster = [&](const ChunkCoord& coord, double wx,
+                                        double wz, bool rotate) {
                 const double lx = wx - l[0];
                 const double ly = double(coord.y) * Chunk::SIZE_Y - l[1];
-                const double oz = double(coord.z) * Chunk::SIZE_Z;
-                const double wzImage = l[2] + wrap.deltaZ(oz + 8, l[2]) - 8;
-                const double lz = wzImage - l[2];
+                const double lz = wz - l[2];
                 if (!LightShadowMath::reaches(lx, ly, lz, lx + Chunk::SIZE_X,
                                               ly + Chunk::SIZE_Y,
                                               lz + Chunk::SIZE_Z, face.radius))
@@ -3961,9 +3988,33 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
                     return;
                 MeshHandle* mesh = chunkManager->getMesh(coord);
                 if (!mesh) return;
-                t.drawShadowCaster(
-                    mesh->get(), face.shader, std::vector(face.chunkUniforms),
-                    false, LightShadowMath::translation(lx, ly, lz), face.view);
+                const auto transform =
+                    sphere ? imageRelativeTransform(
+                                 {l[0], l[1], l[2]}, wx,
+                                 double(coord.y) * Chunk::SIZE_Y, wz, rotate,
+                                 Chunk::SIZE_X, Chunk::SIZE_Z)
+                           : LightShadowMath::translation(lx, ly, lz);
+                t.drawShadowCaster(mesh->get(), face.shader,
+                                   std::vector(face.chunkUniforms), false,
+                                   std::array(transform), face.view);
+            };
+            chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
+                if (!terrainLod->drawsChunk(coord)) return;
+                if (!sphere) {
+                    const double ox = double(coord.x) * Chunk::SIZE_X;
+                    const double wx = l[0] + wrap.deltaX(ox + 8, l[0]) - 8;
+                    const double oz = double(coord.z) * Chunk::SIZE_Z;
+                    const double wz = l[2] + wrap.deltaZ(oz + 8, l[2]) - 8;
+                    drawCaster(coord, wx, wz, false);
+                    return;
+                }
+                const uint64_t key = uint64_t(coord.x) << 32 | coord.z;
+                if (const auto found = images.find(key); found != images.end())
+                    for (const auto& image : found->second)
+                        drawCaster(coord,
+                                   double(image.unwrapped.x) * Chunk::SIZE_X,
+                                   double(image.unwrapped.z) * Chunk::SIZE_Z,
+                                   image.turn == SurfaceTurn::Rotate180);
             });
             terrainLod->submitShadowCasters(t, face, *chunkManager);
             using namespace anym::placeables;
