@@ -21,6 +21,7 @@
 #include <set>
 #include <sstream>
 #include <string>
+#include <string_view>
 #include <vector>
 
 #include "core/measurement.hpp"
@@ -398,9 +399,14 @@ int main(int argc, char** argv) {
     WorldGenSettings settings = WorldGenSettings::fromSeed(seed);
     if (argc > 2) settings.width = std::stoi(argv[2]);
     if (argc > 3) settings.height = std::stoi(argv[3]);
+    if (argc > 5 && std::string_view(argv[5]) == "sphere")
+        settings.setShape(WorldShape::SphereOctahedral);
     const std::string atlas = argc > 4 ? argv[4] : "";
 
     std::cout << "seed " << seed << " generator " << WorldMeta::GeneratorVersion
+              << " shape "
+              << (settings.shape == WorldShape::SphereOctahedral ? "sphere"
+                                                                 : "torus")
               << '\n';
     std::cout << "sub-seeds height " << settings.height_seed << " humidity "
               << settings.humidity_seed << " temperature "

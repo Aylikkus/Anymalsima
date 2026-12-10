@@ -1,16 +1,13 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
-implemented; step 6 (oriented near rendering, canonical material/sun frames
-and LOD placement) implemented except the detail-join band and the
-camera-window turn rebuild; step 7 (player camera, physics and seamless pole
-travel) implemented; step 8 (placed items, drops, trees and flora)
-implemented except a seam-aware distant structure-slab planner; step 9
-(hydrology, weather, sky and world-scope simulations) implemented for local
-cells, spherical weather, snow/ice, thermal, room air and canonical sky
-indices, except the generated river/basin budget, partial-cell seam sills and
-camera-centred sky/glow windows; later steps proposed**. See Progress for the
-recorded Torus baseline.
+Status: **steps 1–9 implemented with the exceptions and follow-ups recorded
+below; step 10 (creation selector and acceptance) implemented. Torus remains
+the default; SphereOctahedral is selectable in the creation menu. Headless
+logic, generation, chunk/mesh, light and LOD CPU measurements and a
+same-size saved-camera device draw/frame comparison are recorded; interactive
+device travel/build/save checks and Tracy seam-travel captures remain
+unverified in this environment.** See Progress for the recorded Torus baseline
+and measurements.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1636,6 +1633,118 @@ Deliberately deferred and explicit limitations:
   point images, so correctness does not depend on the bucket walk, but item
   source positions are still stored in their runtime chart and
   `ThermalSourceRegistry::forEachNear` itself remains a Torus bucket window.
-- The creation selector still hides sphere mode. No device or visual check of
-  sphere weather, snow, ice, rooms, thermal light or hydrology has been
-  performed.
+- The creation selector still hides sphere mode at this step. No device or
+  visual check of sphere weather, snow, ice, rooms, thermal light or hydrology
+  has been performed. Step 10 supersedes the selector limitation.
+
+### Step 10 — enable creation and complete acceptance (2026-12-10)
+
+Done:
+
+- `CreateWorldState` now owns one shape dropdown above the seed and size
+  controls. `Torus (wrapped)` is the default; `Sphere (octahedral)` selects the
+  normalized square-domain atlas. A projection caption names the wrapped
+  rectangular atlas or `normalized octahedral v1 (square atlas)`.
+- Choosing a sphere immediately squares the paired size sliders: either slider
+  continues to drive the single side length, the height label reads
+  `(square)`, and `WorldGenSettings::applyShape()` and the existing square
+  validation remain the single settings authority. Torus size behavior is
+  unchanged.
+- The DEV_BUILD-only `ANYM_SPHERE_WORLD` gate and the CHOOSE lockout were
+  removed. A finished sphere map is selectable and enters the existing
+  sphere-aware gameplay path; the mode is no longer hidden behind fixtures.
+- Updated `src/game/AGENTS.md` so `SphereOctahedral` is described as
+  implemented, the creation selector no longer claims to be hidden, and the
+  remaining sphere river/carving limitation is stated next to the gameplay
+  contract.
+- Updated `tests/README.md` for the new shape-aware benchmark modes and
+  sphere-save smoke runs.
+- `tests/benchmarks/lod_render_smoke.cpp` now passes `world.topology()` to the
+  far-light pass, requests sphere chunks with the canonical joint rule, and
+  draws every required signed near-chunk image with `imageRelativeTransform`
+  plus the shared image-frame and spherical-sun uniforms. A `torus_save`
+  scenario writes a matching 512x512-region synthetic Torus save for a
+  same-size device comparison. This is test tooling only; gameplay already had
+  the equivalent sphere path.
+- Updated the translation catalogs for the shape, projection and square-height
+  labels and compiled the Russian/Japanese runtime catalogs.
+
+Validation on 2026-12-10:
+
+- Before removing the gate, the pre-change baseline passed:
+  `ctest -R 'sphere|wrap|preview'` 216/216 and `ctest -L gameplay` 950/950.
+- After the selector change: `ctest -R 'sphere|wrap|preview'` passed 216/216;
+  `ctest -L gameplay` passed 950/950.
+- `cmake --build build --target app world_logic_tests --parallel 8` succeeds.
+  Release build, 16 hardware threads; the generator caps itself at 12 workers.
+
+Measured CPU baselines (Release, no GPU or display):
+
+- **World generation**, seed `20241128`, 128x128 regions (16384x16384 tiles),
+  synthetic test assets, `preview_baseline`:
+  Torus 2.82 s and 81,508 KiB peak resident; Sphere 0.0083 s and 8,100 KiB.
+  The sphere path has no `GeneratedHydrology` build or Torus landmark/hydrology
+  pass, so this compares the two production generation paths rather than equal
+  feature work.
+- **Chunk columns, generation and mesh**, `shape_benchmark`, 64 chunks over
+  region 16,16 of the 32x32-region scene, one thread:
+  Torus natural 51.7 ms columns, 1.6 ms chunk generation, 28.8 ms meshing
+  (39,772 vertices, 17,266 triangles); Sphere 15.9 ms, 1.2 ms, 8.8 ms
+  (15,592 vertices, 7,796 triangles). Mean mesh time was 0.450 ms/chunk for
+  Torus and 0.137 ms/chunk for Sphere in this window.
+- **Near sunlight scheduler**, `lighting_benchmark` with 8 workers and explicit
+  air: Torus startup 4,913 chunks reached first direct light and complete
+  indirect light in 1 frame / 5.52 ms and settled in 89 frames / 286.9 ms;
+  Sphere startup 4,352 chunks reached 1 frame / 5.32 ms and settled in
+  83 frames / 256.6 ms. These are scheduler updates, not rendered frame times.
+- **Distant LOD CPU builds**, `lod_benchmark`, 96x96-region scene, 244 patches,
+  1280x720, view 4096, Low material settings, one thread:
+  Torus current generator 152.7 MiB, 14,141.6 KiB largest upload, 2,054,949
+  vertices, 1,644,603 triangles, 11.88 s; Sphere 186.8 MiB, 17,847.2 KiB,
+  2,927,281 vertices, 2,013,154 triangles, 8.60 s. Flat/legacy baselines were
+  53.9 MiB for Torus and 57.6 MiB for Sphere. The two current-generator scenes
+  exceed the benchmark's Low 64 MiB exit check; the unchanged HEAD Torus run
+  produces the same 152.7 MiB, so that check is a pre-existing current-scene
+  budget observation, not a selector regression. These are CPU mesh bytes, not
+  GPU residency or per-frame upload at runtime.
+- **Device draw count and frame time**, `lod_render_smoke`, 1280x720,
+  offscreen Vulkan on an AMD Radeon RX 6600 (RADV NAVI23, Mesa 26.2.4), Low
+  terrain preset, 600-frame saved-camera run:
+  Sphere from a 512x512-region format-5 save drew 34 detail chunks and 398
+  draws in total, with 61.0 MiB resident LOD, 663.8 KiB largest upload,
+  CPU frame p50/p95 6.46/8.70 ms, GPU frame p50/p95 5.21/5.63 ms, and a
+  30.0 ms worst CPU frame. A synthetic 512x512-region Torus save at the same
+  preset drew 25 detail chunks and 868 draws in total, with 55.2 MiB
+  resident (63.9 MiB peak), 14,503.9 KiB largest upload, CPU p50/p95
+  7.05/10.64 ms, GPU p50/p95 2.55/2.93 ms, and a 27.6 ms worst CPU frame.
+  The two saves have different generated content, so this compares the same
+  atlas size and quality preset rather than identical terrain. The saved
+  sphere capture contained near chunks and no world wall; seam-heavy travel,
+  interactive creation-menu, pole-walk, building, autosave/exit and Tracy
+  capture checks were not performed in this session.
+
+Required manual/device checks (not performed here):
+
+- Create Torus and Sphere worlds with the same seed and verify their previews
+  and landing selection; Torus appearance must not regress.
+- Walk north-to-south and back at ordinary and high speed, crossing every edge,
+  side midpoint and corner; check camera, terrain, textures, light, LOD and
+  weather continuity.
+- Build and inhabit a multi-tile structure on each pole with walls, ceilings,
+  furniture, lamps, trees/plants and water; mine and rebuild across boundaries.
+- Travel at least three regions away and back, autosave, exit, continue, and
+  verify edits, item support, actions, fluids, weather deposits, camera, and no
+  `.tmp`/`.corrupt` leftovers.
+- Repeat while cancelling generation, streaming, and during application exit.
+- Capture seam-heavy travel with Tracy and compare draw count, LOD upload volume
+  and frame time between Torus and Sphere at the same size and quality.
+
+Known follow-ups outside this step's tests:
+
+- The step 6 detail-join band and camera-centred sky/glow/weather/occlusion
+  window rebuilds remain as documented in steps 6 and 9.
+- The step 8 seam-aware distant structure-slab planner remains follow-up work.
+- Sphere generation still has no carved river/lake bodies or basin budget.
+- The current natural-terrain LOD scene exceeds the standalone benchmark's Low
+  resident-mesh check for both shapes; measure the real runtime budget on a
+  device before treating that check as a pass.

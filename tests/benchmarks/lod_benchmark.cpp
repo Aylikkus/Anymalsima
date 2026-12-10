@@ -5,8 +5,8 @@
 #include "lod_scene.hpp"
 #include "test_assets.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-#include "world/save/world_meta.hpp"
 #include "world/lod/terrain_lod.hpp"
+#include "world/save/world_meta.hpp"
 
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--river") {
@@ -41,17 +41,28 @@ int main(int argc, char** argv) {
     }
     test::Assets assets;
     auto world = lodScene();
-    world.generatorVersion = argc > 1 && std::string_view(argv[1]) == "--legacy"
-                                 ? 0
-                                 : WorldMeta::GeneratorVersion;
+    const bool sphere =
+        argc > 1 && (std::string_view(argv[1]) == "--sphere" ||
+                     std::string_view(argv[1]) == "--sphere-legacy");
+    const bool legacy =
+        argc > 1 && (std::string_view(argv[1]) == "--legacy" ||
+                     std::string_view(argv[1]) == "--sphere-legacy");
+    if (sphere) world.setShape(WorldShape::SphereOctahedral);
+    world.generatorVersion = legacy ? 0 : WorldMeta::GeneratorVersion;
     const Vec3 eye{6144, 450, 6144};
+    const float viewDistance =
+        sphere ? TerrainLod::sphereViewLimit(
+                     world.wrap().tiles, TerrainLod::Qualities[0].viewDistance)
+               : TerrainLod::Qualities[0].viewDistance;
+    const int period = sphere ? world.wrap().tiles : 0;
     float threshold = 2;
     std::vector<TerrainLod::Patch> layout;
     size_t estimated = 0;
     do {
         layout = TerrainLod::select(
             12288, 12288, eye, 720,
-            [](const auto& p) { return p.spacing * .4f; }, false, threshold);
+            [](const auto& p) { return p.spacing * .4f; }, false, threshold,
+            128, std::nullopt, viewDistance, period, period);
         estimated = 0;
         for (const auto& p : layout)
             estimated += p.spacing == 1 ? 320 * 1024 : 180 * 1024;
@@ -78,8 +89,10 @@ int main(int argc, char** argv) {
     const auto seconds =
         std::chrono::duration<double>(std::chrono::steady_clock::now() - start)
             .count();
-    std::cout << "seed=1234/5678 viewport=1280x720 distance=4096 patches="
-              << layout.size() << " pixel_threshold=" << threshold
+    std::cout << "seed=1234/5678 shape=" << (sphere ? "sphere" : "torus")
+              << " viewport=1280x720 distance=" << viewDistance
+              << " patches=" << layout.size()
+              << " pixel_threshold=" << threshold
               << " estimated_MiB=" << estimated / 1048576.
               << " actual_MiB=" << bytes / 1048576.
               << " max_upload_KiB=" << maxBytes / 1024.

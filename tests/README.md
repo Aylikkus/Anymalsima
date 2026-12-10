@@ -193,14 +193,26 @@ fallback patches that meet at the same seam.
 ```bash
 cmake --build build --target lod_benchmark
 build/tests/lod_benchmark --river
+build/tests/lod_benchmark --sphere
 ```
 
 To profile a real location, point the smoke test at a save. This reads the
 world map and starts at its saved camera. It generates nearby chunks from
-the map for repeatability, without writing to the save.
+the map for repeatability, without writing to the save. A format-5 sphere save
+is supported: near chunks are enumerated through the signed topology images
+and use the same image frame and spherical sun uniforms as gameplay.
 
 ```bash
 SMOKE_SAVE=/path/to/save SMOKE_TERRAIN=2   build/tests/lod_render_smoke /tmp/saved-view 850 saved
+```
+
+For a matching-size Torus device comparison, `torus_save` writes a synthetic
+512x512-region save and prints its directory:
+
+```bash
+build/tests/lod_render_smoke /tmp/torus-save 1 torus_save
+SMOKE_SAVE=/tmp/torus-save/<slot> SMOKE_TERRAIN=0 \
+  build/tests/lod_render_smoke /tmp/torus-view 600 saved
 ```
 
 ## Weather comparison
@@ -327,11 +339,14 @@ worst case (every cell shaped). It uses the scene in
 baseline. The `--compound` run measures snapshot, edit and mesh costs for a
 16 × 16 wall with two materials per tile. A `--stats` pass explains why cells stay whole blocks, and
 `--map out.ppm` writes a shape map (red straight ramps, blue outer corners,
-green inner corners, yellow diagonal corner ramps).
+green inner corners, yellow diagonal corner ramps). `--sphere` samples the
+same 8x8-chunk window from a square octahedral world; sphere natural ramps are
+disabled, so it reports the cube-only path next to the Torus baseline.
 
 ```bash
 cmake --build build --target shape_benchmark
 build/tests/shape_benchmark
+build/tests/shape_benchmark --sphere
 build/tests/shape_benchmark --legacy
 build/tests/shape_benchmark --compound
 build/tests/shape_benchmark --stats
@@ -391,7 +406,11 @@ does not need a device or runtime assets.
 ```bash
 cmake --build build --target preview_baseline --parallel 4
 ./build/tests/preview_baseline 90 512 512 build/preview-baseline/seed90-512.ppm
+./build/tests/preview_baseline 90 512 512 build/preview-baseline/seed90-sphere.ppm sphere
 ```
+
+The optional fifth argument `sphere` selects the square octahedral atlas; it
+forces a square region count and skips the Torus hydrology pass.
 
 The [world preview handoff](../docs/handoff/world-preview.md#step-1-baseline-2026-12-03)
 records the current seed, dimensions and measurements. Manual tool; no CTest
@@ -526,6 +545,7 @@ This benchmark is manual and has no timing pass/fail threshold in CTest.
 cmake --build build/tests-release --target lighting_benchmark --parallel 4
 ./build/tests-release/tests/lighting_benchmark
 ./build/tests-release/tests/lighting_benchmark teleport
+./build/tests-release/tests/lighting_benchmark sphere
 ```
 
 The optimized benchmark preloads a radius-eight cube (4,913 chunks), overwrites it
@@ -533,6 +553,8 @@ with explicit air, and isolates the production lighting scheduler with eight
 workers and no mesher. Startup measures the central chunk. Teleport moves focus
 to a corner at update eight and measures response from that point. Both report
 first direct light, completed indirect light, and full backlog completion.
+`sphere` uses a 2x2-region octahedral atlas with a 16x16-chunk footprint and
+the same worker/preload contract.
 
 Each update has a worker completion barrier; there is no artificial frame delay.
 Reported frames are scheduler update opportunities, not measured rendering frames.

@@ -23,9 +23,9 @@
 #include "test_assets.hpp"
 #include "world/chunk/chunk_mesher.hpp"
 #include "world/generation/location_generator.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
-#include "world/generation/terrain_sampler.hpp"
 
 namespace {
 
@@ -98,9 +98,16 @@ int compoundWall() {
 int main(int argc, char** argv) {
     if (argc > 1 && std::string_view(argv[1]) == "--compound")
         return compoundWall();
+    const bool sphere = argc > 1 && std::string_view(argv[1]) == "--sphere";
     const bool natural = !(argc > 1 && std::string_view(argv[1]) == "--legacy");
     test::Assets assets;
     auto world = lodScene(32);
+    if (sphere) {
+        world.shape = WorldShape::SphereOctahedral;
+        world.projectionVersion = SphereOctahedralProjectionVersion;
+        world.genSettings.shape = world.shape;
+        world.genSettings.projectionVersion = world.projectionVersion;
+    }
     world.generatorVersion = natural ? WorldMeta::GeneratorVersion : 0;
     const auto terrain = TerrainNeighborhood::capture(world, {16, 16}, assets);
     const std::vector<RegionLayer> layers = {
@@ -404,9 +411,9 @@ int main(int argc, char** argv) {
         "generator=%s cells=%zu shapes=%zu (%.1f%%) columns_ms=%.1f "
         "generate_ms=%.1f mesh_ms=%.1f shape_bytes=%zu encoded_bytes=%zu "
         "vertices=%zu triangles=%zu total_ms=%.1f\n",
-        natural ? "natural" : "legacy", chunkCells, shapeCells,
-        100.0 * double(shapeCells) / double(chunkCells), columnMs, generateMs,
-        meshMs, shapeBytes, encodedBytes, vertices, triangles,
+        sphere ? "sphere" : (natural ? "natural" : "legacy"), chunkCells,
+        shapeCells, 100.0 * double(shapeCells) / double(chunkCells), columnMs,
+        generateMs, meshMs, shapeBytes, encodedBytes, vertices, triangles,
         columnMs + chunkMs);
     std::printf(
         "chunk_tile_bytes=%zu chunk_object_bytes=%zu "

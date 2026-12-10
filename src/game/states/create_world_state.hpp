@@ -47,6 +47,8 @@ class CreateWorldState : public IGameState {
     Text* currentSeed = nullptr;
     Text* widthLabel = nullptr;
     Text* heightLabel = nullptr;
+    Text* projectionLabel = nullptr;
+    Dropdown<WorldShape>* shapeDropdown = nullptr;
     WorldPreview* worldPreview = nullptr;
     // The preview's regional worker borrows this world. Declare it before the
     // UI manager so the widgets (and that worker) are destroyed first.
@@ -63,16 +65,17 @@ class CreateWorldState : public IGameState {
     // re-enter the snapping handler.
     bool syncingDimensions = false;
     bool dimensionsWidthActive = true;
-    // One settings model for both shapes. The selector that changes this
-    // value arrives with the sphere enablement step; sphere stays hidden
-    // until then.
+    // One settings model for both shapes. The selector at the top of the
+    // panel changes this value for the next run.
     WorldShape worldShape = WorldShape::Torus;
     std::chrono::steady_clock::time_point chooseStart{};
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
 
     void onDimensionEdited(bool widthActive);
+    void onShapeChanged(WorldShape shape);
     void setDimensionValues(int width, int height);
     void updateDimensionLabels();
+    void updateProjectionLabel();
     void refreshActions();
 };

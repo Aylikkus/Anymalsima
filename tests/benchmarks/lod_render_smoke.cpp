@@ -48,8 +48,8 @@
 
 namespace {
 
-World weatherDistanceScene() {
-    auto world = lodScene();
+World weatherDistanceScene(int side = 96) {
+    auto world = lodScene(side);
     world.genSettings = WorldGenSettings::fromSeed(2024);
     world.genSettings.width = world.width;
     world.genSettings.height = world.height;
@@ -271,6 +271,18 @@ int main(int argc, char** argv) {
     if (scenario == "weather_distance_save") {
         const auto world = weatherDistanceScene();
         const auto slot = save_catalog::create(world, {0, 48}, output);
+        std::cout << slot.directory << '\n';
+        return 0;
+    }
+    if (scenario == "torus_save") {
+        // Same 512x512-region atlas size as the checked sphere saves, for a
+        // device draw/frame comparison at one terrain preset.
+        auto world = weatherDistanceScene(512);
+        auto slot = save_catalog::create(world, {256, 256}, output);
+        slot.meta.camera = WorldMeta::CameraState{
+            Vec3{200.f * 128.f + 64.f, 530.f, 200.f * 128.f + 64.f}, 0.f, -.2f,
+            10.f};
+        save_catalog::writeMeta(slot);
         std::cout << slot.directory << '\n';
         return 0;
     }
@@ -548,6 +560,8 @@ int main(int argc, char** argv) {
         auto sky = renderer.createStaticMesh(skyVertices, 4, skyIndices, 6);
         SkyRenderer skyRenderer(assets);
         SkyState skyState;
+        ImageFrameUniforms imageFrames;
+        SurfaceSunUniforms surfaceSuns;
         const auto readback = bgfx::createTexture2D(
             1280, 720, false, 1, bgfx::TextureFormat::RGBA8,
             BGFX_TEXTURE_BLIT_DST | BGFX_TEXTURE_READ_BACK);
@@ -1039,11 +1053,21 @@ int main(int argc, char** argv) {
                     const int reach = terrainSettings.chunkRadius;
                     for (int z = cz - reach; z <= cz + reach; ++z)
                         for (int x = cx - reach; x <= cx + reach; ++x)
-                            for (int y = cy - reach; y <= cy + reach; ++y)
-                                chunks.request(
-                                    {unsigned(world.wrap().wrapChunk(x)),
-                                     unsigned(y),
-                                     unsigned(world.wrap().wrapChunkZ(z))});
+                            for (int y = cy - reach; y <= cy + reach; ++y) {
+                                if (world.isSphere()) {
+                                    const ChunkImage image =
+                                        world.topology().canonicalChunk(x, 0,
+                                                                        z);
+                                    chunks.request({image.canonical.x,
+                                                    unsigned(y),
+                                                    image.canonical.z});
+                                } else {
+                                    chunks.request(
+                                        {unsigned(world.wrap().wrapChunk(x)),
+                                         unsigned(y),
+                                         unsigned(world.wrap().wrapChunkZ(z))});
+                                }
+                            }
                     const auto requestEnd = SmokeClock::now();
                     chunks.update();
                     if (comparison && !weatherPlaced &&
@@ -1144,7 +1168,8 @@ int main(int argc, char** argv) {
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
                 if (lights || shapeLighting)
-                    lightRenderer.update(registry, camera, world.wrap(), now);
+                    lightRenderer.update(registry, camera, world.topology(),
+                                         now);
                 const auto lodStageStart = SmokeClock::now();
                 lod.setStructures(trees.landmarkVoxels(0));
                 const double landmarkMs = since(lodStageStart);
@@ -1280,7 +1305,11 @@ int main(int argc, char** argv) {
                 const bool farLights = lights && phase == 2;
                 if (handover) {
                     blockEye.setVec4(surfaceEye(camera.eyeD(), 4096));
-                    chunks.forEachReady([&](const ChunkCoord& coord, Chunk&) {
+                    imageFrames.beginFrame();
+                    surfaceSuns.beginFrame();
+                    const auto drawDetailed = [&](const ChunkCoord& coord,
+                                                  double wx, double wz,
+                                                  bool rotate) {
                         auto* ground = lod.drawsChunk(coord)
                                            ? chunks.getMesh(coord)
                                            : nullptr;
@@ -1288,18 +1317,6 @@ int main(int argc, char** argv) {
                                               ? chunks.getWaterMesh(coord)
                                               : nullptr;
                         if (!ground && !waterMesh) return;
-                        // The copy nearest the camera (X wraps).
-                        const int camCX = int(camera.position.x) / 16;
-                        const double wx =
-                            double(camCX +
-                                   world.wrap().deltaChunk(coord.x, camCX)) *
-                            Chunk::SIZE_X;
-                        const double wz =
-                            world.wrap().imageZ(
-                                double(coord.z) * Chunk::SIZE_Z + 8, eye.z) -
-                            8;
-                        auto transform = relativeTransform(
-                            camera, wx, double(coord.y) * Chunk::SIZE_Y, wz);
                         std::vector<ShaderProperty*> uniforms{
                             &blockTexture, &blockEye, &water};
                         if (useVolumes) {
@@ -1307,24 +1324,91 @@ int main(int argc, char** argv) {
                             lightRenderer.appendUniforms(
                                 uniforms, LightRenderer::Program::Block);
                         }
+                        uniforms.push_back(imageFrames.get(
+                            double(coord.x) * Chunk::SIZE_X,
+                            double(coord.z) * Chunk::SIZE_Z, wx, wz,
+                            Chunk::SIZE_X, Chunk::SIZE_Z, rotate));
+                        if (auto* sun = surfaceSuns.get(
+                                world.topology(), skyState.sun,
+                                double(coord.x) * Chunk::SIZE_X +
+                                    Chunk::SIZE_X / 2.0,
+                                double(coord.z) * Chunk::SIZE_Z +
+                                    Chunk::SIZE_Z / 2.0,
+                                rotate))
+                            uniforms.push_back(sun);
                         if (ground)
                             target.drawVertexBuffer(
                                 ground->get(), &blockShader,
                                 std::vector(uniforms), false,
-                                std::array(transform), DrawLayer::GAME);
+                                imageRelativeTransform(
+                                    camera.eyeD(), wx,
+                                    double(coord.y) * Chunk::SIZE_Y, wz, rotate,
+                                    Chunk::SIZE_X, Chunk::SIZE_Z),
+                                DrawLayer::GAME);
                         if (waterMesh)
                             target.drawVertexBuffer(
                                 waterMesh->get(), &blockShader,
                                 std::move(uniforms), false,
-                                relativeTransform(
-                                    camera, wx,
+                                imageRelativeTransform(
+                                    camera.eyeD(), wx,
                                     double(coord.y) * Chunk::SIZE_Y +
                                         lod.lakeMeshOffset(
                                             chunks.waterMeshSurface(coord)),
-                                    wz),
+                                    wz, rotate, Chunk::SIZE_X, Chunk::SIZE_Z),
                                 DrawLayer::GAME);
                         ++detailed;
-                    });
+                    };
+                    if (world.isSphere()) {
+                        // Every required signed image around the eye; a side
+                        // midpoint legitimately lists one canonical chunk
+                        // twice. Mesh and light data stay canonical.
+                        const SurfaceTopology topology = world.topology();
+                        const int radius = terrainSettings.chunkRadius + 1;
+                        const int64_t centreX =
+                            int64_t(std::floor(eye.x / Chunk::SIZE_X));
+                        const int64_t centreZ =
+                            int64_t(std::floor(eye.z / Chunk::SIZE_Z));
+                        const auto images = topology.chunkImages(
+                            centreX - radius, centreZ - radius,
+                            centreX + radius + 1, centreZ + radius + 1);
+                        const auto key = [](unsigned x, unsigned z) {
+                            return uint64_t(x) << 32 | uint64_t(z);
+                        };
+                        std::unordered_map<uint64_t, std::vector<ChunkImage>>
+                            byCanonical;
+                        for (const auto& image : images)
+                            byCanonical[key(image.canonical.x,
+                                            image.canonical.z)]
+                                .push_back(image);
+                        chunks.forEachReady([&](const ChunkCoord& coord,
+                                                Chunk&) {
+                            const auto found =
+                                byCanonical.find(key(coord.x, coord.z));
+                            if (found == byCanonical.end()) return;
+                            for (const auto& image : found->second)
+                                drawDetailed(
+                                    coord,
+                                    double(image.unwrapped.x) * Chunk::SIZE_X,
+                                    double(image.unwrapped.z) * Chunk::SIZE_Z,
+                                    image.turn == SurfaceTurn::Rotate180);
+                        });
+                    } else {
+                        chunks.forEachReady(
+                            [&](const ChunkCoord& coord, Chunk&) {
+                                // The copy nearest the camera (X wraps).
+                                const int camCX = int(camera.position.x) / 16;
+                                const double wx =
+                                    double(camCX + world.wrap().deltaChunk(
+                                                       coord.x, camCX)) *
+                                    Chunk::SIZE_X;
+                                const double wz =
+                                    world.wrap().imageZ(
+                                        double(coord.z) * Chunk::SIZE_Z + 8,
+                                        eye.z) -
+                                    8;
+                                drawDetailed(coord, wx, wz, false);
+                            });
+                    }
                 }
                 if (forestLighting) {
                     const double windTime =

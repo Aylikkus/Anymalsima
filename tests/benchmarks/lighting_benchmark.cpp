@@ -2,34 +2,58 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 #include "test_assets.hpp"
 #include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
+#include "world/save/world_meta.hpp"
 
 int main(int argc, char** argv) {
     try {
         const bool teleport = argc > 1 && std::string(argv[1]) == "teleport";
         const bool torches = argc > 1 && std::string(argv[1]) == "torches";
+        const bool sphere = argc > 1 && std::string(argv[1]) == "sphere";
         test::Assets assets;
         World world{};
         Region region = test::regionAt(415);
+        std::vector<Region> sphereRegions;
+        if (sphere) {
+            // A 2x2-region atlas gives a 16x16-chunk sphere surface, close to
+            // the Torus benchmark's 17x17 chunk footprint.
+            world.width = world.height = 2;
+            world.genSettings.width = world.genSettings.height = 2;
+            world.setShape(WorldShape::SphereOctahedral);
+            world.generatorVersion = WorldMeta::GeneratorVersion;
+            sphereRegions.resize(4);
+            for (int z = 0; z < 2; ++z)
+                for (int x = 0; x < 2; ++x) {
+                    sphereRegions[z * 2 + x] = test::regionAt(415);
+                    sphereRegions[z * 2 + x].coord = {unsigned(x), unsigned(z)};
+                }
+            world.regions = sphereRegions;
+        }
         LocationGenerator generator;
         ThreadPool pool(8);
         ChunkManager chunks(generator, pool, nullptr, world, &assets);
         SunLightPropagator sun(chunks, assets.getStorage<Block>(), pool);
-        for (unsigned z = 0; z < 17; ++z)
+        const unsigned side = sphere ? 16 : 17;
+        const auto regionFor = [&](ChunkCoord c) -> const Region& {
+            if (!sphere) return region;
+            return world.regions[(c.z / 8) * world.width + c.x / 8];
+        };
+        for (unsigned z = 0; z < side; ++z)
             for (unsigned y = 17; y < 34; ++y)
-                for (unsigned x = 0; x < 17; ++x) {
+                for (unsigned x = 0; x < side; ++x) {
                     const ChunkCoord c{x, y, z};
-                    chunks.registerChunk(c, {}, &region);
+                    chunks.registerChunk(c, {}, &regionFor(c));
                     chunks.request(c);
                 }
 #ifdef LIGHTING_BASELINE
         pool.wait();
-        for (unsigned z = 0; z < 17; ++z)
+        for (unsigned z = 0; z < side; ++z)
             for (unsigned y = 17; y < 34; ++y)
-                for (unsigned x = 0; x < 17; ++x) chunks.request({x, y, z});
+                for (unsigned x = 0; x < side; ++x) chunks.request({x, y, z});
 #else
         while (chunks.hasGenerationWork()) {
             chunks.update();
@@ -128,8 +152,11 @@ int main(int argc, char** argv) {
             if (++frame > 10000)
                 throw std::runtime_error("scheduler did not settle");
         } while (!sun.isIdle());
-        std::cout << "scenario=" << (teleport ? "teleport" : "startup")
-                  << " chunks=4913 workers=8 direct_frames=" << firstDirect
+        const char* scenario =
+            sphere ? (teleport ? "sphere_teleport" : "sphere_startup")
+                   : (teleport ? "teleport" : "startup");
+        std::cout << "scenario=" << scenario << " chunks=" << side * side * 17
+                  << " workers=8 direct_frames=" << firstDirect
                   << " direct_ms=" << directMs
                   << " complete_frames=" << firstComplete
                   << " complete_ms=" << completeMs << " full_frames=" << frame

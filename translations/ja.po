@@ -8,7 +8,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: \n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-08 00:09+0300\n"
+"POT-Creation-Date: 2026-12-10 16:01+0300\n"
 "PO-Revision-Date: 2026-04-10 01:53+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -29,13 +29,13 @@ msgid "LOAD WORLD"
 msgstr ""
 
 #: src/game/states/create_or_load_state.cpp:49
-#: src/game/states/create_world_state.cpp:163
+#: src/game/states/create_world_state.cpp:189
 #: src/game/states/load_world_state.cpp:97
 msgid "RETURN"
 msgstr "戻る"
 
 #: src/game/states/create_world_state.cpp:39
-#: src/game/states/create_world_state.cpp:242
+#: src/game/states/create_world_state.cpp:271
 msgid "Preparing the sea"
 msgstr "海を準備中"
 
@@ -63,102 +63,124 @@ msgstr "川と湖を刻んでいます"
 msgid "Finalizing shores"
 msgstr "海岸を仕上げ中"
 
-#: src/game/states/create_world_state.cpp:129
+#: src/game/states/create_world_state.cpp:92
+msgid "Torus (wrapped)"
+msgstr ""
+
+#: src/game/states/create_world_state.cpp:93
+msgid "Sphere (octahedral)"
+msgstr ""
+
+#: src/game/states/create_world_state.cpp:155
 msgid "Seed"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:150
+#: src/game/states/create_world_state.cpp:176
 msgid "RANDOM"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:179
-#: src/game/states/create_world_state.cpp:372
-#: src/game/states/create_world_state.cpp:397
-#: src/game/states/create_world_state.cpp:415
+#: src/game/states/create_world_state.cpp:205
+#: src/game/states/create_world_state.cpp:401
+#: src/game/states/create_world_state.cpp:426
+#: src/game/states/create_world_state.cpp:444
 msgid "GENERATE"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:188
-#: src/game/states/create_world_state.cpp:460
+#: src/game/states/create_world_state.cpp:214
+#: src/game/states/create_world_state.cpp:489
 #: src/game/states/load_world_state.cpp:127
 msgid "Loading..."
 msgstr "読み込み中..."
 
-#: src/game/states/create_world_state.cpp:250
-#: src/game/states/create_world_state.cpp:554
+#: src/game/states/create_world_state.cpp:279
+#: src/game/states/create_world_state.cpp:619
 msgid "CHOOSE"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:259
+#: src/game/states/create_world_state.cpp:288
 msgid "BACK"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:283
+#: src/game/states/create_world_state.cpp:312
 msgid "Height"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:285
+#: src/game/states/create_world_state.cpp:314
 msgid "Temperature C"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:287
+#: src/game/states/create_world_state.cpp:316
 msgid "Humidity"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:289
+#: src/game/states/create_world_state.cpp:318
 msgid "Biome"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:293
+#: src/game/states/create_world_state.cpp:322
 msgid "Land"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:297
+#: src/game/states/create_world_state.cpp:326
 #: src/game/utils/items_enum_maps.hpp:26
 msgid "Vegetation"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:303
+#: src/game/states/create_world_state.cpp:332
 msgid "River"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:304
+#: src/game/states/create_world_state.cpp:333
 msgid "Direction"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:309
+#: src/game/states/create_world_state.cpp:338
 msgid "Flow Strength"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:313
+#: src/game/states/create_world_state.cpp:342
 msgid "Features"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:327
+#: src/game/states/create_world_state.cpp:356
 #: src/game/utils/region_enum_maps.hpp:147
 #: src/game/utils/region_enum_maps.hpp:177
 msgid "None"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:389
-#: src/game/states/create_world_state.cpp:398
-#: src/game/states/create_world_state.cpp:464
-#: src/game/states/create_world_state.cpp:555
+#: src/game/states/create_world_state.cpp:418
+#: src/game/states/create_world_state.cpp:427
+#: src/game/states/create_world_state.cpp:493
+#: src/game/states/create_world_state.cpp:620
 #: src/game/states/load_world_state.cpp:152
 msgid "This world could not be loaded"
 msgstr "この世界を読み込めませんでした"
 
-#: src/game/states/create_world_state.cpp:477
+#: src/game/states/create_world_state.cpp:506
 #, c++-format
 msgid "Width: {0} regions"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:481
+#: src/game/states/create_world_state.cpp:514
+#, c++-format
+msgid "Height: {0} regions (square)"
+msgstr ""
+
+#: src/game/states/create_world_state.cpp:515
 #, c++-format
 msgid "Height: {0} regions"
 msgstr ""
 
-#: src/game/states/gameplay_state.cpp:3119
+#: src/game/states/create_world_state.cpp:523
+#, c++-format
+msgid "Projection: normalized octahedral v{0} (square atlas)"
+msgstr ""
+
+#: src/game/states/create_world_state.cpp:527
+msgid "Projection: wrapped rectangular atlas"
+msgstr ""
+
+#: src/game/states/gameplay_state.cpp:3231
 msgid "CLOSE"
 msgstr ""
 
@@ -185,34 +207,34 @@ msgstr "ロード"
 
 #: src/game/states/main_menu_state.cpp:37
 #: src/game/states/main_menu_state.cpp:53
-#: src/game/states/main_menu_state.cpp:345
+#: src/game/states/main_menu_state.cpp:346
 #, c++-format
 msgid "Master Volume {0}"
 msgstr "マスターボリューム{0}"
 
 #: src/game/states/main_menu_state.cpp:58
 #: src/game/states/main_menu_state.cpp:74
-#: src/game/states/main_menu_state.cpp:346
+#: src/game/states/main_menu_state.cpp:347
 #, c++-format
 msgid "Music Vol. {0}"
 msgstr "音楽の音量{0}"
 
 #: src/game/states/main_menu_state.cpp:79
 #: src/game/states/main_menu_state.cpp:95
-#: src/game/states/main_menu_state.cpp:347
+#: src/game/states/main_menu_state.cpp:348
 #, c++-format
 msgid "Sound Vol. {0}"
 msgstr "音量{0}"
 
 #: src/game/states/main_menu_state.cpp:100
 #: src/game/states/main_menu_state.cpp:116
-#: src/game/states/main_menu_state.cpp:348
+#: src/game/states/main_menu_state.cpp:349
 #, c++-format
 msgid "Text Scale {:.0f}%"
 msgstr "テキストサイズ{:.0f}%"
 
 #: src/game/states/main_menu_state.cpp:124
-#: src/game/states/main_menu_state.cpp:351
+#: src/game/states/main_menu_state.cpp:352
 msgid "APPLY"
 msgstr "適用する"
 
@@ -224,54 +246,54 @@ msgstr ""
 msgid "Unlimited"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:166
-#: src/game/states/main_menu_state.cpp:350
+#: src/game/states/main_menu_state.cpp:167
+#: src/game/states/main_menu_state.cpp:351
 msgid "VSync"
 msgstr ""
 
-#: src/game/states/main_menu_state.cpp:210
+#: src/game/states/main_menu_state.cpp:211
 msgid "Terrain: Low"
 msgstr "地形: 低"
 
-#: src/game/states/main_menu_state.cpp:211
+#: src/game/states/main_menu_state.cpp:212
 msgid "Terrain: Medium"
 msgstr "地形: 中"
 
-#: src/game/states/main_menu_state.cpp:212
+#: src/game/states/main_menu_state.cpp:213
 msgid "Terrain: High"
 msgstr "地形: 高"
 
-#: src/game/states/main_menu_state.cpp:226
-#: src/game/states/main_menu_state.cpp:352
+#: src/game/states/main_menu_state.cpp:227
+#: src/game/states/main_menu_state.cpp:353
 msgid "3D planet"
 msgstr "3D惑星"
 
-#: src/game/states/main_menu_state.cpp:227
-#: src/game/states/main_menu_state.cpp:353
+#: src/game/states/main_menu_state.cpp:228
+#: src/game/states/main_menu_state.cpp:354
 msgid "Flat map"
 msgstr "平面地図"
 
-#: src/game/states/main_menu_state.cpp:239
-#: src/game/states/main_menu_state.cpp:354
+#: src/game/states/main_menu_state.cpp:240
+#: src/game/states/main_menu_state.cpp:355
 msgid "SAVE"
 msgstr "保存する"
 
-#: src/game/states/main_menu_state.cpp:264
+#: src/game/states/main_menu_state.cpp:265
 msgid "SAVED!"
 msgstr "保存されました！"
 
-#: src/game/states/main_menu_state.cpp:288
-#: src/game/states/main_menu_state.cpp:355
+#: src/game/states/main_menu_state.cpp:289
+#: src/game/states/main_menu_state.cpp:356
 msgid "PLAY"
 msgstr "プレー"
 
-#: src/game/states/main_menu_state.cpp:304
-#: src/game/states/main_menu_state.cpp:356
+#: src/game/states/main_menu_state.cpp:305
+#: src/game/states/main_menu_state.cpp:357
 msgid "SETTINGS"
 msgstr "設定"
 
-#: src/game/states/main_menu_state.cpp:333
-#: src/game/states/main_menu_state.cpp:357
+#: src/game/states/main_menu_state.cpp:334
+#: src/game/states/main_menu_state.cpp:358
 msgid "EXIT"
 msgstr "終了"
 

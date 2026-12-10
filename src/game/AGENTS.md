@@ -54,8 +54,8 @@ for the developer controls and probe authoring.
 
 `world/topology/` is the shape-independent seam kernel. `WorldShape` lives in
 `world/enums.hpp`; Torus is the default and keeps the `WorldWrap` behavior
-above, and `SphereOctahedral` is the planned normalized square-domain
-octahedral atlas in `docs/handoff/sphere-world.md`. `sphere_octahedral.*` owns
+above, and `SphereOctahedral` is the normalized square-domain octahedral atlas
+described in `docs/handoff/sphere-world.md`. `sphere_octahedral.*` owns
 the CPU-only atlas/direction projection and nominal radius. `surface_topology.*`
 owns integer and continuous canonicalization, signed unwrapped image frames,
 chunk/region image transforms, neighbor steps, nearby-image enumeration,
@@ -128,17 +128,18 @@ direction back through `sphere_octahedral::atlasFromDirection`. It reuses the
 canonical atlas raster but draws through `shaders/atlas_sphere/` with clamped,
 non-periodic sampler and mip edges; `preview_planet` remains the Torus path.
 `WorldPreview` branches on `World::isSphere()` for the mesh, orbit bodies and
-picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
-generated sphere preview for development and disables CHOOSE until the later
-sphere gameplay steps land.
+picking. The creation screen offers one shape dropdown beside the seed and
+size sliders: Torus is the default, and choosing Sphere labels the normalized
+octahedral projection and keeps both size sliders on one square side. The
+selected shape is written to `WorldGenSettings` for the next generation; the
+currently displayed world is unaffected until Generate runs.
 
-Sphere hydrology carving and the creation selector remain later steps, so the
-mode stays hidden behind test fixtures. A sphere world map has no
-`GeneratedHydrology` and no carved channels/lake bodies; `readWorldMap` skips
-that build and coarse framed rivers are not carved into chunks. The runtime
-`Reservoirs` ledger is still created for a sphere and owns topology-aware local
-cells, rain, meltwater and phase state. Placed items, loose drops and falling
-payloads use the oriented topology images described above.
+A sphere world map has no `GeneratedHydrology` and no carved channels/lake
+bodies; `readWorldMap` skips that build and coarse framed rivers are not
+carved into chunks. The runtime `Reservoirs` ledger is still created for a
+sphere and owns topology-aware local cells, rain, meltwater and phase state.
+Placed items, loose drops and falling payloads use the oriented topology
+images described above.
 
 Sphere runtime fields use the same seam kernel. `world_weather::at` samples
 cloud, precipitation, temperature offset and wind from the shared unit
