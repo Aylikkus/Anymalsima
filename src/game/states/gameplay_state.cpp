@@ -1767,10 +1767,8 @@ void GameplayState::projectStreamingIce() {
     // columns stay queued for the following ticks instead of rebuilding the
     // whole visited area in one frame. The camera column goes first so a
     // teleport shows its feature ice immediately.
-    const snow::ChunkColumn cameraColumn{
-        unsigned(world->wrap().wrapChunk(
-            int(std::floor(camera.position.x / Chunk::SIZE_X)))),
-        unsigned(std::max(0, int(camera.position.z / Chunk::SIZE_Z)))};
+    const ChunkCoord cameraChunk = canonicalCameraChunk();
+    const snow::ChunkColumn cameraColumn{cameraChunk.x, cameraChunk.z};
     if (auto it = iceDirtyColumns.find(cameraColumn);
         it != iceDirtyColumns.end()) {
         dirty.insert(*it);
@@ -1815,8 +1813,8 @@ void GameplayState::updateIce() {
         const double dt = now - lastIceDay;
         lastIceDay = now;
         if (dt <= 0) return;
-        iceSweep = IceSweep{int(std::floor(camera.position.x)),
-                            int(std::floor(camera.position.z)), now, dt};
+        const TilePos cameraTile = canonicalCameraTile();
+        iceSweep = IceSweep{cameraTile.x, cameraTile.z, now, dt};
     }
     // Reuse thermal queries within each 4 m patch at the same water height.
     std::unordered_map<uint64_t, float> temperatureCache;
@@ -1876,8 +1874,9 @@ void GameplayState::rebuildSnow(size_t maxColumns, bool streamingOnly) {
     if (!snowId || snowDirtyColumns.empty()) return;
 
     snow::ChunkColumns selected;
-    const int cx = int(camera.position.x) / Chunk::SIZE_X;
-    const int cz = int(camera.position.z) / Chunk::SIZE_Z;
+    const ChunkCoord cameraChunk = canonicalCameraChunk();
+    const int cx = int(cameraChunk.x);
+    const int cz = int(cameraChunk.z);
     const int radius = terrainLod->settings().chunkRadius - 1;
     std::optional<snow::ChunkColumn> nearest;
     int best = 2 * radius * radius + 1;
@@ -2154,8 +2153,9 @@ void GameplayState::advanceSnow(bool throughNow, double maxDays) {
                               : std::min(clock.days(), completedInterval);
     const int radius = seasonal ? 16 : 4;
     const int side = 2 * radius + 1, footprints = side * side;
-    const int centreX = int(std::floor(camera.position.x));
-    const int centreZ = int(std::floor(camera.position.z));
+    const TilePos cameraTile = canonicalCameraTile();
+    const int centreX = cameraTile.x;
+    const int centreZ = cameraTile.z;
     const auto deadline =
         std::chrono::steady_clock::now() + std::chrono::milliseconds(2);
     int applied = 0;
@@ -2351,14 +2351,17 @@ void GameplayState::writeMeta() {
     float savedYaw = camera.yaw;
     if (world && world->isSphere()) {
         // Runtime poses are unwrapped. Save the position and chart-relative
-        // yaw through the same image turn so a later load starts in the
-        // canonical frame without a snap.
+        // yaw through the same block image so a later load starts in the
+        // canonical frame without a snap. The block transform, unlike
+        // canonicalPoint, keeps the turn at an exact atlas boundary.
         const SurfaceTopology topology = world->topology();
-        const CanonicalSurfacePoint canonical =
-            topology.canonicalPoint(savedEye.x, savedEye.z);
+        const SurfaceTransform image = topology.blockTransform(
+            int64_t(std::floor(savedEye.x)), int64_t(std::floor(savedEye.z)));
+        const UnwrappedSurfacePoint canonical =
+            image.inverse().point(savedEye.x, savedEye.z);
         savedEye.x = canonical.x;
         savedEye.z = canonical.z;
-        savedYaw = float(topology.yawToCanonical(camera.yaw, canonical.turn));
+        savedYaw = float(topology.yawToCanonical(camera.yaw, image.turn));
     }
     slot.meta.camera =
         WorldMeta::CameraState{savedEye, savedYaw, camera.pitch,
@@ -2790,20 +2793,75 @@ void GameplayState::updateWalk(float dt) {
     camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
 }
 
+TilePos GameplayState::canonicalCameraTile() const {
+    const auto image =
+        world->topology().canonicalTile(int64_t(std::floor(camera.position.x)),
+                                        int64_t(std::floor(camera.position.z)));
+    return image.canonical;
+}
+
+ChunkCoord GameplayState::canonicalCameraChunk() const {
+    const int cx = int(std::floor(camera.position.x / Chunk::SIZE_X));
+    const int cz = int(std::floor(camera.position.z / Chunk::SIZE_Z));
+    const auto image = world->topology().canonicalChunk(cx, 0, cz);
+    const int cy = int(std::floor(camera.position.y / Chunk::SIZE_Y));
+    return {image.canonical.x, unsigned(std::clamp(cy, 0, int(Y_CHUNKS) - 1)),
+            image.canonical.z};
+}
+
+Vec2u GameplayState::cameraRegion() const {
+    const TilePos tile = canonicalCameraTile();
+    const int x = std::clamp(tile.x / WorldWrap::RegionSize, 0,
+                             std::max(0, world->width - 1));
+    const int z = std::clamp(tile.z / WorldWrap::RegionSize, 0,
+                             std::max(0, world->height - 1));
+    return {unsigned(x), unsigned(z)};
+}
+
+void GameplayState::rebaseCameraToCanonical() {
+    if (!world || !world->isSphere()) return;
+    const SurfaceTopology topology = world->topology();
+    if (!topology.enabled()) return;
+    if (probe) {
+        probe->rebase(*chunkManager, camera.yaw);
+        camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
+        return;
+    }
+    const SurfaceTransform image =
+        topology.blockTransform(int64_t(std::floor(camera.position.x)),
+                                int64_t(std::floor(camera.position.z)));
+    const UnwrappedSurfacePoint canonical =
+        image.inverse().point(camera.position.x, camera.position.z);
+    if (std::abs(canonical.x - camera.position.x) < 1e-9 &&
+        std::abs(canonical.z - camera.position.z) < 1e-9)
+        return;
+    camera.position.x = canonical.x;
+    camera.position.z = canonical.z;
+    if (image.turn == SurfaceTurn::Rotate180)
+        camera.yaw = float(topology.yawToCanonical(camera.yaw, image.turn));
+}
+
 void GameplayState::checkIceLoad() {
     if (!iceStrength || iceProbeLoadKg <= 0.f || !probe->grounded()) return;
     const auto feet = probe->feet();
     const int x = int(std::floor(feet.x));
     const int z = int(std::floor(feet.z));
-    const int canonicalX = int(world->wrap().wrapTile(x));
-    const auto* lid = iceCover->lidAt(canonicalX, z);
+    const TileImage image = world->topology().canonicalTile(x, z);
+    const int canonicalX = image.canonical.x;
+    const int canonicalZ = image.canonical.z;
+    const auto* lid = iceCover->lidAt(canonicalX, canonicalZ);
     if (!lid ||
         !iceStrength->breaks(lid->thickness, lid->bedSupported, iceProbeLoadKg))
         return;
     // Put the whole static load on the patch beneath the centre of the
     // footprint. Check its geometry so standing above it does not break it.
-    const auto contact =
-        iceCover->contactAt(canonicalX, z, {feet.x - x, feet.z - z}, feet.y);
+    double localX = feet.x - x, localZ = feet.z - z;
+    if (image.turn == SurfaceTurn::Rotate180) {
+        localX = 1.0 - localX;
+        localZ = 1.0 - localZ;
+    }
+    const auto contact = iceCover->contactAt(
+        canonicalX, canonicalZ, {float(localX), float(localZ)}, feet.y);
     if (contact && breakIcePatch(*contact))
         lastBuildAction = "Ice broke under the probe";
 }
@@ -3405,21 +3463,41 @@ void GameplayState::update(Game& game, float dt) {
         chunkManager->commitWaterEdits();
         if (probe) updateWalk(dt);
         updateThermalItem();
-        // Both horizontal axes wrap for new worlds (stored canonically in
-        // [0, period)); older saves keep a bounded Z.
-        const auto wrap = world->wrap();
-        camera.position.x = wrap.wrapX(camera.position.x);
-        if (camera.position.x >= double(wrap.tiles))
-            camera.position.x = 0;  // rounding of a value just below W
-        if (wrap.wrapsZ()) {
-            camera.position.z = wrap.wrapZ(camera.position.z);
-            if (camera.position.z >= double(wrap.depth)) camera.position.z = 0;
-        } else if (!probe) {
-            camera.position.z = std::clamp(camera.position.z, 0.0,
-                                           double(world->height * 128 - 1));
+        if (!world->isSphere()) {
+            // Both horizontal axes wrap for new worlds (stored canonically in
+            // [0, period)); older saves keep a bounded Z.
+            const auto wrap = world->wrap();
+            camera.position.x = wrap.wrapX(camera.position.x);
+            if (camera.position.x >= double(wrap.tiles))
+                camera.position.x = 0;  // rounding of a value just below W
+            if (wrap.wrapsZ()) {
+                camera.position.z = wrap.wrapZ(camera.position.z);
+                if (camera.position.z >= double(wrap.depth))
+                    camera.position.z = 0;
+            } else if (!probe) {
+                camera.position.z = std::clamp(camera.position.z, 0.0,
+                                               double(world->height * 128 - 1));
+            }
         }
-        const Vec2u region{unsigned(camera.position.x) / 128,
-                           unsigned(camera.position.z) / 128};
+        // A sphere keeps the signed unwrapped camera between deliberate
+        // rebases. Leaving the canonical atlas block is the natural rebase
+        // point; applying the image turn to yaw keeps the visible direction
+        // unchanged. A canonical region change also rebases so the
+        // camera-centred windows never straddle a stale turn.
+        Vec2u region = cameraRegion();
+        bool rebase = false;
+        if (world->isSphere()) {
+            const SurfaceTransform image = world->topology().blockTransform(
+                int64_t(std::floor(camera.position.x)),
+                int64_t(std::floor(camera.position.z)));
+            rebase = image.translateX != 0 || image.translateZ != 0 ||
+                     image.turn != SurfaceTurn::Identity;
+        }
+        rebase |= !focusRegion || *focusRegion != region;
+        if (rebase) {
+            rebaseCameraToCanonical();
+            region = cameraRegion();
+        }
         if (!focusRegion || *focusRegion != region) {
             locationMgr->onPlayerRegionChanged(region);
             focusRegion = region;
@@ -4039,18 +4117,26 @@ void GameplayState::renderShadowCasters(RenderTarget& target, double now) {
 void GameplayState::requestChunksAroundCamera() {
     ANYM_PROFILE_ZONE_NAMED("Gameplay/Request chunks around camera");
     // Convert camera world-tile position to chunk coordinates.
-    int camCX = int(camera.position.x) / Chunk::SIZE_X;
+    int camCX = int(std::floor(camera.position.x / Chunk::SIZE_X));
     int camCY =
         std::clamp(int(camera.position.y) / Chunk::SIZE_Y, 0, Y_CHUNKS - 1);
-    int camCZ = int(camera.position.z) / Chunk::SIZE_Z;
+    int camCZ = int(std::floor(camera.position.z / Chunk::SIZE_Z));
 
     const int radius = terrainLod->settings().chunkRadius;
     const auto wrap = world->wrap();
+    const auto topology = world->topology();
+    const bool sphere = topology.isSphere();
 
     // Chunks still queued from earlier camera positions leave the queue:
     // fast travel would otherwise pile up requests nobody needs.
-    const ChunkCoord centre{unsigned(wrap.wrapChunk(camCX)), unsigned(camCY),
-                            unsigned(std::max(0, camCZ))};
+    ChunkCoord centre;
+    if (sphere) {
+        const ChunkImage image = topology.canonicalChunk(camCX, 0, camCZ);
+        centre = {image.canonical.x, unsigned(camCY), image.canonical.z};
+    } else {
+        centre = {unsigned(wrap.wrapChunk(camCX)), unsigned(camCY),
+                  unsigned(std::max(0, camCZ))};
+    }
     const auto registered = locationMgr->registrationVersion();
     if (requestCentre == centre && requestedRegistrationVersion == registered)
         return;
@@ -4070,11 +4156,20 @@ void GameplayState::requestChunksAroundCamera() {
                         std::abs(dz) != d)
                         continue;
 
-                    // Both horizontal axes wrap for new worlds.
-                    int cx = int(wrap.wrapChunk(camCX + dx));
-                    int cy = camCY + dy;
-                    int cz = wrap.wrapsZ() ? int(wrap.wrapChunkZ(camCZ + dz))
+                    // A sphere uses the joint parity; Torus keeps its
+                    // independent X/Z modulo and legacy bounded Z.
+                    int cx = 0, cz = 0;
+                    const int cy = camCY + dy;
+                    if (sphere) {
+                        const ChunkImage image =
+                            topology.canonicalChunk(camCX + dx, cy, camCZ + dz);
+                        cx = image.canonical.x;
+                        cz = image.canonical.z;
+                    } else {
+                        cx = int(wrap.wrapChunk(camCX + dx));
+                        cz = wrap.wrapsZ() ? int(wrap.wrapChunkZ(camCZ + dz))
                                            : camCZ + dz;
+                    }
 
                     if (cx < 0 || cy < 0 || cy >= Y_CHUNKS || cz < 0) continue;
 

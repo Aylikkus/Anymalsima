@@ -221,7 +221,9 @@ class World::Character {
     Character& operator=(const Character&) = delete;
 
     Vec3 feet() const;
-    void setFeet(Vec3 value);
+    // Teleport the feet. `preserveVerticalSpeed` keeps the current fall speed
+    // for a chart rebase; contacts still have to be refreshed by the caller.
+    void setFeet(Vec3 value, bool preserveVerticalSpeed = false);
     Vec3 velocity() const;
     bool grounded() const;
     bool supported() const;

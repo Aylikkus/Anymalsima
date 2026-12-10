@@ -3,8 +3,9 @@
 Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
 implemented; step 6 (oriented near rendering, canonical material/sun frames
 and LOD placement) implemented except the detail-join band and the
-camera-window rebase that follows step 7; later steps proposed**. See Progress
-for the recorded Torus baseline.
+camera-window turn rebuild; step 7 (player camera, physics and seamless pole
+travel) implemented; later steps proposed**. See Progress for the recorded
+Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1375,10 +1376,9 @@ Deliberately deferred and explicit limitations:
   oriented; the near/detail join band is the remaining renderer.
 - **Camera-centred texture windows.** Sky occlusion, distant glow, the
   weather map and the sky/cover windows still recentre on canonical camera
-  coordinates. `GameplayState` continues to wrap `camera.position`
-  independently until step 7 introduces the signed unwrapped runtime pose, so
-  no 180-degree window-turn can occur yet. When step 7 lands, these windows
-  need the double-buffered turn rebuild.
+  coordinates. Step 7 now supplies the signed unwrapped runtime pose and
+  rebases it into the canonical block, but these windows still need the
+  double-buffered turn rebuild described there.
 - The far-light shadow atlas keeps one cube per canonical source id; a
   side-midpoint duplicate image contributes its per-pixel term and glare but
   shares that source's shadow map.
@@ -1388,3 +1388,69 @@ Deliberately deferred and explicit limitations:
   on hardware.
 - Streaming evaluates canonical regions; `RegionStore` still owns one copy per
   region, which is preserved intentionally.
+
+### Step 7 — player camera, physics and seamless pole travel (2026-12-10)
+
+Done:
+
+- `VoxelCollision` now owns one disposable static slab per signed chunk image
+  instead of one per canonical chunk. A sphere slab carries its `SurfaceTurn`;
+  a `Rotate180` image is built from the same canonical snapshot with a
+  half-turn body pose at the signed origin plus one chunk on X/Z, so its world
+  bounds are exactly the caller's signed chunk square. `cellAt` inverts the
+  turn before resolving the canonical tile and piece, and `readyAt` uses the
+  signed image key. The Torus branch keeps the original independent X/Z modulo
+  and legacy bounded Z unchanged.
+- `GroundedProbe` keeps a sphere's feet in the caller's signed unwrapped chart.
+  `feetD()` no longer wraps a sphere, gravity stays local `-Y`, and `rebase`
+  is the one deliberate frame change: it builds the target collision images,
+  checks the whole character footprint is ready, then applies the topology
+  block transform to the feet and `pi` to the chart-relative yaw. A failed
+  readiness check restores the old chart and retries later. Placed-item bodies
+  remain on their Torus-shaped path and are intentionally not attached to a
+  sphere probe before step 8.
+- `GameplayState` keeps the player camera and probe unwrapped. The old
+  per-frame independent X/Z wrap now runs only for Torus. A sphere rebases when
+  the camera leaves the canonical atlas block or changes canonical region, and
+  the region, chunk, snow and ice lookups canonicalize through the joint
+  topology rule instead of wrapping X and Z separately. Ice contact reflects
+  the local footprint fraction for a rotated image. Camera save uses the block
+  transform rather than `canonicalPoint`, so an exact atlas boundary saves the
+  applied turn with the pose.
+- `physics::Character::setFeet` can preserve the current vertical speed during
+  a rebase; existing callers keep the resetting default.
+- Added `tests/unit/game/world/sphere_physics_tests.cpp`, registered as
+  `game.world.sphere_physics_*` with label `sphere`. Its five cases walk across
+  every side midpoint and the South-Pole corner with stable support, walk the
+  full North-Pole-to-South-Pole diagonal and back to the same canonical tile,
+  cross the exact North-Pole vertex off-axis, verify oriented collision
+  residency is stable and duplicate-free at a side midpoint, verify a rebase
+  preserves the canonical cell and adds the half-turn to yaw, and round-trip a
+  crossing camera pose and yaw through canonical `WorldMeta`.
+
+Validation on 2026-12-10:
+
+- `ctest -R 'sphere_physics_'` passed 5/5.
+- `ctest -R 'sphere|wrap|preview'` passed 200/200.
+- `ctest -R 'probe_|wrap_z_grounded_probe_crosses_pole'` passed 6/6.
+- `ctest -L save` passed 67/67; `ctest -L gameplay` passed 934/934.
+- `cmake --build build --target world_logic_tests app --parallel 8` succeeds.
+  No device or visual checks were performed in this headless environment.
+
+Deliberately deferred and explicit limitations:
+
+- **Detail joins and camera-window turns.** The detail-join band still uses
+  `WorldWrap::relativeWindow`. Sky occlusion, distant glow, the weather map and
+  the sky/cover windows still index the canonical frame; the player now rebases
+  into the canonical block at each seam, but the explicit double-buffered
+  turn-rebuild path for those windows is not implemented or device-verified.
+- **Placed items, drops and falling trees.** Their collision and physics paths
+  remain Torus-shaped until step 8. A sphere probe leaves placed-item bodies
+  disabled rather than running a half-migrated image path. There are no other
+  dynamic character bodies in the probe world yet, so a rebase currently
+  transforms the character, camera, yaw and terrain residency only.
+- **Hydrology, weather and ice runtime.** Sphere snow/ice and weather remain
+  step 9. The camera-facing focus used by snow and ice now canonicalizes
+  through the topology, but their runtime fields and deposition are unchanged.
+- The creation selector still hides sphere mode. No GPU/device camera, pole
+  travel or save/reload-in-game check has been performed.

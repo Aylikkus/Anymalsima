@@ -9,15 +9,18 @@
 
 #include "physics/physics.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/topology/surface_topology.hpp"
 
 // Owns disposable Jolt static colliders for the world volume around a moving
 // consumer. The renderer, mesh upload state and region files play no part:
 // a cell is collidable as soon as its ChunkManager snapshot is Ready.
 //
-// One static compound body is created per resident chunk. Full cubes are
-// merged into boxes; shaped and compound cells contribute one convex hull per
-// solid part. subShape -> cell resolution is kept for impacts that need the
-// owning tile.
+// One collision slab of static compound bodies is created per resident signed
+// chunk image. A sphere's Rotate180 image is one canonical snapshot drawn and
+// collided at the mirrored unwrapped origin, so its bodies carry the half-turn
+// pose. Full cubes are merged into boxes; shaped and compound cells contribute
+// one convex hull per solid part. subShape -> cell resolution is kept for
+// impacts that need the owning tile.
 class VoxelCollision {
    public:
     explicit VoxelCollision(ChunkManager& chunks);
@@ -54,6 +57,7 @@ class VoxelCollision {
    private:
     struct Slab {
         ChunkCoord coord;
+        SurfaceTurn turn = SurfaceTurn::Identity;
         uint64_t revision;
         std::shared_ptr<const ChunkEnvironment> environment;
         physics::Vec3 origin;

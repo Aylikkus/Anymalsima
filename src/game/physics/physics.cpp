@@ -610,10 +610,10 @@ Vec3 World::Character::feet() const {
     return {center.x, center.y - impl->settings.height * .5, center.z};
 }
 
-void World::Character::setFeet(Vec3 value) {
+void World::Character::setFeet(Vec3 value, bool preserveVerticalSpeed) {
     impl->character->SetPosition(
         toR(value + Vec3{0, impl->settings.height * .5, 0}));
-    impl->verticalSpeed = 0;
+    if (!preserveVerticalSpeed) impl->verticalSpeed = 0;
 }
 
 Vec3 World::Character::velocity() const {

@@ -116,6 +116,9 @@ Vec3d GroundedProbe::feetD() const {
         return {double(impl->position.x), double(impl->position.y),
                 double(impl->position.z)};
     const auto value = impl->character->feet();
+    // A sphere camera and probe live in one signed unwrapped chart. Rebasing
+    // is a deliberate topology transform, never an independent X/Z wrap.
+    if (impl->chunks->topology().isSphere()) return {value.x, value.y, value.z};
     const auto wrap = impl->chunks->wrap();
     return {wrap.wrapX(value.x), value.y, wrap.wrapZ(value.z)};
 }
@@ -135,7 +138,9 @@ void GroundedProbe::setPlacedItems(
         if (impl->items) impl->items->clear();
         return;
     }
-    if (!impl->world) return;
+    // Step 8 adds oriented placed-item bodies. Keep the half-migrated Torus
+    // image path out of a sphere physics world until then.
+    if (!impl->world || impl->chunks->topology().isSphere()) return;
     if (!impl->items)
         impl->items = std::make_unique<anym::placeables::PlacedItemCollision>();
     const auto feet = impl->character
@@ -148,6 +153,46 @@ void GroundedProbe::setPlacedItems(
     if (impl->character) impl->world->refreshCharacter(*impl->character);
 }
 
+bool GroundedProbe::rebase(ChunkManager& chunks, float& yaw) {
+    if (!impl->character || !impl->world || !impl->colliders) return false;
+    const auto topology = chunks.topology();
+    if (!topology.isSphere() || !topology.enabled()) return false;
+    const auto feet = impl->character->feet();
+    const SurfaceTransform image = topology.blockTransform(
+        int64_t(std::floor(feet.x)), int64_t(std::floor(feet.z)));
+    const UnwrappedSurfacePoint canonical =
+        image.inverse().point(feet.x, feet.z);
+    if (std::abs(canonical.x - feet.x) < 1e-9 &&
+        std::abs(canonical.z - feet.z) < 1e-9)
+        return false;
+
+    const physics::Vec3 next{canonical.x, feet.y, canonical.z};
+    const physics::Vec3 nextCenter{next.x, next.y + Height * .5, next.z};
+    // Build the target frame before moving. The old signed image's bodies are
+    // removed by the same window update, so the character never stands on
+    // stale colliders in the new chart frame.
+    impl->colliders->refresh(*impl->world, nextCenter, 2);
+    bool ready = true;
+    for (double x : {-double(Radius), double(Radius)})
+        for (double z : {-double(Radius), double(Radius)})
+            for (double y : {-.02, double(Height) - .02})
+                ready &= impl->colliders->readyAt(
+                    {next.x + x, next.y + y, next.z + z});
+    if (!ready) {
+        // Keep the original frame; the caller may retry after streaming.
+        impl->colliders->refresh(*impl->world,
+                                 {feet.x, feet.y + Height * .5, feet.z}, 2);
+        impl->world->refreshCharacter(*impl->character);
+        return false;
+    }
+
+    impl->character->setFeet(next, true);
+    impl->position = {next.x, next.y, next.z};
+    impl->world->refreshCharacter(*impl->character);
+    yaw = float(topology.yawToCanonical(yaw, image.turn));
+    return true;
+}
+
 void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
     if (!impl->character || dt <= 0) return;
     constexpr double step = 1.0 / 60.0;
@@ -158,7 +203,7 @@ void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
         impl->items ? impl->items->revision() : uint64_t(0);
     impl->colliders->refresh(*impl->world,
                              {feet.x, feet.y + Height * .5, feet.z}, 2);
-    if (impl->itemStore) {
+    if (impl->itemStore && !impl->chunks->topology().isSphere()) {
         if (!impl->items)
             impl->items =
                 std::make_unique<anym::placeables::PlacedItemCollision>();

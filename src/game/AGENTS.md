@@ -94,6 +94,19 @@ faces. Snow/ice environment slabs stay associated with their canonical chunk
 and are rotated when viewed through an image; runtime hydrology, weather
 advection and item/tree anchoring remain later steps.
 
+Sphere movement is one signed unwrapped chart. `GroundedProbe::feetD()` returns
+the raw character feet for a sphere; `GroundedProbe::rebase` is the only
+deliberate frame change and applies the topology block transform to the feet,
+camera yaw and collision residency together. `VoxelCollision` keys one slab per
+signed chunk image, builds a `Rotate180` image with a half-turn body pose (its
+pose origin is the signed chunk origin plus one chunk on X/Z), and inverts the
+turn for `cellAt`; `readyAt` uses the signed image key. A Torus keeps the
+original independent X/Z modulo path. `GameplayState` keeps the player camera
+unwrapped, rebases when it leaves the canonical atlas block or changes canonical
+region, and canonicalizes only for region, chunk, snow and ice lookups. Placed
+items stay out of a sphere probe physics world until their oriented image path
+lands in step 8.
+
 `world/topology/surface_field.*` is the single continuous-field entry point.
 Torus delegates to the original periodic `SoilGenerator::field`/`unit` paths
 unchanged. Sphere evaluates continuous values from the shared unit direction
@@ -119,10 +132,11 @@ picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
 generated sphere preview for development and disables CHOOSE until the later
 sphere gameplay steps land.
 
-Sphere world physics, hydrology carving and the creation selector remain later
+Sphere hydrology carving, items, weather and the creation selector remain later
 steps, so the mode stays hidden behind test fixtures. A sphere world map has no
 `GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere and
-coarse rivers are not carved into chunks.
+coarse rivers are not carved into chunks. Placed-item collision, loose drops and
+falling trees still use their Torus-shaped paths until step 8.
 
 The near chunk pass and the distant LOD placement are topology-aware.
 `imageRelativeTransform` (`render/renderer_api.hpp`) places a mesh stored in
@@ -149,9 +163,11 @@ and direct sunlight, falling back to `u_sky_sun` when unbound.
 `FloraRenderer`, `TreeRenderer`, `ItemPresentation` and `visibleFarLights` draw
 (or enumerate) their signed images through `chunkImages`/`pointImages`/
 `patchImages`/`regionImages` and add the image turn to instanced yaw or the
-free pose rotation. The detail-join band and camera-centred sky/glow/weather/
-occlusion windows still use `WorldWrap` and are migrated with the step 7
-unwrapped camera.
+free pose rotation. The player camera is a signed unwrapped pose that rebases
+through the block transform, so the detail-join band and camera-centred
+sky/glow/weather/occlusion windows still use `WorldWrap` around the rebased
+canonical block. Their explicit double-buffered turn rebuild and the near/detail
+join band remain follow-up work from step 6.
 
 ### X and Z wrapping
 

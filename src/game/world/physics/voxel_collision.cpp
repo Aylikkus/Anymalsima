@@ -10,6 +10,20 @@ using ConvexSolid = tile_geometry::CellGeometry::ConvexSolid;
 using tile_geometry::Plane;
 
 constexpr double PlaneEpsilon = 1e-5;
+constexpr double Pi = 3.14159265358979323846;
+
+// Maps a signed chart point into a slab's canonical local chunk coordinates.
+// A Rotate180 image reflects both horizontal axes about the chunk's vertical
+// centre; Y is unchanged.
+physics::Vec3 localInSlab(const physics::Vec3& point,
+                          const physics::Vec3& origin, SurfaceTurn turn) {
+    const double x = point.x - origin.x;
+    const double y = point.y - origin.y;
+    const double z = point.z - origin.z;
+    if (turn == SurfaceTurn::Rotate180)
+        return {double(Chunk::SIZE_X) - x, y, double(Chunk::SIZE_Z) - z};
+    return {x, y, z};
+}
 
 bool inside(const Plane& plane, physics::Vec3 point) {
     return plane.normal.x * point.x + plane.normal.y * point.y +
@@ -110,7 +124,7 @@ VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
     if (chunk == bodyCoords.end()) return {};
     const auto& slab = slabs.at(chunk->second);
     const auto coord = slab.coord;
-    const auto local = point - slab.origin;
+    const auto local = localInSlab(point, slab.origin, slab.turn);
     const int cx = std::clamp(int(std::floor(local.x)), 0, Chunk::SIZE_X - 1);
     const int cy = std::clamp(int(std::floor(local.y)), 0, Chunk::SIZE_Y - 1);
     const int cz = std::clamp(int(std::floor(local.z)), 0, Chunk::SIZE_Z - 1);
@@ -147,6 +161,9 @@ VoxelCollision::HitCell VoxelCollision::cellAt(uint64_t userData,
 
 bool VoxelCollision::readyAt(physics::Vec3 point) const {
     if (point.y >= WORLD_HEIGHT_Y) return true;
+    // Slab keys are the signed chart chunk image, so this is the same lookup
+    // for Torus and sphere. A sphere never wraps X and Z independently here:
+    // the signed image is the caller's chart cell.
     const auto slab = slabs.find({int(std::floor(point.x / Chunk::SIZE_X)),
                                   int(std::floor(point.y / Chunk::SIZE_Y)),
                                   int(std::floor(point.z / Chunk::SIZE_Z))});
@@ -173,12 +190,45 @@ void VoxelCollision::refresh(physics::World& world,
     if (world_ && world_ != &world) clear();
     world_ = &world;
     const auto started = std::chrono::steady_clock::now();
-    const auto wrap = chunks.wrap();
-    std::unordered_map<TilePos, ChunkCoord> window;
+    struct WindowEntry {
+        ChunkCoord coord;
+        SurfaceTurn turn = SurfaceTurn::Identity;
+    };
+    const auto topology = chunks.topology();
+    std::unordered_map<TilePos, WindowEntry> window;
+    // Adds one signed image, keeping the first request when windows overlap.
+    const auto addImage = [&window](int x, int y, int z,
+                                    const ChunkCoord& coord, SurfaceTurn turn) {
+        if (y < 0) return;
+        window.try_emplace(TilePos{x, y, z}, WindowEntry{coord, turn});
+    };
     for (const auto& center : centers) {
         const int cx = int(std::floor(center.x / Chunk::SIZE_X));
         const int cy = int(std::floor(center.y / Chunk::SIZE_Y));
         const int cz = int(std::floor(center.z / Chunk::SIZE_Z));
+        if (topology.isSphere()) {
+            // Enumerate the caller's signed chart rectangle. A side midpoint
+            // contributes the same canonical chunk at two turns, and both
+            // images need their own body and signed residency key.
+            const int firstX = cx - radiusChunks;
+            const int firstZ = cz - radiusChunks;
+            const int endX = cx + radiusChunks + 1;
+            const int endZ = cz + radiusChunks + 1;
+            for (const auto& image :
+                 topology.chunkImages(firstX, firstZ, endX, endZ))
+                for (int y = cy - radiusChunks; y <= cy + radiusChunks; ++y) {
+                    if (y < 0) continue;
+                    const ChunkCoord coord{image.canonical.x, unsigned(y),
+                                           image.canonical.z};
+                    if (chunks.isReady(coord))
+                        addImage(image.unwrapped.x, y, image.unwrapped.z, coord,
+                                 image.turn);
+                }
+            continue;
+        }
+        // Torus keeps the original independent X/Z modulo, including a
+        // legacy bounded Z.
+        const auto wrap = chunks.wrap();
         for (int dy = -radiusChunks; dy <= radiusChunks; ++dy)
             for (int dz = -radiusChunks; dz <= radiusChunks; ++dz)
                 for (int dx = -radiusChunks; dx <= radiusChunks; ++dx) {
@@ -188,13 +238,15 @@ void VoxelCollision::refresh(physics::World& world,
                     const ChunkCoord coord{unsigned(xx), unsigned(y),
                                            unsigned(zz)};
                     if (chunks.isReady(coord))
-                        window.try_emplace(TilePos{x, y, z}, coord);
+                        addImage(x, y, z, coord, SurfaceTurn::Identity);
                 }
     }
     for (auto it = slabs.begin(); it != slabs.end();) {
         const auto& [image, slab] = *it;
         const auto next = window.find(image);
         if (next != window.end() && slab.complete &&
+            slab.turn == next->second.turn &&
+            slab.coord == next->second.coord &&
             slab.revision == chunks.collisionRevision(slab.coord) &&
             slab.environment == chunks.environmentFor(slab.coord)) {
             window.erase(next);
@@ -208,7 +260,8 @@ void VoxelCollision::refresh(physics::World& world,
         it = slabs.erase(it);
         ++revision_;
     }
-    for (const auto& [image, coord] : window) {
+    for (const auto& [image, entry] : window) {
+        const auto& coord = entry.coord;
         if (buildBudgetMs < std::numeric_limits<double>::infinity() &&
             std::chrono::duration<double, std::milli>(
                 std::chrono::steady_clock::now() - started)
@@ -256,6 +309,7 @@ void VoxelCollision::refresh(physics::World& world,
                 }
             }
         Slab slab{coord,
+                  entry.turn,
                   chunks.collisionRevision(coord),
                   chunks.environmentFor(coord),
                   origin,
@@ -284,6 +338,16 @@ void VoxelCollision::refresh(physics::World& world,
                 build.shapes.begin() + ptrdiff_t(offset),
                 build.shapes.begin() + ptrdiff_t(offset + count));
             body.pose.position = origin;
+            if (entry.turn == SurfaceTurn::Rotate180) {
+                // Jolt rotates local coordinates about the body origin.
+                // The image maps canonical local (lx,lz) to
+                // signedOrigin + (size-lx, size-lz), so the rotated body pose
+                // sits at the signed origin plus one chunk on X/Z. The slab's
+                // `origin` stays the signed lower corner for point inversion.
+                body.pose.position.x += Chunk::SIZE_X;
+                body.pose.position.z += Chunk::SIZE_Z;
+                body.pose.rotation = physics::Quat::axisAngle({0, 1, 0}, Pi);
+            }
             const uint64_t key = nextBodyKey++;
             body.userData = key;
             const auto id = world.addBody(body);

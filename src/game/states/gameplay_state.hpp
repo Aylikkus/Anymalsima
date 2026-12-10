@@ -450,6 +450,14 @@ class GameplayState : public IGameState {
     float orbitDistance = 10;
     void toggleWalk();
     void updateWalk(float dt);
+    // Sphere runtime camera/player coordinates are signed and unwrapped. These
+    // helpers canonicalize only for region/streaming lookups.
+    TilePos canonicalCameraTile() const;
+    ChunkCoord canonicalCameraChunk() const;
+    Vec2u cameraRegion() const;
+    // Deliberate chart rebase: keeps the visible direction while moving the
+    // camera, player, yaw and collision residency into the canonical image.
+    void rebaseCameraToCanonical();
     std::optional<Vec2i> cursor;
 
     Camera camera;

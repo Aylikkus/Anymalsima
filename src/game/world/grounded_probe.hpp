@@ -32,9 +32,18 @@ class GroundedProbe {
     GroundedProbe& operator=(GroundedProbe&&) noexcept;
 
     void update(ChunkManager& chunks, Vec2 velocity, float dt);
+    // Moves the character into the canonical atlas image without changing the
+    // visible direction. `yaw` receives the image turn (pi on Rotate180).
+    // Collision images for the new frame are built before the character moves;
+    // if they are not ready this keeps the current unwrapped frame and
+    // returns false. Torus is a no-op. The sphere's feet stay in the caller's
+    // signed chart until this deliberate rebase.
+    bool rebase(ChunkManager& chunks, float& yaw);
     // Adds completed placed-item colliders to this probe's active Jolt world,
     // following each record's nearest wrapped image. The store must outlive
-    // the probe. Passing null removes the item bodies immediately.
+    // the probe. Passing null removes the item bodies immediately. Sphere
+    // placed items join with their oriented image path in step 8, so this
+    // keeps them out of the sphere physics world for now.
     void setPlacedItems(const anym::placeables::PlacedItemStore* store,
                         int radiusChunks = 2);
     // Double-precision feet position for the camera: a float at x = 250000
