@@ -30,3 +30,27 @@ inline SkyState skyAtTime(double timeOfDay, uint64_t worldSeed = 0) {
     }
     return sky;
 }
+
+// Shared CPU daylight helper. `sunDirection` and `surfaceDirection` are unit
+// vectors in the same frame; the result is 0 at night and 1 in full daylight.
+// It mirrors the sky's twilight band so gameplay fields and shader sun
+// presentation give the same day/night answer. Overhead sky exposure (voxel
+// sunlight) stays a separate quantity and is not derived from this dot.
+inline float daylightFactor(const std::array<float, 4>& sunDirection,
+                            double surfaceX, double surfaceY, double surfaceZ) {
+    const double length = std::sqrt(double(sunDirection[0]) * sunDirection[0] +
+                                    double(sunDirection[1]) * sunDirection[1] +
+                                    double(sunDirection[2]) * sunDirection[2]);
+    if (!(length > 0)) return 0.f;
+    const double directional = (double(sunDirection[0]) * surfaceX +
+                                double(sunDirection[1]) * surfaceY +
+                                double(sunDirection[2]) * surfaceZ) /
+                               length;
+    const float t = std::clamp((float(directional) + 0.18f) / 0.40f, 0.f, 1.f);
+    return t * t * (3.f - 2.f * t);
+}
+
+inline float daylightFactor(const SkyState& sky, double surfaceX,
+                            double surfaceY, double surfaceZ) {
+    return daylightFactor(sky.sun, surfaceX, surfaceY, surfaceZ);
+}

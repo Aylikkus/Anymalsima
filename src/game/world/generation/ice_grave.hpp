@@ -82,6 +82,7 @@ inline float weightFrom(const World& world, double rx, double rz) {
 // use their wrapped neighbours, so the margin is continuous across the X and
 // Z seams. A world with no flagged region returns zero everywhere.
 inline float weightAt(const World& world, double x, double z) {
+    if (world.isSphere()) return 0;
     if (world.width <= 0 || world.height <= 0 || world.regions.empty())
         return 0;
     const WorldWrap wrap = world.wrap();

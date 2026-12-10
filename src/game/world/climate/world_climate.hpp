@@ -5,10 +5,11 @@
 #include <cstdint>
 #include <optional>
 
+#include "world/climate/world_calendar.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/region.hpp"
+#include "world/topology/surface_field.hpp"
 #include "world/world.hpp"
-#include "world/climate/world_calendar.hpp"
 #include "world/world_wrap.hpp"
 
 // Regional climate for weather, snow and ice (docs/handoff/weather.md, step
@@ -73,6 +74,26 @@ inline float seasonalOffsetC(int regionY, int worldHeight, double worldDays) {
     return float(sign * amplitude * wave);
 }
 
+// Sphere worlds derive latitude from the shared unit direction's Y (the sine
+// of latitude). The same curve is used by the region pass, the dated climate
+// sample and rendering; no atlas row or Z seam is involved. Amplitude vanishes
+// at the equator, so the two hemispheres meet continuously.
+inline float seasonalAmplitudeSphere(double sinLatitude) {
+    const double latitude = std::min(1.0, std::abs(sinLatitude));
+    return float(double(PoleSeasonalAmplitudeC) *
+                 std::pow(latitude, double(SeasonalLatitudeExponent)));
+}
+
+inline float seasonalOffsetSphere(double sinLatitude, double worldDays) {
+    const double wave = std::cos(2.0 * 3.14159265358979323846 *
+                                 world_calendar::yearFraction(worldDays));
+    const double amplitude = double(seasonalAmplitudeSphere(sinLatitude));
+    // A sphere direction has +Y north. Month 1 is northern midwinter, so the
+    // northern hemisphere is coldest at day 0, matching the Torus row curve.
+    const double sign = sinLatitude > 0 ? -1.0 : (sinLatitude < 0 ? 1.0 : 0.0);
+    return float(sign * amplitude * wave);
+}
+
 inline float dailyOffsetC(double worldDays) {
     if (!std::isfinite(worldDays)) return 0;
     double timeOfDay = std::fmod(worldDays, 1.0);
@@ -123,6 +144,20 @@ inline Sample sampleRegion(const Region& region, int worldHeight,
     return sample;
 }
 
+// Sphere equivalent: the region's generated annual mean stays the same, but
+// the seasonal curve uses the region centre's spherical latitude.
+inline Sample sampleSphereRegion(const Region& region, double sinLatitude,
+                                 double worldDays, double localY) {
+    Sample sample;
+    sample.meanC = region.temperature_c;
+    sample.seasonalC = seasonalOffsetSphere(sinLatitude, worldDays);
+    sample.dailyC = dailyOffsetC(worldDays);
+    sample.elevationC = elevationOffsetC(localY, region.land_height_m);
+    sample.temperatureC =
+        sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
+    return sample;
+}
+
 // Local climate at a world position, bilinear between the four nearest region
 // centres exactly like ground_cover_climate::at: X wraps, Z clamps. The
 // map-less fallback matches the mild default of that function.
@@ -133,6 +168,21 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     if (world.regions.empty() || world.width <= 0 || world.height <= 0) {
         sample.dailyC = dailyOffsetC(worldDays);
         sample.temperatureC = sample.meanC + sample.dailyC;
+        return sample;
+    }
+    if (world.isSphere()) {
+        // Continuous sphere climate: mean and elevation come from the shared
+        // direction field, so both sides of a seam and both poles agree.
+        const SurfaceField field = SurfaceField::fromWorld(world);
+        const auto direction = field.directionAt(x, z);
+        sample.meanC = float(field.temperatureC(direction));
+        sample.seasonalC = seasonalOffsetSphere(direction.y, worldDays);
+        sample.dailyC = dailyOffsetC(worldDays);
+        if (localY)
+            sample.elevationC =
+                elevationOffsetC(*localY, field.surfaceY(direction));
+        sample.temperatureC =
+            sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
         return sample;
     }
     const WorldWrap wrap = world.wrap();

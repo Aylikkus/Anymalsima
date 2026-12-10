@@ -280,12 +280,6 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     world.genSettings = resolved;
     world.setShape(resolved.shape);
     world.generatorVersion = WorldMeta::GeneratorVersion;
-    // Sphere generation belongs to the topology-aware generation step. Until
-    // then the mode stays hidden behind fixtures rather than producing a
-    // half-supported Torus-shaped map.
-    if (world.isSphere())
-        throw std::runtime_error(
-            "SphereOctahedral world generation is not implemented yet");
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
     anym::measure::noteScalar("generation workers",
@@ -293,6 +287,11 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     anym::measure::snapshot("generate start", world.memoryUsage().total());
     anym::measure::count("generation requested regions",
                          size_t(settings.width) * size_t(settings.height));
+    if (world.isSphere()) {
+        // Shape-specific map generation. Torus keeps the existing passes
+        // byte-for-byte; a sphere has no bounded edge and no atlas-polar band.
+        return generateSphere(resolved, assets, shouldCancel, progress);
+    }
 
     if (progress)
         progress(preview_stage::waterFrame(settings.width, settings.height));

@@ -1,5 +1,7 @@
 #include "world/save/world_map_codec.hpp"
 
+#include <algorithm>
+
 #include "serialization/section_container.hpp"
 
 namespace world_map_codec {
@@ -12,6 +14,10 @@ constexpr uint16_t RegionsVersion = 3;
 // missing fields fall back to the previous terrain rules.
 constexpr uint16_t MinRegionsVersion = 1;
 constexpr uint16_t RiversVersion = 1;
+// v2 appends one image-frame byte per river path point for sphere worlds. A
+// torus or legacy payload keeps v1, so its bytes do not change.
+constexpr uint16_t MinRiversVersion = 1;
+constexpr uint16_t FramedRiversVersion = 2;
 constexpr uint32_t MaxSide = 1u << 16;
 // A 6128-square v3 map uses about 2.34 GiB before entity records.
 constexpr SectionContainer::LargeSectionLimit RegionSectionLimit{
@@ -125,7 +131,7 @@ void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
     }
 }
 
-Bytes encodeRivers(const std::vector<RiverPolyline>& rivers) {
+Bytes encodeRivers(const std::vector<RiverPolyline>& rivers, bool framed) {
     BinaryWriter out;
     out.writeVarint(rivers.size());
     for (const auto& river : rivers) {
@@ -134,6 +140,12 @@ Bytes encodeRivers(const std::vector<RiverPolyline>& rivers) {
             out.write(point.x);
             out.write(point.y);
             out.write(width);
+        }
+        if (framed) {
+            out.writeVarint(river.path.size());
+            for (size_t i = 0; i < river.path.size(); ++i)
+                out.write<uint8_t>(i < river.frames.size() ? river.frames[i]
+                                                           : uint8_t(0));
         }
         out.writeVarint(river.mesh.size());
         for (const auto& v : river.mesh) {
@@ -148,7 +160,7 @@ Bytes encodeRivers(const std::vector<RiverPolyline>& rivers) {
     return out.take();
 }
 
-std::vector<RiverPolyline> decodeRivers(ByteView bytes) {
+std::vector<RiverPolyline> decodeRivers(ByteView bytes, uint16_t version) {
     BinaryReader in(bytes);
     std::vector<RiverPolyline> rivers;
     const auto count = in.readVarint();
@@ -162,6 +174,13 @@ std::vector<RiverPolyline> decodeRivers(ByteView bytes) {
             point.x = in.read<float>();
             point.y = in.read<float>();
             width = in.read<float>();
+        }
+        if (version >= FramedRiversVersion) {
+            const auto frames = in.readVarint();
+            if (frames != points)
+                throw SerializationError("bad river frame count");
+            river.frames.resize(size_t(frames));
+            for (auto& frame : river.frames) frame = in.read<uint8_t>();
         }
         const auto vertices = in.readVarint();
         if (vertices > in.remaining()) throw SerializationError("bad river");
@@ -209,7 +228,11 @@ Bytes encode(const World& world) {
             "region data exceeds the world map size limit");
     container.put("RGNS", RegionsVersion, regions.take());
 
-    container.put("RIVR", RiversVersion, encodeRivers(world.rivers));
+    const bool framed = std::any_of(
+        world.rivers.begin(), world.rivers.end(),
+        [](const RiverPolyline& river) { return !river.frames.empty(); });
+    container.put("RIVR", framed ? FramedRiversVersion : RiversVersion,
+                  encodeRivers(world.rivers, framed));
     return container.encode();
 }
 
@@ -252,9 +275,10 @@ World decode(ByteView bytes) {
     if (!in.atEnd()) throw SerializationError("trailing region data");
 
     if (const auto* rivers = container.find("RIVR")) {
-        if (rivers->version != RiversVersion)
+        if (rivers->version < MinRiversVersion ||
+            rivers->version > FramedRiversVersion)
             throw SerializationError("unsupported RIVR version");
-        world.rivers = decodeRivers(rivers->data);
+        world.rivers = decodeRivers(rivers->data, rivers->version);
     }
     return world;
 }

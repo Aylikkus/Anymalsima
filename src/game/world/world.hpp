@@ -24,6 +24,10 @@ class SurfaceTopology;
 
 struct RiverPolyline {
     std::vector<std::pair<Vec2, float>> path;
+    // Frame (0 = identity, 1 = rotate 180) of each path point when the path is
+    // stored in a signed unwrapped sphere chart. Empty for a torus or for a
+    // legacy payload; consumers then treat every point as identity.
+    std::vector<uint8_t> frames;
     std::vector<RiverVertex> mesh;  // replaces std::vector<Vec2>
     Rect bounds;
 };

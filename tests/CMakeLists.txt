@@ -5,6 +5,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/world.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/sphere_octahedral.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_topology.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_field.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -15,6 +16,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/fluid_cell.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_hydrology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/sphere_generation.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generation_task.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_stage.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_river_clip.cpp
@@ -154,6 +156,7 @@ add_executable(world_logic_tests
     unit/game/world/sphere_projection_tests.cpp
     unit/game/world/sphere_topology_tests.cpp
     unit/game/world/sphere_world_tests.cpp
+    unit/game/world/sphere_generation_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
@@ -1057,8 +1060,17 @@ foreach(case sphere_projection_cardinal_points
              sphere_world_format_four_torus_compatibility
              sphere_world_topology_selection
              sphere_world_settings_shape_dimensions
-             sphere_world_generation_stays_hidden
+             sphere_world_generation_produces_a_map
              sphere_world_save_catalog_shape_authority
+             sphere_generation_produces_a_map
+             sphere_generation_is_deterministic
+             sphere_generation_climate_uses_spherical_latitude
+             sphere_terrain_sampling_is_seam_consistent
+             sphere_surface_field_delegates_and_is_continuous
+             sphere_daylight_helper_matches_sun_dot
+             sphere_river_frames_round_trip_through_the_map_codec
+             sphere_saved_map_round_trips_without_torus_hydrology
+             sphere_polar_snow_uses_direction_latitude
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

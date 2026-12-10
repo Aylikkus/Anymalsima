@@ -73,9 +73,25 @@ projection version. `world.json` is the sole shape authority: format 5 records
 `shape` and `projectionVersion`, format 4 is Torus-only, and
 `save_catalog::readWorldMap` installs both into `World` before any hydrology or
 terrain query. `WorldGenerator` also stores the shape before its first pass.
-Sphere generation, render, physics and the creation selector remain later
-steps, so the generator rejects a sphere input instead of producing a
-Torus-shaped map; the mode stays hidden behind tests.
+
+`world/topology/surface_field.*` is the single continuous-field entry point.
+Torus delegates to the original periodic `SoilGenerator::field`/`unit` paths
+unchanged. Sphere evaluates continuous values from the shared unit direction
+through the seeded 3D value noise in `engine/generation/noise_3d.hpp`, so
+fields are C0 across every outer edge and both poles; the non-conformal
+projection can still leave derivative creases at the inner equator and octant
+lines. Sphere region generation (`generation/sphere_generation.cpp`) uses
+latitude from `direction.y`, topology-aware water-distance BFS and a
+priority-flood drainage graph, and emits oriented river polylines with a
+per-point image frame (`RIVR` v2; v1 still reads). Ice Grave is Torus-only:
+sphere worlds get ordinary cold polar biomes, sea ice, snow and buildable
+terrain. Chunk terrain sampling branches to the continuous sphere field; the
+Torus coastline, landform, ramp and Ice Grave paths stay unchanged.
+
+Sphere render, physics, hydrology carving, LOD and the creation selector remain
+later steps, so the mode stays hidden behind test fixtures. A sphere world map
+has no `GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere
+and coarse rivers are not carved into chunks.
 
 ### X and Z wrapping
 
@@ -353,7 +369,9 @@ Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/sa
   and gameplay checks it before attaching the ledger or creating a region
   store. Camera positions and chart-relative yaw are saved in the canonical
   frame.
-- `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. Preview meshes are not stored.
+- `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. `RIVR`
+  v2 appends one per-point image-frame byte for oriented sphere river paths;
+  v1 payloads still load and have no frames. Preview meshes are not stored.
 - `items.dat`: `items_codec` sections `ITEM` v1, `PLAC` v2 and `DROP` v1. `ITEM` stores the next item/inventory/action ID counters, unique item records (definition key, count, optional durability/quality/charges, owner, physical holder, location and action claim), inventory records with ordered stack IDs and weight capacity, one cargo slot per holder and anatomy equipment slots. `PLAC` stores the next placed ID and revision counter, canonical snapped/free placed records (including half-tile offsets for centered placement), construction site progress, support references, and composite group links; every composite part is its own record. `DROP` stores next drop/operation IDs and revision, free loose-drop poses, Falling/Settled state, motion and the support operation/source. Missing files are empty; malformed data throws. It never stores ECS/Jolt/bgfx/Luau handles. `save_catalog::readItems`/`writeItems` own the file; the overloads with placed records and loose drops write `ITEM`, `PLAC` and `DROP` atomically.
 - `actions.dat`: `actions_codec` section `ACTN` v1, the shared action service's next ID/revision and persistent action records (actor, stable action/tool/target/station/recipe keys, total and completed work, work rate, next deadline, tool tier, skill, resolved input claims and outputs). Missing files are empty; malformed data throws. Item reservations referenced by these records remain in `items.dat`; a restored active action with missing reservations becomes interrupted. No ECS/Jolt/bgfx/Luau handles.
 - `regions/r.<x>.<z>.dat`: `region_file` sections `CHNK` (one `chunk_codec` blob per chunk, local index `slabY*64 + cz*8 + cx`; v7 stores sparse pieces and generated-piece removals, v6 stores sparse tile shapes and displaced substrate shapes, v5 records reservoir eligibility, v4 stores the shallow root shape and substrate and edit metadata, v1 through v6 still decode), `TOPS` (column ceilings) and `FLOR` (one `flora_codec` blob of plants per saved chunk, same index; a saved chunk without one regrows its generated plants; v3 blobs also carry the chunk's `TreeStamp`, and a chunk without one gets its trees once).

@@ -292,15 +292,23 @@ TEST(sphere_world_settings_shape_dimensions) {
     EQUAL(atlas.height, 5, "atlas height forced");
 }
 
-TEST(sphere_world_generation_stays_hidden) {
+TEST(sphere_world_generation_produces_a_map) {
     auto settings = WorldGenSettings::fromSeed(92);
     settings.width = 4;
     settings.height = 2;
     settings.shape = WorldShape::SphereOctahedral;
     settings.applyShape();
-    CHECK(throwsException([&] {
+    const World world =
         WorldGenerator{}.generate(settings, nullptr, [] { return false; });
-    }));
+    EQUAL(world.width, 4, "sphere atlas width");
+    EQUAL(world.height, 4, "sphere atlas is square");
+    EQUAL(world.regions.size(), size_t(16), "sphere region count");
+    CHECK(world.isSphere());
+    CHECK(world.topology().isSphere());
+    CHECK(world.topology().valid());
+    CHECK(world.previewWater.size() == world.regions.size());
+    for (const auto& region : world.regions)
+        CHECK(!region.hasFeature(FeatureMask::ICE_GRAVE));
 }
 
 TEST(sphere_world_save_catalog_shape_authority) {

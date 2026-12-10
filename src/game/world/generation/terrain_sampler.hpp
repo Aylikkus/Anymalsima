@@ -16,6 +16,8 @@
 #include "world/generation/vegetation_flags.hpp"
 #include "world/hydrology/water_surface.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/topology/surface_field.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world.hpp"
 
 namespace TerrainTuning {
@@ -122,6 +124,9 @@ struct RockColumn {
 
 struct TerrainRegion {
     Region region{};
+    // Frame of this captured image in the caller's signed chart. A rotated
+    // image has its vector data (river flow) expressed in that chart below.
+    SurfaceTurn turn = SurfaceTurn::Identity;
     RockColumn rock{};
     SoilProfile soil;
     std::vector<SoilPlacement> soil_rules;
@@ -149,6 +154,13 @@ struct TerrainNeighborhood {
     uint32_t height_seed = 0;
     uint32_t feature_seed = 0;
     std::shared_ptr<const GeneratedHydrology> hydrology;
+    // Shape-aware seam kernel and the one continuous field entry point. A
+    // Torus delegates to the original periodic fields; a sphere evaluates
+    // continuous values from the shared unit direction.
+    SurfaceTopology topology{};
+    SurfaceField field{};
+
+    bool isSphere() const { return topology.isSphere(); }
 
     static TerrainNeighborhood capture(const World& world, Vec2u center,
                                        const IAssets& assets);
@@ -183,7 +195,8 @@ struct TerrainNeighborhood {
         return height > 0 ? height * TerrainTuning::RegionZ : 0;
     }
     bool wrapsZ() const {
-        return generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
+        return isSphere() ||
+               generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
     }
     // A warped marine contact can select an adjoining rock stack. An empty
     // result keeps the stack from the region that owns the column.
@@ -255,8 +268,19 @@ struct TerrainNeighborhood {
     // World is needed on workers.
     float iceGraveWeight(double x, double z) const;
     // X wraps around the world; Z wraps for new worlds and clamps to its edge
-    // rows for older saved worlds.
+    // rows for older saved worlds. A sphere resolves the signed offset through
+    // its joint parity rule so an oriented neighbour image is selected.
     const TerrainRegion& at(int x, int z) const {
+        if (isSphere()) {
+            int64_t dx = int64_t(x) - center.x;
+            int64_t dz = int64_t(z) - center.y;
+            const int64_t period = std::max(width, 1);
+            dx = wrapDelta(dx, period);
+            dz = wrapDelta(dz, period);
+            dx = std::clamp<int64_t>(dx, -2, 2);
+            dz = std::clamp<int64_t>(dz, -2, 2);
+            return regions[(dz + 2) * 5 + dx + 2];
+        }
         int64_t dz = world_dz(x, z);
         int64_t dx = int64_t(x) - center.x;
         if (width > 0 && (dx < -width / 2 || dx >= width - width / 2))
@@ -269,6 +293,14 @@ struct TerrainNeighborhood {
     }
 
    private:
+    static int64_t wrapDelta(int64_t value, int64_t period) {
+        if (period <= 0) return value;
+        value %= period;
+        if (value > period / 2) value -= period;
+        if (value < -period / 2) value += period;
+        return value;
+    }
+
     int64_t world_dz(int, int z) const {
         int64_t dz = int64_t(z) - center.y;
         if (wrapsZ()) {

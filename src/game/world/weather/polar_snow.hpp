@@ -179,6 +179,42 @@ class Baselines {
 
     double depth(int x, int z, int day) const {
         if (!supported(world)) return 0;
+        if (world.isSphere()) {
+            // The atlas row is not a latitude on a sphere. Evaluate the shared
+            // continuous direction and dated climate so polar packs sit at
+            // both poles, not along atlas edges, and the equator stays bare.
+            const auto canopy =
+                world.topology().canonicalPoint(double(x), double(z));
+            const auto direction = world.topology().directionAt(canopy);
+            const SurfaceField field = SurfaceField::fromWorld(world);
+            const auto sample =
+                world_climate::at(world, canopy.x, canopy.z, double(day));
+            const double polar = smooth((std::abs(direction.y) - .55) / .36);
+            const double supply = .35 + .65 * field.humidity(direction);
+            const double amplitude =
+                double(world_climate::seasonalAmplitudeSphere(direction.y));
+            const double permanent =
+                std::max(0., -(double(sample.meanC) + amplitude + 2.)) *
+                supply * polar;
+            if (day == PermanentOnly)
+                return std::min(permanent, double(MaximumDepth));
+            const double temp = double(sample.meanC + sample.seasonalC);
+            double seasonalDepth = 0.;
+            if (temp <= FullSeasonalCoverC - SnowlineVariationC) {
+                seasonalDepth = .5 * supply;
+            } else if (temp < BareSeasonalGroundC + SnowlineVariationC) {
+                const double variation =
+                    (2 * field.value(canopy.x, canopy.z, 48,
+                                     world.genSettings.feature_seed) -
+                     1) *
+                    SnowlineVariationC;
+                seasonalDepth =
+                    .5 * supply *
+                    smooth((BareSeasonalGroundC - temp - variation) /
+                           (BareSeasonalGroundC - FullSeasonalCoverC));
+            }
+            return std::min(permanent + seasonalDepth, double(MaximumDepth));
+        }
         if (world.wrap().wrapsZ())
             z = int(WorldWrap::mod(z, world.height * WorldWrap::RegionSize));
         else if (z < 0 || z >= world.height * WorldWrap::RegionSize)

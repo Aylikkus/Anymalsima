@@ -57,6 +57,34 @@ double snowNeighbourhoodSlope(const GroundHeight& height) {
 }
 }  // namespace
 
+namespace {
+// 180-degree image rotation of the only directional regional field that
+// generation stores. Scalar region data is rotation-invariant.
+RiverFlowDirection rotateFlow(RiverFlowDirection flow) {
+    switch (flow) {
+        case RiverFlowDirection::NW:
+            return RiverFlowDirection::SE;
+        case RiverFlowDirection::N:
+            return RiverFlowDirection::S;
+        case RiverFlowDirection::NE:
+            return RiverFlowDirection::SW;
+        case RiverFlowDirection::E:
+            return RiverFlowDirection::W;
+        case RiverFlowDirection::SE:
+            return RiverFlowDirection::NW;
+        case RiverFlowDirection::S:
+            return RiverFlowDirection::N;
+        case RiverFlowDirection::SW:
+            return RiverFlowDirection::NE;
+        case RiverFlowDirection::W:
+            return RiverFlowDirection::E;
+        case RiverFlowDirection::NO:
+            break;
+    }
+    return RiverFlowDirection::NO;
+}
+}  // namespace
+
 TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
                                                  int z, const IAssets& assets) {
     const auto& source = world.regions[size_t(z) * world.width + x];
@@ -137,8 +165,25 @@ TerrainNeighborhood TerrainNeighborhood::assemble(const World& world,
     result.height_seed = world.genSettings.height_seed;
     result.feature_seed = world.genSettings.feature_seed;
     result.hydrology = world.hydrology;
+    result.topology = world.topology();
+    result.field = SurfaceField::fromWorld(world);
     for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
+            if (result.isSphere()) {
+                // Signed unwrapped region offsets; store each captured
+                // canonical region with the turn of this image. Distinct
+                // images of one canonical region stay distinct here.
+                const RegionImage image = result.topology.canonicalRegion(
+                    int64_t(center.x) + dx, int64_t(center.y) + dz);
+                TerrainRegion region =
+                    source(image.canonicalX, image.canonicalZ);
+                region.turn = image.turn;
+                if (image.turn == SurfaceTurn::Rotate180)
+                    region.region.river.flow =
+                        rotateFlow(region.region.river.flow);
+                result.regions[(dz + 2) * 5 + dx + 2] = std::move(region);
+                continue;
+            }
             // X wraps around the world; Z wraps for wrapped worlds and
             // clamps to its edge rows for older saves.
             const int x = int(world.wrap().wrapRegion(int64_t(center.x) + dx));
@@ -189,6 +234,9 @@ TerrainNeighborhood TerrainNeighborhood::baseCapture(const World& world,
 }
 
 float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
+    // The Ice Grave is a Torus polar-band layout. Sphere worlds use ordinary
+    // latitude-driven polar climate, snow and sea ice instead.
+    if (isSphere()) return 0;
     constexpr double size = TerrainTuning::RegionX;
     const double rx = x / size, rz = z / size;
     const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
@@ -568,6 +616,16 @@ int TerrainSampler::tileSurface(int64_t x, int64_t z) const {
 TerrainSampler::Heights TerrainSampler::normalHeightsAt(
     double x, double z, std::optional<double> knownCoast,
     bool withoutLandforms) const {
+    if (data.isSphere()) {
+        // One continuous surface function of the sphere direction. It is
+        // independent of which atlas image requested the column and has no
+        // bounded edge, cliff roof, landmark or coast warp that could fold at
+        // a seam. Detailed collision stays atlas-Cartesian.
+        (void)knownCoast;
+        (void)withoutLandforms;
+        const double y = data.field.surfaceYAt(x, z);
+        return {y, y, y};
+    }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     // X wraps around the world. Z wraps for wrapped worlds; older saves
     // clamp to their edge rows.
@@ -1077,6 +1135,7 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
 }
 
 bool TerrainSampler::belowSea(int x, int z) const {
+    if (data.isSphere()) return shapeHeights(x, z).ground < SEA_LEVEL_Y;
     const int rx = x / TerrainTuning::RegionX;
     const int rz = z / TerrainTuning::RegionZ;
     const double coast = coastDistance(rx, rz, x, z);
@@ -1110,6 +1169,10 @@ double TerrainSampler::snowSlope(int64_t x, int64_t z) const {
 }
 
 bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
+    // Sphere worlds keep full cubes for now. The natural-shape rule and its
+    // ramp field are tuned against atlas-periodic neighbour comparisons; a
+    // later step can extend them to oriented seam neighbours.
+    if (data.isSphere()) return false;
     if (!data.naturalShapes() || data.periodX() <= 0) return false;
     const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
     if (const auto found = shapeEligibleCache.find(key);
@@ -1210,6 +1273,7 @@ void TerrainSampler::rememberShapeHeight(int64_t x, int64_t z,
 }
 
 TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
+    if (data.isSphere()) return {};
     if (!data.naturalShapes()) return {};
     if (!shapeField) {
         shapeField = std::make_unique<natural_shape::Field>(
@@ -1232,6 +1296,13 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     if (data.cliffOverhangs()) {
         const auto h = shapeHeights(x, z);
         if (h.roofUnder >= 0) bedY = int(std::floor(h.floor));
+    }
+    if (data.isSphere()) {
+        // Sphere generation has one global sea. Rivers are generated as
+        // oriented coarse paths for the later hydrology step, not carved
+        // reaches; a column below sea level is an ordinary sea column.
+        if (data.depressionAt(x, z)) return {};
+        return WaterSurface::sea(bedY);
     }
     WaterSurface result;
     if (!data.hydrology) {

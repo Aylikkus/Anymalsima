@@ -1,0 +1,324 @@
+#include <climits>
+#include <cmath>
+#include <filesystem>
+#include <limits>
+#include <string>
+#include <vector>
+
+#include "test.hpp"
+#include "test_assets.hpp"
+#include "world/climate/world_climate.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/generation/world_generator.hpp"
+#include "world/save/save_catalog.hpp"
+#include "world/save/world_map_codec.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/topology/surface_field.hpp"
+#include "world/topology/surface_topology.hpp"
+#include "world/weather/polar_snow.hpp"
+
+// Topology-aware sphere generation, climate and terrain sampling
+// (docs/handoff/world/sphere-world.md step 3). CPU-only.
+namespace {
+
+World generateSphere(uint64_t seed, int regions) {
+    auto settings = WorldGenSettings::fromSeed(seed);
+    settings.width = regions;
+    settings.height = regions;
+    settings.setShape(WorldShape::SphereOctahedral);
+    return WorldGenerator{}.generate(settings, nullptr, [] { return false; });
+}
+
+bool nearly(double a, double b, double tolerance) {
+    return std::abs(a - b) <= tolerance;
+}
+
+float nearLatitude(const World& world, int rx, int rz) {
+    const SurfaceTopology topology = world.topology();
+    constexpr double Region = WorldWrap::RegionSize;
+    const auto direction = sphere_octahedral::directionFromAtlas(
+        (rx + .5) * Region, (rz + .5) * Region, topology.tilesX());
+    return float(std::abs(direction.y));
+}
+
+}  // namespace
+
+TEST(sphere_generation_produces_a_map) {
+    const World world = generateSphere(4242, 16);
+    EQUAL(world.width, 16, "atlas width");
+    EQUAL(world.height, 16, "atlas height");
+    EQUAL(world.regions.size(), size_t(256), "region count");
+    CHECK(world.isSphere());
+    CHECK(world.topology().valid());
+    CHECK(world.hydrology == nullptr);
+    EQUAL(world.previewWater.size(), size_t(256), "preview water");
+
+    int water = 0;
+    for (const auto& region : world.regions) {
+        CHECK(!region.hasFeature(FeatureMask::ICE_GRAVE));
+        CHECK(std::isfinite(region.height));
+        CHECK(std::isfinite(region.temperature_c));
+        CHECK(std::isfinite(region.humidity));
+        CHECK(region.land_height_m >= 0);
+        CHECK(region.water_distance != INT_MAX);
+        water += region.land_height_m < SEA_LEVEL_Y;
+    }
+    CHECK(water > 0);
+    CHECK(water < int(world.regions.size()));
+    CHECK(!world.rivers.empty());
+}
+
+TEST(sphere_generation_is_deterministic) {
+    const World first = generateSphere(777, 4);
+    const World second = generateSphere(777, 4);
+    EQUAL(first.regions.size(), second.regions.size(), "region count");
+    for (size_t i = 0; i < first.regions.size(); ++i) {
+        const auto& a = first.regions[i];
+        const auto& b = second.regions[i];
+        EQUAL(a.height, b.height, "height");
+        EQUAL(a.temperature_c, b.temperature_c, "temperature");
+        EQUAL(a.humidity, b.humidity, "humidity");
+        EQUAL(a.land_height_m, b.land_height_m, "land height");
+        CHECK(a.features == b.features);
+        CHECK(a.land == b.land);
+        CHECK(a.biome == b.biome);
+        CHECK(a.vegetation == b.vegetation);
+        CHECK(a.water_distance == b.water_distance);
+    }
+    EQUAL(first.rivers.size(), second.rivers.size(), "river count");
+    for (size_t i = 0; i < first.rivers.size(); ++i) {
+        EQUAL(first.rivers[i].path.size(), second.rivers[i].path.size(),
+              "river path size");
+        CHECK(first.rivers[i].frames == second.rivers[i].frames);
+        for (size_t k = 0; k < first.rivers[i].path.size(); ++k) {
+            EQUAL(first.rivers[i].path[k].first.x,
+                  second.rivers[i].path[k].first.x, "river x");
+            EQUAL(first.rivers[i].path[k].first.y,
+                  second.rivers[i].path[k].first.y, "river z");
+        }
+    }
+}
+
+TEST(sphere_generation_climate_uses_spherical_latitude) {
+    const World world = generateSphere(2026, 8);
+    // Find the coldest and warmest generated regions by latitude. Altitude and
+    // noise perturb the mean, but the latitude term dominates at the poles.
+    int polar = 0, equatorial = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const int i = z * world.width + x;
+            if (nearLatitude(world, x, z) >
+                nearLatitude(world, polar % world.width, polar / world.width))
+                polar = i;
+            if (nearLatitude(world, x, z) <
+                nearLatitude(world, equatorial % world.width,
+                             equatorial / world.width))
+                equatorial = i;
+        }
+    CHECK(world.regions[polar].temperature_c <
+          world.regions[equatorial].temperature_c);
+
+    // Seasonal amplitude is a function of spherical latitude, vanishing at
+    // the equator and maximal at both poles.
+    EQUAL(world_climate::seasonalAmplitudeSphere(0), 0.f,
+          "equatorial seasonal amplitude");
+    EQUAL(world_climate::seasonalOffsetSphere(0, 0), 0.f,
+          "equatorial seasonal offset");
+    CHECK(nearly(world_climate::seasonalAmplitudeSphere(1),
+                 world_climate::PoleSeasonalAmplitudeC, 1e-6));
+    CHECK(nearly(world_climate::seasonalAmplitudeSphere(-1),
+                 world_climate::PoleSeasonalAmplitudeC, 1e-6));
+    // Northern midwinter at day 0: +Y north is cold, south is warm.
+    CHECK(world_climate::seasonalOffsetSphere(1, 0) < 0);
+    CHECK(world_climate::seasonalOffsetSphere(-1, 0) > 0);
+    CHECK(world_climate::seasonalOffsetSphere(1, 180) > 0);
+
+    // The dated sample uses the same latitude at both poles instead of an
+    // atlas row.
+    const auto north = sphere_octahedral::directionFromAtlas(
+        world.width * WorldWrap::RegionSize / 2,
+        world.height * WorldWrap::RegionSize / 2,
+        world.width * WorldWrap::RegionSize);
+    CHECK(north.y > .99);
+    const auto sample =
+        world_climate::at(world, world.width * WorldWrap::RegionSize / 2,
+                          world.height * WorldWrap::RegionSize / 2, 100.0);
+    CHECK(std::isfinite(sample.temperatureC));
+}
+
+TEST(sphere_terrain_sampling_is_seam_consistent) {
+    const World world = generateSphere(31337, 2);
+    test::Assets assets;
+    const auto neighborhood =
+        TerrainNeighborhood::capture(world, {0, 0}, assets);
+    CHECK(neighborhood.isSphere());
+    const TerrainSampler sampler(neighborhood);
+    const double n = double(world.width * WorldWrap::RegionSize);
+
+    // The closed atlas edges fold onto themselves: (0,z) and (0,N-z), and
+    // (x,0) and (N-x,0), are the same spherical point. Both sides of every
+    // outer edge must therefore produce the same surface.
+    const std::vector<double> samples{1.5, 16.5, n * .25, n * .5, n - 16.5};
+    for (const double t : samples) {
+        CHECK(nearly(sampler.surface(0, t), sampler.surface(0, n - t), 1e-9));
+        CHECK(nearly(sampler.surface(n, t), sampler.surface(n, n - t), 1e-9));
+        CHECK(nearly(sampler.surface(t, 0), sampler.surface(n - t, 0), 1e-9));
+        CHECK(nearly(sampler.surface(t, n), sampler.surface(n - t, n), 1e-9));
+    }
+    // All four corners are the South Pole.
+    const double corner = sampler.surface(0, 0);
+    CHECK(nearly(sampler.surface(n, 0), corner, 1e-9));
+    CHECK(nearly(sampler.surface(0, n), corner, 1e-9));
+    CHECK(nearly(sampler.surface(n, n), corner, 1e-9));
+
+    // The inner equator and octant boundaries are C0 in the atlas: points
+    // immediately either side of the fold share the same sphere direction.
+    const double centre = n * .5;
+    for (const double t : {n * .2, n * .35, n * .65, n * .8}) {
+        const auto a =
+            sphere_octahedral::directionFromAtlas(centre - 1e-4, t, int(n));
+        const auto b =
+            sphere_octahedral::directionFromAtlas(centre + 1e-4, t, int(n));
+        const double dot = a.x * b.x + a.y * b.y + a.z * b.z;
+        CHECK(dot > 1.0 - 1e-6);
+        CHECK(nearly(sampler.surface(centre - 1e-4, t),
+                     sampler.surface(centre + 1e-4, t), 1e-3));
+    }
+}
+
+TEST(sphere_surface_field_delegates_and_is_continuous) {
+    const World world = generateSphere(99, 2);
+    const SurfaceField field = SurfaceField::fromWorld(world);
+    CHECK(field.isSphere());
+    const double n = double(world.width * WorldWrap::RegionSize);
+
+    // Continuous fields agree from both sides of every outer edge.
+    for (const double t : {0.0, 7.0, n * .5, n - 7.0}) {
+        CHECK(nearly(field.value(0, t, 64, 5), field.value(0, n - t, 64, 5),
+                     1e-12));
+        CHECK(nearly(field.value(n, t, 64, 5), field.value(n, n - t, 64, 5),
+                     1e-12));
+        CHECK(nearly(field.value(t, 0, 64, 5), field.value(n - t, 0, 64, 5),
+                     1e-12));
+        CHECK(nearly(field.value(t, n, 64, 5), field.value(n - t, n, 64, 5),
+                     1e-12));
+    }
+    // Direction-derived fields are identical at all South Pole aliases.
+    const double pole = field.elevationAt(0, 0);
+    CHECK(nearly(field.elevationAt(n, 0), pole, 1e-12));
+    CHECK(nearly(field.elevationAt(0, n), pole, 1e-12));
+    CHECK(nearly(field.elevationAt(n, n), pole, 1e-12));
+
+    // The inner equator |u|+|v|=1 is a projection fold. Points immediately
+    // either side map to nearly the same direction, so a sphere field is C0
+    // there even though its atlas derivative may jump.
+    const double diamondX = n * .75, diamondZ = n * .75;
+    for (const double eps : {1e-4, 1e-3}) {
+        const auto inside = sphere_octahedral::directionFromAtlas(
+            diamondX - eps, diamondZ - eps, int(n));
+        const auto outside = sphere_octahedral::directionFromAtlas(
+            diamondX + eps, diamondZ + eps, int(n));
+        const double dot =
+            inside.x * outside.x + inside.y * outside.y + inside.z * outside.z;
+        CHECK(dot > 1.0 - 1e-6);
+        CHECK(nearly(field.elevationAt(diamondX - eps, diamondZ - eps),
+                     field.elevationAt(diamondX + eps, diamondZ + eps), 1e-4));
+    }
+
+    // Per-cell values hash the canonical cell, so signed copies agree.
+    for (int i = 0; i < 8; ++i) {
+        const int64_t x = 3 + i * 17, z = 11 + i * 23;
+        const double value = field.unit(x, z, 123);
+        CHECK(nearly(field.unit(x + 2 * int64_t(n), z, 123), value, 1e-12));
+        CHECK(nearly(field.unit(x, z + 2 * int64_t(n), 123), value, 1e-12));
+    }
+}
+
+TEST(sphere_daylight_helper_matches_sun_dot) {
+    SkyState noon{};
+    noon.sun = {0.f, 1.f, 0.f, 1.f};
+    CHECK(nearly(daylightFactor(noon, 0, 1, 0), 1.f, 1e-6));
+    CHECK(nearly(daylightFactor(noon, 0, -1, 0), 0.f, 1e-6));
+    // A perpendicular direction sits in the twilight band, not at zero.
+    const float horizon = daylightFactor(noon, 1, 0, 0);
+    CHECK(horizon > 0.f && horizon < 1.f);
+
+    SkyState night{};
+    night.sun = {0.f, -1.f, 0.f, 1.f};
+    CHECK(nearly(daylightFactor(night, 0, 1, 0), 0.f, 1e-6));
+
+    // A low sun gives partial daylight between the horizon and civil twilight.
+    SkyState low{};
+    low.sun = {1.f, 0.f, 0.f, 1.f};
+    const float lowSun = daylightFactor(low, 0, 1, 0);
+    CHECK(lowSun > 0.f && lowSun < 1.f);
+}
+
+TEST(sphere_river_frames_round_trip_through_the_map_codec) {
+    World world = generateSphere(4242, 16);
+    CHECK(!world.rivers.empty());
+    for (const auto& river : world.rivers)
+        EQUAL(river.frames.size(), river.path.size(), "frame per point");
+
+    const auto encoded = world_map_codec::encode(world);
+    World decoded = world_map_codec::decode(encoded);
+    EQUAL(decoded.rivers.size(), world.rivers.size(), "river count");
+    for (size_t i = 0; i < decoded.rivers.size(); ++i) {
+        CHECK(decoded.rivers[i].frames == world.rivers[i].frames);
+        EQUAL(decoded.rivers[i].path.size(), world.rivers[i].path.size(),
+              "path size");
+        for (size_t k = 0; k < decoded.rivers[i].path.size(); ++k) {
+            EQUAL(decoded.rivers[i].path[k].first.x,
+                  world.rivers[i].path[k].first.x, "river point x");
+            EQUAL(decoded.rivers[i].path[k].first.y,
+                  world.rivers[i].path[k].first.y, "river point z");
+        }
+    }
+
+    // A legacy torus-style payload has no frames and stays on RIVR version 1.
+    World legacy;
+    legacy.genSettings = WorldGenSettings::fromSeed(1);
+    legacy.width = 2;
+    legacy.height = 2;
+    legacy.regions.resize(4);
+    for (int i = 0; i < 4; ++i)
+        legacy.regions[size_t(i)].coord = {unsigned(i % 2), unsigned(i / 2)};
+    legacy.rivers.resize(1);
+    legacy.rivers[0].path = {{Vec2{0, 0}, 1.f}, {Vec2{1, 1}, 1.f}};
+    const auto legacyBytes = world_map_codec::encode(legacy);
+    World legacyDecoded = world_map_codec::decode(legacyBytes);
+    EQUAL(legacyDecoded.rivers.size(), size_t(1), "legacy river count");
+    CHECK(legacyDecoded.rivers[0].frames.empty());
+}
+
+TEST(sphere_saved_map_round_trips_without_torus_hydrology) {
+    World world = generateSphere(4242, 16);
+    const auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "sphere_map";
+    std::filesystem::remove_all(root);
+    const SaveSlot slot = save_catalog::create(world, {0, 0}, root);
+    CHECK(slot.meta.shape == WorldShape::SphereOctahedral);
+    EQUAL(slot.meta.generatorVersion, WorldMeta::GeneratorVersion,
+          "generator version");
+    const auto loaded = save_catalog::readWorldMap(slot);
+    CHECK(loaded->isSphere());
+    CHECK(loaded->hydrology == nullptr);
+    EQUAL(loaded->rivers.size(), world.rivers.size(), "river count");
+    for (size_t i = 0; i < loaded->rivers.size(); ++i)
+        CHECK(loaded->rivers[i].frames == world.rivers[i].frames);
+    std::filesystem::remove_all(root);
+}
+
+TEST(sphere_polar_snow_uses_direction_latitude) {
+    World world = generateSphere(2026, 16);
+    const snow::polar::Baselines baseline(world);
+    constexpr int day = 0;  // northern midwinter
+    const int n = world.width * WorldWrap::RegionSize;
+    const double north = baseline.depth(n / 2, n / 2, day);
+    const double south = baseline.depth(0, 0, day);
+    const double equator = baseline.depth(n / 2, 0, day);
+    CHECK(north > 0);
+    CHECK(south > 0);
+    CHECK(north > equator);
+    CHECK(south > equator);
+    CHECK(equator < .5);
+}

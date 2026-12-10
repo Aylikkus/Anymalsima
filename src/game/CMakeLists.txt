@@ -11,7 +11,9 @@ add_library(game
     world/world.cpp
     world/topology/sphere_octahedral.cpp
     world/topology/surface_topology.cpp
+    world/topology/surface_field.cpp
     world/generation/world_generator.cpp
+    world/generation/sphere_generation.cpp
     world/generation/world_generation_task.cpp
     world/preview/preview_stage.cpp
     world/preview/preview_river_clip.cpp
@@ -135,6 +137,7 @@ if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
     set_source_files_properties(
         world/generation/terrain_sampler.cpp
         world/generation/natural_shape.cpp
+        world/topology/surface_field.cpp
         world/hydrology/generated_hydrology.cpp
         world/hydrology/generated_rivers.cpp
         PROPERTIES COMPILE_OPTIONS "$<$<CONFIG:Debug>:-O2>"

@@ -40,11 +40,24 @@ Bytes readRiverProfiles(const SaveSlot& slot, ByteView map) {
     try {
         auto cached = SectionContainer::decode(FileIO::readBytes(path));
         const auto* fingerprint = cached.find("MAPH");
-        if (!fingerprint || fingerprint->version != 2) return {};
+        if (!fingerprint) return {};
         BinaryReader index(fingerprint->data);
         const auto mapHash = index.read<uint64_t>();
         const auto profilesHash = index.read<uint64_t>();
-        if (mapHash != mapFingerprint(map) || !index.atEnd()) return {};
+        if (mapHash != mapFingerprint(map)) return {};
+        if (fingerprint->version >= 3) {
+            const auto shape = WorldShape(index.read<uint8_t>());
+            const auto projection = index.read<int32_t>();
+            if (shape != slot.meta.shape ||
+                projection != slot.meta.projectionVersion)
+                return {};
+        } else if (fingerprint->version == 2) {
+            // v2 predates the shape suffix and was always a Torus cache.
+            if (slot.meta.shape != WorldShape::Torus) return {};
+        } else {
+            return {};
+        }
+        if (!index.atEnd()) return {};
         for (auto& section : cached.sections)
             if (section.tag == "RCHS" &&
                 section.version == RiverProfilesVersion &&
@@ -160,8 +173,12 @@ void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
         BinaryWriter fingerprint;
         fingerprint.write(mapHash);
         fingerprint.write(mapFingerprint(profiles));
+        // The same map bytes under a different horizontal shape/projection are
+        // not the same river geometry. Include both in the cache fingerprint.
+        fingerprint.write(uint8_t(slot.meta.shape));
+        fingerprint.write(int32_t(slot.meta.projectionVersion));
         SectionContainer cache;
-        cache.put("MAPH", 2, fingerprint.take());
+        cache.put("MAPH", 3, fingerprint.take());
         cache.put("RCHS", RiverProfilesVersion, std::move(profiles));
         FileIO::writeBytesAtomic(slot.directory / RiverProfilesFile,
                                  cache.encode());
@@ -192,7 +209,8 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         world->projectionVersion != defaultProjectionVersion(world->shape))
         throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
-    if (slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
+    if (!world->isSphere() &&
+        slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
         world->hydrology = GeneratedHydrology::build(
             *world, {}, slot.meta.generatorVersion >= WorldMeta::RiverVersion,
             slot.meta.generatorVersion >= WorldMeta::NaturalRiverVersion,

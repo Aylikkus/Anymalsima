@@ -18,6 +18,12 @@ class WorldGenerator {
                    PreviewStageSink progress = {});
 
    private:
+    // SphereOctahedral world map. The atlas is square and every region scalar
+    // is evaluated from the shared unit-sphere direction; neighbour searches
+    // use the topology's joint parity rule instead of independent X/Z modulo.
+    World generateSphere(const WorldGenSettings& settings, IAssets* assets,
+                         const std::function<bool()>& shouldCancel,
+                         const PreviewStageSink& progress);
     void generateHeight(const WorldGenSettings& settings,
                         std::function<bool()> shouldCancel);
     void generateHumidity(const WorldGenSettings& settings,

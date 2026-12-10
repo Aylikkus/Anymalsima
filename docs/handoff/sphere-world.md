@@ -1,6 +1,6 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **step 2 (versioned world shape and creation model) implemented;
+Status: **step 3 (topology-aware generation and climate) implemented;
 later steps proposed**. See Progress for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
@@ -1044,5 +1044,90 @@ Validation on 2026-12-10:
 Not done: `ChunkManager` topology authority, sphere generation/climate,
 preview, rendering, physics, items, hydrology and the creation selector remain
 steps 3–10. Saves created at step 2 record format 5 and the Torus shape unless
-a test fixture sets another shape. The sphere generator guard is intentional
-and will be replaced by step 3.
+a test fixture sets another shape. The sphere generator guard was intentional
+and was replaced by step 3.
+
+### Step 3 — topology-aware generation and climate (2026-12-10)
+
+Done:
+
+- Added `src/engine/generation/noise_3d.hpp`: allocation-free, deterministic
+  smooth 3D value noise and fBm used by sphere surface fields.
+- Added `src/game/world/topology/surface_field.{hpp,cpp}`, the single
+  continuous-field entry point. Torus delegates to the original
+  `SoilGenerator::field`/`unit` calls unchanged. Sphere evaluates `value`,
+  `elevation`, `temperatureNorm`/`temperatureC` and `humidity` from the shared
+  unit direction, with a starting angular frequency of `N/(2*pi*scale)`.
+  Per-cell values hash the canonical tile, so every signed image agrees.
+- Added `src/game/world/generation/sphere_generation.cpp`:
+  - height, humidity and temperature from the shared sphere direction;
+  - water-distance BFS and a priority-flood drainage graph whose neighbour
+    steps use `SurfaceTopology::stepRegion`, never independent X/Z modulo;
+  - one oriented coarse river polyline per retained mouth, stored in a signed
+    unwrapped chart anchored at its source;
+  - ordinary latitude-driven biomes/features (beach, permafrost, glacier, sea
+    ice, ice sheet, coral, dunes, vegetation, clearings) with no Torus Ice
+    Grave band and no atlas-row polar feature.
+- `TerrainNeighborhood` now carries the shape's `SurfaceTopology` and
+  `SurfaceField`. `assemble` captures the 5x5 signed sphere region halo with
+  each image's turn and rotates `RiverInfo::flow` for a `Rotate180` image.
+  `at()` resolves a sphere query through the joint-parity signed offset.
+- `TerrainSampler` has one continuous sphere height path
+  (`normalHeightsAt` -> `SurfaceField::surfaceYAt`), sphere sea fill, seam-free
+  `belowSea`, and no natural-shape ramps on sphere yet. Torus sampling, coasts,
+  cliffs, landforms and Ice Grave remain on the existing code path.
+- `world_climate` adds `seasonalAmplitudeSphere`/`seasonalOffsetSphere` and a
+  sphere `at()` branch. Latitude comes from `direction.y`, so seasonal
+  amplitude vanishes at the equator and both poles are symmetric. Ice Grave is
+  disabled for a sphere in `ice_grave::weightAt` and in chunk sampling.
+- Added the shared CPU daylight helper
+  `daylightFactor(sunDirection, surfaceDirection)` in `world/sky/day_night.hpp`.
+  It mirrors the sky's twilight band; overhead sky exposure stays separate.
+- `snow::polar::Baselines` evaluates a sphere world from the shared direction
+  and dated sphere climate, so starting polar packs sit at both poles rather
+  than along atlas rows; the equator has no polar baseline pack.
+- `RIVR` is now v2 and appends one image-frame byte per river point when a
+  world carries oriented paths. Torus and legacy payloads stay on v1 and encode
+  byte-identically. The reader accepts v1 and v2. `river_profiles.dat`
+  fingerprints now include world shape and projection.
+- `save_catalog::readWorldMap` installs shape before any query and skips the
+  Torus `GeneratedHydrology` build for a sphere. Coarse sphere rivers are not
+  carved into chunks yet.
+- Added `tests/unit/game/world/sphere_generation_tests.cpp` covering map
+  generation, Ice Grave absence, determinism, spherical-latitude climate and
+  seasonal amplitude, seam-consistent terrain sampling at all four edges and
+  corners, inner-equator/octant C0 continuity, canonical per-cell values,
+  daylight, RIVR frame round-trip, a saved sphere map round-trip without a
+  Torus hydrology build, and pole-versus-equator starting snow. The former
+  hidden-generation test now asserts a fixture-generated sphere map.
+- Updated `src/game/AGENTS.md` for `surface_field`, sphere generation, the
+  Torus-only Ice Grave rule and `RIVR` v2.
+
+Validation on 2026-12-10:
+
+- `ctest -R 'game.world.sphere'` passed 33/33.
+- Focused `game.world.(torus_baseline|wrap_|probe_|preview_|climate_|soil_|vegetation_|generation_|terrain_)`
+  passed 184/184; the recorded Torus region/chunk hashes are unchanged.
+- `ctest -L save` passed 67/67.
+- `ctest -L gameplay` passed 905/905 in the configured Release build.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed. No device or visual
+  checks were performed in this headless environment.
+
+Deliberately deferred and explicit limitations:
+
+- Sphere has no `GeneratedHydrology` and no river carving; coarse paths and
+  region flow are generated for steps 5 and 9.
+- Complex Torus landmarks (cliffs, ravines, volcanoes, plateaus, craters, salt
+  flats, badlands, floodplains, deltas and their wetland clusters) are not
+  selected on a sphere yet. Their Torus selection and geometry are unchanged.
+- Sphere natural-shape ramps are disabled; chunks use full cubes until the
+  oriented neighbour migration.
+- Soil, ground-cover and vegetation micro-fields still use the Torus periodic
+  helper with the atlas period; terrain heights and climate are the seam-free
+  fields above. Canonical chunk generation is single-valued, so this is a
+  visual crease rather than a hole, but it is not yet C0 at every seam.
+- Flora/tree generation remains canonical (it no longer depends on an atlas
+  row) but oriented anchor/skeleton image transforms are step 8.
+- `ChunkManager` image residency, preview, rendering, physics, items and the
+  creation selector remain steps 4–10. Sphere stays hidden in normal play.
