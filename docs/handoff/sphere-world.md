@@ -1,6 +1,7 @@
 # Handoff: square-atlas octahedral sphere worlds
 
 Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
+implemented; step 6 (oriented near rendering and LOD placement) partially
 implemented; later steps proposed**. See Progress for the recorded Torus
 baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
@@ -1281,3 +1282,68 @@ Deliberately deferred and explicit limitations:
 - `ChunkManager` ceiling/structure/tree region queries still use canonical
   region storage; they do not yet enumerate duplicate side-midpoint images for
   global searches.
+
+### Step 6 — oriented rendering, streaming and terrain LOD (partial, 2026-12-10)
+
+Done:
+
+- Added `imageRelativeTransform` to `engine/render/renderer_api.hpp`. It
+  places a mesh stored in `[0,sizeX) x [0,sizeZ)` at a signed chart origin and,
+  for a `Rotate180` image, rotates it 180 degrees about the square's vertical
+  centre. The transform is built in double like `relativeTransform`; Y is
+  never rotated and the signed square keeps the same axis-aligned bounds.
+- Added `PatchImage`, `SurfaceTopology::nearestPatchImage` and
+  `SurfaceTopology::patchImages`: the deterministic nearest signed image of an
+  axis-aligned square patch, the 180-degree turn and atlas-period tie ordering,
+  and enumeration of every required signed image intersecting a bounded chart
+  rectangle. At a side midpoint one canonical patch contributes two distinct
+  images; both are drawn from one canonical cache entry.
+- `GameplayState` now draws near chunks in the sphere's caller chart. It
+  enumerates signed images with `SurfaceTopology::chunkImages` around the eye,
+  deduplicates by signed image rather than canonical ID, and draws each image
+  from the shared canonical mesh. A side midpoint legitimately draws the same
+  canonical chunk twice, with opposite turns. Light volumes stay canonical
+  chunk-local, so rotated images add no mesh, light or region work.
+- Distant terrain enumerates every required signed image of each canonical LOD
+  patch with `patchImages` and applies the image turn in the model and
+  shadow-caster transforms, while keeping the mesh, material/cover/water maps
+  and cache entry canonical. `TerrainLod::sphereViewLimit` and
+  `TerrainLodManager` clamp a sphere view/far plane so the root ring fits
+  inside one atlas period; a world too small for one root disables distant
+  terrain instead of introducing a world wall. The High preset's full range is
+  unchanged on default-sized worlds. Patch selection already measures
+  wrapped distance, so canonical patches on both sides of a seam refine
+  together.
+- Added `tests/unit/game/world/sphere_render_tests.cpp`, registered as
+  `game.world.sphere_render_*` with label `sphere`: image-transform rotation
+  about the vertical centre, nearest signed patch rotation, canonical chunk-ID
+  repetition with distinct signed images at a side midpoint, the two required
+  signed patch images at a side midpoint, and the LOD view clamp.
+
+Validation on 2026-12-10:
+
+- `ctest -R 'game.world.sphere_render_'` passed 5/5.
+- `ctest -R 'sphere|wrap|preview|torus_baseline'` passed 190/190.
+- `ctest -R 'terrain_lod|lod_'` passed 47/47.
+- `ctest -L save` passed 67/67.
+- `ctest -L gameplay` passed 923/923 in the configured Release build.
+- `cmake --build build --target world_logic_tests app --parallel 8` succeeds.
+  No device or visual checks were performed in this headless environment.
+
+Deliberately deferred and explicit limitations:
+
+- **Canonical material frames and sun conversion are not in the shaders yet.**
+  Triplanar weights, TBN and normal maps still use the unwrapped shading frame;
+  `u_sky_sun` is not transformed through the projection Jacobian per patch. The
+  light-volume bind itself is already canonical.
+- Foliage, tree and placed-item renderers still use the nearest `WorldWrap`
+  image; their oriented image frames and the `(item ID,image ID)` far-light,
+  glow and shadow-caster enumeration remain. Instanced yaw needs the image
+  turn added at the same time.
+- Camera-centred sky, glow, cover, weather and occlusion windows are not
+  rebased through a double-buffered turn change yet.
+- Structure LOD proxies still use their existing canonical/wrapped placement;
+  they are part of the same oriented-image migration.
+- Streaming evaluates canonical regions; `RegionStore` still owns one copy per
+  region, which is preserved intentionally. No device or GPU validation has
+  been performed, so the rotated chunk/LOD presentation is unverified visually.

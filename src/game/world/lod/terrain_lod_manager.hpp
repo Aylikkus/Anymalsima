@@ -263,6 +263,9 @@ class TerrainLodManager {
     std::array<int, 6> lastFocus{-1, -1, -1, -1, -1, -1};
     float errorScale = 1, selectedScale = 0;
     float rangeLimit = 0, selectionRange = 0, selectedRangeLimit = 0;
+    // Sphere worlds clamp their view/far plane so the LOD root ring fits in
+    // one atlas period. Torus keeps the quality preset's distance.
+    float rangeCeiling = 0;
     Vec3d selectionEye{0, 0, 0};
     Vec3d detailFocus{};
     Vec3 viewForward{0, 0, 0};

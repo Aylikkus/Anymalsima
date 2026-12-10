@@ -111,6 +111,28 @@ struct RegionImage {
     bool operator==(const RegionImage&) const = default;
 };
 
+// One visible signed image of an axis-aligned square atlas patch (a terrain
+// LOD patch or any other size-aligned square). `unwrappedX/Z` is the signed
+// minimum corner in the caller's chart, not the canonical minimum. A
+// Rotate180 image occupies the same signed square but maps its local
+// coordinate (lx,lz) to (unwrappedX + size - lx, unwrappedZ + size - lz);
+// draw callers must rotate the mesh about the square's vertical centre.
+struct PatchImage {
+    int canonicalX = 0;
+    int canonicalZ = 0;
+    int size = 0;
+    int64_t unwrappedX = 0;
+    int64_t unwrappedZ = 0;
+    SurfaceTurn turn = SurfaceTurn::Identity;
+    bool operator==(const PatchImage&) const = default;
+    // Maps [0,size) patch-local coordinates into the signed chart.
+    SurfaceTransform transform() const {
+        const bool rotate = turn == SurfaceTurn::Rotate180;
+        return {unwrappedX + (rotate ? size : 0),
+                unwrappedZ + (rotate ? size : 0), turn};
+    }
+};
+
 class SurfaceTopology {
    public:
     SurfaceTopology() = default;
@@ -207,6 +229,22 @@ class SurfaceTopology {
                                  int64_t focusZ) const;
     RegionImage nearestRegionImage(const RegionImage& canonical, int64_t focusX,
                                    int64_t focusZ) const;
+
+    // Deterministic nearest signed image of a square canonical patch of
+    // `size` tiles whose minimum corner is (canonicalX, canonicalZ). `size`
+    // must divide the atlas period so an image never straddles a seam. This
+    // is a drawing/culling helper: it returns one image, while required local
+    // coverage at a side midpoint must still be enumerated separately.
+    PatchImage nearestPatchImage(int canonicalX, int canonicalZ, int size,
+                                 int64_t focusX, int64_t focusZ) const;
+
+    // Every signed image of one canonical square patch whose square intersects
+    // the chart rectangle. Use this for required local coverage: at a side
+    // midpoint the same canonical patch contributes two distinct signed
+    // images. Results are deduplicated by signed image, never canonical ID.
+    std::vector<PatchImage> patchImages(int canonicalX, int canonicalZ,
+                                        int size, double minX, double minZ,
+                                        double maxX, double maxZ) const;
 
     // Shared unit-sphere direction of a canonical or unwrapped chart point.
     // Torus returns a zero direction: it has no spherical embedding.

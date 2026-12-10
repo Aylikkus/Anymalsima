@@ -93,6 +93,38 @@ inline std::array<float, 16> relativeTransform(const Camera& camera, double ox,
     return relativeTransform(camera.eyeD(), ox, oy, oz);
 }
 
+// Places a square image of a mesh stored in coordinates [0,sizeX) x
+// [0,sizeZ) at signed chart origin (ox, oy, oz). A Rotate180 topology image
+// rotates the mesh 180 degrees about its vertical centre, so local
+// (lx,ly,lz) maps to (ox + sizeX - lx, oy + ly, oz + sizeZ - lz). The
+// transform is built in double, like relativeTransform, so rotated meshes
+// stay precise at large atlas coordinates.
+inline std::array<float, 16> imageRelativeTransform(Vec3d eye, double ox,
+                                                    double oy, double oz,
+                                                    bool rotate180,
+                                                    double sizeX,
+                                                    double sizeZ) {
+    if (!rotate180) return relativeTransform(eye, ox, oy, oz);
+    std::array<float, 16> m{};
+    m[0] = -1;
+    m[5] = 1;
+    m[10] = -1;
+    m[15] = 1;
+    m[12] = float(ox + sizeX - eye.x);
+    m[13] = float(oy - eye.y);
+    m[14] = float(oz + sizeZ - eye.z);
+    return m;
+}
+
+// Axis-aligned bounds of a rotated square image in eye-relative space. A
+// 180-degree image occupies the same signed square, so only the origin is
+// needed; this function documents the invariant and keeps callers from
+// rotating just a corner.
+inline std::array<float, 3> imageRelativeOrigin(Vec3d eye, double ox, double oy,
+                                                double oz) {
+    return {float(ox - eye.x), float(oy - eye.y), float(oz - eye.z)};
+}
+
 // Surface effects repeat on a 128-tile lattice. Y retains the world height
 // datum for water levels and sky-occlusion thresholds.
 inline std::array<float, 4> surfaceEye(Vec3d eye, float viewDistance) {

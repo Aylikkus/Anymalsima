@@ -1,0 +1,161 @@
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <cstdint>
+#include <map>
+#include <set>
+#include <utility>
+#include <vector>
+
+#include "render/renderer_api.hpp"
+#include "test.hpp"
+#include "world/chunk/chunk_coord.hpp"
+#include "world/lod/terrain_lod.hpp"
+#include "world/topology/surface_topology.hpp"
+
+// Oriented drawing frames for the octahedral sphere
+// (docs/handoff/sphere-world.md, step 6). These are CPU-only: they cover the
+// image transform, chunk-image enumeration and the LOD view clamp that keeps
+// distant selection inside one atlas period.
+namespace {
+
+std::array<float, 4> apply(const std::array<float, 16>& m, float x, float y,
+                           float z) {
+    return {m[0] * x + m[4] * y + m[8] * z + m[12],
+            m[1] * x + m[5] * y + m[9] * z + m[13],
+            m[2] * x + m[6] * y + m[10] * z + m[14], 1};
+}
+
+bool near(float a, float b) { return std::abs(a - b) < 1e-4f; }
+
+uint64_t chunkKey(unsigned x, unsigned z) {
+    return uint64_t(x) << 32 | uint64_t(z);
+}
+
+}  // namespace
+
+TEST(sphere_render_image_transform_rotates_about_vertical_centre) {
+    const Vec3d eye{5, 2, 7};
+    // Identity: local (0,0,0) sits at the signed origin relative to the eye.
+    const auto identity = imageRelativeTransform(eye, 10, 1, 20, false, 16, 16);
+    const auto i0 = apply(identity, 0, 0, 0);
+    CHECK(near(i0[0], 5));
+    CHECK(near(i0[1], -1));
+    CHECK(near(i0[2], 13));
+    // Rotate180: local (0,0,0) moves to the image's far corner, and local
+    // (16,0,16) to its signed origin. Y never rotates.
+    const auto rotated = imageRelativeTransform(eye, 10, 1, 20, true, 16, 16);
+    const auto r0 = apply(rotated, 0, 0, 0);
+    CHECK(near(r0[0], 21));
+    CHECK(near(r0[1], -1));
+    CHECK(near(r0[2], 29));
+    const auto r1 = apply(rotated, 16, 0, 16);
+    CHECK(near(r1[0], 5));
+    CHECK(near(r1[1], -1));
+    CHECK(near(r1[2], 13));
+    // The centre stays fixed; the signed square has the same bounds.
+    const auto centre = apply(rotated, 8, 0, 8);
+    CHECK(near(centre[0], 13));
+    CHECK(near(centre[2], 21));
+}
+
+TEST(sphere_render_patch_images_use_signed_rotation) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(256);
+    // Focus just past the atlas origin. The nearest image of patch (0,0,64)
+    // is the rotated copy in block (0,-1), just south-west of the focus.
+    const PatchImage image = topology.nearestPatchImage(0, 0, 64, 257, 5);
+    EQUAL(image.canonicalX, 0, "canonical patch x");
+    EQUAL(image.canonicalZ, 0, "canonical patch z");
+    EQUAL(image.size, 64, "patch size");
+    EQUAL(image.unwrappedX, 192, "signed rotated origin x");
+    EQUAL(image.unwrappedZ, -64, "signed rotated origin z");
+    EQUAL(int(image.turn), int(SurfaceTurn::Rotate180), "rotated image");
+
+    // The continuous image transform maps patch-local corners to the signed
+    // square, with the 180-degree turn.
+    const auto transform = image.transform();
+    const auto low = transform.point(0, 0);
+    CHECK(std::abs(low.x - 256.0) < 1e-9);
+    CHECK(std::abs(low.z - 0.0) < 1e-9);
+    const auto high = transform.point(64, 64);
+    CHECK(std::abs(high.x - 192.0) < 1e-9);
+    CHECK(std::abs(high.z + 64.0) < 1e-9);
+
+    // Away from a seam the same canonical patch stays identity at its
+    // canonical origin.
+    const PatchImage identity = topology.nearestPatchImage(0, 0, 64, 30, 30);
+    EQUAL(identity.unwrappedX, 0, "identity origin x");
+    EQUAL(identity.unwrappedZ, 0, "identity origin z");
+    EQUAL(int(identity.turn), int(SurfaceTurn::Identity), "identity image");
+}
+
+TEST(sphere_render_chunk_images_keep_required_duplicates) {
+    // Eight chunks per side. The query crosses the western side midpoint, so
+    // canonical chunk (0,3) is required both at signed (0,3) identity and at
+    // signed (-1,4) rotated.
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    const auto images = topology.chunkImages(-1, 3, 2, 5);
+    std::map<uint64_t, std::set<std::pair<int, int>>> signedByCanonical;
+    std::set<std::pair<int, int>> signedSet;
+    for (const auto& image : images) {
+        const std::pair<int, int> signedImage{image.unwrapped.x,
+                                              image.unwrapped.z};
+        CHECK(signedSet.insert(signedImage).second);
+        signedByCanonical[chunkKey(image.canonical.x, image.canonical.z)]
+            .insert(signedImage);
+    }
+    const auto found = signedByCanonical.find(chunkKey(0, 3));
+    CHECK(found != signedByCanonical.end());
+    CHECK(found->second.contains({0, 3}));
+    CHECK(found->second.contains({-1, 4}));
+    const auto rotated =
+        std::find_if(images.begin(), images.end(), [](const ChunkImage& image) {
+            return image.unwrapped.x == -1 && image.unwrapped.z == 4;
+        });
+    CHECK(rotated != images.end());
+    CHECK(rotated->turn == SurfaceTurn::Rotate180);
+    EQUAL(rotated->canonical.x, 0u, "rotated canonical chunk x");
+    EQUAL(rotated->canonical.z, 3u, "rotated canonical chunk z");
+}
+
+TEST(sphere_render_patch_images_keep_required_side_midpoint_images) {
+    // The west side midpoint is (0, N/2). A small window there needs both
+    // distinct signed images of canonical patch (0,0,64): the identity image
+    // east of the seam and the rotated image west of it.
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    const auto images = topology.patchImages(0, 0, 64, -1.0, 63.0, 1.0, 65.0);
+    EQUAL(images.size(), size_t(2), "both required images");
+    bool identity = false, rotated = false;
+    for (const auto& image : images) {
+        EQUAL(image.canonicalX, 0, "shared canonical patch x");
+        EQUAL(image.canonicalZ, 0, "shared canonical patch z");
+        if (image.turn == SurfaceTurn::Identity && image.unwrappedX == 0 &&
+            image.unwrappedZ == 0)
+            identity = true;
+        if (image.turn == SurfaceTurn::Rotate180 && image.unwrappedX == -64 &&
+            image.unwrappedZ == 64)
+            rotated = true;
+        // A Rotate180 image occupies the same signed square size.
+        const auto low = image.transform().point(0, 0);
+        const auto high = image.transform().point(64, 64);
+        CHECK(std::abs(std::abs(high.x - low.x) - 64.0) < 1e-9);
+        CHECK(std::abs(std::abs(high.z - low.z) - 64.0) < 1e-9);
+    }
+    CHECK(identity);
+    CHECK(rotated);
+}
+
+TEST(sphere_render_lod_view_limit_fits_one_atlas_copy) {
+    // The default 512-region atlas needs no clamp at High detail.
+    EQUAL(TerrainLod::sphereViewLimit(512 * 128, 8192.f), 8192.f,
+          "default atlas keeps the full view");
+    // A small atlas clamps the range until the root ring fits.
+    const int period = 8192;
+    const float limit = TerrainLod::sphereViewLimit(period, 8192.f);
+    EQUAL(limit, 2048.f, "small atlas view clamp");
+    CHECK(TerrainLod::wrapsExactly(period, limit));
+    // Too small for even one root: distant terrain is disabled rather than
+    // bounded by a wall.
+    EQUAL(TerrainLod::sphereViewLimit(4096, 8192.f), 0.f,
+          "atlas smaller than a root");
+}

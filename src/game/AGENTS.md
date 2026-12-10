@@ -119,10 +119,25 @@ picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
 generated sphere preview for development and disables CHOOSE until the later
 sphere gameplay steps land.
 
-Sphere world rendering, physics, hydrology carving, LOD and the creation
-selector remain later steps, so the mode stays hidden behind test fixtures. A
-sphere world map has no `GeneratedHydrology` yet; `readWorldMap` skips that
-build for a sphere and coarse rivers are not carved into chunks.
+Sphere world physics, hydrology carving, oriented foliage/tree/item frames,
+canonical-material shader work and the creation selector remain later steps, so
+the mode stays hidden behind test fixtures. A sphere world map has no
+`GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere and
+coarse rivers are not carved into chunks.
+
+The near chunk pass and the distant LOD placement are topology-aware.
+`imageRelativeTransform` (`render/renderer_api.hpp`) places a mesh stored in
+`[0,size)` at a signed chart origin and rotates it 180 degrees about its
+vertical centre for a `Rotate180` image; the signed square has the same
+axis-aligned bounds, so callers must not rotate only a corner. `GameplayState`
+enumerates signed chunk images around the eye with
+`SurfaceTopology::chunkImages`, deduplicates by signed image (never canonical
+ID), and draws every required image from the shared canonical mesh and light
+volume. A `Rotate180` image adds no mesh, light or region work: light-volume
+binding stays canonical chunk-local. Distant terrain uses
+`SurfaceTopology::nearestPatchImage` for its signed draw image and rotation;
+`TerrainLod::sphereViewLimit` clamps the sphere view/far plane so the root ring
+fits inside one atlas period.
 
 ### X and Z wrapping
 

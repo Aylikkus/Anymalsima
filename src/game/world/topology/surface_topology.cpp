@@ -432,6 +432,124 @@ RegionImage SurfaceTopology::nearestRegionImage(const RegionImage& canonical,
     return {canonical.canonicalX, canonical.canonicalZ, bestX, bestZ, bestTurn};
 }
 
+PatchImage SurfaceTopology::nearestPatchImage(int canonicalX, int canonicalZ,
+                                              int size, int64_t focusX,
+                                              int64_t focusZ) const {
+    PatchImage best{canonicalX, canonicalZ, size,
+                    canonicalX, canonicalZ, SurfaceTurn::Identity};
+    if (size <= 0) return best;
+    if (!isSphere() || tilesX() <= 0) {
+        const double half = size * 0.5;
+        const double centerX = canonicalX + half;
+        const double centerZ = canonicalZ + half;
+        const double shiftX =
+            wrap_.deltaX(centerX, double(focusX)) + focusX - centerX;
+        const double shiftZ =
+            wrap_.deltaZ(centerZ, double(focusZ)) + focusZ - centerZ;
+        if (wrap_.tiles > 0)
+            best.unwrappedX =
+                int64_t(canonicalX) +
+                int64_t(std::llround(shiftX / wrap_.tiles)) * wrap_.tiles;
+        if (wrap_.depth > 0)
+            best.unwrappedZ =
+                int64_t(canonicalZ) +
+                int64_t(std::llround(shiftZ / wrap_.depth)) * wrap_.depth;
+        return best;
+    }
+    const int64_t period = tilesX();
+    const int64_t size64 = size;
+    const double half = size * 0.5;
+    const int64_t baseX = floorDiv(focusX, period);
+    const int64_t baseZ = floorDiv(focusZ, period);
+    int64_t bestDistance = std::numeric_limits<int64_t>::max();
+    int64_t bestX = 0, bestZ = 0;
+    SurfaceTurn bestTurn = SurfaceTurn::Identity;
+    for (int64_t offsetZ = -1; offsetZ <= 1; ++offsetZ)
+        for (int64_t offsetX = -1; offsetX <= 1; ++offsetX) {
+            const int64_t blockX = baseX + offsetX;
+            const int64_t blockZ = baseZ + offsetZ;
+            const bool rotate = floorMod(blockX + blockZ, 2) != 0;
+            const int64_t localX =
+                rotate ? period - size64 - canonicalX : canonicalX;
+            const int64_t localZ =
+                rotate ? period - size64 - canonicalZ : canonicalZ;
+            const int64_t x = blockX * period + localX;
+            const int64_t z = blockZ * period + localZ;
+            const double dx = double(x) + half - double(focusX);
+            const double dz = double(z) + half - double(focusZ);
+            const int64_t distance = int64_t(dx * dx + dz * dz);
+            const SurfaceTurn turn =
+                rotate ? SurfaceTurn::Rotate180 : SurfaceTurn::Identity;
+            const auto candidate = std::tuple(distance, x, z, turnOrder(turn));
+            const auto current =
+                std::tuple(bestDistance, bestX, bestZ, turnOrder(bestTurn));
+            if (bestDistance == std::numeric_limits<int64_t>::max() ||
+                candidate < current) {
+                bestDistance = distance;
+                bestX = x;
+                bestZ = z;
+                bestTurn = turn;
+            }
+        }
+    best.unwrappedX = bestX;
+    best.unwrappedZ = bestZ;
+    best.turn = bestTurn;
+    return best;
+}
+
+std::vector<PatchImage> SurfaceTopology::patchImages(int canonicalX,
+                                                     int canonicalZ, int size,
+                                                     double minX, double minZ,
+                                                     double maxX,
+                                                     double maxZ) const {
+    std::vector<PatchImage> images;
+    if (size <= 0 || maxX < minX || maxZ < minZ) return images;
+    if (!isSphere() || tilesX() <= 0) {
+        const PatchImage image =
+            nearestPatchImage(canonicalX, canonicalZ, size,
+                              int64_t(std::floor((minX + maxX) * .5)),
+                              int64_t(std::floor((minZ + maxZ) * .5)));
+        if (double(image.unwrappedX) < maxX &&
+            double(image.unwrappedX) + size > minX &&
+            double(image.unwrappedZ) < maxZ &&
+            double(image.unwrappedZ) + size > minZ)
+            images.push_back(image);
+        return images;
+    }
+    const int64_t period = tilesX();
+    const int64_t firstX = floorDiv(int64_t(std::floor(minX)), period) - 1;
+    const int64_t lastX = floorDiv(int64_t(std::ceil(maxX)), period) + 1;
+    const int64_t firstZ = floorDiv(int64_t(std::floor(minZ)), period) - 1;
+    const int64_t lastZ = floorDiv(int64_t(std::ceil(maxZ)), period) + 1;
+    std::vector<PatchImage> candidates;
+    for (int64_t blockZ = firstZ; blockZ <= lastZ; ++blockZ)
+        for (int64_t blockX = firstX; blockX <= lastX; ++blockX) {
+            const bool rotate = floorMod(blockX + blockZ, 2) != 0;
+            const int64_t localX =
+                rotate ? period - int64_t(size) - canonicalX : canonicalX;
+            const int64_t localZ =
+                rotate ? period - int64_t(size) - canonicalZ : canonicalZ;
+            const int64_t x = blockX * period + localX;
+            const int64_t z = blockZ * period + localZ;
+            if (double(x) >= maxX || double(x) + size <= minX ||
+                double(z) >= maxZ || double(z) + size <= minZ)
+                continue;
+            candidates.push_back(
+                {canonicalX, canonicalZ, size, x, z,
+                 rotate ? SurfaceTurn::Rotate180 : SurfaceTurn::Identity});
+        }
+    std::sort(
+        candidates.begin(), candidates.end(),
+        [](const PatchImage& a, const PatchImage& b) {
+            return std::tuple(a.unwrappedX, a.unwrappedZ, turnOrder(a.turn)) <
+                   std::tuple(b.unwrappedX, b.unwrappedZ, turnOrder(b.turn));
+        });
+    for (const auto& candidate : candidates)
+        if (images.empty() || !(images.back() == candidate))
+            images.push_back(candidate);
+    return images;
+}
+
 sphere_octahedral::SphereDirection SurfaceTopology::directionAt(
     const CanonicalSurfacePoint& point) const {
     if (!isSphere() || tilesX() <= 0) return {};

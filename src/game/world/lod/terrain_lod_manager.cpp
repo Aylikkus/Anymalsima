@@ -31,6 +31,20 @@ double patchShiftZ(const TerrainLod::Patch& p, double refZ, int periodZ) {
         WorldWrap::deltaf(center, refZ, periodZ) + refZ - center;
     return std::round(shift / periodZ) * periodZ;
 }
+// A sphere atlas is finite: keep the distant view small enough that its root
+// ring plus the requested range fits inside the atlas, so no atlas copy beyond
+// the 3x3 neighbourhood is needed. This is the view/far-plane clamp from
+// step 6 of docs/handoff/sphere-world.md.
+float sphereRangeCeiling(const World& world,
+                         const TerrainLod::Quality& quality) {
+    if (!world.isSphere()) return quality.viewDistance;
+    return TerrainLod::sphereViewLimit(world.wrap().tiles,
+                                       quality.viewDistance);
+}
+bool sphereWrapsLod(const World& world, float viewDistance) {
+    return world.isSphere() && world.wrap().depth == world.wrap().tiles &&
+           TerrainLod::wrapsExactly(world.wrap().tiles, viewDistance);
+}
 }  // namespace
 
 TerrainLodManager::Entry::~Entry() {
@@ -43,10 +57,19 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
                                      const TerrainLod::Quality& quality,
                                      TerrainEdits* edits)
     : world(world),
-      periodX(TerrainLod::wrapsExactly(world.wrap().tiles, quality.viewDistance)
-                  ? world.wrap().tiles
-                  : 0),
-      periodZ(world.wrap().wrapsZ() ? world.wrap().depth : 0),
+      periodX(world.isSphere()
+                  ? (sphereWrapsLod(world, sphereRangeCeiling(world, quality))
+                         ? world.wrap().tiles
+                         : 0)
+                  : (TerrainLod::wrapsExactly(world.wrap().tiles,
+                                              quality.viewDistance)
+                         ? world.wrap().tiles
+                         : 0)),
+      periodZ(world.isSphere()
+                  ? (sphereWrapsLod(world, sphereRangeCeiling(world, quality))
+                         ? world.wrap().depth
+                         : 0)
+                  : (world.wrap().wrapsZ() ? world.wrap().depth : 0)),
       assets(assets),
       pool(pool),
       quality(quality),
@@ -56,8 +79,9 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
       waterSnapshot(world.reservoirs ? world.reservoirs->snapshot() : nullptr),
       detailCoverage(quality.chunkRadius),
       waterCoverage(quality.chunkRadius),
-      rangeLimit(quality.viewDistance),
-      selectionRange(quality.viewDistance) {
+      rangeLimit(sphereRangeCeiling(world, quality)),
+      selectionRange(sphereRangeCeiling(world, quality)),
+      rangeCeiling(sphereRangeCeiling(world, quality)) {
     if (world.reservoirs)
         waterConnection = world.reservoirs->changed.connect(
             [this](const ReservoirChange& change) {
@@ -86,7 +110,7 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     detailOrigin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
     for (auto& origin : shadowOrigins)
         origin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
-    fogUniform.initVec4("u_world_eye", {0, 0, 0, quality.viewDistance});
+    fogUniform.initVec4("u_world_eye", {0, 0, 0, rangeCeiling});
     const char* debug = std::getenv("ANYMALSIMA_LOD_DEBUG_EDGES");
     debugEdges = debug && std::string_view(debug) == "1";
     water.initVec4("u_world_water", {0, 0, 0, 0});
@@ -172,7 +196,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
     // Texture and structure backlogs do not hold up terrain's next
     // refinement. Cached meshes outside the drawn layout are reclaimable.
     const bool roomToRefine =
-        (errorScale > 1 || rangeLimit < quality.viewDistance) && [&] {
+        (errorScale > 1 || rangeLimit < rangeCeiling) && [&] {
             size_t visible = 0;
             for (const auto& p : drawn) visible += entries.at(p)->bytes;
             return visible < budget() * 3 / 4;
@@ -188,8 +212,8 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         errorScale == selectedScale && rangeLimit == selectedRangeLimit;
     if (!moved && !refine && sameSelection) return;
     if (settled && roomToRefine && sameSelection) {
-        if (rangeLimit < quality.viewDistance)
-            rangeLimit = std::min(quality.viewDistance, rangeLimit / .8f);
+        if (rangeLimit < rangeCeiling)
+            rangeLimit = std::min(rangeCeiling, rangeLimit / .8f);
         else
             errorScale = std::max(1.f, errorScale / 1.5f);
     }
@@ -594,8 +618,7 @@ void TerrainLodManager::request() {
                           p.zExtent() * .5 - selectionEye.z;
         const float score =
             horizontalDistance(p, selectionEye, periodX, periodZ) +
-            (dx * viewForward.x + dz * viewForward.z < 0 ? quality.viewDistance
-                                                         : 0);
+            (dx * viewForward.x + dz * viewForward.z < 0 ? selectionRange : 0);
         if (score < best) {
             best = score;
             next = &p;
@@ -1416,12 +1439,9 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 bgfx::getCaps()->homogeneousDepth);
     bx::mtxMul(vp, view, proj);
     const auto frustum = Frustum::fromViewProj(vp);
-    for (const auto& p : drawn) {
+    const auto drawPatchImage = [&](const TerrainLod::Patch& p, double patchX,
+                                    double patchZ, bool rotate) {
         auto& entry = *entries.at(p);
-        // Each patch is drawn at its copy nearest the eye (both axes wrap).
-        const double shift = patchShift(p, eye.x, periodX);
-        const double shiftZ = patchShiftZ(p, eye.z, periodZ);
-        const double patchX = p.x + shift, patchZ = p.z + shiftZ;
         const auto relativeBounds = [&](const AABB& b, double y) {
             const double dx = patchX - eye.x, dz = patchZ - eye.z;
             return AABB{float(b.minX + dx), float(b.minY + y),
@@ -1435,10 +1455,14 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         const bool groundVisible = frustum.intersects(bounds);
         const bool waterVisible =
             entry.waterMesh.drawable() && frustum.intersects(waterBounds);
-        if (!groundVisible && !waterVisible) continue;
+        if (!groundVisible && !waterVisible) return;
         // Patch vertices are patch-local (see createGpu); place the patch at
-        // its world origin relative to the eye.
-        auto transform = relativeTransform(eye, patchX, 0, patchZ);
+        // its signed image origin relative to the eye.
+        auto transform =
+            world.isSphere()
+                ? imageRelativeTransform(eye, patchX, 0, patchZ, rotate,
+                                         p.size(), p.zExtent())
+                : relativeTransform(eye, patchX, 0, patchZ);
         std::vector<ShaderProperty*> uniforms{&textureArray,
                                               &entry.mapUniform,
                                               &entry.patchUniform,
@@ -1459,8 +1483,32 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         if (waterVisible)
             target.drawVertexBuffer(
                 entry.waterMesh.get(), &shader, std::move(uniforms), false,
-                relativeTransform(eye, patchX, waterOffset, patchZ),
+                world.isSphere()
+                    ? imageRelativeTransform(eye, patchX, waterOffset, patchZ,
+                                             rotate, p.size(), p.zExtent())
+                    : relativeTransform(eye, patchX, waterOffset, patchZ),
                 DrawLayer::GAME);
+    };
+    const SurfaceTopology topology =
+        world.isSphere() ? world.topology() : SurfaceTopology{};
+    for (const auto& p : drawn) {
+        if (!world.isSphere()) {
+            drawPatchImage(p, p.x + patchShift(p, eye.x, periodX),
+                           p.z + patchShiftZ(p, eye.z, periodZ), false);
+            continue;
+        }
+        // Every required signed image of the canonical patch. At a side
+        // midpoint the same canonical patch legitimately contributes two
+        // distinct images; both share the canonical mesh and cache entry.
+        const auto images = topology.patchImages(
+            p.x, p.z, p.size(), eye.x - selectionRange - p.size(),
+            eye.z - selectionRange - p.size(),
+            eye.x + selectionRange + p.size(),
+            eye.z + selectionRange + p.size());
+        for (const auto& image : images)
+            drawPatchImage(p, double(image.unwrappedX),
+                           double(image.unwrappedZ),
+                           image.turn == SurfaceTurn::Rotate180);
     }
     if (joinsDrawable) {
         // Join vertices are stored relative to joinOriginX/Z.
@@ -1514,25 +1562,44 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
     auto& origin = shadowOrigins.at(face.view - RenderViews::ShadowBase);
     origin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
     lodUniforms.push_back(&origin);
-    for (const auto& p : drawn) {
+    const auto drawCaster = [&](const TerrainLod::Patch& p, double patchX,
+                                double patchZ, bool rotate) {
         auto& entry = *entries.at(p);
-        // Patch vertices are patch-local; shift the patch to its copy
-        // nearest the light, then place it relative to the light.
-        const double shift = patchShift(p, l[0], periodX);
-        const double shiftZ = patchShiftZ(p, l[2], periodZ);
         const auto& b = entry.bounds;
-        const double dx = p.x + shift - l[0], dz = p.z + shiftZ - l[2];
+        const double dx = patchX - l[0], dz = patchZ - l[2];
         const double lx = b.minX + dx, ly = b.minY - l[1], lz = b.minZ + dz;
         const double hx = b.maxX + dx, hy = b.maxY - l[1], hz = b.maxZ + dz;
         if (!LightShadowMath::reaches(lx, ly, lz, hx, hy, hz, face.radius) ||
             !face.frustum.intersects(AABB{float(lx), float(ly), float(lz),
                                           float(hx), float(hy), float(hz)}))
-            continue;
+            return;
         auto uniforms = lodUniforms;
         uniforms.push_back(&entry.patchUniform);  // w = spacing
         target.drawShadowCaster(
             entry.mesh.get(), face.shader, std::move(uniforms), false,
-            LightShadowMath::translation(dx, -l[1], dz), face.view);
+            world.isSphere()
+                ? imageRelativeTransform(
+                      {double(l[0]), double(l[1]), double(l[2])}, patchX, 0,
+                      patchZ, rotate, p.size(), p.zExtent())
+                : LightShadowMath::translation(dx, -l[1], dz),
+            face.view);
+    };
+    const SurfaceTopology topology =
+        world.isSphere() ? world.topology() : SurfaceTopology{};
+    for (const auto& p : drawn) {
+        if (!world.isSphere()) {
+            drawCaster(p, p.x + patchShift(p, l[0], periodX),
+                       p.z + patchShiftZ(p, l[2], periodZ), false);
+            continue;
+        }
+        const auto images = topology.patchImages(
+            p.x, p.z, p.size(), double(l[0]) - face.radius - p.size(),
+            double(l[2]) - face.radius - p.size(),
+            double(l[0]) + face.radius + p.size(),
+            double(l[2]) + face.radius + p.size());
+        for (const auto& image : images)
+            drawCaster(p, double(image.unwrappedX), double(image.unwrappedZ),
+                       image.turn == SurfaceTurn::Rotate180);
     }
     if (joinsDrawable) {
         const auto [x, z] =

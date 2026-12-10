@@ -128,6 +128,16 @@ inline bool wrapsExactly(int periodX, float viewDistance) {
     return periodX > 0 && periodX % root == 0 &&
            2 * viewDistance + 2 * root <= periodX;
 }
+// Sphere atlas view/far-plane clamp: the root ring plus the requested range
+// must fit in one atlas period, so distant selection never has to consider an
+// atlas copy beyond the 3x3 neighbourhood. A world too small for even one
+// root returns zero (distant terrain is disabled rather than bounded by a
+// world wall).
+inline float sphereViewLimit(int period, float requested) {
+    constexpr int root = Cells * RootSpacing;
+    return std::max(
+        0.f, std::min(requested, (float(period) - 2.f * float(root)) / 2.f));
+}
 // The four quadrants of a patch, and the patch that contains it.
 std::array<Patch, 4> children(const Patch& patch);
 Patch parent(const Patch& patch, int depth = 0);

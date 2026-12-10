@@ -6,6 +6,7 @@
 #include <cmath>
 #include <cstdlib>
 #include <iostream>
+#include <unordered_map>
 
 #include "main_menu_state.hpp"
 #include "render/frustrum.hpp"
@@ -3804,9 +3805,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
 
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Chunk draw");
-        chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
-            // Chunks are drawn at their copy nearest the camera, so the X
-            // seam is invisible.
+        const auto drawChunkImage = [&](const ChunkCoord& coord, double wx,
+                                        double wy, double wz, bool rotate) {
             auto* ground = terrainLod->drawsChunk(coord)
                                ? chunkManager->getMesh(coord)
                                : nullptr;
@@ -3814,21 +3814,14 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                                   ? chunkManager->getWaterMesh(coord)
                                   : nullptr;
             if (!ground && !waterMesh) return;
-            const double wx =
-                wrap.imageX(double(coord.x) * Chunk::SIZE_X + 8, eye.x) - 8;
-            const double wy = double(coord.y) * Chunk::SIZE_Y;
-            const double wz =
-                wrap.imageZ(double(coord.z) * Chunk::SIZE_Z + 8, eye.z) - 8;
-
-            const auto transform = relativeTransform(eye, wx, wy, wz);
-            const float x = transform[12], y = transform[13], z = transform[14];
-            AABB aabb{x,
-                      y,
-                      z,
-                      x + Chunk::SIZE_X,
-                      y + Chunk::SIZE_Y,
-                      z + Chunk::SIZE_Z};
-
+            const double relX = wx - eye.x, relY = wy - eye.y,
+                         relZ = wz - eye.z;
+            AABB aabb{float(relX),
+                      float(relY),
+                      float(relZ),
+                      float(relX + Chunk::SIZE_X),
+                      float(relY + Chunk::SIZE_Y),
+                      float(relZ + Chunk::SIZE_Z)};
             const float waterOffset =
                 waterMesh ? terrainLod->lakeMeshOffset(
                                 chunkManager->waterMeshSurface(coord))
@@ -3838,6 +3831,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             if (!frustum.intersects(aabb)) return;
 
             // Chunk meshes are chunk-local; place them relative to the eye.
+            // A sphere image may be rotated 180 degrees about its vertical
+            // centre while still sharing the canonical chunk mesh.
             std::vector<ShaderProperty*> uniforms{&u_texture_array,
                                                   &u_normal_array, &worldEye,
                                                   &water, &snowSoft};
@@ -3845,6 +3840,8 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
                                           LightRenderer::Program::Block);
             // Without a light volume the chunk would render unlit; skip it.
             if (!lightVolumes->bind(coord, uniforms)) return;
+            const auto transform = imageRelativeTransform(
+                eye, wx, wy, wz, rotate, Chunk::SIZE_X, Chunk::SIZE_Z);
             if (ground)
                 target.drawVertexBuffer(ground->get(), &blockShader,
                                         std::vector(uniforms), false,
@@ -3852,9 +3849,53 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             if (waterMesh)
                 target.drawVertexBuffer(
                     waterMesh->get(), &blockShader, std::move(uniforms), false,
-                    relativeTransform(eye, wx, wy + waterOffset, wz),
+                    imageRelativeTransform(eye, wx, wy + waterOffset, wz,
+                                           rotate, Chunk::SIZE_X,
+                                           Chunk::SIZE_Z),
                     DrawLayer::GAME);
-        });
+        };
+        if (world->isSphere()) {
+            // Enumerate signed chunk images around the eye. A side midpoint
+            // legitimately lists one canonical chunk twice (two required
+            // images), so deduplicate by the signed image, never by canonical
+            // identity. Mesh jobs remain canonical and shared.
+            const SurfaceTopology topology = world->topology();
+            const int radius = terrainLod->settings().chunkRadius + 1;
+            const int64_t centreX = int64_t(std::floor(eye.x / Chunk::SIZE_X));
+            const int64_t centreZ = int64_t(std::floor(eye.z / Chunk::SIZE_Z));
+            const auto images = topology.chunkImages(
+                centreX - radius, centreZ - radius, centreX + radius + 1,
+                centreZ + radius + 1);
+            const auto key = [](unsigned x, unsigned z) {
+                return uint64_t(x) << 32 | uint64_t(z);
+            };
+            std::unordered_map<uint64_t, std::vector<ChunkImage>> byCanonical;
+            byCanonical.reserve(images.size());
+            for (const auto& image : images)
+                byCanonical[key(image.canonical.x, image.canonical.z)]
+                    .push_back(image);
+            chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
+                const auto found = byCanonical.find(key(coord.x, coord.z));
+                if (found == byCanonical.end()) return;
+                const double wy = double(coord.y) * Chunk::SIZE_Y;
+                for (const auto& image : found->second)
+                    drawChunkImage(
+                        coord, double(image.unwrapped.x) * Chunk::SIZE_X, wy,
+                        double(image.unwrapped.z) * Chunk::SIZE_Z,
+                        image.turn == SurfaceTurn::Rotate180);
+            });
+        } else {
+            chunkManager->forEachMeshed([&](const ChunkCoord& coord) {
+                // Chunks are drawn at their copy nearest the camera, so the X
+                // seam is invisible.
+                const double wx =
+                    wrap.imageX(double(coord.x) * Chunk::SIZE_X + 8, eye.x) - 8;
+                const double wy = double(coord.y) * Chunk::SIZE_Y;
+                const double wz =
+                    wrap.imageZ(double(coord.z) * Chunk::SIZE_Z + 8, eye.z) - 8;
+                drawChunkImage(coord, wx, wy, wz, false);
+            });
+        }
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Flora draw");
