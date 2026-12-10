@@ -242,6 +242,10 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
         request.planetReliefRgba = &output.planetReliefRgba;
         request.refineSamplesPerAxis = 2;
         request.smoothSurface = true;
+        // A sphere atlas square is not a periodic texture. Its opposite
+        // edges are different points of the sphere, so do not repeat a stamp
+        // that crosses the frame edge onto the other side.
+        request.periodicAtlas = !(input.world && input.world->isSphere());
     }
 
     RegionalInput cellSource;

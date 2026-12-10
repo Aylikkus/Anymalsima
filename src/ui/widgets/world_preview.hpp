@@ -96,6 +96,7 @@ class WorldPreview : public BaseWidget {
     bool planetDragging = false;
     StaticMesh planetMesh{BGFX_INVALID_HANDLE, BGFX_INVALID_HANDLE};
     int planetShapeIndex = 0;
+    bool planetSpherical = false;
     bgfx::FrameBufferHandle planetTarget = BGFX_INVALID_HANDLE;
     Vec2u planetTargetSize{};
     bgfx::TextureHandle planetAtlas = BGFX_INVALID_HANDLE;

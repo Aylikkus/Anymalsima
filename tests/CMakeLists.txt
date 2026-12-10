@@ -27,6 +27,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_site.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_atlas.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_planet.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_sphere.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_build.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/preview/preview_symbols.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/generated_rivers.cpp
@@ -160,6 +161,7 @@ add_executable(world_logic_tests
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
+    unit/game/world/preview_sphere_tests.cpp
     unit/game/world/preview_stage_tests.cpp
     unit/game/world/preview_river_clip_tests.cpp
     unit/game/world/preview_raster_tests.cpp
@@ -520,6 +522,11 @@ foreach(case preview_transform_fit_roundtrip
              preview_planet_aspect_preserves_passage_scale
              preview_planet_zoom_picking_and_orbit_clearance
              preview_planet_relief_keeps_water_and_ice_level
+             preview_sphere_mesh_octants_join_without_folds
+             preview_sphere_every_region_is_pickable
+             preview_sphere_poles_have_no_pickable_hole
+             preview_sphere_landing_matches_flat_map_region
+             preview_sphere_orbit_bodies_stay_clear
              preview_stage_publishes_coherent_milestones
              preview_stage_screen_bounded_summary_keeps_world_coordinates
              preview_stage_barrier_pauses_and_resumes

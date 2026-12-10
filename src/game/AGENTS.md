@@ -88,10 +88,21 @@ sphere worlds get ordinary cold polar biomes, sea ice, snow and buildable
 terrain. Chunk terrain sampling branches to the continuous sphere field; the
 Torus coastline, landform, ramp and Ice Grave paths stay unchanged.
 
-Sphere render, physics, hydrology carving, LOD and the creation selector remain
-later steps, so the mode stays hidden behind test fixtures. A sphere world map
-has no `GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere
-and coarse rivers are not carved into chunks.
+The creation overview is topology-aware. `world/preview/preview_sphere.*`
+builds one sphere mesh from the eight projected octants with duplicated
+boundary samples and picks against that mesh in 3D, converting the hit
+direction back through `sphere_octahedral::atlasFromDirection`. It reuses the
+canonical atlas raster but draws through `shaders/atlas_sphere/` with clamped,
+non-periodic sampler and mip edges; `preview_planet` remains the Torus path.
+`WorldPreview` branches on `World::isSphere()` for the mesh, orbit bodies and
+picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
+generated sphere preview for development and disables CHOOSE until the later
+sphere gameplay steps land.
+
+Sphere world rendering, physics, hydrology carving, LOD and the creation
+selector remain later steps, so the mode stays hidden behind test fixtures. A
+sphere world map has no `GeneratedHydrology` yet; `readWorldMap` skips that
+build for a sphere and coarse rivers are not carved into chunks.
 
 ### X and Z wrapping
 

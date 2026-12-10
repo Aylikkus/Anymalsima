@@ -56,6 +56,14 @@ const char *previewStageLabel(PreviewStageKind kind) {
 
 CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     : context(context) {
+#ifdef ANYM_DEV_BUILD
+    // Hidden development preview only. The shape selector and playable sphere
+    // arrive in later steps; this switch lets a developer see the spherical
+    // creation overview without exposing the unfinished mode in the menu.
+    if (const char *value = std::getenv("ANYM_SPHERE_WORLD");
+        value && *value && std::string_view(value) != "0")
+        worldShape = WorldShape::SphereOctahedral;
+#endif
     ui_manager = std::make_unique<UIManager>(context);
 
     auto root = std::make_unique<Panel>();
@@ -568,7 +576,11 @@ void CreateWorldState::update(Game &game, float dt) {
 
 void CreateWorldState::refreshActions() {
     const bool busy = generating || entering.valid();
-    const bool canChoose = !busy && worldPreview && worldPreview->canChoose();
+    // The hidden sphere preview stops at the creation overview: sphere
+    // gameplay, rendering and streaming arrive in later steps.
+    const bool spherePreview = worldShape == WorldShape::SphereOctahedral;
+    const bool canChoose =
+        !busy && !spherePreview && worldPreview && worldPreview->canChoose();
     const bool canGoBack =
         !busy && worldPreview && worldPreview->view() != PreviewView::World;
     setActionAvailable(chooseButton, canChoose);

@@ -1,6 +1,6 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **step 3 (topology-aware generation and climate) implemented;
+Status: **step 4 (spherical creation/overview preview) implemented;
 later steps proposed**. See Progress for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
@@ -1131,3 +1131,68 @@ Deliberately deferred and explicit limitations:
   row) but oriented anchor/skeleton image transforms are step 8.
 - `ChunkManager` image residency, preview, rendering, physics, items and the
   creation selector remain steps 4–10. Sphere stays hidden in normal play.
+
+### Step 4 — spherical creation/overview preview (2026-12-10)
+
+Done:
+
+- Added `world/preview/preview_sphere.{hpp,cpp}`. It builds one preview mesh
+  from the eight projected octants at 64 subdivisions per octant edge, with
+  duplicated boundary samples so every shared edge lands on identical
+  positions. Each triangle stays inside one quadrant and one side of the inner
+  equator; no quad is interpolated across a fold. Vertices are unit sphere
+  directions scaled by the preview-only radius, and the geometric normal is
+  that same smooth direction.
+- Sphere picking is a 3D triangle raycast against the same mesh, accelerated
+  by atlas-space AABB patches. Sun/moon occluders share the existing body
+  sphere test. The winning hit direction goes through
+  `sphere_octahedral::atlasFromDirection`, so the preview and generation agree
+  on the canonical region/tile; the upper alias `N` folds to the last owned
+  region for a valid canonical lookup. No barycentric UV interpolation is
+  used across a seam.
+- The creation widget now branches on `World::isSphere()` for the preview
+  mesh, orbit bodies and picking; the Torus path keeps `preview_planet`
+  unchanged. Sphere orbit bodies use a tilted circular orbit clear of the
+  planet silhouette.
+- Added `shaders/atlas_sphere/{atlas_sphere.vert,atlas_sphere.frag,
+  varying.def.sc}` and the `atlas_sphere` render program. It shares the
+  atlas background, sky and body passes, uses smooth sphere normals, applies a
+  small preview-only radial vertex offset from the relief height, and maps the
+  relief gradient through a local octahedral tangent frame. Sphere texture
+  sampling clamps at the atlas square instead of repeating; atlas symbol
+  stamps and relief gradients also clamp because the square's opposite edges
+  are different points of the sphere.
+- Added a DEV_BUILD-only `ANYM_SPHERE_WORLD` switch to `CreateWorldState`.
+  It generates a hidden spherical world so the preview can be inspected, but
+  CHOOSE stays disabled: sphere gameplay/rendering/streaming remain later
+  steps and the mode is still absent from the normal creation menu.
+- Added `tests/unit/game/world/preview_sphere_tests.cpp`, registered as
+  `game.world.preview_sphere_*` with the existing `preview` label. Its five
+  cases cover octant/fold splits, shared-edge and pole positions, every region
+  in 2x2 and 4x4 atlases, exact and off-axis pole picking, corner/edge/centre
+  landing agreement with the flat map, and orbit clearance.
+
+Validation on 2026-12-10:
+
+- `ctest -R 'preview_sphere|preview_planet'` passed 14/14; the existing Torus
+  planet preview tests are unchanged.
+- `ctest -R 'sphere|wrap|preview'` passed 176/176.
+- `ctest -L gameplay` passed 910/910 in the configured Release build.
+- `python3 generate_assets.py` compiled both `atlas_sphere` stages and added
+  only the new `atlas_sphere` shader key.
+- `cmake --build build --target world_logic_tests app --parallel 8`
+  succeeds. No device or visual checks were performed in this headless
+  environment, so the new shader and sphere silhouette are unverified on a
+  GPU.
+
+Deliberately deferred and explicit limitations:
+
+- Sphere planet preview is available only after generation publishes the
+  world, matching the existing Torus behaviour during generation. The stage
+  overview remains the flat atlas.
+- `ChunkManager` image residency, sphere gameplay rendering, physics, items,
+  hydrology and the creation selector remain steps 5–10. Entering sphere
+  gameplay stays blocked.
+- Relief on the sphere remains preview-only radial vertex offset and
+  normal/UV perturbation; no gameplay vertex warp or curved collision was
+  added.

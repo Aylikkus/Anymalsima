@@ -202,6 +202,7 @@
   },
   "shaders": {
     "atlas_planet": "assets/shaders/atlas_planet",
+    "atlas_sphere": "assets/shaders/atlas_sphere",
     "block": "assets/shaders/block",
     "color": "assets/shaders/color",
     "foliage": "assets/shaders/foliage",

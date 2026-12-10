@@ -135,6 +135,12 @@ struct Request {
     // artwork and periodic stamp placement for the torus.
     std::vector<uint8_t>* planetRgba = nullptr;
     bool planetSymbols = false;
+    // The torus atlas is periodic on both axes, so a height-gradient sample
+    // and small world-anchored stamps that cross a frame edge wrap to the
+    // opposite side. The spherical atlas square is not periodic; its opposite
+    // edges are different points of the sphere, so both the relief gradient
+    // and the stamps clamp at the edge.
+    bool periodicAtlas = true;
     // Tangent-space normal XY, height, and the upland mask in RGBA8.
     std::vector<uint8_t>* planetReliefRgba = nullptr;
 };

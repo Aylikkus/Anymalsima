@@ -365,7 +365,8 @@ void Renderer::drawText(const DrawTextCmd &cmd) {
 }
 
 void Renderer::drawAtlasPlanet(const DrawAtlasPlanetCmd &cmd) {
-    const auto program = resources.getProgram("atlas_planet");
+    const auto program =
+        resources.getProgram(cmd.spherical ? "atlas_sphere" : "atlas_planet");
     const auto view = RenderViews::AtlasPlanet;
     bgfx::setViewFrameBuffer(view, cmd.framebuffer);
     bgfx::setViewRect(view, 0, 0, uint16_t(cmd.size.x), uint16_t(cmd.size.y));
@@ -387,9 +388,16 @@ void Renderer::drawAtlasPlanet(const DrawAtlasPlanetCmd &cmd) {
         bgfx::setUniform(u_atlasSun, cmd.sun.data());
         bgfx::setUniform(u_atlasMoon, cmd.moon.data());
         bgfx::setUniform(u_atlasShape, cmd.shape.data());
-        bgfx::setTexture(0, u_tex, cmd.atlas);
+        // The sphere atlas square edge is a geometry seam, not a texture
+        // repeat: clamp so the last texel does not blend with the opposite
+        // side of the atlas.
+        const uint32_t sampler =
+            cmd.spherical ? (BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP)
+                          : UINT32_MAX;
+        bgfx::setTexture(0, u_tex, cmd.atlas, sampler);
         bgfx::setTexture(1, u_atlasRelief,
-                         bgfx::isValid(cmd.relief) ? cmd.relief : cmd.atlas);
+                         bgfx::isValid(cmd.relief) ? cmd.relief : cmd.atlas,
+                         sampler);
     };
 
     const auto draw = [&](StaticMesh mesh, float pass, uint64_t state) {

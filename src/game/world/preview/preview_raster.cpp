@@ -563,7 +563,14 @@ void drawConiferOverhead(Image& image, std::vector<uint8_t>& occupied, double x,
 // Full-world planet art repeats the exact same stamp at each texture join.
 template <typename Draw>
 void drawPeriodicStamp(const Image& image, double x, double y, double reach,
-                       Draw draw) {
+                       Draw draw, bool periodic = true) {
+    if (!periodic) {
+        if (x + reach < 0 || x - reach >= image.width || y + reach < 0 ||
+            y - reach >= image.height)
+            return;
+        draw(x, y);
+        return;
+    }
     for (int dz = -1; dz <= 1; ++dz) {
         const double cy = y + dz * image.height;
         if (cy + reach < 0 || cy - reach >= image.height) continue;
@@ -1158,11 +1165,13 @@ void drawVolcanoes(Image& image, const Request& request,
             const PreviewCell cell = symbolCell(
                 request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
                 int64_t(volcano.centerZ) / WorldWrap::RegionSize);
-            drawPeriodicStamp(image, x, y, radius + 2,
-                              [&](double cx, double cy) {
-                                  drawVolcanoOverhead(image, occupied, cx, cy,
-                                                      radius, cell, true);
-                              });
+            drawPeriodicStamp(
+                image, x, y, radius + 2,
+                [&](double cx, double cy) {
+                    drawVolcanoOverhead(image, occupied, cx, cy, radius, cell,
+                                        true);
+                },
+                request.periodicAtlas);
             continue;
         }
         if (request.overheadSymbols && projectedWidth < 2.5) continue;
@@ -1340,11 +1349,13 @@ void drawPeaks(Image& image, const Request& request,
                        : request.illustratedAtlas ? 15.0
                                                   : 13.0);
         if (request.planetSymbols) {
-            drawPeriodicStamp(image, candidate.x, candidate.y, size + 2,
-                              [&](double x, double y) {
-                                  drawPeakOverhead(image, occupied, x, y, size,
-                                                   candidate.cell, true);
-                              });
+            drawPeriodicStamp(
+                image, candidate.x, candidate.y, size + 2,
+                [&](double x, double y) {
+                    drawPeakOverhead(image, occupied, x, y, size,
+                                     candidate.cell, true);
+                },
+                request.periodicAtlas);
             continue;
         }
         if (request.overheadSymbols) {
@@ -1804,8 +1815,11 @@ void buildPlanetRelief(const Request& request, const Image& image,
 
     relief.resize(heightField.size() * 4);
     const auto at = [&](int x, int y) {
-        return heightField[size_t((y + height) % height) * width +
-                           size_t((x + width) % width)];
+        const int px = request.periodicAtlas ? (x % width + width) % width
+                                             : std::clamp(x, 0, width - 1);
+        const int py = request.periodicAtlas ? (y % height + height) % height
+                                             : std::clamp(y, 0, height - 1);
+        return heightField[size_t(py) * width + size_t(px)];
     };
     const float slopeX = float(std::clamp(.65 / stepX, .7, 4.5));
     const float slopeZ = float(std::clamp(.65 / stepZ, .7, 4.5));

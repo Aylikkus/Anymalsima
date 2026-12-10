@@ -109,6 +109,9 @@ struct DrawAtlasPlanetCmd {
     std::array<float, 4> sun;
     std::array<float, 4> moon;
     std::array<float, 4> shape;
+    // SphereOctahedral previews share the command and uniforms but draw the
+    // octahedral sphere mesh with the sphere program.
+    bool spherical = false;
 };
 
 struct SetCameraCmd {
