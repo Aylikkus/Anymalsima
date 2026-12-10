@@ -83,17 +83,6 @@ std::string poseProblem(const Pose& pose) {
     return "invalid placement mode";
 }
 
-Pose canonicalPose(Pose pose, const WorldWrap& wrap) {
-    if (pose.mode == items::PlacementMode::Snapped) {
-        pose.snapped.x = wrap.wrapTile(pose.snapped.x);
-        pose.snapped.z = wrap.wrapTileZ(pose.snapped.z);
-    } else {
-        pose.free.position.x = wrap.wrapX(pose.free.position.x);
-        pose.free.position.z = wrap.wrapZ(pose.free.position.z);
-    }
-    return pose;
-}
-
 PoseTransform poseTransform(const Pose& pose) {
     const auto transform = resolvedPose(pose);
     return {transform.position, transform.rotation};
@@ -181,21 +170,18 @@ bool aabbOverlap(const WorldAabb& a, const WorldAabb& b) {
 }
 
 std::optional<bool> terrainCell(const PlacementTerrain& terrain,
-                                const WorldWrap& wrap, int64_t x, int64_t y,
-                                int64_t z) {
+                                const SurfaceTopology& topology, int64_t x,
+                                int64_t y, int64_t z) {
+    if (topology.isSphere()) {
+        const TileImage image = topology.canonicalTile(x, z, int(y));
+        return terrain.solidAt(image.canonical.x, y, image.canonical.z);
+    }
+    const WorldWrap& wrap = topology.wrap();
     return terrain.solidAt(wrap.wrapTile(x), y, wrap.wrapTileZ(z));
 }
 
-Vec3d recordShift(const PlacedItemRecord& record, const Vec3d& reference,
-                  const WorldWrap& wrap) {
-    const PoseTransform transform = poseTransform(record.pose);
-    const double shiftX = reference.x +
-                          wrap.deltaX(transform.origin.x, reference.x) -
-                          transform.origin.x;
-    const double shiftZ = reference.z +
-                          wrap.deltaZ(transform.origin.z, reference.z) -
-                          transform.origin.z;
-    return {shiftX, 0.0, shiftZ};
+PoseTransform imageTransform(const PlacedItemImage& image) {
+    return {image.pose.position, image.pose.rotation};
 }
 
 // Convex polygon overlap by the separating-axis theorem. Both polygons are
@@ -308,7 +294,7 @@ std::vector<Vec3d> facePolygon(const Face& face) {
 }
 
 SupportProbe terrainFloorSupport(const PlacementTerrain& terrain,
-                                 const WorldWrap& wrap,
+                                 const SurfaceTopology& topology,
                                  const WorldAabb& bounds) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedFloor;
@@ -319,7 +305,7 @@ SupportProbe terrainFloorSupport(const PlacementTerrain& terrain,
 
     const Vec3d center = bounds.center();
     const std::optional<bool> solid =
-        terrainCell(terrain, wrap, int64_t(std::floor(center.x)), cellY,
+        terrainCell(terrain, topology, int64_t(std::floor(center.x)), cellY,
                     int64_t(std::floor(center.z)));
     if (!solid) {
         probe.failure = PlacementFailure::TerrainUnloaded;
@@ -335,7 +321,7 @@ SupportProbe terrainFloorSupport(const PlacementTerrain& terrain,
 }
 
 SupportProbe terrainWallSupport(const PlacementTerrain& terrain,
-                                const WorldWrap& wrap,
+                                const SurfaceTopology& topology,
                                 const items::LocalBounds& local,
                                 const PoseTransform& transform) {
     SupportProbe probe;
@@ -367,7 +353,7 @@ SupportProbe terrainWallSupport(const PlacementTerrain& terrain,
         if (std::abs(plane - boundary) > SupportTolerance) continue;
 
         const std::optional<bool> solid =
-            terrainCell(terrain, wrap, cellX, cellY, cellZ);
+            terrainCell(terrain, topology, cellX, cellY, cellZ);
         if (!solid) {
             probe.failure = PlacementFailure::TerrainUnloaded;
             continue;
@@ -385,7 +371,8 @@ SupportProbe terrainWallSupport(const PlacementTerrain& terrain,
 
 SupportProbe ceilingSupport(const PlacedItemStore& store,
                             const PlacementTerrain& terrain,
-                            const WorldWrap& wrap, const WorldAabb& bounds,
+                            const SurfaceTopology& topology,
+                            const WorldAabb& bounds,
                             const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedCeiling;
@@ -395,8 +382,18 @@ SupportProbe ceilingSupport(const PlacedItemStore& store,
     if (std::abs(double(cellY) - topY) > SupportTolerance) return probe;
 
     const Vec3d center = bounds.center();
-    const int64_t cellX = wrap.wrapTile(int64_t(std::floor(center.x)));
-    const int64_t cellZ = wrap.wrapTileZ(int64_t(std::floor(center.z)));
+    int64_t cellX = 0;
+    int64_t cellZ = 0;
+    if (topology.isSphere()) {
+        const TileImage image =
+            topology.canonicalTile(int64_t(std::floor(center.x)),
+                                   int64_t(std::floor(center.z)), int(cellY));
+        cellX = image.canonical.x;
+        cellZ = image.canonical.z;
+    } else {
+        cellX = topology.wrap().wrapTile(int64_t(std::floor(center.x)));
+        cellZ = topology.wrap().wrapTileZ(int64_t(std::floor(center.z)));
+    }
 
     const std::optional<bool> solid = terrain.solidAt(cellX, cellY, cellZ);
     if (!solid) {
@@ -429,8 +426,7 @@ SupportProbe ceilingSupport(const PlacedItemStore& store,
 }
 
 SupportProbe placedFloorSupport(const PlacedItemStore& store,
-                                const WorldWrap& wrap, const WorldAabb& bounds,
-                                const Vec3d& reference,
+                                const WorldAabb& bounds,
                                 const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedFloor;
@@ -453,17 +449,14 @@ SupportProbe placedFloorSupport(const PlacedItemStore& store,
         {bounds.min.x, bottomY, bounds.max.z},
     };
 
-    for (PlacedItemId id : store.query(query)) {
-        if (ignore.contains(id)) continue;
-        const PlacedItemRecord* record = store.find(id);
+    for (const PlacedItemImage& image : store.images(query, false)) {
+        if (ignore.contains(image.id)) continue;
+        const PlacedItemRecord* record = store.find(image.id);
         if (!record || !record->active()) continue;
         const items::PlaceableDefinition* def = store.placeable(*record);
         if (!def || def->collision.empty()) continue;
 
-        const Vec3d shift = recordShift(*record, reference, wrap);
-        const PoseTransform supporter = poseTransform(record->pose);
-        PoseTransform shifted = supporter;
-        shifted.origin = shifted.origin + shift;
+        const PoseTransform shifted = imageTransform(image);
 
         for (const items::CollisionPart& part : def->collision) {
             for (const items::SupportSurface& surface : part.support_surfaces) {
@@ -494,7 +487,7 @@ SupportProbe placedFloorSupport(const PlacedItemStore& store,
 
                 probe.failure = PlacementFailure::None;
                 probe.support.kind = items::SupportKind::Floor;
-                probe.support.supporter = id;
+                probe.support.supporter = image.id;
                 probe.support.part = part.name;
                 probe.support.point = {center.x, bottomY, center.z};
                 probe.support.normal = {0.0, 1.0, 0.0};
@@ -506,10 +499,9 @@ SupportProbe placedFloorSupport(const PlacedItemStore& store,
 }
 
 SupportProbe placedWallSupport(const PlacedItemStore& store,
-                               const WorldWrap& wrap,
                                const items::LocalBounds& local,
                                const PoseTransform& transform,
-                               const WorldAabb& bounds, const Vec3d& reference,
+                               const WorldAabb& bounds,
                                const std::set<PlacedItemId>& ignore) {
     SupportProbe probe;
     probe.failure = PlacementFailure::UnsupportedWall;
@@ -526,16 +518,14 @@ SupportProbe placedWallSupport(const PlacedItemStore& store,
     const std::vector<Face> faces = sideFaces(local, transform);
     const Vec3d itemCenter = bounds.center();
 
-    for (PlacedItemId id : store.query(query)) {
-        if (ignore.contains(id)) continue;
-        const PlacedItemRecord* record = store.find(id);
+    for (const PlacedItemImage& image : store.images(query, false)) {
+        if (ignore.contains(image.id)) continue;
+        const PlacedItemRecord* record = store.find(image.id);
         if (!record || !record->active()) continue;
         const items::PlaceableDefinition* def = store.placeable(*record);
         if (!def || def->collision.empty()) continue;
 
-        const Vec3d shift = recordShift(*record, reference, wrap);
-        PoseTransform shifted = poseTransform(record->pose);
-        shifted.origin = shifted.origin + shift;
+        const PoseTransform shifted = imageTransform(image);
 
         for (const items::CollisionPart& part : def->collision) {
             for (const items::SupportSurface& surface : part.support_surfaces) {
@@ -569,7 +559,7 @@ SupportProbe placedWallSupport(const PlacedItemStore& store,
 
                     probe.failure = PlacementFailure::None;
                     probe.support.kind = items::SupportKind::Wall;
-                    probe.support.supporter = id;
+                    probe.support.supporter = image.id;
                     probe.support.part = part.name;
                     probe.support.point = face.center;
                     probe.support.normal = normal;
@@ -649,7 +639,7 @@ Rotation wallRotation(const Vec3d& normal, double yaw) {
 }
 
 PlacementFailure terrainOverlap(const PlacementTerrain& terrain,
-                                const WorldWrap& wrap,
+                                const SurfaceTopology& topology,
                                 const std::vector<WorldAabb>& parts) {
     bool unknown = false;
     for (const WorldAabb& bounds : parts) {
@@ -672,7 +662,7 @@ PlacementFailure terrainOverlap(const PlacementTerrain& terrain,
             for (int64_t y = firstY; y <= lastY; ++y) {
                 for (int64_t z = firstZ; z <= lastZ; ++z) {
                     const std::optional<bool> solid =
-                        terrainCell(terrain, wrap, x, y, z);
+                        terrainCell(terrain, topology, x, y, z);
                     if (!solid) {
                         unknown = true;
                         continue;
@@ -688,29 +678,17 @@ PlacementFailure terrainOverlap(const PlacementTerrain& terrain,
 PlacementFailure itemOverlap(const PlacedItemStore& store,
                              const std::vector<WorldAabb>& candidate,
                              const WorldAabb& bounds) {
-    const Vec3d center = bounds.center();
-
-    for (PlacedItemId id : store.query(bounds)) {
-        const PlacedItemRecord* record = store.find(id);
+    for (const PlacedItemImage& image : store.images(bounds, true)) {
+        const PlacedItemRecord* record = store.find(image.id);
         if (!record) continue;
-
-        const WorldAabb* fallback = nullptr;
-        const auto saved = store.worldBounds(id);
-        if (saved) fallback = &*saved;
-        if (!fallback) continue;
-
-        const Vec3d shift = recordShift(*record, center, store.worldWrap());
-        WorldAabb shifted = *fallback;
-        shifted.min = shifted.min + shift;
-        shifted.max = shifted.max + shift;
 
         std::vector<WorldAabb> other;
         const items::PlaceableDefinition* otherDef = store.placeable(*record);
         if (record->active() && otherDef) {
-            const PoseTransform otherTransform = poseTransform(record->pose);
-            other = collisionBounds(*otherDef, otherTransform, shifted, shift);
+            other =
+                collisionBounds(*otherDef, imageTransform(image), image.bounds);
         }
-        if (other.empty()) other.push_back(shifted);
+        if (other.empty()) other.push_back(image.bounds);
 
         for (const WorldAabb& a : candidate)
             for (const WorldAabb& b : other)
@@ -874,7 +852,7 @@ RecordSupport checkRecordSupport(const PlacedItemStore& store,
 
     // A record's own support surfaces and full cells cannot support it.
     const std::set<PlacedItemId> ignore{record.id};
-    const Vec3d reference = bounds.center();
+    const SurfaceTopology& topology = store.topology();
     PlacementSupport support;
     for (const items::SupportRequirement& requirement : placeable.support) {
         SupportProbe probe;
@@ -882,28 +860,27 @@ RecordSupport checkRecordSupport(const PlacedItemStore& store,
             case items::SupportKind::None:
                 continue;
             case items::SupportKind::Floor:
-                probe = terrainFloorSupport(terrain, store.worldWrap(), bounds);
+                probe = terrainFloorSupport(terrain, topology, bounds);
                 if (probe.failure != PlacementFailure::None) {
-                    const SupportProbe placed = placedFloorSupport(
-                        store, store.worldWrap(), bounds, reference, ignore);
+                    const SupportProbe placed =
+                        placedFloorSupport(store, bounds, ignore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
                 break;
             case items::SupportKind::Wall:
-                probe = terrainWallSupport(terrain, store.worldWrap(),
-                                           *placeable.bounds, transform);
+                probe = terrainWallSupport(terrain, topology, *placeable.bounds,
+                                           transform);
                 if (probe.failure != PlacementFailure::None) {
                     const SupportProbe placed = placedWallSupport(
-                        store, store.worldWrap(), *placeable.bounds, transform,
-                        bounds, reference, ignore);
+                        store, *placeable.bounds, transform, bounds, ignore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
                 break;
             case items::SupportKind::Ceiling:
-                probe = ceilingSupport(store, terrain, store.worldWrap(),
-                                       bounds, ignore);
+                probe =
+                    ceilingSupport(store, terrain, topology, bounds, ignore);
                 break;
         }
         if (probe.failure != PlacementFailure::None) {
@@ -963,8 +940,14 @@ static PlacementResult validatePlacement(const PlacedItemStore& store,
         return result;
     }
 
-    result.pose = canonicalPose(request.pose, store.worldWrap());
-    const PoseTransform transform = poseTransform(result.pose);
+    result.pose = store.canonicalPose(request.pose);
+    const SurfaceTopology& topology = store.topology();
+    // A sphere evaluates geometry in the caller's continuous unwrapped chart:
+    // the saved pose is canonical, but a placement near a seam must not be
+    // silently rotated before support, overlap and full-cell validation. A
+    // Torus keeps its historical canonical evaluation frame.
+    const Pose evaluation = topology.isSphere() ? request.pose : result.pose;
+    const PoseTransform transform = poseTransform(evaluation);
     result.world_bounds =
         transformedBounds(*definition->placeable->bounds, transform);
     if (!result.world_bounds.valid()) {
@@ -975,7 +958,7 @@ static PlacementResult validatePlacement(const PlacedItemStore& store,
 
     if (request.phase == ConstructionPhase::Complete) {
         for (const WorldCell& cell : fullCellWorldCells(
-                 *definition->placeable, result.pose, store.worldWrap())) {
+                 *definition->placeable, result.pose, topology)) {
             const std::optional<bool> liquid =
                 terrain.liquidAt(cell.x, cell.y, cell.z);
             if (!liquid) {
@@ -994,7 +977,7 @@ static PlacementResult validatePlacement(const PlacedItemStore& store,
     const std::vector<WorldAabb> collisionParts =
         collisionBounds(*definition->placeable, transform, result.world_bounds);
     const PlacementFailure collision =
-        terrainOverlap(terrain, store.worldWrap(), collisionParts);
+        terrainOverlap(terrain, topology, collisionParts);
     if (collision != PlacementFailure::None) {
         result.failure = collision;
         result.reason = placementFailureText(collision);
@@ -1009,7 +992,6 @@ static PlacementResult validatePlacement(const PlacedItemStore& store,
     }
 
     const items::PlaceableDefinition& placeable = *definition->placeable;
-    const Vec3d reference = result.world_bounds.center();
     const std::set<PlacedItemId> noIgnore;
     PlacementSupport support;
     for (const items::SupportRequirement& requirement : placeable.support) {
@@ -1018,29 +1000,28 @@ static PlacementResult validatePlacement(const PlacedItemStore& store,
             case items::SupportKind::None:
                 continue;
             case items::SupportKind::Floor:
-                probe = terrainFloorSupport(terrain, store.worldWrap(),
-                                            result.world_bounds);
+                probe =
+                    terrainFloorSupport(terrain, topology, result.world_bounds);
                 if (probe.failure != PlacementFailure::None) {
                     const SupportProbe placed = placedFloorSupport(
-                        store, store.worldWrap(), result.world_bounds,
-                        reference, noIgnore);
+                        store, result.world_bounds, noIgnore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
                 break;
             case items::SupportKind::Wall:
-                probe = terrainWallSupport(terrain, store.worldWrap(),
-                                           *placeable.bounds, transform);
+                probe = terrainWallSupport(terrain, topology, *placeable.bounds,
+                                           transform);
                 if (probe.failure != PlacementFailure::None) {
-                    const SupportProbe placed = placedWallSupport(
-                        store, store.worldWrap(), *placeable.bounds, transform,
-                        result.world_bounds, reference, noIgnore);
+                    const SupportProbe placed =
+                        placedWallSupport(store, *placeable.bounds, transform,
+                                          result.world_bounds, noIgnore);
                     if (placed.failure == PlacementFailure::None)
                         probe = placed;
                 }
                 break;
             case items::SupportKind::Ceiling:
-                probe = ceilingSupport(store, terrain, store.worldWrap(),
+                probe = ceilingSupport(store, terrain, topology,
                                        result.world_bounds, noIgnore);
                 break;
         }

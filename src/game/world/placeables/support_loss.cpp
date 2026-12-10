@@ -310,12 +310,21 @@ bool SupportLoss::settleDrop(LooseDropStore& drops,
     if (!bounds) return false;
     if (!std::isfinite(maxFallTiles) || maxFallTiles < 0.0) return false;
 
-    WorldWrap wrap = drops.worldWrap();
-    if (wrap.empty()) wrap = placed.worldWrap();
+    SurfaceTopology topology = drops.topology();
+    if (!topology.enabled()) topology = placed.topology();
     const WorldAabb area = *bounds;
     const Vec3d center = area.center();
-    const int64_t cellX = wrap.wrapTile(int64_t(std::floor(center.x)));
-    const int64_t cellZ = wrap.wrapTileZ(int64_t(std::floor(center.z)));
+    int64_t cellX = 0;
+    int64_t cellZ = 0;
+    if (topology.isSphere()) {
+        const TileImage image = topology.canonicalTile(
+            int64_t(std::floor(center.x)), int64_t(std::floor(center.z)));
+        cellX = image.canonical.x;
+        cellZ = image.canonical.z;
+    } else {
+        cellX = topology.wrap().wrapTile(int64_t(std::floor(center.x)));
+        cellZ = topology.wrap().wrapTileZ(int64_t(std::floor(center.z)));
+    }
 
     const double bottom = area.min.y;
     const int64_t start = int64_t(std::floor(bottom - 1e-6));

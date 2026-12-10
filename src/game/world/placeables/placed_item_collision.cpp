@@ -9,12 +9,11 @@
 namespace anym::placeables {
 namespace {
 
-physics::Pose bodyPose(const PlacedItemRecord& record, const Vec3d& shift) {
-    const auto transform = resolvedPose(record.pose);
-    const Vec3d origin = transform.position + shift;
-    const Rotation rotation = transform.rotation;
+physics::Pose bodyPose(const PlacedItemImage& image) {
     physics::Pose pose;
-    pose.position = {origin.x, origin.y, origin.z};
+    pose.position = {image.pose.position.x, image.pose.position.y,
+                     image.pose.position.z};
+    const Rotation& rotation = image.pose.rotation;
     pose.rotation = {rotation.x, rotation.y, rotation.z, rotation.w};
     return pose;
 }
@@ -58,45 +57,25 @@ void PlacedItemCollision::refresh(physics::World& world,
     if (world_ && world_ != &world) clear();
     world_ = &world;
 
-    const WorldWrap wrap = store.worldWrap();
     const double radius = radiusTiles(radiusChunks);
-    std::map<ImageKey, Vec3d> wanted;
+    std::map<ImageKey, PlacedItemImage> wanted;
     for (const physics::Vec3& center : centers) {
         const WorldAabb area{
             {center.x - radius, center.y - radius, center.z - radius},
             {center.x + radius, center.y + radius, center.z + radius}};
-        const Vec3d reference{center.x, center.y, center.z};
-        for (PlacedItemId id : store.query(area)) {
-            const PlacedItemRecord* record = store.find(id);
+        for (const PlacedItemImage& image : store.images(area, false)) {
+            const PlacedItemRecord* record = store.find(image.id);
             if (!record || !record->active()) continue;
             const items::PlaceableDefinition* definition =
                 store.placeable(*record);
             if (!definition || definition->collision.empty()) continue;
-            const std::optional<WorldAabb> bounds = store.worldBounds(id);
-            if (!bounds) continue;
 
-            const Vec3d boundsCenter = bounds->center();
-            const double shiftX =
-                wrap.tiles > 0
-                    ? reference.x + wrap.deltaX(boundsCenter.x, reference.x) -
-                          boundsCenter.x
-                    : 0.0;
-            const double shiftZ =
-                wrap.depth > 0
-                    ? reference.z + wrap.deltaZ(boundsCenter.z, reference.z) -
-                          boundsCenter.z
-                    : 0.0;
             ImageKey key;
-            key.id = id;
-            key.imageX =
-                wrap.tiles > 0
-                    ? int64_t(std::llround(shiftX / double(wrap.tiles)))
-                    : 0;
-            key.imageZ =
-                wrap.depth > 0
-                    ? int64_t(std::llround(shiftZ / double(wrap.depth)))
-                    : 0;
-            wanted.emplace(key, Vec3d{shiftX, 0.0, shiftZ});
+            key.id = image.id;
+            key.imageX = int64_t(std::floor(image.pose.position.x));
+            key.imageZ = int64_t(std::floor(image.pose.position.z));
+            key.turn = image.turn;
+            wanted.emplace(key, image);
         }
     }
 
@@ -107,7 +86,7 @@ void PlacedItemCollision::refresh(physics::World& world,
             it = removeEntry(it);
     }
 
-    for (const auto& [key, shift] : wanted) {
+    for (const auto& [key, image] : wanted) {
         const PlacedItemRecord* record = store.find(key.id);
         if (!record || !record->active()) continue;
         const auto existing = entries_.find(key);
@@ -124,7 +103,7 @@ void PlacedItemCollision::refresh(physics::World& world,
         physics::BodySettings body;
         body.type = physics::BodyType::Static;
         body.shapes = std::move(shapes);
-        body.pose = bodyPose(*record, shift);
+        body.pose = bodyPose(image);
         body.userData = ItemBodyFlag | (nextUserData_++ & (ItemBodyFlag - 1));
         body.friction = 0.5;
         const uint32_t id = world.addBody(body);

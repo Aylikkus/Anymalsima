@@ -133,6 +133,27 @@ bool integerAligned(double value) {
     return std::abs(value - std::round(value)) <= GridAlignEpsilon;
 }
 
+Rotation multiplyRotation(const Rotation& a, const Rotation& b) {
+    return normalizedRotation({a.w * b.x + a.x * b.w + a.y * b.z - a.z * b.y,
+                               a.w * b.y - a.x * b.z + a.y * b.w + a.z * b.x,
+                               a.w * b.z + a.x * b.y - a.y * b.x + a.z * b.w,
+                               a.w * b.w - a.x * b.x - a.y * b.y - a.z * b.z});
+}
+
+// A Rotate180 image is a world-frame half turn about +Y: q' = yaw180 * q.
+Rotation imageRotation(const Rotation& canonical, SurfaceTurn turn) {
+    if (turn != SurfaceTurn::Rotate180) return canonical;
+    return multiplyRotation(yawRotation(2), canonical);
+}
+
+FreePose imagePose(const FreePose& canonical, const PointImage& image) {
+    FreePose result = canonical;
+    result.position.x = image.x;
+    result.position.z = image.z;
+    result.rotation = imageRotation(canonical.rotation, image.turn);
+    return result;
+}
+
 std::optional<SnappedPose> gridSnappedPose(const Pose& pose) {
     if (pose.mode == items::PlacementMode::Snapped) {
         if (pose.snapped.halfSteps) return std::nullopt;
@@ -204,6 +225,13 @@ Vec3d rotatePoint(const Rotation& rotation, const Vec3d& point) {
 std::vector<WorldCell> fullCellWorldCells(
     const items::PlaceableDefinition& definition, const Pose& pose,
     const WorldWrap& wrap) {
+    return fullCellWorldCells(definition, pose,
+                              SurfaceTopology::forTorus(wrap));
+}
+
+std::vector<WorldCell> fullCellWorldCells(
+    const items::PlaceableDefinition& definition, const Pose& pose,
+    const SurfaceTopology& topology) {
     std::vector<WorldCell> cells;
     if (definition.full_cells.empty()) return cells;
     const auto snapped = gridSnappedPose(pose);
@@ -211,9 +239,18 @@ std::vector<WorldCell> fullCellWorldCells(
     cells.reserve(definition.full_cells.size());
     for (const items::LocalCell& cell : definition.full_cells) {
         const items::LocalCell rotated = rotateCell(cell, snapped->yaw);
-        cells.push_back({wrap.wrapTile(snapped->x + rotated.x),
-                         snapped->y + rotated.y,
-                         wrap.wrapTileZ(snapped->z + rotated.z)});
+        const int64_t x = snapped->x + rotated.x;
+        const int64_t z = snapped->z + rotated.z;
+        if (topology.isSphere()) {
+            const TileImage image =
+                topology.canonicalTile(x, z, int(snapped->y + rotated.y));
+            cells.push_back(
+                {image.canonical.x, snapped->y + rotated.y, image.canonical.z});
+        } else {
+            const WorldWrap& wrap = topology.wrap();
+            cells.push_back(
+                {wrap.wrapTile(x), snapped->y + rotated.y, wrap.wrapTileZ(z)});
+        }
     }
     std::sort(cells.begin(), cells.end(),
               [](const WorldCell& a, const WorldCell& b) {
@@ -314,8 +351,19 @@ void PlacedItemStore::setRegistry(const items::ItemRegistry* registry) {
 }
 
 void PlacedItemStore::setWorldWrap(WorldWrap wrap) {
-    if (wrap.tiles == wrap_.tiles && wrap.depth == wrap_.depth) return;
-    wrap_ = wrap;
+    setTopology(SurfaceTopology::forTorus(wrap));
+}
+
+void PlacedItemStore::setTopology(SurfaceTopology topology) {
+    const WorldWrap wrap = topology.wrap();
+    if (topology.shape() == topology_.shape() &&
+        topology.projectionVersion() == topology_.projectionVersion() &&
+        topology.isSphere() == topology_.isSphere() &&
+        wrap.tiles == topology_.wrap().tiles &&
+        wrap.depth == topology_.wrap().depth) {
+        return;
+    }
+    topology_ = std::move(topology);
     for (auto& [id, record] : records_) {
         canonicalize(record.pose);
         bumpRevision(record);
@@ -323,14 +371,45 @@ void PlacedItemStore::setWorldWrap(WorldWrap wrap) {
     rebuildIndex();
 }
 
+Pose PlacedItemStore::canonicalPose(const Pose& pose) const {
+    Pose result = pose;
+    canonicalize(result);
+    return result;
+}
+
 void PlacedItemStore::canonicalize(Pose& pose) const {
-    if (pose.mode == items::PlacementMode::Snapped) {
-        pose.snapped.x = wrap_.wrapTile(pose.snapped.x);
-        pose.snapped.z = wrap_.wrapTileZ(pose.snapped.z);
-    } else {
-        pose.free.position.x = wrap_.wrapX(pose.free.position.x);
-        pose.free.position.z = wrap_.wrapZ(pose.free.position.z);
+    if (!topology_.isSphere()) {
+        const WorldWrap wrap = topology_.wrap();
+        if (pose.mode == items::PlacementMode::Snapped) {
+            pose.snapped.x = wrap.wrapTile(pose.snapped.x);
+            pose.snapped.z = wrap.wrapTileZ(pose.snapped.z);
+        } else {
+            pose.free.position.x = wrap.wrapX(pose.free.position.x);
+            pose.free.position.z = wrap.wrapZ(pose.free.position.z);
+        }
+        return;
     }
+    if (pose.mode == items::PlacementMode::Snapped) {
+        const double halfX = (pose.snapped.halfSteps & 1) ? .5 : 0.;
+        const double halfZ = (pose.snapped.halfSteps & 2) ? .5 : 0.;
+        const CanonicalSurfacePoint point = topology_.canonicalPoint(
+            double(pose.snapped.x) + halfX, double(pose.snapped.z) + halfZ);
+        double x = point.x, z = point.z;
+        if (point.turn == SurfaceTurn::Rotate180)
+            pose.snapped.yaw = uint8_t((pose.snapped.yaw + 2) & 3);
+        pose.snapped.x = int64_t(std::floor(x));
+        pose.snapped.z = int64_t(std::floor(z));
+        pose.snapped.halfSteps =
+            uint8_t((x - double(pose.snapped.x) >= .25 ? 1 : 0) |
+                    (z - double(pose.snapped.z) >= .25 ? 2 : 0));
+        return;
+    }
+    const CanonicalSurfacePoint point =
+        topology_.canonicalPoint(pose.free.position.x, pose.free.position.z);
+    pose.free.position.x = point.x;
+    pose.free.position.z = point.z;
+    if (point.turn == SurfaceTurn::Rotate180)
+        pose.free.rotation = imageRotation(pose.free.rotation, point.turn);
 }
 
 bool PlacedItemStore::validatePose(const Pose& pose, std::string* error) const {
@@ -666,9 +745,10 @@ void PlacedItemStore::reindex(PlacedItemId id) {
     for (int64_t x = minX; x <= maxX; ++x) {
         for (int64_t y = minY; y <= maxY; ++y) {
             for (int64_t z = minZ; z <= maxZ; ++z) {
+                const auto image = topology_.canonicalChunk(x, y, z);
                 const auto chunk =
-                    PlacedChunk{int32_t(wrap_.wrapChunk(x)), int32_t(y),
-                                int32_t(wrap_.wrapChunkZ(z))};
+                    PlacedChunk{int32_t(image.canonical.x), int32_t(y),
+                                int32_t(image.canonical.z)};
                 if (std::find(covered.begin(), covered.end(), chunk) !=
                     covered.end())
                     continue;
@@ -694,9 +774,9 @@ void PlacedItemStore::rebuildRecordView() {
     for (const auto& [id, record] : records_) recordView_.push_back(&record);
 }
 
-std::vector<PlacedItemId> PlacedItemStore::query(const WorldAabb& area) const {
-    std::set<PlacedItemId> candidates;
-
+std::vector<PlacedItemId> PlacedItemStore::candidates(
+    const WorldAabb& area) const {
+    std::set<PlacedItemId> found;
     constexpr double size = double(WorldWrap::ChunkSize);
     constexpr double edge = 1e-9;
     const int64_t minX = int64_t(std::floor(area.min.x / size));
@@ -715,42 +795,119 @@ std::vector<PlacedItemId> PlacedItemStore::query(const WorldAabb& area) const {
         countY * countZ > MaxQueryChunks ||
         countX * countY * countZ > MaxQueryChunks;
     if (large) {
-        for (const auto& [id, bounds] : bounds_) candidates.insert(id);
-    } else {
-        for (int64_t x = minX; x <= maxX; ++x) {
-            for (int64_t y = minY; y <= maxY; ++y) {
-                for (int64_t z = minZ; z <= maxZ; ++z) {
-                    const PlacedChunk chunk{int32_t(wrap_.wrapChunk(x)),
-                                            int32_t(y),
-                                            int32_t(wrap_.wrapChunkZ(z))};
-                    const auto bucket = chunks_.find(chunk);
-                    if (bucket == chunks_.end()) continue;
-                    candidates.insert(bucket->second.begin(),
-                                      bucket->second.end());
-                }
+        for (const auto& [id, bounds] : bounds_) found.insert(id);
+        return {found.begin(), found.end()};
+    }
+    for (int64_t x = minX; x <= maxX; ++x) {
+        for (int64_t y = minY; y <= maxY; ++y) {
+            for (int64_t z = minZ; z <= maxZ; ++z) {
+                const auto canonical = topology_.canonicalChunk(x, y, z);
+                const PlacedChunk chunk{int32_t(canonical.canonical.x),
+                                        int32_t(y),
+                                        int32_t(canonical.canonical.z)};
+                const auto bucket = chunks_.find(chunk);
+                if (bucket == chunks_.end()) continue;
+                found.insert(bucket->second.begin(), bucket->second.end());
             }
         }
     }
+    return {found.begin(), found.end()};
+}
 
-    const Vec3d center = area.center();
-    std::vector<PlacedItemId> result;
-    result.reserve(candidates.size());
-    for (PlacedItemId id : candidates) {
-        const auto found = bounds_.find(id);
-        if (found == bounds_.end()) continue;
-        const WorldAabb& bounds = found->second;
-        const Vec3d boundsCenter = bounds.center();
-        const double shiftX =
-            center.x + wrap_.deltaX(boundsCenter.x, center.x) - boundsCenter.x;
-        const double shiftZ =
-            center.z + wrap_.deltaZ(boundsCenter.z, center.z) - boundsCenter.z;
-        WorldAabb image = bounds;
-        image.min.x += shiftX;
-        image.max.x += shiftX;
-        image.min.z += shiftZ;
-        image.max.z += shiftZ;
-        if (overlaps(image, area)) result.push_back(id);
+PlacedItemImage PlacedItemStore::imageFor(const PlacedItemRecord& record,
+                                          const PointImage& image) const {
+    PlacedItemImage result;
+    result.id = record.id;
+    result.revision = record.revision;
+    result.turn = image.turn;
+    const auto local = localBounds(record);
+    if (!local) return result;
+    const FreePose canonical = resolvedPose(record.pose);
+    result.pose = imagePose(canonical, image);
+    result.bounds =
+        transformedBounds(*local, result.pose.position, result.pose.rotation);
+    return result;
+}
+
+std::optional<PlacedItemImage> PlacedItemStore::nearestImage(
+    const PlacedItemRecord& record, double focusX, double focusZ) const {
+    if (!localBounds(record)) return std::nullopt;
+    const FreePose canonical = resolvedPose(record.pose);
+    const PointImage image = topology_.nearestPointImage(
+        canonical.position.x, canonical.position.z, focusX, focusZ);
+    return imageFor(record, image);
+}
+
+std::optional<PlacedItemImage> PlacedItemStore::nearestImage(
+    PlacedItemId id, double focusX, double focusZ) const {
+    const PlacedItemRecord* record = find(id);
+    if (!record) return std::nullopt;
+    return nearestImage(*record, focusX, focusZ);
+}
+
+std::vector<PlacedItemImage> PlacedItemStore::images(
+    const WorldAabb& area, bool includeBlueprints) const {
+    std::vector<PlacedItemImage> result;
+    for (PlacedItemId id : candidates(area)) {
+        const PlacedItemRecord* record = find(id);
+        if (!record || (!record->active() && !includeBlueprints)) continue;
+        const auto local = localBounds(*record);
+        if (!local) continue;
+        const FreePose canonical = resolvedPose(record->pose);
+        const WorldAabb canonicalBounds =
+            transformedBounds(*local, canonical.position, canonical.rotation);
+        if (!canonicalBounds.valid()) continue;
+        const double reachX =
+            std::max(std::abs(canonicalBounds.min.x - canonical.position.x),
+                     std::abs(canonicalBounds.max.x - canonical.position.x));
+        const double reachZ =
+            std::max(std::abs(canonicalBounds.min.z - canonical.position.z),
+                     std::abs(canonicalBounds.max.z - canonical.position.z));
+        if (topology_.isSphere()) {
+            for (const PointImage& image : topology_.pointImages(
+                     canonical.position.x, canonical.position.z,
+                     area.min.x - reachX, area.min.z - reachZ,
+                     area.max.x + reachX, area.max.z + reachZ)) {
+                PlacedItemImage entry = imageFor(*record, image);
+                if (entry.bounds.valid() && overlaps(entry.bounds, area))
+                    result.push_back(std::move(entry));
+            }
+        } else {
+            const PointImage image = topology_.nearestPointImage(
+                canonical.position.x, canonical.position.z,
+                (area.min.x + area.max.x) * .5, (area.min.z + area.max.z) * .5);
+            PlacedItemImage entry = imageFor(*record, image);
+            if (entry.bounds.valid() && overlaps(entry.bounds, area))
+                result.push_back(std::move(entry));
+        }
     }
+    std::sort(result.begin(), result.end(),
+              [](const PlacedItemImage& a, const PlacedItemImage& b) {
+                  return std::tie(a.id, a.pose.position.x, a.pose.position.z,
+                                  a.turn) < std::tie(b.id, b.pose.position.x,
+                                                     b.pose.position.z, b.turn);
+              });
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
+std::vector<PlacedItemImage> PlacedItemStore::imagesInChunk(
+    PlacedChunk chunk, bool includeBlueprints) const {
+    constexpr double size = double(WorldWrap::ChunkSize);
+    const WorldAabb area{
+        {double(chunk.x) * size, double(chunk.y) * size,
+         double(chunk.z) * size},
+        {double(chunk.x + 1) * size, double(chunk.y + 1) * size,
+         double(chunk.z + 1) * size}};
+    return images(area, includeBlueprints);
+}
+
+std::vector<PlacedItemId> PlacedItemStore::query(const WorldAabb& area) const {
+    std::vector<PlacedItemId> result;
+    for (const PlacedItemImage& image : images(area, true))
+        result.push_back(image.id);
+    std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;
 }
 
@@ -762,8 +919,9 @@ std::vector<PlacedItemId> PlacedItemStore::queryChunk(int64_t chunkX,
                                                       int64_t chunkY,
                                                       int64_t chunkZ) const {
     constexpr double size = double(WorldWrap::ChunkSize);
-    const int64_t x = wrap_.wrapChunk(chunkX);
-    const int64_t z = wrap_.wrapChunkZ(chunkZ);
+    const bool sphere = topology_.isSphere();
+    const int64_t x = sphere ? chunkX : topology_.wrap().wrapChunk(chunkX);
+    const int64_t z = sphere ? chunkZ : topology_.wrap().wrapChunkZ(chunkZ);
     const WorldAabb area{
         {double(x) * size, double(chunkY) * size, double(z) * size},
         {double(x + 1) * size, double(chunkY + 1) * size,
@@ -774,8 +932,9 @@ std::vector<PlacedItemId> PlacedItemStore::queryChunk(int64_t chunkX,
 std::vector<PlacedItemId> PlacedItemStore::queryColumn(int64_t chunkX,
                                                        int64_t chunkZ) const {
     constexpr double size = double(WorldWrap::ChunkSize);
-    const int64_t x = wrap_.wrapChunk(chunkX);
-    const int64_t z = wrap_.wrapChunkZ(chunkZ);
+    const bool sphere = topology_.isSphere();
+    const int64_t x = sphere ? chunkX : topology_.wrap().wrapChunk(chunkX);
+    const int64_t z = sphere ? chunkZ : topology_.wrap().wrapChunkZ(chunkZ);
     const WorldAabb area{{double(x) * size, -1.0e12, double(z) * size},
                          {double(x + 1) * size, 1.0e12, double(z + 1) * size}};
     return query(area);
@@ -789,8 +948,9 @@ std::vector<PlacedItemId> PlacedItemStore::queryRegion(
 std::vector<PlacedItemId> PlacedItemStore::queryRegion(int64_t regionX,
                                                        int64_t regionZ) const {
     constexpr double size = double(WorldWrap::RegionSize);
-    const int64_t x = wrap_.wrapRegion(regionX);
-    const int64_t z = wrap_.wrapRegionZ(regionZ);
+    const bool sphere = topology_.isSphere();
+    const int64_t x = sphere ? regionX : topology_.wrap().wrapRegion(regionX);
+    const int64_t z = sphere ? regionZ : topology_.wrap().wrapRegionZ(regionZ);
     const WorldAabb area{{double(x) * size, -1.0e12, double(z) * size},
                          {double(x + 1) * size, 1.0e12, double(z + 1) * size}};
     return query(area);
@@ -798,27 +958,52 @@ std::vector<PlacedItemId> PlacedItemStore::queryRegion(int64_t regionX,
 
 Residency PlacedItemStore::residencyFor(
     std::span<const PlacedChunk> chunks) const {
-    std::set<PlacedItemId> candidates;
-    for (const PlacedChunk& chunk : chunks) {
-        const PlacedChunk canonical{int32_t(wrap_.wrapChunk(chunk.x)), chunk.y,
-                                    int32_t(wrap_.wrapChunkZ(chunk.z))};
-        const auto bucket = chunks_.find(canonical);
-        if (bucket == chunks_.end()) continue;
-        candidates.insert(bucket->second.begin(), bucket->second.end());
-    }
-
     Residency result;
-    for (PlacedItemId id : candidates) {
-        const auto bounds = bounds_.find(id);
-        if (bounds == bounds_.end()) continue;
-        result.presentation.push_back(id);
-        const PlacedItemRecord* record = find(id);
+    for (const ResidencyImage& image : imageResidencyFor(chunks).presentation) {
+        result.presentation.push_back(image.id);
+        const PlacedItemRecord* record = find(image.id);
         if (!record || !record->active()) continue;
-        result.collision.push_back(id);
+        result.collision.push_back(image.id);
         const items::PlaceableDefinition* definition = placeable(*record);
         if (definition && !definition->full_cells.empty())
-            result.full_cells.push_back(id);
+            result.full_cells.push_back(image.id);
     }
+    const auto sortUnique = [](std::vector<PlacedItemId>& list) {
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+    };
+    sortUnique(result.presentation);
+    sortUnique(result.collision);
+    sortUnique(result.full_cells);
+    return result;
+}
+
+ImageResidency PlacedItemStore::imageResidencyFor(
+    std::span<const PlacedChunk> chunks) const {
+    ImageResidency result;
+    std::set<ResidencyImage> seen;
+    for (const PlacedChunk& chunk : chunks) {
+        for (const PlacedItemImage& image : imagesInChunk(chunk, true)) {
+            ResidencyImage entry{
+                image.id, int64_t(std::floor(image.pose.position.x)),
+                int64_t(std::floor(image.pose.position.z)), image.turn};
+            if (!seen.insert(entry).second) continue;
+            result.presentation.push_back(entry);
+            const PlacedItemRecord* record = find(image.id);
+            if (!record || !record->active()) continue;
+            result.collision.push_back(entry);
+            const items::PlaceableDefinition* definition = placeable(*record);
+            if (definition && !definition->full_cells.empty())
+                result.full_cells.push_back(entry);
+        }
+    }
+    const auto sortUnique = [](std::vector<ResidencyImage>& list) {
+        std::sort(list.begin(), list.end());
+        list.erase(std::unique(list.begin(), list.end()), list.end());
+    };
+    sortUnique(result.presentation);
+    sortUnique(result.collision);
+    sortUnique(result.full_cells);
     return result;
 }
 
@@ -829,7 +1014,7 @@ FullCellSnapshot PlacedItemStore::fullCellSnapshot() const {
         const items::PlaceableDefinition* definition = placeable(record);
         if (!definition || definition->full_cells.empty()) continue;
         for (const WorldCell& world :
-             fullCellWorldCells(*definition, record.pose, wrap_)) {
+             fullCellWorldCells(*definition, record.pose, topology_)) {
             occupancy.emplace(world, id);
         }
     }

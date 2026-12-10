@@ -61,6 +61,7 @@ class LooseDropBodies {
         LooseDropId id = 0;
         int64_t imageX = 0;
         int64_t imageZ = 0;
+        SurfaceTurn turn = SurfaceTurn::Identity;
 
         auto operator<=>(const ImageKey&) const = default;
         bool operator==(const ImageKey&) const = default;
@@ -68,7 +69,6 @@ class LooseDropBodies {
     struct Entry {
         uint32_t body = 0;
         uint64_t revision = 0;
-        Vec3d shift{};
         int quietSteps = 0;
     };
 

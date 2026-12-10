@@ -4,8 +4,9 @@ Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
 implemented; step 6 (oriented near rendering, canonical material/sun frames
 and LOD placement) implemented except the detail-join band and the
 camera-window turn rebuild; step 7 (player camera, physics and seamless pole
-travel) implemented; later steps proposed**. See Progress for the recorded
-Torus baseline.
+travel) implemented; step 8 (placed items, drops, trees and flora)
+implemented except a seam-aware distant structure-slab planner; later steps
+proposed**. See Progress for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1454,3 +1455,85 @@ Deliberately deferred and explicit limitations:
   through the topology, but their runtime fields and deposition are unchanged.
 - The creation selector still hides sphere mode. No GPU/device camera, pole
   travel or save/reload-in-game check has been performed.
+
+### Step 8 — placed items, drops, trees and flora (2026-12-10)
+
+Done:
+
+- `PlacedItemStore` and `LooseDropStore` now own a `SurfaceTopology` instead of
+  a bare `WorldWrap` (`setWorldWrap` remains a Torus shorthand). Canonical
+  saves keep one record per object; a sphere free pose reflects its rotation
+  when the continuous canonical point lands in a `Rotate180` image, a snapped
+  pose gains two quarter turns, and the closed upper alias `N` is preserved.
+- Added `PlacedItemImage`, `LooseDropImage`, `nearestImage`, `images`,
+  `imagesInChunk`, `ResidencyImage` and `ImageResidency`. They enumerate every
+  required signed image by transformed bounds and deduplicate by signed image,
+  never only by canonical ID. `query` still returns each saved ID once.
+  `imageResidencyFor` gives distinct `(placed ID, signed image anchor, turn)`
+  presentation and collision entries at a side midpoint while the store keeps
+  one record.
+- Authored full cells canonicalize through `SurfaceTopology`; a record's
+  aliased image therefore cannot write a duplicate or a different canonical
+  full cell. `fullCellSnapshot`, `worldBounds` and save codecs remain
+  canonical.
+- Placement evaluates footprints, terrain overlap, placed support and item
+  overlap in the caller's continuous unwrapped chart on a sphere, then stores
+  the canonical pose. Snapped quarter turns and half-step anchors are
+  canonicalized with the integer/continuous rules; `alignToSurface` still
+  returns the unwrapped hit frame.
+- Picking (`castPlacedItemRay`, `castWorldRay`) and placed support enumerate
+  signed images and report the nearest `(ID, image)` hit. `PlacedRayHit` carries
+  the image turn. `PlacedItemCollision` keys one static body per
+  `(placed ID, signed image, turn)` and builds it from the image pose;
+  `GroundedProbe` now attaches item bodies on a sphere and refreshes them on
+  rebase.
+- Loose drops use the same image queries. `LooseDropBodies` builds one body per
+  required signed image and canonicalizes the settled pose back through
+  `canonicalPose`, so a reload cannot create a second drop or item. Settlement
+  searches the canonical cell through the joint topology rule.
+- `WorldItems` receives `World::topology()` from gameplay. Placed-light
+  positions and cone directions are canonicalized with the image turn; the
+  published light record stays one canonical source.
+- `falling::Simulation` traverses, fractures and deposits through the live
+  topology: shock cells and deposit cells use the integer rule, checkpoints
+  save canonical pose/rotation/horizontal velocity, and `Simulation::rebase`
+  transforms live bodies (including settling deposits) when the camera
+  rebases. `GameplayState` calls it from `rebaseCameraToCanonical`.
+- Canonical tree columns stay canonical. A sphere chunk image rotates the
+  whole canonical chunk, trees included, so `makeTreeColumn` adds no
+  cross-atlas duplicate; large/small flora instances and wood are still a pure
+  function of canonical chunk identity and survive save/reload.
+- Added `tests/unit/game/world/sphere_items_tests.cpp` with eight cases:
+  side-midpoint one-record/two-image identity and residency, placement/picking
+  across the seam, the upper alias and reflected free rotation, codec reload
+  with unchanged images and full cells, snapped-yaw image round trip, the South
+  corner as one record across opposite images, loose-drop image identity and
+  idempotent settlement, and support through a rotated supporter image. Added
+  `tree_sphere_canonical_column_has_no_seam_duplicate`.
+- Updated `src/game/AGENTS.md` for the topology-aware item/drop stores,
+  per-image collision and picking, falling payload rebase and the tree-column
+  rule.
+
+Validation on 2026-12-10:
+
+- `game.world.sphere_item_*` and `game.world.sphere_loose_drop_*` passed 8/8;
+  `tree_sphere_canonical_column_has_no_seam_duplicate` passed.
+- `ctest -R 'sphere|wrap|preview'` passed 209/209; the recorded Torus
+  region/chunk hashes are unchanged.
+- `ctest -L save` passed 67/67; `ctest -L gameplay` passed 943/943.
+- `cmake --build build --target world_logic_tests app --parallel 8` succeeds.
+  No device or visual checks were performed in this headless environment.
+
+Deliberately deferred and explicit limitations:
+
+- **Distant structure slabs at an atlas seam.** Canonical chunk wood, chunk
+  images, `StructureLod` patch images and the sky projections are topology
+  aware, but a massive tree whose canonical `structure_voxels::Source::bounds`
+  physically spans the atlas square still relies on the existing canonical
+  X-wrap projection. Its near chunks are correct; a dedicated seam-aware slab
+  planner for `structure_voxels` remains follow-up work.
+- **Runtime hydrology, weather and ice.** Water/snow/ice runtime state and
+  deposition remain step 9. Placed full-cell and light projections use the
+  topology; reservoir flow and weather advection do not yet.
+- The creation selector still hides sphere mode. No GPU/device placement,
+  pickaxe, tree-fall or save/reload-in-game check has been performed.

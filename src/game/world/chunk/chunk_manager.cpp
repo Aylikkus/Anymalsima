@@ -799,8 +799,8 @@ ChunkManager::snapshotColumnSources(unsigned cx, unsigned cz) {
         return ColumnSources{
             std::make_shared<const ChunkColumnInputs>(std::move(columns)),
             tree_wood_lod::columnVoxels(
-                cx, cz, makeTreeColumn(cx, cz, sets, world->wrap().tiles),
-                *table, day, world->wrap(), *kinds)};
+                cx, cz, makeTreeColumn(cx, cz, sets, world->topology()), *table,
+                day, world->wrap(), *kinds)};
     };
 }
 
@@ -2803,7 +2803,6 @@ std::shared_ptr<const TreeColumn> ChunkManager::prepareTrees(ChunkCoord coord,
     if (cache.trees) return cache.trees;
     std::vector<const TreeSet*> sets;
     bool ready = true;
-    const auto wrapX = wrap();
     for (const Vec2u q : treeRegionsAround(region)) {
         const auto* set = regionTrees(q);
         if (!set) ready = false;
@@ -2811,7 +2810,7 @@ std::shared_ptr<const TreeColumn> ChunkManager::prepareTrees(ChunkCoord coord,
     }
     if (!ready) return nullptr;
     cache.trees = std::make_shared<const TreeColumn>(
-        makeTreeColumn(coord.x, coord.z, sets, wrapX.tiles));
+        makeTreeColumn(coord.x, coord.z, sets, topology()));
     return cache.trees;
 }
 

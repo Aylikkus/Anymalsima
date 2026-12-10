@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <tuple>
 #include <unordered_set>
 
 #include "items/item_registry.hpp"
@@ -12,6 +13,7 @@ namespace anym::placeables {
 namespace {
 
 constexpr double QueryEpsilon = 1e-9;
+constexpr double Pi = 3.14159265358979323846;
 
 std::string fail(std::string* error, std::string message) {
     if (error) *error = message;
@@ -55,6 +57,20 @@ WorldAabb transformedBounds(const items::LocalBounds& local,
         result.max.z = std::max(result.max.z, world.z);
     }
     return result;
+}
+
+Rotation imageRotation(const Rotation& canonical, SurfaceTurn turn) {
+    if (turn != SurfaceTurn::Rotate180) return canonical;
+    const double half = Pi * 0.5;
+    const Rotation yaw{0.0, std::sin(half), 0.0, std::cos(half)};
+    return normalizedRotation({yaw.w * canonical.x + yaw.x * canonical.w +
+                                   yaw.y * canonical.z - yaw.z * canonical.y,
+                               yaw.w * canonical.y - yaw.x * canonical.z +
+                                   yaw.y * canonical.w + yaw.z * canonical.x,
+                               yaw.w * canonical.z + yaw.x * canonical.y -
+                                   yaw.y * canonical.x + yaw.z * canonical.w,
+                               yaw.w * canonical.w - yaw.x * canonical.x -
+                                   yaw.y * canonical.y - yaw.z * canonical.z});
 }
 
 bool overlaps(const WorldAabb& a, const WorldAabb& b) {
@@ -124,17 +140,42 @@ void LooseDropStore::setRegistry(const items::ItemRegistry* registry) {
 }
 
 void LooseDropStore::setWorldWrap(WorldWrap wrap) {
-    if (wrap.tiles == wrap_.tiles && wrap.depth == wrap_.depth) return;
-    wrap_ = wrap;
+    setTopology(SurfaceTopology::forTorus(wrap));
+}
+
+void LooseDropStore::setTopology(SurfaceTopology topology) {
+    const WorldWrap wrap = topology.wrap();
+    if (topology.shape() == topology_.shape() &&
+        topology.projectionVersion() == topology_.projectionVersion() &&
+        wrap.tiles == topology_.wrap().tiles &&
+        wrap.depth == topology_.wrap().depth) {
+        return;
+    }
+    topology_ = std::move(topology);
     for (auto& [id, drop] : drops_) {
         canonicalize(drop.pose);
         bumpRevision(drop);
     }
 }
 
+FreePose LooseDropStore::canonicalPose(const FreePose& pose) const {
+    FreePose result = pose;
+    canonicalize(result);
+    return result;
+}
+
 void LooseDropStore::canonicalize(FreePose& pose) const {
-    pose.position.x = wrap_.wrapX(pose.position.x);
-    pose.position.z = wrap_.wrapZ(pose.position.z);
+    if (!topology_.isSphere()) {
+        pose.position.x = topology_.wrap().wrapX(pose.position.x);
+        pose.position.z = topology_.wrap().wrapZ(pose.position.z);
+        return;
+    }
+    const CanonicalSurfacePoint point =
+        topology_.canonicalPoint(pose.position.x, pose.position.z);
+    pose.position.x = point.x;
+    pose.position.z = point.z;
+    if (point.turn == SurfaceTurn::Rotate180)
+        pose.rotation = imageRotation(pose.rotation, point.turn);
 }
 
 bool LooseDropStore::validatePose(const FreePose& pose,
@@ -307,25 +348,81 @@ const LooseDrop* LooseDropStore::findByOperationSource(
     return nullptr;
 }
 
-std::vector<LooseDropId> LooseDropStore::query(const WorldAabb& area) const {
-    const Vec3d center = area.center();
-    std::vector<LooseDropId> result;
+LooseDropImage LooseDropStore::imageFor(const LooseDrop& drop,
+                                        const PointImage& image) const {
+    LooseDropImage result;
+    result.id = drop.id;
+    result.revision = drop.revision;
+    result.turn = image.turn;
+    result.pose = drop.pose;
+    result.pose.position.x = image.x;
+    result.pose.position.z = image.z;
+    result.pose.rotation = imageRotation(drop.pose.rotation, image.turn);
+    if (const auto local = localBounds(drop))
+        result.bounds = transformedBounds(*local, result.pose);
+    return result;
+}
+
+std::optional<LooseDropImage> LooseDropStore::nearestImage(
+    const LooseDrop& drop, double focusX, double focusZ) const {
+    if (!localBounds(drop)) return std::nullopt;
+    const PointImage image = topology_.nearestPointImage(
+        drop.pose.position.x, drop.pose.position.z, focusX, focusZ);
+    return imageFor(drop, image);
+}
+
+std::optional<LooseDropImage> LooseDropStore::nearestImage(
+    LooseDropId id, double focusX, double focusZ) const {
+    const LooseDrop* drop = find(id);
+    return drop ? nearestImage(*drop, focusX, focusZ) : std::nullopt;
+}
+
+std::vector<LooseDropImage> LooseDropStore::images(
+    const WorldAabb& area) const {
+    std::vector<LooseDropImage> result;
     for (const auto& [id, drop] : drops_) {
-        const auto bounds = worldBounds(drop);
-        if (!bounds) continue;
-        const Vec3d boundsCenter = bounds->center();
-        const double shiftX =
-            center.x + wrap_.deltaX(boundsCenter.x, center.x) - boundsCenter.x;
-        const double shiftZ =
-            center.z + wrap_.deltaZ(boundsCenter.z, center.z) - boundsCenter.z;
-        WorldAabb image = *bounds;
-        image.min.x += shiftX;
-        image.max.x += shiftX;
-        image.min.z += shiftZ;
-        image.max.z += shiftZ;
-        if (overlaps(image, area)) result.push_back(id);
+        const auto local = localBounds(drop);
+        if (!local) continue;
+        const WorldAabb canonical = transformedBounds(*local, drop.pose);
+        if (!canonical.valid()) continue;
+        const double anchorX = drop.pose.position.x;
+        const double anchorZ = drop.pose.position.z;
+        const double reachX = std::max(std::abs(canonical.min.x - anchorX),
+                                       std::abs(canonical.max.x - anchorX));
+        const double reachZ = std::max(std::abs(canonical.min.z - anchorZ),
+                                       std::abs(canonical.max.z - anchorZ));
+        if (topology_.isSphere()) {
+            for (const PointImage& image : topology_.pointImages(
+                     anchorX, anchorZ, area.min.x - reachX, area.min.z - reachZ,
+                     area.max.x + reachX, area.max.z + reachZ)) {
+                LooseDropImage entry = imageFor(drop, image);
+                if (entry.bounds.valid() && overlaps(entry.bounds, area))
+                    result.push_back(std::move(entry));
+            }
+        } else {
+            const PointImage image = topology_.nearestPointImage(
+                anchorX, anchorZ, (area.min.x + area.max.x) * .5,
+                (area.min.z + area.max.z) * .5);
+            LooseDropImage entry = imageFor(drop, image);
+            if (entry.bounds.valid() && overlaps(entry.bounds, area))
+                result.push_back(std::move(entry));
+        }
     }
+    std::sort(result.begin(), result.end(),
+              [](const LooseDropImage& a, const LooseDropImage& b) {
+                  return std::tie(a.id, a.pose.position.x, a.pose.position.z,
+                                  a.turn) < std::tie(b.id, b.pose.position.x,
+                                                     b.pose.position.z, b.turn);
+              });
+    result.erase(std::unique(result.begin(), result.end()), result.end());
+    return result;
+}
+
+std::vector<LooseDropId> LooseDropStore::query(const WorldAabb& area) const {
+    std::vector<LooseDropId> result;
+    for (const LooseDropImage& image : images(area)) result.push_back(image.id);
     std::sort(result.begin(), result.end());
+    result.erase(std::unique(result.begin(), result.end()), result.end());
     return result;
 }
 

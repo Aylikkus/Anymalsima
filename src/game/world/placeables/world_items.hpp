@@ -21,6 +21,7 @@ namespace anym::placeables {
 class WorldItems {
    public:
     explicit WorldItems(const SaveSlot& slot, WorldWrap wrap);
+    WorldItems(const SaveSlot& slot, SurfaceTopology topology);
 
     void save(const SaveSlot& slot);
     void publish(ChunkManager& chunks, LightSourceRegistry& lights,

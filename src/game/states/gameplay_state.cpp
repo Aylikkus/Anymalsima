@@ -629,7 +629,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     });
     blockLight->watch(*editor);
     worldItems = std::make_unique<anym::placeables::WorldItems>(
-        this->slot, this->world->wrap());
+        this->slot, this->world->topology());
     itemPresentation = std::make_unique<anym::placeables::ItemPresentation>(
         *context.renderer, *chunkManager, *blockLight, *skyMap);
     worldItems->publish(*chunkManager, *lightSources, lightRenderer->shadows());
@@ -2823,7 +2823,12 @@ void GameplayState::rebaseCameraToCanonical() {
     const SurfaceTopology topology = world->topology();
     if (!topology.enabled()) return;
     if (probe) {
-        probe->rebase(*chunkManager, camera.yaw);
+        const Vec3d feet = probe->feetD();
+        if (probe->rebase(*chunkManager, camera.yaw) && falling) {
+            const SurfaceTransform image = topology.blockTransform(
+                int64_t(std::floor(feet.x)), int64_t(std::floor(feet.z)));
+            falling->rebase(image.inverse());
+        }
         camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
         return;
     }
@@ -2835,6 +2840,7 @@ void GameplayState::rebaseCameraToCanonical() {
     if (std::abs(canonical.x - camera.position.x) < 1e-9 &&
         std::abs(canonical.z - camera.position.z) < 1e-9)
         return;
+    if (falling) falling->rebase(image.inverse());
     camera.position.x = canonical.x;
     camera.position.z = canonical.z;
     if (image.turn == SurfaceTurn::Rotate180)

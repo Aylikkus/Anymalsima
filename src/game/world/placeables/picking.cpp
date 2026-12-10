@@ -29,13 +29,6 @@ Vec3d inverseRotate(const Rotation& rotation, const Vec3d& point) {
     return rotatePoint(inverse, point);
 }
 
-Vec3d wrappedShift(WorldWrap wrap, const WorldAabb& bounds,
-                   const Vec3d& reference) {
-    const auto center = bounds.center();
-    return {wrap.imageX(center.x, reference.x) - center.x, 0,
-            wrap.imageZ(center.z, reference.z) - center.z};
-}
-
 WorldAabb rayBounds(const Vec3d& origin, const Vec3d& ray, double distance) {
     const Vec3d end = origin + ray * distance;
     constexpr double pad = 1e-6;
@@ -94,18 +87,14 @@ std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
     const auto area = rayBounds(origin, ray, maxDistance);
 
     std::optional<PlacedRayHit> best;
-    for (PlacedItemId id : store.query(area)) {
-        const PlacedItemRecord* record = store.find(id);
+    for (const PlacedItemImage& image : store.images(area, includeBlueprints)) {
+        const PlacedItemRecord* record = store.find(image.id);
         if (!record || (!record->active() && !includeBlueprints)) continue;
         const items::PlaceableDefinition* definition = store.placeable(*record);
         if (!definition || definition->collision.empty()) continue;
-        const std::optional<WorldAabb> bounds = store.worldBounds(id);
-        if (!bounds) continue;
 
-        const auto pose = resolvedPose(record->pose);
-        const Vec3d shift = wrappedShift(store.worldWrap(), *bounds, origin);
-        const Vec3d itemOrigin = pose.position + shift;
-        const Rotation rotation = pose.rotation;
+        const Vec3d itemOrigin = image.pose.position;
+        const Rotation rotation = image.pose.rotation;
         const Vec3d localOrigin = inverseRotate(rotation, origin - itemOrigin);
         const Vec3d localDirection = inverseRotate(rotation, ray);
         const double localDistance = maxDistance;
@@ -115,8 +104,9 @@ std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
                 part, localOrigin, localDirection, localDistance);
             if (!hit) continue;
             PlacedRayHit candidate;
-            candidate.id = id;
+            candidate.id = image.id;
             candidate.revision = record->revision;
+            candidate.turn = image.turn;
             candidate.part = part.name;
             candidate.role = hit->role;
             candidate.distance = hit->distance;
@@ -134,24 +124,22 @@ std::optional<PlacedRayHit> castPlacedItemRay(const PlacedItemStore& store,
 // Loose drops are reachable removal targets, but never placement supports.
 static void pickLooseDrop(WorldRayHit& result, const LooseDropStore& drops,
                           const Vec3d& origin, const Vec3d& ray) {
-    for (const auto id : drops.query(rayBounds(origin, ray, result.distance))) {
-        const auto* drop = drops.find(id);
+    for (const LooseDropImage& image :
+         drops.images(rayBounds(origin, ray, result.distance))) {
+        const auto* drop = drops.find(image.id);
         const auto* definition = drops.placeable(*drop);
-        const auto bounds = drops.worldBounds(*drop);
-        if (!definition || !bounds) continue;
+        if (!definition) continue;
 
-        const auto& pose = drop->pose;
-        const auto shift = wrappedShift(drops.worldWrap(), *bounds, origin);
         const auto localOrigin =
-            inverseRotate(pose.rotation, origin - pose.position - shift);
-        const auto localRay = inverseRotate(pose.rotation, ray);
+            inverseRotate(image.pose.rotation, origin - image.pose.position);
+        const auto localRay = inverseRotate(image.pose.rotation, ray);
         for (const auto& part : definition->collision) {
             const auto hit = raycastCollisionPart(part, localOrigin, localRay,
                                                   result.distance);
             if (!hit || hit->distance >= result.distance) continue;
             result = {};
             result.kind = WorldRayHit::Kind::LooseDrop;
-            result.drop = id;
+            result.drop = image.id;
             result.distance = hit->distance;
         }
     }

@@ -23,9 +23,12 @@ void invalidate(LightShadows& shadows, const WorldAabb& bounds,
 
 }  // namespace
 
-WorldItems::WorldItems(const SaveSlot& slot, WorldWrap wrap) {
-    placed.setWorldWrap(wrap);
-    drops.setWorldWrap(wrap);
+WorldItems::WorldItems(const SaveSlot& slot, WorldWrap wrap)
+    : WorldItems(slot, SurfaceTopology::forTorus(wrap)) {}
+
+WorldItems::WorldItems(const SaveSlot& slot, SurfaceTopology topology) {
+    placed.setTopology(topology);
+    drops.setTopology(std::move(topology));
     const auto start = std::chrono::steady_clock::now();
     definitions.loadFromManifest("assets/definitions.json");
     items_codec::File file;
@@ -97,14 +100,34 @@ void WorldItems::updateLight(LightSourceRegistry& lights,
         pose.position +
         rotatePoint(pose.rotation, {center.x * scale.x, center.y * scale.y,
                                     center.z * scale.z});
-    const auto wrap = placed.worldWrap();
-    const std::array<double, 3> position{wrap.wrapX(location.x), location.y,
-                                         wrap.wrapZ(location.z)};
+    const auto& topology = placed.topology();
+    double lightX = location.x;
+    double lightZ = location.z;
+    double directionX = 0;
+    double directionZ = 0;
     const auto axis =
         emission.cone ? emission.cone->direction : std::array{0.f, -1.f, 0.f};
-    const auto vector = rotatePoint(pose.rotation, {axis[0], axis[1], axis[2]});
-    const std::array<float, 3> direction{float(vector.x), float(vector.y),
-                                         float(vector.z)};
+    Vec3d vector = rotatePoint(pose.rotation, {axis[0], axis[1], axis[2]});
+    if (topology.isSphere()) {
+        const auto canonical = topology.canonicalPoint(lightX, lightZ);
+        lightX = canonical.x;
+        lightZ = canonical.z;
+        if (canonical.turn == SurfaceTurn::Rotate180) {
+            vector.x = -vector.x;
+            vector.z = -vector.z;
+        }
+        directionX = vector.x;
+        directionZ = vector.z;
+    } else {
+        const auto wrap = topology.wrap();
+        lightX = wrap.wrapX(location.x);
+        lightZ = wrap.wrapZ(location.z);
+        directionX = vector.x;
+        directionZ = vector.z;
+    }
+    const std::array<double, 3> position{lightX, location.y, lightZ};
+    const std::array<float, 3> direction{float(directionX), float(vector.y),
+                                         float(directionZ)};
     if (id) {
         lights.place(id, position, direction);
     } else {

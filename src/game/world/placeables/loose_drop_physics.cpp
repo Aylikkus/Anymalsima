@@ -72,42 +72,22 @@ void LooseDropBodies::refresh(physics::World& world,
     if (world_ && world_ != &world) clear();
     world_ = &world;
 
-    const WorldWrap wrap = drops.worldWrap();
     const double radius = radiusTiles(radiusChunks);
-    std::map<ImageKey, Vec3d> wanted;
+    std::map<ImageKey, LooseDropImage> wanted;
     for (const physics::Vec3& center : centers) {
         const WorldAabb area{
             {center.x - radius, center.y - radius, center.z - radius},
             {center.x + radius, center.y + radius, center.z + radius}};
-        const Vec3d reference{center.x, center.y, center.z};
-        for (LooseDropId id : drops.query(area)) {
-            const LooseDrop* drop = drops.find(id);
+        for (const LooseDropImage& image : drops.images(area)) {
+            const LooseDrop* drop = drops.find(image.id);
             if (!drop || drop->phase != LooseDropPhase::Falling) continue;
-            const std::optional<WorldAabb> bounds = drops.worldBounds(*drop);
-            if (!bounds) continue;
 
-            const Vec3d boundsCenter = bounds->center();
-            const double shiftX =
-                wrap.tiles > 0
-                    ? reference.x + wrap.deltaX(boundsCenter.x, reference.x) -
-                          boundsCenter.x
-                    : 0.0;
-            const double shiftZ =
-                wrap.depth > 0
-                    ? reference.z + wrap.deltaZ(boundsCenter.z, reference.z) -
-                          boundsCenter.z
-                    : 0.0;
             ImageKey key;
-            key.id = id;
-            key.imageX =
-                wrap.tiles > 0
-                    ? int64_t(std::llround(shiftX / double(wrap.tiles)))
-                    : 0;
-            key.imageZ =
-                wrap.depth > 0
-                    ? int64_t(std::llround(shiftZ / double(wrap.depth)))
-                    : 0;
-            wanted.emplace(key, Vec3d{shiftX, 0.0, shiftZ});
+            key.id = image.id;
+            key.imageX = int64_t(std::floor(image.pose.position.x));
+            key.imageZ = int64_t(std::floor(image.pose.position.z));
+            key.turn = image.turn;
+            wanted.emplace(key, image);
         }
     }
 
@@ -118,7 +98,7 @@ void LooseDropBodies::refresh(physics::World& world,
             it = removeEntry(it);
     }
 
-    for (const auto& [key, shift] : wanted) {
+    for (const auto& [key, image] : wanted) {
         const LooseDrop* drop = drops.find(key.id);
         if (!drop || drop->phase != LooseDropPhase::Falling) continue;
         const auto existing = entries_.find(key);
@@ -135,13 +115,10 @@ void LooseDropBodies::refresh(physics::World& world,
         physics::BodySettings body;
         body.type = physics::BodyType::Dynamic;
         body.shapes = std::move(shapes);
-        body.pose.position = {
-            drop->pose.position.x + shift.x,
-            drop->pose.position.y + shift.y,
-            drop->pose.position.z + shift.z,
-        };
-        body.pose.rotation = {drop->pose.rotation.x, drop->pose.rotation.y,
-                              drop->pose.rotation.z, drop->pose.rotation.w};
+        body.pose.position = {image.pose.position.x, image.pose.position.y,
+                              image.pose.position.z};
+        body.pose.rotation = {image.pose.rotation.x, image.pose.rotation.y,
+                              image.pose.rotation.z, image.pose.rotation.w};
         body.mass = std::max(0.05, items.itemMass(drop->item));
         body.friction = 0.55;
         body.restitution = 0.05;
@@ -162,7 +139,6 @@ void LooseDropBodies::refresh(physics::World& world,
         Entry entry;
         entry.body = id;
         entry.revision = drop->revision;
-        entry.shift = shift;
         entries_.emplace(key, entry);
     }
 }
@@ -201,14 +177,14 @@ std::vector<DropSettle> LooseDropBodies::takeSettled(
         const physics::Pose pose = world_->pose(entry.body);
         DropSettle settled;
         settled.id = it->first.id;
-        settled.pose.position = {
-            pose.position.x - entry.shift.x,
-            pose.position.y - entry.shift.y,
-            pose.position.z - entry.shift.z,
-        };
+        settled.pose.position = {pose.position.x, pose.position.y,
+                                 pose.position.z};
         settled.pose.rotation =
             normalizedRotation({pose.rotation.x, pose.rotation.y,
                                 pose.rotation.z, pose.rotation.w});
+        // The body lived in the signed image frame; the saved drop is
+        // canonical. canonicalize() also reflects the rotation at a seam.
+        settled.pose = drops.canonicalPose(settled.pose);
         result.push_back(settled);
         it = removeEntry(it);
     }

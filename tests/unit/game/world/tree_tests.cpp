@@ -802,6 +802,36 @@ TEST(tree_column_wraps_seam) {
     CHECK(trunk > 0);
 }
 
+TEST(tree_sphere_canonical_column_has_no_seam_duplicate) {
+    // A sphere chunk image rotates the whole canonical chunk, trees included.
+    // Canonical generation must therefore keep the tree in its owning chunk
+    // only; adding a second cross-atlas copy would draw the same object twice
+    // at one signed image.
+    auto tree = std::make_shared<TreeInstance>();
+    tree->key = 11;
+    tree->species = species("trees.spruce").id;
+    tree->anchor = {127, 400, 64};
+    tree->skeleton = build("trees.spruce", 5);
+    tree->wood = treeWoodBounds(*tree->skeleton, tree->anchor);
+    tree->bounds = tree->wood;
+    tree->discRadius = 1.5;
+    const TreeSet set{tree};
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    const auto owner = makeTreeColumn(7, 4, {&set}, topology);
+    const auto opposite = makeTreeColumn(0, 4, {&set}, topology);
+    EQUAL(owner.trees.size(), size_t(1), "tree in its owning canonical chunk");
+    CHECK(opposite.trees.empty());
+
+    Chunk chunk;
+    const TreeSpeciesTable table(content());
+    placeTreeWood(chunk, {7, 25, 4}, owner, table, 1e6);
+    size_t wood = 0;
+    for (int z = 0; z < 16; ++z)
+        for (int y = 0; y < 16; ++y)
+            wood += chunk.tiles[z][y][15].block_id != 0;
+    CHECK(wood > 0);
+}
+
 TEST(tree_chunks_order_independent) {
     // Columns on both sides of a region border, loaded in both orders.
     TreeStream ab, ba;

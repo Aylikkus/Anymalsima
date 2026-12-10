@@ -10,6 +10,7 @@
 
 #include "items/item_store.hpp"
 #include "world/placeables/placed_item_store.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 // Loose item drops (docs/handoff/items.md, step 13).
@@ -71,6 +72,18 @@ struct LooseDropInit {
     PlacedItemId source = 0;
 };
 
+// One visible signed image of a loose drop. As with placed items, a sphere
+// side midpoint can require two images of one saved drop.
+struct LooseDropImage {
+    LooseDropId id = 0;
+    uint64_t revision = 0;
+    FreePose pose;
+    WorldAabb bounds;
+    SurfaceTurn turn = SurfaceTurn::Identity;
+
+    bool operator==(const LooseDropImage&) const = default;
+};
+
 // Authoritative main/simulation-owner loose-drop store. No EnTT, Jolt, bgfx or
 // Luau handle enters a record. Drops are kept by stable ID and a unique item
 // appears in at most one drop.
@@ -88,7 +101,10 @@ class LooseDropStore {
     const items::ItemRegistry* registry() const { return registry_; }
 
     void setWorldWrap(WorldWrap wrap);
-    WorldWrap worldWrap() const { return wrap_; }
+    void setTopology(SurfaceTopology topology);
+    const SurfaceTopology& topology() const { return topology_; }
+    WorldWrap worldWrap() const { return topology_.wrap(); }
+    FreePose canonicalPose(const FreePose& pose) const;
 
     LooseDropId create(LooseDropInit init, std::string* error = nullptr);
     bool remove(LooseDropId id);
@@ -111,9 +127,16 @@ class LooseDropStore {
     std::optional<WorldAabb> worldBounds(const LooseDrop& drop) const;
     std::optional<WorldAabb> worldBounds(LooseDropId id) const;
 
-    // Exact transformed-AABB overlap, resolving the nearest wrapped image of
-    // each candidate. Results are unique and sorted by drop ID.
+    // Exact transformed-AABB overlap. Results are unique and sorted by drop
+    // ID even when two required images of one drop reach the area.
     std::vector<LooseDropId> query(const WorldAabb& area) const;
+    // Every required signed image whose transformed bounds overlap `area`.
+    std::vector<LooseDropImage> images(const WorldAabb& area) const;
+    std::optional<LooseDropImage> nearestImage(const LooseDrop& drop,
+                                               double focusX,
+                                               double focusZ) const;
+    std::optional<LooseDropImage> nearestImage(LooseDropId id, double focusX,
+                                               double focusZ) const;
 
     uint64_t allocateOperationId();
     uint64_t peekNextOperationId() const { return next_operation_id_; }
@@ -130,9 +153,11 @@ class LooseDropStore {
     void canonicalize(FreePose& pose) const;
     bool validatePose(const FreePose& pose, std::string* error) const;
     void rebuildRecordView();
+    LooseDropImage imageFor(const LooseDrop& drop,
+                            const PointImage& image) const;
 
     const items::ItemRegistry* registry_ = nullptr;
-    WorldWrap wrap_{};
+    SurfaceTopology topology_{};
     std::map<LooseDropId, LooseDrop> drops_;
     std::vector<const LooseDrop*> recordView_;
     LooseDropId next_drop_id_ = 1;

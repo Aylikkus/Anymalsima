@@ -64,6 +64,35 @@ physics::Vec3 cellCenter(const Cell& cell) {
     return {cell.x + .5, cell.y + .5, cell.z + .5};
 }
 
+// The saved checkpoint is canonical. A sphere image's 180-degree turn also
+// reflects the body's rotation and its horizontal motion.
+physics::Pose checkpointPose(physics::Pose pose,
+                             const SurfaceTopology& topology) {
+    if (!topology.isSphere()) {
+        const WorldWrap wrap = topology.wrap();
+        pose.position.x = float(wrap.wrapX(pose.position.x));
+        pose.position.z = float(wrap.wrapZ(pose.position.z));
+        return pose;
+    }
+    const CanonicalSurfacePoint point =
+        topology.canonicalPoint(pose.position.x, pose.position.z);
+    pose.position.x = float(point.x);
+    pose.position.z = float(point.z);
+    if (point.turn == SurfaceTurn::Rotate180) {
+        const physics::Quat turn =
+            physics::Quat::axisAngle({0, 1, 0}, 3.14159265358979323846);
+        pose.rotation = (turn * pose.rotation).normalized();
+    }
+    return pose;
+}
+
+physics::Vec3 checkpointVelocity(physics::Vec3 velocity,
+                                 const SurfaceTopology& topology,
+                                 SurfaceTurn turn) {
+    if (!topology.isSphere() || turn != SurfaceTurn::Rotate180) return velocity;
+    return {-velocity.x, velocity.y, -velocity.z};
+}
+
 }  // namespace
 
 Simulation::Simulation(ChunkManager& chunks, WorldEditor& editor,
@@ -461,7 +490,7 @@ void Simulation::resolveContacts() {
         uint8_t block = 0;
     };
     std::vector<std::pair<TilePos, Strike>> extra;
-    const auto wrap = chunks.wrap();
+    const auto& topology = chunks.topology();
     for (const auto& [id, best] : strongest) {
         const auto& [center, strike] = best;
         const double centerHardness =
@@ -481,8 +510,15 @@ void Simulation::resolveContacts() {
                     const double energy =
                         strike.energy / (1 + distance * ShockFalloffPerBlock);
                     TilePos pos{center.x + dx, center.y + dy, center.z + dz};
-                    pos.x = int(wrap.wrapTile(pos.x));
-                    pos.z = int(wrap.wrapTileZ(pos.z));
+                    if (topology.isSphere()) {
+                        const TileImage image =
+                            topology.canonicalTile(pos.x, pos.z, pos.y);
+                        pos.x = image.canonical.x;
+                        pos.z = image.canonical.z;
+                    } else {
+                        pos.x = int(topology.wrap().wrapTile(pos.x));
+                        pos.z = int(topology.wrap().wrapTileZ(pos.z));
+                    }
                     if (pos.x < 0 || pos.y < 0 || pos.z < 0) continue;
                     if (strikes.contains(pos)) continue;
                     const auto tile = chunks.solidCellAt(pos);
@@ -555,7 +591,7 @@ void Simulation::settle(Body& body) {
 bool Simulation::depositSome(Body& body, double budgetMs) {
     if (body.done || !body.settling) return true;
     const auto start = std::chrono::steady_clock::now();
-    const auto wrap = chunks.wrap();
+    const auto& topology = chunks.topology();
     std::vector<EditRequest> requests;
     requests.reserve(DepositBatch);
     const auto readyAt = [&](const TilePos& at) {
@@ -624,8 +660,15 @@ bool Simulation::depositSome(Body& body, double budgetMs) {
             origin + body.depositPose.rotation.rotate(cellCenter(cell));
         TilePos at{int(std::floor(p.x)), int(std::floor(p.y)),
                    int(std::floor(p.z))};
-        at.x = int(wrap.wrapTile(at.x));
-        at.z = wrap.wrapsZ() ? int(wrap.wrapTileZ(at.z)) : at.z;
+        if (topology.isSphere()) {
+            const TileImage image = topology.canonicalTile(at.x, at.z, at.y);
+            at.x = image.canonical.x;
+            at.z = image.canonical.z;
+        } else {
+            const auto wrap = topology.wrap();
+            at.x = int(wrap.wrapTile(at.x));
+            at.z = wrap.wrapsZ() ? int(wrap.wrapTileZ(at.z)) : at.z;
+        }
         if (!body.depositSeen.insert(at).second) {
             ++stats.depositDuplicate;
             continue;
@@ -723,12 +766,23 @@ void Simulation::sweptTerrain(Body& body) const {
 }
 
 bool Simulation::acquireTerrain(const Body& body) {
-    const auto wrap = chunks.wrap();
+    const auto& topology = chunks.topology();
     bool ready = true;
     for (const auto point : body.terrain) {
         if (colliders->readyAt(point)) continue;
-        const auto x = wrap.wrapChunk(int(point.x / Chunk::SIZE_X));
-        const auto z = wrap.wrapChunkZ(int(point.z / Chunk::SIZE_Z));
+        int64_t x = 0;
+        int64_t z = 0;
+        if (topology.isSphere()) {
+            const ChunkImage image =
+                topology.canonicalChunk(int64_t(point.x / Chunk::SIZE_X),
+                                        int64_t(point.y / Chunk::SIZE_Y),
+                                        int64_t(point.z / Chunk::SIZE_Z));
+            x = image.canonical.x;
+            z = image.canonical.z;
+        } else {
+            x = topology.wrap().wrapChunk(int(point.x / Chunk::SIZE_X));
+            z = topology.wrap().wrapChunkZ(int(point.z / Chunk::SIZE_Z));
+        }
         if (x < 0 || z < 0) continue;
         const ChunkCoord coord{unsigned(x), unsigned(point.y / Chunk::SIZE_Y),
                                unsigned(z)};
@@ -749,9 +803,17 @@ void Simulation::hitActors(Body& body, physics::Pose before,
         if (std::ranges::find(body.hitActors, actor.id) != body.hitActors.end())
             continue;
         auto feet = actor.feet;
-        const auto wrap = chunks.wrap();
-        feet.x = before.position.x + wrap.deltaX(feet.x, before.position.x);
-        feet.z = before.position.z + wrap.deltaZ(feet.z, before.position.z);
+        const auto& topology = chunks.topology();
+        if (topology.isSphere()) {
+            const PointImage image = topology.nearestPointImage(
+                feet.x, feet.z, before.position.x, before.position.z);
+            feet.x = image.x;
+            feet.z = image.z;
+        } else {
+            const auto wrap = topology.wrap();
+            feet.x = before.position.x + wrap.deltaX(feet.x, before.position.x);
+            feet.z = before.position.z + wrap.deltaZ(feet.z, before.position.z);
+        }
         const auto relative = feet - before.position;
         const double reach =
             std::max(body.boundsMin.length(), body.boundsMax.length());
@@ -1018,12 +1080,13 @@ void Simulation::forEachActive(
 
 std::vector<Record> Simulation::checkpoint() const {
     std::vector<Record> result;
-    const auto wrap = chunks.wrap();
+    const auto& topology = chunks.topology();
     for (const auto& body : bodies) {
         if (body.settling) {
             // Not all wood has reached a ready chunk yet. Save the final pose
             // so a reload finishes the deposit; occupied cells are skipped.
-            const auto& pose = body.depositPose;
+            auto pose = body.depositPose;
+            pose = checkpointPose(pose, topology);
             result.push_back(
                 {body.payload,
                  {pose.position - pose.rotation.rotate(body.centerOfMass),
@@ -1038,14 +1101,22 @@ std::vector<Record> Simulation::checkpoint() const {
         }
         auto pose = meshPose(body.id);
         if (!pose) continue;
-        pose->position.x = wrap.wrapX(pose->position.x);
-        pose->position.z = wrap.wrapZ(pose->position.z);
+        SurfaceTurn turn = SurfaceTurn::Identity;
+        if (topology.isSphere()) {
+            const CanonicalSurfacePoint point =
+                topology.canonicalPoint(pose->position.x, pose->position.z);
+            turn = point.turn;
+        }
+        pose = checkpointPose(*pose, topology);
+        const physics::Vec3 linear =
+            body.enabled ? world->linearVelocity(body.handle) : body.lastLinear;
+        const physics::Vec3 angular = body.enabled
+                                          ? world->angularVelocity(body.handle)
+                                          : body.lastAngular;
         result.push_back({body.payload,
                           {pose->position, pose->rotation,
-                           body.enabled ? world->linearVelocity(body.handle)
-                                        : body.lastLinear,
-                           body.enabled ? world->angularVelocity(body.handle)
-                                        : body.lastAngular},
+                           checkpointVelocity(linear, topology, turn),
+                           checkpointVelocity(angular, topology, turn)},
                           body.hitActors,
                           body.impacted,
                           body.supportedSteps});
@@ -1080,6 +1151,57 @@ void Simulation::restore(std::vector<Record> records) {
         if (body.handle) world->removeBody(body.handle);
         body.handle = 0;
         body.enabled = false;
+    }
+}
+
+void Simulation::rebase(const SurfaceTransform& transform) {
+    if (transform.turn == SurfaceTurn::Identity && transform.translateX == 0 &&
+        transform.translateZ == 0)
+        return;
+    const auto rotate = [&](physics::Quat rotation) {
+        if (transform.turn != SurfaceTurn::Rotate180) return rotation;
+        const physics::Quat turn =
+            physics::Quat::axisAngle({0, 1, 0}, 3.14159265358979323846);
+        return (turn * rotation).normalized();
+    };
+    const auto move = [&](physics::Vec3& position) {
+        const auto point = transform.point(position.x, position.z);
+        position.x = float(point.x);
+        position.z = float(point.z);
+    };
+    const auto vector = [&](physics::Vec3& value) {
+        if (transform.turn != SurfaceTurn::Rotate180) return;
+        value.x = -value.x;
+        value.z = -value.z;
+    };
+    for (auto& body : bodies) {
+        vector(body.lastLinear);
+        vector(body.lastAngular);
+        if (!body.settling) {
+            if (body.handle) {
+                auto pose = world->pose(body.handle);
+                move(pose.position);
+                pose.rotation = rotate(pose.rotation);
+                world->setPose(body.handle, pose);
+                auto linear = world->linearVelocity(body.handle);
+                auto angular = world->angularVelocity(body.handle);
+                vector(linear);
+                vector(angular);
+                world->setLinearVelocity(body.handle, linear);
+                world->setAngularVelocity(body.handle, angular);
+            }
+            const auto before = transform.point(body.beforeStep.position.x,
+                                                body.beforeStep.position.z);
+            body.beforeStep.position.x = float(before.x);
+            body.beforeStep.position.z = float(before.z);
+            body.beforeStep.rotation = rotate(body.beforeStep.rotation);
+        } else {
+            const auto point = transform.point(body.depositPose.position.x,
+                                               body.depositPose.position.z);
+            body.depositPose.position.x = float(point.x);
+            body.depositPose.position.z = float(point.z);
+            body.depositPose.rotation = rotate(body.depositPose.rotation);
+        }
     }
 }
 

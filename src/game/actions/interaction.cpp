@@ -173,26 +173,15 @@ std::optional<Vec3d> InteractionSession::pointWorld(
     double* radius) const {
     *radius = 0.5;
     Vec3d local;
-    if (point.empty()) {
-        const auto bounds = placed_.worldBounds(record);
-        if (!bounds) return std::nullopt;
-        const Vec3d centre = bounds->center();
-        Vec3d world = centre;
-        world.x =
-            actor.eye.x + placed_.worldWrap().deltaX(world.x, actor.eye.x);
-        world.z =
-            actor.eye.z + placed_.worldWrap().deltaZ(world.z, actor.eye.z);
-        return world;
-    }
+    const auto image = placed_.nearestImage(record, actor.eye.x, actor.eye.z);
+    if (!image) return std::nullopt;
+    if (point.empty()) return image->bounds.center();
     const items::InteractionPoint* found = findPoint(definition, point);
     if (!found) return std::nullopt;
     *radius = found->radius;
     local = found->position;
-    const auto pose = placeables::resolvedPose(record.pose);
-    Vec3d world = pose.position + placeables::rotatePoint(pose.rotation, local);
-    world.x = actor.eye.x + placed_.worldWrap().deltaX(world.x, actor.eye.x);
-    world.z = actor.eye.z + placed_.worldWrap().deltaZ(world.z, actor.eye.z);
-    return world;
+    return image->pose.position +
+           placeables::rotatePoint(image->pose.rotation, local);
 }
 
 InteractionResult InteractionSession::revalidate(

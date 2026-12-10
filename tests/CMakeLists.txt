@@ -160,6 +160,7 @@ add_executable(world_logic_tests
     unit/game/world/sphere_generation_tests.cpp
     unit/game/world/sphere_chunk_tests.cpp
     unit/game/world/sphere_physics_tests.cpp
+    unit/game/world/sphere_items_tests.cpp
     unit/game/world/sphere_render_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
@@ -826,6 +827,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_height_cap tree_ground_pruning tree_cuts_and_regrowth
              tree_cut_flat_on_thick_trunks tree_regrowth_coherent
              tree_skeleton_cache tree_region_sets tree_column_wraps_seam
+             tree_sphere_canonical_column_has_no_seam_duplicate
              tree_chunks_order_independent tree_chunks_air_and_tops
              tree_saved_chunks_not_edits tree_flora_avoids_trunks
              tree_landmarks tree_landmark_preview_requires_a_dry_footing
@@ -1105,6 +1107,14 @@ foreach(case sphere_projection_cardinal_points
              sphere_physics_off_axis_north_pole_crossing
              sphere_physics_rebase_preserves_canonical_cell_and_turn
              sphere_physics_camera_pose_round_trips_through_canonical_frame
+             sphere_item_side_midpoint_keeps_one_record_and_two_images
+             sphere_item_picking_and_placement_cross_the_seam
+             sphere_item_free_pose_keeps_upper_alias_and_reflects_rotation
+             sphere_item_reload_preserves_images_and_cells
+             sphere_item_snapped_yaw_round_trips_an_image_turn
+             sphere_item_south_corner_is_one_record_across_images
+             sphere_loose_drop_keeps_one_body_per_signed_image
+             sphere_item_support_resolves_the_rotated_supporter_image
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

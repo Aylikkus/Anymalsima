@@ -20,6 +20,9 @@ namespace anym::placeables {
 struct PlacedRayHit {
     PlacedItemId id = 0;
     uint64_t revision = 0;
+    // The signed image that produced this hit. Storage and mutation still use
+    // `id`; the pair stays available until the nearest hit is chosen.
+    SurfaceTurn turn = SurfaceTurn::Identity;
     std::string part;
     items::SupportRole role = items::SupportRole::None;
     double distance = 0.0;

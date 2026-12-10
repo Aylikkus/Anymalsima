@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <cmath>
 #include <stdexcept>
+#include <tuple>
 #include <unordered_map>
 
 #include "items/rock.hpp"
@@ -749,6 +750,17 @@ TreeColumn makeTreeColumn(unsigned chunkX, unsigned chunkZ,
         column.trees.begin(), column.trees.end(),
         [](const auto& a, const auto& b) { return a.tree->key < b.tree->key; });
     return column;
+}
+
+TreeColumn makeTreeColumn(unsigned chunkX, unsigned chunkZ,
+                          const std::vector<const TreeSet*>& sets,
+                          const SurfaceTopology& topology) {
+    // Canonical chunks contain canonical wood. A sphere chunk image is drawn
+    // by rotating the whole canonical chunk (and its trees) about the square's
+    // vertical centre, so no cross-atlas tree copy may be added here: that
+    // would draw the same canonical object twice at one signed image.
+    return makeTreeColumn(chunkX, chunkZ, sets,
+                          topology.isSphere() ? 0 : topology.wrap().tiles);
 }
 
 TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,

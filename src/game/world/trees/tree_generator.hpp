@@ -12,6 +12,7 @@
 #include "world/chunk/chunk_coord.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/trees/tree_overrides.hpp"
 #include "world/trees/tree_rasterizer.hpp"
 #include "world/trees/tree_skeleton.hpp"
@@ -214,6 +215,10 @@ struct TreeColumn {
     struct Entry {
         TreeInstancePtr tree;
         TreeAnchor anchor;  // X: the copy nearest the column
+        // Turn of this column's image relative to the canonical tree. A
+        // rotated tree carries a rotated skeleton and bounds, so all wood,
+        // root and structure code stays in the column's frame.
+        SurfaceTurn turn = SurfaceTurn::Identity;
     };
     std::vector<Entry> trees;     // bounds (wood or foliage) meet the column
     std::vector<TreeDisc> discs;  // trunks near the column (plants avoid)
@@ -222,6 +227,12 @@ struct TreeColumn {
 inline constexpr int TreeDiscMargin = 32;
 TreeColumn makeTreeColumn(unsigned chunkX, unsigned chunkZ,
                           const std::vector<const TreeSet*>& sets, int periodX);
+// Shape-aware column. A sphere enumerates the signed image of a tree whose
+// bounds meet the canonical chunk, so wood from an outer edge or pole appears
+// in the opposite canonical image with the correct turn.
+TreeColumn makeTreeColumn(unsigned chunkX, unsigned chunkZ,
+                          const std::vector<const TreeSet*>& sets,
+                          const SurfaceTopology& topology);
 
 // What a chunk whose wood dates from `since` (its TreeStamp day) needs to
 // reach `today`: wood its trees grew since then (into air only), and the

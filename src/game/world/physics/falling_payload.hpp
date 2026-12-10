@@ -12,6 +12,7 @@
 #include "physics/physics.hpp"
 #include "world/physics/voxel_collision.hpp"
 #include "world/tile_pos.hpp"
+#include "world/topology/surface_topology.hpp"
 
 class ChunkManager;
 struct ChunkCoord;
@@ -121,6 +122,9 @@ class Simulation {
     void forEachActive(const std::function<void(uint64_t, const Payload&,
                                                 physics::Pose)>& fn) const;
     std::function<bool(const ChunkCoord&)> requestSlab;
+    // Apply one deliberate signed-chart transform to every live body (pose,
+    // velocity and settling deposit). Used when the player camera rebases.
+    void rebase(const SurfaceTransform& transform);
     void clear();
 
     size_t active() const;

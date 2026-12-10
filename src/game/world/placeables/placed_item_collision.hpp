@@ -66,6 +66,7 @@ class PlacedItemCollision {
         PlacedItemId id = 0;
         int64_t imageX = 0;
         int64_t imageZ = 0;
+        SurfaceTurn turn = SurfaceTurn::Identity;
 
         auto operator<=>(const ImageKey&) const = default;
         bool operator==(const ImageKey&) const = default;

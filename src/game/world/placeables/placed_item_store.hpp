@@ -13,6 +13,7 @@
 
 #include "core/geometry.hpp"
 #include "items/item_store.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 // Authoritative world-scope placed-object store (items.md, step 9).
@@ -237,6 +238,44 @@ struct Residency {
     bool operator==(const Residency&) const = default;
 };
 
+// One visible signed image of a placed record. `pose` is the anchor pose in
+// the caller's unwrapped chart; a Rotate180 image turns the whole object about
+// its own anchor (two snapped quarter turns, pi radians for free poses).
+// `bounds` are the oriented image bounds, not the canonical pose's AABB.
+//
+// The same canonical record is one saved object. Distinct required images at
+// an octahedral side midpoint share `id` and are not duplicate records.
+struct PlacedItemImage {
+    PlacedItemId id = 0;
+    uint64_t revision = 0;
+    FreePose pose;
+    WorldAabb bounds;
+    SurfaceTurn turn = SurfaceTurn::Identity;
+
+    bool operator==(const PlacedItemImage&) const = default;
+};
+
+// Presentation/collision residency per signed image. The same placed ID may
+// appear once per required image at a side midpoint; `imageX/imageZ` are the
+// image's anchor tile. The saved record remains unique.
+struct ResidencyImage {
+    PlacedItemId id = 0;
+    int64_t imageX = 0;
+    int64_t imageZ = 0;
+    SurfaceTurn turn = SurfaceTurn::Identity;
+
+    auto operator<=>(const ResidencyImage&) const = default;
+    bool operator==(const ResidencyImage&) const = default;
+};
+
+struct ImageResidency {
+    std::vector<ResidencyImage> presentation;
+    std::vector<ResidencyImage> collision;
+    std::vector<ResidencyImage> full_cells;
+
+    bool operator==(const ImageResidency&) const = default;
+};
+
 Rotation yawRotation(uint8_t yaw);
 FreePose resolvedPose(const Pose& pose);
 Rotation normalizedRotation(Rotation rotation);
@@ -252,6 +291,12 @@ Vec3d rotatePoint(const Rotation& rotation, const Vec3d& point);
 std::vector<WorldCell> fullCellWorldCells(
     const items::PlaceableDefinition& definition, const Pose& pose,
     const WorldWrap& wrap);
+// Canonical cells for the shape-aware topology. A sphere canonicalizes every
+// authored cell with the joint integer rule, so a rotated image cannot write
+// a different full cell.
+std::vector<WorldCell> fullCellWorldCells(
+    const items::PlaceableDefinition& definition, const Pose& pose,
+    const SurfaceTopology& topology);
 
 // Authoritative main/simulation-owner placed store. No EnTT, Jolt, bgfx or
 // Luau handle ever enters a record or snapshot.
@@ -269,9 +314,17 @@ class PlacedItemStore {
     const items::ItemRegistry* registry() const { return registry_; }
 
     // The wrap must be set before restore so saved canonical coordinates are
-    // interpreted in the same periodic domain.
+    // interpreted in the same periodic domain. Torus callers keep the old
+    // shorthand; sphere callers pass World::topology().
     void setWorldWrap(WorldWrap wrap);
-    WorldWrap worldWrap() const { return wrap_; }
+    void setTopology(SurfaceTopology topology);
+    const SurfaceTopology& topology() const { return topology_; }
+    WorldWrap worldWrap() const { return topology_.wrap(); }
+
+    // Canonical saved pose. A sphere free pose reflects its rotation when the
+    // continuous canonical point lands in a Rotate180 image, and a snapped
+    // pose gains two quarter turns. The closed upper alias N is kept.
+    Pose canonicalPose(const Pose& pose) const;
 
     PlacedItemId create(PlacedItemInit init, std::string* error = nullptr);
     bool remove(PlacedItemId id);
@@ -308,8 +361,9 @@ class PlacedItemStore {
     std::optional<WorldAabb> worldBounds(PlacedItemId id) const;
     std::vector<PlacedChunk> coveredChunks(PlacedItemId id) const;
 
-    // Exact transformed-AABB overlap, resolving the nearest wrapped image of
-    // each candidate. Results are unique and sorted by placed ID.
+    // Exact transformed-AABB overlap. Results are unique and sorted by placed
+    // ID: one saved object is returned once even when two required images
+    // reach the query area.
     std::vector<PlacedItemId> query(const WorldAabb& area) const;
     std::vector<PlacedItemId> queryChunk(PlacedChunk chunk) const;
     std::vector<PlacedItemId> queryChunk(int64_t chunkX, int64_t chunkY,
@@ -320,7 +374,28 @@ class PlacedItemStore {
     std::vector<PlacedItemId> queryRegion(int64_t regionX,
                                           int64_t regionZ) const;
 
+    // Deterministic nearest signed image of one record for ordinary consumers
+    // (a single draw, interaction distance, a probe focus). Correctness-
+    // critical coverage must use `images`.
+    std::optional<PlacedItemImage> nearestImage(const PlacedItemRecord& record,
+                                                double focusX,
+                                                double focusZ) const;
+    std::optional<PlacedItemImage> nearestImage(PlacedItemId id, double focusX,
+                                                double focusZ) const;
+    // Every required signed image whose transformed bounds overlap `area`.
+    // Deduplicated by full signed image, never only by canonical ID. On a
+    // sphere a side-midpoint object can legitimately return two images with
+    // the same `id`.
+    std::vector<PlacedItemImage> images(const WorldAabb& area,
+                                        bool includeBlueprints = true) const;
+    std::vector<PlacedItemImage> imagesInChunk(
+        PlacedChunk chunk, bool includeBlueprints = true) const;
+
     Residency residencyFor(std::span<const PlacedChunk> chunks) const;
+    // Per-image presentation/collision residency. Use this on a sphere so a
+    // side-midpoint record contributes its distinct required images while
+    // storage and mutation still see one ID.
+    ImageResidency imageResidencyFor(std::span<const PlacedChunk> chunks) const;
 
     // Sparse full-cell occupancy for sky/light/fluid consumers. Only complete
     // records whose final pose is grid-aligned contribute. Local cells are
@@ -347,8 +422,12 @@ class PlacedItemStore {
     void clearDanglingLinks(PlacedItemId removed);
     bool validatePose(const Pose& pose, std::string* error) const;
 
+    PlacedItemImage imageFor(const PlacedItemRecord& record,
+                             const PointImage& image) const;
+    std::vector<PlacedItemId> candidates(const WorldAabb& area) const;
+
     const items::ItemRegistry* registry_ = nullptr;
-    WorldWrap wrap_{};
+    SurfaceTopology topology_{};
     std::map<PlacedItemId, PlacedItemRecord> records_;
     std::map<PlacedItemId, WorldAabb> bounds_;
     std::map<PlacedItemId, std::vector<PlacedChunk>> coverage_;

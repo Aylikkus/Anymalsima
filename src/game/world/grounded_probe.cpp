@@ -138,9 +138,7 @@ void GroundedProbe::setPlacedItems(
         if (impl->items) impl->items->clear();
         return;
     }
-    // Step 8 adds oriented placed-item bodies. Keep the half-migrated Torus
-    // image path out of a sphere physics world until then.
-    if (!impl->world || impl->chunks->topology().isSphere()) return;
+    if (!impl->world) return;
     if (!impl->items)
         impl->items = std::make_unique<anym::placeables::PlacedItemCollision>();
     const auto feet = impl->character
@@ -188,6 +186,9 @@ bool GroundedProbe::rebase(ChunkManager& chunks, float& yaw) {
 
     impl->character->setFeet(next, true);
     impl->position = {next.x, next.y, next.z};
+    if (impl->itemStore && impl->items)
+        impl->items->refresh(*impl->world, *impl->itemStore, nextCenter,
+                             impl->itemRadiusChunks);
     impl->world->refreshCharacter(*impl->character);
     yaw = float(topology.yawToCanonical(yaw, image.turn));
     return true;
@@ -203,7 +204,7 @@ void GroundedProbe::update(ChunkManager&, Vec2 velocity, float dt) {
         impl->items ? impl->items->revision() : uint64_t(0);
     impl->colliders->refresh(*impl->world,
                              {feet.x, feet.y + Height * .5, feet.z}, 2);
-    if (impl->itemStore && !impl->chunks->topology().isSphere()) {
+    if (impl->itemStore) {
         if (!impl->items)
             impl->items =
                 std::make_unique<anym::placeables::PlacedItemCollision>();
