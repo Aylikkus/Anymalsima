@@ -280,6 +280,19 @@ std::vector<ChunkImage> SurfaceTopology::chunkImages(double minX, double minZ,
     return images;
 }
 
+std::vector<RegionImage> SurfaceTopology::regionImages(int64_t minX,
+                                                       int64_t minZ,
+                                                       int64_t maxX,
+                                                       int64_t maxZ) const {
+    std::vector<RegionImage> images;
+    if (maxX < minX || maxZ < minZ) return images;
+    images.reserve(size_t(maxX - minX + 1) * size_t(maxZ - minZ + 1));
+    for (int64_t z = minZ; z <= maxZ; ++z)
+        for (int64_t x = minX; x <= maxX; ++x)
+            images.push_back(canonicalRegion(x, z));
+    return images;
+}
+
 TileImage SurfaceTopology::nearestTileImage(const TilePos& canonical,
                                             int64_t focusX,
                                             int64_t focusZ) const {
@@ -370,6 +383,53 @@ ChunkImage SurfaceTopology::nearestChunkImage(const ChunkCoord& canonical,
             }
         }
     return {canonical, {int(bestX), int(canonical.y), int(bestZ)}, bestTurn};
+}
+
+RegionImage SurfaceTopology::nearestRegionImage(const RegionImage& canonical,
+                                                int64_t focusX,
+                                                int64_t focusZ) const {
+    if (!isSphere() || regionsX() <= 0) {
+        const int64_t x =
+            focusX + wrap_.deltaRegion(canonical.canonicalX, focusX);
+        const int64_t z =
+            focusZ + wrap_.deltaRegionZ(canonical.canonicalZ, focusZ);
+        return {canonical.canonicalX, canonical.canonicalZ, x, z,
+                SurfaceTurn::Identity};
+    }
+    const int64_t period = regionsX();
+    const int64_t baseX = floorDiv(focusX, period);
+    const int64_t baseZ = floorDiv(focusZ, period);
+    int64_t bestDistance = std::numeric_limits<int64_t>::max();
+    int64_t bestX = 0, bestZ = 0;
+    SurfaceTurn bestTurn = SurfaceTurn::Identity;
+    for (int64_t offsetZ = -1; offsetZ <= 1; ++offsetZ)
+        for (int64_t offsetX = -1; offsetX <= 1; ++offsetX) {
+            const int64_t blockX = baseX + offsetX;
+            const int64_t blockZ = baseZ + offsetZ;
+            const bool rotate = floorMod(blockX + blockZ, 2) != 0;
+            const int64_t localX = rotate ? period - 1 - canonical.canonicalX
+                                          : canonical.canonicalX;
+            const int64_t localZ = rotate ? period - 1 - canonical.canonicalZ
+                                          : canonical.canonicalZ;
+            const int64_t x = blockX * period + localX;
+            const int64_t z = blockZ * period + localZ;
+            const int64_t dx = x - focusX;
+            const int64_t dz = z - focusZ;
+            const int64_t distance = dx * dx + dz * dz;
+            const SurfaceTurn turn =
+                rotate ? SurfaceTurn::Rotate180 : SurfaceTurn::Identity;
+            const auto candidate = std::tuple(distance, x, z, turnOrder(turn));
+            const auto best =
+                std::tuple(bestDistance, bestX, bestZ, turnOrder(bestTurn));
+            if (bestDistance == std::numeric_limits<int64_t>::max() ||
+                candidate < best) {
+                bestDistance = distance;
+                bestX = x;
+                bestZ = z;
+                bestTurn = turn;
+            }
+        }
+    return {canonical.canonicalX, canonical.canonicalZ, bestX, bestZ, bestTurn};
 }
 
 sphere_octahedral::SphereDirection SurfaceTopology::directionAt(

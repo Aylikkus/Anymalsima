@@ -97,16 +97,14 @@ std::array<uint8_t, 2> BlockLightPropagator::encodeChroma(
 
 bool BlockLightPropagator::offset(ChunkCoord coord, int dx, int dy, int dz,
                                   ChunkCoord& out) const {
-    const auto wrap = chunks.wrap();
-    const int64_t x = wrap.wrapChunk(int64_t{coord.x} + dx);
     const int64_t y = int64_t{coord.y} + dy;
-    int64_t z = int64_t{coord.z} + dz;
-    if (wrap.wrapsZ()) z = wrap.wrapChunkZ(z);
-    if (x < 0 || z < 0 || y < 0 || y >= Y_CHUNKS ||
-        x > std::numeric_limits<unsigned>::max() ||
-        z > std::numeric_limits<unsigned>::max())
+    if (y < 0 || y >= Y_CHUNKS) return false;
+    const int64_t z = int64_t{coord.z} + dz;
+    if (!chunks.topology().isSphere() && !chunks.topology().wrapsZ() && z < 0)
         return false;
-    out = {unsigned(x), unsigned(y), unsigned(z)};
+    const ChunkImage image =
+        chunks.topology().canonicalChunk(int64_t{coord.x} + dx, y, z);
+    out = {image.canonical.x, unsigned(y), image.canonical.z};
     return true;
 }
 
@@ -157,14 +155,17 @@ bool BlockLightPropagator::hasEmitters(const ChunkCoord& coord) const {
 bool BlockLightPropagator::entityLightsNear(const ChunkCoord& coord) const {
     if (!registry) return false;
     bool near = false;
-    const auto wrap = chunks.wrap();
     registry->forEachEntity([&](LightSourceRegistry::Id, const LightSource& s) {
         if (near || !s.emission.emits()) return;
-        const double ox = coord.x * double(Chunk::SIZE_X);
-        const double dx = wrap.deltaX(s.position[0], ox + 8) + 8;
-        const double dy = s.position[1] - coord.y * double(Chunk::SIZE_Y);
-        const double oz = coord.z * double(Chunk::SIZE_Z);
-        const double dz = wrap.deltaZ(s.position[2], oz + 8) + 8;
+        const TilePos canonical{int(std::floor(s.position[0])),
+                                int(std::floor(s.position[1])),
+                                int(std::floor(s.position[2]))};
+        const TileImage image = chunks.topology().nearestTileImage(
+            canonical, int64_t(coord.x) * Chunk::SIZE_X + 8,
+            int64_t(coord.z) * Chunk::SIZE_Z + 8);
+        const double dx = image.unwrapped.x - coord.x * double(Chunk::SIZE_X);
+        const double dy = canonical.y - coord.y * double(Chunk::SIZE_Y);
+        const double dz = image.unwrapped.z - coord.z * double(Chunk::SIZE_Z);
         near = dx > -R - 1 && dx < Chunk::SIZE_X + R + 1 && dy > -R - 1 &&
                dy < Chunk::SIZE_Y + R + 1 && dz > -R - 1 &&
                dz < Chunk::SIZE_Z + R + 1;
@@ -243,8 +244,11 @@ uint8_t BlockLightPropagator::openFaces(const ChunkCoord& coord, int x, int y,
         const int ox = nx < 0 ? -1 : nx >= Chunk::SIZE_X ? 1 : 0;
         const int oy = ny < 0 ? -1 : ny >= Chunk::SIZE_Y ? 1 : 0;
         const int oz = nz < 0 ? -1 : nz >= Chunk::SIZE_Z ? 1 : 0;
-        ChunkCoord n = coord;
-        if ((ox || oy || oz) && !offset(coord, ox, oy, oz, n)) continue;
+        const int64_t cy = int64_t{coord.y} + oy;
+        if (cy < 0 || cy >= Y_CHUNKS) continue;
+        const ChunkImage image = chunks.topology().canonicalChunk(
+            int64_t{coord.x} + ox, cy, int64_t{coord.z} + oz);
+        const ChunkCoord n{image.canonical.x, unsigned(cy), image.canonical.z};
         const auto it = states.find(n);
         // Not loaded: assume open until it arrives and reconciles.
         if (it == states.end() || !it->second.inputs) {
@@ -252,10 +256,14 @@ uint8_t BlockLightPropagator::openFaces(const ChunkCoord& coord, int x, int y,
             continue;
         }
         const auto& inputs = *it->second.inputs;
-        nx -= ox * Chunk::SIZE_X;
-        ny -= oy * Chunk::SIZE_Y;
-        nz -= oz * Chunk::SIZE_Z;
-        if (voxel_light::faceLoss({}, inputs.at(index(nx, ny, nz)), Face(i)) <
+        int lx = nx - ox * Chunk::SIZE_X;
+        int ly = ny - oy * Chunk::SIZE_Y;
+        int lz = nz - oz * Chunk::SIZE_Z;
+        if (image.turn == SurfaceTurn::Rotate180) {
+            lx = Chunk::SIZE_X - 1 - lx;
+            lz = Chunk::SIZE_Z - 1 - lz;
+        }
+        if (voxel_light::faceLoss({}, inputs.at(index(lx, ly, lz)), Face(i)) <
             voxel_light::Opaque)
             mask |= uint8_t(1u << i);
     }
@@ -301,12 +309,15 @@ void BlockLightPropagator::removed(const ChunkCoord& coord) {
 }
 
 void BlockLightPropagator::entityChanged(const LightSource& source) {
-    const auto x = chunks.wrap().wrapX(source.position[0]);
-    const auto z = chunks.wrap().wrapZ(source.position[2]);
-    if (x < 0 || source.position[1] < 0 || z < 0) return;
-    const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
-                           unsigned(source.position[1] / Chunk::SIZE_Y),
-                           unsigned(z / Chunk::SIZE_Z)};
+    const TileImage image =
+        chunks.topology().canonicalTile(int(std::floor(source.position[0])),
+                                        int(std::floor(source.position[2])),
+                                        int(std::floor(source.position[1])));
+    const ChunkCoord coord{unsigned(image.canonical.x / Chunk::SIZE_X),
+                           unsigned(image.canonical.y / Chunk::SIZE_Y),
+                           unsigned(image.canonical.z / Chunk::SIZE_Z)};
+    if (image.canonical.x < 0 || image.canonical.y < 0 || image.canonical.z < 0)
+        return;
     for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
@@ -327,28 +338,39 @@ bool BlockLightPropagator::isIdle() const {
 
 BlockLightPropagator::Input BlockLightPropagator::snapshot(
     const ChunkCoord& coord) {
-    Input input{coord, states.at(coord).revision, {}, {}};
+    Input input{coord, states.at(coord).revision, {}, {}, {}};
     constexpr int H = AreaSide / 2;
     for (int dz = -H; dz <= H; ++dz)
         for (int dy = -H; dy <= H; ++dy)
             for (int dx = -H; dx <= H; ++dx) {
-                ChunkCoord n;
-                if (!offset(coord, dx, dy, dz, n)) continue;
-                const auto it = states.find(n);
-                if (it == states.end()) continue;
+                const int64_t y = int64_t{coord.y} + dy;
+                if (y < 0 || y >= Y_CHUNKS) continue;
+                const ChunkImage image = chunks.topology().canonicalChunk(
+                    int64_t{coord.x} + dx, y, int64_t{coord.z} + dz);
+                const ChunkCoord n{image.canonical.x, unsigned(y),
+                                   image.canonical.z};
                 const int slot =
                     ((dz + H) * AreaSide + (dy + H)) * AreaSide + (dx + H);
+                input.turn[size_t(slot)] = image.turn;
+                const auto it = states.find(n);
+                if (it == states.end()) continue;
                 input.area[slot] = it->second.inputs;
                 if (std::abs(dx) > 1 || std::abs(dy) > 1 || std::abs(dz) > 1 ||
                     !it->second.inputs)
                     continue;
+                const bool rotated = image.turn == SurfaceTurn::Rotate180;
                 for (const auto& e : it->second.inputs->emitters) {
                     Emitter emitter;
-                    emitter.x = dx * Chunk::SIZE_X + e.cell % Chunk::SIZE_X;
+                    int ex = e.cell % Chunk::SIZE_X;
+                    int ez = e.cell / (Chunk::SIZE_X * Chunk::SIZE_Y);
+                    if (rotated) {
+                        ex = Chunk::SIZE_X - 1 - ex;
+                        ez = Chunk::SIZE_Z - 1 - ez;
+                    }
+                    emitter.x = dx * Chunk::SIZE_X + ex;
                     emitter.y = dy * Chunk::SIZE_Y +
                                 (e.cell / Chunk::SIZE_X) % Chunk::SIZE_Y;
-                    emitter.z = dz * Chunk::SIZE_Z +
-                                e.cell / (Chunk::SIZE_X * Chunk::SIZE_Y);
+                    emitter.z = dz * Chunk::SIZE_Z + ez;
                     // Only emitters within reach of the target box.
                     auto gap = [](int v, int size) {
                         return std::max({0, -v, v - (size - 1)});
@@ -358,33 +380,45 @@ BlockLightPropagator::Input BlockLightPropagator::snapshot(
                               gz = gap(emitter.z, Chunk::SIZE_Z);
                     if (gx * gx + gy * gy + gz * gz > R * R) continue;
                     emitter.emission = *emissions[e.block];
-                    if (emitter.emission.cone)
-                        emitter.forward = emitter.emission.cone->direction;
+                    if (emitter.emission.cone) {
+                        auto forward = emitter.emission.cone->direction;
+                        if (rotated) {
+                            forward[0] = -forward[0];
+                            forward[2] = -forward[2];
+                        }
+                        emitter.forward = forward;
+                    }
                     emitter.chroma = encodeChroma(emitter.emission.color);
                     input.emitters.push_back(std::move(emitter));
                 }
             }
     if (registry) {
-        const auto wrap = chunks.wrap();
-        const double ox = coord.x * double(Chunk::SIZE_X);
-        registry->forEachEntity([&](LightSourceRegistry::Id,
-                                    const LightSource& s) {
-            if (!s.emission.emits()) return;
-            Emitter emitter;
-            emitter.x = int(std::floor(wrap.deltaX(s.position[0], ox + 8) + 8));
-            emitter.y =
-                int(std::floor(s.position[1])) - int(coord.y) * Chunk::SIZE_Y;
-            const double oz = coord.z * double(Chunk::SIZE_Z);
-            emitter.z = int(std::floor(wrap.deltaZ(s.position[2], oz + 8) + 8));
-            if (emitter.x < -R || emitter.x >= Chunk::SIZE_X + R ||
-                emitter.y < -R || emitter.y >= Chunk::SIZE_Y + R ||
-                emitter.z < -R || emitter.z >= Chunk::SIZE_Z + R)
-                return;
-            emitter.emission = s.emission;
-            emitter.forward = s.direction;
-            emitter.chroma = encodeChroma(s.emission.color);
-            input.emitters.push_back(std::move(emitter));
-        });
+        registry->forEachEntity(
+            [&](LightSourceRegistry::Id, const LightSource& s) {
+                if (!s.emission.emits()) return;
+                const TilePos canonical{int(std::floor(s.position[0])),
+                                        int(std::floor(s.position[1])),
+                                        int(std::floor(s.position[2]))};
+                const TileImage image = chunks.topology().nearestTileImage(
+                    canonical, int64_t(coord.x) * Chunk::SIZE_X + 8,
+                    int64_t(coord.z) * Chunk::SIZE_Z + 8);
+                Emitter emitter;
+                emitter.x = image.unwrapped.x - int(coord.x) * Chunk::SIZE_X;
+                emitter.y = canonical.y - int(coord.y) * Chunk::SIZE_Y;
+                emitter.z = image.unwrapped.z - int(coord.z) * Chunk::SIZE_Z;
+                if (emitter.x < -R || emitter.x >= Chunk::SIZE_X + R ||
+                    emitter.y < -R || emitter.y >= Chunk::SIZE_Y + R ||
+                    emitter.z < -R || emitter.z >= Chunk::SIZE_Z + R)
+                    return;
+                emitter.emission = s.emission;
+                emitter.forward = s.direction;
+                if (image.turn == SurfaceTurn::Rotate180) {
+                    emitter.forward[0] = -emitter.forward[0];
+                    emitter.forward[2] = -emitter.forward[2];
+                }
+                emitter.chroma = encodeChroma(s.emission.color);
+                input.emitters.push_back(std::move(emitter));
+            });
     }
     return input;
 }
@@ -500,9 +534,15 @@ BlockLightPropagator::Result BlockLightPropagator::compute(Input input) {
         if (x < Lo || y < Lo || z < Lo || x >= Hi || y >= Hi || z >= Hi)
             return voxel_light::Unknown;
         const int cx = (x - Lo) >> 4, cy = (y - Lo) >> 4, cz = (z - Lo) >> 4;
-        const auto& chunk = input.area[(cz * AreaSide + cy) * AreaSide + cx];
+        const int slot = (cz * AreaSide + cy) * AreaSide + cx;
+        const auto& chunk = input.area[slot];
         if (!chunk) return voxel_light::Unknown;
-        return chunk->at(index(x & 15, y & 15, z & 15));
+        int lx = x & 15, lz = z & 15;
+        if (input.turn[size_t(slot)] == SurfaceTurn::Rotate180) {
+            lx = 15 - lx;
+            lz = 15 - lz;
+        }
+        return chunk->at(index(lx, y & 15, lz));
     };
 
     const bool colored =
@@ -695,6 +735,7 @@ void BlockLightPropagator::collect() {
 
 void BlockLightPropagator::update() {
     ANYM_PROFILE_ZONE_NAMED("Block light/Update");
+    pending.setTopology(chunks.topology());
     pending.setPeriodX(chunks.wrap().tiles);
     for (const auto& coord : rescans) {
         auto it = states.find(coord);

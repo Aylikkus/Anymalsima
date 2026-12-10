@@ -152,6 +152,9 @@ class SunLightPropagator {
         std::array<std::shared_ptr<const Light>, 27> direct;
         std::array<sky::TilePtr, 27> sky;
         std::array<int, 27> baseY{};  // world Y of each neighbour slab
+        // Image frame of each signed neighbour: Rotate180 maps local x/z to
+        // the canonical chunk as (X-1-x, Y-1-y).
+        std::array<SurfaceTurn, 27> turn{};
     };
     struct IndirectResult {
         ChunkCoord coord;

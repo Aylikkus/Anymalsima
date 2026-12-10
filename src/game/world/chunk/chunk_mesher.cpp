@@ -35,11 +35,35 @@ SolidCellSnapshot ChunkMeshSnapshot::solidCellAt(uint16_t index) const {
     return result;
 }
 
+namespace {
+
+SolidCellSnapshot rotateCell180(SolidCellSnapshot cell) {
+    cell.base.shape = cell.base.shape.rotated(2);
+    if (cell.simple) cell.simple->geometry = cell.simple->geometry.rotated180();
+    if (cell.compound) {
+        auto pieces = std::make_shared<std::vector<CellPiece>>(*cell.compound);
+        for (auto& piece : *pieces)
+            piece.geometry = piece.geometry.rotated180();
+        cell.compound = std::move(pieces);
+    }
+    if (cell.environment)
+        cell.environment = std::make_shared<const tile_geometry::CellGeometry>(
+            cell.environment->rotated180());
+    return cell;
+}
+
+}  // namespace
+
 std::optional<SolidCellSnapshot> ChunkMesher::Neighbour::solidCell() const {
-    if (snapshot) return snapshot->solidCellAt(index);
+    if (snapshot) {
+        auto result = snapshot->solidCellAt(index);
+        if (turn == SurfaceTurn::Rotate180) result = rotateCell180(result);
+        return result;
+    }
     if (chunk) {
         auto result = chunk->solidCellAt(index);
         result.environment = environment;
+        if (turn == SurfaceTurn::Rotate180) result = rotateCell180(result);
         return result;
     }
     if (!tile) return std::nullopt;
@@ -49,6 +73,7 @@ std::optional<SolidCellSnapshot> ChunkMesher::Neighbour::solidCell() const {
     result.environment = environment;
     if (tile->isSolid())
         result.simple = CellPiece{{0, tile->block_id, shape}, {}};
+    if (turn == SurfaceTurn::Rotate180) result = rotateCell180(result);
     return result;
 }
 

@@ -191,6 +191,10 @@ class SurfaceTopology {
                                       double maxZ) const;
     std::vector<ChunkImage> chunkImages(double minX, double minZ, double maxX,
                                         double maxZ) const;
+    // Region-unit rectangle enumeration. Used by streaming rings. Bounded
+    // inputs; deduplicate by signed region image, never only by canonical ID.
+    std::vector<RegionImage> regionImages(int64_t minX, int64_t minZ,
+                                          int64_t maxX, int64_t maxZ) const;
 
     // Deterministic nearest signed image for ordinary consumers. Ties are
     // ordered by squared distance, then signed x, signed z and finally turn
@@ -201,6 +205,8 @@ class SurfaceTopology {
                                int64_t focusZ) const;
     ChunkImage nearestChunkImage(const ChunkCoord& canonical, int64_t focusX,
                                  int64_t focusZ) const;
+    RegionImage nearestRegionImage(const RegionImage& canonical, int64_t focusX,
+                                   int64_t focusZ) const;
 
     // Shared unit-sphere direction of a canonical or unwrapped chart point.
     // Torus returns a zero direction: it has no spherical embedding.

@@ -1,9 +1,8 @@
 #include "world/lighting/light_volume_manager.hpp"
 
-#include <iostream>
-
 #include <chrono>
 #include <cstring>
+#include <iostream>
 #include <stdexcept>
 
 #include "world/lighting/sunlight_propagator.hpp"
@@ -20,26 +19,21 @@ constexpr uint64_t MaxMeshWaitFrames = 30;
 constexpr auto RebuildBudget = std::chrono::microseconds(1500);
 
 // X wraps around the world (wrap disabled: plain offsets).
-bool offset(const WorldWrap& wrap, const ChunkCoord& coord, int dx, int dy,
-            int dz, ChunkCoord& out) {
-    const int64_t x = wrap.wrapChunk(int64_t{coord.x} + dx);
-    const int64_t y = int64_t{coord.y} + dy;
-    int64_t z = int64_t{coord.z} + dz;
-    if (wrap.wrapsZ()) z = wrap.wrapChunkZ(z);
-    if (x < 0 || y < 0 || z < 0 || x > UINT32_MAX || y > UINT32_MAX ||
-        z > UINT32_MAX)
-        return false;
-    out = {unsigned(x), unsigned(y), unsigned(z)};
-    return true;
-}
-
+// Signed neighborhood through the shape topology. `turn` is the image frame
+// of the neighbor relative to the centre chunk.
 template <typename F>
-void forNeighborhood(const WorldWrap& wrap, const ChunkCoord& coord, F&& fn) {
+void forNeighborhood(const SurfaceTopology& topology, const ChunkCoord& coord,
+                     F&& fn) {
     for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
-                ChunkCoord n;
-                if (offset(wrap, coord, dx, dy, dz, n)) fn(n, dx, dy, dz);
+                const int64_t y = int64_t{coord.y} + dy;
+                if (y < 0 || y >= Y_CHUNKS) continue;
+                const ChunkImage image = topology.canonicalChunk(
+                    int64_t{coord.x} + dx, y, int64_t{coord.z} + dz);
+                const ChunkCoord n{image.canonical.x, unsigned(y),
+                                   image.canonical.z};
+                fn(n, dx, dy, dz, image.turn);
             }
 }
 }  // namespace
@@ -91,8 +85,8 @@ void LightVolumeManager::changed(const ChunkCoord& coord) {
         it->second.valid = false;
     // The chunk's cells appear in its own slot and in the border of every
     // neighbor (faces, edges and corners).
-    forNeighborhood(chunks.wrap(), coord,
-                    [&](const ChunkCoord& n, int, int, int) {
+    forNeighborhood(chunks.topology(), coord,
+                    [&](const ChunkCoord& n, int, int, int, SurfaceTurn) {
                         if (slots.contains(n)) dirty.insert(n);
                     });
 }
@@ -103,8 +97,8 @@ void LightVolumeManager::forget(const ChunkCoord& coord) {
     dirty.erase(coord);
     deferredSince.erase(coord);
     // Neighbors fall back to clamping their own edge cells.
-    forNeighborhood(chunks.wrap(), coord,
-                    [&](const ChunkCoord& n, int, int, int) {
+    forNeighborhood(chunks.topology(), coord,
+                    [&](const ChunkCoord& n, int, int, int, SurfaceTurn) {
                         if (slots.contains(n)) dirty.insert(n);
                     });
 }
@@ -203,16 +197,19 @@ void LightVolumeManager::release(const ChunkCoord& coord) {
 void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
     std::array<const LightVolume::Cells*, 27> neighborhood{};
     std::array<const LightVolume::CoverCells*, 27> coverNeighborhood{};
-    forNeighborhood(chunks.wrap(), coord,
-                    [&](const ChunkCoord& n, int dx, int dy, int dz) {
-                        const auto* entry = cells(n);
-                        const int i = LightVolume::neighbor(dx, dy, dz);
-                        neighborhood[i] = entry ? &entry->cells : nullptr;
-                        coverNeighborhood[i] = entry ? &entry->cover : nullptr;
-                    });
+    std::array<bool, 27> rotated{};
+    forNeighborhood(
+        chunks.topology(), coord,
+        [&](const ChunkCoord& n, int dx, int dy, int dz, SurfaceTurn turn) {
+            const auto* entry = cells(n);
+            const int i = LightVolume::neighbor(dx, dy, dz);
+            neighborhood[i] = entry ? &entry->cells : nullptr;
+            coverNeighborhood[i] = entry ? &entry->cover : nullptr;
+            rotated[size_t(i)] = turn == SurfaceTurn::Rotate180;
+        });
     if (!neighborhood[LightVolume::neighbor(0, 0, 0)]) return;
-    LightVolume::build(neighborhood, scratch);
-    LightVolume::buildCover(coverNeighborhood, coverScratch);
+    LightVolume::build(neighborhood, scratch, rotated);
+    LightVolume::buildCover(coverNeighborhood, coverScratch, rotated);
 
     const int sx = slot.index % SlotsX;
     const int sy = (slot.index / SlotsX) % SlotsY;
@@ -244,6 +241,7 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
 
 void LightVolumeManager::update(Vec3 focus) {
     ++frame;
+    dirty.setTopology(chunks.topology());
     dirty.setPeriodX(chunks.wrap().tiles);
     const auto started = std::chrono::steady_clock::now();
     int rebuilt = 0;

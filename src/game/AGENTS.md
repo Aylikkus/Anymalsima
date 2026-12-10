@@ -74,6 +74,26 @@ projection version. `world.json` is the sole shape authority: format 5 records
 `save_catalog::readWorldMap` installs both into `World` before any hydrology or
 terrain query. `WorldGenerator` also stores the shape before its first pass.
 
+`ChunkManager::topology()` is the streaming authority; it is recomputed from
+the live `World` so fixtures and loaders may install dimensions after the
+manager is constructed. Tile/chunk/region lookups, mesh neighbour capture and
+edit remeshing use `canonicalTile`/`canonicalChunk`, never independent X/Z
+modulo. `CameraWorkQueue` measures to the nearest signed topology image and
+orders seam ties deterministically. `LocationManager` enumerates signed region
+rings and loads each canonical region once. Mesh jobs remain keyed by canonical
+chunk identity; the 27-chunk halo is assembled as oriented images, with a
+Rotate180 image rotating neighbour `TileShape`s, compound pieces, environmental
+geometry, shape opacity and fluid openings. `ChunkMesher::Neighbour` carries the
+image turn. `castTileRay` traverses in the caller's unwrapped chart, selects
+canonical cell ownership with the integer rule, intersects a rotated cell in
+canonical coordinates and reports canonical tile/placement plus the unwrapped
+hit position/normal. `SunLightPropagator`, `BlockLightPropagator` and
+`LightVolumeManager` map their halo slots with `SurfaceTurn`, so sunlight and
+near artificial light cross a side midpoint through the required oriented
+faces. Snow/ice environment slabs stay associated with their canonical chunk
+and are rotated when viewed through an image; runtime hydrology, weather
+advection and item/tree anchoring remain later steps.
+
 `world/topology/surface_field.*` is the single continuous-field entry point.
 Torus delegates to the original periodic `SoilGenerator::field`/`unit` paths
 unchanged. Sphere evaluates continuous values from the shared unit direction

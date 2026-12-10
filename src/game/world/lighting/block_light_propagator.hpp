@@ -105,6 +105,9 @@ class BlockLightPropagator {
         ChunkCoord coord;
         uint64_t revision = 0;
         Area area;
+        // Image frame of each signed area slot. Rotate180 maps the target's
+        // chart local x/z to the canonical slot chunk as (15-x, 15-z).
+        std::array<SurfaceTurn, AreaSide * AreaSide * AreaSide> turn{};
         std::vector<Emitter> emitters;
     };
     struct Result {

@@ -100,8 +100,9 @@ CellPieceEdit WorldEditor::checkPiecePlacement(TilePos pos,
     if (placement != tile_geometry::PiecePlacement::Added)
         return CellPieceEdit::Invalid;
 
-    pos.x = int(chunks.wrap().wrapTile(pos.x));
-    pos.z = chunks.canonicalTileZ(pos.z);
+    const auto image = chunks.topology().canonicalTile(pos.x, pos.z, pos.y);
+    pos.x = image.canonical.x;
+    pos.z = image.canonical.z;
     bool blocked = false;
     forPlantsNear(pos.x, pos.y, pos.z,
                   [&](const ChunkCoord&, size_t, const FloraInstance&,
@@ -127,8 +128,18 @@ CellPieceEdit WorldEditor::editPiece(TilePos pos, SolidCellRevision expected,
                                      tile_geometry::PieceId id,
                                      const tile_geometry::TilePiece* placement,
                                      Vec3 struckFace) {
-    pos.x = int(chunks.wrap().wrapTile(pos.x));
-    pos.z = chunks.canonicalTileZ(pos.z);
+    const auto image = chunks.topology().canonicalTile(pos.x, pos.z, pos.y);
+    pos.x = image.canonical.x;
+    pos.z = image.canonical.z;
+    const bool rotated = image.turn == SurfaceTurn::Rotate180;
+    std::optional<tile_geometry::TilePiece> mirrored;
+    if (rotated) {
+        if (placement) {
+            mirrored = placement->rotated180();
+            placement = &*mirrored;
+        }
+        struckFace = {-struckFace.x, struckFace.y, -struckFace.z};
+    }
     const auto before = chunks.solidCellAt(pos);
     if (!before) return CellPieceEdit::NotLoaded;
     if (before->revision != expected) return CellPieceEdit::Stale;
@@ -167,13 +178,22 @@ void WorldEditor::publishStructureChanges(
 }
 
 EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
-    // Both horizontal axes wrap: a position just past a seam edits the
-    // canonical tile.
+    // Both horizontal axes fold through the shape topology: a position just
+    // past a seam edits the canonical tile in the caller's image frame.
     auto pos = request.pos;
-    pos.x = decltype(pos.x)(chunks.wrap().wrapTile(pos.x));
-    pos.z = decltype(pos.z)(chunks.canonicalTileZ(pos.z));
+    const auto image = chunks.topology().canonicalTile(pos.x, pos.z, pos.y);
+    const bool rotated = image.turn == SurfaceTurn::Rotate180;
+    pos.x = decltype(pos.x)(image.canonical.x);
+    pos.z = decltype(pos.z)(image.canonical.z);
     const auto [x, y, z] = pos;
     if (x < 0 || y < 0 || z < 0) return EditStatus::NotLoaded;
+    const auto shapeInCanonical = [&](TileShape shape) {
+        return rotated ? shape.rotated(2) : shape;
+    };
+    const Vec3 struckFace =
+        rotated ? Vec3{-request.struckFace.x, request.struckFace.y,
+                       -request.struckFace.z}
+                : request.struckFace;
     const bool placing = request.mode != EditMode::Remove && request.block;
     if (placing && request.block > blocks.items.size())
         return EditStatus::InvalidBlock;
@@ -200,7 +220,7 @@ EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
               lz = z % Chunk::SIZE_Z;
     auto status = EditStatus::NotLoaded;
     BlockChange change{.pos = pos,
-                       .struckFace = request.struckFace,
+                       .struckFace = struckFace,
                        .fallingImpact = request.fallingImpact};
     chunks.withChunkLocked(coord, [&](Chunk& chunk) {
         Tile tile = chunk.tiles[lz][ly][lx];
@@ -257,7 +277,8 @@ EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
             status = EditStatus::Blocked;
             return;
         }
-        const TileShape shape = block ? request.shape : TileShape{};
+        const TileShape shape =
+            block ? shapeInCanonical(request.shape) : TileShape{};
         if (!chunk.hasCompoundAt(cell) && tile.block_id == block &&
             change.beforeShape == shape &&
             (block == 0 || tile.liquid == LiquidType::None)) {
@@ -334,16 +355,22 @@ void WorldEditor::recordChange(const BlockChange& change, Pending& pending) {
             if (lostSupport || (change.after.isSolid() && v.contains(x, y, z)))
                 pending.plants[c].push_back(i);
         });
-    // Face visibility of the six neighbors depends on this tile.
+    // Face visibility of the six neighbors depends on this tile. Step the
+    // canonical chunk through the shape topology so a sphere seam remeshes
+    // the oriented canonical neighbor once.
     auto neighbor = [&](int local, int size, int axis) {
         int delta = local == 0 ? -1 : (local == size - 1 ? 1 : 0);
         if (!delta) return;
-        int64_t c[3] = {coord.x, coord.y, coord.z};
-        c[axis] += delta;
-        if (axis == 0) c[0] = chunks.wrap().wrapChunk(c[0]);
-        if (axis == 2) c[2] = chunks.canonicalChunkZ(c[2]);
-        if (c[axis] < 0) return;
-        pending.remesh.insert({unsigned(c[0]), unsigned(c[1]), unsigned(c[2])});
+        int64_t dx = 0, dy = 0, dz = 0;
+        if (axis == 0) dx = delta;
+        if (axis == 1) dy = delta;
+        if (axis == 2) dz = delta;
+        const int64_t signedY = int64_t{coord.y} + dy;
+        if (signedY < 0 || signedY >= Y_CHUNKS) return;
+        const ChunkImage image = chunks.topology().canonicalChunk(
+            int64_t{coord.x} + dx, signedY, int64_t{coord.z} + dz);
+        pending.remesh.insert(
+            {image.canonical.x, unsigned(signedY), image.canonical.z});
     };
     neighbor(lx, Chunk::SIZE_X, 0);
     neighbor(ly, Chunk::SIZE_Y, 1);

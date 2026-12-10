@@ -3,12 +3,13 @@
 #include <functional>
 #include <vector>
 
-#include "world/chunk/chunk.hpp"
-#include "world/chunk/chunk_coord.hpp"
 #include "core/assets_api.hpp"
 #include "items/ground_cover.hpp"
 #include "render/vertex.hpp"
+#include "world/chunk/chunk.hpp"
+#include "world/chunk/chunk_coord.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/topology/surface_topology.hpp"
 
 namespace falling {
 struct Cell;
@@ -72,6 +73,9 @@ class ChunkMesher {
         const Chunk* chunk = nullptr;
         uint16_t index = 0;
         EnvironmentCell environment{};
+        // The queried cell is this canonical cell seen through a Rotate180
+        // image. Shape and compound geometry are rotated for this view.
+        SurfaceTurn turn = SurfaceTurn::Identity;
 
         Neighbour(const Tile* tile, TileShape shape = {})
             : tile(tile), shape(shape) {}
@@ -88,6 +92,15 @@ class ChunkMesher {
                              : found->second;
               }()
                                                : EnvironmentCell{}) {}
+        Neighbour(const ChunkMeshSnapshot& snapshot, int x, int y, int z,
+                  SurfaceTurn turn)
+            : Neighbour(
+                  snapshot,
+                  turn == SurfaceTurn::Rotate180 ? Chunk::SIZE_X - 1 - x : x, y,
+                  turn == SurfaceTurn::Rotate180 ? Chunk::SIZE_Z - 1 - z : z) {
+            this->turn = turn;
+            if (turn == SurfaceTurn::Rotate180) shape = shape.rotated(2);
+        }
         Neighbour(const Chunk& chunk, int x, int y, int z)
             : tile(&chunk.tiles[z][y][x]),
               shape(chunk.shapeAt(Chunk::cell(x, y, z))),

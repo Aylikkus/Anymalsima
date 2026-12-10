@@ -254,6 +254,36 @@ std::optional<TileShape> TilePiece::legacyShape() const {
     return height && ceiling >= *height ? std::optional{shape} : std::nullopt;
 }
 
+TilePiece TilePiece::rotated180() const {
+    // The profile turns in place; the offset is a translation, which flips
+    // sign under a half turn about the cell's vertical centre.
+    return {id,   blockId, shape.rotated(2), {-offset.x, offset.y, -offset.z},
+            fill, ceiling};
+}
+
+CellGeometry CellGeometry::rotated180() const {
+    CellGeometry result;
+    result.solids_.reserve(solids_.size());
+    for (const auto& solid : solids_) {
+        Solid rotated{solid.id, solid.blockId, {}};
+        rotated.parts.reserve(solid.parts.size());
+        for (const auto& part : solid.parts) {
+            std::vector<Plane> planes;
+            planes.reserve(part.size());
+            for (const auto& plane : part) {
+                // p' = (1 - x, y, 1 - z): n.p <= d becomes
+                // (-nx, ny, -nz).p' <= d - nx - nz.
+                planes.push_back(
+                    {{-plane.normal.x, plane.normal.y, -plane.normal.z},
+                     plane.offset - plane.normal.x - plane.normal.z});
+            }
+            rotated.parts.push_back(std::move(planes));
+        }
+        result.solids_.push_back(std::move(rotated));
+    }
+    return result;
+}
+
 PiecePlacement CellGeometry::tryAddConvex(PieceId id, uint8_t blockId,
                                           std::span<const Plane> bounds) {
     if (blockId == 0) return PiecePlacement::Invalid;

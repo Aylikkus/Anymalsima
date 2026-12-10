@@ -37,6 +37,9 @@ struct TilePiece {
     static TilePiece layer(PieceId id, uint8_t blockId,
                            LayerThickness thickness, Vec3 offset = {});
     std::optional<TileShape> legacyShape() const;
+    // Rotates this piece by 180 degrees about the cell's vertical centre.
+    // Used to present a canonical cell through a Rotate180 surface image.
+    TilePiece rotated180() const;
 };
 
 struct PieceFace {
@@ -71,6 +74,10 @@ class CellGeometry {
     // Face, edge and point contact are allowed. A rejected candidate leaves
     // the cell unchanged.
     PiecePlacement tryAdd(TilePiece piece);
+    // Rotates every solid by 180 degrees about the cell's vertical centre.
+    // The result is expressed in the same cell coordinates; it is the image
+    // of this cell through a Rotate180 surface seam.
+    CellGeometry rotated180() const;
     // Adds an arbitrary convex solid bounded by outward half-spaces. Used for
     // environmental deposits and other geometry that is not a tile profile.
     PiecePlacement tryAddConvex(PieceId id, uint8_t blockId,

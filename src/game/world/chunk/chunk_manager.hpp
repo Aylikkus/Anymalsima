@@ -23,6 +23,7 @@
 #include "world/hydrology/reservoirs.hpp"
 #include "world/save/region_file.hpp"
 #include "world/structures/structure_overrides.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/trees/tree_wood_lod.hpp"
 
 class WorldEditor;
@@ -196,6 +197,33 @@ class ChunkManager {
     void setFocus(Vec3 value) { focus = value; }
     // X wrapping of the world this manager streams (disabled without a map).
     WorldWrap wrap() const { return terrainWorld.wrap(); }
+    // Shape-independent topology authority for canonical tile/chunk/region
+    // identity and signed image frames. Torus delegates to WorldWrap; sphere
+    // uses the joint block parity and never wraps X and Z independently.
+    const SurfaceTopology& topology() const {
+        // Fixtures and world loaders may install dimensions after the manager
+        // is constructed; keep the authority live while the world is static.
+        if (!topologyValid_ || cachedShape_ != terrainWorld.shape ||
+            cachedProjection_ != terrainWorld.projectionVersion ||
+            cachedWidth_ != terrainWorld.width ||
+            cachedHeight_ != terrainWorld.height ||
+            cachedGenerator_ != terrainWorld.generatorVersion) {
+            surfaceTopology = terrainWorld.topology();
+            cachedShape_ = terrainWorld.shape;
+            cachedProjection_ = terrainWorld.projectionVersion;
+            cachedWidth_ = terrainWorld.width;
+            cachedHeight_ = terrainWorld.height;
+            cachedGenerator_ = terrainWorld.generatorVersion;
+            topologyValid_ = true;
+        }
+        return surfaceTopology;
+    }
+    TileImage canonicalTileAt(int64_t x, int64_t z, int y = 0) const {
+        return topology().canonicalTile(x, z, y);
+    }
+    ChunkImage canonicalChunkAt(int64_t cx, int64_t cy, int64_t cz) const {
+        return topology().canonicalChunk(cx, cy, cz);
+    }
     // Canonical Z tile/chunk; negative/overflowing values wrap for new
     // worlds and stay out of bounds for older saves.
     int canonicalTileZ(int z) const {
@@ -780,6 +808,13 @@ class ChunkManager {
     // Shared so generation jobs can keep it after the region unloads.
     std::shared_ptr<const TerrainNeighborhood> terrainShared(Vec2u region);
     const World& terrainWorld;
+    mutable SurfaceTopology surfaceTopology;
+    mutable bool topologyValid_ = false;
+    mutable WorldShape cachedShape_ = WorldShape::Torus;
+    mutable int cachedProjection_ = 0;
+    mutable int cachedWidth_ = 0;
+    mutable int cachedHeight_ = 0;
+    mutable int cachedGenerator_ = 0;
     const LocationGenerator& generator;
     ThreadPool& pool;
     const ChunkMesher* mesher;

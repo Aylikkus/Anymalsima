@@ -22,6 +22,13 @@
 namespace {
 constexpr int DamSpillRadius = 40;
 
+int64_t floorDivI(int64_t value, int64_t period) {
+    int64_t quotient = value / period;
+    const int64_t remainder = value % period;
+    if (remainder != 0 && ((remainder < 0) != (period < 0))) --quotient;
+    return quotient;
+}
+
 // A hydraulic survey can cross a slab boundary while the adjacent wall is
 // unloaded. Read its saved solid additions once per slab during the survey.
 class SavedWaterTerrain {
@@ -449,6 +456,7 @@ ChunkManager::ChunkManager(
     const World& world, IAssets* assets,
     std::optional<std::vector<TreeLandmark>> preparedLandmarks)
     : terrainWorld(world),
+      surfaceTopology(world.topology()),
       generator(gen),
       pool(pool),
       mesher(mesher),
@@ -548,18 +556,15 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                 // The macro ceiling still blends across adjacent regions;
                 // the volcano bound above already includes wide footprints
                 // reaching in from the surrounding ring.
-                const auto wrapX = wrap();
                 for (int dz = -1; dz <= 1; ++dz)
                     for (int dx = -1; dx <= 1; ++dx) {
-                        int64_t z = int64_t(region->coord.y) + dz;
-                        int64_t x = int64_t(region->coord.x) + dx;
-                        if (wrapX.wrapsZ())
-                            z = wrapX.wrapRegionZ(z);
-                        else if (z < 0 || z >= terrainWorld.height)
-                            continue;
-                        if (wrapX.enabled())
-                            x = wrapX.wrapRegion(x);
-                        else if (x < 0 || x >= terrainWorld.width)
+                        const RegionImage image = topology().canonicalRegion(
+                            int64_t(region->coord.x) + dx,
+                            int64_t(region->coord.y) + dz);
+                        const int64_t x = image.canonicalX;
+                        const int64_t z = image.canonicalZ;
+                        if (x < 0 || z < 0 || x >= terrainWorld.width ||
+                            z >= terrainWorld.height)
                             continue;
                         const auto& neighbour =
                             terrainWorld
@@ -834,9 +839,9 @@ std::shared_ptr<Chunk> ChunkManager::getChunkShared(const ChunkCoord& coord) {
                : nullptr;
 }
 const Tile* ChunkManager::tileAt(int x, int y, int z) {
-    const auto w = wrap();
-    x = int(w.wrapTile(x));
-    z = canonicalTileZ(z);
+    const TileImage image = topology().canonicalTile(x, z, y);
+    x = image.canonical.x;
+    z = image.canonical.z;
     if (x < 0 || y < 0 || z < 0) return nullptr;
     std::lock_guard<std::mutex> lock(tileAtMutex);
     auto* chunk = getChunk({static_cast<unsigned>(x / Chunk::SIZE_X),
@@ -847,8 +852,9 @@ const Tile* ChunkManager::tileAt(int x, int y, int z) {
                  : nullptr;
 }
 std::optional<ShapedTile> ChunkManager::cellAt(int x, int y, int z) {
-    x = int(wrap().wrapTile(x));
-    z = canonicalTileZ(z);
+    const TileImage image = topology().canonicalTile(x, z, y);
+    x = image.canonical.x;
+    z = image.canonical.z;
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     std::lock_guard<std::mutex> lock(tileAtMutex);
     const auto* chunk =
@@ -859,8 +865,9 @@ std::optional<ShapedTile> ChunkManager::cellAt(int x, int y, int z) {
                          z % Chunk::SIZE_Z);
 }
 std::optional<VersionedSolidCell> ChunkManager::solidCellAt(TilePos pos) {
-    const auto x = wrap().wrapTile(pos.x);
-    const int y = pos.y, z = canonicalTileZ(pos.z);
+    const TileImage image = topology().canonicalTile(pos.x, pos.z, pos.y);
+    const int x = image.canonical.x;
+    const int y = pos.y, z = image.canonical.z;
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(y / Chunk::SIZE_Y),
@@ -881,8 +888,9 @@ std::optional<VersionedSolidCell> ChunkManager::solidCellAt(TilePos pos) {
 
 std::optional<tile_geometry::CellGeometry> ChunkManager::rawCellGeometryAt(
     TilePos pos) {
-    const auto x = wrap().wrapTile(pos.x);
-    const int y = pos.y, z = canonicalTileZ(pos.z);
+    const TileImage image = topology().canonicalTile(pos.x, pos.z, pos.y);
+    const int x = image.canonical.x;
+    const int y = pos.y, z = image.canonical.z;
     if (x < 0 || y < 0 || z < 0) return std::nullopt;
     const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                            unsigned(y / Chunk::SIZE_Y),
@@ -899,8 +907,9 @@ std::optional<tile_geometry::CellGeometry> ChunkManager::rawCellGeometryAt(
 std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
     int x, int z) {
     if (!reservoirs()) return std::nullopt;
-    x = int(wrap().wrapTile(x));
-    z = canonicalTileZ(z);
+    const TileImage image = topology().canonicalTile(x, z);
+    x = image.canonical.x;
+    z = image.canonical.z;
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
@@ -930,8 +939,9 @@ std::optional<std::pair<int, WaterSurface>> ChunkManager::projectedWaterAt(
 
 std::optional<std::pair<int, WaterSurface>> ChunkManager::waterSurfaceAt(
     int x, int z) {
-    x = int(wrap().wrapTile(x));
-    z = canonicalTileZ(z);
+    const TileImage image = topology().canonicalTile(x, z);
+    x = image.canonical.x;
+    z = image.canonical.z;
     if (x < 0 || z < 0) return std::nullopt;
     const auto* column = waterColumnAt({x, 0, z});
     if (!column) return std::nullopt;
@@ -1309,7 +1319,8 @@ void ChunkManager::setFullCells(
 
 bool ChunkManager::fullCellAt(int x, int y, int z) const {
     if (!fullCells_ || fullCells_->empty()) return false;
-    return fullCells_->contains(wrap().wrapTile(x), y, wrap().wrapTileZ(z));
+    const TileImage image = topology().canonicalTile(x, z, y);
+    return fullCells_->contains(image.canonical.x, y, image.canonical.z);
 }
 
 void ChunkManager::markModified(const ChunkCoord& coord) {
@@ -1647,22 +1658,24 @@ bool ChunkManager::canMesh(ChunkCoord coord) const {
         it->second.meshState == MeshState::Queued)
         return false;
     if (it->second.meshState == MeshState::Built) return true;
-    const auto wrapX = wrap();
-    const auto east = unsigned(wrapX.wrapChunk(int64_t{coord.x} + 1));
-    const auto west = unsigned(wrapX.wrapChunk(int64_t{coord.x} - 1));
-    const ChunkCoord neighbors[6] = {
-        {east, coord.y, coord.z},        {west, coord.y, coord.z},
-        {coord.x, coord.y + 1, coord.z}, {coord.x, coord.y - 1, coord.z},
-        {coord.x, coord.y, coord.z + 1}, {coord.x, coord.y, coord.z - 1}};
-    return std::all_of(
-        std::begin(neighbors), std::end(neighbors), [&](auto neighbor) {
-            // X wraps, so only Z and Y have world edges.
-            return (terrainWorld.width > 0 && terrainWorld.height > 0 &&
-                    (neighbor.z >=
-                         unsigned(terrainWorld.height * CHUNKS_PER_REGION) ||
-                     neighbor.y >= Y_CHUNKS)) ||
-                   isReady(neighbor);
-        });
+    constexpr int offsets[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
+                                   {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
+    for (const auto& offset : offsets) {
+        const int64_t y = int64_t{coord.y} + offset[1];
+        if (y < 0 || y >= Y_CHUNKS) continue;  // world edge above/below
+        const ChunkImage image = topology().canonicalChunk(
+            int64_t{coord.x} + offset[0], y, int64_t{coord.z} + offset[2]);
+        // A bounded legacy torus edge needs no neighbor. A sphere has no
+        // horizontal edge: every oriented face image must be available.
+        if (!topology().isSphere() && terrainWorld.width > 0 &&
+            terrainWorld.height > 0 &&
+            (image.canonical.z >=
+             unsigned(terrainWorld.height * CHUNKS_PER_REGION)))
+            continue;
+        if (!isReady({image.canonical.x, unsigned(y), image.canonical.z}))
+            return false;
+    }
+    return true;
 }
 
 void ChunkManager::submitMesh(ChunkCoord coord) {
@@ -1670,7 +1683,6 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
     auto& handle = chunks.at(coord);
     ChunkMeshSnapshot data;
     std::unordered_map<ChunkCoord, ChunkMeshSnapshot> neighbors;
-    const auto wrapX = wrap();
     {
         // Copy center and borders together. Sparse tables and structure
         // baselines are immutable while any snapshot owns them.
@@ -1685,16 +1697,15 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
         const int offsets[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                    {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
         for (const auto& offset : offsets) {
-            const int64_t x = wrapX.wrapChunk(int64_t{coord.x} + offset[0]);
             const int64_t y = int64_t{coord.y} + offset[1];
-            int64_t z = int64_t{coord.z} + offset[2];
-            if (wrapX.wrapsZ()) z = wrapX.wrapChunkZ(z);
-            if (x < 0 || y < 0 || z < 0) continue;
-            ChunkCoord neighbor{static_cast<unsigned>(x),
-                                static_cast<unsigned>(y),
-                                static_cast<unsigned>(z)};
+            if (y < 0 || y >= Y_CHUNKS) continue;
+            const ChunkImage image = topology().canonicalChunk(
+                int64_t{coord.x} + offset[0], y, int64_t{coord.z} + offset[2]);
+            const ChunkCoord neighbor{image.canonical.x, unsigned(y),
+                                      image.canonical.z};
             if (const auto it = chunks.find(neighbor);
-                it != chunks.end() && it->second.state == ChunkState::Ready)
+                it != chunks.end() && it->second.state == ChunkState::Ready &&
+                !neighbors.contains(neighbor))
                 neighbors.emplace(neighbor, capture(neighbor, it->second));
         }
     }
@@ -1717,8 +1728,9 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
     const auto priority = handle.meshUrgent ? BS::pr::high : BS::pr::normal;
     auto future = pool.submit_task(
         [coord, data, neighbors = std::move(neighbors), builder = *mesher,
-         identity, revision, wrapX, depth = terrainWorld.height * 128, climate,
-         terrain, structures, water, hydrology = terrainWorld.hydrology]() {
+         identity, revision, topology = this->topology(),
+         depth = terrainWorld.height * 128, climate, terrain, structures, water,
+         hydrology = terrainWorld.hydrology]() {
             ANYM_PROFILE_ZONE_NAMED("Worker/Chunk mesh");
             ANYM_PROFILE_ZONE_TEXT_FMT("chunk %u,%u,%u", coord.x, coord.y,
                                        coord.z);
@@ -1732,22 +1744,29 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                 *data.chunk, coord,
                 [&](int x, int y, int z) -> ChunkMesher::Neighbour {
                     static const Tile outside{};
-                    // X and wrapped Z repeat; Y ends at the world edge.
-                    x = int(wrapX.wrapTile(x));
-                    if (wrapX.wrapsZ()) z = int(wrapX.wrapTileZ(z));
-                    if (wrapX.enabled() &&
-                        (z < 0 || y < 0 || (!wrapX.wrapsZ() && z >= depth) ||
-                         y >= Y_CHUNKS * Chunk::SIZE_Y))
+                    // Horizontal ownership uses the signed unwrapped cell and
+                    // the joint block parity; vertical rows are canonical.
+                    if (y < 0 || y >= int(Y_CHUNKS) * Chunk::SIZE_Y)
                         return &outside;
-                    if (x < 0 || y < 0 || z < 0) return nullptr;
-                    ChunkCoord c{static_cast<unsigned>(x / Chunk::SIZE_X),
-                                 static_cast<unsigned>(y / Chunk::SIZE_Y),
-                                 static_cast<unsigned>(z / Chunk::SIZE_Z)};
-                    auto it = neighbors.find(c);
+                    const int64_t signedX = floorDivI(x, Chunk::SIZE_X);
+                    const int64_t signedZ = floorDivI(z, Chunk::SIZE_Z);
+                    const int64_t cy = y / Chunk::SIZE_Y;
+                    const ChunkImage image =
+                        topology.canonicalChunk(signedX, cy, signedZ);
+                    if (!topology.isSphere() && topology.enabled() &&
+                        !topology.wrapsZ() && depth > 0) {
+                        if (signedZ < 0) return nullptr;
+                        if (image.canonical.z >=
+                            unsigned(depth / Chunk::SIZE_Z))
+                            return &outside;
+                    }
+                    const ChunkCoord canonical{image.canonical.x, unsigned(cy),
+                                               image.canonical.z};
+                    auto it = neighbors.find(canonical);
                     if (it == neighbors.end()) return nullptr;
-                    const int lx = x % Chunk::SIZE_X, ly = y % Chunk::SIZE_Y,
-                              lz = z % Chunk::SIZE_Z;
-                    return {it->second, lx, ly, lz};
+                    const int lx = int(int64_t(x) - signedX * Chunk::SIZE_X);
+                    const int lz = int(int64_t(z) - signedZ * Chunk::SIZE_Z);
+                    return {it->second, lx, y % Chunk::SIZE_Y, lz, image.turn};
                 },
                 climate,
                 [&](int x, int y, int z) -> const Tile* {
@@ -1777,7 +1796,9 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                         return {column.waterBedY(), column.water};
                     }
                     if (!hydrology) return {-1, {}};
-                    x = int(wrapX.wrapTile(x));
+                    const TileImage image = topology.canonicalTile(x, z);
+                    x = image.canonical.x;
+                    z = image.canonical.z;
                     if (!water ||
                         (water->localTop(x, z) < 0 &&
                          std::none_of(
@@ -2377,12 +2398,11 @@ void ChunkManager::dispatchGeneration() {
 }
 
 void ChunkManager::withdrawOutside(ChunkCoord centre, int radius) {
-    const auto wrapX = wrap();
     const auto inside = [&](ChunkCoord c) {
-        const int64_t dx = wrapX.enabled() ? wrapX.deltaChunk(c.x, centre.x)
-                                           : int64_t(c.x) - int64_t(centre.x);
-        const int64_t dz = wrapX.wrapsZ() ? wrapX.deltaChunkZ(c.z, centre.z)
-                                          : int64_t(c.z) - int64_t(centre.z);
+        const ChunkImage image =
+            topology().nearestChunkImage(c, centre.x, centre.z);
+        const int64_t dx = image.unwrapped.x - int64_t(centre.x);
+        const int64_t dz = image.unwrapped.z - int64_t(centre.z);
         return std::abs(dx) <= radius &&
                std::abs(int64_t(c.y) - int64_t(centre.y)) <= radius &&
                std::abs(dz) <= radius;
@@ -2422,31 +2442,32 @@ bool ChunkManager::hasNoGeometry(ChunkCoord coord) const {
     // neighbours take the regular mesher path.
     const int offsets[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
-    const auto wrapX = wrap();
     for (const auto& o : offsets) {
-        const int64_t x = wrapX.wrapChunk(int64_t{coord.x} + o[0]);
         const int64_t y = int64_t{coord.y} + o[1];
-        int64_t z = int64_t{coord.z} + o[2];
-        if (wrapX.wrapsZ()) z = wrapX.wrapChunkZ(z);
-        if (x < 0 || y < 0 || z < 0) return false;
-        const auto n = chunks.find({unsigned(x), unsigned(y), unsigned(z)});
+        if (y < 0 || y >= Y_CHUNKS) return false;
+        const ChunkImage image = topology().canonicalChunk(
+            int64_t{coord.x} + o[0], y, int64_t{coord.z} + o[2]);
+        const ChunkCoord canonical{image.canonical.x, unsigned(y),
+                                   image.canonical.z};
+        const auto n = chunks.find(canonical);
         if (n == chunks.end() || n->second.state != ChunkState::Ready ||
             !n->second.data)
             return false;
-        if (const auto env =
-                environmentFor({unsigned(x), unsigned(y), unsigned(z)});
-            env && !env->empty())
+        if (const auto env = environmentFor(canonical); env && !env->empty())
             return false;
         const auto& neighbor = *n->second.data;
+        const bool rotated = image.turn == SurfaceTurn::Rotate180;
         for (int a = 0; a < Chunk::SIZE_X; ++a)
             for (int b = 0; b < Chunk::SIZE_X; ++b) {
                 const int lx = o[0] ? (o[0] > 0 ? 0 : Chunk::SIZE_X - 1) : b;
                 const int ly =
                     o[1] ? (o[1] > 0 ? 0 : Chunk::SIZE_Y - 1) : (o[0] ? b : a);
                 const int lz = o[2] ? (o[2] > 0 ? 0 : Chunk::SIZE_Z - 1) : a;
-                const auto cell = neighbor.cellAt(lx, ly, lz);
+                const int cx = rotated ? Chunk::SIZE_X - 1 - lx : lx;
+                const int cz = rotated ? Chunk::SIZE_Z - 1 - lz : lz;
+                const auto cell = neighbor.cellAt(cx, ly, cz);
                 if (!cell.tile.isSolid() || cell.shape.code() ||
-                    neighbor.hasCompoundAt(Chunk::cell(lx, ly, lz)))
+                    neighbor.hasCompoundAt(Chunk::cell(cx, ly, cz)))
                     return false;
             }
     }
@@ -2546,6 +2567,7 @@ void ChunkManager::updateStructureBaselines(WorldEditor* editor) {
     }
 
     if (rebaseQueue.empty() || structureJobs.size() >= 2) return;
+    rebaseQueue.setTopology(topology());
     rebaseQueue.setPeriodX(wrap().tiles);
     for (const auto& coord : rebaseQueue.ordered(focus, false)) {
         if (structureJobs.size() >= 2) break;
@@ -2577,7 +2599,9 @@ void ChunkManager::updateStructureBaselines(WorldEditor* editor) {
 
 void ChunkManager::update(WorldEditor* editor) {
     ANYM_PROFILE_ZONE_NAMED("Chunks/Update");
+    generationQueue.setTopology(topology());
     generationQueue.setPeriodX(wrap().tiles);
+    meshQueue.setTopology(topology());
     meshQueue.setPeriodX(wrap().tiles);
     collect();
     dispatchGeneration();

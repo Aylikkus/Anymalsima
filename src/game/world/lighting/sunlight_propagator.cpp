@@ -74,17 +74,14 @@ SunLightPropagator::~SunLightPropagator() {
 
 bool SunLightPropagator::offset(ChunkCoord coord, int dx, int dy, int dz,
                                 ChunkCoord& out) const {
-    const auto wrap = chunks.wrap();
-    const int64_t x = wrap.wrapChunk(int64_t{coord.x} + dx);
     const int64_t y = int64_t{coord.y} + dy;
-    int64_t z = int64_t{coord.z} + dz;
-    if (wrap.wrapsZ()) z = wrap.wrapChunkZ(z);
-    if (x < 0 || z < 0 || y < 0 || y >= Y_CHUNKS ||
-        x > std::numeric_limits<unsigned>::max() ||
-        z > std::numeric_limits<unsigned>::max())
+    if (y < 0 || y >= Y_CHUNKS) return false;
+    const int64_t z = int64_t{coord.z} + dz;
+    if (!chunks.topology().isSphere() && !chunks.topology().wrapsZ() && z < 0)
         return false;
-    out = {static_cast<unsigned>(x), static_cast<unsigned>(y),
-           static_cast<unsigned>(z)};
+    const ChunkImage image =
+        chunks.topology().canonicalChunk(int64_t{coord.x} + dx, y, z);
+    out = {image.canonical.x, unsigned(y), image.canonical.z};
     return true;
 }
 
@@ -308,13 +305,18 @@ SunLightPropagator::DirectResult SunLightPropagator::sweep(DirectInput input) {
 
 SunLightPropagator::IndirectInput SunLightPropagator::snapshotHalo(
     const ChunkCoord& coord) {
-    IndirectInput input{coord, states.at(coord).revision, {}, {}, {}, {}};
+    IndirectInput input{coord, states.at(coord).revision, {}, {}, {}, {}, {}};
     for (int dz = -1; dz <= 1; ++dz)
         for (int dy = -1; dy <= 1; ++dy)
             for (int dx = -1; dx <= 1; ++dx) {
-                ChunkCoord neighbor;
-                if (!offset(coord, dx, dy, dz, neighbor)) continue;
+                const int64_t y = int64_t{coord.y} + dy;
+                if (y < 0 || y >= Y_CHUNKS) continue;
+                const ChunkImage image = chunks.topology().canonicalChunk(
+                    int64_t{coord.x} + dx, y, int64_t{coord.z} + dz);
+                const ChunkCoord neighbor{image.canonical.x, unsigned(y),
+                                          image.canonical.z};
                 const int n = LightVolume::neighbor(dx, dy, dz);
+                input.turn[size_t(n)] = image.turn;
                 input.baseY[size_t(n)] = int(neighbor.y) * Y;
                 const auto it = states.find(neighbor);
                 if (it != states.end() && it->second.opacity) {
@@ -344,7 +346,8 @@ SunLightPropagator::IndirectResult SunLightPropagator::spread(
                 const auto* direct = in.direct[n].get();
                 const auto* map = in.sky[n].get();
                 if (!(opacity && direct) && !map) continue;
-                // The part of this neighbour inside the halo.
+                // The part of this signed neighbour inside the halo. These
+                // are unwrapped local coordinates in the neighbour image.
                 const auto range = [](int d, int size, int& lo, int& hi) {
                     lo = d < 0 ? size - HALO : 0;
                     hi = d > 0 ? HALO : size;
@@ -353,20 +356,24 @@ SunLightPropagator::IndirectResult SunLightPropagator::spread(
                 range(dx, X, x0, x1);
                 range(dy, Y, y0, y1);
                 range(dz, Z, z0, z1);
+                const bool rotated = in.turn[n] == SurfaceTurn::Rotate180;
                 for (int z = z0; z < z1; ++z)
                     for (int x = x0; x < x1; ++x) {
-                        // A missing neighbour: what its column looks like
-                        // from the sky.
+                        // Canonical local cell of this image. A missing
+                        // neighbour's sky column is canonical too.
+                        const int cx = rotated ? X - 1 - x : x;
+                        const int cz = rotated ? Z - 1 - z : z;
                         sky::Column column;
                         if (!opacity && map)
-                            column = map->column(sky::Tile::index(x, z));
+                            column = map->column(sky::Tile::index(cx, cz));
                         for (int y = y0; y < y1; ++y) {
                             const auto i =
                                 haloIndex(HALO + dx * X + x, HALO + dy * Y + y,
                                           HALO + dz * Z + z);
                             if (opacity) {
-                                input.opacity[i] = opacity->at(index(x, y, z));
-                                input.light[i] = (*direct)[index(x, y, z)];
+                                input.opacity[i] =
+                                    opacity->at(index(cx, y, cz));
+                                input.light[i] = (*direct)[index(cx, y, cz)];
                                 continue;
                             }
                             const int wy = in.baseY[n] + y;
@@ -596,21 +603,31 @@ bool SunLightPropagator::spreadIsIdentity(const ChunkCoord& coord) {
     const int offsets[6][3] = {{1, 0, 0},  {-1, 0, 0}, {0, 1, 0},
                                {0, -1, 0}, {0, 0, 1},  {0, 0, -1}};
     for (const auto& o : offsets) {
-        ChunkCoord n;
-        // Outside the world: the halo is opaque padding (255).
-        if (!offset(coord, o[0], o[1], o[2], n)) continue;
+        if (o[1] != 0) {
+            const int64_t y = int64_t{coord.y} + o[1];
+            if (y < 0 || y >= Y_CHUNKS) continue;
+        }
+        const int64_t y = int64_t{coord.y} + o[1];
+        const ChunkImage image = chunks.topology().canonicalChunk(
+            int64_t{coord.x} + o[0], y, int64_t{coord.z} + o[2]);
+        const ChunkCoord n{image.canonical.x, unsigned(y), image.canonical.z};
         const auto neighbor = states.find(n);
         // A pending sweep may follow an opacity change the snapshot misses.
         if (neighbor == states.end() || !neighbor->second.opacity ||
             sweepPending(columnKey(n.x, n.z)))
             return false;
         const auto& cells = *neighbor->second.opacity;
+        const bool rotated = image.turn == SurfaceTurn::Rotate180;
         for (int a = 0; a < 16; ++a)
             for (int b = 0; b < 16; ++b) {
-                // The neighbour's layer touching this chunk.
-                const int i = o[0]   ? index(o[0] > 0 ? 0 : 15, b, a)
-                              : o[1] ? index(b, o[1] > 0 ? 0 : 15, a)
-                                     : index(b, a, o[2] > 0 ? 0 : 15);
+                // The neighbour's layer touching this chunk, in canonical
+                // coordinates. A Rotate180 image flips the horizontal axes,
+                // never the vertical one.
+                const int cx = rotated ? 15 - b : b;
+                const int cz = rotated ? 15 - a : a;
+                const int i = o[0]   ? index(o[0] > 0 ? 0 : 15, b, cz)
+                              : o[1] ? index(cx, o[1] > 0 ? 0 : 15, cz)
+                                     : index(cx, cz, o[2] > 0 ? 0 : 15);
                 if (!cells.at(i).solidOpaque()) return false;
             }
     }
@@ -695,6 +712,7 @@ void SunLightPropagator::dispatchSweeps(size_t capacity) {
 
 void SunLightPropagator::update() {
     ANYM_PROFILE_ZONE_NAMED("Sunlight/Update");
+    pendingIndirect.setTopology(chunks.topology());
     pendingIndirect.setPeriodX(chunks.wrap().tiles);
     // Columns that lost chunks: recompute what remains of them (an emptied
     // column only drops its pending sweep).

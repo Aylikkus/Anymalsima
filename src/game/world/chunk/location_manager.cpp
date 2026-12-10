@@ -15,18 +15,21 @@ void LocationManager::loadRegion(const Vec2u& regionCoord, int radius) {
         return;
     }
     deferredLoad.reset();
+    const SurfaceTopology topology = world.topology();
+    std::unordered_set<uint64_t> seen;
     for (int dy = -radius; dy <= radius; ++dy) {
         for (int dx = -radius; dx <= radius; ++dx) {
-            // X and new-world Z wrap around the map; older saves end at
-            // their Z edges.
-            const auto wrap = world.wrap();
-            const int x = int(wrap.wrapRegion(int64_t(regionCoord.x) + dx));
-            const int z =
-                wrap.wrapsZ()
-                    ? int(wrap.wrapRegionZ(int64_t(regionCoord.y) + dy))
-                    : int(regionCoord.y) + dy;
+            // Enumerate the signed ring around the focus and canonicalize
+            // through the shape topology. Multiple signed images share one
+            // canonical region, which is loaded once.
+            const RegionImage image = topology.canonicalRegion(
+                int64_t(regionCoord.x) + dx, int64_t(regionCoord.y) + dy);
+            const int x = image.canonicalX;
+            const int z = image.canonicalZ;
             if (x < 0 || z < 0 || x >= world.width || z >= world.height)
                 continue;
+            const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
+            if (!seen.insert(key).second) continue;
             Vec2u rc{unsigned(x), unsigned(z)};
             // Back before it finished unloading: finish (and save) it first,
             // then load it like any other region.
@@ -113,11 +116,12 @@ void LocationManager::update() {
 void LocationManager::unloadDistant(const Vec2u& centre, int keepRadius,
                                     bool gradual) {
     auto distant = [&](const Vec2u& rc) {
-        const auto wrap = world.wrap();
-        const int dx = int(std::abs(wrap.deltaRegion(rc.x, centre.x)));
-        const int dy = wrap.wrapsZ()
-                           ? int(std::abs(wrap.deltaRegionZ(rc.y, centre.y)))
-                           : std::abs(int(rc.y) - int(centre.y));
+        const RegionImage canonical{int(rc.x), int(rc.y), rc.x, rc.y,
+                                    SurfaceTurn::Identity};
+        const RegionImage image = world.topology().nearestRegionImage(
+            canonical, int64_t(centre.x), int64_t(centre.y));
+        const int dx = int(std::abs(image.unwrappedX - int64_t(centre.x)));
+        const int dy = int(std::abs(image.unwrappedZ - int64_t(centre.y)));
         return dx > keepRadius || dy > keepRadius;
     };
 

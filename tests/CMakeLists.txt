@@ -158,6 +158,7 @@ add_executable(world_logic_tests
     unit/game/world/sphere_topology_tests.cpp
     unit/game/world/sphere_world_tests.cpp
     unit/game/world/sphere_generation_tests.cpp
+    unit/game/world/sphere_chunk_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
@@ -1078,6 +1079,14 @@ foreach(case sphere_projection_cardinal_points
              sphere_river_frames_round_trip_through_the_map_codec
              sphere_saved_map_round_trips_without_torus_hydrology
              sphere_polar_snow_uses_direction_latitude
+             sphere_chunk_lookup_selects_canonical_images
+             sphere_chunk_mesh_rotates_neighbour_cells
+             sphere_chunk_mesh_culls_shared_side_midpoint_face
+             sphere_chunk_raycast_and_edit_cross_side_midpoint
+             sphere_chunk_sunlight_crosses_side_midpoint
+             sphere_chunk_block_light_crosses_side_midpoint
+             sphere_chunk_work_queue_uses_nearest_image_distance
+             sphere_topology_region_rings_and_nearest_images
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

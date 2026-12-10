@@ -43,7 +43,8 @@ namespace {
 // bordered volume around chunks[13]. A missing neighbor repeats the center
 // chunk's nearest edge cell.
 template <typename CellArray, typename F>
-void forBorderedVolume(const std::array<const CellArray*, 27>& chunks, F&& fn) {
+void forBorderedVolume(const std::array<const CellArray*, 27>& chunks,
+                       const std::array<bool, 27>& rotated, F&& fn) {
     const CellArray* center = chunks[neighbor(0, 0, 0)];
     if (!center) throw std::invalid_argument("light volume without center");
     // Local coordinate l in [-1, cells] -> chunk offset and wrapped cell.
@@ -58,25 +59,34 @@ void forBorderedVolume(const std::array<const CellArray*, 27>& chunks, F&& fn) {
                 split(tx - 1, CellsX, ox, cx);
                 split(ty - 1, CellsY, oy, cy);
                 split(tz - 1, CellsZ, oz, cz);
-                const CellArray* source = chunks[neighbor(ox, oy, oz)];
+                const int slot = neighbor(ox, oy, oz);
+                const CellArray* source = chunks[slot];
                 if (!source) {
                     source = center;
                     cx = std::clamp(tx - 1, 0, CellsX - 1);
                     cy = std::clamp(ty - 1, 0, CellsY - 1);
                     cz = std::clamp(tz - 1, 0, CellsZ - 1);
+                } else if (rotated[slot]) {
+                    // The neighbor image is a half turn of its canonical
+                    // chunk: the cell touching this border is mirrored.
+                    cx = CellsX - 1 - cx;
+                    cz = CellsZ - 1 - cz;
                 }
                 fn(tx, ty, tz, *source, cx, cy, cz);
             }
 }
 }  // namespace
 
-void build(const std::array<const Cells*, 27>& chunks, Volume& out) {
-    forBorderedVolume(chunks, [&](int tx, int ty, int tz, const Cells& source,
-                                  int cx, int cy, int cz) {
-        const int s = cellIndex(cx, cy, cz);
-        const int d = texelIndex(tx, ty, tz);
-        for (int c = 0; c < Channels; ++c) out[d + c] = source[s + c];
-    });
+void build(const std::array<const Cells*, 27>& chunks, Volume& out,
+           const std::array<bool, 27>& rotated) {
+    forBorderedVolume(chunks, rotated,
+                      [&](int tx, int ty, int tz, const Cells& source, int cx,
+                          int cy, int cz) {
+                          const int s = cellIndex(cx, cy, cz);
+                          const int d = texelIndex(tx, ty, tz);
+                          for (int c = 0; c < Channels; ++c)
+                              out[d + c] = source[s + c];
+                      });
 }
 
 void encodeCover(const Chunk& chunk, CoverCells& out) {
@@ -90,15 +100,16 @@ void encodeCover(const Chunk& chunk, CoverCells& out) {
 }
 
 void buildCover(const std::array<const CoverCells*, 27>& chunks,
-                CoverVolume& out) {
+                CoverVolume& out, const std::array<bool, 27>& rotated) {
     // Raw values first (border included), then fill uncovered cells from
     // the covered tile below or above.
     CoverVolume raw;
-    forBorderedVolume(chunks, [&](int tx, int ty, int tz,
-                                  const CoverCells& source, int cx, int cy,
-                                  int cz) {
-        raw[coverTexelIndex(tx, ty, tz)] = source[coverCellIndex(cx, cy, cz)];
-    });
+    forBorderedVolume(chunks, rotated,
+                      [&](int tx, int ty, int tz, const CoverCells& source,
+                          int cx, int cy, int cz) {
+                          raw[coverTexelIndex(tx, ty, tz)] =
+                              source[coverCellIndex(cx, cy, cz)];
+                      });
     for (int tz = 0; tz < SizeZ; ++tz)
         for (int ty = 0; ty < SizeY; ++ty)
             for (int tx = 0; tx < SizeX; ++tx) {

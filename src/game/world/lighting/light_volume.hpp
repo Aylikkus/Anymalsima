@@ -3,8 +3,8 @@
 #include <array>
 #include <cstdint>
 
-#include "world/chunk/chunk.hpp"
 #include "core/assets_api.hpp"
+#include "world/chunk/chunk.hpp"
 
 // Material and liquid opacity on the 0-15 scale. Profile-aware crossings
 // use voxel_light with this opacity.
@@ -65,10 +65,11 @@ void encodeCover(const Chunk& chunk, CoverCells& out);
 // directly above it (soil under grass), so filtering across one-tile steps
 // does not fade the cover. Missing neighbors repeat the edge, as in build().
 void buildCover(const std::array<const CoverCells*, 27>& chunks,
-                CoverVolume& out);
+                CoverVolume& out, const std::array<bool, 27>& rotated = {});
 
 // Assembles the bordered volume of chunks[13]. A missing neighbor (nullptr)
 // repeats the center chunk's nearest edge cell, which neither invents sky
 // nor darkens the seam until that neighbor arrives. chunks[13] must be set.
-void build(const std::array<const Cells*, 27>& chunks, Volume& out);
+void build(const std::array<const Cells*, 27>& chunks, Volume& out,
+           const std::array<bool, 27>& rotated = {});
 }  // namespace LightVolume

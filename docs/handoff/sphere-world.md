@@ -1,7 +1,8 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **step 4 (spherical creation/overview preview) implemented;
-later steps proposed**. See Progress for the recorded Torus baseline.
+Status: **step 5 (chunk lookup, meshing, editing, raycast and near light)
+implemented; later steps proposed**. See Progress for the recorded Torus
+baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1196,3 +1197,87 @@ Deliberately deferred and explicit limitations:
 - Relief on the sphere remains preview-only radial vertex offset and
   normal/UV perturbation; no gameplay vertex warp or curved collision was
   added.
+
+### Step 5 — chunk lookup, meshing, editing, raycast and near light (2026-12-10)
+
+Done:
+
+- `ChunkManager::topology()` now exposes the live `SurfaceTopology`; it is
+  recomputed from `World` so headless fixtures that install dimensions after
+  manager construction keep the previous live behaviour. Tile/chunk/region
+  lookup, full-cell lookup and water-column lookup use its integer rule.
+  `canonicalTileZ`/`canonicalChunkZ` remain only on Torus liquid paths.
+- Streaming rings and the work queue use topology. `LocationManager` enumerates
+  signed region rings and loads each canonical region once; `CameraWorkQueue`
+  measures to the nearest signed chunk image and orders seam ties by squared
+  distance, signed x, signed z, turn, then age and canonical identity.
+  `withdrawOutside` uses the same nearest-image distance.
+- Mesh jobs remain keyed by canonical chunk identity/revision. Neighbour
+  capture canonicalizes signed face chunks through the topology, and the
+  worker's `NeighbourFn` returns the canonical cell seen through the image
+  turn. `ChunkMesher::Neighbour` rotates `TileShape` and, through a new
+  `SolidCellSnapshot` adapter, compound pieces, environmental geometry and
+  their openings for a Rotate180 image. `hasNoGeometry` reads the same
+  oriented face cells.
+- `tile_geometry::TilePiece::rotated180()` and
+  `CellGeometry::rotated180()` rotate a cell about its vertical centre.
+  Plane offsets use `d' = d - nx - nz`; piece translation flips sign.
+- `WorldEditor` canonicalizes every edit through the topology, rotates authored
+  shapes, struck faces and piece placements for a Rotate180 image, and remeshes
+  the oriented canonical face neighbour. Edited induced positions in
+  `BlockChange` stay canonical.
+- `castTileRay` runs in the caller's signed unwrapped chart. Each cell selects
+  its canonical owner with the integer rule, transforms ray origin/direction
+  into canonical cell coordinates for a Rotate180 image, intersects there and
+  transforms the hit normal back. The result keeps canonical tile, piece and
+  revision data plus the unwrapped hit position and normal. The placement
+  offset is the canonical delta to the unwrapped placement cell for a sphere
+  and the existing face step for Torus.
+- `SunLightPropagator` and `BlockLightPropagator` resolve chunk neighbours
+  through the topology. Their halo inputs carry a per-slot `SurfaceTurn`;
+  Rotate180 slots map local x/z to canonical `(15-x, 15-z)`, and block emitters
+  (including cone directions) are rotated into the target's unwrapped chart.
+  The light volume manager's independent 27-chunk halo uses the same rotation
+  through `LightVolume::build`/`buildCover`.
+- Added `SurfaceTopology::regionImages` and `nearestRegionImage` for region
+  streaming and unload distance.
+- Added `tests/unit/game/world/sphere_chunk_tests.cpp`, registered as
+  `game.world.sphere_chunk_*` and `game.world.sphere_topology_region_*` with
+  label `sphere`: canonical alias lookup on all four side-midpoint quadrants
+  and all four South sectors, rotated neighbour shape/geometry, a shared
+  side-midpoint face culled through the rotated canonical wall but not when
+  the wall is on the canonical far side, raycast and edit across the side
+  midpoint, sunlight attenuation across the seam, block light crossing the
+  same seam, nearest topology-image work-queue ordering, and region-image
+  enumeration/nearest distance.
+- Updated `src/game/AGENTS.md` for the `ChunkManager::topology()` authority,
+  oriented halos and the unwrapped DDA contract.
+
+Validation on 2026-12-10:
+
+- `ctest -R 'game.world.sphere_chunk_'` passed 7/7; the region-image case is in
+  the same `sphere` label set.
+- `ctest -R 'sphere|wrap|preview'` passed 184/184.
+- `ctest -L save` passed 67/67.
+- `ctest -L gameplay` passed 918/918 in the configured Release build.
+- `cmake --build build --target world_logic_tests app --parallel 8`
+  succeeds. No device or visual checks were performed in this headless
+  environment.
+
+Deliberately deferred and explicit limitations:
+
+- Sphere rendering, physics and streaming images remain steps 6–7. The chunk
+  manager still stores one canonical handle per chunk; signed image residency
+  belongs to drawing/collision, so this step verifies oriented lookup, meshing
+  inputs and canonical light data rather than a visible sphere world.
+- Hydrologically generated sphere rivers are not carved (step 3 deferral), and
+  the runtime weather/hydrology state remains step 9. Chunk-job water columns
+  are canonicalized, but snow/ice `SnowCover` slabs stay keyed by canonical
+  chunk and are rotated only when presented through an image; full multi-image
+  snow/ice selection and deposition are step 9.
+- Tree/flora anchors, structure overrides and placed items remain canonical or
+  Torus-shaped until step 8. Their image coverage is not yet part of mesh or
+  light halos.
+- `ChunkManager` ceiling/structure/tree region queries still use canonical
+  region storage; they do not yet enumerate duplicate side-midpoint images for
+  global searches.
