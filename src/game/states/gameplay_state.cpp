@@ -27,6 +27,7 @@
 #include "world/placeables/world_items.hpp"
 #include "world/save/falling_codec.hpp"
 #include "world/sky/day_night.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/weather/polar_snow.hpp"
 #include "world/weather/world_weather.hpp"
 
@@ -779,6 +780,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
 
     camera.terrainSky = true;
     if (slot.meta.camera) {
+        // Saved poses are canonical, so they can start in this frame directly.
         const auto& saved = *slot.meta.camera;
         camera.position = saved.position;
         camera.yaw = saved.yaw;
@@ -2344,9 +2346,21 @@ void GameplayState::saveStructures(bool force) {
 
 void GameplayState::writeMeta() {
     slot.meta.lastPlayed = WorldMeta::now();
-    const Vec3d savedEye = probe ? probe->feetD() : camera.position;
+    Vec3d savedEye = probe ? probe->feetD() : camera.position;
+    float savedYaw = camera.yaw;
+    if (world && world->isSphere()) {
+        // Runtime poses are unwrapped. Save the position and chart-relative
+        // yaw through the same image turn so a later load starts in the
+        // canonical frame without a snap.
+        const SurfaceTopology topology = world->topology();
+        const CanonicalSurfacePoint canonical =
+            topology.canonicalPoint(savedEye.x, savedEye.z);
+        savedEye.x = canonical.x;
+        savedEye.z = canonical.z;
+        savedYaw = float(topology.yawToCanonical(camera.yaw, canonical.turn));
+    }
     slot.meta.camera =
-        WorldMeta::CameraState{savedEye, camera.yaw, camera.pitch,
+        WorldMeta::CameraState{savedEye, savedYaw, camera.pitch,
                                probe ? orbitDistance : camera.distance};
     slot.meta.worldDays = clock.days();
     snowSettlement->checkpointWeather(slot.meta.worldDays);

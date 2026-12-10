@@ -2,6 +2,8 @@
 
 #include <cstdint>
 
+#include "world/enums.hpp"
+
 // Shared CPU-only normalized square-domain octahedral projection. The sphere
 // preview, generation fields and gameplay topology all call this one
 // implementation; never duplicate the formulas at a call site.
@@ -22,7 +24,7 @@ namespace sphere_octahedral {
 
 // Projection convention recorded in world save data. A changed projection is
 // a different version, never a silent reinterpretation of old worlds.
-inline constexpr int ProjectionVersion = 1;
+inline constexpr int ProjectionVersion = SphereOctahedralProjectionVersion;
 
 // Normalized atlas coordinate in [-1,1]^2.
 struct AtlasUv {

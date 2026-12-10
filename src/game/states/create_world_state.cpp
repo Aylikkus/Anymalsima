@@ -200,7 +200,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             int(std::lround(heightSlider->getValue())), dimensionsWidthActive);
         settings.width = width;
         settings.height = height;
-        setDimensionValues(width, height);
+        settings.shape = worldShape;
+        // A sphere atlas is square; this also records its projection version.
+        settings.applyShape();
+        setDimensionValues(settings.width, settings.height);
         runTrace = std::make_shared<anym::measure::Trace>(
             fmt::format("create world {}x{} seed {}", settings.width,
                         settings.height, seed));
@@ -500,9 +503,13 @@ void CreateWorldState::onDimensionEdited(bool widthActive) {
     // Both sliders stay on the same global 128-2048 track so their thumbs
     // never rescale while the other axis moves. The pair rule only changes the
     // companion's value, which lands exactly on that track.
-    const auto [width, height] = WorldGenSettings::resolveRegions(
+    auto [width, height] = WorldGenSettings::resolveRegions(
         int(std::lround(widthSlider->getValue())),
         int(std::lround(heightSlider->getValue())), widthActive);
+    // A sphere atlas has one square size, so the height follows the width.
+    // This stays a single paired-settings model; the shape selector arrives
+    // with the enablement step.
+    if (worldShape == WorldShape::SphereOctahedral) height = width;
     setDimensionValues(width, height);
 }
 

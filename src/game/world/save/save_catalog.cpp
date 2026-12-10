@@ -111,6 +111,14 @@ SaveSlot create(const World& world, Vec2u startRegion,
     slot.meta.seed = world.genSettings.seed;
     slot.meta.width = world.width;
     slot.meta.height = world.height;
+    // The world settings are the shape authority for a new save.
+    slot.meta.shape = world.genSettings.shape;
+    slot.meta.projectionVersion = world.genSettings.projectionVersion;
+    if (!validWorldDimensions(slot.meta.shape, slot.meta.width,
+                              slot.meta.height) ||
+        slot.meta.projectionVersion !=
+            defaultProjectionVersion(slot.meta.shape))
+        throw std::runtime_error("invalid world shape or dimensions");
     slot.meta.createdAt = WorldMeta::now();
     slot.meta.lastPlayed = slot.meta.createdAt;
     slot.meta.startRegion = startRegion;
@@ -173,6 +181,16 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         if (slot.meta.generatorVersion >= WorldMeta::RiverVersion)
             profiles = readRiverProfiles(slot, bytes);
     }
+    // world.json is the shape authority. Install the topology before any
+    // hydrology or terrain query reads the map; GENS v1 carries no shape, so
+    // an absent field must never silently revert a sphere world to Torus.
+    world->shape = slot.meta.shape;
+    world->projectionVersion = slot.meta.projectionVersion;
+    world->genSettings.shape = slot.meta.shape;
+    world->genSettings.projectionVersion = slot.meta.projectionVersion;
+    if (!validWorldDimensions(world->shape, world->width, world->height) ||
+        world->projectionVersion != defaultProjectionVersion(world->shape))
+        throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
     if (slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
         world->hydrology = GeneratedHydrology::build(

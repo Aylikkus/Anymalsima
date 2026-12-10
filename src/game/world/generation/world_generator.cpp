@@ -4,6 +4,7 @@
 #include <deque>
 #include <iostream>
 #include <span>
+#include <stdexcept>
 #include <tuple>
 
 #include "core/geometry.hpp"
@@ -268,10 +269,23 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     world.hydrology.reset();
     // The topology and generator version must be known before any pass runs:
     // terrain sampling, hydrology and feature selection all read wrap().
-    world.width = settings.width;
-    world.height = settings.height;
-    world.genSettings = settings;
+    // Shape invariants are applied once here; a sphere atlas is square and
+    // records its projection convention independently of the generator.
+    WorldGenSettings resolved = settings;
+    resolved.applyShape();
+    if (!validWorldDimensions(resolved.shape, resolved.width, resolved.height))
+        throw std::runtime_error("invalid world dimensions for its shape");
+    world.width = resolved.width;
+    world.height = resolved.height;
+    world.genSettings = resolved;
+    world.setShape(resolved.shape);
     world.generatorVersion = WorldMeta::GeneratorVersion;
+    // Sphere generation belongs to the topology-aware generation step. Until
+    // then the mode stays hidden behind fixtures rather than producing a
+    // half-supported Torus-shaped map.
+    if (world.isSphere())
+        throw std::runtime_error(
+            "SphereOctahedral world generation is not implemented yet");
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
     anym::measure::noteScalar("generation workers",

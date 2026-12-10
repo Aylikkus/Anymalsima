@@ -153,6 +153,7 @@ add_executable(world_logic_tests
     unit/game/world/world_wrap_tests.cpp
     unit/game/world/sphere_projection_tests.cpp
     unit/game/world/sphere_topology_tests.cpp
+    unit/game/world/sphere_world_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
@@ -1050,6 +1051,14 @@ foreach(case sphere_projection_cardinal_points
              sphere_topology_nearest_images
              sphere_topology_torus_delegation
              sphere_topology_north_south_routes
+             sphere_world_meta_shape_roundtrip
+             sphere_world_meta_rejects_invalid_shape
+             sphere_world_meta_rejects_invalid_camera
+             sphere_world_format_four_torus_compatibility
+             sphere_world_topology_selection
+             sphere_world_settings_shape_dimensions
+             sphere_world_generation_stays_hidden
+             sphere_world_save_catalog_shape_authority
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

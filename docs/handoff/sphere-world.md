@@ -1,7 +1,7 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **step 1 (projection/topology kernel) implemented; later steps
-proposed**. See Progress for the recorded Torus baseline.
+Status: **step 2 (versioned world shape and creation model) implemented;
+later steps proposed**. See Progress for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -975,8 +975,74 @@ Done:
 - `cmake --build build --target app --parallel 8` succeeds. No device or
   visual checks were performed in this headless environment.
 
-Not done: `World::topology()` and `ChunkManager` authority, saved
-shape/projection metadata, generation/climate, preview, rendering, physics,
-items, hydrology and the creation selector remain steps 2–10. `sphericalDistance`
-is a central angle in radians and chart distance is the straight unwrapped
-difference; no geodesic navigation API is exposed yet.
+Not done at this step: `ChunkManager` authority, sphere
+generation/climate, preview, rendering, physics, items, hydrology and the
+creation selector remained steps 3–10. `sphericalDistance` is a central angle
+in radians and chart distance is the straight unwrapped difference; no
+geodesic navigation API is exposed yet.
+
+### Step 2 — versioned world shape and creation model (2026-12-10)
+
+Done:
+
+- `WorldShape`, `TorusProjectionVersion`, `SphereOctahedralProjectionVersion`,
+  `defaultProjectionVersion` and `validWorldDimensions` live together in
+  `world/enums.hpp`. `sphere_octahedral::ProjectionVersion` now derives from
+  the shared sphere constant instead of duplicating it.
+- `WorldGenSettings` carries `shape` and `projectionVersion` alongside the
+  existing seed/dimension model. `applyShape()` records the shape's projection
+  version and forces a square atlas for a sphere; `setShape()` keeps the pair
+  in step. The creation screen stores one `WorldShape` setting (Torus until the
+  enablement step) and applies it to the settings it hands to `WorldGenTask`.
+- `World` carries `shape` and `projectionVersion`, restores its settings pair
+  with `setShape`, exposes `topology()` through `SurfaceTopology::fromWorld`,
+  and makes `wrap()` close both axes for a sphere while preserving the legacy
+  bounded-Z torus rule.
+- `WorldGenerator::generate` installs the resolved shape before its first pass,
+  and `WorldGenTask` resolves shape-owned dimensions before capturing worker
+  settings so preview stages describe the same square atlas. A sphere input is
+  rejected with a clear message until topology-aware generation (step 3); no
+  half-supported sphere map can be produced or selected.
+- `WorldMeta` format is now 5. `supportsWorldLoad()` accepts formats 4 and 5
+  and rejects 3 and future formats. `shape` (missing = Torus) and
+  `projectionVersion` (missing = 0) round-trip; format 4 descends to Torus
+  only; a sphere requires projection 1 and positive square dimensions; unknown
+  shapes, wrong projections, non-square sphere dimensions and malformed camera
+  values (wrong types, non-finite numbers, negative distance) are rejected.
+- `save_catalog::create` copies the shape/projection from the world settings
+  and validates them. `readWorldMap` installs shape/projection from `world.json`
+  before `GeneratedHydrology::build` or any terrain query, so an absent `GENS`
+  v1 shape cannot revert a sphere save to Torus. `GENS` remains v1 and
+  `world.json` stays the sole shape authority.
+- `GameplayState::writeMeta` saves a sphere camera position and chart-relative
+  yaw through the canonical topology image together; torus saves keep the
+  existing values. Load restores the canonical frame directly.
+- Added `tests/unit/game/world/sphere_world_tests.cpp` with eight cases:
+  metadata defaults and format-5 sphere round-trip, invalid shape/projection/
+  dimension rejection, invalid camera rejection, format-4 Torus metadata and
+  load compatibility plus format-3 retirement, world topology selection
+  (`World::topology()` and `wrap()`), the shared settings square/version model,
+  hidden sphere generation, and save-catalogue shape authority installed
+  before map queries. Registered under `game.world.sphere_world_*` with label
+  `sphere`.
+- Updated `src/game/AGENTS.md` for the format-5 shape authority and the
+  `World::topology()`/shape settings contract.
+
+Validation on 2026-12-10:
+
+- `game.world.sphere_world_*` passed 8/8.
+- Focused `game.world.(sphere_|wrap_|torus_baseline|dimension_|world_map_roundtrip|save_)`
+  passed 49/49; the recorded Torus region/chunk hashes are unchanged at
+  generator 56.
+- `ctest -L save` passed 67/67.
+- `ctest -R 'sphere|wrap|preview'` passed 162/162.
+- `ctest -L gameplay` passed 896/896 in the configured Release build.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed. No device or visual
+  checks were performed in this headless environment.
+
+Not done: `ChunkManager` topology authority, sphere generation/climate,
+preview, rendering, physics, items, hydrology and the creation selector remain
+steps 3–10. Saves created at step 2 record format 5 and the Torus shape unless
+a test fixture sets another shape. The sphere generator guard is intentional
+and will be replaced by step 3.

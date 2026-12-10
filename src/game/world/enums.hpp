@@ -61,6 +61,25 @@ enum class WorldShape : uint8_t {
     SphereOctahedral,
 };
 
+// Projection convention recorded beside a world's shape. A later projection
+// change is a new version, never a silent reinterpretation of old worlds.
+inline constexpr int TorusProjectionVersion = 0;
+inline constexpr int SphereOctahedralProjectionVersion = 1;
+
+inline constexpr int defaultProjectionVersion(WorldShape shape) {
+    return shape == WorldShape::SphereOctahedral
+               ? SphereOctahedralProjectionVersion
+               : TorusProjectionVersion;
+}
+
+// A sphere atlas is square and positive; a torus keeps two independent region
+// axes and the legacy map-less (zero) fixture behavior.
+inline constexpr bool validWorldDimensions(WorldShape shape, int width,
+                                           int height) {
+    if (shape != WorldShape::SphereOctahedral) return true;
+    return width > 0 && height == width;
+}
+
 // Per-region classifications stay one byte wide: a 2048 x 2048 world holds
 // 4,194,304 regions, so every byte in the dense array costs 4 MiB.
 enum class BiomeType : uint8_t {

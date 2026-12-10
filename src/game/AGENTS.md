@@ -63,10 +63,19 @@ nearest-image tie ordering, chart versus spherical distance and yaw/quarter-turn
 frame conversion. Sphere canonicalization always uses the joint block parity
 `(blockX + blockZ)`; never wrap X and Z independently, and never collapse a
 closed upper-bound alias `N` to zero. Cell ownership uses the integer rule of
-the original unwrapped cell, not `floor(canonicalPoint)`. Step 1 introduces
-the kernel and tests only: no world, generation, render, physics or save path
-selects sphere mode yet, and `World::topology()`/`ChunkManager` migration is
-later work.
+the original unwrapped cell, not `floor(canonicalPoint)`.
+
+`World::shape`, `World::projectionVersion` and `World::topology()` are the
+runtime authority. Torus delegates to `WorldWrap`, including legacy bounded Z;
+`wrap()` remains a compatibility shim. `WorldGenSettings` carries the same
+shape/projection pair and `applyShape()` forces a square atlas and the shape's
+projection version. `world.json` is the sole shape authority: format 5 records
+`shape` and `projectionVersion`, format 4 is Torus-only, and
+`save_catalog::readWorldMap` installs both into `World` before any hydrology or
+terrain query. `WorldGenerator` also stores the shape before its first pass.
+Sphere generation, render, physics and the creation selector remain later
+steps, so the generator rejects a sphere input instead of producing a
+Torus-shaped map; the mode stays hidden behind tests.
 
 ### X and Z wrapping
 
@@ -333,11 +342,17 @@ Trees follow `docs/handoff/trees.md` (its Progress section lists what exists); m
 
 Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/save_catalog.hpp`):
 
-- `world.json`: `WorldMeta` (format/generator versions, master seed, timestamps, camera).
-  Format 4 is the liquid revision boundary. Load World lists earlier slots
-  as requiring a new world. The catalogue checks the format before opening
-  the world map or liquid ledger, and gameplay checks it before attaching the
-  ledger or creating a region store.
+- `world.json`: `WorldMeta` (format/generator versions, master seed,
+  dimensions, world shape/projection, timestamps, camera). Format 4 is the
+  liquid revision boundary and is Torus-only. Format 5 adds the horizontal
+  shape and exact projection; a sphere save requires square region dimensions
+  and projection 1, while a torus requires projection 0. Load World accepts
+  formats 4 and 5, lists earlier and future slots as requiring a new or newer
+  game, and rejects a hand-edited non-Torus shape in a format-4 save. The
+  catalogue checks the format before opening the world map or liquid ledger,
+  and gameplay checks it before attaching the ledger or creating a region
+  store. Camera positions and chart-relative yaw are saved in the canonical
+  frame.
 - `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. Preview meshes are not stored.
 - `items.dat`: `items_codec` sections `ITEM` v1, `PLAC` v2 and `DROP` v1. `ITEM` stores the next item/inventory/action ID counters, unique item records (definition key, count, optional durability/quality/charges, owner, physical holder, location and action claim), inventory records with ordered stack IDs and weight capacity, one cargo slot per holder and anatomy equipment slots. `PLAC` stores the next placed ID and revision counter, canonical snapped/free placed records (including half-tile offsets for centered placement), construction site progress, support references, and composite group links; every composite part is its own record. `DROP` stores next drop/operation IDs and revision, free loose-drop poses, Falling/Settled state, motion and the support operation/source. Missing files are empty; malformed data throws. It never stores ECS/Jolt/bgfx/Luau handles. `save_catalog::readItems`/`writeItems` own the file; the overloads with placed records and loose drops write `ITEM`, `PLAC` and `DROP` atomically.
 - `actions.dat`: `actions_codec` section `ACTN` v1, the shared action service's next ID/revision and persistent action records (actor, stable action/tool/target/station/recipe keys, total and completed work, work rate, next deadline, tool tier, skill, resolved input claims and outputs). Missing files are empty; malformed data throws. Item reservations referenced by these records remain in `items.dat`; a restored active action with missing reservations becomes interrupted. No ECS/Jolt/bgfx/Luau handles.

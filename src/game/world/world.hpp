@@ -20,6 +20,7 @@
 
 class GeneratedHydrology;
 class Reservoirs;
+class SurfaceTopology;
 
 struct RiverPolyline {
     std::vector<std::pair<Vec2, float>> path;
@@ -41,6 +42,28 @@ struct WorldGenSettings {
     static constexpr int DefaultHeight = 512;
     int width = DefaultWidth;
     int height = DefaultHeight;
+
+    // Horizontal topology and the exact projection convention recorded with
+    // it. Torus stays the default; SphereOctahedral is the square atlas.
+    WorldShape shape = WorldShape::Torus;
+    int projectionVersion = TorusProjectionVersion;
+
+    bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
+
+    // Applies shape-owned invariants before generation or save:
+    // - the projection version is the default for the chosen shape;
+    // - a sphere atlas is square, so height follows width.
+    // Torus dimensions stay independent.
+    void applyShape() {
+        projectionVersion = defaultProjectionVersion(shape);
+        if (isSphere()) height = width;
+    }
+
+    // Selects a shape and immediately keeps the companion fields in step.
+    void setShape(WorldShape newShape) {
+        shape = newShape;
+        applyShape();
+    }
 
     // Snaps a region count to the supported slider lattice.
     static int snapRegions(int value) {
@@ -127,9 +150,30 @@ class World {
     // Saved generator that produced this map. Zero is an unversioned
     // fixture and keeps the legacy cube-only surface rule.
     int generatorVersion = 0;
+    // Horizontal topology. Installed from the world settings before any
+    // generation pass and restored from world.json before map queries. The
+    // generator version never substitutes for this shape.
+    WorldShape shape = WorldShape::Torus;
+    int projectionVersion = TorusProjectionVersion;
     std::shared_ptr<const GeneratedHydrology> hydrology;
     std::shared_ptr<Reservoirs> reservoirs;
     void update();
+    bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
+    // Selects a shape and keeps the settings metadata in step.
+    void setShape(WorldShape newShape) {
+        shape = newShape;
+        projectionVersion = defaultProjectionVersion(newShape);
+        genSettings.shape = shape;
+        genSettings.projectionVersion = projectionVersion;
+        if (isSphere()) {
+            height = width;
+            genSettings.width = width;
+            genSettings.height = height;
+        }
+    }
+    // The shape-aware seam kernel. Torus delegates to the existing WorldWrap
+    // behavior, including legacy bounded Z.
+    SurfaceTopology topology() const;
     // Sparse entity access. The mutable overload creates an entry only when
     // the caller actually stores an entity.
     const std::vector<WorldEntity>* entitiesFor(size_t region) const {
@@ -143,7 +187,10 @@ class World {
     // Z-wrap generator keep their bounded Z. Map-less fixtures disable both.
     WorldWrap wrap() const {
         if (width <= 0 || height <= 0) return WorldWrap{};
-        const bool wrapZ = generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
+        // A sphere always closes both axes; legacy torus saves keep their
+        // bounded Z until the Z-wrap generator version.
+        const bool wrapZ =
+            isSphere() || generatorVersion >= WorldWrap::ZWrapGeneratorVersion;
         return WorldWrap::fromRegions(width, wrapZ ? height : 0);
     }
     // Local density-flag strengths at a canonical column.

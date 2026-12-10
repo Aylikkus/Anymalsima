@@ -58,9 +58,13 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
 
     worker =
         std::thread([this, settings, assets, run, stageCellsX, stageCellsY]() {
+            // Resolve shape-owned dimensions before generation so preview
+            // stages describe the atlas the generator will build.
+            WorldGenSettings resolved = settings;
+            resolved.applyShape();
             anym::measure::ScopedPhase totalPhase(
                 "World generation/worker total",
-                size_t(settings.width) * size_t(settings.height));
+                size_t(resolved.width) * size_t(resolved.height));
             ANYM_PROFILE_THREAD_NAME("World generation");
             ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
             bool runFailed = false;
@@ -86,7 +90,7 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
                         };
                 }
                 auto localResult = gen.generate(
-                    settings, assets,
+                    resolved, assets,
                     [this]() { return cancel.load(std::memory_order_relaxed); },
                     std::move(sink));
 

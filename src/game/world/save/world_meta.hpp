@@ -6,15 +6,24 @@
 
 #include "core/geometry.hpp"
 #include "serialization/serializable_api.hpp"
+#include "world/enums.hpp"
 #include "world/world_wrap.hpp"
 
 // Contents of a world's world.json: identity, timestamps, and the player's
 // view. Unknown keys are preserved so newer saves round-trip through older
 // builds.
 struct WorldMeta : ISerializable {
-    // Format 4 establishes the liquid revision's new-world boundary.
-    static constexpr int FormatVersion = 4;
-    bool supportsWorldLoad() const { return formatVersion == FormatVersion; }
+    // Format 4 establishes the liquid revision's new-world boundary. Format 5
+    // records the horizontal shape and projection; it is the first format a
+    // sphere world can use, so older builds that accept only format 4 cannot
+    // reinterpret a sphere as a torus. Lower formats stay visible in the load
+    // list but require a new world because they predate the liquid revision.
+    static constexpr int MinSupportedFormatVersion = 4;
+    static constexpr int FormatVersion = 5;
+    bool supportsWorldLoad() const {
+        return formatVersion >= MinSupportedFormatVersion &&
+               formatVersion <= FormatVersion;
+    }
     // Bump when chunk generation output changes. 6: ground cover on the
     // surface topsoil tile. 7: plants (FLOR). 8: trees (living wood).
     // 9: surface ceiling blended across region borders (no beach steps).
@@ -171,7 +180,11 @@ struct WorldMeta : ISerializable {
     static constexpr int DrainageNetworkVersion = 54;
     // 55 gives resolved channels more space and widens trunks with runoff.
     static constexpr int WideRiverVersion = 55;
-    static constexpr int GeneratorVersion = WideRiverVersion;
+    // 56 branches generation on the saved world shape. The torus path keeps
+    // the generator-55 output because every sphere-only branch is selected by
+    // shape, not by this number.
+    static constexpr int SphereOctahedralVersion = 56;
+    static constexpr int GeneratorVersion = SphereOctahedralVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.
@@ -197,6 +210,11 @@ struct WorldMeta : ISerializable {
     uint64_t seed = 0;
     int width = 0;
     int height = 0;
+    // Horizontal topology. Missing in format-4 saves, which are Torus.
+    WorldShape shape = WorldShape::Torus;
+    // The exact projection convention, not a generator version. Someday an
+    // equal-area or otherwise changed projection is a new value here.
+    int projectionVersion = TorusProjectionVersion;
     std::string createdAt;   // local time, ISO 8601 "YYYY-MM-DDTHH:MM:SS"
     std::string lastPlayed;  // same format
     Vec2u startRegion{0, 0};

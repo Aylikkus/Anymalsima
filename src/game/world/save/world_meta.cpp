@@ -7,11 +7,47 @@
 #include <stdexcept>
 
 namespace {
-const char* const KnownKeys[] = {
-    "formatVersion", "generatorVersion", "seed",       "width",
-    "height",        "createdAt",        "lastPlayed", "startRegion",
-    "startTile",     "camera",           "worldDays"};
+const char* const KnownKeys[] = {"formatVersion",
+                                 "generatorVersion",
+                                 "seed",
+                                 "width",
+                                 "height",
+                                 "shape",
+                                 "projectionVersion",
+                                 "createdAt",
+                                 "lastPlayed",
+                                 "startRegion",
+                                 "startTile",
+                                 "camera",
+                                 "worldDays"};
+
+const char* shapeName(WorldShape shape) {
+    return shape == WorldShape::SphereOctahedral ? "sphere_octahedral"
+                                                 : "torus";
 }
+
+WorldShape readShape(const Json& value) {
+    if (!value.is_string()) throw std::runtime_error("invalid world shape");
+    const std::string name = value.get<std::string>();
+    if (name == "torus") return WorldShape::Torus;
+    if (name == "sphere_octahedral") return WorldShape::SphereOctahedral;
+    throw std::runtime_error("unknown world shape");
+}
+
+int readProjectionVersion(const Json& value) {
+    if (!value.is_number_integer() && !value.is_number_unsigned())
+        throw std::runtime_error("invalid world projection version");
+    const long long version = value.get<long long>();
+    if (version < 0 || version > std::numeric_limits<int>::max())
+        throw std::runtime_error("invalid world projection version");
+    return int(version);
+}
+
+double readFinite(double value) {
+    if (!std::isfinite(value)) throw std::runtime_error("invalid camera");
+    return value;
+}
+}  // namespace
 
 Json WorldMeta::serialize() const {
     Json j = extra.is_object() ? extra : Json::object();
@@ -21,6 +57,8 @@ Json WorldMeta::serialize() const {
     j["seed"] = std::to_string(seed);
     j["width"] = width;
     j["height"] = height;
+    j["shape"] = shapeName(shape);
+    j["projectionVersion"] = projectionVersion;
     j["createdAt"] = createdAt;
     j["lastPlayed"] = lastPlayed;
     j["startRegion"] = {startRegion.x, startRegion.y};
@@ -51,6 +89,22 @@ void WorldMeta::deserialize(const Json& j) {
     seed = std::stoull(j.at("seed").get<std::string>());
     width = j.at("width").get<int>();
     height = j.at("height").get<int>();
+
+    // Shape and projection are part of the save's identity, not its generator
+    // revision. Missing means the original Torus world. A non-Torus declaration
+    // is only valid from format 5 onward, which older builds reject outright.
+    shape = WorldShape::Torus;
+    if (const auto it = j.find("shape"); it != j.end()) shape = readShape(*it);
+    projectionVersion = TorusProjectionVersion;
+    if (const auto it = j.find("projectionVersion"); it != j.end())
+        projectionVersion = readProjectionVersion(*it);
+    if (formatVersion < FormatVersion && shape != WorldShape::Torus)
+        throw std::runtime_error("world shape requires a newer format");
+    if (!validWorldDimensions(shape, width, height))
+        throw std::runtime_error("invalid world dimensions for its shape");
+    if (projectionVersion != defaultProjectionVersion(shape))
+        throw std::runtime_error("unsupported world projection version");
+
     createdAt = j.value("createdAt", std::string{});
     lastPlayed = j.value("lastPlayed", createdAt);
     if (auto it = j.find("startRegion"); it != j.end() && it->size() == 2)
@@ -78,14 +132,32 @@ void WorldMeta::deserialize(const Json& j) {
         if (!std::isfinite(worldDays) || worldDays < 0) worldDays = 0;
     }
     camera.reset();
-    if (auto it = j.find("camera"); it != j.end() && it->is_object()) {
+    if (auto it = j.find("camera"); it != j.end()) {
+        if (!it->is_object()) throw std::runtime_error("invalid saved camera");
+        const Json& saved = *it;
+        const auto position = saved.find("position");
+        if (position == saved.end() || !position->is_array() ||
+            position->size() != 3 || !position->at(0).is_number() ||
+            !position->at(1).is_number() || !position->at(2).is_number())
+            throw std::runtime_error("invalid saved camera");
+        const auto floatValue = [&saved](const char* key, float fallback) {
+            const auto value = saved.find(key);
+            if (value == saved.end()) return fallback;
+            if (!value->is_number())
+                throw std::runtime_error("invalid saved camera");
+            const double number = readFinite(value->get<double>());
+            if (std::abs(number) > std::numeric_limits<float>::max())
+                throw std::runtime_error("invalid saved camera");
+            return float(number);
+        };
         CameraState c;
-        const auto& p = it->at("position");
-        c.position = {p.at(0).get<double>(), p.at(1).get<double>(),
-                      p.at(2).get<double>()};
-        c.yaw = it->value("yaw", c.yaw);
-        c.pitch = it->value("pitch", c.pitch);
-        c.distance = it->value("distance", c.distance);
+        c.position = {readFinite(position->at(0).get<double>()),
+                      readFinite(position->at(1).get<double>()),
+                      readFinite(position->at(2).get<double>())};
+        c.yaw = floatValue("yaw", c.yaw);
+        c.pitch = floatValue("pitch", c.pitch);
+        c.distance = floatValue("distance", c.distance);
+        if (c.distance < 0) throw std::runtime_error("invalid saved camera");
         camera = c;
     }
     extra = j;

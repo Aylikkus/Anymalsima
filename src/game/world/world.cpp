@@ -1,5 +1,12 @@
 #include "world/world.hpp"
 
+#include "world/topology/surface_topology.hpp"
+
+SurfaceTopology World::topology() const {
+    return SurfaceTopology::fromWorld(shape, projectionVersion, width, height,
+                                      generatorVersion);
+}
+
 World::MemoryUsage World::memoryUsage() const {
     MemoryUsage usage;
     usage.regions = uint64_t(regions.capacity()) * sizeof(Region);

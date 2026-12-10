@@ -63,6 +63,10 @@ class CreateWorldState : public IGameState {
     // re-enter the snapping handler.
     bool syncingDimensions = false;
     bool dimensionsWidthActive = true;
+    // One settings model for both shapes. The selector that changes this
+    // value arrives with the sphere enablement step; sphere stays hidden
+    // until then.
+    WorldShape worldShape = WorldShape::Torus;
     std::chrono::steady_clock::time_point chooseStart{};
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
