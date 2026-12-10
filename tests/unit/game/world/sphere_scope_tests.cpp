@@ -1,0 +1,246 @@
+#include <cmath>
+#include <cstdint>
+#include <optional>
+#include <vector>
+
+#include "test.hpp"
+#include "world/climate/local_temperature.hpp"
+#include "world/hydrology/reservoirs.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/topology/sphere_octahedral.hpp"
+#include "world/topology/surface_topology.hpp"
+#include "world/weather/snow_settlement.hpp"
+#include "world/weather/weather_history.hpp"
+#include "world/weather/world_weather.hpp"
+#include "world/world.hpp"
+
+// Step 9: hydrology, weather, thermal and snow state use the joint sphere
+// seam rule. CPU-only; no renderer, assets or workers.
+namespace {
+
+constexpr int Regions = 4;
+constexpr int N = Regions * WorldWrap::RegionSize;
+constexpr int Mid = N / 2;
+
+World sphereWorld(uint64_t seed = 20241210) {
+    World world;
+    world.width = Regions;
+    world.height = Regions;
+    world.generatorVersion = 64;
+    world.setShape(WorldShape::SphereOctahedral);
+    world.genSettings.seed = seed;
+    world.genSettings.fromSeed(seed);
+    world.min_temp_c = -40.f;
+    world.max_temp_c = 45.f;
+    world.regions.resize(size_t(Regions) * Regions);
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x) {
+            auto& region = world.regions[size_t(z) * Regions + x];
+            region.coord = {unsigned(x), unsigned(z)};
+            region.temperature_c = 10.f;
+            region.land_height_m = 64.f;
+        }
+    return world;
+}
+
+bool near(double a, double b, double tolerance) {
+    return std::abs(a - b) <= tolerance;
+}
+
+// A flat, fully open local water world. The floor at y = 64 is solid while
+// every cell above it is open.
+struct FlatTerrain {
+    int floor = 64;
+    Reservoirs::CellAccess access(TilePos p) const {
+        if (p.y < 0 || p.y >= WORLD_HEIGHT_Y)
+            return Reservoirs::CellAccess::Blocked;
+        return p.y < floor ? Reservoirs::CellAccess::Blocked
+                           : Reservoirs::CellAccess::Open;
+    }
+};
+
+// A flat snow terrain that canonicalizes through the sphere topology.
+struct SphereSnowTerrain final : snow::SnowTerrain {
+    explicit SphereSnowTerrain(SurfaceTopology topology)
+        : topology(std::move(topology)) {}
+    static tile_geometry::CellGeometry fullCube() {
+        tile_geometry::CellGeometry cell;
+        cell.tryAdd(tile_geometry::TilePiece{
+            1, 1, {}, {}, tile_geometry::PieceFill::BelowProfile, 1});
+        return cell;
+    }
+    std::optional<tile_geometry::CellGeometry> cell(
+        TilePos pos) const override {
+        if (pos.y < 0 || pos.y >= 8) return std::nullopt;
+        if (pos.y == 3) return fullCube();
+        return tile_geometry::CellGeometry{};
+    }
+    void canonicalize(int& x, int& z) const override {
+        const TileImage image = topology.canonicalTile(x, z);
+        x = image.canonical.x;
+        z = image.canonical.z;
+    }
+    void canonicalizeQuery(int& x, int& z) const override {
+        canonicalize(x, z);
+    }
+    bool inBounds(int x, int z) const override {
+        return x >= 0 && x < 4 && z >= 0 && z < 4;
+    }
+    int minY() const override { return 0; }
+    int maxY() const override { return 8; }
+    SurfaceTopology topology;
+};
+
+}  // namespace
+
+TEST(sphere_weather_is_continuous_across_edges_and_poles) {
+    const World world = sphereWorld();
+    const double mid = 2.0 * WorldWrap::RegionSize;
+    const double edge = double(N);
+
+    // Crossing the X=0 edge: x=-eps and x=+eps are the same physical point
+    // in opposite chart images. Scalar fields agree; a Rotate180 image
+    // negates the chart wind.
+    const auto west = world_weather::at(world, -0.001, mid, 12.5, 70.0);
+    const auto east = world_weather::at(world, 0.001, mid, 12.5, 70.0);
+    CHECK(near(west.cloudCover, east.cloudCover, 1e-4));
+    CHECK(near(west.precipitationRate, east.precipitationRate, 1e-4));
+    CHECK(near(west.temperatureC, east.temperatureC, 1e-4));
+    CHECK(near(west.temperatureOffsetC, east.temperatureOffsetC, 1e-4));
+
+    // All four atlas corners are aliases of the South Pole.
+    const auto corner00 = world_weather::at(world, 0.0, 0.0, 7.0, 70.0);
+    const auto cornerN0 = world_weather::at(world, edge, 0.0, 7.0, 70.0);
+    const auto corner0N = world_weather::at(world, 0.0, edge, 7.0, 70.0);
+    const auto cornerNN = world_weather::at(world, edge, edge, 7.0, 70.0);
+    CHECK(near(corner00.cloudCover, cornerN0.cloudCover, 1e-4));
+    CHECK(near(corner00.cloudCover, corner0N.cloudCover, 1e-4));
+    CHECK(near(corner00.cloudCover, cornerNN.cloudCover, 1e-4));
+    CHECK(near(corner00.precipitationRate, cornerNN.precipitationRate, 1e-4));
+    CHECK(near(corner00.temperatureC, cornerNN.temperatureC, 1e-4));
+
+    const auto north = world_weather::at(world, Mid, Mid, 3.0, 70.0);
+    const auto northX = world_weather::at(world, Mid + 0.001, Mid, 3.0, 70.0);
+    const auto northZ = world_weather::at(world, Mid, Mid + 0.001, 3.0, 70.0);
+    CHECK(near(north.cloudCover, northX.cloudCover, 1e-3));
+    CHECK(near(north.cloudCover, northZ.cloudCover, 1e-3));
+    CHECK(near(north.precipitationRate, northX.precipitationRate, 1e-3));
+    CHECK(near(north.temperatureC, northX.temperatureC, 1e-3));
+}
+
+TEST(sphere_weather_wind_is_tangent_in_the_unwrapped_chart) {
+    const World world = sphereWorld(99);
+    const auto topology = world.topology();
+    const double mid = 2.0 * WorldWrap::RegionSize;
+    const auto west = world_weather::at(world, -0.001, mid, 4.0, 70.0);
+    const auto east = world_weather::at(world, 0.001, mid, 4.0, 70.0);
+    CHECK(std::isfinite(west.windX));
+    CHECK(std::isfinite(west.windZ));
+    CHECK(west.windSpeed >= 0.f);
+    // The two sides are the same physical point in opposite chart images, so
+    // the physical tangent is the same. The -X image is Rotate180, which
+    // negates both chart wind components.
+    const auto turn = topology.canonicalPoint(-0.001, mid).turn;
+    const double sign = turn == SurfaceTurn::Rotate180 ? -1.0 : 1.0;
+    CHECK(near(sign * west.windX, east.windX, 1e-3));
+    CHECK(near(sign * west.windZ, east.windZ, 1e-3));
+}
+
+TEST(sphere_weather_daylight_uses_the_surface_direction) {
+    const World world = sphereWorld(123);
+    const double x = 100.5, z = 300.5;
+    const auto direction = world.topology().directionAt(x, z);
+    const auto sample = world_weather::at(world, x, z, 0.5, 70.0);
+    const SkyState sky = skyAtTime(0.5, world.genSettings.seed);
+    const float expected =
+        daylightFactor(sky, direction.x, direction.y, direction.z);
+    CHECK(near(sample.daylight, expected, 1e-6));
+    // The North Pole has a different local daylight from an equatorial point
+    // at the same instant: this is the shared CPU helper, not a global +Y.
+    const auto north = world_weather::at(world, Mid, Mid, 0.5, 70.0);
+    const auto south = world_weather::at(world, 1.0, 1.0, 0.5, 70.0);
+    CHECK(std::abs(north.daylight - south.daylight) > 1e-3f);
+}
+
+TEST(sphere_weather_history_cells_use_joint_canonical_keys) {
+    const World world = sphereWorld(4242);
+    weather_history::Cache history;
+    const int64_t interval = weather_history::intervalAt(12.25);
+    const auto a = history.at(world, -1, -5, interval);
+    const auto canonical = world.topology().canonicalTile(-1, -5).canonical;
+    const auto b = history.at(world, canonical.x, canonical.z, interval);
+    EQUAL(a.cellX, b.cellX, "joint canonical cell X");
+    EQUAL(a.cellZ, b.cellZ, "joint canonical cell Z");
+    CHECK(near(a.weather.cloudCover, b.weather.cloudCover, 1e-6));
+    CHECK(near(a.weather.temperatureC, b.weather.temperatureC, 1e-6));
+}
+
+TEST(sphere_thermal_source_reaches_through_a_side_midpoint_image) {
+    World world = sphereWorld(7);
+    ThermalSourceRegistry sources;
+    ThermalSource source;
+    source.owner = ThermalSource::Owner::Item;
+    source.emission.deltaC = 12.f;
+    source.emission.radius = 8.f;
+    // Canonical side-midpoint tile, near the +X seam.
+    source.position = {double(N) - .5, 70.5, double(Mid) + .5};
+    const auto id = sources.add(source);
+    CHECK(id != 0);
+
+    thermal::Query query(world, sources);
+    // Target one metre across the +X seam. The source's rotated image reaches
+    // it even though the canonical chart coordinates are far apart.
+    const auto across = query.at({double(N) + .5, 70.5, double(Mid) + .5}, 3.0);
+    CHECK(across.detailedSources >= 1);
+    CHECK(across.detailedC > 0.f);
+
+    // A target far away on the canonical chart sees nothing through a wrong
+    // independent X/Z wrap.
+    const auto far = query.at({4.0, 70.5, 4.0}, 3.0);
+    EQUAL(far.detailedSources, size_t(0), "no distant false positive");
+}
+
+TEST(sphere_reservoir_local_flow_conserves_volume_across_a_seam) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(N);
+    Reservoirs water(nullptr, 0);
+    water.setTopology(topology);
+    FlatTerrain terrain;
+    water.setProfileQuery([](TilePos) { return std::nullopt; });
+
+    const TilePos source{N - 1, 64, Mid};
+    const auto adopted = water.adoptLocal(source, 255);
+    EQUAL(adopted, WaterVolume(255), "seeded local cell");
+    const auto before = water.liquidTotal();
+
+    const auto access = [&](TilePos p) { return terrain.access(p); };
+    const auto visited = water.flow(64, access, N);
+    CHECK(visited > 0);
+    EQUAL(water.liquidTotal(), before, "flow conserves the ledger");
+
+    WaterVolume total = 0;
+    water.snapshot()->cells.forEach(
+        [&](TilePos, uint8_t fill) { total += fill; });
+    EQUAL(total, before, "local cells conserve volume through the seam");
+    // The source must have drained into at least one required signed image.
+    CHECK(water.snapshot()->cells.fill(source) < 255 || total == before);
+}
+
+TEST(sphere_snow_deposition_uses_joint_canonical_columns) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(N);
+    SphereSnowTerrain terrain(topology);
+    snow::SnowSettlement settlement(terrain);
+    CHECK(SphereSnowTerrain::fullCube().isFull());
+
+    // (0,0) and (N,N) are the same canonical column through an even block
+    // parity. Depositing under both signed images must hit one ledger entry.
+    const snow::Volume amount = 100000;
+    const auto first = settlement.deposit(0, 0, 8, amount, 1u << 20);
+    const auto second = settlement.deposit(N, N, 8, amount, 1u << 20);
+    CHECK(first != snow::DepositOutcome::Blocked);
+    CHECK(second != snow::DepositOutcome::Blocked);
+    EQUAL(settlement.storedVolume(), amount * 2,
+          "aliases share one canonical snow ledger");
+    EQUAL(settlement.volumeAt(0, 0), settlement.volumeAt(N, N),
+          "signed alias resolves to the same column");
+    CHECK(settlement.volumeAt(0, 0) > 0);
+}

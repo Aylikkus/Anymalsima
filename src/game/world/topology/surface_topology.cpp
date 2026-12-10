@@ -639,6 +639,17 @@ sphere_octahedral::SphereDirection SurfaceTopology::sunInAtlasFrame(
                                               tilesX());
 }
 
+UnwrappedVector SurfaceTopology::directionToChart(
+    const sphere_octahedral::SphereDirection& tangent, double x,
+    double z) const {
+    if (!isSphere() || tilesX() <= 0) return {};
+    const CanonicalSurfacePoint point = canonicalPoint(x, z);
+    const auto atlas = sphere_octahedral::atlasVectorFromSphere(
+        tangent, point.x, point.z, tilesX());
+    const bool rotate = point.turn == SurfaceTurn::Rotate180;
+    return {rotate ? -atlas.x : atlas.x, rotate ? -atlas.z : atlas.z};
+}
+
 sphere_octahedral::SphereDirection SurfaceTopology::directionAt(
     double x, double z) const {
     if (!isSphere() || tilesX() <= 0) return {};

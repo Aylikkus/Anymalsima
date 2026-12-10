@@ -281,6 +281,17 @@ class SurfaceTopology {
         const sphere_octahedral::SphereDirection& sun, double canonicalX,
         double canonicalZ) const;
 
+    // Express a unit sphere tangent (wind, an emitter axis or another global
+    // vector field) in the caller's unwrapped atlas chart. The canonical
+    // tangent frame is built at the canonical image of (x,z) and the result is
+    // turned back into the caller's chart, so a point on either side of a seam
+    // sees the same physical direction. Never average two octant frames at a
+    // singular vertex. Torus returns a zero vector: callers branch on
+    // isSphere().
+    UnwrappedVector directionToChart(
+        const sphere_octahedral::SphereDirection& tangent, double x,
+        double z) const;
+
     // Straight unwrapped chart distance. This is not the geodesic distance and
     // deliberately does not search for a nearer image.
     double chartDistance(double ax, double az, double bx, double bz) const;

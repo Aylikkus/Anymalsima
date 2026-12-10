@@ -31,6 +31,12 @@ struct Profile {
     static Profile closed();
     static Profile make(const tile_geometry::CellGeometry& geometry);
 
+    // A 180-degree image about the cell's vertical axis. The free-volume
+    // curve and ceiling are unchanged; face openings swap +X/-X and +Z/-Z so
+    // a rotated canonical cell meets its chart neighbour on the correct
+    // oriented face.
+    Profile rotated180() const;
+
     bool closed(Face face) const;
     bool hasOpening(Face face) const;
     // Free volume (m3) below a height in [0, 1] measured from the cell floor.

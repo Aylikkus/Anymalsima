@@ -175,14 +175,29 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
     rebuildPending = false;
 
     const auto wrap = world.wrap();
+    const SurfaceTopology topology = world.topology();
     const int zLimit = world.height > 0 ? world.height * WorldWrap::RegionSize
                                         : std::numeric_limits<int>::max() / 2;
     const auto inBounds = [&](int x, int y, int z) {
-        return y >= 0 && y < WORLD_HEIGHT_Y && z >= 0 && z < zLimit &&
+        if (y < 0 || y >= WORLD_HEIGHT_Y) return false;
+        if (topology.isSphere())
+            return x >= 0 && x < topology.tilesX() && z >= 0 &&
+                   z < topology.tilesZ();
+        return z >= 0 && z < zLimit &&
                (wrap.tiles <= 0 || (x >= 0 && x < wrap.tiles));
+    };
+    const auto canonicalize = [&](int& x, int& z) {
+        if (topology.isSphere()) {
+            const TileImage image = topology.canonicalTile(x, z);
+            x = image.canonical.x;
+            z = image.canonical.z;
+        } else if (wrap.tiles > 0) {
+            x = int(wrap.wrapTile(x));
+        }
     };
     const auto addSeed = [&](std::unordered_set<TilePos>& seeds, int x, int y,
                              int z) {
+        canonicalize(x, z);
         if (!inBounds(x, y, z)) return;
         bool loaded = false;
         if (!loadedAir(x, y, z, loaded)) return;
@@ -196,27 +211,51 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
     for (int dy = -2; dy <= 1; ++dy) addSeed(seeds, fx, fy + dy, fz);
 
     const double focusRadius = double(params.scanRadius);
-    sources.forEach(
-        [&](ThermalSourceRegistry::Id, const ThermalSource& source) {
-            const double dx = wrap.deltaX(source.position[0], focus[0]);
-            const double dz = source.position[2] - focus[2];
-            if (std::abs(dx) > focusRadius || std::abs(dz) > focusRadius)
-                return;
-            const int sx = int(std::floor(source.position[0]));
-            const int sy = int(std::floor(source.position[1]));
-            const int sz = int(std::floor(source.position[2]));
-            addSeed(seeds, sx, sy, sz);
-            addSeed(seeds, sx + 1, sy, sz);
-            addSeed(seeds, sx - 1, sy, sz);
-            addSeed(seeds, sx, sy + 1, sz);
-            addSeed(seeds, sx, sy - 1, sz);
-            addSeed(seeds, sx, sy, sz + 1);
-            addSeed(seeds, sx, sy, sz - 1);
-        });
+    sources.forEach([&](ThermalSourceRegistry::Id,
+                        const ThermalSource& source) {
+        if (topology.isSphere()) {
+            const CanonicalSurfacePoint canonical =
+                topology.canonicalPoint(source.position[0], source.position[2]);
+            for (const PointImage& image : topology.pointImages(
+                     canonical.x, canonical.z, focus[0] - focusRadius,
+                     focus[2] - focusRadius, focus[0] + focusRadius,
+                     focus[2] + focusRadius)) {
+                const int sx = int(std::floor(image.x));
+                const int sy = int(std::floor(source.position[1]));
+                const int sz = int(std::floor(image.z));
+                addSeed(seeds, sx, sy, sz);
+                addSeed(seeds, sx + 1, sy, sz);
+                addSeed(seeds, sx - 1, sy, sz);
+                addSeed(seeds, sx, sy + 1, sz);
+                addSeed(seeds, sx, sy - 1, sz);
+                addSeed(seeds, sx, sy, sz + 1);
+                addSeed(seeds, sx, sy, sz - 1);
+            }
+            return;
+        }
+        const double dx = wrap.deltaX(source.position[0], focus[0]);
+        const double dz = source.position[2] - focus[2];
+        if (std::abs(dx) > focusRadius || std::abs(dz) > focusRadius) return;
+        const int sx = int(std::floor(source.position[0]));
+        const int sy = int(std::floor(source.position[1]));
+        const int sz = int(std::floor(source.position[2]));
+        addSeed(seeds, sx, sy, sz);
+        addSeed(seeds, sx + 1, sy, sz);
+        addSeed(seeds, sx - 1, sy, sz);
+        addSeed(seeds, sx, sy + 1, sz);
+        addSeed(seeds, sx, sy - 1, sz);
+        addSeed(seeds, sx, sy, sz + 1);
+        addSeed(seeds, sx, sy, sz - 1);
+    });
 
     for (const auto& [key, state] : states) {
         (void)state;
         const TilePos cell = keyCell(key);
+        if (topology.isSphere()) {
+            const TileImage image = topology.nearestTileImage(cell, fx, fz);
+            addSeed(seeds, image.unwrapped.x, cell.y, image.unwrapped.z);
+            continue;
+        }
         const double dx = wrap.deltaX(cell.x, focus[0]);
         if (std::abs(dx) > focusRadius || std::abs(cell.z - fz) > focusRadius)
             continue;
@@ -241,7 +280,9 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
         Definition definition;
         definition.minCell = seed;
         std::vector<TilePos> queue{seed};
+        std::vector<std::array<int, 3>> geometryCells;
         seen.insert(seed);
+        geometryCells.push_back({seed.x, seed.y, seed.z});
         for (size_t head = 0; head < queue.size(); ++head) {
             if (definition.cells.size() >= params.maxRoomCells ||
                 scanned >= params.maxScanCells) {
@@ -258,14 +299,32 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
                  cell.y == definition.minCell.y &&
                  cell.z < definition.minCell.z))
                 definition.minCell = cell;
-            definition.centroid[0] += double(cell.x) + .5;
+            int geometryX = cell.x, geometryZ = cell.z;
+            if (topology.isSphere()) {
+                const TileImage image =
+                    topology.nearestTileImage(cell, seed.x, seed.z);
+                geometryX = image.unwrapped.x;
+                geometryZ = image.unwrapped.z;
+            }
+            definition.centroid[0] += double(geometryX) + .5;
             definition.centroid[1] += double(cell.y) + .5;
-            definition.centroid[2] += double(cell.z) + .5;
+            definition.centroid[2] += double(geometryZ) + .5;
+            geometryCells.push_back({geometryX, cell.y, geometryZ});
             for (const auto& d : Directions) {
                 int nx = cell.x + d[0];
                 const int ny = cell.y + d[1];
-                const int nz = cell.z + d[2];
-                if (wrap.tiles > 0) nx = int(wrap.wrapTile(nx));
+                int nz = cell.z + d[2];
+                if (topology.isSphere()) {
+                    if (d[0] || d[2]) {
+                        const TileImage image = topology.stepTile(
+                            TileImage{cell, cell, SurfaceTurn::Identity}, d[0],
+                            d[2]);
+                        nx = image.canonical.x;
+                        nz = image.canonical.z;
+                    }
+                } else if (wrap.tiles > 0) {
+                    nx = int(wrap.wrapTile(nx));
+                }
                 if (!inBounds(nx, ny, nz)) {
                     ++definition.leakFaces;
                     continue;
@@ -312,13 +371,13 @@ void RoomAir::rebuild(std::array<double, 3> focus) {
         int minX = definition.cells.front().x, maxX = minX;
         int minY = definition.cells.front().y, maxY = minY;
         int minZ = definition.cells.front().z, maxZ = minZ;
-        for (const auto& cell : definition.cells) {
-            minX = std::min(minX, cell.x);
-            maxX = std::max(maxX, cell.x);
-            minY = std::min(minY, cell.y);
-            maxY = std::max(maxY, cell.y);
-            minZ = std::min(minZ, cell.z);
-            maxZ = std::max(maxZ, cell.z);
+        for (const auto& cell : geometryCells) {
+            minX = std::min(minX, cell[0]);
+            maxX = std::max(maxX, cell[0]);
+            minY = std::min(minY, cell[1]);
+            maxY = std::max(maxY, cell[1]);
+            minZ = std::min(minZ, cell[2]);
+            maxZ = std::max(maxZ, cell[2]);
         }
         definition.bounds = {minX, minY, minZ, maxX, maxY, maxZ};
         const size_t index = definitions.size();
@@ -369,22 +428,49 @@ void RoomAir::simulate(const Definition& definition, State& state,
         double barrierFactor;
     };
     std::vector<Affected> affected;
-    sources.forEach(
-        [&](ThermalSourceRegistry::Id id, const ThermalSource& source) {
-            if (!source.emission.emits()) return;
-            std::array<double, 3> nearest{};
-            double distance = 0;
-            aabbDistance(definition, source.position, distance, nearest);
-            // A block occupying a face cell is at the wall surface.
-            distance = std::max(0., distance - .5);
-            if (distance >= source.emission.radius) return;
-            double factor = 1;
-            if (barrier) {
-                const double blocked = barrier(source.position, nearest);
-                factor = std::exp(-blocked / thermal::BarrierEfoldMetres);
+    const SurfaceTopology topology = world.topology();
+    sources.forEach([&](ThermalSourceRegistry::Id id,
+                        const ThermalSource& source) {
+        if (!source.emission.emits()) return;
+        std::array<double, 3> nearest{};
+        std::array<double, 3> sourcePoint = source.position;
+        double distance = 0;
+        if (topology.isSphere()) {
+            const CanonicalSurfacePoint canonical =
+                topology.canonicalPoint(source.position[0], source.position[2]);
+            const double reach = double(source.emission.radius) + 1.;
+            double best = std::numeric_limits<double>::max();
+            for (const PointImage& image :
+                 topology.pointImages(canonical.x, canonical.z,
+                                      double(definition.bounds[0]) - reach,
+                                      double(definition.bounds[2]) - reach,
+                                      double(definition.bounds[3]) + reach,
+                                      double(definition.bounds[5]) + reach)) {
+                std::array<double, 3> point{image.x, source.position[1],
+                                            image.z};
+                std::array<double, 3> candidate{};
+                double candidateDistance = 0;
+                aabbDistance(definition, point, candidateDistance, candidate);
+                if (candidateDistance >= best) continue;
+                best = candidateDistance;
+                nearest = candidate;
+                sourcePoint = point;
             }
-            affected.push_back({id, &source, float(distance), factor});
-        });
+            if (best == std::numeric_limits<double>::max()) return;
+            distance = best;
+        } else {
+            aabbDistance(definition, source.position, distance, nearest);
+        }
+        // A block occupying a face cell is at the wall surface.
+        distance = std::max(0., distance - .5);
+        if (distance >= source.emission.radius) return;
+        double factor = 1;
+        if (barrier) {
+            const double blocked = barrier(sourcePoint, nearest);
+            factor = std::exp(-blocked / thermal::BarrierEfoldMetres);
+        }
+        affected.push_back({id, &source, float(distance), factor});
+    });
 
     Runtime info;
     for (int step = 0; step < steps; ++step) {
@@ -453,9 +539,16 @@ void RoomAir::update(std::array<double, 3> focus, double worldDays) {
 
 bool RoomAir::sample(std::array<double, 3> position, double,
                      thermal::RoomSample& out) const {
-    const TilePos cell{int(std::floor(position[0])),
-                       int(std::floor(position[1])),
-                       int(std::floor(position[2]))};
+    TilePos cell{int(std::floor(position[0])), int(std::floor(position[1])),
+                 int(std::floor(position[2]))};
+    if (chunks.topology().isSphere()) {
+        const TileImage image =
+            chunks.topology().canonicalTile(cell.x, cell.z, cell.y);
+        cell.x = image.canonical.x;
+        cell.z = image.canonical.z;
+    } else if (world.wrap().tiles > 0) {
+        cell.x = int(world.wrap().wrapTile(cell.x));
+    }
     const auto found = cellRoom.find(cell);
     if (found == cellRoom.end() || found->second >= definitions.size())
         return false;
@@ -502,9 +595,16 @@ void RoomAir::fillDebug(const Definition& definition, Debug& debug) const {
 
 RoomAir::Debug RoomAir::debugAt(std::array<double, 3> position) const {
     Debug debug;
-    const TilePos cell{int(std::floor(position[0])),
-                       int(std::floor(position[1])),
-                       int(std::floor(position[2]))};
+    TilePos cell{int(std::floor(position[0])), int(std::floor(position[1])),
+                 int(std::floor(position[2]))};
+    if (chunks.topology().isSphere()) {
+        const TileImage image =
+            chunks.topology().canonicalTile(cell.x, cell.z, cell.y);
+        cell.x = image.canonical.x;
+        cell.z = image.canonical.z;
+    } else if (world.wrap().tiles > 0) {
+        cell.x = int(world.wrap().wrapTile(cell.x));
+    }
     const auto found = cellRoom.find(cell);
     if (found == cellRoom.end() || found->second >= definitions.size())
         return debug;

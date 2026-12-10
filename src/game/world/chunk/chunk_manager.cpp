@@ -464,6 +464,7 @@ ChunkManager::ChunkManager(
       soilAssets(assets),
       soilSeed(world.genSettings.feature_seed) {
     if (world.reservoirs) {
+        world.reservoirs->setTopology(world.topology());
         reservoirConnection = world.reservoirs->changed.connect(
             [this](const ReservoirChange& change) {
                 reservoirChanged(change);
@@ -2932,10 +2933,9 @@ float ChunkManager::aquiferAt(int x, int y, int z) {
 
 Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
     using Access = Reservoirs::CellAccess;
-    p.x = int(wrap().wrapTile(p.x));
-    p.z = canonicalTileZ(p.z);
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
     if (p.x < 0 || p.y < 0 || p.y >= WORLD_HEIGHT_Y || p.z < 0 ||
-        (terrainWorld.height && !wrap().wrapsZ() &&
+        (terrainWorld.height && !topology().isSphere() && !wrap().wrapsZ() &&
          p.z >= int(terrainWorld.height) * 128))
         return Access::Blocked;
     // A certified full-cell item is a whole-tile fluid barrier even though it
@@ -2969,8 +2969,7 @@ Reservoirs::CellAccess ChunkManager::waterAccess(TilePos p) {
 
 std::optional<fluid::Profile> ChunkManager::fluidProfileAt(TilePos p) {
     if (!reservoirs()) return std::nullopt;
-    p.x = int(wrap().wrapTile(p.x));
-    p.z = canonicalTileZ(p.z);
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
     if (p.x < 0 || p.z < 0) return std::nullopt;
     if (fullCells_ && fullCells_->contains(p.x, p.y, p.z))
         return fluid::Profile::closed();
@@ -3006,12 +3005,21 @@ uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
         const auto shape = fluidProfileAt(p);
         return shape ? *shape : open;
     };
-    const auto a = profile(from);
-    const auto b = profile(to);
+    fluid::Profile a = profile(from);
+    fluid::Profile b = profile(to);
     int dx = to.x - from.x, dy = to.y - from.y, dz = to.z - from.z;
-    if (wrap().tiles > 0)
-        dx = int(WorldWrap::delta(to.x, from.x, wrap().tiles));
-    dz = int(wrap().deltaTileZ(to.z, from.z));
+    SurfaceTurn turn = SurfaceTurn::Identity;
+    if (topology().isSphere()) {
+        const TileImage image = topology().nearestTileImage(to, from.x, from.z);
+        dx = image.unwrapped.x - from.x;
+        dz = image.unwrapped.z - from.z;
+        turn = image.turn;
+    } else {
+        if (wrap().tiles > 0)
+            dx = int(WorldWrap::delta(to.x, from.x, wrap().tiles));
+        dz = int(wrap().deltaTileZ(to.z, from.z));
+    }
+    if (turn == SurfaceTurn::Rotate180) b = b.rotated180();
     Face face = Face::PosX;
     if (dx)
         face = dx > 0 ? Face::PosX : Face::NegX;
@@ -3027,8 +3035,7 @@ uint8_t ChunkManager::waterOpeningAt(TilePos from, TilePos to) {
 }
 
 WaterSurface ChunkManager::waterSourceAt(TilePos p) {
-    p.x = int(wrap().wrapTile(p.x));
-    p.z = canonicalTileZ(p.z);
+    p = topology().canonicalTile(p.x, p.z, p.y).canonical;
     if (p.x < 0 || p.y < 0 || p.z < 0 || !reservoirs()) return {};
     const auto* tile = tileAt(p.x, p.y, p.z);
     if (!tile || (tile->isSolid() && !tile->isLiquid()) ||
@@ -3082,8 +3089,7 @@ WaterSurface ChunkManager::waterSourceAt(TilePos p) {
 std::optional<Reservoirs::Sink> ChunkManager::waterSinkAt(TilePos p) {
     const auto surface = waterSourceAt(p);
     if (surface.reach) {
-        p.x = int(wrap().wrapTile(p.x));
-        p.z = canonicalTileZ(p.z);
+        p = topology().canonicalTile(p.x, p.z, p.y).canonical;
         if (reservoirs()->snapshot()->cells.fill(p)) return {};
     }
     if (!surface.body && !surface.reach) return {};

@@ -5,10 +5,13 @@
 #include <cstdint>
 #include <optional>
 
+#include "generation/noise_3d.hpp"
+#include "world/climate/world_climate.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/region.hpp"
+#include "world/sky/day_night.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world.hpp"
-#include "world/climate/world_climate.hpp"
 #include "world/world_wrap.hpp"
 
 // Regional weather for presentation and later exposure
@@ -69,6 +72,10 @@ struct Sample {
     // 1 = snow, 0 = rain; halfway through the freezing band.
     float snowFraction = 0;
     Condition condition = Condition::Clear;
+    // Local CPU daylight from the shared sun/surface dot. A sphere pass uses
+    // the surface direction; a torus uses its local up. Presentation can use
+    // this instead of recomputing a chart-global sun.
+    float daylight = 0;
 };
 
 namespace detail {
@@ -154,6 +161,88 @@ inline float stormRank(uint64_t seed, double x, double z, double days,
            .16f * stormNoise(seed ^ 0x35bf24c1, x, z, periodX, periodZ, 1450.);
 }
 
+// --- Sphere fields -------------------------------------------------------
+// A sphere world samples the same weather components from the shared unit
+// direction instead of a periodic X/Z lattice. Value noise on the unit sphere
+// is continuous over every outer edge and both poles, so no axis wrap or
+// hemisphere blend is involved. Storm systems advect along a seeded
+// great circle, which keeps their drift seamless as they cross a seam.
+
+inline sphere_octahedral::SphereDirection unitDirection(double x, double y,
+                                                        double z) {
+    const double length = std::sqrt(x * x + y * y + z * z);
+    if (!(length > 0)) return {0, 1, 0};
+    return {x / length, y / length, z / length};
+}
+
+inline sphere_octahedral::SphereDirection seededAxis(uint64_t seed) {
+    const double a = 2.0 * phaseOf(mix64(seed ^ 0xa0761d6478bd642full)) - 1.0;
+    const double b = 2.0 * phaseOf(mix64(seed ^ 0xe7037ed1a0b428dbull)) - 1.0;
+    const double c = 2.0 * phaseOf(mix64(seed ^ 0x8ebc6af09c88c6e3ull)) - 1.0;
+    return unitDirection(a + .17, b + .31, c + .53);
+}
+
+inline sphere_octahedral::SphereDirection rotateAboutAxis(
+    const sphere_octahedral::SphereDirection& direction,
+    const sphere_octahedral::SphereDirection& axis, double angle) {
+    const double c = std::cos(angle), s = std::sin(angle);
+    const double dot =
+        direction.x * axis.x + direction.y * axis.y + direction.z * axis.z;
+    const double crossX = axis.y * direction.z - axis.z * direction.y;
+    const double crossY = axis.z * direction.x - axis.x * direction.z;
+    const double crossZ = axis.x * direction.y - axis.y * direction.x;
+    return unitDirection(direction.x * c + crossX * s + axis.x * dot * (1 - c),
+                         direction.y * c + crossY * s + axis.y * dot * (1 - c),
+                         direction.z * c + crossZ * s + axis.z * dot * (1 - c));
+}
+
+// One smooth scalar weather field on the sphere. `field` selects an
+// independent noise seed and frequency; time shifts the lattice so a
+// sample evolves without any seam. The result is in [0,1].
+inline float sphereRank(uint64_t seed, int field,
+                        const sphere_octahedral::SphereDirection& direction,
+                        double worldDays) {
+    generation::Noise3D noise(
+        uint32_t(seed ^ (uint64_t(field + 1) * 0x9e3779b97f4a7c15ull)));
+    const double frequency = 1.6 + .55 * double(field + 1);
+    const double drift = worldDays * (.018 + .006 * double(field + 1));
+    const Vec3d point{direction.x + drift + double(field) * 13.7,
+                      direction.y - drift * .5 + double(field) * 9.1,
+                      direction.z + drift * .8 + double(field) * 6.3};
+    return float(noise.fbm(point, frequency, 4));
+}
+
+inline float sphereStormRank(
+    uint64_t seed, const sphere_octahedral::SphereDirection& direction,
+    double worldDays) {
+    const auto axis = seededAxis(seed ^ 0x1edf72fb);
+    const double angularSpeed = .009 + .010 * phaseOf(mix64(seed ^ 0x7cf814fb));
+    const auto moved =
+        rotateAboutAxis(direction, axis, worldDays * angularSpeed);
+    generation::Noise3D broad(uint32_t(seed ^ 0x7cf814fb));
+    generation::Noise3D fine(uint32_t(seed ^ 0x35bf24c1));
+    const Vec3d point{moved.x, moved.y, moved.z};
+    return .84f * float(broad.fbm(point, 3.2, 4)) +
+           .16f * float(fine.fbm(point, 10.5, 4));
+}
+
+// A unit tangent vector at a sphere direction. `angle` rotates in the local
+// tangent plane; the pole uses +X as the deterministic fallback east.
+inline sphere_octahedral::SphereDirection sphereWindTangent(
+    const sphere_octahedral::SphereDirection& direction, double angle) {
+    sphere_octahedral::SphereDirection east =
+        unitDirection(direction.z, 0, -direction.x);
+    if (std::abs(east.x) + std::abs(east.z) < 1e-9)
+        east = unitDirection(1, 0, 0);
+    const auto north =
+        unitDirection(direction.y * east.z - direction.z * east.y,
+                      direction.z * east.x - direction.x * east.z,
+                      direction.x * east.y - direction.y * east.x);
+    const double c = std::cos(angle), s = std::sin(angle);
+    return unitDirection(east.x * c + north.x * s, east.y * c + north.y * s,
+                         east.z * c + north.z * s);
+}
+
 }  // namespace detail
 
 inline float snowFractionAt(float temperatureC) {
@@ -206,6 +295,39 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         world_climate::at(world, x, z, worldDays, localY, false);
     Sample sample;
     sample.baselineC = climate.temperatureC;
+    if (world.isSphere()) {
+        // Spherical weather: every continuous component is sampled from the
+        // shared unit direction, so an outer edge, a South corner and both
+        // poles are ordinary positions rather than seams.
+        const SurfaceTopology topology = world.topology();
+        const auto direction = topology.directionAt(x, z);
+        const uint64_t seed = world.genSettings.seed;
+        const float storm = detail::sphereStormRank(seed, direction, worldDays);
+        sample.cloudCover = detail::smooth((storm - .20f) / .46f);
+        sample.precipitationRate =
+            MaxPrecipitationRate * detail::smooth((storm - .43f) / .39f);
+        const float temperatureRank =
+            detail::sphereRank(seed, 2, direction, worldDays);
+        sample.temperatureOffsetC =
+            (2.f * temperatureRank - 1.f) * MaxTemperatureOffsetC;
+        const float windRank =
+            detail::sphereRank(seed, 3, direction, worldDays);
+        const float speedRank =
+            detail::sphereRank(seed, 4, direction, worldDays);
+        const float windAngle = 6.28318530717958647692f * windRank;
+        sample.windSpeed =
+            MinWindSpeed + (MaxWindSpeed - MinWindSpeed) *
+                               std::pow(std::clamp(speedRank, 0.f, 1.f), 1.4f);
+        const auto tangent = detail::sphereWindTangent(direction, windAngle);
+        const auto chart = topology.directionToChart(tangent, x, z);
+        sample.windX = float(chart.x) * sample.windSpeed;
+        sample.windZ = float(chart.z) * sample.windSpeed;
+        sample = derive(sample);
+        const SkyState sky = skyAtTime(worldDays - std::floor(worldDays), seed);
+        sample.daylight =
+            daylightFactor(sky, direction.x, direction.y, direction.z);
+        return sample;
+    }
     const WorldWrap wrap = world.wrap();
     const double periodX = world.width > 0
                                ? double(world.width) * WorldWrap::RegionSize
@@ -287,6 +409,9 @@ inline Sample at(const World& world, double x, double z, double worldDays,
             sample.condition =
                 sample.snowFraction >= .5f ? Condition::Snow : Condition::Rain;
     }
+    const SkyState sky =
+        skyAtTime(worldDays - std::floor(worldDays), world.genSettings.seed);
+    sample.daylight = daylightFactor(sky, 0, 1, 0);
     return sample;
 }
 

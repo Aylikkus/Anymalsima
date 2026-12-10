@@ -72,6 +72,16 @@ Profile Profile::closed() {
     return profile;
 }
 
+Profile Profile::rotated180() const {
+    Profile result = *this;
+    constexpr std::array<int, 6> swap{1, 0, 2, 3, 5, 4};  // X and Z pairs
+    for (int i = 0; i < 6; ++i) {
+        result.openingLowest[i] = openingLowest[swap[i]];
+        result.openingArea[i] = openingArea[swap[i]];
+    }
+    return result;
+}
+
 Profile Profile::make(const tile_geometry::CellGeometry& geometry) {
     Profile profile = open();
     profile.uniform = false;

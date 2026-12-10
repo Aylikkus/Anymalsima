@@ -45,9 +45,10 @@ void ThermalSourceTracker::removed(const ChunkCoord& coord) {
 }
 
 void ThermalSourceTracker::changed(const BlockChange& change) {
-    const auto x = chunks.wrap().wrapTile(change.pos.x);
-    if (x < 0 || change.pos.y < 0 || change.pos.z < 0) return;
-    const TilePos pos{int(x), change.pos.y, change.pos.z};
+    const TileImage image = chunks.topology().canonicalTile(
+        change.pos.x, change.pos.z, change.pos.y);
+    const TilePos pos{image.canonical.x, change.pos.y, image.canonical.z};
+    if (pos.x < 0 || pos.y < 0 || pos.z < 0) return;
     const uint8_t block = change.after.block_id;
     const auto* emission =
         block < emissions.size() ? emissions[block] : nullptr;

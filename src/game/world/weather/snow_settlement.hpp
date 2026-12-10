@@ -84,6 +84,16 @@ class SnowTerrain {
     virtual std::optional<tile_geometry::CellGeometry> cell(TilePos) const = 0;
     virtual int wrapX(int x) const { return x; }
     virtual int wrapZ(int z) const { return z; }
+    // Joint canonicalization for a stored snow column. Torus keeps the
+    // historical settlement contract: X wraps, Z is a closed map edge. A
+    // sphere overrides this with the topology's joint parity rule.
+    virtual void canonicalize(int& x, int& z) const { x = wrapX(x); }
+    // Joint canonicalization for a sampled weather column. Unlike settlement,
+    // precipitation has always wrapped Z where the world wraps it.
+    virtual void canonicalizeQuery(int& x, int& z) const {
+        x = wrapX(x);
+        z = wrapZ(z);
+    }
     virtual bool inBounds(int x, int z) const = 0;
     virtual int minY() const = 0;
     virtual int maxY() const = 0;
@@ -246,6 +256,7 @@ class SnowSettlement {
     ApplyResult tryApply(const PendingDeposit& deposit, size_t budget,
                          size_t* used = nullptr);
     DepositOutcome submit(PendingDeposit request, size_t budget);
+    bool isCanonical(int x, int z) const;
     void queue(const PendingDeposit& deposit);
     void invalidateProjection(int x, int z);
     struct PackEdit {

@@ -162,6 +162,7 @@ add_executable(world_logic_tests
     unit/game/world/sphere_physics_tests.cpp
     unit/game/world/sphere_items_tests.cpp
     unit/game/world/sphere_render_tests.cpp
+    unit/game/world/sphere_scope_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
@@ -1115,6 +1116,13 @@ foreach(case sphere_projection_cardinal_points
              sphere_item_south_corner_is_one_record_across_images
              sphere_loose_drop_keeps_one_body_per_signed_image
              sphere_item_support_resolves_the_rotated_supporter_image
+             sphere_weather_is_continuous_across_edges_and_poles
+             sphere_weather_wind_is_tangent_in_the_unwrapped_chart
+             sphere_weather_daylight_uses_the_surface_direction
+             sphere_weather_history_cells_use_joint_canonical_keys
+             sphere_thermal_source_reaches_through_a_side_midpoint_image
+             sphere_reservoir_local_flow_conserves_volume_across_a_seam
+             sphere_snow_deposition_uses_joint_canonical_columns
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

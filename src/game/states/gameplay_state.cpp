@@ -157,6 +157,27 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
     }
     int wrapX(int x) const override { return int(chunks.wrap().wrapTile(x)); }
     int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
+    void canonicalize(int& x, int& z) const override {
+        const auto& topology = chunks.topology();
+        if (topology.isSphere()) {
+            const TileImage image = topology.canonicalTile(x, z);
+            x = image.canonical.x;
+            z = image.canonical.z;
+            return;
+        }
+        x = wrapX(x);
+    }
+    void canonicalizeQuery(int& x, int& z) const override {
+        const auto& topology = chunks.topology();
+        if (topology.isSphere()) {
+            const TileImage image = topology.canonicalTile(x, z);
+            x = image.canonical.x;
+            z = image.canonical.z;
+            return;
+        }
+        x = wrapX(x);
+        z = wrapZ(z);
+    }
     bool inBounds(int x, int z) const override {
         if (world.width <= 0 || world.height <= 0) return x >= 0 && z >= 0;
         return x >= 0 && x < chunks.wrap().tiles && z >= 0 &&
@@ -318,6 +339,17 @@ class ChunkIceTerrain final : public surface_ice::Terrain {
     }
     int wrapX(int x) const override { return int(chunks.wrap().wrapTile(x)); }
     int wrapZ(int z) const override { return chunks.canonicalTileZ(z); }
+    void canonicalize(int& x, int& z) const override {
+        const auto& topology = chunks.topology();
+        if (topology.isSphere()) {
+            const TileImage image = topology.canonicalTile(x, z);
+            x = image.canonical.x;
+            z = image.canonical.z;
+            return;
+        }
+        x = wrapX(x);
+        z = wrapZ(z);
+    }
     bool inBounds(int x, int z) const override {
         if (world.width <= 0 || world.height <= 0) return x >= 0 && z >= 0;
         return x >= 0 && x < chunks.wrap().tiles && z >= 0 &&
@@ -344,9 +376,10 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     u_normal_array.initTexture("u_normal_array", 1,
                                context.assets->getMaterialNormalArray());
     this->world = std::move(world);
-    if (this->world->hydrology) {
+    if (this->world->hydrology || this->world->isSphere()) {
         this->world->reservoirs = std::make_shared<Reservoirs>(
             this->world->hydrology, uint64_t(slot.meta.worldDays * 86400));
+        this->world->reservoirs->setTopology(this->world->topology());
         save_catalog::readReservoirs(slot, *this->world->reservoirs);
         savedWaterRevision = this->world->reservoirs->revision();
     }

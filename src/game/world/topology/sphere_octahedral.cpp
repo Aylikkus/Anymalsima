@@ -37,11 +37,22 @@ SphereDirection directionFromAtlas(double x, double z, int atlasSize) {
     return directionFromUv(2.0 * x / n - 1.0, 2.0 * z / n - 1.0);
 }
 
-SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
-                                double atlasZ, int atlasSize) {
-    if (atlasSize <= 0) return {};
+namespace {
+
+struct TangentFrame {
+    SphereDirection radial;
+    SphereDirection axisX;
+    SphereDirection axisZ;
+};
+
+// Build the orthonormal chart tangent frame at an atlas point. The same frame
+// is used by sunInAtlasFrame and atlasVectorFromSphere so both agree.
+TangentFrame tangentFrame(double atlasX, double atlasZ, int atlasSize) {
+    TangentFrame frame;
+    if (atlasSize <= 0) return frame;
     const double eps = 0.5;
     const SphereDirection n = directionFromAtlas(atlasX, atlasZ, atlasSize);
+    frame.radial = n;
     const auto dx = [&](double direction) {
         const SphereDirection a =
             directionFromAtlas(atlasX + direction * eps, atlasZ, atlasSize);
@@ -69,7 +80,40 @@ SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
     fz = normalized(fz.x - n.x * fzRadial - fx.x * fzFx,
                     fz.y - n.y * fzRadial - fx.y * fzFx,
                     fz.z - n.z * fzRadial - fx.z * fzFx);
-    return normalized(dot(sun, fx), dot(sun, n), dot(sun, fz));
+    frame.axisX = fx;
+    frame.axisZ = fz;
+    return frame;
+}
+
+}  // namespace
+
+SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
+                                double atlasZ, int atlasSize) {
+    const TangentFrame frame = tangentFrame(atlasX, atlasZ, atlasSize);
+    if (frame.axisX.x == 0 && frame.axisX.y == 0 && frame.axisX.z == 0)
+        return {};
+    const auto dot = [](const SphereDirection& a, const SphereDirection& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    return normalized(dot(sun, frame.axisX), dot(sun, frame.radial),
+                      dot(sun, frame.axisZ));
+}
+
+AtlasVector atlasVectorFromSphere(const SphereDirection& tangent, double atlasX,
+                                  double atlasZ, int atlasSize) {
+    const TangentFrame frame = tangentFrame(atlasX, atlasZ, atlasSize);
+    if (frame.axisX.x == 0 && frame.axisX.y == 0 && frame.axisX.z == 0)
+        return {};
+    const double radial = tangent.x * frame.radial.x +
+                          tangent.y * frame.radial.y +
+                          tangent.z * frame.radial.z;
+    const SphereDirection flat{tangent.x - frame.radial.x * radial,
+                               tangent.y - frame.radial.y * radial,
+                               tangent.z - frame.radial.z * radial};
+    return {flat.x * frame.axisX.x + flat.y * frame.axisX.y +
+                flat.z * frame.axisX.z,
+            flat.x * frame.axisZ.x + flat.y * frame.axisZ.y +
+                flat.z * frame.axisZ.z};
 }
 
 AtlasUv uvFromDirection(const SphereDirection& direction) {

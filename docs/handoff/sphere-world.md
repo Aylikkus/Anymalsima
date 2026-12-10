@@ -5,8 +5,12 @@ implemented; step 6 (oriented near rendering, canonical material/sun frames
 and LOD placement) implemented except the detail-join band and the
 camera-window turn rebuild; step 7 (player camera, physics and seamless pole
 travel) implemented; step 8 (placed items, drops, trees and flora)
-implemented except a seam-aware distant structure-slab planner; later steps
-proposed**. See Progress for the recorded Torus baseline.
+implemented except a seam-aware distant structure-slab planner; step 9
+(hydrology, weather, sky and world-scope simulations) implemented for local
+cells, spherical weather, snow/ice, thermal, room air and canonical sky
+indices, except the generated river/basin budget, partial-cell seam sills and
+camera-centred sky/glow windows; later steps proposed**. See Progress for the
+recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -1537,3 +1541,101 @@ Deliberately deferred and explicit limitations:
   topology; reservoir flow and weather advection do not yet.
 - The creation selector still hides sphere mode. No GPU/device placement,
   pickaxe, tree-fall or save/reload-in-game check has been performed.
+
+### Step 9 — hydrology, weather, sky and world-scope simulations (2026-12-10)
+
+Done:
+
+- `world_weather::at` now has a sphere branch. Cloud cover, precipitation,
+  temperature offset, wind angle and wind speed are sampled from the shared
+  unit direction through seeded 3D value noise, so every outer edge, South
+  corner alias and both poles are ordinary positions. Storm centres drift by
+  rotating the sampled direction about a seeded great-circle axis instead of
+  subtracting atlas X/Z plane waves. The wind tangent is projected through the
+  same Gram-Schmidt Jacobian frame as the sun
+  (`sphere_octahedral::atlasVectorFromSphere`,
+  `SurfaceTopology::directionToChart`) and turned into the caller's signed
+  image. `Sample::daylight` now carries `daylightFactor` from the local surface
+  direction through the shared CPU helper.
+- `weather_history::Cache` canonicalizes a sphere cell with
+  `SurfaceTopology::canonicalTile`, so a signed image and its rotated alias
+  share one dated weather cell; Torus keeps the existing X wrap and legacy Z
+  clamp.
+- `Reservoirs` owns a `SurfaceTopology` (`setTopology`). Local cell keys,
+  `creditLocal`, `adoptLocal` and the six-neighbour `flow`/`fillCut` use the
+  joint canonical rule. A horizontal step is taken from the source's identity
+  image through `stepTile`, carries the target `SurfaceTurn`, and rotates a
+  partial-cell `fluid::Profile` with `rotated180()` before the shared face is
+  measured. Vertical flow is unchanged. `ChunkManager` installs the live
+  topology, and `waterAccess`, `fluidProfileAt`, `waterSourceAt`,
+  `waterSinkAt` and `waterOpeningAt` canonicalize through it (including a
+  turned target profile). A sphere world now owns a local/rain/melt ledger even
+  though it has no `GeneratedHydrology`.
+- Snow and ice terrain adapters distinguish settlement canonicalization from
+  weather-query canonicalization. Torus settlement keeps its historical
+  X-wrap/closed-Z contract; a sphere overrides both to
+  `topology.canonicalTile`. `SnowSettlement` canonicalizes deposits, melts,
+  pack edits, weather cursors and restore validation jointly; `precipitation`
+  uses the query form. `surface_ice::Simulation` and `breakPatch` canonicalize
+  their columns jointly. `ChunkSnowTerrain` and `ChunkIceTerrain` implement the
+  sphere override through `ChunkManager::topology()`.
+- `thermal::Query` enumerates `SurfaceTopology::pointImages` for a sphere, so a
+  source reaches a target through every required signed image while the
+  detailed and regional sums stay one per physical contribution.
+  `ThermalSourceTracker` canonicalizes edited blocks through the topology.
+- `RoomAir` flood fill steps canonical cells through `SurfaceTopology::stepTile`
+  and stores canonical room cells. Room geometry is accumulated in a local
+  image selected by `nearestTileImage` from the seed, so a room crossing a seam
+  does not average opposite atlas edges. Sphere source seeding and the
+  simulated-source distance use point images; `sample` and `debugAt`
+  canonicalize the query cell. Torus keeps its previous scan window.
+- `SkyHeightMap::watch` canonicalizes an edit through the topology before
+  updating its canonical sky-column observation. Sky columns, height-map keys
+  and occlusion indices remain canonical; far-light and glare image selection
+  already comes from step 6.
+- Added `tests/unit/game/world/sphere_scope_tests.cpp` with seven cases:
+  weather scalar continuity across an outer edge, all four South corner
+  aliases and the North Pole; turned chart wind; daylight from the local
+  surface direction; dated weather-history cell identity; a thermal source
+  reaching through a side-midpoint image; reservoir local flow conserving
+  volume across a seam; and snow aliases sharing one canonical ledger.
+- Updated `src/game/AGENTS.md` for the sphere weather, topology-aware
+  reservoir/snow/ice/thermal/room/sky behaviour and the daylight field.
+
+Validation on 2026-12-10:
+
+- `game.world.sphere_weather_*`, `sphere_thermal_*`, `sphere_reservoir_*` and
+  `sphere_snow_*` passed 7/7.
+- `ctest -R 'sphere|wrap|preview'` passed 216/216.
+- `ctest -R 'hydrology_|snow_|surface_ice_|weather_|thermal_|room_air_|sky_|far_light'`
+  passed 261/261.
+- `ctest -L gameplay` passed 950/950.
+- `cmake --build build --target world_logic_tests app --parallel 8` succeeds.
+  No device or GPU visual checks were performed in this headless environment.
+
+Deliberately deferred and explicit limitations:
+
+- **Sphere rivers and generated bodies.** Sphere generation still emits framed
+  coarse river polylines but has no `GeneratedHydrology`, no carved channels,
+  no lake/basin bodies and no reach/spring budget. The runtime ledger therefore
+  covers local cells, rain, meltwater, phase state and pooled local water, not
+  the full Torus reservoir graph on a sphere. The framed rivers are preserved
+  and available for a later carving/budget pass.
+- **Partial-cell snow and ice faces at a seam.** Snow settlement canonicalizes
+  the target cell but `sillBetween` still uses the caller's X/Z face pair; a
+  fully solid cell is unaffected, while an asymmetric partial cell crossing a
+  `Rotate180` seam can measure the wrong sill. Reservoir flow does rotate the
+  target profile. Ice/snow runtime multi-image deposition and slab selection
+  remain bounded to canonical columns rather than duplicated signed images.
+- **Sky occlusion map and distant glow windows.** Canonical sky columns and far
+  lights are topology-aware, but `SkyHeightMap`'s camera-centred occlusion
+  raster (`sampleTerrain`/`eachImage`), `LodLightMap` and the glow origin still
+  use the Torus nearest-copy window. Their double-buffered turn rebuild is the
+  same remaining step-6 item.
+- **Thermal registration and bucket windows.** Sphere thermal queries use
+  point images, so correctness does not depend on the bucket walk, but item
+  source positions are still stored in their runtime chart and
+  `ThermalSourceRegistry::forEachNear` itself remains a Torus bucket window.
+- The creation selector still hides sphere mode. No device or visual check of
+  sphere weather, snow, ice, rooms, thermal light or hydrology has been
+  performed.

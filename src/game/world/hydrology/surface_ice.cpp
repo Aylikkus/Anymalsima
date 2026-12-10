@@ -61,18 +61,29 @@ bool Regional::update(double worldDays) {
     const int64_t step = int64_t(std::floor(worldDays / 5.0));
     if (step == lastStep) return false;
     lastStep = step;
+    lastDays = double(step) * 5.;
     width = int(world.width);
     height = int(world.height);
     std::vector<float> next(size_t(width) * height);
     const bool first = feature.empty();
     if (first) feature.resize(next.size());
+    const bool sphere = world.isSphere();
     for (int rz = 0; rz < height; ++rz) {
-        const float seasonal =
-            world_climate::seasonalOffsetC(rz, height, double(step) * 5.);
         for (int rx = 0; rx < width; ++rx) {
             const auto i = size_t(rz) * width + rx;
             const auto& region = world.regions[i];
-            if (first) {
+            // Sphere seasonal ice follows the shared latitude, not an atlas
+            // row. Permanent feature ice is Torus-only; a sphere starts with
+            // an ordinary latitude-driven seasonal cover.
+            const float seasonal =
+                sphere ? world_climate::seasonalOffsetSphere(
+                             world.topology()
+                                 .directionAt((rx + .5) * WorldWrap::RegionSize,
+                                              (rz + .5) * WorldWrap::RegionSize)
+                                 .y,
+                             lastDays)
+                       : world_climate::seasonalOffsetC(rz, height, lastDays);
+            if (first && !sphere) {
                 const auto depth = permanentIceDepth(region);
                 if (depth) feature[i] = uint8_t(depth);
                 if (depth == 16 ||
@@ -101,7 +112,7 @@ bool Regional::update(double worldDays) {
 }
 
 int Regional::featureDepthAt(int tileX, int tileZ, bool sea) const {
-    if (feature.empty()) return 0;
+    if (feature.empty() || world.isSphere()) return 0;
     const auto wrap = world.wrap();
     int z = tileZ;
     if (wrap.wrapsZ())
@@ -124,6 +135,12 @@ bool Regional::featureAt(int tileX, int tileZ) const {
 
 float Regional::targetAt(int tileX, int tileZ) const {
     if (const auto depth = featureDepthAt(tileX, tileZ)) return float(depth);
+    if (world.isSphere()) {
+        const auto sample =
+            world_climate::at(world, double(tileX) + .5, double(tileZ) + .5,
+                              lastDays, std::nullopt, false);
+        return seasonalTarget(sample.temperatureC);
+    }
     return seasonalTargetAt(world, values, tileX, tileZ);
 }
 
@@ -169,6 +186,12 @@ float seasonalTargetAt(const World& world, std::span<const float> targets,
 float seasonalTargetAt(const World& world, double worldDays, int tileX,
                        int tileZ) {
     const double day = std::floor(worldDays / 5.) * 5.;
+    if (world.isSphere()) {
+        const auto sample =
+            world_climate::at(world, double(tileX) + .5, double(tileZ) + .5,
+                              day, std::nullopt, false);
+        return seasonalTarget(sample.temperatureC);
+    }
     return interpolateTarget(world, tileX, tileZ, [&](int rx, int rz) {
         const auto& region = world.regions[size_t(rz) * world.width + rx];
         return seasonalTarget(
@@ -194,8 +217,9 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
         const int dz = int(row) - radius;
         for (size_t i = std::max(start, rowStart); i < rowEnd; ++i) {
             const int dx = int(i - rowStart) - radius;
-            const int x = terrain.wrapX(centreX + dx);
-            const int z = terrain.wrapZ(centreZ + dz);
+            int x = centreX + dx;
+            int z = centreZ + dz;
+            terrain.canonicalize(x, z);
             if (x < 0 || z < 0 || !terrain.inBounds(x, z)) continue;
             const auto sample = terrain.column(x, z);
             if (!sample) continue;
@@ -368,7 +392,9 @@ UpdateStats Simulation::update(Reservoirs& water, const Terrain& terrain,
 
 bool Simulation::breakPatch(Reservoirs& water, const Terrain& terrain,
                             TilePos contact, double day) {
-    const SurfaceKey key{terrain.wrapX(contact.x), terrain.wrapZ(contact.z)};
+    int keyX = contact.x, keyZ = contact.z;
+    terrain.canonicalize(keyX, keyZ);
+    const SurfaceKey key{keyX, keyZ};
     if (!terrain.inBounds(key.x, key.z)) return false;
     const auto current = water.snapshot();
     const auto* state = current->surfaceIceAt(key.x, key.z);

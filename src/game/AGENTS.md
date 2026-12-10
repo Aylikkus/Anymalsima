@@ -132,12 +132,31 @@ picking. A DEV_BUILD-only `ANYM_SPHERE_WORLD` environment switch hides a
 generated sphere preview for development and disables CHOOSE until the later
 sphere gameplay steps land.
 
-Sphere hydrology carving, weather and the creation selector remain later steps,
-so the mode stays hidden behind test fixtures. A sphere world map has no
-`GeneratedHydrology` yet; `readWorldMap` skips that build for a sphere and
-coarse rivers are not carved into chunks. Placed items, loose drops and falling
-payloads use the oriented topology images described above; runtime hydrology
-and weather remain steps 9–10.
+Sphere hydrology carving and the creation selector remain later steps, so the
+mode stays hidden behind test fixtures. A sphere world map has no
+`GeneratedHydrology` and no carved channels/lake bodies; `readWorldMap` skips
+that build and coarse framed rivers are not carved into chunks. The runtime
+`Reservoirs` ledger is still created for a sphere and owns topology-aware local
+cells, rain, meltwater and phase state. Placed items, loose drops and falling
+payloads use the oriented topology images described above.
+
+Sphere runtime fields use the same seam kernel. `world_weather::at` samples
+cloud, precipitation, temperature offset and wind from the shared unit
+direction with seeded 3D noise, drifts storms by rotating that direction and
+returns chart wind through the projection Jacobian; `Sample::daylight` carries
+`daylightFactor` from the local surface direction. `weather_history` cell keys
+use `canonicalTile`. `Reservoirs` takes `SurfaceTopology`, canonicalizes local
+cells and steps six-neighbour flow with the target `SurfaceTurn`, rotating a
+partial-cell `fluid::Profile` for a turned image. `ChunkManager` installs the
+live topology and canonicalizes its water access/profile/source/sink helpers.
+`SnowSettlement`, `precipitation`, `surface_ice::Simulation` and the snow/ice
+chunk adapters canonicalize settlement and weather columns jointly (Torus
+keeps its X-wrap/closed-Z settlement contract). `thermal::Query`, `RoomAir`,
+`ThermalSourceTracker` and `SkyHeightMap::watch` use the topology; thermal
+queries enumerate point images, room flood fill steps canonical cells and
+accumulates geometry in one local image. Camera-centred sky-occlusion/glow
+windows and the full sphere river/basin budget remain follow-up work.
+
 
 Falling wood (`world/physics/falling_payload.*`) runs in the caller's chart.
 Shock cells and settlement deposits canonicalize through `SurfaceTopology`;

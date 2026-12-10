@@ -69,6 +69,22 @@ AtlasPoint atlasFromDirection(const SphereDirection& direction, int atlasSize);
 SphereDirection sunInAtlasFrame(const SphereDirection& sun, double atlasX,
                                 double atlasZ, int atlasSize);
 
+// A horizontal vector in the continuous atlas chart (tile units).
+struct AtlasVector {
+    double x = 0;
+    double z = 0;
+};
+
+// Express a unit sphere tangent vector (for example wind or an emitter
+// direction) in the atlas chart at an atlas point. The local radial component
+// is dropped and the remainder is projected onto the same orthonormalized
+// Jacobian frame used by sunInAtlasFrame. A non-conformal projection leaves a
+// direction-dependent stretch; callers treat this as a chart-space direction
+// and keep its magnitude separate. Use the caller's unwrapped sector when the
+// point is an octant singularity; do not average two incompatible frames.
+AtlasVector atlasVectorFromSphere(const SphereDirection& tangent, double atlasX,
+                                  double atlasZ, int atlasSize);
+
 // N / sqrt(4*pi), which makes the nominal sphere area equal N^2 tiles. This
 // is for preview and global calculations only; it never changes gameplay
 // collision sizes.

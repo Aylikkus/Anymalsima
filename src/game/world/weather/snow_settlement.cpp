@@ -303,9 +303,9 @@ bool discover(const ColumnInfo& seed, TerrainCache& cache, WorkBudget& budget,
 
         for (const auto& step : neighborSteps) {
             if (!budget.spend()) return false;
-            const int nx =
-                step.dx ? cache.terrain.wrapX(here.x + step.dx) : here.x;
-            const int nz = here.z + step.dz;
+            int nx = step.dx ? here.x + step.dx : here.x;
+            int nz = here.z + step.dz;
+            cache.terrain.canonicalize(nx, nz);
             if (nx == here.x && nz == here.z) continue;
             if (!cache.terrain.inBounds(nx, nz)) continue;
 
@@ -629,7 +629,7 @@ SnowSettlement::SnowSettlement(const SnowTerrain& terrain)
 
 std::span<const PackRun> SnowSettlement::packRuns(int x, int z,
                                                   PackRun& baseline) const {
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     if (const auto edited = packEdits_.find({x, z}); edited != packEdits_.end())
         return edited->second.runs;
     if (!initialPacksEnabled_ || !terrain_.mayHaveInitialPack(x, z)) return {};
@@ -686,7 +686,7 @@ bool SnowSettlement::excavatePack(TilePos pos, tile_geometry::PieceId id) {
     if ((!draped && id != PackPieceBase) || pos.y < terrain_.minY() ||
         pos.y >= terrain_.maxY())
         return false;
-    pos.x = terrain_.wrapX(pos.x);
+    terrain_.canonicalize(pos.x, pos.z);
     PackRun baseline;
     const auto runs = packRuns(pos.x, pos.z, baseline);
     const auto low = int32_t(pos.y * UnitsPerCubicMetre);
@@ -759,7 +759,7 @@ bool SnowSettlement::excavateLoose(TilePos pos, tile_geometry::PieceId id) {
     if (id < LoosePieceBase || id >= PackPieceBase || pos.y < terrain_.minY() ||
         pos.y >= terrain_.maxY())
         return false;
-    pos.x = terrain_.wrapX(pos.x);
+    terrain_.canonicalize(pos.x, pos.z);
     const int baseY = int((id - LoosePieceBase) / Chunk::CellCount);
     if (baseY > pos.y || !terrain_.inBounds(pos.x, pos.z)) return false;
     const auto cell = Chunk::cell(pos.x % Chunk::SIZE_X, pos.y % Chunk::SIZE_Y,
@@ -785,7 +785,7 @@ bool SnowSettlement::excavateLoose(TilePos pos, tile_geometry::PieceId id) {
 }
 
 Volume SnowSettlement::packHeadroom(int x, int z, PackRun surface) const {
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     const auto found = packEdits_.find({x, z});
     const Volume ceiling =
         found != packEdits_.end()
@@ -893,7 +893,7 @@ void SnowSettlement::applyPackWeather(int x, int z, PackRun surface,
                                       Volume melted, Volume fresh,
                                       Volume rejected) {
     if (!melted && !fresh && !rejected) return;
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     if (fresh != melted) {
         auto& pack = editPack(x, z);
         auto& runs = pack.runs;
@@ -946,7 +946,7 @@ std::optional<double> SnowSettlement::levelAt(int x, int z) const {
 }
 
 const SnowColumn* SnowSettlement::columnAt(int x, int z, int y) const {
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     auto found = columns_.upper_bound({x, z, y});
     if (found == columns_.begin()) return nullptr;
     --found;
@@ -1098,11 +1098,12 @@ SnowSettlement::ApplyResult SnowSettlement::tryApply(
         if (used) *used = work.used;
         return result;
     };
-    const int x = terrain_.wrapX(deposit.x);
-    if (!terrain_.inBounds(x, deposit.z)) return finish(ApplyResult::Blocked);
+    int x = deposit.x, z = deposit.z;
+    terrain_.canonicalize(x, z);
+    if (!terrain_.inBounds(x, z)) return finish(ApplyResult::Blocked);
     TerrainCache cache(terrain_, work, *this, true, deposit.radius != 0);
 
-    const auto seed = findBase(x, deposit.z, deposit.fromY, cache);
+    const auto seed = findBase(x, z, deposit.fromY, cache);
     if (work.exhausted()) return finish(ApplyResult::Retry);
     if (!seed)
         return finish(deposit.radius ? ApplyResult::Retry
@@ -1187,7 +1188,7 @@ SnowSettlement::ApplyResult SnowSettlement::tryApply(
 
 DepositOutcome SnowSettlement::deposit(int x, int z, int fromY, Volume volume,
                                        size_t budget) {
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     if (volume > 0) {
         const auto pack = surfacePack(x, z);
         if (pack && Volume(fromY) * UnitsPerCubicMetre >= pack->top) {
@@ -1201,11 +1202,12 @@ DepositOutcome SnowSettlement::deposit(int x, int z, int fromY, Volume volume,
             }
         }
     }
-    return submit({terrain_.wrapX(x), z, fromY, volume}, budget);
+    return submit({x, z, fromY, volume}, budget);
 }
 
 DepositOutcome SnowSettlement::snowfall(int x, int z, int fromY,
                                         Volume volume) {
+    terrain_.canonicalize(x, z);
     if (fromY == terrain_.maxY()) {
         const auto top = terrain_.cell({x, fromY - 1, z});
         if (volume > 0 && top && top->isFull()) {
@@ -1215,11 +1217,11 @@ DepositOutcome SnowSettlement::snowfall(int x, int z, int fromY,
             return DepositOutcome::Sink;
         }
     }
-    return submit({terrain_.wrapX(x), z, fromY, volume, 2}, DefaultWorkBudget);
+    return submit({x, z, fromY, volume, 2}, DefaultWorkBudget);
 }
 
 void SnowSettlement::supportChanged(TilePos pos) {
-    pos.x = terrain_.wrapX(pos.x);
+    terrain_.canonicalize(pos.x, pos.z);
     for (const int y : {pos.y, pos.y + 1}) {
         const auto found = columns_.find({pos.x, pos.z, y});
         if (found == columns_.end()) continue;
@@ -1250,6 +1252,12 @@ Volume SnowSettlement::melt(SnowKey key, Volume volume) {
     ++revision_;
     invalidateProjection(std::get<0>(key), std::get<1>(key));
     return removed;
+}
+
+bool SnowSettlement::isCanonical(int x, int z) const {
+    int cx = x, cz = z;
+    terrain_.canonicalize(cx, cz);
+    return cx == x && cz == z;
 }
 
 DepositOutcome SnowSettlement::submit(PendingDeposit request, size_t budget) {
@@ -1319,7 +1327,8 @@ int SnowSettlement::modelForWeatherInterval(int64_t interval) const {
 }
 
 double SnowSettlement::weatherDay(int x, int z) const {
-    const auto found = weatherApplied_.find({terrain_.wrapX(x), z});
+    terrain_.canonicalize(x, z);
+    const auto found = weatherApplied_.find({x, z});
     return found == weatherApplied_.end()
                ? unvisitedWeatherDay_.value_or(weatherEpoch_)
                : found->second;
@@ -1332,13 +1341,14 @@ void SnowSettlement::checkpointWeather(double day) {
 }
 
 void SnowSettlement::markWeatherApplied(int x, int z, double day) {
-    weatherApplied_.insert_or_assign({terrain_.wrapX(x), z}, day);
+    terrain_.canonicalize(x, z);
+    weatherApplied_.insert_or_assign({x, z}, day);
     weatherHorizon_ = std::max(weatherHorizon_, day);
     ++revision_;
 }
 
 void SnowSettlement::trackLocalWeather(int x, int z, double day) {
-    x = terrain_.wrapX(x);
+    terrain_.canonicalize(x, z);
     if (!terrain_.inBounds(x, z)) return;
     // Exact replay starts at the edit. The untouched terrain keeps its dated
     // seasonal stock until a later storm, excavation or support change pins a
@@ -1348,7 +1358,8 @@ void SnowSettlement::trackLocalWeather(int x, int z, double day) {
 }
 
 bool SnowSettlement::tracksLocalWeather(int x, int z) const {
-    return localWeather_.contains({terrain_.wrapX(x), z});
+    terrain_.canonicalize(x, z);
+    return localWeather_.contains({x, z});
 }
 
 void SnowSettlement::setWeatherForce(double day, uint8_t force) {
@@ -1512,7 +1523,7 @@ bool SnowSettlement::restore(ByteView bytes) {
                 column.baseY < terrain_.minY() ||
                 column.baseY >= terrain_.maxY() ||
                 !terrain_.inBounds(column.x, column.z) ||
-                column.x != terrain_.wrapX(column.x) ||
+                !isCanonical(column.x, column.z) ||
                 !(column.baseLocal >= -1e-6f &&
                   column.baseLocal <= 1.f + 1e-6f))
                 return false;
@@ -1537,7 +1548,7 @@ bool SnowSettlement::restore(ByteView bytes) {
             if (deposit.volume <= 0 || deposit.volume > remaining ||
                 (deposit.radius != 0 && deposit.radius != 2) ||
                 !terrain_.inBounds(deposit.x, deposit.z) ||
-                deposit.x != terrain_.wrapX(deposit.x))
+                !isCanonical(deposit.x, deposit.z))
                 return false;
             remaining -= deposit.volume;
             if (!pending
@@ -1559,7 +1570,7 @@ bool SnowSettlement::restore(ByteView bytes) {
                 const int y = reader.read<int32_t>();
                 const auto volume = reader.read<int64_t>();
                 if (volume <= 0 || volume > remainingMelt ||
-                    !terrain_.inBounds(x, z) || x != terrain_.wrapX(x) ||
+                    !terrain_.inBounds(x, z) || !isCanonical(x, z) ||
                     y < terrain_.minY() || y >= terrain_.maxY() ||
                     !meltwater.emplace(SnowKey{x, z, y}, volume).second)
                     return false;
@@ -1607,7 +1618,7 @@ bool SnowSettlement::restore(ByteView bytes) {
                           z = reader.read<int32_t>();
                 const auto day = reader.read<double>();
                 if (!validDay(day) || !terrain_.inBounds(x, z) ||
-                    x != terrain_.wrapX(x) ||
+                    !isCanonical(x, z) ||
                     !applied.emplace(Footprint{x, z}, day).second)
                     return false;
             }
@@ -1639,7 +1650,7 @@ bool SnowSettlement::restore(ByteView bytes) {
                 const int z = reader.read<int32_t>();
                 const int ceiling = reader.read<int32_t>();
                 const auto runCount = reader.read<uint8_t>();
-                if (!terrain_.inBounds(x, z) || x != terrain_.wrapX(x) ||
+                if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
                     ceiling <= low || ceiling > high || runCount > MaximumDepth)
                     return false;
                 PackEdit pack{ceiling, {}};
@@ -1667,7 +1678,7 @@ bool SnowSettlement::restore(ByteView bytes) {
                 const int z = reader.read<int32_t>();
                 // A tracked edit need not own a pack: bare ground that later
                 // takes weather creates its pack then.
-                if (!terrain_.inBounds(x, z) || x != terrain_.wrapX(x) ||
+                if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
                     !localWeather.emplace(x, z).second)
                     return false;
             }

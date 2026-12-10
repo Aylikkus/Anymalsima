@@ -174,8 +174,10 @@ void SkyHeightMap::watch(WorldEditor& source) {
         if (!c.piecesChanged && c.beforeShape == c.afterShape &&
             tileOpacity(c.before, blocks) == tileOpacity(c.after, blocks))
             return;
-        const auto x = unsigned(chunks.wrap().wrapTile(c.pos.x));
-        const auto z = unsigned(c.pos.z);
+        const TileImage image =
+            chunks.topology().canonicalTile(c.pos.x, c.pos.z, c.pos.y);
+        const auto x = unsigned(image.canonical.x);
+        const auto z = unsigned(image.canonical.z);
         observations[columnKey(x / Chunk::SIZE_X, z / Chunk::SIZE_Z)].insert(
             sky::Tile::index(int(x % Chunk::SIZE_X), int(z % Chunk::SIZE_Z)));
     });

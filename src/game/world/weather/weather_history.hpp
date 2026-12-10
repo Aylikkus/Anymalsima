@@ -64,13 +64,24 @@ class Cache {
     IntervalSummary at(const World& world, int x, int z, int64_t interval,
                        int model = world_weather::ModelVersion) {
         interval = std::max<int64_t>(0, interval);
-        const int cx = int(world.wrap().wrapTile(x)) / CellSize;
-        const int maxZ = std::max(0, world.height * WorldWrap::RegionSize - 1);
-        const int cz = (world.height > 0 ? (world.wrap().wrapsZ()
-                                                ? int(world.wrap().wrapTileZ(z))
-                                                : std::clamp(z, 0, maxZ))
-                                         : z) /
-                       CellSize;
+        int cx, cz;
+        if (world.isSphere()) {
+            // A sphere cell key is the canonical tile selected by the joint
+            // parity; independent X/Z wrapping would select the wrong corner.
+            const TilePos canonical =
+                world.topology().canonicalTile(x, z).canonical;
+            cx = canonical.x / CellSize;
+            cz = canonical.z / CellSize;
+        } else {
+            cx = int(world.wrap().wrapTile(x)) / CellSize;
+            const int maxZ =
+                std::max(0, world.height * WorldWrap::RegionSize - 1);
+            cz = (world.height > 0
+                      ? (world.wrap().wrapsZ() ? int(world.wrap().wrapTileZ(z))
+                                               : std::clamp(z, 0, maxZ))
+                      : z) /
+                 CellSize;
+        }
         const auto day = interval / IntervalsPerDay;
         const Key key{cx, cz, day, model};
         auto found = days.find(key);

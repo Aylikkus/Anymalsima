@@ -492,6 +492,17 @@ Reservoirs::Reservoirs(std::shared_ptr<const GeneratedHydrology> generated,
     buildNaturalBudget();
 }
 
+void Reservoirs::setTopology(SurfaceTopology topology) {
+    topology_ = std::move(topology);
+}
+
+TilePos Reservoirs::canonicalCell(TilePos cell) const {
+    if (topology_.isSphere())
+        return topology_.canonicalTile(cell.x, cell.z, cell.y).canonical;
+    if (generated) cell.x = int(WorldWrap::mod(cell.x, generated->periodX()));
+    return cell;
+}
+
 bool Reservoirs::seaBoundary() const {
     return seaBoundary_ && generated &&
            !stores.contains(GeneratedHydrology::Sea);
@@ -715,8 +726,9 @@ namespace {
 // solver visits, and geometry is rebuilt only for partial solids.
 class ProfileView {
    public:
-    ProfileView(const Reservoirs::ProfileQuery& query, int period)
-        : query(query), periodX(period) {}
+    ProfileView(const Reservoirs::ProfileQuery& query, int period,
+                const SurfaceTopology* topology = nullptr)
+        : query(query), periodX(period), topology(topology) {}
 
     const fluid::Profile* at(TilePos p) {
         if (!query) return nullptr;
@@ -771,9 +783,32 @@ class ProfileView {
         return fluid::sharedOpening(first, second, face);
     }
 
+    // Turn-aware opening for a topology step. `bTurn` is the image turn of
+    // the canonical target as seen from the source image, so a Rotate180
+    // target swaps its X and Z openings before the shared face is measured.
+    std::optional<float> opening(TilePos a, TilePos b, int dx, int dz,
+                                 SurfaceTurn bTurn) {
+        if (!topology || !topology->isSphere()) return opening(a, b);
+        static const fluid::Profile open = fluid::Profile::open();
+        const auto* pa = at(a);
+        const auto* pb = at(b);
+        const fluid::Profile& source = pa ? *pa : open;
+        fluid::Profile target = pb ? *pb : open;
+        if (bTurn == SurfaceTurn::Rotate180) target = target.rotated180();
+        Face face = Face::PosY;
+        if (dx)
+            face = dx > 0 ? Face::PosX : Face::NegX;
+        else if (dz)
+            face = dz > 0 ? Face::PosZ : Face::NegZ;
+        else
+            return opening(a, b);
+        return fluid::sharedOpening(source, target, face);
+    }
+
    private:
     const Reservoirs::ProfileQuery& query;
     int periodX = 0;
+    const SurfaceTopology* topology = nullptr;
     std::unordered_map<uint64_t, std::optional<fluid::Profile>> cache;
 };
 
@@ -783,23 +818,40 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
                     ReservoirChange& change, TilePos mouth,
                     WaterVolume remaining, uint64_t distanceLimit,
                     size_t cellLimit, const Reservoirs::CellQuery& access,
-                    int periodX, const Capacity& capacity,
-                    const Connected& connected, size_t* cellsMoved) {
+                    int periodX, const SurfaceTopology& topology,
+                    const Capacity& capacity, const Connected& connected,
+                    size_t* cellsMoved) {
     // Fill low ground first. Only a full cell can feed the cell above, and
     // only up to the source head. Unknown voxels have no receiving capacity.
     using Node = std::tuple<int, int, int, int>;
     std::priority_queue<Node, std::vector<Node>, std::greater<>> pending;
     const auto canonical = [&](TilePos p) {
+        if (topology.isSphere())
+            return topology.canonicalTile(p.x, p.z, p.y).canonical;
         if (periodX > 0) p.x = int(WorldWrap::mod(p.x, periodX));
         return p;
     };
-    const auto faces = [](TilePos p) {
-        return std::array<TilePos, 6>{{{p.x, p.y - 1, p.z},
-                                       {p.x - 1, p.y, p.z},
-                                       {p.x + 1, p.y, p.z},
-                                       {p.x, p.y, p.z - 1},
-                                       {p.x, p.y, p.z + 1},
-                                       {p.x, p.y + 1, p.z}}};
+    struct Step {
+        TilePos cell;
+        int dx = 0, dz = 0;
+        SurfaceTurn turn = SurfaceTurn::Identity;
+    };
+    // A horizontal step uses the canonical cell's identity image, so a seam
+    // target keeps its oriented face. Vertical steps are never turned.
+    const auto step = [&](TilePos p, int dx, int dz) {
+        if (!topology.isSphere()) {
+            TilePos q{p.x + dx, p.y, p.z + dz};
+            if (periodX > 0) q.x = int(WorldWrap::mod(q.x, periodX));
+            return Step{q, dx, dz, SurfaceTurn::Identity};
+        }
+        const TileImage image =
+            topology.stepTile(TileImage{p, p, SurfaceTurn::Identity}, dx, dz);
+        return Step{image.canonical, dx, dz, image.turn};
+    };
+    const auto faces = [&](TilePos p) {
+        return std::array<Step, 6>{{Step{{p.x, p.y - 1, p.z}}, step(p, -1, 0),
+                                    step(p, 1, 0), step(p, 0, -1),
+                                    step(p, 0, 1), Step{{p.x, p.y + 1, p.z}}}};
     };
     // Bound the survey by distance before prioritizing low cells. Otherwise
     // a broad low floor can use the entire budget before we even see the
@@ -821,9 +873,9 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
          ++i) {
         const auto [p, distance] = frontier[i];
         if (uint64_t(distance + 1) >= distanceLimit) continue;
-        for (const auto q : faces(p)) {
-            if (!connected(p, q)) continue;
-            survey(q, distance + 1);
+        for (const auto& q : faces(p)) {
+            if (!connected(p, q.cell, q.dx, q.dz, q.turn)) continue;
+            survey(q.cell, distance + 1);
         }
     }
     std::unordered_set<TilePos> seen;
@@ -843,13 +895,21 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
         const TilePos p{x, y, z};
         // Let a newly discovered drop fill before its downspout.
         const TilePos below{x, y - 1, z};
-        if (connected(p, below) && enqueue(below, distance + 1)) {
+        if (connected(p, below, 0, 0, SurfaceTurn::Identity) &&
+            enqueue(below, distance + 1)) {
             pending.emplace(y, distance, z, x);
             continue;
         }
-        for (const auto q : {TilePos{x - 1, y, z}, TilePos{x + 1, y, z},
-                             TilePos{x, y, z - 1}, TilePos{x, y, z + 1}})
-            if (connected(p, q)) enqueue(q, distance + 1);
+        for (const int dx : {-1, 1}) {
+            const auto q = step(p, dx, 0);
+            if (connected(p, q.cell, q.dx, q.dz, q.turn))
+                enqueue(q.cell, distance + 1);
+        }
+        for (const int dz : {-1, 1}) {
+            const auto q = step(p, 0, dz);
+            if (connected(p, q.cell, q.dx, q.dz, q.turn))
+                enqueue(q.cell, distance + 1);
+        }
         const auto& cells = next ? next->cells : current.cells;
         const int fill = cells.fill(p);
         auto accepted =
@@ -912,7 +972,7 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
         generated && (body == GeneratedHydrology::Sea || generated->basin(body))
             ? shape->levelAt(shape->capacity()) - 1
             : -1;
-    ProfileView profiles(profileQuery, periodX);
+    ProfileView profiles(profileQuery, periodX, &topology_);
     const auto capacity = [&](TilePos p, WaterVolume moved) -> int {
         // Water that has already crossed the sill can fall even as the
         // reservoir runs dry. Below the sill there is no head constraint.
@@ -929,8 +989,9 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
             255.f;
         return profiles.unitsAt(p, level);
     };
-    const auto connected = [&](TilePos a, TilePos b) {
-        return profiles.opening(a, b).has_value();
+    const auto connected = [&](TilePos a, TilePos b, int dx, int dz,
+                               SurfaceTurn turn) {
+        return profiles.opening(a, b, dx, dz, turn).has_value();
     };
     const auto current = snapshot();
     const int fill = current->cells.fill(mouth);
@@ -948,7 +1009,7 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
     const auto moved =
         fillCut(*current, next, change, mouth, available, distanceLimit,
                 std::min<size_t>(cellLimit, elapsed == 1 ? 512 : 4096), access,
-                periodX, capacity, connected, cellsVisited);
+                periodX, topology_, capacity, connected, cellsVisited);
     if (!moved) return 0;
     if (seaBoundary() && body == GeneratedHydrology::Sea) {
         totals[size_t(ReservoirExchange::Input)] =
@@ -964,6 +1025,7 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
 
 WaterVolume Reservoirs::creditLocal(TilePos recipient, WaterVolume amount,
                                     ReservoirExchange reason) {
+    recipient = canonicalCell(recipient);
     if (reason != ReservoirExchange::Input || amount <= 0 || recipient.x < 0 ||
         recipient.y < 0 || recipient.y >= WORLD_HEIGHT_Y || recipient.z < 0)
         return 0;
@@ -1302,6 +1364,7 @@ const SurfaceIceState* Reservoirs::surfaceIceAt(int x, int z) const {
 }
 
 WaterVolume Reservoirs::adoptLocal(TilePos cell, uint8_t fill, bool wake) {
+    cell = canonicalCell(cell);
     if (!fill || cell.x < 0 || cell.z < 0 || cell.y < 0 ||
         cell.y >= WORLD_HEIGHT_Y)
         return 0;
@@ -2871,10 +2934,34 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
     const auto visited = std::min(budget, activeCells.size());
-    ProfileView profiles(profileQuery, periodX);
+    ProfileView profiles(profileQuery, periodX, &topology_);
     auto fillAt = [&](TilePos p) -> int {
         const auto& cells = next ? next->cells : current->cells;
         return cells.fill(p);
+    };
+    struct Step {
+        TilePos cell;
+        int dx = 0, dz = 0;
+        SurfaceTurn turn = SurfaceTurn::Identity;
+    };
+    const auto step = [&](TilePos p, int dx, int dz) {
+        if (!topology_.isSphere()) {
+            TilePos q{p.x + dx, p.y, p.z + dz};
+            if (periodX > 0) q.x = int(WorldWrap::mod(q.x, periodX));
+            return Step{q, dx, dz, SurfaceTurn::Identity};
+        }
+        const TileImage image =
+            topology_.stepTile(TileImage{p, p, SurfaceTurn::Identity}, dx, dz);
+        return Step{image.canonical, dx, dz, image.turn};
+    };
+    const auto canonical = [&](TilePos p) {
+        if (topology_.isSphere())
+            return topology_.canonicalTile(p.x, p.z, p.y).canonical;
+        if (periodX > 0) {
+            p.x %= periodX;
+            if (p.x < 0) p.x += periodX;
+        }
+        return p;
     };
     for (size_t i = 0; i < visited; ++i) {
         if (cursor == activeCells.end()) cursor = activeCells.begin();
@@ -2882,13 +2969,6 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         cursor = activeCells.erase(cursor);
         flowCursor = source;
         if (!fillAt(source) || access(source) != CellAccess::Open) continue;
-        const auto canonical = [periodX](TilePos p) {
-            if (periodX > 0) {
-                p.x %= periodX;
-                if (p.x < 0) p.x += periodX;
-            }
-            return p;
-        };
         const auto open = [&](TilePos p) {
             return p.x >= 0 && p.z >= 0 && p.y >= 0 && p.y < WORLD_HEIGHT_Y &&
                    access(p) == CellAccess::Open;
@@ -2911,11 +2991,12 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             return true;
         };
         if (absorb(source, fillAt(source))) continue;
-        const auto transfer = [&](TilePos dest, bool downward) {
+        const auto transfer = [&](TilePos dest, bool downward, int dx, int dz,
+                                  SurfaceTurn turn) {
             dest = canonical(dest);
             if (dest == source || dest.y < 0) return;
             const int from = fillAt(source);
-            const auto shared = profiles.opening(source, dest);
+            const auto shared = profiles.opening(source, dest, dx, dz, turn);
             if (!shared) return;
             int offered = 0;
             if (downward) {
@@ -2977,7 +3058,8 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 remaining -= amount;
             }
         };
-        transfer({source.x, source.y - 1, source.z}, true);
+        transfer({source.x, source.y - 1, source.z}, true, 0, 0,
+                 SurfaceTurn::Identity);
         const int film = fillAt(source);
         const TilePos above{source.x, source.y + 1, source.z};
         if (film > 0 && film < WaterFilmUnits &&
@@ -3006,35 +3088,48 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         struct Search {
             TilePos cell, first;
             int distance;
+            int firstDx, firstDz;
+            SurfaceTurn firstTurn;
         };
         constexpr int Radius = 3;
         std::array<Search, 1 + 2 * Radius*(Radius + 1)> pending{};
-        pending[0] = {source, source, 0};
+        pending[0] = {source, source, 0, 0, 0, SurfaceTurn::Identity};
         size_t count = 1;
-        std::optional<TilePos> preferred;
+        std::optional<Search> preferred;
         for (size_t i = 0; i < count && !preferred; ++i) {
-            const auto [at, first, distance] = pending[i];
+            const auto& entry = pending[i];
+            const auto [at, first, distance] =
+                std::tuple{entry.cell, entry.first, entry.distance};
             const TilePos below{at.x, at.y - 1, at.z};
             if (distance && open(below) && fillAt(below) < 255) {
-                preferred = first;
+                preferred = entry;
                 break;
             }
             if (distance == Radius) continue;
             for (const auto d : directions) {
-                const auto p = canonical({at.x + d.x, at.y, at.z + d.y});
+                const Step next = step(at, d.x, d.y);
+                const TilePos p = next.cell;
                 if (std::any_of(pending.begin(), pending.begin() + count,
                                 [&](const Search& e) { return e.cell == p; }) ||
                     fillAt(p) + 1 >= fillAt(source) || !open(p) ||
-                    !profiles.opening(at, p))
+                    !profiles.opening(at, p, next.dx, next.dz, next.turn))
                     continue;
-                pending[count++] = {p, distance ? first : p, distance + 1};
+                pending[count++] = {p,
+                                    distance ? first : p,
+                                    distance + 1,
+                                    distance ? entry.firstDx : d.x,
+                                    distance ? entry.firstDz : d.y,
+                                    distance ? entry.firstTurn : next.turn};
             }
         }
         if (preferred)
-            transfer(*preferred, false);
+            transfer(preferred->first, false, preferred->firstDx,
+                     preferred->firstDz, preferred->firstTurn);
         else
-            for (const auto d : directions)
-                transfer({source.x + d.x, source.y, source.z + d.y}, false);
+            for (const auto d : directions) {
+                const Step next = step(source, d.x, d.y);
+                transfer(next.cell, false, next.dx, next.dz, next.turn);
+            }
     }
     if (!next) return visited;
     ++serial;
@@ -3556,7 +3651,7 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
     std::unordered_map<Node, WaterVolume> incoming;
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
-    ProfileView profiles(profileQuery, periodX);
+    ProfileView profiles(profileQuery, periodX, &topology_);
     ANYM_PROFILE_PLOT("Water/Advance seconds", double(elapsed));
     ANYM_PROFILE_PLOT("Water/Channels", int64_t(channels.size()));
     {
@@ -3628,8 +3723,9 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                         return profiles.unitsAt(
                             p, intake->head.fillAt(p.y, -1) / 255.f);
                     };
-                    const auto connected = [&](TilePos a, TilePos b) {
-                        return profiles.opening(a, b).has_value();
+                    const auto connected = [&](TilePos a, TilePos b, int dx,
+                                               int dz, SurfaceTurn turn) {
+                        return profiles.opening(a, b, dx, dz, turn).has_value();
                     };
                     const auto offered =
                         std::min(amount, scale(intake->opening, elapsed));
@@ -3637,10 +3733,10 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                         (elapsed > 1 || fill >= head(intake->cell, 0))) {
                         const auto distanceLimit =
                             elapsed == 1 ? uint64_t(MaxVolume) : elapsed;
-                        amount -= fillCut(*current, next, change, intake->cell,
-                                          offered, distanceLimit,
-                                          elapsed == 1 ? 512 : 4096, access,
-                                          periodX, head, connected, nullptr);
+                        amount -= fillCut(
+                            *current, next, change, intake->cell, offered,
+                            distanceLimit, elapsed == 1 ? 512 : 4096, access,
+                            periodX, topology_, head, connected, nullptr);
                         continue;
                     }
                     const auto accepted = std::clamp<WaterVolume>(

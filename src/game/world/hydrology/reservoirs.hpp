@@ -24,6 +24,7 @@
 #include "world/hydrology/local_water_cells.hpp"
 #include "world/hydrology/water_surface.hpp"
 #include "world/tile_pos.hpp"
+#include "world/topology/surface_topology.hpp"
 
 class GeneratedHydrology;
 
@@ -297,6 +298,14 @@ class Reservoirs {
     using ProfileQuery = std::function<std::optional<fluid::Profile>(TilePos)>;
     explicit Reservoirs(std::shared_ptr<const GeneratedHydrology> generated,
                         uint64_t initialStep = 0);
+    // A sphere has no rectangular GeneratedHydrology. Its runtime ledger still
+    // owns local cells, rain/melt credits and phase state; the topology gives
+    // every canonical column and six-neighbour step one joint seam rule.
+    void setTopology(SurfaceTopology topology);
+    const SurfaceTopology& topology() const { return topology_; }
+    // Canonical tile identity for a signed or unwrapped cell. Torus keeps the
+    // existing X-only canonicalization; a sphere uses the joint parity rule.
+    TilePos canonicalCell(TilePos cell) const;
     void setProfileQuery(ProfileQuery query) {
         profileQuery = std::move(query);
     }
@@ -725,6 +734,7 @@ class Reservoirs {
                      ReservoirChange& change);
 
     std::shared_ptr<const GeneratedHydrology> generated;
+    SurfaceTopology topology_;
     ProfileQuery profileQuery;
     bool partialCells = true;
     // Reach IDs come from saved paths. Short or rejected paths leave gaps,

@@ -134,32 +134,76 @@ Sample Query::at(std::array<double, 3> position, double worldDays) const {
         sample.roomCommandC = roomSample.commandC;
         sample.roomSaturated = roomSample.saturated;
     } else {
-        sources.forEachNear(
-            x, z, ThermalEmission::MaxRadius, wrap.tiles,
-            [&](ThermalSourceRegistry::Id, const ThermalSource& source) {
-                if (!source.emission.emits()) return;
-                const double dx = wrap.deltaX(source.position[0], x);
-                const double dy = source.position[1] - y;
-                const double dz = wrap.wrapsZ()
-                                      ? wrap.deltaZ(source.position[2], z)
-                                      : source.position[2] - z;
-                const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
-                if (distance >= source.emission.radius) return;
-                float value = source.offsetAt(float(distance));
-                if (barrier) {
-                    const std::array<double, 3> from{x + dx, y + dy, z + dz};
-                    const double blocked = barrier(from, position);
-                    value *= float(std::exp(-blocked / BarrierEfoldMetres));
-                }
-                sample.detailedC += value;
-                ++sample.detailedSources;
-            },
-            wrap.depth);
+        const auto accumulateSource = [&](const ThermalSource& source,
+                                          double sx, double sy, double sz) {
+            if (!source.emission.emits()) return;
+            const double dx = sx - x;
+            const double dy = sy - y;
+            const double dz = sz - z;
+            const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+            if (distance >= source.emission.radius) return;
+            float value = source.offsetAt(float(distance));
+            if (barrier) {
+                const std::array<double, 3> from{x + dx, y + dy, z + dz};
+                const double blocked = barrier(from, position);
+                value *= float(std::exp(-blocked / BarrierEfoldMetres));
+            }
+            sample.detailedC += value;
+            ++sample.detailedSources;
+        };
+        if (world.isSphere()) {
+            // A sphere source contributes through every required signed image
+            // within range. A side-midpoint emitter therefore reaches a
+            // target through both oriented faces while its registry record
+            // stays canonical and unique.
+            const SurfaceTopology topology = world.topology();
+            const double radius = ThermalEmission::MaxRadius;
+            sources.forEach([&](ThermalSourceRegistry::Id,
+                                const ThermalSource& source) {
+                const CanonicalSurfacePoint canonical = topology.canonicalPoint(
+                    source.position[0], source.position[2]);
+                for (const PointImage& image :
+                     topology.pointImages(canonical.x, canonical.z, x - radius,
+                                          z - radius, x + radius, z + radius))
+                    accumulateSource(source, image.x, source.position[1],
+                                     image.z);
+            });
+        } else {
+            sources.forEachNear(
+                x, z, ThermalEmission::MaxRadius, wrap.tiles,
+                [&](ThermalSourceRegistry::Id, const ThermalSource& source) {
+                    const double dx = wrap.deltaX(source.position[0], x);
+                    const double dz = wrap.wrapsZ()
+                                          ? wrap.deltaZ(source.position[2], z)
+                                          : source.position[2] - z;
+                    accumulateSource(source, x + dx, source.position[1],
+                                     z + dz);
+                },
+                wrap.depth);
+        }
     }
 
     for (const auto& regional : regional_) {
         if (!regional.activeAt(worldDays)) continue;
         if (regional.key && sources.containsKey(regional.key)) continue;
+        if (world.isSphere()) {
+            const SurfaceTopology topology = world.topology();
+            const CanonicalSurfacePoint canonical = topology.canonicalPoint(
+                regional.position[0], regional.position[2]);
+            for (const PointImage& image : topology.pointImages(
+                     canonical.x, canonical.z, x - regional.radius,
+                     z - regional.radius, x + regional.radius,
+                     z + regional.radius)) {
+                const double dx = image.x - x;
+                const double dy = regional.position[1] - y;
+                const double dz = image.z - z;
+                const double distance = std::sqrt(dx * dx + dy * dy + dz * dz);
+                if (distance >= regional.radius) continue;
+                sample.regionalC += regional.offsetAt(distance);
+                ++sample.regionalSources;
+            }
+            continue;
+        }
         const double dx = wrap.deltaX(regional.position[0], x);
         const double dy = regional.position[1] - y;
         const double dz = wrap.wrapsZ() ? wrap.deltaZ(regional.position[2], z)

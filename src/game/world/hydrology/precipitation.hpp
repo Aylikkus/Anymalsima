@@ -26,7 +26,8 @@ inline std::optional<Surface> firstSurface(
     const snow::SnowTerrain& terrain, double x, double z,
     std::optional<snow::PackRun> pack = std::nullopt) {
     const double x0 = std::floor(x), z0 = std::floor(z);
-    const int tx = terrain.wrapX(int(x0)), tz = terrain.wrapZ(int(z0));
+    int tx = int(x0), tz = int(z0);
+    terrain.canonicalizeQuery(tx, tz);
     if (!terrain.inBounds(tx, tz)) return std::nullopt;
 
     const Vec2 point{float(x - x0), float(z - z0)};
@@ -54,8 +55,7 @@ inline std::optional<Surface> firstSurface(
 // exact position of each drop instead.
 inline auto footprint(const snow::SnowTerrain& terrain, int x, int z,
                       std::optional<snow::PackRun> pack = std::nullopt) {
-    x = terrain.wrapX(x);
-    z = terrain.wrapZ(z);
+    terrain.canonicalizeQuery(x, z);
     if (terrain.inBounds(x, z)) {
         const int y = terrain.top(x, z);
         if (pack && double(pack->top) / snow::UnitsPerCubicMetre > y + 1.) {
@@ -116,7 +116,7 @@ double reconcile(snow::SnowSettlement& snow, const snow::SnowTerrain& terrain,
                  int batchIntervals = weather_history::MaxBatchIntervals,
                  RainAt rainAt = RainAt{}) {
     using namespace weather_history;
-    x = terrain.wrapX(x);
+    terrain.canonicalizeQuery(x, z);
     const double start = snow.weatherDay(x, z);
     if (target <= start) return start;
     const double limit =

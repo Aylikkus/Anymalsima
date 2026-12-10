@@ -89,6 +89,7 @@ class Regional {
     std::vector<float> values;
     std::vector<uint8_t> feature;
     int64_t lastStep = INT64_MIN;
+    double lastDays = 0;
     uint64_t revision_ = 0;
 };
 
@@ -111,6 +112,13 @@ class Terrain {
     }
     virtual int wrapX(int x) const { return x; }
     virtual int wrapZ(int z) const { return z; }
+    // Joint canonicalization for a stored ice column. Torus keeps the legacy
+    // independent axis behavior; a sphere overrides this with the topology's
+    // joint parity rule.
+    virtual void canonicalize(int& x, int& z) const {
+        x = wrapX(x);
+        z = wrapZ(z);
+    }
     virtual bool inBounds(int x, int z) const = 0;
     virtual int maxY() const = 0;
 };
@@ -138,7 +146,6 @@ class Simulation {
                        size_t budget = 4096, size_t start = 0);
     bool breakPatch(Reservoirs& water, const Terrain& terrain, TilePos contact,
                     double day);
-
 };
 
 // Projects surface ice onto the same environment map as snow. The projection
