@@ -1,6 +1,7 @@
 # Handoff: square-atlas octahedral sphere worlds
 
-Status: **proposed; no implementation steps are done**.
+Status: **step 1 (projection/topology kernel) implemented; later steps
+proposed**. See Progress for the recorded Torus baseline.
 Prepared on 2026-12-10 after comparing normalized octahedral and Peirce
 quincuncial projections against the current world implementation.
 
@@ -929,6 +930,53 @@ Sphere mode is complete only when:
 
 ## Progress
 
-No implementation has started. Record the date, files, tests, measurements,
-and any maintainer-approved convention change under the corresponding step.
-Do not mark a step done solely because the application builds.
+### Step 1 — baseline and projection/topology kernel (2026-12-10)
+
+Done:
+
+- Added `src/game/world/topology/sphere_octahedral.{hpp,cpp}`: the normalized
+  square-domain octahedral forward/inverse projection, the deterministic
+  South-Pole `(N,N)` inverse choice, projection version `1`, and the nominal
+  `N/sqrt(4*pi)` radius. CPU-only; no World, renderer, asset or job dependency.
+- Added `src/game/world/topology/surface_topology.{hpp,cpp}`: `Torus` via the
+  existing `WorldWrap` (including legacy bounded Z), `SphereOctahedral` integer
+  tile/chunk/region canonicalization with the joint `(blockX + blockZ)` parity,
+  continuous canonicalization with the closed upper-bound alias rule,
+  `SurfaceTransform` inverse/composition, tile/chunk image transforms, signed
+  face steps, nearby-image enumeration, deterministic nearest-image tie
+  ordering, sphere direction, chart versus spherical distance and
+  yaw/quarter-turn frame conversion.
+- Added `WorldShape` to `world/enums.hpp`.
+- Registered the new sources in the `game` target and the headless
+  `world_logic_cpu` library.
+- Added `tests/unit/game/world/sphere_projection_tests.cpp` and
+  `sphere_topology_tests.cpp`, registered as `game.world.sphere_*` with label
+  `sphere`. Their 17 cases cover cardinal points, deterministic round trips,
+  C0 continuity at the inner equator and octant lines, South-Pole
+  representatives, 16 preimages per canonical tile/chunk/region, face-neighbour
+  uniqueness outside the eight side-midpoint tiles, the exact `A`/`B` two-face
+  adjacency, minimal/doubled side-midpoint holonomy, all four South sectors,
+  four-quadrant local coverage at a side midpoint, continuous transforms and
+  idempotent upper aliases, the DDA `N+1` grid-line distinction, rotated chunk
+  image corners, transform composition/inversion and yaw/quarter-turn frames,
+  nearest-image ties, Torus delegation, and North-to-South routes.
+- Recorded the pre-change Torus baseline before any shared code branch. With
+  `WorldGenSettings::fromSeed(20241128)`, 2x2 regions and the generator version
+  current at this step:
+  - region-array hash
+    `16875050747803177440`;
+  - encoded chunk hashes at slab `y = 22`, region `(0,0)`: chunk `(0,0)`
+    `11077190202839674961`, `(5,11)` `10376926484298881236`, `(7,7)`
+    `2881953080262710770`.
+  These are asserted by `game.world.torus_baseline_region_and_chunk_hashes`.
+- Existing Torus baseline stays green: `ctest -R
+  'game.world.(wrap_|probe_|preview_)'` passed 128/128 and `ctest -R
+  'game.(save|physics).'` passed 56/56.
+- `cmake --build build --target app --parallel 8` succeeds. No device or
+  visual checks were performed in this headless environment.
+
+Not done: `World::topology()` and `ChunkManager` authority, saved
+shape/projection metadata, generation/climate, preview, rendering, physics,
+items, hydrology and the creation selector remain steps 2–10. `sphericalDistance`
+is a central angle in radians and chart distance is the straight unwrapped
+difference; no geodesic navigation API is exposed yet.

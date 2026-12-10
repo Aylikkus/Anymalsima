@@ -9,6 +9,8 @@ add_library(game
     states/load_world_state.cpp
     states/world_entry.cpp
     world/world.cpp
+    world/topology/sphere_octahedral.cpp
+    world/topology/surface_topology.cpp
     world/generation/world_generator.cpp
     world/generation/world_generation_task.cpp
     world/preview/preview_stage.cpp

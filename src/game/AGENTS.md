@@ -4,7 +4,7 @@ See the [repository guidelines](../../AGENTS.md) for shared conventions.
 
 ## Responsibilities & Structure
 
-`game.hpp/.cpp` owns the active state and defers state changes through the frame lifecycle. `states/` implements menus, world creation, and gameplay. `world/` contains procedural generation, chunks, streaming, meshing, sunlight, and raycasting. World code is grouped by concern: `chunk/`, `generation/`, `hydrology/`, `flora/`, `trees/`, `lighting/`, `sky/`, `climate/`, `weather/`, `lod/`, `structures/`, `placeables/`, `editing/`, `voxels/` and `save/`; only shared world types (`world.hpp`, `consts.hpp`, `enums.hpp`, `tile.hpp`, `tile_pos.hpp`, `world_wrap.hpp`) stay at its root. `components/` defines entity data; `items/` defines blocks, rocks, materials, and the native item/capability/action registry; `actions/` owns action targets, queries, interaction sessions and the shared mine/chop/cook executor; `scripting/` owns the sandboxed built-in Lua item-script loader; `utils/` maps enums to localized labels.
+`game.hpp/.cpp` owns the active state and defers state changes through the frame lifecycle. `states/` implements menus, world creation, and gameplay. `world/` contains procedural generation, chunks, streaming, meshing, sunlight, and raycasting. World code is grouped by concern: `chunk/`, `generation/`, `hydrology/`, `flora/`, `trees/`, `lighting/`, `sky/`, `climate/`, `weather/`, `lod/`, `structures/`, `placeables/`, `editing/`, `voxels/`, `topology/` and `save/`; only shared world types (`world.hpp`, `consts.hpp`, `enums.hpp`, `tile.hpp`, `tile_pos.hpp`, `world_wrap.hpp`) stay at its root. `components/` defines entity data; `items/` defines blocks, rocks, materials, and the native item/capability/action registry; `actions/` owns action targets, queries, interaction sessions and the shared mine/chop/cook executor; `scripting/` owns the sandboxed built-in Lua item-script loader; `utils/` maps enums to localized labels.
 
 ## Making Changes
 
@@ -49,6 +49,24 @@ projected-error LODs and wrapped CPU light probes. The Items tab uses unified
 world picking and previews the same geometry checks used on a placement
 click. See the [item handoff](../../docs/handoff/items.md#testing-item-placement-in-gameplay)
 for the developer controls and probe authoring.
+
+### World shape and sphere topology
+
+`world/topology/` is the shape-independent seam kernel. `WorldShape` lives in
+`world/enums.hpp`; Torus is the default and keeps the `WorldWrap` behavior
+above, and `SphereOctahedral` is the planned normalized square-domain
+octahedral atlas in `docs/handoff/sphere-world.md`. `sphere_octahedral.*` owns
+the CPU-only atlas/direction projection and nominal radius. `surface_topology.*`
+owns integer and continuous canonicalization, signed unwrapped image frames,
+chunk/region image transforms, neighbor steps, nearby-image enumeration,
+nearest-image tie ordering, chart versus spherical distance and yaw/quarter-turn
+frame conversion. Sphere canonicalization always uses the joint block parity
+`(blockX + blockZ)`; never wrap X and Z independently, and never collapse a
+closed upper-bound alias `N` to zero. Cell ownership uses the integer rule of
+the original unwrapped cell, not `floor(canonicalPoint)`. Step 1 introduces
+the kernel and tests only: no world, generation, render, physics or save path
+selects sphere mode yet, and `World::topology()`/`ChunkManager` migration is
+later work.
 
 ### X and Z wrapping
 

@@ -3,6 +3,8 @@
 find_package(Threads REQUIRED)
 add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/world.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/topology/sphere_octahedral.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_topology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -149,6 +151,8 @@ add_executable(world_logic_tests
     unit/game/world/world_editor_tests.cpp
     unit/game/world/world_tests.cpp
     unit/game/world/world_wrap_tests.cpp
+    unit/game/world/sphere_projection_tests.cpp
+    unit/game/world/sphere_topology_tests.cpp
     unit/game/world/preview_transform_tests.cpp
     unit/game/world/preview_navigation_tests.cpp
     unit/game/world/preview_planet_tests.cpp
@@ -1026,6 +1030,33 @@ foreach(case wrap_helper_math wrap_noise_periodic wrap_terrain_seam
             ENVIRONMENT "UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1")
     endif()
 endforeach()
+
+# Octahedral sphere projection and topology kernel
+# (docs/handoff/sphere-world.md, step 1). CPU-only: no World, renderer,
+# asset or worker is involved.
+foreach(case sphere_projection_cardinal_points
+             sphere_projection_round_trips
+             sphere_projection_continuity_across_equator_and_octants
+             sphere_projection_south_pole_representatives
+             sphere_topology_tile_canonicalization
+             sphere_topology_chunk_and_region_canonicalization
+             sphere_topology_face_neighbors
+             sphere_topology_side_midpoint_holonomy
+             sphere_topology_south_sectors_and_corner_circuits
+             sphere_topology_local_quadrants_at_side_midpoint
+             sphere_topology_continuous_transforms
+             sphere_topology_chunk_image_transforms
+             sphere_topology_transform_algebra_and_frames
+             sphere_topology_nearest_images
+             sphere_topology_torus_delegation
+             sphere_topology_north_south_routes
+             torus_baseline_region_and_chunk_hashes)
+    add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.world.${case} PROPERTIES
+        LABELS "unit;gameplay;world;sphere" TIMEOUT 15)
+endforeach()
+set_tests_properties(game.world.torus_baseline_region_and_chunk_hashes
+    PROPERTIES TIMEOUT 60)
 
 # The elder as the tree optimization sample: break, cut, crown and voxel
 # costs of one massive tree (docs/handoff/trees.md).

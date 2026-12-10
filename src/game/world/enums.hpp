@@ -51,6 +51,16 @@ inline FeatureMask operator~(FeatureMask m) {
         ~static_cast<std::underlying_type_t<FeatureMask>>(m));
 }
 
+// Horizontal world topology. Torus is the existing wrapped rectangular world
+// and stays the default. SphereOctahedral is the normalized square-domain
+// octahedral atlas described in docs/handoff/sphere-world.md. Keep this with
+// the other shared world enums so settings and save metadata can name a shape
+// without depending on the topology implementation.
+enum class WorldShape : uint8_t {
+    Torus,
+    SphereOctahedral,
+};
+
 // Per-region classifications stay one byte wide: a 2048 x 2048 world holds
 // 4,194,304 regions, so every byte in the dense array costs 4 MiB.
 enum class BiomeType : uint8_t {
