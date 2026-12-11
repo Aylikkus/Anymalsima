@@ -6,6 +6,7 @@
 
 #include "world/chunk/chunk_coord.hpp"
 #include "world/lod/terrain_lod.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 namespace TerrainLod {
@@ -33,19 +34,33 @@ class DetailCoverage {
     }
 
     // periodChunks/periodChunksZ > 0: that axis wraps with this many chunk
-    // columns.
+    // columns. `topology` selects the signed sphere image of a canonical
+    // column; without it the torus/finite wrap behavior is unchanged.
     template <typename Current, typename Drawable>
     void update(ChunkCoord focus, std::span<const SurfaceBand> candidates,
                 Current&& current, Drawable&& drawable, int periodChunks = 0,
                 bool refreshBands = false,
                 const snow::ChunkColumns* pendingColumns = nullptr,
-                int periodChunksZ = 0) {
+                int periodChunksZ = 0,
+                const SurfaceTopology* topology = nullptr) {
         auto next = visible;
+        const bool sphere = topology && topology->isSphere();
+        const auto signedDelta = [&](int x, int z, int& dx, int& dz) {
+            if (sphere) {
+                const auto image = topology->nearestChunkImage(
+                    {unsigned(x), 0, unsigned(z)}, int64_t(focus.x),
+                    int64_t(focus.z));
+                dx = image.unwrapped.x - int(focus.x);
+                dz = image.unwrapped.z - int(focus.z);
+            } else {
+                dx = int(WorldWrap::delta(x, int(focus.x), periodChunks));
+                dz = int(WorldWrap::delta(z, int(focus.z), periodChunksZ));
+            }
+        };
         const auto inRange = [&](const SurfaceBand& band, int radius) {
-            return std::abs(WorldWrap::delta(band.x, int(focus.x),
-                                             periodChunks)) <= radius &&
-                   std::abs(WorldWrap::delta(band.z, int(focus.z),
-                                             periodChunksZ)) <= radius &&
+            int dx = 0, dz = 0;
+            signedDelta(band.x, band.z, dx, dz);
+            return std::abs(dx) <= radius && std::abs(dz) <= radius &&
                    band.minY >= int(focus.y) - keep &&
                    band.maxY <= int(focus.y) + keep;
         };

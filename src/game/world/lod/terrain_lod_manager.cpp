@@ -170,9 +170,28 @@ bool TerrainLodManager::isDrawable(const TerrainLod::Patch& p) const {
 bool TerrainLodManager::inView(const TerrainLod::Patch& p) const {
     // Same visibility rule as TerrainLod::select, at the selection eye, so
     // patches select() dropped never block their parent's replacement.
-    return p.x < world.width * 128 && p.z < world.height * 128 &&
-           horizontalDistance(p, selectionEye, periodX, periodZ) <
-               selectionRange;
+    if (!world.isSphere() &&
+        (p.x >= world.width * 128 || p.z >= world.height * 128))
+        return false;
+    return patchDistance(p, selectionEye) < selectionRange;
+}
+
+float TerrainLodManager::patchDistance(const TerrainLod::Patch& p,
+                                       Vec3d focus) const {
+    if (!world.isSphere())
+        return TerrainLod::horizontalDistance(p, focus, periodX, periodZ);
+    // A canonical patch draws at the signed image nearest the focus, with a
+    // possible 180-degree turn. Measure the rectangle in that chart frame.
+    const auto image = world.topology().nearestPatchImage(
+        p.x, p.z, p.size(), int64_t(std::floor(focus.x)),
+        int64_t(std::floor(focus.z)));
+    const double minX = double(image.unwrappedX);
+    const double minZ = double(image.unwrappedZ);
+    const double dx =
+        std::max({minX - focus.x, 0.0, focus.x - (minX + p.size())});
+    const double dz =
+        std::max({minZ - focus.z, 0.0, focus.z - (minZ + p.zExtent())});
+    return float(std::hypot(dx, dz));
 }
 
 bool TerrainLodManager::fallbackSatisfied(const TerrainLod::Patch& p) const {
@@ -241,7 +260,7 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
         layout = TerrainLod::select(
             world.width * 128, world.height * 128, eye, viewport.y, estimate,
             false, threshold, quality.exactRadius, camera.position,
-            selectionRange, periodX, periodZ, previousSplits);
+            selectionRange, periodX, periodZ, previousSplits, world.isSphere());
         const auto bytes = [&](const TerrainLod::Patch& p) -> size_t {
             if (const auto it = entries.find(p); it != entries.end()) {
                 if (it->second->drawable) return it->second->bytes;
@@ -338,9 +357,20 @@ void TerrainLodManager::choose(const Camera& camera, Vec2 viewport) {
 
 TerrainLod::BuildPriority TerrainLodManager::buildPriority(
     const TerrainLod::Patch& p, Vec3d focus) const {
-    return TerrainLod::buildPriority(p, focus, quality.exactRadius,
-                                     world.height * WorldWrap::RegionSize,
-                                     periodX, periodZ);
+    if (!world.isSphere())
+        return TerrainLod::buildPriority(p, focus, quality.exactRadius,
+                                         world.height * WorldWrap::RegionSize,
+                                         periodX, periodZ);
+    const float distance = patchDistance(p, focus);
+    const bool root = p.spacing == TerrainLod::RootSpacing;
+    const float groupDistance =
+        root ? distance
+             : patchDistance(
+                   TerrainLod::parent(p, world.height * WorldWrap::RegionSize),
+                   focus);
+    if (groupDistance < quality.exactRadius)
+        return {0, groupDistance, -p.spacing, distance};
+    return {root ? 1 : 2, distance, 0, distance};
 }
 
 void TerrainLodManager::markDrawable(const TerrainLod::Patch& p, int delta) {
@@ -612,12 +642,19 @@ void TerrainLodManager::request() {
         if (entry.stale || !entry.provisionalWater || entry.waterReplacement ||
             !inView(p))
             continue;
-        const double dx = p.x + patchShift(p, selectionEye.x, periodX) +
-                          p.size() * .5 - selectionEye.x;
-        const double dz = p.z + patchShiftZ(p, selectionEye.z, periodZ) +
-                          p.zExtent() * .5 - selectionEye.z;
+        double imageX = p.x + patchShift(p, selectionEye.x, periodX);
+        double imageZ = p.z + patchShiftZ(p, selectionEye.z, periodZ);
+        if (world.isSphere()) {
+            const auto image = world.topology().nearestPatchImage(
+                p.x, p.z, p.size(), int64_t(std::floor(selectionEye.x)),
+                int64_t(std::floor(selectionEye.z)));
+            imageX = double(image.unwrappedX);
+            imageZ = double(image.unwrappedZ);
+        }
+        const double dx = imageX + p.size() * .5 - selectionEye.x;
+        const double dz = imageZ + p.zExtent() * .5 - selectionEye.z;
         const float score =
-            horizontalDistance(p, selectionEye, periodX, periodZ) +
+            patchDistance(p, selectionEye) +
             (dx * viewForward.x + dz * viewForward.z < 0 ? selectionRange : 0);
         if (score < best) {
             best = score;
@@ -934,15 +971,34 @@ void TerrainLodManager::surfaceChanged(const snow::ChunkColumns& columns) {
         const TerrainLod::DetailCoverage::Key key{int(column.first),
                                                   int(column.second)};
         const WorldWrap wrap{periodX, periodZ};
-        for (auto& job : bandJobs)
-            if (std::abs(wrap.deltaChunk(job.chunk.x, key.first)) <= 1 &&
-                std::abs(wrap.deltaChunkZ(job.chunk.z, key.second)) <= 1)
-                job.stale = true;
+        const SurfaceTopology topology =
+            world.isSphere() ? world.topology() : SurfaceTopology{};
+        const auto signedDelta = [&](int x, int z, int refX, int refZ) {
+            if (world.isSphere()) {
+                const auto image = topology.nearestChunkImage(
+                    {unsigned(x), 0, unsigned(z)}, refX, refZ);
+                return std::pair{image.unwrapped.x - refX,
+                                 image.unwrapped.z - refZ};
+            }
+            return std::pair{int(wrap.deltaChunk(x, refX)),
+                             int(wrap.deltaChunkZ(z, refZ))};
+        };
+        for (auto& job : bandJobs) {
+            const auto [dx, dz] = signedDelta(
+                int(job.chunk.x), int(job.chunk.z), key.first, key.second);
+            if (std::abs(dx) <= 1 && std::abs(dz) <= 1) job.stale = true;
+        }
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx) {
-                const TerrainLod::DetailCoverage::Key nearby{
-                    int(wrap.wrapChunk(key.first + dx)),
-                    int(wrap.wrapChunkZ(key.second + dz))};
+                TerrainLod::DetailCoverage::Key nearby;
+                if (world.isSphere()) {
+                    const auto image = topology.canonicalChunk(
+                        key.first + dx, 0, key.second + dz);
+                    nearby = {int(image.canonical.x), int(image.canonical.z)};
+                } else {
+                    nearby = {int(wrap.wrapChunk(key.first + dx)),
+                              int(wrap.wrapChunkZ(key.second + dz))};
+                }
                 if (nearby.first < 0 || nearby.second < 0) continue;
                 // Above-ground chunks still use the previous ground band for
                 // drawing until its replacement arrives.
@@ -1063,12 +1119,22 @@ bool TerrainLodManager::drawsColumn(unsigned x, unsigned z) const {
     return detailCoverage.contains(int(x), int(z));
 }
 bool TerrainLodManager::drawsChunk(const ChunkCoord& c) const {
-    if (std::abs(world.wrap().deltaChunk(c.x, detailCentre.x)) >
-            quality.chunkRadius ||
-        std::abs(int(c.y) - int(detailCentre.y)) > quality.chunkRadius ||
-        std::abs(world.wrap().deltaChunkZ(c.z, detailCentre.z)) >
-            quality.chunkRadius)
+    if (world.isSphere()) {
+        const auto image = world.topology().nearestChunkImage(
+            c, int64_t(detailCentre.x), int64_t(detailCentre.z));
+        if (std::abs(image.unwrapped.x - int(detailCentre.x)) >
+                quality.chunkRadius ||
+            std::abs(image.unwrapped.z - int(detailCentre.z)) >
+                quality.chunkRadius ||
+            std::abs(int(c.y) - int(detailCentre.y)) > quality.chunkRadius)
+            return false;
+    } else if (std::abs(world.wrap().deltaChunk(c.x, detailCentre.x)) >
+                   quality.chunkRadius ||
+               std::abs(int(c.y) - int(detailCentre.y)) > quality.chunkRadius ||
+               std::abs(world.wrap().deltaChunkZ(c.z, detailCentre.z)) >
+                   quality.chunkRadius) {
         return false;
+    }
     if (detailCoverage.contains(int(c.x), int(c.z))) return true;
     // The handoff only owns the exterior surface band. Underground edits
     // and structures above the band are visible independently of it.
@@ -1110,22 +1176,40 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
             std::cerr << "LOD band generation failed: " << e.what() << '\n';
         }
     }
-    const int cx = int(camera.position.x) / 16,
-              cy = int(camera.position.y) / 16,
-              cz = int(camera.position.z) / 16;
+    const int cx = int(std::floor(camera.position.x)) / 16,
+              cy = int(std::floor(camera.position.y)) / 16,
+              cz = int(std::floor(camera.position.z)) / 16;
     detailCentre = {unsigned(cx), unsigned(cy), unsigned(cz)};
     const int keep = detailCoverage.keepRadius();
     const WorldWrap wrap{periodX, periodZ};
-    // Chunk-column distance across each seam when the world wraps.
-    const auto distX = [&](int x) {
-        return int(std::abs(wrap.deltaChunk(x, cx)));
+    const SurfaceTopology topology =
+        world.isSphere() ? world.topology() : SurfaceTopology{};
+    // Chunk-column signed distance across a seam. A sphere uses the nearest
+    // oriented image (the pair may be reflected), a torus each axis' wrap.
+    const auto deltaOf = [&](int x, int z, int& dx, int& dz) {
+        if (world.isSphere()) {
+            const auto image = topology.nearestChunkImage(
+                {unsigned(x), 0, unsigned(z)}, cx, cz);
+            dx = image.unwrapped.x - cx;
+            dz = image.unwrapped.z - cz;
+        } else {
+            dx = int(wrap.deltaChunk(x, cx));
+            dz = int(wrap.deltaChunkZ(z, cz));
+        }
     };
-    const auto distZ = [&](int z) {
-        return int(std::abs(wrap.deltaChunkZ(z, cz)));
+    const auto distX = [&](int x, int z) {
+        int dx = 0, dz = 0;
+        deltaOf(x, z, dx, dz);
+        return std::abs(dx);
+    };
+    const auto distZ = [&](int x, int z) {
+        int dx = 0, dz = 0;
+        deltaOf(x, z, dx, dz);
+        return std::abs(dz);
     };
     for (auto it = surfaceBands.begin(); it != surfaceBands.end();)
-        if (distX(it->first.first) > keep + 1 ||
-            distZ(it->first.second) > keep + 1)
+        if (distX(it->first.first, it->first.second) > keep + 1 ||
+            distZ(it->first.first, it->first.second) > keep + 1)
             it = surfaceBands.erase(it);
         else
             ++it;
@@ -1137,7 +1221,9 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
             continue;
         for (const auto& bands : it->second->bands) {
             const auto& band = bands.ground;
-            if (distX(band.x) > keep + 1 || distZ(band.z) > keep + 1) continue;
+            if (distX(band.x, band.z) > keep + 1 ||
+                distZ(band.x, band.z) > keep + 1)
+                continue;
             auto [cached, inserted] =
                 surfaceBands.try_emplace({band.x, band.z}, CachedBands{bands});
             if (!inserted && cached->second.stale)
@@ -1152,7 +1238,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
             const int radius = cached == surfaceBands.end()
                                    ? detailCoverage.enterRadius()
                                    : keep + 1;
-            if (distX(x) > radius || distZ(z) > radius ||
+            if (distX(x, z) > radius || distZ(x, z) > radius ||
                 (cached != surfaceBands.end() && !cached->second.stale) ||
                 !chunks.isMeshUploaded(coord))
                 return;
@@ -1164,7 +1250,7 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         });
     const auto distance = [&](const auto& column) {
         const auto [x, z] = column.first;
-        const int dx = distX(x), dz = distZ(z);
+        const int dx = distX(x, z), dz = distZ(x, z);
         return dx * dx + dz * dz;
     };
     while (bandJobs.size() < 4 && !pendingBands.empty()) {
@@ -1214,13 +1300,22 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         const int dx[6] = {-1, 1, 0, 0, 0, 0}, dy[6] = {0, 0, -1, 1, 0, 0},
                   dz[6] = {0, 0, 0, 0, -1, 1};
         for (int i = 0; i < 6; ++i) {
-            const int x = int(wrap.wrapChunk(int(coord.x) + dx[i])),
-                      y = int(coord.y) + dy[i],
-                      z = int(wrap.wrapsZ()
-                                  ? wrap.wrapChunkZ(int(coord.z) + dz[i])
-                                  : int(coord.z) + dz[i]);
+            int x, z;
+            const int y = int(coord.y) + dy[i];
+            if (world.isSphere()) {
+                const auto image = topology.canonicalChunk(
+                    int(coord.x) + dx[i], y, int(coord.z) + dz[i]);
+                x = int(image.canonical.x);
+                z = int(image.canonical.z);
+            } else {
+                x = int(wrap.wrapChunk(int(coord.x) + dx[i]));
+                z = int(wrap.wrapsZ() ? wrap.wrapChunkZ(int(coord.z) + dz[i])
+                                      : int(coord.z) + dz[i]);
+            }
             if (x < 0 || z < 0 || y < 0 || x >= world.width * 8 ||
-                (!wrap.wrapsZ() && z >= world.height * 8) || y >= Y_CHUNKS)
+                (!world.isSphere() && !wrap.wrapsZ() &&
+                 z >= world.height * 8) ||
+                y >= Y_CHUNKS)
                 continue;
             if (!chunks.isReady({unsigned(x), unsigned(y), unsigned(z)}))
                 return false;
@@ -1232,7 +1327,8 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         [&](ChunkCoord coord) {
             return chunks.hasUploadedMesh(coord) && lit(coord);
         },
-        wrap.chunks(), true, pendingSnow, wrap.chunksZ());
+        wrap.chunks(), true, pendingSnow, wrap.chunksZ(),
+        world.isSphere() ? &topology : nullptr);
 
     const auto waterDrawable = [&](ChunkCoord coord) {
         return chunks.hasUploadedMesh(coord) && lit(coord);
@@ -1244,7 +1340,8 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
     };
     waterCoverage.update(detailCentre, waterCandidates, waterCurrent,
                          waterDrawable, wrap.chunks(), true, pendingSnow,
-                         wrap.chunksZ());
+                         wrap.chunksZ(),
+                         world.isSphere() ? &topology : nullptr);
     detailX = cx - DetailSize / 2;
     detailZ = cz - DetailSize / 2;
 }
@@ -1258,20 +1355,41 @@ void TerrainLodManager::uploadCoverage() {
     uploadedDetailX = detailX;
     uploadedDetailZ = detailZ;
     coverage.fill(0);
-    // The window is in the camera's frame; columns are canonical.
-    const WorldWrap wrap{periodX, periodZ};
     const int cx = detailX + DetailSize / 2, cz = detailZ + DetailSize / 2;
-    for (const auto& [key, band] : detailCoverage.columns()) {
-        const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
-                  iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
-        if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
-            coverage[(iz * DetailSize + ix) * 4] = 255;
-    }
-    for (const auto& [key, band] : waterCoverage.columns()) {
-        const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
-                  iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
-        if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
-            coverage[(iz * DetailSize + ix) * 4 + 1] = 255;
+    if (world.isSphere()) {
+        // A detailed column can require two signed images at a side midpoint.
+        // Enumerate the window and mark every image, matching the block draw.
+        const SurfaceTopology topology = world.topology();
+        for (const auto& image :
+             topology.chunkImages(detailX, detailZ, detailX + DetailSize,
+                                  detailZ + DetailSize)) {
+            const int ix = image.unwrapped.x - detailX,
+                      iz = image.unwrapped.z - detailZ;
+            if (ix < 0 || iz < 0 || ix >= DetailSize || iz >= DetailSize)
+                continue;
+            const int key = (iz * DetailSize + ix) * 4;
+            if (detailCoverage.contains(int(image.canonical.x),
+                                        int(image.canonical.z)))
+                coverage[key] = 255;
+            if (waterCoverage.contains(int(image.canonical.x),
+                                       int(image.canonical.z)))
+                coverage[key + 1] = 255;
+        }
+    } else {
+        // The window is in the camera's frame; columns are canonical.
+        const WorldWrap wrap{periodX, periodZ};
+        for (const auto& [key, band] : detailCoverage.columns()) {
+            const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
+                      iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
+            if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
+                coverage[(iz * DetailSize + ix) * 4] = 255;
+        }
+        for (const auto& [key, band] : waterCoverage.columns()) {
+            const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
+                      iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
+            if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
+                coverage[(iz * DetailSize + ix) * 4 + 1] = 255;
+        }
     }
     bgfx::updateTexture2D(detailMap, 0, 0, 0, 0, DetailSize, DetailSize,
                           bgfx::copy(coverage.data(), coverage.size()));
@@ -1296,33 +1414,70 @@ void TerrainLodManager::uploadJoins(IRenderer& renderer) {
               z1 = z0 + DetailSize * 16;
     const WorldWrap wrap{periodX, periodZ};
     const int cx = detailX + DetailSize / 2, cz = detailZ + DetailSize / 2;
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology =
+        sphere ? world.topology() : SurfaceTopology{};
     std::vector<TerrainLod::Patch> layout;
-    for (const auto& p : drawn) {
-        const double px = p.x + patchShift(p, cx * 16.0 + 8, periodX);
-        const double pz = p.z + patchShiftZ(p, cz * 16.0 + 8, periodZ);
-        if (px < x1 && px + p.size() > x0 && pz < z1 && pz + p.zExtent() > z0)
-            layout.push_back(p);
+    std::vector<TerrainLod::SurfaceBand> columns;
+    if (sphere) {
+        // Signed patch images in the join window. One canonical patch can
+        // contribute two distinct images at a side midpoint.
+        for (const auto& p : drawn)
+            for (const auto& image :
+                 topology.patchImages(p.x, p.z, p.size(), x0, z0, x1, z1))
+                layout.push_back({int(image.unwrappedX), int(image.unwrappedZ),
+                                  p.spacing, 0});
+        std::map<TerrainLod::DetailCoverage::Key, TerrainLod::SurfaceBand>
+            bands;
+        for (const auto& band : detailCoverage.columns() | std::views::values)
+            bands[{band.x, band.z}] = band;
+        for (const auto& image :
+             topology.chunkImages(detailX, detailZ, detailX + DetailSize,
+                                  detailZ + DetailSize)) {
+            const auto found =
+                bands.find({int(image.canonical.x), int(image.canonical.z)});
+            if (found == bands.end()) continue;
+            columns.push_back({image.unwrapped.x, image.unwrapped.z,
+                               found->second.minY, found->second.maxY});
+        }
+    } else {
+        for (const auto& p : drawn) {
+            const double px = p.x + patchShift(p, cx * 16.0 + 8, periodX);
+            const double pz = p.z + patchShiftZ(p, cz * 16.0 + 8, periodZ);
+            if (px < x1 && px + p.size() > x0 && pz < z1 &&
+                pz + p.zExtent() > z0)
+                layout.push_back(p);
+        }
+        if (joinedCoverageVersion == detailCoverage.version() &&
+            layout == joinedLayout &&
+            std::abs(x0 - joinOriginX) < DetailSize * 16 &&
+            std::abs(z0 - joinOriginZ) < DetailSize * 16)
+            return;
+        // Joins are built in the camera's frame, so columns across the seam
+        // sit next to the camera.
+        for (auto band : detailCoverage.columns() | std::views::values) {
+            band.x = cx + int(wrap.deltaChunk(band.x, cx));
+            band.z = cz + int(wrap.deltaChunkZ(band.z, cz));
+            columns.push_back(band);
+        }
     }
-    if (joinedCoverageVersion == detailCoverage.version() &&
+    if (sphere && joinedCoverageVersion == detailCoverage.version() &&
         layout == joinedLayout &&
         std::abs(x0 - joinOriginX) < DetailSize * 16 &&
         std::abs(z0 - joinOriginZ) < DetailSize * 16)
         return;
-    std::vector<TerrainLod::SurfaceBand> columns;
-    // Joins are built in the camera's frame, so columns across the seam
-    // sit next to the camera.
-    for (auto band : detailCoverage.columns() | std::views::values) {
-        band.x = cx + int(wrap.deltaChunk(band.x, cx));
-        band.z = cz + int(wrap.deltaChunkZ(band.z, cz));
-        columns.push_back(band);
-    }
     const auto mesh = TerrainLod::joinDetails(
         layout, columns, detailSampler,
         [&](int x, int z) {
+            if (sphere) {
+                const auto image = topology.canonicalChunk(x, 0, z);
+                return detailCoverage.contains(int(image.canonical.x),
+                                               int(image.canonical.z));
+            }
             return detailCoverage.contains(int(wrap.wrapChunk(x)),
                                            int(wrap.wrapChunkZ(z)));
         },
-        periodX, periodZ, {x0, z0});
+        periodX, periodZ, {x0, z0}, sphere ? &topology : nullptr);
     if (mesh.bytes() > JoinBudget)
         throw std::runtime_error("Terrain detail joins exceed bounded window");
     // Store joins relative to the detail window. Absolute vertices near

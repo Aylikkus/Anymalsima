@@ -182,6 +182,28 @@ rotation; `TerrainLod::sphereViewLimit` clamps the sphere view/far plane so the
 root ring fits inside one atlas period. `StructureLod` and the near shadow
 caster pass use the same image enumeration.
 
+Sphere LOD selection runs in the signed unwrapped chart on both axes
+(`TerrainLod::select(..., sphere=true)`) and canonicalizes each result through
+the joint `(blockX + blockZ)` parity rule; canonicalizing only X loses the
+reflected Z partner and leaves seam-adjacent patches missing or wrong. The
+manager measures distance and draws chunks through the nearest signed patch or
+chunk image, and `DetailCoverage` admits columns with the same signed delta.
+The detail coverage texture marks every required signed chunk image in its
+window, so a near mesh suppresses distant LOD on both sides of a seam. Detail
+joins follow the same rule: the manager passes signed patch images and signed
+detail columns, and `joinDetails` maps each tile through `canonicalTile` and
+samples the detailed and LOD sides through their own signed image frames. That
+keeps a seam-edge point inside the LOD patch (as the matching upper alias)
+instead of resampling it at the identity alias.
+
+`SurfaceSampler::canonicalColumn` is the two-coordinate sampling seam: a
+sphere canonicalizes the pair through the joint parity rule (a torus keeps
+independent X/Z wrapping). Every sampler entry point that takes both axes uses
+it, so a LOD or join vertex on the closed upper alias `N` samples the
+reflected canonical column instead of the opposite atlas edge. Sampling at
+`x == N` or `z == N` with an independent modulo produced the large false walls
+along the atlas and pole seams.
+
 `ImageFrameUniforms` (`u_image_frame`) keeps triplanar weights, texture/noise
 phases, cover, water/lava and normal maps in the canonical atlas for a rotated
 image (`canonical = K - unwrapped` in XZ) and `surfaceTurnNormal` rotates the

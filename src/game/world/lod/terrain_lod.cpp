@@ -6,8 +6,24 @@
 #include <limits>
 #include <unordered_map>
 
+#include "world/topology/surface_topology.hpp"
+
 namespace TerrainLod {
 namespace {
+// Canonical image of a signed square patch on the joint-parity sphere chart.
+// A rotated block mirrors the whole square, so the canonical minimum corner is
+// period - size - local, not period - 1 - local (that is the tile rule).
+Patch canonicalPatchSphere(Patch p, int period) {
+    if (period <= 0) return p;
+    const int64_t bx = int64_t(std::floor(double(p.x) / period));
+    const int64_t bz = int64_t(std::floor(double(p.z) / period));
+    const int64_t lx = int64_t(p.x) - bx * period;
+    const int64_t lz = int64_t(p.z) - bz * period;
+    const bool rotate = WorldWrap::mod(bx + bz, 2) != 0;
+    if (!rotate) return {int(lx), int(lz), p.spacing, 0};
+    return {int(int64_t(period) - int64_t(p.size()) - lx),
+            int(int64_t(period) - int64_t(p.zExtent()) - lz), p.spacing, 0};
+}
 float distance(const Patch& p, Vec3d eye) {
     return float(std::hypot(
         std::max({double(p.x) - eye.x, 0.0, eye.x - p.x - p.size()}),
@@ -353,12 +369,16 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
                           const ErrorFn& error, bool coarse, float pixelError,
                           float exactRadius, std::optional<Vec3d> detailFocus,
                           float viewDistance, int periodX, int periodZ,
-                          const std::set<Patch>* previousSplits) {
+                          const std::set<Patch>* previousSplits, bool sphere) {
     std::vector<Patch> result;
+    // A sphere is a single closed atlas: select in the signed unwrapped chart
+    // on both axes and canonicalize the joint pair afterwards. A torus keeps
+    // its independent X/Z wrap lattice.
+    const bool sphereSelection = sphere && periodX > 0 && periodZ > 0;
     // A wrapping world is selected in the eye's frame, where patches may lie
     // past either end; they are made canonical at the end.
-    const bool wrapX = periodX > 0;
-    const bool wrapZ = periodZ > 0;
+    const bool wrapX = !sphereSelection && periodX > 0;
+    const bool wrapZ = !sphereSelection && periodZ > 0;
     if (wrapX && !wrapsExactly(periodX, viewDistance))
         throw std::invalid_argument("LOD wrap period does not fit the lattice");
     if (wrapX && detailFocus)
@@ -383,18 +403,21 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
         return float(std::hypot(dx, dz));
     };
     const auto visible = [&](const Patch& p) {
+        if (sphereSelection) return nearestDistance(p, eye) < viewDistance;
         return (wrapX || (p.x < width && p.x + p.size() > 0)) &&
                (p.z < depth && p.z + p.zExtent() > 0) &&
                nearestDistance(p, eye) < viewDistance;
     };
+    const auto canonicalLookup = [&](Patch p) {
+        if (sphereSelection) return canonicalPatchSphere(p, periodX);
+        if (wrapX) p.x = int(WorldWrap::mod(p.x, periodX));
+        return p;
+    };
     std::function<void(Patch)> visit = [&](Patch p) {
         if (!visible(p)) return;
         bool wasSplit = false;
-        if (previousSplits && p.spacing > 1) {
-            auto canonical = p;
-            if (wrapX) canonical.x = int(WorldWrap::mod(p.x, periodX));
-            wasSplit = previousSplits->contains(canonical);
-        }
+        if (previousSplits && p.spacing > 1)
+            wasSplit = previousSplits->contains(canonicalLookup(p));
         const float range = std::max(32.f, nearestDistance(p, eye));
         const bool exact =
             nearestDistance(p, detailFocus.value_or(eye)) <
@@ -409,38 +432,53 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
             result.push_back(p);
     };
     constexpr int root = Cells * RootSpacing;
-    const int x0Unbounded =
-        int(std::floor((eye.x - viewDistance) / root)) * root;
-    const int x0 = wrapX ? x0Unbounded : std::max(0, x0Unbounded);
-    const double x1 = wrapX ? eye.x + viewDistance
-                            : std::min(double(width), eye.x + viewDistance);
-    std::vector<std::pair<int, int>> zRoots;
-    if (wrapZ) {
-        const int count = std::max(1, (depth + root - 1) / root);
-        const int eyeRoot =
-            int(std::floor(WorldWrap::modf(eye.z, depth) / root));
-        const int reach = int(std::ceil(viewDistance / root)) + 1;
-        std::vector<bool> seen(size_t(count), false);
-        for (int i = -reach; i <= reach; ++i) {
-            const int index = int(WorldWrap::mod(eyeRoot + i, count));
-            if (seen[size_t(index)]) continue;
-            seen[size_t(index)] = true;
-            const int start = index * root;
-            zRoots.push_back({start, std::min(root, depth - start)});
-        }
+    if (sphereSelection) {
+        // The signed chart has no bounded edge. Generate the root ring around
+        // the eye on both axes and let the parity rule fold it back into the
+        // canonical atlas.
+        const int x0 = int(std::floor((eye.x - viewDistance) / root)) * root;
+        const int x1 = int(std::ceil((eye.x + viewDistance) / root)) * root;
+        const int z0 = int(std::floor((eye.z - viewDistance) / root)) * root;
+        const int z1 = int(std::ceil((eye.z + viewDistance) / root)) * root;
+        for (int z = z0; z < z1; z += root)
+            for (int x = x0; x < x1; x += root) {
+                Patch p{x, z, RootSpacing};
+                visit(p);
+            }
     } else {
-        const int z0 =
-            std::max(0, int(std::floor((eye.z - viewDistance) / root)) * root);
-        for (int z = z0; z < std::min(double(depth), eye.z + viewDistance);
-             z += root)
-            zRoots.push_back({z, std::min(root, depth - z)});
-    }
-    for (const auto& [z, zSize] : zRoots)
-        for (int x = x0; x < x1; x += root) {
-            Patch p{x, z, RootSpacing};
-            p.sizeZ = zSize == root ? 0 : zSize;
-            visit(p);
+        const int x0Unbounded =
+            int(std::floor((eye.x - viewDistance) / root)) * root;
+        const int x0 = wrapX ? x0Unbounded : std::max(0, x0Unbounded);
+        const double x1 = wrapX ? eye.x + viewDistance
+                                : std::min(double(width), eye.x + viewDistance);
+        std::vector<std::pair<int, int>> zRoots;
+        if (wrapZ) {
+            const int count = std::max(1, (depth + root - 1) / root);
+            const int eyeRoot =
+                int(std::floor(WorldWrap::modf(eye.z, depth) / root));
+            const int reach = int(std::ceil(viewDistance / root)) + 1;
+            std::vector<bool> seen(size_t(count), false);
+            for (int i = -reach; i <= reach; ++i) {
+                const int index = int(WorldWrap::mod(eyeRoot + i, count));
+                if (seen[size_t(index)]) continue;
+                seen[size_t(index)] = true;
+                const int start = index * root;
+                zRoots.push_back({start, std::min(root, depth - start)});
+            }
+        } else {
+            const int z0 = std::max(
+                0, int(std::floor((eye.z - viewDistance) / root)) * root);
+            for (int z = z0; z < std::min(double(depth), eye.z + viewDistance);
+                 z += root)
+                zRoots.push_back({z, std::min(root, depth - z)});
         }
+        for (const auto& [z, zSize] : zRoots)
+            for (int x = x0; x < x1; x += root) {
+                Patch p{x, z, RootSpacing};
+                p.sizeZ = zSize == root ? 0 : zSize;
+                visit(p);
+            }
+    }
     // A small spatial ownership grid avoids quadratic neighbor scans on the
     // main thread. Its cells represent minimum-size patches, not voxels.
     struct Grid {
@@ -531,6 +569,16 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
         result = std::move(balanced);
     }
     // The X period is a whole number of roots, so every patch stays aligned.
+    if (sphereSelection) {
+        // Canonicalize the signed pair, not each axis separately: a rotated
+        // image reflects both x and z. Two signed images of one canonical
+        // patch (a side midpoint) collapse to one cache/build identity here;
+        // drawing enumerates both required images again.
+        for (auto& p : result) p = canonicalPatchSphere(p, periodX);
+        std::sort(result.begin(), result.end());
+        result.erase(std::unique(result.begin(), result.end()), result.end());
+        return result;
+    }
     if (wrapX)
         for (auto& p : result) p.x = int(WorldWrap::mod(p.x, periodX));
     std::sort(result.begin(), result.end());
@@ -598,88 +646,205 @@ float meshHeight(const Patch& p, SurfaceSampler& sampler, float x, float z) {
 Mesh joinDetails(std::span<const Patch> layout,
                  std::span<const SurfaceBand> columns, SurfaceSampler& sampler,
                  const DetailedFn& detailed, int periodX, int periodZ,
-                 Vec2i origin) {
+                 Vec2i origin, const SurfaceTopology* topology) {
     Mesh result;
     result.origin = origin;
+    const bool globe = topology && topology->isSphere();
     const int dx[4] = {-1, 1, 0, 0}, dz[4] = {0, 0, -1, 1};
-    for (const auto& band : columns)
-        for (int edge = 0; edge < 4; ++edge) {
-            const int outsideX = band.x + dx[edge],
-                      outsideZ = band.z + dz[edge];
-            // A wrapped axis has no outer edge.
-            if (detailed(outsideX, outsideZ) ||
-                (periodZ <= 0 &&
-                 (outsideZ < 0 || outsideZ * 16 >= sampler.depth())) ||
-                (periodX <= 0 &&
-                 (outsideX < 0 || outsideX * 16 >= sampler.width())))
-                continue;
-            for (int at = 0; at < 16; ++at) {
-                const int ix = band.x * 16 + (edge == 1  ? 15
-                                              : edge < 2 ? 0
-                                                         : at);
-                const int iz = band.z * 16 + (edge == 3   ? 15
-                                              : edge >= 2 ? 0
-                                                          : at);
-                const float x = ix + (edge == 1 ? 1 : 0),
-                            z = iz + (edge == 3 ? 1 : 0);
-                const float x1 = x + (edge >= 2 ? 1 : 0),
-                            z1 = z + (edge < 2 ? 1 : 0);
-                const float oxFrame = (x + x1) * .5f + dx[edge] * .5f;
-                const float ozFrame = (z + z1) * .5f + dz[edge] * .5f;
-                // Canonical layout: find the patch at the wrapped point and
-                // query its surface in its own frame.
-                const float ox = float(WorldWrap::modf(oxFrame, periodX));
-                const float oz = float(WorldWrap::modf(ozFrame, periodZ));
-                const float shift = oxFrame - ox, shiftZ = ozFrame - oz;
-                const auto patch = std::find_if(
-                    layout.begin(), layout.end(), [&](const Patch& p) {
-                        return ox >= p.x && ox < p.x + p.size() && oz >= p.z &&
-                               oz < p.z + p.zExtent();
-                    });
-                if (patch == layout.end() || patch->spacing == 1) continue;
-                const auto inside = sampler.column(ix, iz);
-                // Cliff proxies already have exposed interval walls. A
-                // height-field join here would cover the opening again.
-                if (sampler.hasCliffGeometry(int(ox), int(oz), int(ox) + 1,
-                                             int(oz) + 1) ||
-                    inside.roofUnderY >= 0)
+    if (!globe)
+        for (const auto& band : columns)
+            for (int edge = 0; edge < 4; ++edge) {
+                const int outsideX = band.x + dx[edge],
+                          outsideZ = band.z + dz[edge];
+                // A wrapped axis has no outer edge.
+                if (detailed(outsideX, outsideZ) ||
+                    (periodZ <= 0 &&
+                     (outsideZ < 0 || outsideZ * 16 >= sampler.depth())) ||
+                    (periodX <= 0 &&
+                     (outsideX < 0 || outsideX * 16 >= sampler.width())))
                     continue;
-                // Detailed chunks and shaped stepped patches expose their
-                // actual rim at the shared edge, not the nominal cube top.
-                const auto localTop = [&](float wx, float wz) {
-                    if (inside.snowTop) return inside.snowTop;
-                    const float lx = wx - float(ix);
-                    const float lz = wz - float(iz);
-                    const auto height = tile_geometry::supportHeight(
-                        inside.groundShape, lx, lz);
-                    return float(inside.surfaceY) + height.value_or(1.f);
-                };
-                const float top0 = localTop(x, z), top1 = localTop(x1, z1);
-                const float y0 =
-                    meshHeight(*patch, sampler, x - shift, z - shiftZ);
-                const float y1 =
-                    meshHeight(*patch, sampler, x1 - shift, z1 - shiftZ);
-                if (std::abs(top0 - y0) < .0001f &&
-                    std::abs(top1 - y1) < .0001f)
-                    continue;
-                const float sign = (top0 + top1) >= (y0 + y1) ? 1 : -1;
-                const float layer = inside.material;
-                const float water = inside.water.height();
-                const uint32_t base = uint32_t(result.vertices.size());
-                for (const auto& point : std::array<Point, 4>{{{x, top0, z},
-                                                               {x1, top1, z1},
-                                                               {x1, y1, z1},
-                                                               {x, y0, z}}})
-                    result.vertices.push_back(
-                        {float(point.x - origin.x), point.y,
-                         float(point.z - origin.y), dx[edge] * sign, 0,
-                         dz[edge] * sign, 1, 0, 0, -2 - water, 3, layer,
-                         0xffffffff});
-                result.indices.insert(
-                    result.indices.end(),
-                    {base, base + 1, base + 2, base, base + 2, base + 3});
+                for (int at = 0; at < 16; ++at) {
+                    const int ix = band.x * 16 + (edge == 1  ? 15
+                                                  : edge < 2 ? 0
+                                                             : at);
+                    const int iz = band.z * 16 + (edge == 3   ? 15
+                                                  : edge >= 2 ? 0
+                                                              : at);
+                    const float x = ix + (edge == 1 ? 1 : 0),
+                                z = iz + (edge == 3 ? 1 : 0);
+                    const float x1 = x + (edge >= 2 ? 1 : 0),
+                                z1 = z + (edge < 2 ? 1 : 0);
+                    const float oxFrame = (x + x1) * .5f + dx[edge] * .5f;
+                    const float ozFrame = (z + z1) * .5f + dz[edge] * .5f;
+                    // Canonical layout: find the patch at the wrapped point and
+                    // query its surface in its own frame.
+                    const float ox = float(WorldWrap::modf(oxFrame, periodX));
+                    const float oz = float(WorldWrap::modf(ozFrame, periodZ));
+                    const float shift = oxFrame - ox, shiftZ = ozFrame - oz;
+                    const auto patch = std::find_if(
+                        layout.begin(), layout.end(), [&](const Patch& p) {
+                            return ox >= p.x && ox < p.x + p.size() &&
+                                   oz >= p.z && oz < p.z + p.zExtent();
+                        });
+                    if (patch == layout.end() || patch->spacing == 1) continue;
+                    const auto inside = sampler.column(ix, iz);
+                    // Cliff proxies already have exposed interval walls. A
+                    // height-field join here would cover the opening again.
+                    if (sampler.hasCliffGeometry(int(ox), int(oz), int(ox) + 1,
+                                                 int(oz) + 1) ||
+                        inside.roofUnderY >= 0)
+                        continue;
+                    // Detailed chunks and shaped stepped patches expose their
+                    // actual rim at the shared edge, not the nominal cube top.
+                    const auto localTop = [&](float wx, float wz) {
+                        if (inside.snowTop) return inside.snowTop;
+                        const float lx = wx - float(ix);
+                        const float lz = wz - float(iz);
+                        const auto height = tile_geometry::supportHeight(
+                            inside.groundShape, lx, lz);
+                        return float(inside.surfaceY) + height.value_or(1.f);
+                    };
+                    const float top0 = localTop(x, z), top1 = localTop(x1, z1);
+                    const float y0 =
+                        meshHeight(*patch, sampler, x - shift, z - shiftZ);
+                    const float y1 =
+                        meshHeight(*patch, sampler, x1 - shift, z1 - shiftZ);
+                    if (std::abs(top0 - y0) < .0001f &&
+                        std::abs(top1 - y1) < .0001f)
+                        continue;
+                    const float sign = (top0 + top1) >= (y0 + y1) ? 1 : -1;
+                    const float layer = inside.material;
+                    const float water = inside.water.height();
+                    const uint32_t base = uint32_t(result.vertices.size());
+                    for (const auto& point :
+                         std::array<Point, 4>{{{x, top0, z},
+                                               {x1, top1, z1},
+                                               {x1, y1, z1},
+                                               {x, y0, z}}})
+                        result.vertices.push_back(
+                            {float(point.x - origin.x), point.y,
+                             float(point.z - origin.y), dx[edge] * sign, 0,
+                             dz[edge] * sign, 1, 0, 0, -2 - water, 3, layer,
+                             0xffffffff});
+                    result.indices.insert(
+                        result.indices.end(),
+                        {base, base + 1, base + 2, base, base + 2, base + 3});
+                }
             }
-        }
+    if (globe) {
+        // Signed chart layout and columns. Every tile is mapped through the
+        // joint-parity rule before it reaches the canonical sampler.
+        const int period = periodX > 0 ? periodX : topology->tilesX();
+        for (const auto& band : columns)
+            for (int edge = 0; edge < 4; ++edge) {
+                const int outsideX = band.x + dx[edge],
+                          outsideZ = band.z + dz[edge];
+                if (detailed(outsideX, outsideZ)) continue;
+                for (int at = 0; at < 16; ++at) {
+                    const int ix = band.x * 16 + (edge == 1  ? 15
+                                                  : edge < 2 ? 0
+                                                             : at);
+                    const int iz = band.z * 16 + (edge == 3   ? 15
+                                                  : edge >= 2 ? 0
+                                                              : at);
+                    const float x = ix + (edge == 1 ? 1 : 0),
+                                z = iz + (edge == 3 ? 1 : 0);
+                    const float x1 = x + (edge >= 2 ? 1 : 0),
+                                z1 = z + (edge < 2 ? 1 : 0);
+                    const float ox = (x + x1) * .5f + dx[edge] * .5f;
+                    const float oz = (z + z1) * .5f + dz[edge] * .5f;
+                    const auto patch = std::find_if(
+                        layout.begin(), layout.end(), [&](const Patch& p) {
+                            return ox >= p.x && ox < p.x + p.size() &&
+                                   oz >= p.z && oz < p.z + p.zExtent();
+                        });
+                    if (patch == layout.end() || patch->spacing == 1) continue;
+                    const auto tile = topology->canonicalTile(ix, iz);
+                    const int cix = tile.canonical.x, ciz = tile.canonical.z;
+                    const auto inside = sampler.column(cix, ciz);
+                    const auto centre = topology->canonicalTile(
+                        int(std::floor(ox)), int(std::floor(oz)));
+                    if (sampler.hasCliffGeometry(
+                            centre.canonical.x, centre.canonical.z,
+                            centre.canonical.x + 1, centre.canonical.z + 1) ||
+                        inside.roofUnderY >= 0)
+                        continue;
+                    // Map chart offsets through the owning tile's image
+                    // frame. canonicalPoint() alone is ambiguous exactly on
+                    // a tile boundary and would pick the identity frame.
+                    const bool rotate = tile.turn == SurfaceTurn::Rotate180;
+                    const auto canonicalAt = [&](double sx, double sz) {
+                        const double lx =
+                            rotate ? double(tile.unwrapped.x) + 1 - sx
+                                   : sx - double(tile.unwrapped.x);
+                        const double lz =
+                            rotate ? double(tile.unwrapped.z) + 1 - sz
+                                   : sz - double(tile.unwrapped.z);
+                        return std::pair<double, double>{double(cix) + lx,
+                                                         double(ciz) + lz};
+                    };
+                    const auto [p0x, p0z] = canonicalAt(x, z);
+                    const auto [p1x, p1z] = canonicalAt(x1, z1);
+                    const auto localTop = [&](double px, double pz) {
+                        if (inside.snowTop) return inside.snowTop;
+                        const float lx = float(px) - float(cix);
+                        const float lz = float(pz) - float(ciz);
+                        const auto height = tile_geometry::supportHeight(
+                            inside.groundShape, lx, lz);
+                        return float(inside.surfaceY) + height.value_or(1.f);
+                    };
+                    const float top0 = localTop(p0x, p0z),
+                                top1 = localTop(p1x, p1z);
+                    const Patch canonical =
+                        canonicalPatchSphere(*patch, period);
+                    // The LOD side samples through its own signed image
+                    // frame: at a seam the same chart point can name the
+                    // upper alias of the canonical patch, not the identity
+                    // coordinate the detailed column uses.
+                    const bool lodRotate =
+                        WorldWrap::mod(
+                            int64_t(std::floor(double(patch->x) / period)) +
+                                int64_t(std::floor(double(patch->z) / period)),
+                            2) != 0;
+                    const auto lodAt = [&](double sx, double sz) {
+                        const double lx =
+                            lodRotate ? double(patch->x + patch->size()) - sx
+                                      : sx - double(patch->x);
+                        const double lz =
+                            lodRotate ? double(patch->z + patch->zExtent()) - sz
+                                      : sz - double(patch->z);
+                        return std::pair<double, double>{
+                            double(canonical.x) + lx, double(canonical.z) + lz};
+                    };
+                    const auto [l0x, l0z] = lodAt(x, z);
+                    const auto [l1x, l1z] = lodAt(x1, z1);
+                    const float y0 =
+                        meshHeight(canonical, sampler, float(l0x), float(l0z));
+                    const float y1 =
+                        meshHeight(canonical, sampler, float(l1x), float(l1z));
+                    if (std::abs(top0 - y0) < .0001f &&
+                        std::abs(top1 - y1) < .0001f)
+                        continue;
+                    const float sign = (top0 + top1) >= (y0 + y1) ? 1 : -1;
+                    const float layer = inside.material;
+                    const float water = inside.water.height();
+                    const uint32_t base = uint32_t(result.vertices.size());
+                    for (const auto& point :
+                         std::array<Point, 4>{{{x, top0, z},
+                                               {x1, top1, z1},
+                                               {x1, y1, z1},
+                                               {x, y0, z}}})
+                        result.vertices.push_back(
+                            {float(point.x - origin.x), point.y,
+                             float(point.z - origin.y), dx[edge] * sign, 0,
+                             dz[edge] * sign, 1, 0, 0, -2 - water, 3, layer,
+                             0xffffffff});
+                    result.indices.insert(
+                        result.indices.end(),
+                        {base, base + 1, base + 2, base, base + 2, base + 3});
+                }
+            }
+    }
     return result;
 }
 
@@ -948,9 +1113,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     // at that distance a 32-tile shoreline still reads correctly, while the
     // old 8-tile recursion produced tens of thousands of water samples per
     // root patch and kept the LOD queue from draining.
-    const int waterSpacing = p.spacing == RootSpacing
-                                 ? p.spacing / 2
-                                 : std::max(1, p.spacing / 8);
+    const int waterSpacing =
+        p.spacing == RootSpacing ? p.spacing / 2 : std::max(1, p.spacing / 8);
     const int step = channelSpacing(p);
     const bool riverPatch =
         !stepped &&

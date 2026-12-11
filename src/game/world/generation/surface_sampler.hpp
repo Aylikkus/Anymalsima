@@ -210,6 +210,12 @@ class SurfaceSampler {
         if (world.wrap().wrapsZ()) return int(WorldWrap::mod(z, depth()));
         return std::clamp(z, 0, depth() - 1);
     }
+    // Sphere columns canonicalize as one pair through the joint parity rule;
+    // a torus (or a legacy bounded-Z world) keeps independent X/Z wrapping.
+    // Every two-coordinate sampler entry point uses this so an atlas boundary
+    // alias samples the reflected canonical column instead of the opposite
+    // atlas edge.
+    void canonicalColumn(int& x, int& z) const;
 
    private:
     bool hasEdits(int x0, int z0, int x1, int z1);

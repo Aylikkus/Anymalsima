@@ -187,6 +187,9 @@ class TerrainLodManager {
     bool isDrawable(const TerrainLod::Patch& patch) const;
     // Inside the world and the view distance at the last selection.
     bool inView(const TerrainLod::Patch& patch) const;
+    // Nearest signed chart distance to a canonical patch (sphere) or the
+    // existing wrapped rectangle distance (torus).
+    float patchDistance(const TerrainLod::Patch& patch, Vec3d focus) const;
     TerrainLod::BuildPriority buildPriority(const TerrainLod::Patch& patch,
                                             Vec3d focus) const;
     bool fallbackSatisfied(const TerrainLod::Patch& patch) const;

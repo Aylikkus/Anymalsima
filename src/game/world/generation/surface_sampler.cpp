@@ -10,6 +10,18 @@
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/surface_ice.hpp"
 #include "world/save/chunk_codec.hpp"
+#include "world/topology/surface_topology.hpp"
+
+void SurfaceSampler::canonicalColumn(int& x, int& z) const {
+    if (world.isSphere()) {
+        const auto image = world.topology().canonicalTile(x, z);
+        x = image.canonical.x;
+        z = image.canonical.z;
+    } else {
+        x = wrapX(x);
+        z = wrapZ(z);
+    }
+}
 
 const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
     const uint64_t key = regionKey(x, z);
@@ -22,8 +34,9 @@ const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
         samplers.clear();
         regions.clear();
     }
-    const unsigned rx = wrapX(x) / TerrainTuning::RegionX;
-    const unsigned rz = wrapZ(z) / TerrainTuning::RegionZ;
+    canonicalColumn(x, z);
+    const unsigned rx = x / TerrainTuning::RegionX;
+    const unsigned rz = z / TerrainTuning::RegionZ;
     const auto make = [&] {
         return RegionInput{
             shared ? shared->neighborhood(world, {rx, rz}, assets)
@@ -36,8 +49,9 @@ const SurfaceSampler::RegionInput& SurfaceSampler::input(int x, int z) {
 }
 
 uint64_t SurfaceSampler::regionKey(int x, int z) const {
-    const unsigned rx = wrapX(x) / TerrainTuning::RegionX;
-    const unsigned rz = wrapZ(z) / TerrainTuning::RegionZ;
+    canonicalColumn(x, z);
+    const unsigned rx = x / TerrainTuning::RegionX;
+    const unsigned rz = z / TerrainTuning::RegionZ;
     return (uint64_t(rx) << 32) | rz;
 }
 
@@ -50,8 +64,7 @@ TerrainSampler& SurfaceSampler::samplerFor(int x, int z) {
 }
 
 int SurfaceSampler::height(int x, int z) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = heights.find(key); it != heights.end()) return it->second;
     // A root patch samples up to 257x257 columns while it refines water.
@@ -76,9 +89,10 @@ bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
         snow->iceFeature->size() != world.regions.size())
         return false;
     const auto wrap = world.wrap();
+    canonicalColumn(x, z);
     return featureIceDepthAt(
-               wrapX(x), wrapZ(z), wrap.tiles, wrap.depth,
-               world.genSettings.feature_seed, [&](int rx, int rz) {
+               x, z, wrap.tiles, wrap.depth, world.genSettings.feature_seed,
+               [&](int rx, int rz) {
                    const size_t i =
                        size_t(std::clamp(rz, 0, int(world.height) - 1)) *
                            world.width +
@@ -89,8 +103,7 @@ bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
 
 SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
     if (!snow || !snow->iceBlock || !snow->iceFeature) return {};
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (const auto it = regionalIceTops.find(key); it != regionalIceTops.end())
         return it->second;
@@ -122,8 +135,7 @@ SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
 
 float SurfaceSampler::iceTop(int x, int z) {
     if (!snow || !snow->iceBlock) return 0;
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const auto top = snow->iceTop(x, z);
     float result = top ? float(double(*top) / snow::UnitsPerCubicMetre)
                        : regionalIceAt(x, z).top;
@@ -202,8 +214,7 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
 
 float SurfaceSampler::packTop(int x, int z) {
     if (!snow || !snow->block) return 0;
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     double top = 0;
     if (const auto pinned = snow->editedTop(x, z))
         top = double(*pinned) / snow::UnitsPerCubicMetre;
@@ -284,8 +295,7 @@ TileShape SurfaceSampler::groundShape(int x, int z) {
 
 const ColumnEdit* SurfaceSampler::editAt(int x, int z) {
     if (!edits || edits->empty()) return nullptr;
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const uint64_t key =
         editKey(unsigned(x / Chunk::SIZE_X), unsigned(z / Chunk::SIZE_Z));
     if (key != lastEditKey) {
@@ -302,7 +312,8 @@ CoverTexel SurfaceSampler::cover(int x, int z) {
     if (packTop(x, z) > height(x, z) + .005f) return {};
     const auto column = generatedColumn(x, z);
     if (const auto* edit = editAt(x, z)) {
-        const int wx = wrapX(x), wz = wrapZ(z);
+        int wx = x, wz = z;
+        canonicalColumn(wx, wz);
         const int i = ColumnEdit::index(wx % Chunk::SIZE_X, wz % Chunk::SIZE_Z);
         // A shape-only edit clears the generated cover just like a moved
         // ground tile does.
@@ -320,8 +331,13 @@ CoverTexel SurfaceSampler::generatedCover(int x, int z,
     const auto layer =
         assets.getMaterialAlbedoLayer(definition.overlay_material);
     if (layer >= 255) return {};
+    int cx = x, cz = z;
+    if (world.isSphere())
+        canonicalColumn(cx, cz);
+    else
+        cx = wrapX(x);
     const auto [humidity, temperature] =
-        ground_cover_climate::at(world, wrapX(x) + 0.5, z + 0.5);
+        ground_cover_climate::at(world, cx + 0.5, cz + 0.5);
     return {uint8_t(layer + 1), uint8_t(soil.coverDensity * 17),
             ground_cover_climate::packRgb565(
                 definition.tint_gradient.at(humidity, temperature))};
@@ -354,8 +370,9 @@ void SurfaceSampler::setEdits(std::shared_ptr<const EditMap> value) {
 bool SurfaceSampler::hasCliffCell(int x, int z) const {
     if (world.generatorVersion < WorldMeta::CliffLandmarkVersion) return false;
     constexpr int size = TerrainTuning::CliffCellRegions;
-    const int rx = wrapX(x) / TerrainTuning::RegionX;
-    const int rz = wrapZ(z) / TerrainTuning::RegionZ;
+    canonicalColumn(x, z);
+    const int rx = x / TerrainTuning::RegionX;
+    const int rz = z / TerrainTuning::RegionZ;
     const auto cell = landforms::cliffCellAt(rx / size * size, rz / size * size,
                                              world.width, world.height);
     return cell.valid() &&
@@ -368,12 +385,12 @@ bool SurfaceSampler::hasCliffRoof(int x, int z) {
         (world.generatorVersion >= WorldMeta::CliffLandmarkVersion &&
          !hasCliffCell(x, z)))
         return false;
-    const auto cliff = samplerFor(x, z).cliff(wrapX(x), wrapZ(z));
+    canonicalColumn(x, z);
+    const auto cliff = samplerFor(x, z).cliff(x, z);
     if (!cliff.present) return false;
     const auto* edit = editAt(x, z);
     if (!edit) return true;
-    const int i =
-        ColumnEdit::index(wrapX(x) % Chunk::SIZE_X, wrapZ(z) % Chunk::SIZE_Z);
+    const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
     return edit->groundY[i] == cliff.roofTopY;
 }
 
@@ -384,7 +401,8 @@ bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
     const int firstZ = z0 - WorldWrap::mod(z0, side);
     for (int z = firstZ; z < z1; z += side)
         for (int x = firstX; x < x1; x += side) {
-            const int wx = wrapX(x), wz = wrapZ(z);
+            int wx = x, wz = z;
+            canonicalColumn(wx, wz);
             const uint64_t key = (uint64_t(wx) << 32) | unsigned(wz);
             const auto [it, inserted] = cliffGeometry.try_emplace(key);
             if (inserted)
@@ -428,8 +446,7 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     const auto* edit = editAt(x, z);
     result.water = waterAt(x, z);
     if (edit) {
-        x = wrapX(x);
-        z = wrapZ(z);
+        canonicalColumn(x, z);
         const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
         const bool heightChanged = edit->groundY[i] != result.surfaceY;
         result.surfaceY = edit->groundY[i];
@@ -476,8 +493,7 @@ std::pair<uint16_t, uint16_t> SurfaceSampler::surfaceMaterials(int x, int z) {
 }
 
 SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (auto it = columns.find(key); it != columns.end()) return it->second;
     if (columns.size() > (size_t(1) << 15)) columns.clear();
@@ -517,8 +533,7 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
 
 GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
                                                       PreviewSurface detail) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const auto& terrain = samplerFor(x, z);
     const double height = terrain.continuousGround(x, z);
     const int surfaceY = int(std::floor(height));
@@ -588,8 +603,7 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
 }
 
 bool SurfaceSampler::fineSurfaceIntersects(int x, int z, int size) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     return samplerFor(x, z).fineSurfaceIntersects(x, z, size) ||
            hasChannel(x, z, x + size, z + size);
 }
@@ -674,8 +688,7 @@ WaterSurface SurfaceSampler::sampleWater(int x, int z, bool preview) {
 }
 
 WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (!preview)
         if (auto it = waterSamples.find(key); it != waterSamples.end())
@@ -803,8 +816,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
 }
 
 int SurfaceSampler::groundBed(int x, int z) {
-    x = wrapX(x);
-    z = wrapZ(z);
+    canonicalColumn(x, z);
     const auto& terrain = samplerFor(x, z);
     if (const auto* edit = editAt(x, z)) {
         const int i = ColumnEdit::index(x % Chunk::SIZE_X, z % Chunk::SIZE_Z);
@@ -820,8 +832,8 @@ WaterSurface SurfaceSampler::generatedWater(int x, int z, int groundY) {
     // ground, and every pass over a patch asks about the same tiles: the
     // surface pass, the ice projection and the material map. Cache it like
     // the edited/ledger projection above.
-    const uint64_t key =
-        (uint64_t(uint32_t(wrapX(x))) << 32) | uint32_t(uint32_t(wrapZ(z)));
+    canonicalColumn(x, z);
+    const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(uint32_t(z));
     if (const auto it = generatedSamples.find(key);
         it != generatedSamples.end() && it->second.first == groundY)
         return it->second.second;
@@ -837,8 +849,9 @@ WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
     // must agree with detailed generation.
     if (landforms::dryAt(world, x, z)) return {};
     if (!world.hydrology) {
-        const int rx = wrapX(x) / TerrainTuning::RegionX;
-        const int rz = wrapZ(z) / TerrainTuning::RegionZ;
+        canonicalColumn(x, z);
+        const int rx = x / TerrainTuning::RegionX;
+        const int rz = z / TerrainTuning::RegionZ;
         if (world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
             world.regions[size_t(rz) * world.width + rx].land ==
                 LandType::DEPRESSION)
@@ -860,8 +873,7 @@ uint16_t SurfaceSampler::materialAt(int x, int y, int z) {
     auto value = generatedColumn(x, z);
     if (value.roofUnderY >= 0) {
         if (y <= value.floorY) {
-            x = wrapX(x);
-            z = wrapZ(z);
+            canonicalColumn(x, z);
             value.soil = samplerFor(x, z).floorSoil(x, z, value.water);
             value.surfaceY = value.floorY;
         } else if (y < value.surfaceY) {

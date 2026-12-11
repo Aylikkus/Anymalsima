@@ -934,6 +934,8 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary
+             lod_sphere_selection_covers_signed_seam_images
+             lod_detail_coverage_sphere_admits_reflected_column
              lod_build_prioritizes_nearby_sibling_groups
              lod_cover_fallback lod_edits_lower_ground
              lod_loaded_water_mesh lod_detail_survives_refresh
@@ -942,6 +944,9 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_mesh_height_matches_triangles lod_cliff_cap_has_underside
              lod_natural_shape_geometry
              lod_shape_cube_gap_closed
+             lod_sphere_upper_alias_samples_reflected_column
+             lod_sphere_joins_cover_edges_and_corners
+             lod_detail_sphere_joins_use_canonical_columns
              lod_detail_coarse_joins
              lod_camera_keeps_precision_at_far_world_corner)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})

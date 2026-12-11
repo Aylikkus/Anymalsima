@@ -13,6 +13,8 @@
 #include "world/chunk/chunk_coord.hpp"
 #include "world/generation/surface_sampler.hpp"
 
+class SurfaceTopology;
+
 namespace TerrainLod {
 inline constexpr int Cells = 32;
 inline constexpr int RootSpacing = 64;
@@ -115,13 +117,18 @@ using ErrorFn = std::function<float(const Patch&)>;
 // periodZ > 0 additionally wraps Z; an unaligned final root is clipped to
 // the real depth instead of requiring wrapsExactly.
 // Previously split patches keep their detail through a small exit band.
+// `sphere` selects in one signed unwrapped chart (both axes) and canonicalizes
+// each result through the joint-parity rule, so a patch just across a seam
+// keeps the reflected partner coordinate instead of only wrapping X. Torus
+// selection leaves it false.
 std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
                           const ErrorFn& error, bool coarse = false,
                           float pixelError = 2, float exactRadius = 128,
                           std::optional<Vec3d> detailFocus = std::nullopt,
                           float viewDistance = ViewDistance, int periodX = 0,
                           int periodZ = 0,
-                          const std::set<Patch>* previousSplits = nullptr);
+                          const std::set<Patch>* previousSplits = nullptr,
+                          bool sphere = false);
 // The root lattice tiles the period and no patch is selected twice.
 inline bool wrapsExactly(int periodX, float viewDistance) {
     constexpr int root = Cells * RootSpacing;
@@ -160,9 +167,13 @@ Mesh build(const Patch& patch, SurfaceSampler& sampler,
 float meshHeight(const Patch& patch, SurfaceSampler& sampler, float x, float z);
 using DetailedFn = std::function<bool(int, int)>;
 // Layout is canonical. Columns may use any wrapped image, and join vertices
-// are stored relative to the supplied origin in that image.
+// are stored relative to the supplied origin in that image. `topology`
+// selects the signed sphere path: layout and columns are then signed chart
+// patches/columns and each tile is mapped through the joint-parity rule for
+// sampling.
 Mesh joinDetails(std::span<const Patch> layout,
                  std::span<const SurfaceBand> columns, SurfaceSampler& sampler,
                  const DetailedFn& detailed, int periodX = 0, int periodZ = 0,
-                 Vec2i origin = {0, 0});
+                 Vec2i origin = {0, 0},
+                 const SurfaceTopology* topology = nullptr);
 }  // namespace TerrainLod

@@ -1332,9 +1332,17 @@ Done:
   `TerrainLodManager` clamp a sphere view/far plane so the root ring fits
   inside one atlas period; a world too small for one root disables distant
   terrain instead of introducing a world wall. The High preset's full range is
-  unchanged on default-sized worlds. Patch selection already measures
-  wrapped distance, so canonical patches on both sides of a seam refine
-  together.
+  unchanged on default-sized worlds. Sphere patch selection runs in one
+  signed unwrapped chart on both axes and canonicalizes each result through
+  the joint parity rule, so the reflected partner coordinate survives the
+  seam; distance, culling and detail coverage use the nearest signed patch or
+  chunk image. Detail joins map their signed columns and LOD patches through
+  `canonicalTile`, sampling the detailed and LOD sides through their own image
+  frames so a seam-edge vertex is inside the LOD patch as its matching upper
+  alias. `SurfaceSampler::canonicalColumn` canonicalizes every two-coordinate
+  sample as one pair, so an alias `N` samples the reflected canonical column
+  rather than the opposite atlas edge; this removes the false LOD walls that
+  appeared along the atlas and pole seams.
 - **Structures and casters.** `StructureLod` enumerates `patchImages` for each
   drawn slab and shadow caster, rotates the canonical mesh and material frame,
   and keeps one canonical proxy. The near chunk shadow-caster pass in

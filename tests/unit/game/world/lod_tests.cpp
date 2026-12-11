@@ -16,6 +16,7 @@
 #include "world/lod/lod_cover.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/topology/surface_topology.hpp"
 
 namespace {
 World worldForLod(int width = 6, int depth = 6, int height = 430) {
@@ -963,13 +964,60 @@ TEST(lod_build_prioritizes_nearby_sibling_groups) {
     CHECK(priority(acrossSeam) < priority(distantRoot));
     CHECK(priority(distantRoot) < priority(distantLeaf));
 
-    const auto outside = select(period, period, focus, 720, {}, true,
-                                1.f, 192.f, focus, 6144.f, period, period);
+    const auto outside = select(period, period, focus, 720, {}, true, 1.f,
+                                192.f, focus, 6144.f, period, period);
     CHECK(std::ranges::find(outside, distantRoot) == outside.end());
     CHECK(std::ranges::find(outside, Patch{period - 2048, 0, RootSpacing}) !=
           outside.end());
 }
 
+TEST(lod_sphere_selection_covers_signed_seam_images) {
+    using namespace TerrainLod;
+    constexpr int period = 8192;
+    const SurfaceTopology topology = SurfaceTopology::forSphere(period);
+    const Vec3d eye{8, 450, 3000};
+    const auto layout = select(period, period, eye, 720, {}, false, 2.f, 0.f,
+                               eye, 2048.f, period, period, nullptr, true);
+    CHECK(!layout.empty());
+    // A window crossing the western seam and the reflected Z band must be
+    // covered by the selected canonical patches' signed images. Canonicalizing
+    // only X would leave the reflected half empty.
+    for (int sz = 2800; sz <= 3200; sz += 64) {
+        for (int sx = -192; sx <= 192; sx += 64) {
+            const bool covered =
+                std::ranges::any_of(layout, [&](const Patch& p) {
+                    return !topology
+                                .patchImages(p.x, p.z, p.size(), sx - 0.5,
+                                             sz - 0.5, sx + 0.5, sz + 0.5)
+                                .empty();
+                });
+            CHECK(covered);
+        }
+    }
+    // Every result is canonical and unique.
+    std::set<Patch> canonical;
+    for (const auto& p : layout) {
+        CHECK(p.x >= 0 && p.z >= 0 && p.x < period && p.z < period);
+        CHECK(canonical.insert(p).second);
+    }
+}
+TEST(lod_detail_coverage_sphere_admits_reflected_column) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(64 * 16);
+    const std::array bands{TerrainLod::SurfaceBand{0, 53, 0, 0}};
+    const auto ready = [](ChunkCoord) { return true; };
+    TerrainLod::DetailCoverage coverage(4);
+    // Canonical column (0,53) draws at signed (0,53) and, through the rotated
+    // block west of the seam, at (-1,10). The latter is two chunks from the
+    // focus (1,10).
+    coverage.update({1, 0, 10}, bands, ready, ready, topology.chunksX(), true,
+                    nullptr, topology.chunksZ(), &topology);
+    CHECK(coverage.contains(0, 53));
+    // The independent-axis wrap metric would reject it.
+    TerrainLod::DetailCoverage torus(4);
+    torus.update({1, 0, 10}, bands, ready, ready, topology.chunksX(), true,
+                 nullptr, topology.chunksZ());
+    CHECK(!torus.contains(0, 53));
+}
 TEST(lod_selection_retains_detail_near_the_boundary) {
     using namespace TerrainLod;
     const auto layout = [](float x, const std::set<Patch>* history = nullptr) {
@@ -1392,6 +1440,98 @@ TEST(lod_mesh_height_matches_triangles) {
             ++checked;
         }
         CHECK(checked > 1000);
+    }
+}
+TEST(lod_sphere_upper_alias_samples_reflected_column) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6);
+    world.setShape(WorldShape::SphereOctahedral);
+    SurfaceSampler sampler(world, assets);
+    const int n = world.width * WorldWrap::RegionSize;
+    for (const int z : {0, 1, 100, 383, n - 2, n - 1}) {
+        CHECK(close(sampler.exteriorHeight(n, z),
+                    sampler.exteriorHeight(n - 1, n - 1 - z)));
+    }
+    for (const int x : {0, 1, 100, 383, n - 2, n - 1}) {
+        CHECK(close(sampler.exteriorHeight(x, n),
+                    sampler.exteriorHeight(n - 1 - x, n - 1)));
+    }
+    // The double corner alias folds to the opposite atlas corner.
+    CHECK(close(sampler.exteriorHeight(n, n), sampler.exteriorHeight(0, 0)));
+}
+TEST(lod_sphere_joins_cover_edges_and_corners) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6);
+    world.setShape(WorldShape::SphereOctahedral);
+    SurfaceSampler sampler(world, assets);
+    const SurfaceTopology topology = world.topology();
+    const int n = topology.tilesX();
+    const int chunks = topology.chunksX();
+    std::vector<TerrainLod::Patch> canonicalPatches;
+    for (int z = 0; z < n; z += 256)
+        for (int x = 0; x < n; x += 256) canonicalPatches.push_back({x, z, 8});
+    for (const int cz : {0, chunks / 2, chunks - 1})
+        for (const int cx : {0, chunks / 2, chunks - 1}) {
+            std::set<TerrainLod::DetailCoverage::Key> detailed;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto image =
+                        topology.canonicalChunk(cx + dx, 0, cz + dz);
+                    detailed.insert(
+                        {int(image.canonical.x), int(image.canonical.z)});
+                }
+            const auto centre = topology.nearestChunkImage(
+                {unsigned(cx), 0, unsigned(cz)}, 0, 0);
+            const int x0 = (centre.unwrapped.x - 8) * 16;
+            const int z0 = (centre.unwrapped.z - 8) * 16;
+            const int x1 = x0 + 16 * 16, z1 = z0 + 16 * 16;
+            std::vector<TerrainLod::Patch> layout;
+            for (const auto& p : canonicalPatches)
+                for (const auto& image :
+                     topology.patchImages(p.x, p.z, p.size(), x0, z0, x1, z1))
+                    layout.push_back({int(image.unwrappedX),
+                                      int(image.unwrappedZ), p.spacing, 0});
+            std::vector<TerrainLod::SurfaceBand> columns;
+            for (const auto& image :
+                 topology.chunkImages(x0 / 16, z0 / 16, x1 / 16, z1 / 16)) {
+                if (!detailed.contains(
+                        {int(image.canonical.x), int(image.canonical.z)}))
+                    continue;
+                columns.push_back(
+                    {image.unwrapped.x, image.unwrapped.z, 0, 40});
+            }
+            const auto mesh = TerrainLod::joinDetails(
+                layout, columns, sampler,
+                [&](int x, int z) {
+                    const auto image = topology.canonicalChunk(x, 0, z);
+                    return detailed.contains(
+                        {int(image.canonical.x), int(image.canonical.z)});
+                },
+                n, n, {x0, z0}, &topology);
+            CHECK(!mesh.vertices.empty());
+        }
+}
+TEST(lod_detail_sphere_joins_use_canonical_columns) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6);
+    world.setShape(WorldShape::SphereOctahedral);
+    SurfaceSampler sampler(world, assets);
+    const SurfaceTopology topology = world.topology();
+    // Signed layout and column images just west of the atlas seam. The LOD
+    // patch and the detailed column are passed in chart coordinates; the join
+    // must map them back through the joint parity rule for sampling.
+    const TerrainLod::Patch patch{-256, 0, 8};
+    const std::array layout{patch};
+    const std::array columns{TerrainLod::SurfaceBand{-1, 0, 0, 40}};
+    const auto detailed = [](int x, int z) { return x == -1 && z == 0; };
+    const auto mesh = TerrainLod::joinDetails(
+        layout, columns, sampler, detailed, topology.tilesX(),
+        topology.tilesZ(), {0, 0}, &topology);
+    CHECK(!mesh.vertices.empty());
+    for (const auto& v : mesh.vertices) {
+        CHECK(std::isfinite(v.x));
+        CHECK(std::isfinite(v.y));
+        CHECK(std::isfinite(v.z));
     }
 }
 TEST(lod_detail_coarse_joins) {
