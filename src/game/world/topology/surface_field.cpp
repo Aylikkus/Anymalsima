@@ -93,15 +93,30 @@ double SurfaceField::elevation(
     const sphere_octahedral::SphereDirection& direction) const {
     const Vec3d point{direction.x, direction.y, direction.z};
     const generation::Noise3D noise(heightSeed_);
-    const double continents = noise.fbm(point, 2.3, 5);
-    const double uplands = noise.fbm(point, 9.1, 4);
-    const double detail = noise.fbm(point, 29.3, 3);
-    // A small land bias keeps continents large enough for inland drainage
-    // basins; without it a small atlas is almost all coast and never grows a
-    // reach. Sea level stays HeightProfile::SeaHeight.
-    return std::clamp(.56 + (continents - .5) * 1.25 + (uplands - .5) * .50 +
-                          (detail - .5) * .13,
-                      0.0, 1.0);
+    // Mirror the Torus `getHeight` composition: broad continents, a squared
+    // upland field that only rises on land, and one small detail octave. The
+    // exponents and weights are tuned against a Torus world's normalized
+    // elevation percentiles: median about 0.45, roughly two thirds water and
+    // only a few percent of the surface above the mountain threshold. The old
+    // 0.56 bias put a fifth of the sphere in mountains and peaks, exposed bare
+    // rock and flattened several percent of the world at PeakY.
+    // Offsets decorrelate the fields without moving the shared direction, so
+    // every atlas image and both poles still evaluate the same value.
+    const double continents = std::pow(noise.fbm(point, 2.0, 6), 1.35);
+    const double uplands =
+        noise.fbm(Vec3d{point.x + 37.3, point.y - 19.7, point.z + 8.1}, 8.0, 4);
+    const double mountains = uplands * uplands * continents * .26;
+    const double detail = noise.fbm(
+        Vec3d{point.x - 11.2, point.y + 5.4, point.z - 23.9}, 28.0, 2);
+    const double base = std::min(continents + mountains + detail * .06, 1.0);
+    // Soft-cap the mountain tail from where HeightProfile begins its mountain
+    // curve. A hard clamp at MountainTop flattened every high value to PeakY,
+    // which is what produced the broad rock plateaus. The curve stays monotonic
+    // and peaks at 0.84, below MountainTop (0.85), so a sphere never reaches
+    // the flat top while the mid range (and thus the median and height spread)
+    // keeps the Torus shape.
+    const double tail = std::max(0.0, base - HeightProfile::MountainStart);
+    return std::clamp(base - tail * tail, 0.0, 1.0);
 }
 
 double SurfaceField::elevationAt(double x, double z) const {

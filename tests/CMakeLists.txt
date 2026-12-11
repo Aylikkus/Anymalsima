@@ -1085,6 +1085,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_world_generation_produces_a_map
              sphere_world_save_catalog_shape_authority
              sphere_generation_produces_a_map
+             sphere_elevation_matches_the_torus_height_distribution
              sphere_generation_is_deterministic
              sphere_generation_climate_uses_spherical_latitude
              sphere_terrain_sampling_is_seam_consistent

@@ -1138,6 +1138,44 @@ Deliberately deferred and explicit limitations:
 - `ChunkManager` image residency, preview, rendering, physics, items and the
   creation selector remain steps 4–10. Sphere stays hidden in normal play.
 
+### Step 3.1 — Torus-like sphere elevation calibration (2026-12-11)
+
+Done:
+
+- Recalibrated `SurfaceField::elevation` to the Torus `getHeight` composition:
+  a low-frequency continent field raised to 1.35, a squared upland field gated
+  by the continents (weight 0.26), and one small detail octave. The old 0.56
+  land bias was removed.
+- Added a monotonic soft cap from normalized height
+  `HeightProfile::MountainStart` (0.60). It peaks at 0.84, below
+  `HeightProfile::MountainTop` (0.85), so a sphere cannot reach the `heightToY`
+  clamp and no region can sit on a flat `PeakY` plateau. The old curve put 5%
+  of sampled regions at that clamp.
+- Bumped `WorldMeta::GeneratorVersion` to 57 (`SphereHeightVersion`). Torus
+  generation and its saved output are unchanged.
+- Added the CTest case
+  `game.world.sphere_elevation_matches_the_torus_height_distribution`, which
+  aggregates nine seeds and asserts the median, water share, highland share
+  and the absence of peak plateaus. The sphere map/river codec tests now build a
+  32-region atlas, because a 16-region atlas is too coarse for the new, wetter
+  seed 4242 map to grow a connected reach.
+- Measured aggregate over nine seeds (uniform sphere directions), old sphere
+  versus Torus versus new sphere:
+
+  | field | old sphere | Torus | new sphere |
+  | --- | --- | --- | --- |
+  | median | 0.553 | 0.447 | 0.448 |
+  | p90 | 0.791 | 0.621 | 0.627 |
+  | p95 | 0.850 | 0.665 | 0.672 |
+  | p99 | 0.955 | 0.733 | 0.743 |
+  | max | 1.000 | 0.898 | 0.821 |
+  | water | 38.8% | 64.8% | 65.3% |
+  | above 0.70 | 21.7% | 2.5% | 3.0% |
+  | at/above 0.85 | 5.08% | 0.01% | 0% |
+
+Validation: full `ctest --parallel 8` passed 1004/1004 (`-L world` 796/796,
+`-L save` 67/67); `world_logic_tests` and `app` build.
+
 ### Step 4 — spherical creation/overview preview (2026-12-10)
 
 Done:

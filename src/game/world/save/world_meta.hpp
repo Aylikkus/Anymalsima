@@ -184,7 +184,11 @@ struct WorldMeta : ISerializable {
     // the generator-55 output because every sphere-only branch is selected by
     // shape, not by this number.
     static constexpr int SphereOctahedralVersion = 56;
-    static constexpr int GeneratorVersion = SphereOctahedralVersion;
+    // 57 recalibrates the sphere elevation to the Torus distribution: a lower
+    // median, about two thirds water, far fewer mountains and no large flat
+    // surface clamped at the mountain profile top. Torus output is unchanged.
+    static constexpr int SphereHeightVersion = 57;
+    static constexpr int GeneratorVersion = SphereHeightVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <climits>
 #include <cmath>
 #include <filesystem>
@@ -44,14 +45,17 @@ float nearLatitude(const World& world, int rx, int rz) {
 }  // namespace
 
 TEST(sphere_generation_produces_a_map) {
-    const World world = generateSphere(4242, 16);
-    EQUAL(world.width, 16, "atlas width");
-    EQUAL(world.height, 16, "atlas height");
-    EQUAL(world.regions.size(), size_t(256), "region count");
+    // 32 regions is still far below the 128-region production minimum, but a
+    // 16-region atlas is too coarse for this seed to grow a connected reach:
+    // the Torus-like elevation leaves it as scattered islands with no river.
+    const World world = generateSphere(4242, 32);
+    EQUAL(world.width, 32, "atlas width");
+    EQUAL(world.height, 32, "atlas height");
+    EQUAL(world.regions.size(), size_t(1024), "region count");
     CHECK(world.isSphere());
     CHECK(world.topology().valid());
     CHECK(world.hydrology == nullptr);
-    EQUAL(world.previewWater.size(), size_t(256), "preview water");
+    EQUAL(world.previewWater.size(), size_t(1024), "preview water");
 
     int water = 0;
     for (const auto& region : world.regions) {
@@ -66,6 +70,37 @@ TEST(sphere_generation_produces_a_map) {
     CHECK(water > 0);
     CHECK(water < int(world.regions.size()));
     CHECK(!world.rivers.empty());
+}
+
+TEST(sphere_elevation_matches_the_torus_height_distribution) {
+    // Aggregate several seeds so one continent-heavy world cannot dominate.
+    // The old sphere field biased land high: about 31% water, 22% mountains
+    // and peaks, and a wide flat cap at HeightProfile::PeakY. The Torus path
+    // sits near two thirds water, a median normalized height around 0.45 and
+    // only a few percent above the mountain threshold.
+    std::vector<float> heights;
+    int water = 0, highland = 0, peak = 0, total = 0;
+    for (uint64_t seed :
+         {1ull, 2ull, 3ull, 4ull, 5ull, 777ull, 2026ull, 4242ull, 12345ull}) {
+        const World world = generateSphere(seed, 16);
+        heights.reserve(heights.size() + world.regions.size());
+        for (const auto& region : world.regions) {
+            heights.push_back(region.height);
+            ++total;
+            water += region.land_height_m < SEA_LEVEL_Y;
+            highland += region.height >= .7f;
+            peak += region.height >= .85f;
+        }
+    }
+    std::sort(heights.begin(), heights.end());
+    const float median = heights[heights.size() / 2];
+    CHECK(median > .40f && median < .50f);
+    CHECK(water * 100 > total * 55);
+    CHECK(water * 100 < total * 80);
+    CHECK(highland * 100 < total * 8);
+    // The soft cap peaks below HeightProfile::MountainTop, so no region can
+    // land on the flat maximum-height plateau.
+    CHECK(peak == 0);
 }
 
 TEST(sphere_generation_is_deterministic) {
@@ -255,7 +290,7 @@ TEST(sphere_daylight_helper_matches_sun_dot) {
 }
 
 TEST(sphere_river_frames_round_trip_through_the_map_codec) {
-    World world = generateSphere(4242, 16);
+    World world = generateSphere(4242, 32);
     CHECK(!world.rivers.empty());
     for (const auto& river : world.rivers)
         EQUAL(river.frames.size(), river.path.size(), "frame per point");
@@ -292,7 +327,7 @@ TEST(sphere_river_frames_round_trip_through_the_map_codec) {
 }
 
 TEST(sphere_saved_map_round_trips_without_torus_hydrology) {
-    World world = generateSphere(4242, 16);
+    World world = generateSphere(4242, 32);
     const auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "sphere_map";
     std::filesystem::remove_all(root);
     const SaveSlot slot = save_catalog::create(world, {0, 0}, root);
