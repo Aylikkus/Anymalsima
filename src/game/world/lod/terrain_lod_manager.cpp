@@ -108,6 +108,7 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     detailUniform.initTexture("u_detail_map", 2, detailMap);
     shadowDetail.initTexture("u_detail_map", 0, detailMap);
     detailOrigin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
+    detailCanonical.initVec4("u_detail_canonical", {0, 0, DetailSize * 16, 0});
     for (auto& origin : shadowOrigins)
         origin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
     fogUniform.initVec4("u_world_eye", {0, 0, 0, rangeCeiling});
@@ -1565,6 +1566,16 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     const auto [detailRelX, detailRelZ] =
         wrap.relativeWindow(detailX * 16, detailZ * 16, extent, eye.x, eye.z);
     detailOrigin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
+    // The coverage texture is canonical chunk columns. terrain_lod maps its
+    // material point with this origin; the signed detailOrigin above remains
+    // the shadow caster's light-relative window. A torus has no image frame,
+    // so it keeps the signed window near the eye like the shadow pass.
+    if (world.isSphere())
+        detailCanonical.setVec4(
+            {float(detailX * 16), float(detailZ * 16), extent, 0});
+    else
+        detailCanonical.setVec4(
+            {float(detailRelX), float(detailRelZ), extent, 0});
     const int x = int(std::floor(eye.x)), y = int(std::floor(eye.y)),
               z = int(std::floor(eye.z));
     static const auto flowStart = std::chrono::steady_clock::now();
@@ -1629,7 +1640,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 : relativeTransform(eye, patchX, 0, patchZ);
         std::vector<ShaderProperty*> uniforms{
             &textureArray,    &entry.mapUniform,      &entry.patchUniform,
-            &entry.sunFrame,  &detailUniform,         &detailOrigin,
+            &entry.sunFrame,  &detailUniform,         &detailCanonical,
             &fogUniform,      &patchNormals,          &entry.coverUniform,
             &entry.coverInfo, &entry.waterMapUniform, &water};
         // Keep material sampling in the canonical atlas for a rotated image.

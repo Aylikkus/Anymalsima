@@ -1908,13 +1908,36 @@ conditions (sun angle, local temperature, snowmelt) vary with position. No
 separate local-night event path is needed.
 
 Rendering follows the same rule. `LightRenderer::setSky` binds
-`u_sky_local_sun`, `sky_colors.sh` prefers it for sky/fog/fallbacks,
-`terrain_lod.vert` keeps using the global sun through
-`skyGlobalSunDirection()` for its per-vertex tangent transform, and
-`world_surface.sh` uses `surfaceDaylight(sun)` instead of one global day
-scalar. That makes a pole in polar day lit while the opposite pole is dark.
-`SkySunPresentation` still turns the sky sun with a seam rebase and eases it
-toward the local direction, but its target is now the full local elevation.
+`u_sky_local_sun`, and `sky_colors.sh` prefers it for the sky pass and for
+programs without their own local sun. `terrain_lod.vert` keeps using the
+global sun through `skyGlobalSunDirection()` for its per-vertex tangent
+transform, and `world_surface.sh` uses `surfaceDaylight(sun)` instead of one
+global day scalar. That makes a pole in polar day lit while the opposite pole
+is dark. `SkySunPresentation` still turns the sky sun with a seam rebase and
+eases it toward the local direction, but its target is now the full local
+elevation.
+
+Instanced foliage and placed items do not follow the camera presentation
+value. Their normals already carry the image turn, so both stages evaluate the
+canonical-frame sun at the draw's signed chart position and turn it by the
+same image parity (`sphereSunForSignedPoint`, atlas side in `u_sphere_sun`).
+Foliage packs the result into two unused varying slots. This keeps crowns,
+plants and items shaded like the canonical chunk beneath them on both sides of
+a seam. `surfaceFog` takes that same sun instead of the camera value, so
+distant hills do not retint while `SkySunPresentation` settles after a
+crossing.
+
+Two further rebase artifacts were removed. The foliage gust lattice now uses
+the canonical atlas point, because a signed gust position reflects at the
+seam and made every crown jump to a different sway phase. LOD detail coverage
+is also canonical: `terrain_lod` maps its material point with
+`surfaceMaterialPosition` and subtracts `u_detail_canonical`, while
+`u_detail_origin` stays the signed light-relative window for the shadow caster.
+Using the independently wrapped signed window left simplified LOD visible
+over detailed ground after a crossing. Finally, a crown that has already been
+drawn keeps its Near/Far detail while its wood chunk remeshes; a cut or a
+seam-driven stream-in no longer swaps it to the distant whole-tree crown for
+a few frames.
 
 The torus stub returns a 0-hour offset. Future torus work should follow the
 3D preview's major orbit phase: the whole tube (inner rim, outer rim and

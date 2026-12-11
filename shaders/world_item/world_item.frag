@@ -1,4 +1,4 @@
-$input v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info
+$input v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info, v_surface_sun
 
 #include <bgfx_shader.sh>
 
@@ -46,10 +46,11 @@ void main()
     }
     vec3 far = surfaceFarLight(v_position, normal, geometric, resident) +
                surfaceLodLight(v_position) * (1.0 - resident);
+    vec3 sun = normalize(v_surface_sun);
     vec3 lit = surfaceLight(geometric, normal, base.rgb, vec2(sky, v_probe.y),
                             surfaceLightTint(v_probe.zw), normal, 0.0, far, 0.0,
-                            surfaceSunDirection());
+                            sun);
     lit += texture2D(u_item_emissive, v_uv).rgb * u_item_glow.rgb;
-    gl_FragColor = vec4(surfaceFog(v_position, lit),
+    gl_FragColor = vec4(surfaceFog(v_position, lit, sun),
                         u_item_material.x > 1.5 ? base.a : 1.0);
 }

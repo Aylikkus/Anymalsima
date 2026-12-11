@@ -30,6 +30,10 @@ periods. Keep the eye and cached texture origins in the same wrapped image.
 
 Use `u_` names for uniforms. Match names, types, sampler slots, and uploaded values with CPU bindings. Connect new programs through the existing renderer or mesh-command shader key; bind required uniforms before submission. Review blend, depth, culling, and clipping state in the draw path.
 
+A sphere world must not shade a draw with the camera-centred `u_sky_local_sun`: a seam rebase turns and eases that presentation value. Canonical-normal programs use `SurfaceSunUniforms` (`u_surface_sun` per chunk/draw) or `terrain_lod`'s per-vertex `u_lod_sun_frame`; instanced or model draws whose normals include the image turn evaluate `sphereSunForSignedPoint` at their signed chart position (`u_sphere_sun` carries the atlas side). Pass the same sun to `surfaceFog`, which only needs its elevation, so fog colour is stable across a seam too.
+
+Visual world-space lattices need the same treatment. `foliage.vert` takes its gust phase from the canonical atlas point, not the signed chart, or every crown jumps sway phase at a rebase. `terrain_lod`'s detail coverage texture is canonical chunk columns, so map the material point with `surfaceMaterialPosition` and subtract `u_detail_canonical`; `u_detail_origin` is the signed, light-relative window for the shadow-caster pass only.
+
 ## Compile & Register
 
 Run from the repository root after dependencies are installed:

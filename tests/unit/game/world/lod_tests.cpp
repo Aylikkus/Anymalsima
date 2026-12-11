@@ -1024,6 +1024,30 @@ TEST(lod_sphere_selection_covers_signed_seam_images) {
                 CHECK(a.spacing <= b.spacing * 2 && b.spacing <= a.spacing * 2);
         }
 }
+TEST(lod_sphere_selection_is_invariant_across_a_seam_rebase) {
+    using namespace TerrainLod;
+    constexpr int period = 8192;
+    const SurfaceTopology topology = SurfaceTopology::forSphere(period);
+    // The eye just east of the western seam, inside the rotated block. A
+    // rebase moves it to the reflected canonical point with a 180-degree
+    // chart turn; the selected canonical layout must not change.
+    const Vec3d before{period + 120.0, 450.0, 3000.0};
+    const auto image = topology.blockTransform(int64_t(std::floor(before.x)),
+                                               int64_t(std::floor(before.z)));
+    CHECK(image.turn == SurfaceTurn::Rotate180);
+    const auto canonical = image.inverse().point(before.x, before.z);
+    const Vec3d after{canonical.x, before.y, canonical.z};
+    const auto selectAt = [&](const Vec3d& eye) {
+        return select(period, period, eye, 720, {}, false, 2.f, 256.f, eye,
+                      2048.f, period, period, nullptr, true);
+    };
+    const auto first = selectAt(before);
+    const auto second = selectAt(after);
+    CHECK(!first.empty());
+    EQUAL(first.size(), second.size(), "same canonical patch count");
+    CHECK(std::ranges::equal(first, second));
+}
+
 TEST(lod_detail_coverage_sphere_admits_reflected_column) {
     const SurfaceTopology topology = SurfaceTopology::forSphere(64 * 16);
     const std::array bands{TerrainLod::SurfaceBand{0, 53, 0, 0}};

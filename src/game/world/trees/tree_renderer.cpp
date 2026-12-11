@@ -650,8 +650,14 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         // Landmarks with distant voxel wood never miss wood: their structure
         // slabs hide only where the chunk is drawn, so they need not wait.
         const bool voxelWood = voxelLandmarks && rule && rule->landmark;
+        // A crown that has already been drawn keeps its detail while its wood
+        // chunk is remeshing (a cut, a stream-in or a seam rebase). Switching
+        // to the distant whole-tree crown for those few frames visibly
+        // changed its shape and shading. The first appearance still waits for
+        // wood through the distant mesh.
+        const bool hasCrown = drawnMesh.contains(tree.key);
         const auto detail =
-            !near || (!voxelWood && woodPending(tree))
+            !near || (!voxelWood && !hasCrown && woodPending(tree))
                 ? (voxelWood && !near ? tree_foliage::Detail::DistantCrown
                                       : tree_foliage::Detail::Distant)
             : std::sqrt(ax * ax + az * az) < NearDistance + k.crownRadius * 0.5

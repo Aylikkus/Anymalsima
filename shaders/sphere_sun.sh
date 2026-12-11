@@ -45,4 +45,32 @@ vec3 sphereSunInAtlasFrame(vec3 sun, vec2 atlas, float size)
     return normalize(vec3(dot(sun, fx), dot(sun, n), dot(sun, fz)));
 }
 
+// Canonical atlas point and image turn of a signed unwrapped chart point.
+// xy = canonical atlas position, z = 1 for a Rotate180 image. Mirrors
+// SurfaceTopology::canonicalPoint: the closed square [0,size]^2 stays an
+// identity image, and other blocks use the joint (blockX + blockZ) parity.
+vec3 sphereCanonicalAtlas(vec2 signedPoint, float size)
+{
+    if (size <= 0.0) return vec3(signedPoint, 0.0);
+    if (signedPoint.x >= 0.0 && signedPoint.x <= size &&
+        signedPoint.y >= 0.0 && signedPoint.y <= size)
+        return vec3(signedPoint, 0.0);
+    vec2 block = floor(signedPoint / size);
+    vec2 local = signedPoint - block * size;
+    float turn = mod(block.x + block.y, 2.0) > 0.5 ? 1.0 : 0.0;
+    vec2 canonical = turn > 0.5 ? vec2(size - local.x, size - local.y) : local;
+    return vec3(canonical, turn);
+}
+
+// Local sun for an instanced/mesh draw whose normals are already in the
+// image's drawn frame. A Rotate180 image turns the instance with the chart,
+// so turn the canonical-frame sun by the same 180 degrees; the dot product
+// then matches the canonical chunk sun on either side of a seam.
+vec3 sphereSunForSignedPoint(vec3 sun, vec2 signedPoint, float size)
+{
+    vec3 canonical = sphereCanonicalAtlas(signedPoint, size);
+    vec3 local = sphereSunInAtlasFrame(sun, canonical.xy, size);
+    return canonical.z > 0.5 ? vec3(-local.x, local.y, -local.z) : local;
+}
+
 #endif

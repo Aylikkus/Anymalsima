@@ -938,6 +938,7 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary
              lod_sphere_selection_covers_signed_seam_images
+             lod_sphere_selection_is_invariant_across_a_seam_rebase
              lod_detail_coverage_sphere_admits_reflected_column
              lod_build_prioritizes_nearby_sibling_groups
              lod_cover_fallback lod_edits_lower_ground
@@ -1109,6 +1110,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_render_point_images_keep_side_midpoint_pair
              sphere_render_sun_frame_radial_component_is_local_daylight
              sphere_render_sun_frame_at_north_pole_is_global
+             sphere_render_foliage_sun_is_stable_across_an_image_turn
              sphere_render_sky_sun_rebase_keeps_the_screen_position
              sphere_render_sky_sun_eases_toward_the_local_target
              sphere_render_far_light_images_keep_side_midpoint_pair

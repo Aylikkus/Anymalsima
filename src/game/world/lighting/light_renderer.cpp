@@ -38,6 +38,7 @@ LightRenderer::LightRenderer(IRenderer& renderer, int quality)
     info.initVec4("u_light_info", {0, 0, 0, 0});
     sun.initVec4("u_sky_sun", SkyState{}.sun);
     localSun.initVec4("u_sky_local_sun", SkyState{}.localSun);
+    sphereSun.initVec4("u_sphere_sun", {0, 0, 0, 0});
     glowOrigin.initVec4("u_lod_light_origin", {0, 0, 0, 0});
     glowTexture =
         bgfx::createTexture2D(LodLightMap::Size, LodLightMap::Size, false, 1,
@@ -122,6 +123,9 @@ void LightRenderer::update(const LightSourceRegistry& sources,
     wrap = topology.wrap();
     this->topology = topology;
     eye = camera.eyeD();
+    const bool sphere = topology.isSphere() && topology.tilesX() > 0;
+    sphereSun.setVec4({sphere ? float(topology.tilesX()) : 0.f,
+                       sphere ? 1.f : 0.f, 0.f, 0.f});
     visible = visibleFarLights(sources, {eye.x, eye.y, eye.z},
                                camera.viewDistance, topology);
     shadowMaps->assign(visible);
@@ -230,6 +234,7 @@ void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
     uniforms.push_back(&info);
     uniforms.push_back(&sun);
     uniforms.push_back(&localSun);
+    if (block) uniforms.push_back(&sphereSun);
     uniforms.push_back(&glowOrigin);
     uniforms.push_back(shadowMaps->info());
     uniforms.push_back(

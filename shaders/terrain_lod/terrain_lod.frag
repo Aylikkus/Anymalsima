@@ -18,7 +18,10 @@ uniform vec4 u_lod_patch; // xy: width and depth, w: vertex spacing
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
 uniform vec4 u_lod_cover;  // x = cover texels per side
-uniform vec4 u_detail_origin;
+// Canonical window origin of the same coverage texture. terrain_lod maps a
+// rotated image's material point here; the signed u_detail_origin stays for
+// the light-relative shadow caster window.
+uniform vec4 u_detail_canonical;
 #include "../world_surface.sh"
 
 struct CoverSample {
@@ -80,7 +83,14 @@ void main()
     vec3 sun = normalize(v_surface_sun);
     vec2 inset = abs(v_normal.y) < 0.01 ? -v_normal.xz * 0.01 : vec2_splat(0.0);
     vec2 owner = v_patch + inset;
-    vec2 detailUv = (v_position.xz + inset - u_detail_origin.xy) / u_detail_origin.z;
+    vec3 phase = v_position + u_world_eye.xyz;
+    // The coverage texture is canonical chunk columns. A rotated image's
+    // signed world point must be mapped back through the image frame before
+    // subtracting the window origin, or a seam rebase shifts the window and
+    // leaves simplified LOD visible over detailed ground.
+    vec3 material = surfaceMaterialPosition(phase);
+    vec2 detailUv =
+        (material.xz + inset - u_detail_canonical.xy) / u_detail_canonical.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
         && all(lessThan(detailUv, vec2(1.0)))) {
         vec2 coverage = texture2D(u_detail_map, detailUv).rg;
@@ -103,8 +113,6 @@ void main()
     // top material and light it like the ground, not an exposed rock face.
     bool skirt = patchEdge && v_cover.y < 1.5;
     vec3 normal = skirt ? vec3(0.0, 1.0, 0.0) : normalize(v_normal);
-    vec3 phase = v_position + u_world_eye.xyz;
-    vec3 material = surfaceMaterialPosition(phase);
     vec3 materialNormal = surfaceTurnNormal(normal);
     vec3 color;
     vec3 surface = normal;
@@ -162,5 +170,5 @@ void main()
         soft = u_material_soft.y;
     color = surfaceLight(normal, surface, color, vec2(sky, 0.0),
                          vec3_splat(1.0), normal, 0.0, far, soft, sun);
-    gl_FragColor = vec4(surfaceFog(v_position, color), 1.0);
+    gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

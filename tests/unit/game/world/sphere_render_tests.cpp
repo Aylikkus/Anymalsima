@@ -233,6 +233,41 @@ TEST(sphere_render_sun_frame_at_north_pole_is_global) {
     CHECK(std::abs(frame.z - sun.z) < 1e-6);
 }
 
+TEST(sphere_render_foliage_sun_is_stable_across_an_image_turn) {
+    // Flora and tree instances carry their normals in the drawn image frame
+    // (foliage.vert yaw includes the image turn). Their per-instance sun is
+    // the canonical atlas sun turned the same way, so both images of one
+    // canopy produce the canonical chunk shading instead of the camera-
+    // centred local sun that used to ease after a seam rebase.
+    const SurfaceTopology topology = SurfaceTopology::forSphere(128);
+    sphere_octahedral::SphereDirection sun{0.3, 0.4, 0.5};
+    const double length =
+        std::sqrt(sun.x * sun.x + sun.y * sun.y + sun.z * sun.z);
+    sun = {sun.x / length, sun.y / length, sun.z / length};
+    const double anchorX = 0.5, anchorZ = 64.5;
+    const auto chunkSun = topology.sunInAtlasFrame(sun, anchorX, anchorZ);
+    const sphere_octahedral::SphereDirection canonicalNormal{0.3, 0.8, -0.5};
+    const auto dot = [](const auto& a, const auto& b) {
+        return a.x * b.x + a.y * b.y + a.z * b.z;
+    };
+    const double expected = dot(canonicalNormal, chunkSun);
+    const auto images =
+        topology.pointImages(anchorX, anchorZ, -1.0, 63.0, 1.0, 65.0);
+    EQUAL(images.size(), size_t(2), "identity and rotated images");
+    for (const auto& image : images) {
+        const auto canonical = topology.canonicalPoint(image.x, image.z);
+        CHECK(std::abs(canonical.x - anchorX) < 1e-9);
+        CHECK(std::abs(canonical.z - anchorZ) < 1e-9);
+        auto local = topology.sunInAtlasFrame(sun, canonical.x, canonical.z);
+        sphere_octahedral::SphereDirection normal = canonicalNormal;
+        if (image.turn == SurfaceTurn::Rotate180) {
+            local = {-local.x, local.y, -local.z};
+            normal = {-normal.x, normal.y, -normal.z};
+        }
+        CHECK(std::abs(dot(normal, local) - expected) < 1e-6);
+    }
+}
+
 TEST(sphere_render_sky_sun_rebase_keeps_the_screen_position) {
     SkySunPresentation sun;
     sun.set({0.3, 0.4, 0.5});

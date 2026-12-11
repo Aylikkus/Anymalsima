@@ -380,7 +380,10 @@ float surfaceWaterSky(float y, float waterHeight)
         clamp(1.0 - (waterHeight - y) * (8.0 / 15.0), 0.0, 1.0);
 }
 
-vec3 surfaceFog(vec3 position, vec3 color)
+// `sun` is the local sun the surface was shaded with. Fog must follow it
+// instead of the camera presentation value: a seam rebase turns/eases that
+// value, which made distant hills tint differently after crossing.
+vec3 surfaceFog(vec3 position, vec3 color, vec3 sun)
 {
     float distanceToEye = length(position);
     if (u_world_water.y > 0.5) {
@@ -388,7 +391,7 @@ vec3 surfaceFog(vec3 position, vec3 color)
         return mix(color, WATER_FOG_COLOR, fog);
     }
     float fog = smoothstep(u_world_eye.w * 0.45, u_world_eye.w, distanceToEye);
-    return mix(color, skyHorizon(skySunDirection().y), fog);
+    return mix(color, skyHorizon(sun.y), fog);
 }
 #ifndef SURFACE_NO_MATERIAL_ARRAYS
 vec4 surfaceTexture(vec3 position, vec3 normal, float layer)

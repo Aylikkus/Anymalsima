@@ -78,12 +78,13 @@ void main()
     // Near-field block light takes the voxel field's colour, like blocks.
     vec3 tint = surfaceLightTint(v_tint.xy);
     vec3 far = surfaceFarLight(v_position, normal, normal, 1.0);
-    vec3 sun = surfaceSunDirection();
+    // Per-instance local sun (foliage.vert packs it into two unused slots).
+    vec3 sun = normalize(vec3(v_fade.z, v_tint.w, v_fade.w));
     vec3 lit = surfaceLight(normal, normal, color, light, tint, normal, 0.0,
                             far, 0.0, sun);
     // Translucency: sunlight through leaves seen against the sun.
     float back = max(dot(-toEye, sun), 0.0);
     lit += color * v_params.x * light.x * surfaceDaylight(sun)
          * surfaceDirectSun(sun) * (0.15 + 0.85 * back * back) * 0.3;
-    gl_FragColor = vec4(surfaceFog(v_position, lit), 1.0);
+    gl_FragColor = vec4(surfaceFog(v_position, lit, sun), 1.0);
 }

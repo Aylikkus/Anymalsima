@@ -1,9 +1,14 @@
 $input a_position, a_normal, a_tangent, a_texcoord0
-$output v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info
+$output v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info, v_surface_sun
 
 #include <bgfx_shader.sh>
+#include "../sky_colors.sh"
+#include "../sphere_sun.sh"
 
 uniform vec4 u_item_probes[18];
+uniform vec4 u_world_eye;  // XZ eye position, Y eye height
+// x = atlas tiles per side, y = 1 on a sphere (LightRenderer).
+uniform vec4 u_sphere_sun;
 
 void main()
 {
@@ -18,6 +23,14 @@ void main()
                sz * (a_normal.z / max(dot(sz, sz), 0.000001));
     v_tangent = mul(u_model[0], vec4(a_tangent, 0.0)).xyz;
     v_uv = a_texcoord0;
+    // Local sphere sunlight at the item, in the drawn image frame. The model
+    // rotation turns the geometry and normals with the image, so the sun is
+    // turned by the same amount instead of using the camera-centred value.
+    vec3 sun = skyGlobalSunDirection();
+    if (u_sphere_sun.y > 0.5)
+        sun = sphereSunForSignedPoint(sun, (v_position + u_world_eye.xyz).xz,
+                                      u_sphere_sun.x);
+    v_surface_sun = sun;
     v_probe = u_item_probes[0];
     v_item_info = vec2(u_item_probes[8].w, u_item_probes[10].w);
     float mode = u_item_probes[9].w;

@@ -83,6 +83,10 @@ class LightRenderer {
     ShaderProperty info;
     ShaderProperty sun;
     ShaderProperty localSun;
+    // x = atlas tiles per side, y = 1 on a sphere. Programs that compute the
+    // local sun per vertex (foliage, items) use it to canonicalize a signed
+    // instance position; a torus leaves y = 0 and they use the global sun.
+    ShaderProperty sphereSun;
     ShaderProperty glowOrigin;
     ShaderProperty glowBlock;  // u_lod_light_map at the block stage
     ShaderProperty glowLod;    // ... at the terrain_lod stage
