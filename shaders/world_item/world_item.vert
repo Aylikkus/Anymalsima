@@ -6,7 +6,9 @@ $output v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info, v_surface_s
 #include "../sphere_sun.sh"
 
 uniform vec4 u_item_probes[18];
-uniform vec4 u_world_eye;  // XZ eye position, Y eye height
+// Signed eye position: XZ reconstructs the item's signed world point for the
+// local sun (not reduced to the block-material repeat phase).
+uniform vec4 u_world_eye;
 // x = atlas tiles per side, y = 1 on a sphere (LightRenderer).
 uniform vec4 u_sphere_sun;
 

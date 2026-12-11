@@ -5,7 +5,7 @@ $input v_position, v_depth
 
 uniform vec4 u_curtain_fade; // near fade start/end, cloud thickness
 uniform vec4 u_curtain_time;
-uniform vec4 u_sky_sun;
+uniform vec4 u_sky_sun;      // w: local daylight, 0 at night, 1 in full day
 
 float rainHash(vec2 cell, vec2 period)
 {

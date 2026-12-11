@@ -373,6 +373,9 @@ class GameplayState : public IGameState {
     ShaderProperty u_texture_array;
     ShaderProperty u_normal_array;
     ShaderProperty worldEye;
+    // world_item.vert reconstructs the signed world point from this to place
+    // the local sun; worldEye's repeat phase is only for block materials.
+    ShaderProperty itemEye;
     // Oriented sphere image frames for the near chunk pass (stable per-draw
     // uniforms; reset once per frame).
     ImageFrameUniforms imageFrames;

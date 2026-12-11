@@ -707,7 +707,11 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
                                       &water};
     lights.appendUniforms(base, LightRenderer::Program::Block);
-    eyeUniform.setVec4(surfaceEye({ex, ey, ez}, camera.viewDistance));
+    // Foliage reconstructs each instance's signed world position from this
+    // (wind phase and the per-vertex local sun). It must be the true eye, not
+    // surfaceEye's repeat phase: on a sphere that phase put the sun at the
+    // atlas corner, lighting crowns with another latitude's daylight.
+    eyeUniform.setVec4({float(ex), float(ey), float(ez), camera.viewDistance});
     // z = 1: tree mode (wind by vertex weight, no root darkening).
     params.setVec4({float(std::fmod(now, 3600.0)), 1, 1, 0});
     for (const auto& [key, list] : groups) {
@@ -776,7 +780,10 @@ void TreeRenderer::renderFalling(
         return entry.second.job.has_value();
     });
     const auto eye = camera.eyeD();
-    eyeUniform.setVec4(surfaceEye(eye, camera.viewDistance));
+    // Signed eye, like the standing crowns: foliage.vert needs it to place
+    // the local sun (falling crowns use the model transform position).
+    eyeUniform.setVec4(
+        {float(eye.x), float(eye.y), float(eye.z), camera.viewDistance});
     const auto wrap = chunks.wrap();
     const auto& species = chunks.treeSpecies().species();
     std::vector<ShaderProperty*> foliageUniforms{&albedo, &normals, &eyeUniform,

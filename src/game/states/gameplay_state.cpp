@@ -395,6 +395,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
     const auto& quality = TerrainLod::Qualities[detail];
     camera.viewDistance = quality.viewDistance;
     worldEye.initVec4("u_world_eye", {0, 0, 0, quality.viewDistance});
+    itemEye.initVec4("u_world_eye", {0, 0, 0, quality.viewDistance});
     snowSoft.initVec4("u_material_soft", {-1.f, 0.f, 0.f, 0.f});
     try {
         auto file = save_catalog::readTerrainEdits(slot);
@@ -3899,9 +3900,13 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         lightRenderer->shadows().lodChanged();
     }
     worldItems->refreshAnimatedShadows(lightRenderer->shadows(), now);
-    itemPresentation->begin(now, worldEye, water, *lightRenderer);
+    itemPresentation->begin(now, itemEye, water, *lightRenderer);
     renderShadowCasters(target, now);
     const auto eye = camera.eyeD();
+    // Items need the signed eye for the per-vertex local sun; chunks below
+    // still take the 128-tile material repeat phase.
+    itemEye.setVec4({float(eye.x), float(eye.y), float(eye.z),
+                     displayedCamera.viewDistance});
     worldEye.setVec4(surfaceEye(eye, displayedCamera.viewDistance));
 
     float vp[16], view[16], proj[16];

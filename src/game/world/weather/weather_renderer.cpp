@@ -86,7 +86,13 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
     const float cosPitch = std::cos(pitch), sinPitch = std::sin(pitch);
     right.setVec4({cosYaw, 0, -sinYaw, 0});
     up.setVec4({-sinPitch * sinYaw, cosPitch, -sinPitch * cosYaw, 0});
-    sun.setVec4(camera.sky.sun);
+    // Weather shaders use w only as the day factor. camera.sky.sun.w is the
+    // reference meridian's daylight, which stays 1 through a local night on
+    // a sphere and kept snow/rain curtains lit white as a bright haze. Use
+    // the local surface daylight the weather sample already computed.
+    auto weatherSun = camera.sky.sun;
+    weatherSun[3] = localWeather.daylight;
+    sun.setVec4(weatherSun);
     skyWeather.setVec4(camera.sky.weather);
     renderDistant(target, camera, frame);
 

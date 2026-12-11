@@ -2,7 +2,7 @@ $input v_uv, v_data
 
 #include <bgfx_shader.sh>
 
-uniform vec4 u_sky_sun;      // w: strength of outdoor sky light
+uniform vec4 u_sky_sun;      // w: local daylight, 0 at night, 1 in full day
 uniform vec4 u_sky_weather;  // x: cloud cover
 
 void main()

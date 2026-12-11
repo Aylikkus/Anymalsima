@@ -19,7 +19,9 @@ $output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_gro
 //            tree billboards)
 // a_texcoord0: uv, texture layer (-1 untextured), height 0 root .. 1 top.
 // a_texcoord1: translucency, hue jitter, value jitter, normal mode.
-uniform vec4 u_world_eye;  // XZ wind phase, eye position
+// Signed eye position (XZ is not reduced modulo the surface repeat): it
+// reconstructs each instance's signed world point for wind and local sun.
+uniform vec4 u_world_eye;
 // x = time (s), y = wind strength, z = 1: tree crowns (TreeRenderer):
 // a_texcoord0.w is then the wind weight (0 trunk .. 1 outer crown) and
 // positions span the whole tree, so sway does not grow with height.
@@ -42,10 +44,13 @@ void main()
     vec3 world = i_data0.xyz + u_world_eye.xyz;
     // The gust lattice must not use the signed chart position: a seam rebase
     // reflects that position, so every crown would jump to another sway phase
-    // at the same instant. Use the canonical atlas point on a sphere.
+    // at the same instant. Use the canonical atlas point on a sphere. The
+    // lattice repeats every 128 tiles, so reduce to that period to keep the
+    // phase precise at large world coordinates.
     vec2 windPosition = world.xz;
     if (u_sphere_sun.y > 0.5)
         windPosition = sphereCanonicalAtlas(world.xz, u_sphere_sun.x).xy;
+    windPosition = mod(windPosition, vec2_splat(128.0));
     const float cycle = 6.2831853 / 128.0;
     float seed = i_data1.w * 6.2831853;
     float phase = seed + cycle * dot(windPosition, vec2(4.0, 3.0));

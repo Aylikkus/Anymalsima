@@ -321,7 +321,11 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     std::vector<ShaderProperty*> base{&albedo, &normals, &eyeUniform, &params,
                                       &water};
     lights.appendUniforms(base, LightRenderer::Program::Block);
-    eyeUniform.setVec4(surfaceEye({ex, ey, ez}, camera.viewDistance));
+    // foliage.vert reconstructs the signed world position from this for the
+    // wind phase and the per-vertex local sun. surfaceEye's repeat phase is
+    // wrong here: on a sphere it evaluated the sun at the atlas corner, so
+    // plants stayed in daylight through a local night.
+    eyeUniform.setVec4({float(ex), float(ey), float(ez), camera.viewDistance});
     params.setVec4({float(std::fmod(now, 3600.0)), 1, 0, 0});
     int builds = MeshBuildsPerFrame;
     for (const auto& [key, plants] : groups) {
