@@ -3,22 +3,44 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdint>
-#include <numbers>
 
 #include "render/sky_state.hpp"
+#include "world/climate/solar.hpp"
+#include "world/enums.hpp"
 
-// 0 is midnight, 0.25 sunrise, 0.5 noon, and 0.75 sunset.
-inline SkyState skyAtTime(double timeOfDay, uint64_t worldSeed = 0) {
-    const double angle = (timeOfDay - 0.25) * 2.0 * std::numbers::pi;
-    // A fixed 20-degree tilt keeps the sun and moon away from the pole.
-    constexpr double tilt = 20.0 * std::numbers::pi / 180.0;
-    const double height = std::sin(angle);
-    const auto elevation = float(height * std::cos(tilt));
-    const float t = std::clamp((elevation + 0.18f) / 0.40f, 0.f, 1.f);
-    const float daylight = t * t * (3.f - 2.f * t);
-    SkyState sky{{float(std::cos(angle)), elevation,
-                  float(height * std::sin(tilt)),
-                  std::lerp(0.16f, 1.f, daylight)}};
+// World days, fractional. 0.5 is global noon.
+//
+// A sphere uses the shared spin-axis path: day 0 is northern midwinter and the
+// seasonal declination produces local time zones and polar day/night. A torus
+// keeps the original tilted global great-circle path; its own time-zone model
+// (major angle from the 3D preview) is future work.
+inline SkyState skyAtTime(double worldDays, uint64_t worldSeed = 0,
+                          WorldShape shape = WorldShape::Torus) {
+    SkyState sky;
+    if (shape == WorldShape::SphereOctahedral) {
+        const auto direction = world_solar::direction(worldDays);
+        // The global day/night scalar follows the reference meridian's
+        // equator. Surface and sky shading use the local sun dot instead, so
+        // polar day and polar night do not need a separate branch.
+        const auto reference = world_solar::referenceAltitude(worldDays);
+        const float t = float(std::clamp((reference + 0.18) / 0.40, 0.0, 1.0));
+        const float daylight = t * t * (3.f - 2.f * t);
+        sky.sun = {float(direction.x), float(direction.y), float(direction.z),
+                   std::lerp(0.16f, 1.f, daylight)};
+    } else {
+        // Torus keeps one global elevation; position does not create a time
+        // zone yet.
+        const double timeOfDay = worldDays - std::floor(worldDays);
+        const double angle = (timeOfDay - 0.25) * world_solar::Tau;
+        const double height = std::sin(angle);
+        const double tilt = world_solar::AxialTiltRadians;
+        const auto elevation = float(height * std::cos(tilt));
+        const float t = std::clamp((elevation + 0.18f) / 0.40f, 0.f, 1.f);
+        const float daylight = t * t * (3.f - 2.f * t);
+        sky.sun = {float(std::cos(angle)), elevation,
+                   float(height * std::sin(tilt)),
+                   std::lerp(0.16f, 1.f, daylight)};
+    }
     // SplitMix64 samples preserve variation from every bit of the world seed.
     for (float& value : sky.seed) {
         worldSeed += 0x9e3779b97f4a7c15ull;

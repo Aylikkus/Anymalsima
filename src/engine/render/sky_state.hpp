@@ -20,4 +20,8 @@ struct SkyState {
     // w = 1 on a sphere. The cloud lattice is evaluated from the shared
     // sphere direction so a seam rebase cannot move the pattern.
     std::array<float, 4> cloudSphere{};
+    // Sky-pass sun in the camera's chart tangent frame, already eased across
+    // seam rebases (SkySunPresentation). xyz = direction, w = 1 when bound;
+    // a torus leaves it zero so the sky falls back to `sun`.
+    std::array<float, 4> localSun{};
 };

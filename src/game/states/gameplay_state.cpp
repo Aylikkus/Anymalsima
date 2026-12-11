@@ -2851,19 +2851,19 @@ Vec2u GameplayState::cameraRegion() const {
     return {unsigned(x), unsigned(z)};
 }
 
-void GameplayState::rebaseCameraToCanonical() {
-    if (!world || !world->isSphere()) return;
+bool GameplayState::rebaseCameraToCanonical() {
+    if (!world || !world->isSphere()) return false;
     const SurfaceTopology topology = world->topology();
-    if (!topology.enabled()) return;
+    if (!topology.enabled()) return false;
     if (probe) {
         const Vec3d feet = probe->feetD();
-        if (probe->rebase(*chunkManager, camera.yaw) && falling) {
-            const SurfaceTransform image = topology.blockTransform(
-                int64_t(std::floor(feet.x)), int64_t(std::floor(feet.z)));
-            falling->rebase(image.inverse());
-        }
+        const SurfaceTransform image = topology.blockTransform(
+            int64_t(std::floor(feet.x)), int64_t(std::floor(feet.z)));
+        const bool turned = image.turn == SurfaceTurn::Rotate180;
+        const bool moved = probe->rebase(*chunkManager, camera.yaw);
+        if (moved && falling) falling->rebase(image.inverse());
         camera.position = probe->feetD() + Vec3{0, GroundedProbe::EyeHeight, 0};
-        return;
+        return moved && turned;
     }
     const SurfaceTransform image =
         topology.blockTransform(int64_t(std::floor(camera.position.x)),
@@ -2872,12 +2872,33 @@ void GameplayState::rebaseCameraToCanonical() {
         image.inverse().point(camera.position.x, camera.position.z);
     if (std::abs(canonical.x - camera.position.x) < 1e-9 &&
         std::abs(canonical.z - camera.position.z) < 1e-9)
-        return;
+        return false;
     if (falling) falling->rebase(image.inverse());
     camera.position.x = canonical.x;
     camera.position.z = canonical.z;
-    if (image.turn == SurfaceTurn::Rotate180)
+    const bool turned = image.turn == SurfaceTurn::Rotate180;
+    if (turned)
         camera.yaw = float(topology.yawToCanonical(camera.yaw, image.turn));
+    return turned;
+}
+
+void GameplayState::updateSkySun(float dt) {
+    if (!world || !world->isSphere()) {
+        skySun.clear();
+        return;
+    }
+    const SurfaceTopology topology = world->topology();
+    if (!topology.enabled()) {
+        skySun.clear();
+        return;
+    }
+    const SkyState sky =
+        skyAtTime(clock.days(), world->genSettings.seed, world->shape);
+    const auto point =
+        topology.canonicalPoint(camera.position.x, camera.position.z);
+    const auto target = topology.sunInAtlasFrame(
+        {sky.sun[0], sky.sun[1], sky.sun[2]}, point.x, point.z);
+    skySun.update(target, dt);
 }
 
 void GameplayState::checkIceLoad() {
@@ -3534,7 +3555,7 @@ void GameplayState::update(Game& game, float dt) {
         }
         rebase |= !focusRegion || *focusRegion != region;
         if (rebase) {
-            rebaseCameraToCanonical();
+            if (rebaseCameraToCanonical()) skySun.turn180();
             region = cameraRegion();
         }
         if (!focusRegion || *focusRegion != region) {
@@ -3555,6 +3576,7 @@ void GameplayState::update(Game& game, float dt) {
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Clock and snow season");
         clock.advanceGameplay(dt);
+        updateSkySun(dt);
         ANYM_PROFILE_PLOT("Gameplay/Game speed", clock.speed());
         ANYM_PROFILE_PLOT(
             "Gameplay/Game seconds this update",
@@ -3811,7 +3833,12 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
     const auto weather = weatherAt(camera.eyeD());
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Render lighting setup");
-        camera.sky = skyAtTime(clock.timeOfDay(), world->genSettings.seed);
+        camera.sky =
+            skyAtTime(clock.days(), world->genSettings.seed, world->shape);
+        // Seed the local sun if this is the first rendered frame of a sphere
+        // world, so it never shows the global direction for one frame.
+        if (world->isSphere() && !skySun.valid()) updateSkySun(0.f);
+        camera.sky.localSun = skySun.value();
         camera.sky.weather = {
             weather.cloudCover, weather.visualDensity, weather.snowFraction,
             float(std::fmod(weatherVisualDays * 24.0, 100000.0))};

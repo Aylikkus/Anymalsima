@@ -1,11 +1,20 @@
-// xyz is the sun direction, w is the strength of sky light on surfaces.
+// xyz is the global sun direction, w is the strength of sky light on surfaces.
 uniform vec4 u_sky_sun;
+// xyz is the local sun direction at the camera; w = 1 when bound. A sphere
+// binds it so time zones and polar day/night follow the local surface.
+uniform vec4 u_sky_local_sun;
 
-vec3 skySunDirection()
+vec3 skyGlobalSunDirection()
 {
     // Standalone terrain draws can leave world lighting unbound.
     if (u_sky_sun.w <= 0.0) return normalize(vec3(-0.35, 0.85, 0.4));
     return u_sky_sun.xyz;
+}
+
+vec3 skySunDirection()
+{
+    return u_sky_local_sun.w > 0.5 ? u_sky_local_sun.xyz
+                                   : skyGlobalSunDirection();
 }
 
 float skyDaylight()

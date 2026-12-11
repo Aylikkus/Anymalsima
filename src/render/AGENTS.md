@@ -18,6 +18,9 @@ image of each origin on the CPU, then subtract the double-precision eye
 before converting to float. Cull in the same eye-relative space. Shadow
 draws and their coverage lookups use light-relative coordinates. Keep world
 positions in integer or double form for data queries and GPU resource keys.
+Sky lighting binds the global `u_sky_sun` and the local `u_sky_local_sun`;
+programs including `sky_colors.sh` prefer the local direction and fall back to
+the global one when it is unbound (torus).
 
 ## Build & Validation
 

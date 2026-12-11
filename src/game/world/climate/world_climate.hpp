@@ -5,6 +5,7 @@
 #include <cstdint>
 #include <optional>
 
+#include "world/climate/local_time.hpp"
 #include "world/climate/world_calendar.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/region.hpp"
@@ -165,8 +166,12 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                  std::optional<double> localY = std::nullopt,
                  bool applyIceGrave = true) {
     Sample sample;
+    // The daily curve peaks at local afternoon, not at one global meridian.
+    // The torus stub returns the global days unchanged.
+    const double localDays =
+        world_time::localDays(world.topology(), worldDays, x, z);
     if (world.regions.empty() || world.width <= 0 || world.height <= 0) {
-        sample.dailyC = dailyOffsetC(worldDays);
+        sample.dailyC = dailyOffsetC(localDays);
         sample.temperatureC = sample.meanC + sample.dailyC;
         return sample;
     }
@@ -177,7 +182,7 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         const auto direction = field.directionAt(x, z);
         sample.meanC = float(field.temperatureC(direction));
         sample.seasonalC = seasonalOffsetSphere(direction.y, worldDays);
-        sample.dailyC = dailyOffsetC(worldDays);
+        sample.dailyC = dailyOffsetC(localDays);
         if (localY)
             sample.elevationC =
                 elevationOffsetC(*localY, field.surfaceY(direction));
@@ -208,7 +213,7 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         }
     sample.meanC = float(mean);
     sample.seasonalC = float(seasonal);
-    sample.dailyC = dailyOffsetC(worldDays);
+    sample.dailyC = dailyOffsetC(localDays);
     if (localY) sample.elevationC = elevationOffsetC(*localY, regionalY);
     sample.temperatureC =
         sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;

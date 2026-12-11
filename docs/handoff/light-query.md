@@ -1,7 +1,9 @@
 # Handoff: gameplay light queries (`LightQuery`)
 
-Status: **planned, not started.** Use the strength from
-`skyAtTime(WorldClock::timeOfDay())` to scale the sky part of a sample.
+Status: **planned, not started.** Use
+`skyAtTime(WorldClock::days(), seed, world.shape)` and the shared
+`daylightFactor` at the query direction to scale the sky part of a sample. On a
+sphere that direction gives the local time zone and polar day/night directly.
 
 ## Why
 

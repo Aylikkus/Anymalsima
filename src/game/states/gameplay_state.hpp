@@ -34,6 +34,7 @@
 #include "world/save/region_store.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/sky/sky_height_map.hpp"
+#include "world/sky/sky_sun_presentation.hpp"
 #include "world/topology/surface_sun_uniforms.hpp"
 #include "world/trees/tree_renderer.hpp"
 #include "world/trees/tree_simulation.hpp"
@@ -245,6 +246,9 @@ class GameplayState : public IGameState {
     // it). The editor it watches is released in ~GameplayState (unwatch).
     // Its overrides are sky.dat.
     std::unique_ptr<SkyHeightMap> skyMap;
+    // Sky-pass sun in the camera chart frame. A seam rebase turns it with the
+    // camera and eases it toward the local spherical sun.
+    SkySunPresentation skySun;
     SectionContainer skyExtra;
     std::future<void> skyWrite;
     Signal<const ChunkCoord&>::Connection skyReadyConnection;
@@ -457,7 +461,10 @@ class GameplayState : public IGameState {
     Vec2u cameraRegion() const;
     // Deliberate chart rebase: keeps the visible direction while moving the
     // camera, player, yaw and collision residency into the canonical image.
-    void rebaseCameraToCanonical();
+    // Returns whether the chart turn rotated the camera yaw, so callers can
+    // turn the sky sun with it.
+    bool rebaseCameraToCanonical();
+    void updateSkySun(float dt);
     std::optional<Vec2i> cursor;
 
     Camera camera;

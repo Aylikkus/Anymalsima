@@ -323,7 +323,7 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         sample.windX = float(chart.x) * sample.windSpeed;
         sample.windZ = float(chart.z) * sample.windSpeed;
         sample = derive(sample);
-        const SkyState sky = skyAtTime(worldDays - std::floor(worldDays), seed);
+        const SkyState sky = skyAtTime(worldDays, seed, world.shape);
         sample.daylight =
             daylightFactor(sky, direction.x, direction.y, direction.z);
         return sample;
@@ -410,7 +410,7 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                 sample.snowFraction >= .5f ? Condition::Snow : Condition::Rain;
     }
     const SkyState sky =
-        skyAtTime(worldDays - std::floor(worldDays), world.genSettings.seed);
+        skyAtTime(worldDays, world.genSettings.seed, world.shape);
     sample.daylight = daylightFactor(sky, 0, 1, 0);
     return sample;
 }

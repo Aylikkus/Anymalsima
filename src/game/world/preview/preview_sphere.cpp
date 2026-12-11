@@ -8,6 +8,7 @@
 #include <numbers>
 #include <vector>
 
+#include "world/climate/solar.hpp"
 #include "world/topology/sphere_octahedral.hpp"
 #include "world/world_wrap.hpp"
 
@@ -255,12 +256,14 @@ std::optional<preview_planet::MapPoint> pick(
 
 bx::Vec3 orbitBody(double turns) {
     constexpr float OrbitRadius = 1.38f;
-    constexpr float Tilt = .40f;
+    const float declination = float(world_solar::AxialTiltRadians);
+    const float horizontal = OrbitRadius * std::cos(declination);
     const float phase = float(turns - std::floor(turns));
     const float angle = Tau * phase;
-    return {OrbitRadius * std::cos(angle),
-            OrbitRadius * std::sin(angle) * std::sin(Tilt),
-            OrbitRadius * std::sin(angle) * std::cos(Tilt)};
+    // The preview shows the gameplay spin model: a small circle at the
+    // calendar's declination around +Y, not the old tilted great circle.
+    return {horizontal * std::sin(angle), OrbitRadius * std::sin(declination),
+            horizontal * std::cos(angle)};
 }
 
 }  // namespace preview_sphere

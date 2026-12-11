@@ -29,8 +29,8 @@ void main()
     // up to 2048 tiles, so one direction sampled at its centre would split
     // neighbours into day and night along a seam. Evaluate it per vertex.
     v_surface_sun = u_lod_sun_frame.w > 0.5
-        ? sphereSunInAtlasFrame(skySunDirection(),
+        ? sphereSunInAtlasFrame(skyGlobalSunDirection(),
                                 u_lod_sun_frame.xy + a_position.xz,
                                 u_lod_sun_frame.z)
-        : skySunDirection();
+        : skyGlobalSunDirection();
 }

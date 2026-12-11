@@ -5,6 +5,9 @@
 
 #include "test.hpp"
 #include "world/climate/local_temperature.hpp"
+#include "world/climate/local_time.hpp"
+#include "world/climate/solar.hpp"
+#include "world/climate/world_climate.hpp"
 #include "world/hydrology/reservoirs.hpp"
 #include "world/sky/day_night.hpp"
 #include "world/topology/sphere_octahedral.hpp"
@@ -151,7 +154,7 @@ TEST(sphere_weather_daylight_uses_the_surface_direction) {
     const double x = 100.5, z = 300.5;
     const auto direction = world.topology().directionAt(x, z);
     const auto sample = world_weather::at(world, x, z, 0.5, 70.0);
-    const SkyState sky = skyAtTime(0.5, world.genSettings.seed);
+    const SkyState sky = skyAtTime(0.5, world.genSettings.seed, world.shape);
     const float expected =
         daylightFactor(sky, direction.x, direction.y, direction.z);
     CHECK(near(sample.daylight, expected, 1e-6));
@@ -223,6 +226,73 @@ TEST(sphere_reservoir_local_flow_conserves_volume_across_a_seam) {
     EQUAL(total, before, "local cells conserve volume through the seam");
     // The source must have drained into at least one required signed image.
     CHECK(water.snapshot()->cells.fill(source) < 255 || total == before);
+}
+
+TEST(sphere_local_time_offsets_follow_longitude) {
+    const World world = sphereWorld();
+    const auto topology = world.topology();
+    // +Z is the reference meridian, +X is one quarter turn east (-6 h) and
+    // -X is one quarter turn west (+6 h).
+    const auto reference = world_time::at(topology, .5, Mid, N);
+    CHECK(near(reference.offsetHours, 0, 1e-6));
+    CHECK(near(reference.timeOfDay, .5, 1e-6));
+    const auto east = world_time::at(topology, .5, N, Mid);
+    CHECK(near(east.offsetHours, -6, 1e-6));
+    CHECK(near(east.timeOfDay, .25, 1e-6));
+    const auto west = world_time::at(topology, .5, 0, Mid);
+    CHECK(near(west.offsetHours, 6, 1e-6));
+    CHECK(near(west.timeOfDay, .75, 1e-6));
+    const auto dark = world_time::at(topology, .5, Mid, 0);
+    CHECK(std::min(dark.timeOfDay, 1 - dark.timeOfDay) < 1e-6);
+    // A pole has no meaningful longitude; its local time is global time.
+    const auto pole = world_time::at(topology, .5, Mid, Mid);
+    CHECK(near(pole.offsetHours, 0, 1e-9));
+    CHECK(near(pole.timeOfDay, .5, 1e-9));
+}
+
+TEST(sphere_timezone_offset_is_continuous_across_seam) {
+    const SurfaceTopology topology = SurfaceTopology::forSphere(N);
+    const double z = .25 * N;
+    const double before = world_time::offsetHours(topology, N - 1e-3, z);
+    const double after = world_time::offsetHours(topology, N + 1e-3, z);
+    CHECK(near(before, after, 1e-3));
+}
+
+TEST(sphere_polar_day_and_night_follow_declination) {
+    // Day 0 is northern midwinter and day 180 is midsummer.
+    constexpr auto shape = WorldShape::SphereOctahedral;
+    const auto winterNoon = skyAtTime(0.5, 0, shape);
+    CHECK(daylightFactor(winterNoon, 0, 1, 0) < .1f);
+    CHECK(daylightFactor(winterNoon, 0, -1, 0) > .9f);
+    const auto summerMidnight = skyAtTime(180.0, 0, shape);
+    const auto summerNoon = skyAtTime(180.5, 0, shape);
+    CHECK(daylightFactor(summerMidnight, 0, 1, 0) > .9f);
+    CHECK(daylightFactor(summerNoon, 0, 1, 0) > .9f);
+    CHECK(daylightFactor(summerMidnight, 0, -1, 0) < .1f);
+    // At the equinox both poles see the same twilight. Day 90 is exactly the
+    // quarter-year point in the 360-day calendar.
+    const auto equinox = skyAtTime(90.0, 0, shape);
+    CHECK(near(daylightFactor(equinox, 0, 1, 0),
+               daylightFactor(equinox, 0, -1, 0), 1e-6));
+}
+
+TEST(sphere_local_climate_afternoon_uses_timezone) {
+    const World world = sphereWorld();
+    const auto reference = world_climate::at(world, Mid, N, .5);
+    const auto east = world_climate::at(world, N, Mid, .5);
+    const auto west = world_climate::at(world, 0, Mid, .5);
+    CHECK(reference.dailyC > east.dailyC);
+    CHECK(west.dailyC > east.dailyC);
+    CHECK(near(reference.dailyC, west.dailyC, 1e-4));
+}
+
+TEST(torus_timezone_offset_is_zero_stub) {
+    const SurfaceTopology topology =
+        SurfaceTopology::forTorus(WorldWrap::fromRegions(4, 4));
+    CHECK(world_time::offsetHours(topology, 123, 456) == 0);
+    const auto local = world_time::at(topology, 12.25, 123, 456);
+    CHECK(near(local.days, 12.25, 1e-12));
+    CHECK(near(local.timeOfDay, .25, 1e-12));
 }
 
 TEST(sphere_snow_deposition_uses_joint_canonical_columns) {

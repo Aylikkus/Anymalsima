@@ -80,6 +80,11 @@ time. The Moon trails by half a cycle. Both bodies share the planet's depth
 test and the picker accounts for their occlusion. Ambient light keeps the
 night side readable.
 
+Future torus time zones should follow the major-angle component of this orbit:
+the inner rim, outer rim and every tube position at one major angle share the
+same local time, so the offset is independent of the tube angle/Z. The current
+`world_time::offsetHours` returns a 0-hour stub for torus worlds.
+
 The pixel-picking regression covers every numbered cell at 1:2, 1:1 and
 2:1, with 1,280 cells recovered in total. The focused preview, wrapping,
 Ice Grave and dimension run passed all 121 tests.

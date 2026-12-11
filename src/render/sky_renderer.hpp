@@ -22,6 +22,7 @@ class SkyRenderer {
     const ResourceManager& resources;
     bgfx::UniformHandle cameraUniform;
     bgfx::UniformHandle sunUniform;
+    bgfx::UniformHandle localSunUniform;
     bgfx::UniformHandle weatherUniform;
     bgfx::UniformHandle cloudOffsetUniform;
     bgfx::UniformHandle cloudSphereUniform;

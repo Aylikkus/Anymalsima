@@ -37,7 +37,10 @@ class LightRenderer {
     LightRenderer(const LightRenderer&) = delete;
     LightRenderer& operator=(const LightRenderer&) = delete;
 
-    void setSky(const SkyState& sky) { sun.setVec4(sky.sun); }
+    void setSky(const SkyState& sky) {
+        sun.setVec4(sky.sun);
+        localSun.setVec4(sky.localSun);
+    }
 
     // Selects far lights and shadow slots, and refreshes the distant glow.
     // Call once per frame before any world draw. now: monotonic seconds.
@@ -79,6 +82,7 @@ class LightRenderer {
     ShaderProperty lights;
     ShaderProperty info;
     ShaderProperty sun;
+    ShaderProperty localSun;
     ShaderProperty glowOrigin;
     ShaderProperty glowBlock;  // u_lod_light_map at the block stage
     ShaderProperty glowLod;    // ... at the terrain_lod stage

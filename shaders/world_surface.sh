@@ -142,6 +142,16 @@ float surfaceDirectSun(vec3 sun)
     return smoothstep(-0.03, 0.16, sun.y);
 }
 
+// Continuous local daylight for the surrounding sky term. A time-zone planet
+// cannot use one global day scalar: the pole can be in polar day while the
+// opposite pole is in polar night.
+float surfaceDaylight(vec3 sun)
+{
+    // Keep the old night floor, but follow the local sun instead of one
+    // global meridian.
+    return mix(0.16, 1.0, smoothstep(-0.18, 0.22, sun.y));
+}
+
 vec3 triplanarWeights(vec3 normal)
 {
     vec3 weights = pow(abs(normal), vec3(8.0, 8.0, 8.0));
@@ -334,7 +344,7 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec3 sun)
     vec3 shade = vec3(0.49, 0.53, 0.63);
     vec3 ramp = mix(shade, vec3(0.76, 0.77, 0.80), surfaceBand(facing, 0.14));
     ramp = mix(ramp, vec3(1.0, 0.97, 0.91), surfaceBand(facing, 0.60));
-    return mix(shade, ramp, direct) * (exposure * skyDaylight());
+    return mix(shade, ramp, direct) * (exposure * surfaceDaylight(sun));
 }
 
 // light.x = sky exposure, light.y = block (artificial) light, both 0..1.

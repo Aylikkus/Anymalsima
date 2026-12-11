@@ -150,7 +150,12 @@ use `canonicalTile`. Cloud presentation follows the same rule:
 `terrain_sky.frag` evaluates the cloud shape noise on the shared unit sphere
 direction (`SkyState::cloudSphere`) instead of a two-dimensional atlas lattice,
 because a rebase across a seam would otherwise switch to the `Rotate180` copy
-of the noise and visibly move the clouds. `Reservoirs` takes `SurfaceTopology`,
+of the noise and visibly move the clouds. Sky sun presentation follows the same
+seam rule: `SkySunPresentation` keeps the sky-pass sun in the camera chart
+frame, turns it with the 180-degree camera yaw rebase, and eases it toward the
+local `sunInAtlasFrame` direction; `terrain_sky.frag` reads
+`SkyState::localSun` so the sun and moon do not jump to the other side.
+`Reservoirs` takes `SurfaceTopology`,
 canonicalizes local cells and steps six-neighbour flow with the target
 `SurfaceTurn`, rotating a partial-cell `fluid::Profile` for a turned image.
 `ChunkManager` installs the live topology and canonicalizes its water
@@ -322,7 +327,7 @@ Tiles carry two 4-bit light levels: `sun_exposure` (`SunLightPropagator`) and `a
 - Small lights beyond the voxel range: `LodLightMap` splats them into a 1024² (4 tiles per texel) glow texture around the camera, read by `terrain_lod` and by block-program joins and structures. A rebuild keeps only the nearest `MaxIncludedLights`, so a lava field or dense town cannot turn the 0.5 s refresh into a main-thread hitch, and only texels that hold a light are converted to half floats. Glare sprites for every unsealed light are one instanced draw in `DrawLayer::GAME_GLOW` (`RenderViews::Glow`); a shadowed light's glare hides when its cube shows an occluder right next to it.
 - Every program that includes `shaders/world_surface.sh` must bind `LightRenderer::appendUniforms(list, Program)`, which picks the program's sampler stages; `TerrainLodManager::setExtraUniforms` takes the terrain_lod and block lists. Shadow passes use views from `RenderViews::ShadowBase`; `Renderer::beginFrame` orders `RenderViews::MaxShadowViews` of them before every other view each frame. Never let a view that samples the shadow atlas run before the passes that render it in the same frame: on RADV that crashes in `vkCmdBeginRenderPass`.
 - Instanced foliage (plants, tree crowns) cannot bind per-chunk light volumes: the CPU samples sky through `SkyHeightMap` and lamp level and chroma from nearby tiles (`world/flora/foliage_light.hpp`, chroma from `BlockLightPropagator::chroma`) and packs them into `i_data3.y`, which `foliage.vert` decodes. Renderers get the propagator through `setBlockLight`; without it near-field light is white.
-- `skyAtTime(WorldClock::timeOfDay())` supplies the sun direction and sky-light strength to the sky pass and world shaders through `u_sky_sun`. The cycle scales existing sky exposure on the GPU. It leaves the voxel sunlight sweep and artificial lights independent of the clock.
+- `skyAtTime(WorldClock::days(), seed, world.shape)` supplies the sun direction and sky-light strength to the sky pass and world shaders through `u_sky_sun` and the local presentation uniform. A sphere uses `world/climate/solar.hpp`: a spin-axis path around +Y with calendar declination, so time zones, seasons and polar day/night come from `dot(sun, surfaceNormal)`. A torus keeps the original tilted global elevation until its preview-derived time zones exist. The cycle scales existing sky exposure on the GPU and leaves the voxel sunlight sweep and artificial lights independent of the clock.
 - Sky light is moving to the sky heightmap (`SkyHeightMap`, `world/sky/sky_height_map.hpp`: terrain, trees and other structures through `structure_voxels::Source::skyTops`, `TerrainEdits`, and saved overrides) as its source of truth, so the ground no longer waits for the slabs above it: see `docs/handoff/sky-light.md`. Sky light is overhead only; sun direction is for rendering (shadows, normal maps). `SunLightPropagator` seeds direct light from it (a slab starts from the heightmap unless the slab above is loaded), so it never requests sky slabs, and spreads without waiting for neighbours being generated (a missing neighbour's halo comes from the heightmap; halos are assembled on workers from shared per-chunk opacity snapshots). Without a map (headless fixtures) it keeps the old full-column sweep and waiting. Every opacity change to a Ready chunk must reach `SunLightPropagator::markColumnDirty` (`WorldEditor` does), or the snapshots go stale. Gameplay "direct sunlight" is `SkyHeightMap::directSky` (0-15, attenuated by translucent tiles), never `Tile::lightLevel`. A new structure kind must answer `skyTops` exactly and cheaply.
 - Gameplay light queries (how much and what colour of light reaches a position, loaded or not) are planned after the day/night cycle. Their sky input is `SkyHeightMap::skyAt`: see `docs/handoff/light-query.md`. Tiles hold only the voxel near field; do not build gameplay on `artificial_light` alone.
 - Scaling to many far lights (e.g. ~100 lighthouses across a large map): current limits and planned fixes are in `docs/handoff/far-light-scaling.md`.
@@ -351,8 +356,16 @@ the annual curve, the daily range and a local lapse-rate correction. Region row
 vanishes at the equator so wrapped X and equator sampling stay continuous.
 Keep the generated temperature as the generation and tint baseline; weather,
 snow and ice consume the dated sample instead of baking seasons into terrain.
-The HUD time button shows D/M/Y, and hovering a tile shows the climate terms.
-`WorldClock` is the single live clock. In-world time acceleration is capped at
+`world/climate/local_time.hpp` derives local solar time from position. On a
+sphere the offset is `-longitude/(2*pi)` converted to hours, with +Z as the
+reference meridian; it is continuous per tile so walking never steps at a
+region edge. `world_climate` peaks its daily curve at local afternoon. The time
+panel shows local date/time first and global time second, while `WorldClock`
+stays the only saved time authority. A torus returns a 0-hour stub; its future
+variant follows the preview's major orbit phase and is independent of the tube
+angle/Z. Plant, weather and snow cadence stays on the global 24-hour clock; no
+separate local-night event path is needed. `WorldClock` is the single live
+clock. In-world time acceleration is capped at
 `WorldClock::MaxGameplaySpeed` (x1000); one real second then covers 5h33m of
 game time and one game day takes 4.32 real seconds. `advanceGameplay` also
 limits a single update to that one-second advancement, so a long hitch cannot

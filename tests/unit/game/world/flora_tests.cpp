@@ -2,16 +2,16 @@
 #include <set>
 
 #include "flora_assets.hpp"
-#include "world/sky/day_night.hpp"
+#include "world/climate/world_clock.hpp"
+#include "world/editing/world_editor.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/flora/flora_mesh_builder.hpp"
 #include "world/flora/flora_simulation.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
 #include "world/save/world_meta.hpp"
+#include "world/sky/day_night.hpp"
 #include "world/sky/sky_height_map.hpp"
-#include "world/climate/world_clock.hpp"
-#include "world/editing/world_editor.hpp"
 #include "world_fixture.hpp"
 
 // Plants (docs/handoff/flora.md, step 5): deterministic per-chunk
@@ -592,19 +592,28 @@ TEST(flora_meshes) {
 TEST(flora_world_clock) {
     WorldClock clock;
     EQUAL(clock.day(), int64_t(0), "starts at day 0");
-    const auto midnight = skyAtTime(clock.timeOfDay()).sun;
-    CHECK(midnight[1] < -0.9f);
+    constexpr auto shape = WorldShape::SphereOctahedral;
+    const auto midnight = skyAtTime(clock.days(), 0, shape).sun;
+    // Day 0 is northern midwinter: the sun is south of the equator and on the
+    // far side of the reference meridian at midnight.
+    CHECK(midnight[2] < -0.9f);
     clock.advance(WorldClock::DayLengthSeconds / 4);
-    const auto sunrise = skyAtTime(clock.timeOfDay()).sun;
-    CHECK(std::abs(sunrise[1]) < 1e-6f);
+    const auto sunrise = skyAtTime(clock.days(), 0, shape).sun;
+    CHECK(sunrise[0] < -0.9f);
     clock.advance(WorldClock::DayLengthSeconds / 4);
     EQUAL(clock.timeOfDay(), 0.5, "noon after half a day");
-    const auto noon = skyAtTime(clock.timeOfDay()).sun;
-    CHECK(noon[1] > 0.9f);
+    const auto noon = skyAtTime(clock.days(), 0, shape).sun;
+    CHECK(noon[2] > 0.9f);
     CHECK(midnight[3] < sunrise[3] && sunrise[3] < noon[3]);
-    const auto seededSky = skyAtTime(0.0, 17);
-    CHECK(seededSky.seed == skyAtTime(0.5, 17).seed);
-    CHECK(seededSky.seed != skyAtTime(0.0, 17 + (uint64_t{1} << 63)).seed);
+    // The shared solar path has local daylight: the reference equator is dark
+    // at midnight and lit at noon even though the sun's own Y is the
+    // declination.
+    CHECK(daylightFactor(skyAtTime(0.0, 0, shape), 0, 0, 1) < .1f);
+    CHECK(daylightFactor(skyAtTime(0.5, 0, shape), 0, 0, 1) > .9f);
+    const auto seededSky = skyAtTime(0.0, 17, shape);
+    CHECK(seededSky.seed == skyAtTime(0.5, 17, shape).seed);
+    CHECK(seededSky.seed !=
+          skyAtTime(0.0, 17 + (uint64_t{1} << 63), shape).seed);
     CHECK(seededSky.sun == midnight);
     clock.setSpeed(60);
     clock.advance(WorldClock::DayLengthSeconds * 2);
@@ -622,12 +631,20 @@ TEST(flora_world_clock) {
     loaded.deserialize(meta.serialize());
     EQUAL(loaded.worldDays, 12.25, "saved game time");
     clock.set(loaded.worldDays);
-    CHECK(skyAtTime(clock.timeOfDay()).sun == sunrise);
+    EQUAL(clock.timeOfDay(), 0.25, "saved time of day");
+    CHECK(skyAtTime(clock.days(), 0, shape).sun != sunrise);
     auto old = meta.serialize();
     old.erase("worldDays");
     loaded.deserialize(old);
     EQUAL(loaded.worldDays, 0.0, "older saves");
     CHECK(!loaded.extra.contains("worldDays"));
+}
+
+TEST(flora_world_clock_torus_keeps_global_elevation) {
+    // The torus still uses one global sun elevation until its preview-derived
+    // time zones are implemented.
+    CHECK(skyAtTime(0.0).sun[1] < -0.9f);
+    CHECK(skyAtTime(0.5).sun[1] > 0.9f);
 }
 
 TEST(flora_life_cycle) {

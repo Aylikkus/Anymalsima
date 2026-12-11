@@ -794,15 +794,18 @@ cosine over the 360-day year with a maximum amplitude of 18 °C at the poles
 and a latitude exponent of 1.5, which makes the amplitude vanish with zero
 slope at the equator. Region row 0 is the northern pole, so month 1 is
 northern midwinter and southern midsummer. The daily curve has an 8 °C range,
-warmest at 15:00 and coolest at 03:00. Local elevation adds a 0.0065 °C/m
+warmest at local 15:00 and coolest at local 03:00; `world/climate/local_time.hpp`
+shifts the sample by the sphere's longitude and the torus stub leaves it
+global. Local elevation adds a 0.0065 °C/m
 correction relative to the bilinearly blended regional surface. Position
 sampling follows `ground_cover_climate::at`: X wraps and Z clamps, so the X
 seam and the equator stay continuous. A world without a map keeps the mild
 15 °C fallback and the daily curve.
 
-The HUD time button now reads `D<day>/M<month>/Y<year> HH:MM x<speed>` and its
-speed cycle includes paused time. The tile panel gained a **Climate** section
-showing the date, regional mean, seasonal and daily offsets, elevation
+The time panel shows local `D<day>/M<month>/Y<year> HH:MM` first, then the
+global date/time and speed. Local time is derived from longitude on a sphere
+and is the global value on the torus stub. The tile panel gained a **Climate**
+section showing the date, regional mean, seasonal and daily offsets, elevation
 correction and resulting local °C. The world save format is unchanged:
 `worldDays` already carries the fractional day through `world.json`.
 
@@ -925,9 +928,9 @@ ANYM_WEATHER_FIXTURE=1 ./build/src/app/app
 ```
 
 Load a world with known seed and date, or create a new one. The weather
-buttons are in the two rows above the snow controls. The HUD time button
-shows D/M/Y and speed; **WEATHER SITE** prints the chosen site in the action
-line.
+buttons are in the two rows above the snow controls. The time panel shows
+local D/M/Y and speed followed by global time; **WEATHER SITE** prints the
+chosen site in the action line.
 
 1. At **START**, read the winter sample in **Climate** and **Weather**. Click
    **WEATHER +180D** and compare the same region in summer. The baseline

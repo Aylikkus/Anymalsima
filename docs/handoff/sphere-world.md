@@ -1845,3 +1845,82 @@ produce the same shape. The torus path is unchanged.
 
 Validation: `terrain_sky` compiles, the app builds, and the full `ctest` suite
 passes 992/992. Device confirmation is still pending.
+
+### Seamless sphere sky sun (2026-12-11)
+
+The sky pass still read the one global `u_sky_sun` direction. A sphere seam
+rebase turns the camera yaw by 180 degrees, so the sun and moon jumped to the
+opposite side of the sky (and could disappear behind the camera) while the
+terrain kept using its local spherical sun.
+
+`SkySunPresentation` (`world/sky/sky_sun_presentation.hpp`) now owns the
+sky-pass sun in the camera's chart tangent frame. Each frame it eases toward
+`SurfaceTopology::sunInAtlasFrame` at the camera's canonical position, using a
+1.5 s exponential ease along the great-circle arc. When
+`GameplayState::rebaseCameraToCanonical` actually
+turns the yaw, it calls `turn180()` first (negating the chart X/Z components),
+so the sprite keeps its screen position at the crossing; the easing then moves
+it toward the new local direction. The radial component is unchanged by the
+turn, so local day/night stays correct. `SkyState::localSun` carries the value,
+`SkyRenderer` binds `u_sky_local_sun`, and `terrain_sky.frag` uses it for the
+sun/moon sprites, the twilight/night blend and cloud lighting, falling back to
+the global direction on a torus.
+
+`tests/unit/game/world/sphere_render_tests.cpp` covers the turn invariant
+(the same yaw plus 180 degrees sees the turned sun at the same angle) and the
+eased convergence. The atlas/terrain lighting still uses the canonical
+per-draw sun; only the sky backdrop is eased.
+
+### Sphere time zones (2026-12-11)
+
+A sphere is a planet, not a wrapped atlas: position now determines local solar
+time and local daylight. `world/climate/solar.hpp` is the shared sun path. The
+planet spins around +Y; the reference meridian points along +Z and the hour
+angle is zero at global noon. The axial tilt is 20 degrees and the declination
+is derived from the 360-day calendar (`world_calendar::yearFraction`): day 0
+is northern midwinter, day 180 is northern midsummer. The sun direction is
+`(cos(dec)*sin(hour), sin(dec), cos(dec)*cos(hour))`. Local daylight is
+`dot(sun, surfaceNormal)`, so time zones, seasons, polar day and polar night
+all follow from one dot product. A torus keeps the original tilted global
+great-circle path until its own preview-derived model exists; this prevents a
+global-elevation regression for torus shaders.
+
+`world/climate/local_time.hpp` derives the local offset without saving any
+extra state. On a sphere, longitude is `atan2(direction.x, direction.z)` and
+the offset is `-longitude/(2*pi)` days, wrapped to `[-12, 12)` hours. Local
+time is global time plus that offset. It is a continuous function of position,
+not a per-region constant, so walking never steps at a region border; a
+`regionOffsetHours` helper samples a region centre for labels only. Longitude
+is meaningless at a pole, so the offset fades to zero above roughly 78 degrees
+of latitude and the polar cap uses global time. The
+`WorldClock` and `world.json` `worldDays` remain the only saved time
+authority. The time panel shows local date/time first and global time second.
+
+The daily climate curve now uses local days, so the warmest part of the day is
+local afternoon everywhere. Event cadence (plant stages, weather history,
+snow settlement) stays on the global 24-hour clock; only continuous local
+conditions (sun angle, local temperature, snowmelt) vary with position. No
+separate local-night event path is needed.
+
+Rendering follows the same rule. `LightRenderer::setSky` binds
+`u_sky_local_sun`, `sky_colors.sh` prefers it for sky/fog/fallbacks,
+`terrain_lod.vert` keeps using the global sun through
+`skyGlobalSunDirection()` for its per-vertex tangent transform, and
+`world_surface.sh` uses `surfaceDaylight(sun)` instead of one global day
+scalar. That makes a pole in polar day lit while the opposite pole is dark.
+`SkySunPresentation` still turns the sky sun with a seam rebase and eases it
+toward the local direction, but its target is now the full local elevation.
+
+The torus stub returns a 0-hour offset. Future torus work should follow the
+3D preview's major orbit phase: the whole tube (inner rim, outer rim and
+everything between) shares one time zone, so the offset is independent of the
+tube angle/Z.
+
+Tests in `tests/unit/game/world/sphere_scope_tests.cpp` cover longitude
+offsets, seam continuity, calendar declination with polar day/night, local
+afternoon climate and the torus stub. `flora_tests` keeps a torus regression
+check and exercises the sphere model.
+
+Validation: shaders regenerate, `app` builds and the full `ctest` suite passes
+1000/1000. Device confirmation of local day/night, the polar caps and the
+local/global time panel is still pending.

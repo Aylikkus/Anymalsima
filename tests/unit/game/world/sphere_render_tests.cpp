@@ -12,6 +12,7 @@
 #include "world/chunk/chunk_coord.hpp"
 #include "world/lighting/light_sources.hpp"
 #include "world/lod/terrain_lod.hpp"
+#include "world/sky/sky_sun_presentation.hpp"
 #include "world/topology/sphere_octahedral.hpp"
 #include "world/topology/surface_topology.hpp"
 
@@ -230,6 +231,43 @@ TEST(sphere_render_sun_frame_at_north_pole_is_global) {
     CHECK(std::abs(frame.y - sun.y) < 1e-6);
     CHECK(std::abs(frame.x - sun.x) < 1e-6);
     CHECK(std::abs(frame.z - sun.z) < 1e-6);
+}
+
+TEST(sphere_render_sky_sun_rebase_keeps_the_screen_position) {
+    SkySunPresentation sun;
+    sun.set({0.3, 0.4, 0.5});
+    CHECK(sun.valid());
+    const auto before = sun.value();
+    const float yaw = 0.7f;
+    const auto forward = [](float value) {
+        return std::array<float, 3>{std::sin(value), 0.f, std::cos(value)};
+    };
+    const auto dot = [](const std::array<float, 3>& a,
+                        const std::array<float, 4>& b) {
+        return a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+    };
+    const float beforeDot = dot(forward(yaw), before);
+    sun.turn180();
+    constexpr float pi = 3.14159265358979323846f;
+    const float afterDot = dot(forward(yaw + pi), sun.value());
+    CHECK(std::abs(beforeDot - afterDot) < 1e-5f);
+    CHECK(std::abs(before[1] - sun.value()[1]) < 1e-6f);
+}
+
+TEST(sphere_render_sky_sun_eases_toward_the_local_target) {
+    SkySunPresentation sun;
+    sun.set({1, 0, 0});
+    const sphere_octahedral::SphereDirection target{0, 1, 0};
+    sun.update(target, 0.f);
+    CHECK(near(sun.value()[0], 1.f));
+    // A single large step stays close: the sun glides instead of snapping.
+    sun.update(target, .25f);
+    CHECK(sun.value()[0] > .8f);
+    for (int i = 0; i < 200; ++i) sun.update(target, .25f);
+    // Float components stop changing once the remaining angle is below their
+    // precision; this is visually settled.
+    CHECK(sun.value()[0] < 1e-3f);
+    CHECK(near(sun.value()[1], 1.f));
 }
 
 TEST(sphere_render_far_light_images_keep_side_midpoint_pair) {

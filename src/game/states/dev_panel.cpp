@@ -22,6 +22,7 @@
 #include "imgui_bgfx.hpp"
 #include "items/block.hpp"
 #include "render/render_views.hpp"
+#include "world/climate/local_time.hpp"
 #include "world/climate/world_calendar.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/flora/flora_simulation.hpp"
@@ -670,10 +671,15 @@ void DevPanel::buildInspect() {
     const auto climate = world_climate::at(
         *owner.world, double(hit.tx) + .5, double(hit.tz) + .5,
         owner.clock.days(), double(hit.ty) + .5);
-    ImGui::Text("D%d/M%d/Y%lld  %.1f C (baseline %.1f, weather %+.1f)",
-                date.day, date.month, static_cast<long long>(date.year),
-                weather.temperatureC, climate.temperatureC,
-                weather.temperatureOffsetC);
+    const auto local =
+        world_time::at(owner.world->topology(), owner.clock.days(),
+                       double(hit.tx) + .5, double(hit.tz) + .5);
+    const double localHours = local.timeOfDay * 24.0;
+    ImGui::Text("D%d/M%d/Y%lld  local %02d:%02d", date.day, date.month,
+                static_cast<long long>(date.year), int(localHours),
+                int((localHours - int(localHours)) * 60.0));
+    ImGui::Text("%.1f C (baseline %.1f, weather %+.1f)", weather.temperatureC,
+                climate.temperatureC, weather.temperatureOffsetC);
     ImGui::Text("%s, cloud %.0f%%, precipitation %.1f mm/h, wind %.1f m/s",
                 world_weather::conditionName(weather.condition),
                 weather.cloudCover * 100.f, weather.precipitationRate,
@@ -919,13 +925,24 @@ void DevPanel::buildItems() {
 }
 
 void DevPanel::buildTime() {
-    const auto date = world_calendar::fromDays(owner.clock.days());
-    const double hours = owner.clock.timeOfDay() * 24.0;
-    ImGui::Text("Day %lld, month %d, year %lld",
-                static_cast<long long>(date.elapsedDay + 1), date.month,
-                static_cast<long long>(date.year));
-    ImGui::Text("Time %02d:%02d  (%.6f game days)", int(hours),
-                int((hours - int(hours)) * 60.0), owner.clock.days());
+    const auto local =
+        world_time::at(owner.world->topology(), owner.clock.days(),
+                       owner.camera.position.x, owner.camera.position.z);
+    const auto localDate = world_calendar::fromDays(local.days);
+    const auto globalDate = world_calendar::fromDays(owner.clock.days());
+    const double localHours = local.timeOfDay * 24.0;
+    const double globalHours = owner.clock.timeOfDay() * 24.0;
+    ImGui::Text("Local: Day %lld, month %d, year %lld",
+                static_cast<long long>(localDate.elapsedDay + 1),
+                localDate.month, static_cast<long long>(localDate.year));
+    ImGui::Text("Local time %02d:%02d  (UTC%+.1f h)", int(localHours),
+                int((localHours - int(localHours)) * 60.0), local.offsetHours);
+    ImGui::Text("Global: Day %lld, month %d, year %lld  %02d:%02d",
+                static_cast<long long>(globalDate.elapsedDay + 1),
+                globalDate.month, static_cast<long long>(globalDate.year),
+                int(globalHours), int((globalHours - int(globalHours)) * 60.0));
+    ImGui::TextDisabled("Global %.6f game days", owner.clock.days());
+    ImGui::TextDisabled("Local = global + longitude offset; jumps set global");
     ImGui::Text("Speed: x%.3f%s", owner.clock.speed(),
                 owner.clock.speed() == 0.0 ? " (paused)" : "");
     ImGui::TextDisabled("Gameplay cap: x%.0f", WorldClock::MaxGameplaySpeed);

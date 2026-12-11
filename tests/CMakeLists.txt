@@ -870,7 +870,8 @@ endforeach()
 foreach(case flora_growth_stages flora_generation_borders
              flora_generation_wraps_seam flora_edits flora_shaped_support
              flora_meshes
-             flora_world_clock flora_life_cycle
+             flora_world_clock flora_world_clock_torus_keeps_global_elevation
+             flora_life_cycle
              flora_catchup_uses_direct_sky flora_simulation_spread_harvest_regrow
              flora_rare_species
              flora_rare_species_persists)
@@ -1107,6 +1108,8 @@ foreach(case sphere_projection_cardinal_points
              sphere_render_point_images_keep_side_midpoint_pair
              sphere_render_sun_frame_radial_component_is_local_daylight
              sphere_render_sun_frame_at_north_pole_is_global
+             sphere_render_sky_sun_rebase_keeps_the_screen_position
+             sphere_render_sky_sun_eases_toward_the_local_target
              sphere_render_far_light_images_keep_side_midpoint_pair
              sphere_render_lod_view_limit_fits_one_atlas_copy
              sphere_physics_crosses_side_midpoints_and_corner
@@ -1129,6 +1132,11 @@ foreach(case sphere_projection_cardinal_points
              sphere_thermal_source_reaches_through_a_side_midpoint_image
              sphere_reservoir_local_flow_conserves_volume_across_a_seam
              sphere_snow_deposition_uses_joint_canonical_columns
+             sphere_local_time_offsets_follow_longitude
+             sphere_timezone_offset_is_continuous_across_seam
+             sphere_polar_day_and_night_follow_declination
+             sphere_local_climate_afternoon_uses_timezone
+             torus_timezone_offset_is_zero_stub
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

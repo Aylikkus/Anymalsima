@@ -37,6 +37,7 @@ LightRenderer::LightRenderer(IRenderer& renderer, int quality)
     lights.initVec4Array("u_lights", MaxLights * 4);
     info.initVec4("u_light_info", {0, 0, 0, 0});
     sun.initVec4("u_sky_sun", SkyState{}.sun);
+    localSun.initVec4("u_sky_local_sun", SkyState{}.localSun);
     glowOrigin.initVec4("u_lod_light_origin", {0, 0, 0, 0});
     glowTexture =
         bgfx::createTexture2D(LodLightMap::Size, LodLightMap::Size, false, 1,
@@ -228,6 +229,7 @@ void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
     uniforms.push_back(&lights);
     uniforms.push_back(&info);
     uniforms.push_back(&sun);
+    uniforms.push_back(&localSun);
     uniforms.push_back(&glowOrigin);
     uniforms.push_back(shadowMaps->info());
     uniforms.push_back(

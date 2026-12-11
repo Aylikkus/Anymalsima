@@ -604,7 +604,8 @@ int main(int argc, char** argv) {
         if (weatherDistance) {
             distantWeather = std::make_unique<WeatherRenderer>(renderer);
             placeWeatherCamera(44, 104);
-            skyState = skyAtTime(distanceDate, world.genSettings.seed);
+            skyState =
+                skyAtTime(distanceDate, world.genSettings.seed, world.shape);
             if (naturalWeather) {
                 constexpr int x = 9800, z = 10600;
                 camera = {{x, float(distantTerrain.top(x, z)) + 82.f, z},
@@ -691,8 +692,8 @@ int main(int argc, char** argv) {
                 x, y, ShapeZ, blocks.get("blocks.slate").id, clearRoof.id,
                 blocks.get("blocks.loam_topsoil").id, weatherVillage);
             camera = {{float(x), y + 1.f, ShapeZ + .5f}, -.18f, -.75f, 18.f};
-            skyState =
-                skyAtTime(weatherSave->meta.worldDays, world.genSettings.seed);
+            skyState = skyAtTime(weatherSave->meta.worldDays,
+                                 world.genSettings.seed, world.shape);
             lightRenderer.setSky(skyState);
             weatherSave->meta.camera =
                 WorldMeta::CameraState{camera.position.toVec3(), camera.yaw,
@@ -1125,7 +1126,8 @@ int main(int argc, char** argv) {
                             sideLamp.position = {ShapeX - 5.5, shapeY + .75,
                                                  ShapeZ - .5};
                             registry.add(sideLamp);
-                            skyState = skyAtTime(0.0, world.genSettings.seed);
+                            skyState = skyAtTime(0.0, world.genSettings.seed,
+                                                 world.shape);
                             lightRenderer.setSky(skyState);
                         }
                         shapesPlaced = true;
@@ -1333,8 +1335,7 @@ int main(int argc, char** argv) {
                                 double(coord.x) * Chunk::SIZE_X +
                                     Chunk::SIZE_X / 2.0,
                                 double(coord.z) * Chunk::SIZE_Z +
-                                    Chunk::SIZE_Z / 2.0,
-                                rotate))
+                                    Chunk::SIZE_Z / 2.0))
                             uniforms.push_back(sun);
                         if (ground)
                             target.drawVertexBuffer(
@@ -2613,7 +2614,8 @@ int main(int argc, char** argv) {
                                                 1);
                                 }
                             }
-                        skyState = skyAtTime(0.0, world.genSettings.seed);
+                        skyState =
+                            skyAtTime(0.0, world.genSettings.seed, world.shape);
                         lightRenderer.setSky(skyState);
                         home = camera;
                         // A "town": small warm entity lights beyond the voxel
