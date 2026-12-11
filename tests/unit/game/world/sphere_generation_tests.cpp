@@ -9,6 +9,7 @@
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
+#include "world/generation/height_profile.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/save/save_catalog.hpp"
@@ -216,8 +217,11 @@ TEST(sphere_terrain_sampling_is_seam_consistent) {
             sphere_octahedral::directionFromAtlas(centre + 1e-4, t, int(n));
         const double dot = a.x * b.x + a.y * b.y + a.z * b.z;
         CHECK(dot > 1.0 - 1e-6);
+        // The surface is continuous, so two distinct directions this close
+        // differ only by their slope times the step. The old integer base
+        // rounded both sides to the same whole metre, hiding the difference.
         CHECK(nearly(sampler.surface(centre - 1e-4, t),
-                     sampler.surface(centre + 1e-4, t), 1e-3));
+                     sampler.surface(centre + 1e-4, t), .01));
     }
 }
 

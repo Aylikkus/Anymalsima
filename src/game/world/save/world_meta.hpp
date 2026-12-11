@@ -188,7 +188,11 @@ struct WorldMeta : ISerializable {
     // median, about two thirds water, far fewer mountains and no large flat
     // surface clamped at the mountain profile top. Torus output is unchanged.
     static constexpr int SphereHeightVersion = 57;
-    static constexpr int GeneratorVersion = SphereHeightVersion;
+    // 58 evaluates the sphere chunk surface from the continuous height curve
+    // instead of the integer region-height rounding, so gentle ground no
+    // longer forms a one-metre staircase that strips soil to bare rock.
+    static constexpr int SphereSoilVersion = 58;
+    static constexpr int GeneratorVersion = SphereSoilVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

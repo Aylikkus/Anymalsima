@@ -37,4 +37,26 @@ inline int heightToY(float h) {
     }
     return std::clamp(int(y), 0, PeakY);
 }
+
+// Continuous version of the same curve. Region heights round it to whole
+// metres, but terrain sampling must keep the fraction: a rounded base is a
+// one-metre staircase whose slope is 1.0 at every step, which strips soil from
+// every plain. Chunk surfaces add their own relief to this value.
+inline double heightToYContinuous(float h) {
+    h = std::clamp(h, 0.f, 1.f);
+    double y;
+    if (h < SeaHeight) {
+        y = OceanFloorY + (SEA_LEVEL_Y - OceanFloorY) * (h / SeaHeight);
+    } else if (h < MountainStart) {
+        y = SEA_LEVEL_Y + (PlainsTopY - SEA_LEVEL_Y) * (h - SeaHeight) /
+                              (MountainStart - SeaHeight);
+    } else {
+        const float t =
+            std::min(1.f, (h - MountainStart) / (MountainTop - MountainStart));
+        y = PlainsTopY + (PeakY - PlainsTopY) *
+                             (std::exp(MountainCurve * t) - 1) /
+                             (std::exp(MountainCurve) - 1);
+    }
+    return std::clamp(y, 0.0, double(PeakY));
+}
 }  // namespace HeightProfile

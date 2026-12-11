@@ -1324,6 +1324,23 @@ TEST(terrain_height_profile) {
     // Exponential: the last mountain step rises more than the plains band.
     CHECK(heightToY(MountainTop) - heightToY(MountainTop - .05f) >
           PlainsTopY - SEA_LEVEL_Y);
+
+    // Terrain sampling uses the continuous curve: a rounded base would be a
+    // one-metre staircase and strip soil from flats whose slope is really
+    // gentle.
+    CHECK(std::abs(heightToYContinuous(SeaHeight) - SEA_LEVEL_Y) < 1e-9);
+    CHECK(std::abs(heightToYContinuous(MountainStart) - PlainsTopY) < 1e-9);
+    CHECK(std::abs(heightToYContinuous(MountainTop) - PeakY) < 1e-9);
+    const double plain = heightToYContinuous(.55f);
+    CHECK(plain > double(heightToY(.55f)) - 1e-9);
+    CHECK(plain < double(heightToY(.55f)) + 1.0);
+    CHECK(std::abs(heightToYContinuous(.5501f) - plain) < .2);
+    double previousContinuous = heightToYContinuous(0);
+    for (int i = 1; i <= 1000; ++i) {
+        const double y = heightToYContinuous(i / 1000.f);
+        CHECK(y >= previousContinuous);
+        previousContinuous = y;
+    }
 }
 
 TEST(terrain_coast_organic) {

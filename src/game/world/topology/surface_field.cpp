@@ -157,7 +157,7 @@ double SurfaceField::surfaceY(
     const double detail =
         sphereValue(direction, frequency, heightSeed_ ^ 0x43a1u) - .5;
     const double amplitude = elevationValue < .5 ? 2.5 : 8.0;
-    const double y = double(HeightProfile::heightToY(float(elevationValue))) +
+    const double y = HeightProfile::heightToYContinuous(float(elevationValue)) +
                      detail * amplitude;
     return std::clamp(y, 1.0, double(WORLD_HEIGHT_Y - 2));
 }

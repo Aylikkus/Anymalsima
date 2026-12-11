@@ -1176,6 +1176,38 @@ Done:
 Validation: full `ctest --parallel 8` passed 1004/1004 (`-L world` 796/796,
 `-L save` 67/67); `world_logic_tests` and `app` build.
 
+### Step 3.2 — continuous sphere chunk base and soil retention (2026-12-12)
+
+Done:
+
+- Added `HeightProfile::heightToYContinuous`, the unrounded form of the shared
+  height curve. Region heights still use the integer `heightToY`.
+- `SurfaceField::surfaceY` now builds the sphere chunk base from the continuous
+  curve. Previously it used the integer function, so the base was a one-metre
+  staircase before relief was added. Every stair edge has slope 1.0, and the
+  shared soil-retention rule strips soil once slope reaches 0.75; this is why
+  sphere land read as bare rock with soil only in isolated pockets.
+- Bumped `WorldMeta::GeneratorVersion` to 58 (`SphereSoilVersion`). Torus
+  generation and its saved output are unchanged.
+- Added continuous-curve checks to `terrain_height_profile`.
+
+Measured per-region soil retention with the production sampler (seed 4242,
+128-region worlds, land columns only):
+
+| shape | slope >= 0.25 | slope >= 0.5 | fully stripped | mean retention |
+| --- | --- | --- | --- | --- |
+| sphere before | 29–76% | 26–71% | 15–42% | 0.31–0.74 |
+| sphere after | 28–87% | 0.4–40% | 0–4% | 0.70–0.99 |
+| Torus | 18–54% | 0–30% | 0–4.8% | 0.69–1.00 |
+
+The remaining steep-sphere samples are mountain regions, like the steep Torus
+samples; ordinary plains now keep their soil and ground cover.
+
+Validation: full `ctest --parallel 8` passed 1004/1004; `world_logic_tests` and
+`app` build. The seam-consistency check now allows a 1 cm difference between the
+two distinct directions either side of an octant fold; the old 1e-3 tolerance
+only held because the integer base rounded both sides to the same metre.
+
 ### Step 4 — spherical creation/overview preview (2026-12-10)
 
 Done:
