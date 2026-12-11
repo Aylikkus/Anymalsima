@@ -444,10 +444,14 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
     and exclude ordinary trunks from their own trunk disc. Generated ages:
     landmarks 1.5-2.5 maturities old, others `u^0.6` of
     min(0.8 lifespan, 3 maturities). Skeleton headroom is the build limit,
-    ground pruning reads the region's terrain sampler.
+    ground pruning reads the region's terrain sampler. On a sphere, broad
+    species (footprint of at least 16 m or a landmark) are rejected when
+    their crown or root spread would cross the atlas edge: canonical
+    generation cannot store the wrapped half there. `TreeVersion` 6.
   - `makeTreeColumn`: trees whose bounds (wood or foliage) meet a chunk
     column, with anchors moved to the copy nearest the column (X seam),
-    and trunk discs within `TreeDiscMargin` (32) for plants.
+    and trunk discs within `TreeDiscMargin` (32) for plants. A sphere keeps
+    the canonical column only; chunk images rotate it.
   - `placeTreeWood` uses the shared structure stamp for legacy backfill.
 - `ChunkManager`:
   - Region tree sets are worker jobs (`regionTrees`, the neighbourhood is
@@ -623,7 +627,10 @@ anchor, heightCap, terrain, cuts)` returns an immutable `TreeSkeleton`.
   (`ChunkManager::forEachTree`, the regions within two of a loaded one) and
   from `ChunkManager::landmarkTrees` (a cache of built landmarks that is
   never released; missing ones get region jobs, two per call; landmark
-  regions built without their tree are not asked again). Trees anchored in
+  regions built without their tree are not asked again). On a sphere the
+  gather, region wishes and billboard distances use the nearest
+  `PointImage`/signed `RegionImage`, not independent X/Z wrapping, so trees
+  across an atlas seam are found at their true distance. Trees anchored in
   the detailed chunks around the camera target draw near/far crowns next
   to their blocks; others are distant meshes. Ordinary trees end at
   `DistantEnd` (600 m), landmarks at the view distance (dithered fades).

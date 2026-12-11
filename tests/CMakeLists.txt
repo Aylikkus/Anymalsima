@@ -832,7 +832,8 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_sphere_canonical_column_has_no_seam_duplicate
              tree_chunks_order_independent tree_chunks_air_and_tops
              tree_saved_chunks_not_edits tree_flora_avoids_trunks
-             tree_landmarks tree_landmark_preview_requires_a_dry_footing
+             tree_landmarks tree_large_landmarks_avoid_sphere_seam
+             tree_landmark_preview_requires_a_dry_footing
              tree_rotation_exact tree_foliage_meshes
              trees_codec_roundtrip tree_cuts_incremental tree_repeated_branch_cuts
              tree_cut_delta_local tree_cut_angled_branch tree_cut_slanted_slit

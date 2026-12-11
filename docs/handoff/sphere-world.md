@@ -1517,7 +1517,12 @@ Done:
 - Canonical tree columns stay canonical. A sphere chunk image rotates the
   whole canonical chunk, trees included, so `makeTreeColumn` adds no
   cross-atlas duplicate; large/small flora instances and wood are still a pure
-  function of canonical chunk identity and survive save/reload.
+  function of canonical chunk identity and survive save/reload. Broad species
+  (footprint >= 16 m or a landmark) are rejected when their crown or roots
+  would cross the atlas edge, and `TreeVersion` 6 records the placement
+  change. `TreeRenderer` gathers and wishes for regions through the signed
+  topology images, so crowns and billboards across a seam are visible at
+  their real distance instead of being filtered out by independent X/Z wrap.
 - Added `tests/unit/game/world/sphere_items_tests.cpp` with eight cases:
   side-midpoint one-record/two-image identity and residency, placement/picking
   across the seam, the upper alias and reflected free rotation, codec reload

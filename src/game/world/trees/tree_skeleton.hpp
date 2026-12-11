@@ -24,7 +24,8 @@
 // new-shape wood next to old wood. Bump with any change to their output.
 inline constexpr uint16_t TreeBarkOnlyVersion = 3;
 inline constexpr uint16_t TreeBeforeRootCollarVersion = 4;
-inline constexpr uint16_t TreeVersion = 5;
+// v6: sphere landmark and large ordinary trees stay clear of the atlas seam.
+inline constexpr uint16_t TreeVersion = 6;
 
 struct TreeVec {
     float x = 0, y = 0, z = 0;

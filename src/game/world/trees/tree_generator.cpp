@@ -20,6 +20,32 @@ constexpr int RegionTiles = TerrainTuning::RegionX;
 
 uint32_t hash32(double unit) { return uint32_t(unit * 4294967295.0); }
 
+// A tree broad enough that clipping at a seam is visible. This is a
+// footprint test rather than a trunk-size class test: a thin trunk with a
+// wide crown is just as affected as a massive landmark.
+constexpr double LargeTreeFootprint = 16;
+
+double treeFootprint(const Tree& species) {
+    return std::max(double(species.extent()), double(species.roots.reach_m));
+}
+
+bool isLargeTree(const Tree& species) {
+    return species.landmark() || treeFootprint(species) >= LargeTreeFootprint;
+}
+
+// A large tree whose crown or roots cross the outer edge of the sphere atlas
+// would be split between the canonical edge and its wrapped 180-degree image.
+// Canonical chunk generation only stamps the negative side as air, so keep
+// broad trees clear of the seam instead of clipping them. Small trees are
+// left alone: their missing edge clumps are not noticeable and keeping them
+// everywhere avoids a bare ring around the atlas.
+bool blocksAtlasSeam(const Tree& species, double x, double z, double period) {
+    if (!(period > 0)) return false;
+    const double clearance = treeFootprint(species) + 8;
+    return x - clearance < 0 || x + clearance > period || z - clearance < 0 ||
+           z + clearance > period;
+}
+
 void attachRoots(TreeInstance& tree, const Tree& species) {
     tree.roots = buildTreeRoots(species, *tree.skeleton, tree.seed);
     if (!tree.roots) return;
@@ -121,6 +147,7 @@ std::vector<TreeLandmark> placeTreeLandmarks(
     std::vector<TreeLandmark> sites;
     if (world.regions.empty()) return sites;
     const double regionArea = double(RegionTiles) * RegionTiles / Area;
+    const int64_t period = world.wrap().tiles;
     for (const auto& r : table.species()) {
         if (!r.landmark) continue;
         const uint32_t s = seed ^ r.seed;
@@ -164,6 +191,12 @@ std::vector<TreeLandmark> placeTreeLandmarks(
                     int64_t(rz) * RegionTiles +
                     int64_t(margin + SoilGenerator::unit(rx, rz, s ^ 0x34u) *
                                          (RegionTiles - 2 * margin));
+                // A landmark spanning the atlas seam cannot be stored
+                // canonically without losing half its crown.
+                if (world.isSphere() &&
+                    blocksAtlasSeam(r.species, double(site.x), double(site.z),
+                                    double(period)))
+                    continue;
                 site.hash = hash32(SoilGenerator::unit(rx, rz, s ^ 0x35u));
                 site.spacing = r.species.spacing_m.sample(
                     SoilGenerator::unit(rx, rz, s ^ 0x36u));
@@ -179,7 +212,6 @@ std::vector<TreeLandmark> placeTreeLandmarks(
     if (sites.empty()) return {};
     double cellSize = 1.;
     for (const auto& site : sites) cellSize = std::max(cellSize, site.spacing);
-    const int64_t period = world.wrap().tiles;
     // Give the cylindrical grid equal columns so that neighboring sites
     // across the seam are still at most one bucket apart.
     const int columns = std::max(1, int(period / cellSize));
@@ -536,6 +568,10 @@ TreeSet RegionGenerator::run() {
         for (const auto& site : *in.landmarks) {
             const auto* r = table.find(site.species);
             if (!r) continue;
+            if (in.terrain->isSphere() &&
+                blocksAtlasSeam(r->species, double(site.x), double(site.z),
+                                double(period)))
+                continue;
             const double x = rx0 + double(WorldWrap::delta(site.x, x0, period));
             const double radius = r->species.size.trunk_radius_m.max *
                                       (1 + r->species.form_params.root_flare) +
@@ -563,6 +599,12 @@ TreeSet RegionGenerator::run() {
         candidates(
             r, rx0 - ring, rz0 - ring, rx1 + ring, rz1 + ring,
             [&](Candidate c) {
+                // Broad trees stay inside the atlas: a crown crossing the
+                // seam cannot be generated canonically on the far side.
+                if (in.terrain->isSphere() && isLargeTree(r.species) &&
+                    blocksAtlasSeam(r.species, c.x, c.z,
+                                    double(in.terrain->periodX())))
+                    return;
                 for (const auto& d : landmarkDiscs) {
                     const double dx = c.x - d.x, dz = c.z - d.z;
                     if (dx * dx + dz * dz < d.radius * d.radius) return;

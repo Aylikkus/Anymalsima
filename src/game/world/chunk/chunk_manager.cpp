@@ -1415,11 +1415,24 @@ void ChunkManager::dispatchBillboards() {
 
 void ChunkManager::releaseBillboards(double x, double z, double range) {
     const auto wrapX = wrap();
+    const auto& topo = topology();
+    const bool sphere = topo.isSphere();
     const double tiles = TerrainTuning::RegionX;
+    const int64_t ex = int64_t(std::floor(x / tiles));
+    const int64_t ez = int64_t(std::floor(z / tiles));
     std::erase_if(billboardSets, [&](const auto& entry) {
-        const double cx = (entry.first.x + 0.5) * tiles;
-        const double cz = (entry.first.y + 0.5) * tiles;
-        const double dx = wrapX.deltaX(cx, x), dz = cz - z;
+        double dx = 0, dz = 0;
+        if (sphere) {
+            const RegionImage image = topo.nearestRegionImage(
+                {int(entry.first.x), int(entry.first.y)}, ex, ez);
+            dx = (double(image.unwrappedX) + 0.5) * tiles - x;
+            dz = (double(image.unwrappedZ) + 0.5) * tiles - z;
+        } else {
+            const double cx = (entry.first.x + 0.5) * tiles;
+            const double cz = (entry.first.y + 0.5) * tiles;
+            dx = wrapX.deltaX(cx, x);
+            dz = cz - z;
+        }
         return dx * dx + dz * dz > (range + tiles) * (range + tiles);
     });
 }
@@ -1428,10 +1441,20 @@ std::vector<TreeInstancePtr> ChunkManager::landmarkTrees(double x, double z,
                                                          double range) {
     std::vector<TreeInstancePtr> out;
     const auto wrapX = wrap();
+    const auto& topo = topology();
+    const bool sphere = topo.isSphere();
     int jobs = 0;
     for (const auto& site : landmarks) {
-        const double dx = wrapX.deltaX(double(site.x), x);
-        const double dz = double(site.z) - z;
+        double dx = 0, dz = 0;
+        if (sphere) {
+            const PointImage image = topo.nearestPointImage(
+                double(site.x) + 0.5, double(site.z) + 0.5, x, z);
+            dx = image.x - x;
+            dz = image.z - z;
+        } else {
+            dx = wrapX.deltaX(double(site.x), x);
+            dz = double(site.z) - z;
+        }
         if (dx * dx + dz * dz > range * range) continue;
         const uint64_t key = (uint64_t(0xFF) << 56) |
                              (uint64_t(site.x) & 0xFFFFFFF) << 28 |

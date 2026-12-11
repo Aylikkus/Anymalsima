@@ -3,6 +3,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstring>
+#include <tuple>
+#include <unordered_set>
 
 #include "core/profiling.hpp"
 #include "items/ground_cover.hpp"
@@ -22,6 +24,78 @@ constexpr uint64_t GatherInterval = 120;
 constexpr uint64_t MeshLifetime = 600;
 constexpr Color3 BareGround{0.40f, 0.32f, 0.22f};
 constexpr float QuarterTurn = 1.57079632679f;
+
+struct RegionCandidate {
+    double distance = 0;  // tile distance from the eye to the region centre
+    Vec2u region{};
+};
+
+// Canonical regions whose trees can reach `range`, nearest first. A sphere
+// canonicalizes the signed ring through the joint seam rule, so the region
+// on the other side of an atlas seam is the rotated partner rather than the
+// independently X/Z-wrapped coordinate. The latter made crowns and
+// billboards disappear beside a seam while their wood blocks stayed drawn.
+std::vector<RegionCandidate> visibleRegions(const SurfaceTopology& topology,
+                                            const WorldWrap& wrap, double eyeX,
+                                            double eyeZ, double range,
+                                            int widthRegions, int heightRegions,
+                                            int tiles) {
+    std::vector<RegionCandidate> all;
+    const int64_t reach = int64_t(std::ceil(range / tiles)) + 1;
+    const double slack = tiles * 0.71;
+    if (topology.isSphere()) {
+        const int64_t ex = int64_t(std::floor(eyeX / tiles));
+        const int64_t ez = int64_t(std::floor(eyeZ / tiles));
+        for (int64_t dz = -reach; dz <= reach; ++dz)
+            for (int64_t dx = -reach; dx <= reach; ++dx) {
+                const int64_t sx = ex + dx, sz = ez + dz;
+                const RegionImage image = topology.canonicalRegion(sx, sz);
+                const Vec2u q{unsigned(image.canonicalX),
+                              unsigned(image.canonicalZ)};
+                const double cx = (double(sx) + 0.5) * tiles - eyeX;
+                const double cz = (double(sz) + 0.5) * tiles - eyeZ;
+                all.push_back({std::sqrt(cx * cx + cz * cz), q});
+            }
+    } else {
+        const int64_t ex = int64_t(
+            std::floor((wrap.enabled() ? wrap.wrapX(eyeX) : eyeX) / tiles));
+        const int64_t ez = int64_t(std::floor(eyeZ / tiles));
+        for (int64_t dz = -reach; dz <= reach; ++dz)
+            for (int64_t dx = -reach; dx <= reach; ++dx) {
+                int64_t rz = ez + dz;
+                int64_t rx = ex + dx;
+                if (wrap.wrapsZ())
+                    rz = wrap.wrapRegionZ(rz);
+                else if (rz < 0 || rz >= heightRegions)
+                    continue;
+                if (wrap.enabled())
+                    rx = wrap.wrapRegion(rx);
+                else if (rx < 0 || rx >= widthRegions)
+                    continue;
+                const double cx = wrap.deltaX((rx + 0.5) * tiles, eyeX);
+                const double cz = wrap.wrapsZ()
+                                      ? wrap.deltaZ((rz + 0.5) * tiles, eyeZ)
+                                      : (rz + 0.5) * tiles - eyeZ;
+                all.push_back({std::sqrt(cx * cx + cz * cz),
+                               Vec2u{unsigned(rx), unsigned(rz)}});
+            }
+    }
+    // One entry per canonical region, at its nearest signed image. Sorting
+    // first matters on a sphere: the orbifold covering can name the same
+    // canonical region at more than one nearby signed position.
+    std::sort(all.begin(), all.end(), [](const auto& a, const auto& b) {
+        return std::tie(a.distance, a.region.x, a.region.y) <
+               std::tie(b.distance, b.region.x, b.region.y);
+    });
+    std::vector<RegionCandidate> out;
+    std::unordered_set<Vec2u> seen;
+    for (const auto& candidate : all) {
+        if (candidate.distance - slack > range) continue;
+        if (!seen.insert(candidate.region).second) continue;
+        out.push_back(candidate);
+    }
+    return out;
+}
 }  // namespace
 
 TreeRenderer::TreeRenderer(ChunkManager& chunks, const IAssets& assets,
@@ -105,12 +179,24 @@ TreeRenderer::TreeDraw TreeRenderer::describe(const TreeInstancePtr& tree) {
 
 void TreeRenderer::gather(double eyeX, double eyeZ, double viewDistance) {
     const auto wrap = chunks.wrap();
+    const auto topology = chunks.topology();
+    const bool sphere = world.isSphere();
     std::unordered_map<uint64_t, TreeDraw> next;
     const auto add = [&](const TreeInstancePtr& tree, double range) {
-        const double dx = wrap.deltaX(tree->anchor.x + 0.5, eyeX);
-        const double dz = wrap.wrapsZ()
-                              ? wrap.deltaZ(tree->anchor.z + 0.5, eyeZ)
-                              : tree->anchor.z + 0.5 - eyeZ;
+        double dx = 0, dz = 0;
+        if (sphere) {
+            // Nearest signed image of the tree: across an atlas seam this
+            // is the rotated partner, not the independently X/Z-wrapped
+            // canonical point.
+            const PointImage image = topology.nearestPointImage(
+                tree->anchor.x + 0.5, tree->anchor.z + 0.5, eyeX, eyeZ);
+            dx = image.x - eyeX;
+            dz = image.z - eyeZ;
+        } else {
+            dx = wrap.deltaX(tree->anchor.x + 0.5, eyeX);
+            dz = wrap.wrapsZ() ? wrap.deltaZ(tree->anchor.z + 0.5, eyeZ)
+                               : tree->anchor.z + 0.5 - eyeZ;
+        }
         const auto* rule = chunks.treeSpecies().find(tree->species);
         const double reach = range + (rule ? rule->species.extent() : 0);
         if (dx * dx + dz * dz > reach * reach) return;
@@ -129,38 +215,14 @@ void TreeRenderer::gather(double eyeX, double eyeZ, double viewDistance) {
     chunks.forEachTree([&](const TreeInstancePtr& t) { add(t, DistantEnd); });
     // Every region whose trees can reach DistantEnd needs its set, built
     // or not by chunk loading.
-    const auto w = wrap;
     const int tiles = TerrainTuning::RegionX;
     const double range = DistantEnd + chunks.treeSpecies().maxExtent();
-    const int reach = int(std::ceil(range / tiles)) + 1;
-    const int64_t ex =
-        int64_t(std::floor((w.enabled() ? w.wrapX(eyeX) : eyeX) / tiles));
-    const int64_t ez = int64_t(std::floor(eyeZ / tiles));
-    std::vector<std::pair<double, Vec2u>> wanted;
-    for (int64_t dz = -reach; dz <= reach; ++dz)
-        for (int64_t dx = -reach; dx <= reach; ++dx) {
-            int64_t rz = ez + dz;
-            int64_t rx = ex + dx;
-            if (w.wrapsZ())
-                rz = w.wrapRegionZ(rz);
-            else if (rz < 0 || rz >= chunks.worldHeightRegions())
-                continue;
-            if (w.enabled())
-                rx = w.wrapRegion(rx);
-            else if (rx < 0 || rx >= w.regions())
-                continue;
-            const double cx = w.deltaX((rx + 0.5) * tiles, eyeX);
-            const double cz = w.wrapsZ() ? w.deltaZ((rz + 0.5) * tiles, eyeZ)
-                                         : (rz + 0.5) * tiles - eyeZ;
-            const double d = std::sqrt(cx * cx + cz * cz) - tiles * 0.71;
-            if (d > range) continue;
-            wanted.push_back({d, Vec2u{unsigned(rx), unsigned(rz)}});
-        }
-    std::sort(wanted.begin(), wanted.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    const auto wanted =
+        visibleRegions(topology, wrap, eyeX, eyeZ, range, wrap.regions(),
+                       chunks.worldHeightRegions(), tiles);
     std::vector<Vec2u> regions;
     regions.reserve(wanted.size());
-    for (const auto& [d, region] : wanted) regions.push_back(region);
+    for (const auto& candidate : wanted) regions.push_back(candidate.region);
     chunks.wantTreeSets(regions);
     for (const auto& t : chunks.landmarkTrees(eyeX, eyeZ, viewDistance))
         add(t, viewDistance);
@@ -220,42 +282,18 @@ std::vector<structure_voxels::SourcePtr> TreeRenderer::landmarkVoxels(
 void TreeRenderer::gatherBillboards(double eyeX, double eyeZ, double range) {
     const auto wrap = chunks.wrap();
     const int tiles = TerrainTuning::RegionX;
-    const int reach = int(std::ceil(range / tiles)) + 1;
-    const int width = wrap.regions(), height = int(chunks.worldHeightRegions());
-    const int64_t ex =
-        int64_t(std::floor((wrap.enabled() ? wrap.wrapX(eyeX) : eyeX) / tiles));
-    const int64_t ez = int64_t(std::floor(eyeZ / tiles));
-    std::vector<std::pair<double, Vec2u>> order;
-    for (int64_t dz = -reach; dz <= reach; ++dz)
-        for (int64_t dx = -reach; dx <= reach; ++dx) {
-            int64_t rz = ez + dz;
-            int64_t rx = ex + dx;
-            if (wrap.wrapsZ())
-                rz = wrap.wrapRegionZ(rz);
-            else if (rz < 0 || rz >= height)
-                continue;
-            if (wrap.enabled())
-                rx = wrap.wrapRegion(rx);
-            else if (rx < 0 || rx >= width)
-                continue;
-            const double cx = wrap.deltaX((rx + 0.5) * tiles, eyeX);
-            const double cz = wrap.wrapsZ()
-                                  ? wrap.deltaZ((rz + 0.5) * tiles, eyeZ)
-                                  : (rz + 0.5) * tiles - eyeZ;
-            const double d = std::sqrt(cx * cx + cz * cz);
-            // Inside 0.8 DistantEnd only meshes show (once the region's
-            // tree set is built); beyond the range none.
-            if (d - tiles * 0.71 > range) continue;
-            if (d + tiles * 0.71 < DistantEnd * 0.8 &&
-                chunks.hasTreeSet({unsigned(rx), unsigned(rz)}))
-                continue;
-            order.push_back({d, Vec2u{unsigned(rx), unsigned(rz)}});
-        }
-    std::sort(order.begin(), order.end(),
-              [](const auto& a, const auto& b) { return a.first < b.first; });
+    const auto order =
+        visibleRegions(chunks.topology(), wrap, eyeX, eyeZ, range,
+                       wrap.regions(), chunks.worldHeightRegions(), tiles);
     billboardRegions.clear();
     std::vector<Vec2u> wishes;
-    for (const auto& [d, region] : order) {
+    for (const auto& candidate : order) {
+        const Vec2u region = candidate.region;
+        const double d = candidate.distance;
+        // Inside 0.8 DistantEnd only meshes show (once the region's tree set
+        // is built); beyond the range none.
+        if (d + tiles * 0.71 < DistantEnd * 0.8 && chunks.hasTreeSet(region))
+            continue;
         const auto set = chunks.billboards(region);
         if (!set) wishes.push_back(region);
         if (!set || set->empty()) continue;
@@ -496,9 +534,11 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     }
     const auto [ex, ey, ez] = camera.eyeD();
     const WorldWrap wrap = chunks.wrap();
-    const int ecx = int(std::floor((wrap.enabled() ? wrap.wrapX(ex) : ex) /
-                                   Chunk::SIZE_X)),
-              ecz = int(std::floor(ez / Chunk::SIZE_Z));
+    const SurfaceTopology& renderTopology = chunks.topology();
+    const ChunkImage eyeChunk = renderTopology.canonicalChunk(
+        int64_t(std::floor(ex / Chunk::SIZE_X)), 0,
+        int64_t(std::floor(ez / Chunk::SIZE_Z)));
+    const int ecx = int(eyeChunk.canonical.x), ecz = int(eyeChunk.canonical.z);
     if (ecx != gatheredX || ecz != gatheredZ ||
         frame - gatheredFrame >= GatherInterval ||
         chunks.treeRevision() != gatheredRevision ||
@@ -525,15 +565,25 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
     // Wood blocks are drawn for chunks around the camera target (the
     // detailed chunks); trees anchored outside them are drawn whole as
     // distant meshes.
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology = chunks.topology();
     const int tcx = int(std::floor(camera.position.x / Chunk::SIZE_X)),
               tcz = int(std::floor(camera.position.z / Chunk::SIZE_Z));
     const auto detailed = [&](const TreeAnchor& a) {
-        const int64_t dx = wrap.enabled()
-                               ? wrap.deltaChunk(a.x / Chunk::SIZE_X, tcx)
-                               : int64_t(a.x / Chunk::SIZE_X) - tcx;
-        const int64_t dz = wrap.wrapsZ()
-                               ? wrap.deltaChunkZ(a.z / Chunk::SIZE_Z, tcz)
+        int64_t dx = 0, dz = 0;
+        if (sphere) {
+            const ChunkImage image =
+                topology.nearestChunkImage({unsigned(a.x / Chunk::SIZE_X), 0,
+                                            unsigned(a.z / Chunk::SIZE_Z)},
+                                           tcx, tcz);
+            dx = image.unwrapped.x - tcx;
+            dz = image.unwrapped.z - tcz;
+        } else {
+            dx = wrap.enabled() ? wrap.deltaChunk(a.x / Chunk::SIZE_X, tcx)
+                                : int64_t(a.x / Chunk::SIZE_X) - tcx;
+            dz = wrap.wrapsZ() ? wrap.deltaChunkZ(a.z / Chunk::SIZE_Z, tcz)
                                : int64_t(a.z / Chunk::SIZE_Z) - tcz;
+        }
         return std::abs(dx) <= chunkRadius && std::abs(dz) <= chunkRadius;
     };
 
@@ -543,8 +593,6 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         float yaw, wither, fade;
         bool turn = false;  // Rotate180 image: adds pi to the instance yaw
     };
-    const bool sphere = world.isSphere();
-    const SurfaceTopology topology = chunks.topology();
     // Instances by the mesh they draw: their own when built, else the one
     // last drawn for the tree (a cut, a growth step or a detail change
     // never blinks a crown out while its next mesh builds).

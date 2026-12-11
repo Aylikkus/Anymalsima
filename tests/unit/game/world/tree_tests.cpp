@@ -1216,6 +1216,49 @@ TEST(tree_landmarks) {
     }
 }
 
+TEST(tree_large_landmarks_avoid_sphere_seam) {
+    // A broad crown crossing the outer atlas edge would be half-canonical:
+    // generation only stamps the negative side as air. Landmark placement
+    // must keep the whole tree inside the square instead.
+    auto giant = Json::parse(R"({
+        "name": "trees.test_seam_giant", "form": "giant",
+        "size": { "height_m": [100, 120], "trunk_radius_m": [24, 40],
+                  "crown_radius_m": [90, 120] },
+        "growth": { "maturity_days": 80000, "lifespan_days": 3000000 },
+        "form_params": { "limbs": [5, 7], "root_flare": 0.5,
+                         "branch_orders": 2 },
+        "wood": { "block": "blocks.elder_wood", "inner_block": "blocks.elder_inner_wood",
+                  "bark": "foliage.bark_elder" },
+        "foliage": { "type": "leaf_clump", "material": "foliage.elder_leaf",
+                     "clump_size_m": 5, "density": 0.4 },
+        "placement": {
+            "climate": [ { "allowed_land": ["Plains"] } ],
+            "density_per_100m2": 0.05,
+            "spacing_m": 600, "persistent_sites": true, "priority": 100 } })");
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    assets.load<Tree>(Json::array({giant}));
+    const TreeSpeciesTable table(assets);
+    auto world = forestWorld(8, 8);
+    world.setShape(WorldShape::SphereOctahedral);
+    const auto sites = placeTreeLandmarks(table, world, 5);
+    CHECK(!sites.empty());
+    const double period = double(world.wrap().tiles);
+    for (const auto& site : sites) {
+        const auto* rule = table.find(site.species);
+        CHECK(rule != nullptr);
+        const double clearance = std::max(double(rule->species.extent()),
+                                          double(rule->species.roots.reach_m)) +
+                                 8;
+        // The anchor leaves the whole declared crown and root spread inside
+        // this canonical atlas square.
+        CHECK(double(site.x) >= clearance);
+        CHECK(double(site.x) <= period - clearance);
+        CHECK(double(site.z) >= clearance);
+        CHECK(double(site.z) <= period - clearance);
+    }
+}
+
 TEST(tree_landmark_preview_requires_a_dry_footing) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
