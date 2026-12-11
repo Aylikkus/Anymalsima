@@ -3966,8 +3966,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
             if (auto* sun = surfaceSuns.get(
                     world->topology(), displayedCamera.sky.sun,
                     double(coord.x) * Chunk::SIZE_X + Chunk::SIZE_X / 2.0,
-                    double(coord.z) * Chunk::SIZE_Z + Chunk::SIZE_Z / 2.0,
-                    rotate))
+                    double(coord.z) * Chunk::SIZE_Z + Chunk::SIZE_Z / 2.0))
                 uniforms.push_back(sun);
             const auto transform = imageRelativeTransform(
                 eye, wx, wy, wz, rotate, Chunk::SIZE_X, Chunk::SIZE_Z);

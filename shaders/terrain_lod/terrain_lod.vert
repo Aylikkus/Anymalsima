@@ -1,10 +1,14 @@
 $input a_position, a_normal, a_tangent, a_texcoord0, a_texcoord1, a_color0
-$output v_position, v_normal, v_layer, v_color0, v_cover, v_patch
+$output v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
 
 #include <bgfx_shader.sh>
 #include "../river_wave.sh"
+#include "../sky_colors.sh"
+#include "../sphere_sun.sh"
 
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
+// xy = canonical patch origin, z = atlas tiles per side, w = spherical world.
+uniform vec4 u_lod_sun_frame;
 
 void main()
 {
@@ -21,4 +25,12 @@ void main()
     // y: ordinary face (0), smooth skirt (1), stepped boundary wall (2).
     // Flowing water uses these two components for its horizontal direction.
     v_cover = a_texcoord0;
+    // Spherical daylight is local to the atlas point: a root LOD patch spans
+    // up to 2048 tiles, so one direction sampled at its centre would split
+    // neighbours into day and night along a seam. Evaluate it per vertex.
+    v_surface_sun = u_lod_sun_frame.w > 0.5
+        ? sphereSunInAtlasFrame(skySunDirection(),
+                                u_lod_sun_frame.xy + a_position.xz,
+                                u_lod_sun_frame.z)
+        : skySunDirection();
 }

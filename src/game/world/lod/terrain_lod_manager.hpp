@@ -126,6 +126,9 @@ class TerrainLodManager {
         ShaderProperty coverUniform;
         ShaderProperty coverInfo;
         ShaderProperty patchUniform;
+        // xy = canonical patch origin, z = atlas tiles, w = spherical world.
+        // The vertex pass evaluates the local spherical sun from it.
+        ShaderProperty sunFrame;
         std::optional<TerrainLod::Mesh> cpu;
         std::vector<TerrainLod::ColumnBands> bands;
         AABB bounds{};

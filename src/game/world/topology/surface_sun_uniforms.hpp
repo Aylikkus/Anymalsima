@@ -16,10 +16,15 @@
 // normal-map shading must be the spherical sun expressed in the local atlas
 // tangent frame, not one global chart direction. The caller passes the
 // canonical position of the draw; this helper computes the frame through
-// `SurfaceTopology::sunInAtlasFrame`, optionally turns it 180 degrees for a
-// Rotate180 image (the mesh is drawn mirrored), and caches a stable
-// ShaderProperty per quantized direction. Quantizing to 1/31 keeps the
-// handle count bounded while the direction varies invisibly.
+// `SurfaceTopology::sunInAtlasFrame` and caches a stable ShaderProperty per
+// quantized direction. Quantizing to 1/31 keeps the handle count bounded while
+// the direction varies invisibly.
+//
+// The direction is canonical-frame: block and terrain shaders keep the
+// geometric normal in canonical coordinates (the model turn is not applied to
+// a_normal) and only rotate the normal-mapped result back with
+// `surfaceTurnNormal`. A Rotate180 image must therefore not rotate the sun a
+// second time.
 //
 // A torus, an unbound sky, or a zero-strength sky returns null: the shaders
 // then fall back to `u_sky_sun`.
@@ -33,21 +38,20 @@ class SurfaceSunUniforms {
 
     ShaderProperty* get(const SurfaceTopology& topology,
                         const std::array<float, 4>& skySun, double canonicalX,
-                        double canonicalZ, bool rotate180) {
+                        double canonicalZ) {
         if (!topology.isSphere() || topology.tilesX() <= 0 ||
             !(skySun[3] > 0.f))
             return nullptr;
         const auto direction = topology.sunInAtlasFrame(
             {skySun[0], skySun[1], skySun[2]}, canonicalX, canonicalZ);
-        const double x = rotate180 ? -direction.x : direction.x;
+        const double x = direction.x;
         const double y = direction.y;
-        const double z = rotate180 ? -direction.z : direction.z;
+        const double z = direction.z;
         const auto bin = [](double value) {
             return uint32_t(std::lround(std::clamp(value, -1.0, 1.0) * 31.0) +
                             31);
         };
-        const uint32_t key = ((bin(x) << 12) | (bin(z) << 6) | bin(y)) * 2 +
-                             (rotate180 ? 1u : 0u);
+        const uint32_t key = (bin(x) << 12) | (bin(z) << 6) | bin(y);
         if (const auto found = map.find(key); found != map.end())
             return found->second;
         auto* property = &pool.emplace_back();

@@ -155,8 +155,12 @@ chunk adapters canonicalize settlement and weather columns jointly (Torus
 keeps its X-wrap/closed-Z settlement contract). `thermal::Query`, `RoomAir`,
 `ThermalSourceTracker` and `SkyHeightMap::watch` use the topology; thermal
 queries enumerate point images, room flood fill steps canonical cells and
-accumulates geometry in one local image. Camera-centred sky-occlusion/glow
-windows and the full sphere river/basin budget remain follow-up work.
+accumulates geometry in one local image. The camera-centred `SkyOcclusionMap`
+terrain raster samples its signed texels through `SurfaceSampler`'s joint
+canonicalization instead of independent X/Z wrapping, so a camera beside a
+sphere seam cannot read the opposite atlas corner as a false occluder.
+Camera-centred sky-occlusion structure/snow image placement and the full sphere
+river/basin budget remain follow-up work.
 
 
 Falling wood (`world/physics/falling_payload.*`) runs in the caller's chart.
@@ -210,7 +214,16 @@ image (`canonical = K - unwrapped` in XZ) and `surfaceTurnNormal` rotates the
 normal-mapped result back. `SurfaceSunUniforms` (`u_surface_sun`) supplies the
 spherical sun in the local atlas tangent frame through
 `sphere_octahedral::sunInAtlasFrame`; shaders use it for normal-map sun facing
-and direct sunlight, falling back to `u_sky_sun` when unbound.
+and direct sunlight, falling back to `u_sky_sun` when unbound. It is
+canonical-frame for every image: geometric normals stay canonical (`a_normal`
+is not model-transformed) and a `Rotate180` image must not turn the sun again,
+or slopes facing the seam shade differently on the two sides. Distant
+`terrain_lod` does not use the per-draw direction: `u_lod_sun_frame` carries
+the canonical patch origin and atlas size, and the vertex pass evaluates
+`sphereSunInAtlasFrame` (`shaders/sphere_sun.sh`) at every vertex, so a
+2048-tile root patch cannot put one seam edge in daylight and the other in
+night. Detail joins bind the same `u_surface_sun` at the join-window centre
+instead of falling back to the global chart sun.
 `FloraRenderer`, `TreeRenderer`, `ItemPresentation` and `visibleFarLights` draw
 (or enumerate) their signed images through `chunkImages`/`pointImages`/
 `patchImages`/`regionImages` and add the image turn to instanced yaw or the

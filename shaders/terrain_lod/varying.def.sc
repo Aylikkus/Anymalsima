@@ -11,3 +11,4 @@ vec3 v_normal : TEXCOORD2;
 float v_layer : TEXCOORD1;
 vec4 v_color0 : COLOR0;
 vec2 v_cover : TEXCOORD3;
+vec3 v_surface_sun : TEXCOORD5;

@@ -730,18 +730,31 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
             if (!wrap.wrapsZ() &&
                 (z < 0 || z >= world.height * TerrainTuning::RegionZ))
                 continue;
-            const int wz = int(wrap.wrapTileZ(z));
+            // A sphere closes both axes with one joint-parity image rule, not
+            // independent X/Z modulo: at the South Pole the independent wrap
+            // would sample the opposite atlas corner and can invent a huge
+            // false occluder. SurfaceSampler canonicalizes the signed pair.
+            const bool sphere = world.isSphere();
+            const int wz = sphere ? z : int(wrap.wrapTileZ(z));
             for (int tx = 0; tx < Size; ++tx) {
                 const int x = x0 + tx * Cell + Cell / 2;
-                const int wx = int(wrap.wrapTile(x));
-                const int oldX =
-                    terrain ? int(WorldWrap::mod(int64_t(x) - terrain->x0,
-                                                 wrap.tiles))
-                            : -1;
-                const int oldZ =
-                    terrain ? int(WorldWrap::mod(int64_t(z) - terrain->z0,
-                                                 wrap.depth))
-                            : -1;
+                const int wx = sphere ? x : int(wrap.wrapTile(x));
+                int oldX = -1, oldZ = -1;
+                if (terrain) {
+                    const int64_t dx = int64_t(x) - terrain->x0;
+                    const int64_t dz = int64_t(z) - terrain->z0;
+                    if (sphere) {
+                        // The previous raster stored this same signed column;
+                        // a whole-period offset would flip the image parity.
+                        if (dx >= 0 && dx < Extent && dz >= 0 && dz < Extent) {
+                            oldX = int(dx);
+                            oldZ = int(dz);
+                        }
+                    } else {
+                        oldX = int(WorldWrap::mod(dx, wrap.tiles));
+                        oldZ = int(WorldWrap::mod(dz, wrap.depth));
+                    }
+                }
                 const auto i = size_t(tz) * Size + tx;
                 if (oldX >= 0 && oldX < Extent && oldZ >= 0 && oldZ < Extent) {
                     const auto prior = size_t(oldZ / Cell) * Size + oldX / Cell;

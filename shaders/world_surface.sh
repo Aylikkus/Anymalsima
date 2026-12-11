@@ -130,15 +130,16 @@ vec3 surfaceLavaColor(vec3 position, vec3 normal)
 
 // Spherical per-draw sun in the atlas tangent frame (SurfaceSunUniforms).
 // xyz = direction, w = 1 when bound. Unbound (torus, sky, item programs)
-// falls back to the single global u_sky_sun direction.
+// falls back to the single global u_sky_sun direction. Programs that evaluate
+// the direction per vertex (terrain_lod) pass it to surfaceLight explicitly.
 uniform vec4 u_surface_sun;
 vec3 surfaceSunDirection()
 {
     return u_surface_sun.w > 0.5 ? u_surface_sun.xyz : skySunDirection();
 }
-float surfaceDirectSun()
+float surfaceDirectSun(vec3 sun)
 {
-    return smoothstep(-0.03, 0.16, surfaceSunDirection().y);
+    return smoothstep(-0.03, 0.16, sun.y);
 }
 
 vec3 triplanarWeights(vec3 normal)
@@ -326,10 +327,10 @@ vec3 surfaceLightTint(vec2 chroma)
 // Use the underlying shape so texture detail and its mipmaps do not break
 // up the broad shadow bands. Sky exposure stays continuous in caves, under
 // canopies and in water, with the warm bands strongest under open sky.
-vec3 surfaceSunLight(vec3 geometric, float exposure)
+vec3 surfaceSunLight(vec3 geometric, float exposure, vec3 sun)
 {
-    float facing = dot(geometric, surfaceSunDirection());
-    float direct = surfaceDirectSun() * smoothstep(0.55, 0.95, exposure);
+    float facing = dot(geometric, sun);
+    float direct = surfaceDirectSun(sun) * smoothstep(0.55, 0.95, exposure);
     vec3 shade = vec3(0.49, 0.53, 0.63);
     vec3 ramp = mix(shade, vec3(0.76, 0.77, 0.80), surfaceBand(facing, 0.14));
     ramp = mix(ramp, vec3(1.0, 0.97, 0.91), surfaceBand(facing, 0.60));
@@ -344,14 +345,14 @@ vec3 surfaceSunLight(vec3 geometric, float exposure)
 // channel, like the voxel field, so near and far light hand over smoothly.
 vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
-                  vec3 far, float softSides)
+                  vec3 far, float softSides, vec3 sun)
 {
-    vec3 sky = surfaceSunLight(geometric, light.x);
+    vec3 sky = surfaceSunLight(geometric, light.x, sun);
     if (softSides > 0.0 && abs(geometric.y) < 0.5) {
         // Wrapped sky for near-vertical faces. It takes the brightness of
         // the face's own top-facing sky, so it brightens thin steps by day
         // and stays dark at night instead of becoming self-lit.
-        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x);
+        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x, sun);
         sky = mix(sky, max(sky, top), softSides);
     }
     float toward = mix(1.0, max(dot(normal, blockDir), 0.0), blockDirStrength);

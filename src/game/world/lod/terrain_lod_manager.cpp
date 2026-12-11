@@ -774,6 +774,11 @@ bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
     entry.patchUniform.initVec4(
         "u_lod_patch",
         {float(p.size()), float(p.zExtent()), 0, float(p.spacing)});
+    entry.sunFrame.initVec4(
+        "u_lod_sun_frame",
+        {float(p.x), float(p.z),
+         world.isSphere() ? float(world.topology().tilesX()) : 0.f,
+         world.isSphere() ? 1.f : 0.f});
     return true;
 }
 
@@ -1622,26 +1627,16 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 ? imageRelativeTransform(eye, patchX, 0, patchZ, rotate,
                                          p.size(), p.zExtent())
                 : relativeTransform(eye, patchX, 0, patchZ);
-        std::vector<ShaderProperty*> uniforms{&textureArray,
-                                              &entry.mapUniform,
-                                              &entry.patchUniform,
-                                              &detailUniform,
-                                              &detailOrigin,
-                                              &fogUniform,
-                                              &patchNormals,
-                                              &entry.coverUniform,
-                                              &entry.coverInfo,
-                                              &entry.waterMapUniform,
-                                              &water};
+        std::vector<ShaderProperty*> uniforms{
+            &textureArray,    &entry.mapUniform,      &entry.patchUniform,
+            &entry.sunFrame,  &detailUniform,         &detailOrigin,
+            &fogUniform,      &patchNormals,          &entry.coverUniform,
+            &entry.coverInfo, &entry.waterMapUniform, &water};
         // Keep material sampling in the canonical atlas for a rotated image.
         auto* imageFrame =
             imageFrames.get(double(p.x), double(p.z), patchX, patchZ,
                             double(p.size()), double(p.zExtent()), rotate);
         uniforms.push_back(imageFrame);
-        if (auto* sun = surfaceSuns.get(
-                topology, camera.sky.sun, double(p.x) + p.size() * 0.5,
-                double(p.z) + p.zExtent() * 0.5, rotate))
-            uniforms.push_back(sun);
         uniforms.insert(uniforms.end(), extraUniforms.begin(),
                         extraUniforms.end());
         if (groundVisible)
@@ -1684,6 +1679,15 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         std::vector<ShaderProperty*> uniforms{
             &textureArray,  &joinNormals,     &fogUniform,      &joinLightChunk,
             &joinLightSlot, &joinLightVolume, &joinCoverVolume, &water};
+        // The block program keeps geometric normals canonical, so hand the
+        // join band the same spherical sunlight as the chunks it meets. A
+        // sphere join window spans the detail radius; its centre is accurate
+        // to a fraction of a chunk, far finer than a 2048-tile LOD patch.
+        const auto joinCentre = topology.canonicalPoint(
+            eye.x + x + extent * 0.5, eye.z + z + extent * 0.5);
+        if (auto* sun = surfaceSuns.get(topology, camera.sky.sun, joinCentre.x,
+                                        joinCentre.z))
+            uniforms.push_back(sun);
         uniforms.insert(uniforms.end(), extraBlockUniforms.begin(),
                         extraBlockUniforms.end());
         target.drawVertexBuffer(detailJoins.get(), &joinShader,

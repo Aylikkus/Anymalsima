@@ -179,6 +179,7 @@ void main()
         light.x = max(light.x,
                       sampleLightVolume(v_light + vec3(0.0, 1.0, 0.0)).r);
     color = surfaceLight(geometric, normal, color, light, tint, blockDir,
-                         blockDirStrength, far, soft);
+                         blockDirStrength, far, soft,
+                         surfaceSunDirection());
     gl_FragColor = vec4(surfaceFog(v_position, color), 1.0);
 }

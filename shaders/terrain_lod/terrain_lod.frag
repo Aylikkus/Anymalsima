@@ -1,4 +1,4 @@
-$input v_position, v_normal, v_layer, v_color0, v_cover, v_patch
+$input v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
 
 #include <bgfx_shader.sh>
 SAMPLER2DARRAY(u_texture_array, 0);
@@ -74,6 +74,10 @@ CoverSample sampleCover(vec2 owner)
 
 void main()
 {
+    // Interpolated per-vertex spherical sun (terrain_lod.vert): a root LOD
+    // patch spans too much of the atlas for one direction sampled at its
+    // centre to keep adjacent patches in the same day/night band.
+    vec3 sun = normalize(v_surface_sun);
     vec2 inset = abs(v_normal.y) < 0.01 ? -v_normal.xz * 0.01 : vec2_splat(0.0);
     vec2 owner = v_patch + inset;
     vec2 detailUv = (v_position.xz + inset - u_detail_origin.xy) / u_detail_origin.z;
@@ -154,6 +158,6 @@ void main()
         abs(layer - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
     color = surfaceLight(normal, surface, color, vec2(sky, 0.0),
-                         vec3_splat(1.0), normal, 0.0, far, soft);
+                         vec3_splat(1.0), normal, 0.0, far, soft, sun);
     gl_FragColor = vec4(surfaceFog(v_position, color), 1.0);
 }

@@ -108,9 +108,9 @@ class StructureLod {
                     auto bound = uniforms;
                     bound.push_back(imageFrames.get(d.x0, d.z0, x, z, d.width,
                                                     d.width, rotate));
-                    if (auto* sun = surfaceSuns.get(
-                            topology, camera.sky.sun, d.x0 + d.width * 0.5,
-                            d.z0 + d.width * 0.5, rotate))
+                    if (auto* sun = surfaceSuns.get(topology, camera.sky.sun,
+                                                    d.x0 + d.width * 0.5,
+                                                    d.z0 + d.width * 0.5))
                         bound.push_back(sun);
                     target.drawVertexBuffer(
                         d.mesh->get(), shader, std::move(bound), false,

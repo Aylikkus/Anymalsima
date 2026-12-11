@@ -1325,6 +1325,12 @@ Done:
   so normal-map sun facing and direct-sun strength follow the local sphere
   direction instead of one global chart `+Y`; unbound programs still fall
   back to `u_sky_sun`. Covered by the two `sphere_render_sun_frame_*` cases.
+  The uniform is canonical-frame: block/terrain normals remain canonical and
+  a `Rotate180` image does not turn the sun a second time (that made slopes
+  shade differently on the two sides of a seam). `terrain_lod` evaluates the
+  direction per vertex from `u_lod_sun_frame` in `shaders/sphere_sun.sh`, so a
+  large root patch cannot split a seam into day and night; joins bind the
+  per-draw direction at their window centre.
 - Distant terrain enumerates every required signed image of each canonical LOD
   patch with `patchImages` and applies the image turn in the model and
   shadow-caster transforms, while keeping the mesh, material/cover/water maps
@@ -1756,3 +1762,36 @@ Known follow-ups outside this step's tests:
 - The current natural-terrain LOD scene exceeds the standalone benchmark's Low
   resident-mesh check for both shapes; measure the real runtime budget on a
   device before treating that check as a pass.
+
+### Seam lighting fix (2026-12-11)
+
+A sphere world could show a hard dark band beside an atlas seam, most visibly
+where four seams meet at the South Pole, that disappeared when the area
+streamed in as voxel chunks. Two frame errors caused it:
+
+- `SurfaceSunUniforms` turned `u_surface_sun` by 180 degrees for a `Rotate180`
+  image while the shaders keep geometric normals canonical. Slopes therefore
+  shaded differently on the two sides of a seam. The uniform is now always the
+  canonical `sunInAtlasFrame` direction; the `rotate180` argument is gone.
+- Distant terrain sampled the sphere sun once per LOD patch. A root patch
+  spans up to 2048 tiles, so neighbouring patches at a pole seam could fall on
+  opposite sides of the daylight threshold. `u_lod_sun_frame` now carries the
+  canonical patch origin and atlas size, `shaders/sphere_sun.sh` mirrors the
+  octahedral projection and tangent frame, and `terrain_lod.vert` evaluates
+  the direction per vertex. `surfaceLight` takes that direction explicitly.
+  Detail joins, which use the block program with no light volume, bind the
+  per-draw `u_surface_sun` at their window centre instead of falling back to
+  the global chart sun.
+- `SkyHeightMap::sampleTerrain` sampled its camera-centred occlusion raster
+  through independent X/Z wrapping. Beside the South-Pole seam that reads the
+  opposite atlas corner's terrain, which can put a false mountain above open
+  ground and darken a large LOD area (`surfaceStructureSky` multiplies sky
+  exposure only there; near chunks use voxel light). The raster now passes
+  signed texel coordinates to `SurfaceSampler`, whose `canonicalColumn`
+  applies the joint parity rule, and reuses an overlap only when the signed
+  delta is inside the previous window.
+
+Validation: `python3 generate_assets.py` compiles `terrain_lod`, `block`,
+`foliage` and `world_item`; `cmake --build build --target app --parallel 8`
+succeeds; the full `ctest` suite passes 991/991. The dark-band disappearance on
+a device was not re-captured in this headless environment.
