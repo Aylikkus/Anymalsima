@@ -211,11 +211,12 @@ distance and draws chunks through the nearest signed patch or
 chunk image, and `DetailCoverage` admits columns with the same signed delta.
 The detail coverage texture marks every required signed chunk image in its
 window, so a near mesh suppresses distant LOD on both sides of a seam.
-`terrain_lod` samples that canonical texture with `u_detail_canonical` (the
-canonical window origin) and `surfaceMaterialPosition`; the signed
-`u_detail_origin` remains only the light-relative shadow-caster window. Using
-the independently wrapped signed window for the LOD discard left simplified
-terrain visible over detailed ground after a seam rebase. Detail
+`terrain_lod` samples that texture with `v_position` and the signed
+`u_detail_origin` window (the same frame `uploadCoverage` writes); the shadow
+caster uses its light-relative copy of the same window. Material sampling uses
+`surfaceMaterialPosition`, but coverage must not: `u_world_eye` is only the eye
+phase modulo 128 tiles, so a canonical-coverage lookup shifts the discard mask
+as the camera moves and leaves the LOD over detailed chunks. Detail
 joins follow the same rule: the manager passes signed patch images and signed
 detail columns, and `joinDetails` maps each tile through `canonicalTile` and
 samples the detailed and LOD sides through their own signed image frames. That

@@ -108,7 +108,6 @@ TerrainLodManager::TerrainLodManager(const World& world, IAssets& assets,
     detailUniform.initTexture("u_detail_map", 2, detailMap);
     shadowDetail.initTexture("u_detail_map", 0, detailMap);
     detailOrigin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
-    detailCanonical.initVec4("u_detail_canonical", {0, 0, DetailSize * 16, 0});
     for (auto& origin : shadowOrigins)
         origin.initVec4("u_detail_origin", {0, 0, DetailSize * 16, 0});
     fogUniform.initVec4("u_world_eye", {0, 0, 0, rangeCeiling});
@@ -1287,11 +1286,12 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
     }
     // A canal can contain water below the proxy's surface band, or where the
     // proxy has no water at all. Cover both ranges before hiding the proxy.
+    // Do not wait for the column's surface-band job: the chunk water mesh is
+    // already drawable, while an unmarked column keeps both that mesh and the
+    // LOD proxy water on screen (their coincident surfaces z-fight).
     chunks.forEachMeshed([&](ChunkCoord c) {
-        const auto key = TerrainLod::DetailCoverage::Key{int(c.x), int(c.z)};
-        const auto cached = surfaceBands.find(key);
-        if (std::abs(int(c.y) - cy) > keep || cached == surfaceBands.end() ||
-            cached->second.stale || !chunks.getWaterMesh(c))
+        if (std::abs(int(c.y) - cy) > keep || distX(c.x, c.z) > keep + 1 ||
+            distZ(c.x, c.z) > keep + 1 || !chunks.getWaterMesh(c))
             return;
         TerrainLod::DetailCoverage::includeSlab(waterBands, c);
     });
@@ -1565,17 +1565,12 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
     constexpr int extent = DetailSize * 16;
     const auto [detailRelX, detailRelZ] =
         wrap.relativeWindow(detailX * 16, detailZ * 16, extent, eye.x, eye.z);
+    // The coverage texture is indexed by the signed drawn position: every
+    // required sphere image is written at image.unwrapped - detailX, and a
+    // torus draws in one signed frame. Keep the window in that same
+    // eye-relative frame; the material point (u_world_eye) is wrapped at 128
+    // tiles and cannot locate it.
     detailOrigin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
-    // The coverage texture is canonical chunk columns. terrain_lod maps its
-    // material point with this origin; the signed detailOrigin above remains
-    // the shadow caster's light-relative window. A torus has no image frame,
-    // so it keeps the signed window near the eye like the shadow pass.
-    if (world.isSphere())
-        detailCanonical.setVec4(
-            {float(detailX * 16), float(detailZ * 16), extent, 0});
-    else
-        detailCanonical.setVec4(
-            {float(detailRelX), float(detailRelZ), extent, 0});
     const int x = int(std::floor(eye.x)), y = int(std::floor(eye.y)),
               z = int(std::floor(eye.z));
     static const auto flowStart = std::chrono::steady_clock::now();
@@ -1640,7 +1635,7 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 : relativeTransform(eye, patchX, 0, patchZ);
         std::vector<ShaderProperty*> uniforms{
             &textureArray,    &entry.mapUniform,      &entry.patchUniform,
-            &entry.sunFrame,  &detailUniform,         &detailCanonical,
+            &entry.sunFrame,  &detailUniform,         &detailOrigin,
             &fogUniform,      &patchNormals,          &entry.coverUniform,
             &entry.coverInfo, &entry.waterMapUniform, &water};
         // Keep material sampling in the canonical atlas for a rotated image.

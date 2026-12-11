@@ -32,7 +32,7 @@ Use `u_` names for uniforms. Match names, types, sampler slots, and uploaded val
 
 A sphere world must not shade a draw with the camera-centred `u_sky_local_sun`: a seam rebase turns and eases that presentation value. Canonical-normal programs use `SurfaceSunUniforms` (`u_surface_sun` per chunk/draw) or `terrain_lod`'s per-vertex `u_lod_sun_frame`; instanced or model draws whose normals include the image turn evaluate `sphereSunForSignedPoint` at their signed chart position (`u_sphere_sun` carries the atlas side). Pass the same sun to `surfaceFog`, which only needs its elevation, so fog colour is stable across a seam too.
 
-Visual world-space lattices need the same treatment. `foliage.vert` takes its gust phase from the canonical atlas point, not the signed chart, or every crown jumps sway phase at a rebase. `terrain_lod`'s detail coverage texture is canonical chunk columns, so map the material point with `surfaceMaterialPosition` and subtract `u_detail_canonical`; `u_detail_origin` is the signed, light-relative window for the shadow-caster pass only.
+Visual world-space lattices need the same treatment. `foliage.vert` takes its gust phase from the canonical atlas point, not the signed chart, or every crown jumps sway phase at a rebase. `terrain_lod`'s detail coverage texture is indexed by the signed drawn position: `uploadCoverage` writes every required signed image at `image.unwrapped - detailX`, and both the main draw and the shadow caster subtract `u_detail_origin` from `v_position`. Do not sample it with `surfaceMaterialPosition`: `u_world_eye` carries only the eye phase modulo 128 tiles, so the lookup would slide by up to 128 tiles (eight chunks) as the camera moves and leave the distant mesh over detailed ground.
 
 ## Compile & Register
 

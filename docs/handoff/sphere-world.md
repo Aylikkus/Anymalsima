@@ -1930,11 +1930,14 @@ crossing.
 Two further rebase artifacts were removed. The foliage gust lattice now uses
 the canonical atlas point, because a signed gust position reflects at the
 seam and made every crown jump to a different sway phase. LOD detail coverage
-is also canonical: `terrain_lod` maps its material point with
-`surfaceMaterialPosition` and subtracts `u_detail_canonical`, while
-`u_detail_origin` stays the signed light-relative window for the shadow caster.
-Using the independently wrapped signed window left simplified LOD visible
-over detailed ground after a crossing. Finally, a crown that has already been
+stays in the signed drawn frame: `uploadCoverage` writes each required signed
+image at `image.unwrapped - detailX`, so `terrain_lod` subtracts its
+eye-relative `u_detail_origin` from `v_position` (the shadow caster uses the
+light-relative form of the same window). Sampling a canonicalized point there
+mixed frames because `u_world_eye` is only the eye phase modulo 128 tiles;
+the discard mask then slid with the camera and left simplified LOD over
+detailed ground, which z-fights on flat terrain and water. Finally, a crown
+that has already been
 drawn keeps its Near/Far detail while its wood chunk remeshes; a cut or a
 seam-driven stream-in no longer swaps it to the distant whole-tree crown for
 a few frames.

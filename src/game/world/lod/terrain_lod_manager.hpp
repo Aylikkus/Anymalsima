@@ -286,8 +286,7 @@ class TerrainLodManager {
     uint64_t waterCoverageUploaded = UINT64_MAX;
     int uploadedDetailX = 0, uploadedDetailZ = 0;
     bgfx::TextureHandle detailMap = BGFX_INVALID_HANDLE;
-    ShaderProperty detailUniform, detailOrigin, detailCanonical, textureArray,
-        fogUniform;
+    ShaderProperty detailUniform, detailOrigin, textureArray, fogUniform;
     // Oriented sphere image frames for patch and join draws (step 6).
     ImageFrameUniforms imageFrames;
     SurfaceSunUniforms surfaceSuns;

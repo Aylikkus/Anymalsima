@@ -18,10 +18,12 @@ uniform vec4 u_lod_patch; // xy: width and depth, w: vertex spacing
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
 uniform vec4 u_lod_cover;  // x = cover texels per side
-// Canonical window origin of the same coverage texture. terrain_lod maps a
-// rotated image's material point here; the signed u_detail_origin stays for
-// the light-relative shadow caster window.
-uniform vec4 u_detail_canonical;
+// Signed, eye-relative minimum corner of the detail coverage window. The
+// texture is filled per drawn signed image (TerrainLodManager::uploadCoverage),
+// so sample it with v_position, never with the 128-tile-wrapped material
+// point: u_world_eye only carries the eye phase, which would shift this
+// window by up to 128 tiles (eight chunks) as the camera moves.
+uniform vec4 u_detail_origin;
 #include "../world_surface.sh"
 
 struct CoverSample {
@@ -83,19 +85,19 @@ void main()
     vec3 sun = normalize(v_surface_sun);
     vec2 inset = abs(v_normal.y) < 0.01 ? -v_normal.xz * 0.01 : vec2_splat(0.0);
     vec2 owner = v_patch + inset;
-    vec3 phase = v_position + u_world_eye.xyz;
-    // The coverage texture is canonical chunk columns. A rotated image's
-    // signed world point must be mapped back through the image frame before
-    // subtracting the window origin, or a seam rebase shifts the window and
-    // leaves simplified LOD visible over detailed ground.
-    vec3 material = surfaceMaterialPosition(phase);
-    vec2 detailUv =
-        (material.xz + inset - u_detail_canonical.xy) / u_detail_canonical.z;
+    // Coverage is indexed by the signed drawn position for both the torus and
+    // every sphere image: uploadCoverage writes each required signed image at
+    // image.unwrapped - detailX. Comparing it against a canonicalized point
+    // mixes frames and leaves the whole distant mesh over detailed chunks.
+    vec2 detailUv = (v_position.xz + inset - u_detail_origin.xy)
+                  / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
         && all(lessThan(detailUv, vec2(1.0)))) {
         vec2 coverage = texture2D(u_detail_map, detailUv).rg;
         if ((v_layer < -1.5 ? coverage.g : coverage.r) > 0.5) discard;
     }
+    vec3 phase = v_position + u_world_eye.xyz;
+    vec3 material = surfaceMaterialPosition(phase);
     bool patchEdge = v_layer >= -1.5 && v_cover.y > 0.5;
     // Opposite patch edges overlap to bridge LODs. Only the wall facing the
     // camera can contribute depth and material along the shared plane. The
