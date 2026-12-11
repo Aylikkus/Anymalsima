@@ -88,17 +88,9 @@ bool SurfaceSampler::iceFeatureAt(int x, int z, bool sea) const {
     if (!snow || !snow->iceFeature ||
         snow->iceFeature->size() != world.regions.size())
         return false;
-    const auto wrap = world.wrap();
     canonicalColumn(x, z);
-    return featureIceDepthAt(
-               x, z, wrap.tiles, wrap.depth, world.genSettings.feature_seed,
-               [&](int rx, int rz) {
-                   const size_t i =
-                       size_t(std::clamp(rz, 0, int(world.height) - 1)) *
-                           world.width +
-                       wrap.wrapRegion(rx);
-                   return iceFeatureForWater((*snow->iceFeature)[i], sea);
-               }) > 0;
+    return surface_ice::regionalFeatureDepth(world, *snow->iceFeature, x, z,
+                                             sea) > 0;
 }
 
 SurfaceSampler::RegionalIce SurfaceSampler::regionalIceAt(int x, int z) {
@@ -195,8 +187,16 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
                                     : std::min(world.height - 1, first(z1) + 1);
     for (int z = firstZ; z <= lastZ; ++z)
         for (int rx = first(x0); rx <= first(x1) + 1; ++rx) {
-            const int rz = wrap.wrapRegionZ(z);
-            const auto i = size_t(rz) * world.width + wrap.wrapRegion(rx);
+            const int rz = world.isSphere() ? z : int(wrap.wrapRegionZ(z));
+            size_t i;
+            if (world.isSphere()) {
+                // Resolve the signed region through the atlas topology; an
+                // independent X/Z wrap would read the opposite seam corner.
+                const auto image = world.topology().canonicalRegion(rx, z);
+                i = size_t(image.canonicalZ) * world.width + image.canonicalX;
+            } else {
+                i = size_t(rz) * world.width + wrap.wrapRegion(rx);
+            }
             if (snow->iceBlock &&
                 ((snow->iceFeature && i < snow->iceFeature->size() &&
                   (*snow->iceFeature)[i]) ||

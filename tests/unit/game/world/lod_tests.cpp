@@ -681,6 +681,100 @@ TEST(lod_feature_ice_margin_curves_and_matches_generation) {
     CHECK(margins.size() > 3);
 }
 
+TEST(lod_sphere_feature_ice_matches_chunks) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    world.setShape(WorldShape::SphereOctahedral);
+    for (auto& region : world.regions) {
+        region.temperature_c = 25;
+        region.addFeature(FeatureMask::SEA_ICE);
+    }
+    surface_ice::Regional regional(world);
+    CHECK(regional.update(0));
+    auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+    snow->block = 3;
+    snow->initialPacks = false;
+    snow->iceBlock = 1;
+    snow->iceFeature =
+        std::make_shared<const std::vector<uint8_t>>(regional.features());
+    // The regional ledger now carries the permanent feature ice for a sphere,
+    // so LOD and chunks share the same footprint.
+    SurfaceSampler sampler(world, assets);
+
+    // Find a generated ocean column before the cover hides its water.
+    const int n = world.width * WorldWrap::RegionSize;
+    WaterSurface water;
+    int foundX = -1, foundZ = -1;
+    for (int z = 0; z < n && foundX < 0; z += 8)
+        for (int x = 0; x < n && foundX < 0; x += 8)
+            if (const auto candidate = sampler.waterAt(x, z); candidate.wet()) {
+                water = candidate;
+                foundX = x;
+                foundZ = z;
+            }
+    CHECK(foundX >= 0);
+    CHECK(regional.featureAt(foundX, foundZ));
+    sampler.setSnow(snow);
+    const auto terrain =
+        TerrainNeighborhood::capture(world,
+                                     {unsigned(foundX / WorldWrap::RegionSize),
+                                      unsigned(foundZ / WorldWrap::RegionSize)},
+                                     assets);
+    CHECK(TerrainSampler(terrain).featureIceDepth(foundX, foundZ, true) > 0);
+    // The generated ice lid and its one-tile snow cap appear before the
+    // chunk loads, with water hidden under them.
+    EQUAL(sampler.iceTop(foundX, foundZ), float(water.topTile() + 1),
+          "ice lid");
+    EQUAL(sampler.exteriorHeight(foundX, foundZ), float(water.topTile() + 2),
+          "ice plus snow cap");
+    CHECK(!sampler.waterAt(foundX, foundZ).wet());
+    EQUAL(sampler.column(foundX, foundZ).material,
+          assets.getMaterialAlbedoLayer(
+              assets.getStorage<Block>().get(3).material),
+          "snow cover material");
+}
+
+TEST(surface_ice_sphere_features_match_generation) {
+    test::Assets assets;
+    auto world = worldForLod(4, 4, SEA_LEVEL_Y - 40);
+    world.setShape(WorldShape::SphereOctahedral);
+    for (auto& region : world.regions) {
+        region.temperature_c = 25;
+        region.land_height_m = SEA_LEVEL_Y - 40;
+    }
+    // A sheet at the atlas corner; canonical (0, 3) is its west neighbour
+    // across the seam and must pick up the thin coastal shelf.
+    world.regions[0].addFeature(FeatureMask::ICE_SHEET);
+    world.regions[3 * 4 + 0].land_height_m = SEA_LEVEL_Y + 10;
+    surface_ice::Regional regional(world);
+    CHECK(regional.update(0));
+    const auto& features = regional.features();
+    EQUAL(features[0], uint8_t(16), "sheet region has permanent ice");
+    EQUAL(features[3 * 4 + 0], uint8_t(1),
+          "sheet shelf crosses the atlas seam");
+
+    // The blended ledger must agree with the per-chunk permanent ice rule.
+    std::vector<std::unique_ptr<TerrainNeighborhood>> halos;
+    std::vector<std::unique_ptr<TerrainSampler>> chunkSamplers;
+    for (int rz = 0; rz < 4; ++rz)
+        for (int rx = 0; rx < 4; ++rx) {
+            halos.push_back(std::make_unique<TerrainNeighborhood>(
+                TerrainNeighborhood::capture(
+                    world, {unsigned(rx), unsigned(rz)}, assets)));
+            chunkSamplers.push_back(
+                std::make_unique<TerrainSampler>(*halos.back()));
+        }
+    const int n = world.width * WorldWrap::RegionSize;
+    for (int z = 0; z < n; ++z)
+        for (int x = 0; x < n; ++x) {
+            const auto& chunk = *chunkSamplers[(z / WorldWrap::RegionSize) * 4 +
+                                               x / WorldWrap::RegionSize];
+            EQUAL(regional.featureAt(x, z),
+                  chunk.featureIceDepth(x, z, true) > 0,
+                  "sphere feature ledger matches the chunk rule");
+        }
+}
+
 TEST(lod_legacy_shelf_migrates_without_overwriting_edits) {
     test::Assets assets;
     std::vector<Block> blocks = assets.getStorage<Block>().items;

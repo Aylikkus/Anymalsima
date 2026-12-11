@@ -66,7 +66,25 @@ bool Regional::update(double worldDays) {
     height = int(world.height);
     std::vector<float> next(size_t(width) * height);
     const bool first = feature.empty();
-    if (first) feature.resize(next.size());
+    if (first) {
+        feature.resize(next.size());
+        if (world.isSphere()) {
+            // Permanent feature ice follows the same region flags and coastal
+            // shelf rule as a torus. Resolve the signed neighbour images
+            // through the atlas topology so sheets and shelves continue
+            // across octant seams instead of wrapping X/Z independently.
+            const auto topology = world.topology();
+            const auto regionAt = [&](int rx, int rz) -> const Region& {
+                const auto image = topology.canonicalRegion(rx, rz);
+                return world.regions[size_t(image.canonicalZ) * width +
+                                     image.canonicalX];
+            };
+            for (int rz = 0; rz < height; ++rz)
+                for (int rx = 0; rx < width; ++rx)
+                    feature[size_t(rz) * width + rx] =
+                        uint8_t(iceFeatureDepth(rx, rz, regionAt));
+        }
+    }
     const bool sphere = world.isSphere();
     for (int rz = 0; rz < height; ++rz) {
         for (int rx = 0; rx < width; ++rx) {
@@ -112,20 +130,43 @@ bool Regional::update(double worldDays) {
 }
 
 int Regional::featureDepthAt(int tileX, int tileZ, bool sea) const {
-    if (feature.empty() || world.isSphere()) return 0;
+    return regionalFeatureDepth(world, feature, tileX, tileZ, sea);
+}
+
+int regionalFeatureDepth(const World& world, std::span<const uint8_t> features,
+                         int tileX, int tileZ, bool sea) {
+    if (features.empty() || world.width <= 0 || world.height <= 0 ||
+        features.size() != size_t(world.width) * world.height)
+        return 0;
     const auto wrap = world.wrap();
+    if (world.isSphere()) {
+        const auto topology = world.topology();
+        const auto image = topology.canonicalTile(tileX, tileZ);
+        const int periodX = int(world.width) * WorldWrap::RegionSize;
+        const int periodZ = int(world.height) * WorldWrap::RegionSize;
+        return featureIceDepthAt(
+            image.canonical.x, image.canonical.z, periodX, periodZ,
+            world.genSettings.feature_seed, [&](int rx, int rz) {
+                const auto region = topology.canonicalRegion(rx, rz);
+                return iceFeatureForWater(
+                    features[size_t(region.canonicalZ) * world.width +
+                             region.canonicalX],
+                    sea);
+            });
+    }
     int z = tileZ;
     if (wrap.wrapsZ())
-        z = int(WorldWrap::mod(z, height * WorldWrap::RegionSize));
+        z = int(WorldWrap::mod(z, world.height * WorldWrap::RegionSize));
     else
-        z = std::clamp(z, 0, height * WorldWrap::RegionSize - 1);
+        z = std::clamp(z, 0, int(world.height) * WorldWrap::RegionSize - 1);
     return featureIceDepthAt(
         wrap.wrapTile(tileX), z, wrap.tiles, wrap.depth,
         world.genSettings.feature_seed, [&](int rx, int rz) {
-            const int row = wrap.wrapsZ() ? int(WorldWrap::mod(rz, height))
-                                          : std::clamp(rz, 0, height - 1);
+            const int row = wrap.wrapsZ()
+                                ? int(WorldWrap::mod(rz, world.height))
+                                : std::clamp(rz, 0, int(world.height) - 1);
             return iceFeatureForWater(
-                feature[size_t(row) * width + wrap.wrapRegion(rx)], sea);
+                features[size_t(row) * world.width + wrap.wrapRegion(rx)], sea);
         });
 }
 

@@ -497,8 +497,12 @@ appends these records, and v11 or older loads with none. `IceCover` projects
 the ledger through `CellGeometry` into the environment map; chunk meshes skip
 covered water tops and suppress the animated river surface. Distant terrain
 reads the same ledger through `SurfaceSnapshot::ice`, uses the ice block
-material and hides water under the lid. Surface ice is never written into
-ordinary chunk saves or solid edits.
+material and hides water under the lid. The permanent feature ledger is
+populated for spheres too: `Regional::update` evaluates the same
+`iceFeatureDepth` rule over the region flags, resolving signed neighbours
+through the atlas topology so sheets and coastal shelves continue across
+octant seams; `regionalFeatureDepth` blends that snapshot at a tile for the
+LOD. Surface ice is never written into ordinary chunk saves or solid edits.
 Gameplay advances at most 128 nearby footprints in each thermal slice and
 publishes the changed lid geometry together. An unloaded lid keeps its saved
 mass and distant surface. Generated bed-fast water columns provide ordinary

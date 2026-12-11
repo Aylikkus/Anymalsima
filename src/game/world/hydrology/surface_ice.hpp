@@ -93,6 +93,14 @@ class Regional {
     uint64_t revision_ = 0;
 };
 
+// The permanent feature depth at a tile, blended from the per-region depths
+// stored in a Regional::features() snapshot. A sphere resolves signed region
+// neighbours through the atlas topology, so a seam tile selects the reflected
+// region rather than the opposite edge; a torus keeps the independent X wrap
+// and bounded Z clamp.
+int regionalFeatureDepth(const World& world, std::span<const uint8_t> features,
+                         int tileX, int tileZ, bool sea = true);
+
 // The owner supplies loaded raw solids and the current projected water at a
 // column. Unloaded columns return nullopt from `column`.
 class Terrain {
