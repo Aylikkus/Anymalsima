@@ -1795,3 +1795,33 @@ Validation: `python3 generate_assets.py` compiles `terrain_lod`, `block`,
 `foliage` and `world_item`; `cmake --build build --target app --parallel 8`
 succeeds; the full `ctest` suite passes 991/991. The dark-band disappearance on
 a device was not re-captured in this headless environment.
+
+### Transient seam darkening and LOD gap fix (2026-12-11)
+
+Follow-up after a device check:
+
+- **Transient dark patch after a seam rebase.** `LightRenderer` positioned the
+  camera-centred `SkyOcclusionMap` with `WorldWrap::relativeWindow`, which
+  shifts the map origin by whole atlas periods. On a torus that is the same
+  terrain; on a sphere the shifted copy is the `Rotate180` image of each
+  column. A map built just before a rebase therefore sampled mirrored terrain
+  and darkened distant LOD for the few seconds until the replacement map
+  arrived. A sphere now binds the map's absolute signed origin; outside its
+  window the shader returns open sky instead of a wrong column.
+  `foliage_light::coarseSky` uses `SurfaceTopology::nearestPointImage` for the
+  same reason.
+- **Dotted LOD cracks.** The `patchEdge` skirt discard compared the canonical
+  vertex normal with the eye-relative drawn position. A `Rotate180` image
+  culled the wrong side of the overlapping skirt pair, exposing a dotted line
+  of the skirt or the background. The test now uses
+  `surfaceTurnNormal(v_normal)`, the normal in the drawn frame.
+- **2:1 balance in the signed chart.** The neighbour ownership grid used
+  `p.x / Cells`, truncating negative coordinates toward zero. Negative and
+  small positive cells collapsed together, so a seam-adjacent patch could
+  keep a >2:1 neighbour and leave a T-junction gap. Grid cells now use floor
+  division on both signed axes.
+
+Validation: shaders regenerate, `app` builds, and the full `ctest` suite
+passes. The sphere selection test now also checks 2:1 spacing between adjacent
+signed patch images. Device confirmation of the transient darkness and the
+gaps is still pending.

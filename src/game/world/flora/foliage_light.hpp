@@ -3,8 +3,8 @@
 #include <array>
 #include <cstdint>
 
-#include "world/lighting/block_light_propagator.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 #include "world/sky/sky_height_map.hpp"
 
 // Near-field block light of foliage instances (FloraRenderer, TreeRenderer):
@@ -22,14 +22,30 @@ inline float coarseSky(const SkyOcclusionMap& map, WorldWrap wrap, double x,
                    wrap.imageZ(z, map.originZ() + half));
 }
 
+// Sphere: pick the signed image of the canonical point nearest the map's
+// signed window. Independent X/Z period shifts would select a Rotate180 copy
+// of the terrain (and therefore the wrong column height).
+inline float coarseSky(const SkyOcclusionMap& map,
+                       const SurfaceTopology& topology, double x, double y,
+                       double z) {
+    constexpr double half = SkyOcclusionMap::Extent * 0.5;
+    const auto image = topology.nearestPointImage(x, z, map.originX() + half,
+                                                  map.originZ() + half);
+    return map.sky(image.x, y, image.z);
+}
+
 // Use the voxel-resolution service when available, then its coarse map for
 // render-only samples outside the built columns (distant tree crowns).
 inline float sky(const ChunkManager& chunks, const SkyHeightMap* map, int x,
                  int y, int z) {
     if (!map) return 1.f;
     if (const auto level = map->skyAt(x, y, z)) return *level / 15.f;
-    if (const auto coarse = map->skyOcclusion())
+    if (const auto coarse = map->skyOcclusion()) {
+        const auto& topology = chunks.topology();
+        if (topology.isSphere())
+            return coarseSky(*coarse, topology, x + 0.5, y + 0.5, z + 0.5);
         return coarseSky(*coarse, chunks.wrap(), x + 0.5, y + 0.5, z + 0.5);
+    }
     return 1.f;
 }
 

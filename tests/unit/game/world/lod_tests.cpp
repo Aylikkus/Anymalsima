@@ -1000,6 +1000,29 @@ TEST(lod_sphere_selection_covers_signed_seam_images) {
         CHECK(p.x >= 0 && p.z >= 0 && p.x < period && p.z < period);
         CHECK(canonical.insert(p).second);
     }
+    // 2:1 balance must hold in the signed chart too. The selection grid uses
+    // floor-division cells; truncation toward zero would merge negative
+    // cells across Z=0 and miss neighbours on the far side of the seam.
+    std::vector<Patch> images;
+    for (const auto& p : layout)
+        for (const auto& image : topology.patchImages(
+                 p.x, p.z, p.size(), eye.x - 2048.f - p.size(),
+                 eye.z - 2048.f - p.size(), eye.x + 2048.f + p.size(),
+                 eye.z + 2048.f + p.size()))
+            images.push_back(
+                {int(image.unwrappedX), int(image.unwrappedZ), p.spacing, 0});
+    for (const auto& a : images)
+        for (const auto& b : images) {
+            if (a.x == b.x && a.z == b.z) continue;  // same signed image
+            const bool xAdj =
+                (a.x + a.size() == b.x || b.x + b.size() == a.x) &&
+                a.z < b.z + b.size() && b.z < a.z + a.size();
+            const bool zAdj =
+                (a.z + a.size() == b.z || b.z + b.size() == a.z) &&
+                a.x < b.x + b.size() && b.x < a.x + a.size();
+            if (xAdj || zAdj)
+                CHECK(a.spacing <= b.spacing * 2 && b.spacing <= a.spacing * 2);
+        }
 }
 TEST(lod_detail_coverage_sphere_admits_reflected_column) {
     const SurfaceTopology topology = SurfaceTopology::forSphere(64 * 16);

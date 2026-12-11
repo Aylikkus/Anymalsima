@@ -92,9 +92,23 @@ void LightRenderer::setSkyOcclusion(
 
 void LightRenderer::bindOcclusionOrigin() {
     if (!occlusion || !occlusion->valid()) return;
-    const auto [x, z] =
-        wrap.relativeWindow(occlusion->originX(), occlusion->originZ(),
-                            SkyOcclusionMap::Extent, eye.x, eye.z);
+    double x = 0, z = 0;
+    if (topology.isSphere()) {
+        // The sphere map is built in signed chart coordinates. Periodically
+        // shifting its origin by one atlas period would select a Rotate180
+        // copy of every terrain column, so rebuilding after a camera rebase
+        // could sample a mirrored terrain and darken distant LOD. Keep the
+        // absolute signed origin; outside its window the shader returns open
+        // sky rather than a wrong column.
+        x = occlusion->originX() - eye.x;
+        z = occlusion->originZ() - eye.z;
+    } else {
+        const auto [rx, rz] =
+            wrap.relativeWindow(occlusion->originX(), occlusion->originZ(),
+                                SkyOcclusionMap::Extent, eye.x, eye.z);
+        x = rx;
+        z = rz;
+    }
     occlusionOrigin.setVec4(
         {float(x), float(z), 1.f / SkyOcclusionMap::Extent, 1});
 }

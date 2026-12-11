@@ -494,25 +494,32 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
     };
     // Keep the dense grid near the eye even when selected patches straddle
     // canonical Z=0. A wrapped depth is a whole number of minimum patches.
+    // The sphere selects in a signed chart on both axes, so cell ownership
+    // must use floor division: truncation toward zero merges -1..31 into one
+    // cell and can miss a >2:1 neighbour across a seam.
     const int zPeriodCells = wrapZ ? (depth + Cells - 1) / Cells : 0;
+    const auto cellOf = [](int value) {
+        return int(std::floor(double(value) / Cells));
+    };
     const auto gridZ = [&](const Patch& p) {
-        if (!wrapZ) return p.z / Cells;
+        const int cell = cellOf(p.z);
+        if (!wrapZ) return cell;
         const double centre = p.z + p.zExtent() * .5;
         const double shift =
             WorldWrap::deltaf(centre, eye.z, depth) + eye.z - centre;
-        return p.z / Cells + int(std::round(shift / depth)) * zPeriodCells;
+        return cell + int(std::round(shift / depth)) * zPeriodCells;
     };
     const auto gridFor = [&]() {
         Grid grid;
         if (result.empty()) return grid;
-        grid.x = result[0].x / Cells;
+        grid.x = cellOf(result[0].x);
         grid.z = gridZ(result[0]);
         int x1 = grid.x, z1 = grid.z;
         for (const auto& p : result) {
-            grid.x = std::min(grid.x, p.x / Cells);
+            grid.x = std::min(grid.x, cellOf(p.x));
             const int z = gridZ(p);
             grid.z = std::min(grid.z, z);
-            x1 = std::max(x1, p.x / Cells + p.spacing);
+            x1 = std::max(x1, cellOf(p.x) + p.spacing);
             z1 = std::max(z1, z + (p.zExtent() + Cells - 1) / Cells);
         }
         grid.width = x1 - grid.x;
@@ -522,7 +529,7 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
             const auto& p = result[i];
             const int z0 = gridZ(p);
             for (int z = z0; z < z0 + (p.zExtent() + Cells - 1) / Cells; ++z)
-                for (int x = p.x / Cells; x < p.x / Cells + p.spacing; ++x)
+                for (int x = cellOf(p.x); x < cellOf(p.x) + p.spacing; ++x)
                     grid.owners[(z - grid.z) * grid.width + x - grid.x] =
                         int(i);
         }
@@ -530,7 +537,7 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
     };
     const auto eachNeighbor = [&](const Grid& grid, const Patch& p,
                                   const auto& fn) {
-        const int x = p.x / Cells, z = gridZ(p), n = p.spacing;
+        const int x = cellOf(p.x), z = gridZ(p), n = p.spacing;
         const int nz = (p.zExtent() + Cells - 1) / Cells;
         for (int t = 0; t < nz; ++t) {
             fn(0, grid.at(x - 1, z + t));

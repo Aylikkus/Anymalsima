@@ -88,8 +88,11 @@ void main()
     }
     bool patchEdge = v_layer >= -1.5 && v_cover.y > 0.5;
     // Opposite patch edges overlap to bridge LODs. Only the wall facing the
-    // camera can contribute depth and material along the shared plane.
-    if (patchEdge && dot(v_normal, -v_position) < 0.0)
+    // camera can contribute depth and material along the shared plane. The
+    // vertex normal is canonical, so rotate it back into the drawn frame
+    // first: a Rotate180 image would otherwise cull the wrong side and leave
+    // a dotted crack through the seam.
+    if (patchEdge && dot(surfaceTurnNormal(v_normal), -v_position) < 0.0)
         discard;
     if (patchEdge && u_world_water.z > 0.5) {
         gl_FragColor = v_cover.y < 1.5 ? vec4(1.0, 0.0, 1.0, 1.0)

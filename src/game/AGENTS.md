@@ -159,8 +159,12 @@ accumulates geometry in one local image. The camera-centred `SkyOcclusionMap`
 terrain raster samples its signed texels through `SurfaceSampler`'s joint
 canonicalization instead of independent X/Z wrapping, so a camera beside a
 sphere seam cannot read the opposite atlas corner as a false occluder.
-Camera-centred sky-occlusion structure/snow image placement and the full sphere
-river/basin budget remain follow-up work.
+`LightRenderer::bindOcclusionOrigin` also keeps the map's absolute signed
+origin on a sphere: period-shifting it with `WorldWrap::relativeWindow`
+selects the `Rotate180` copy of every column, so a map left over from before a
+camera rebase would darken distant LOD until it rebuilt. `foliage_light::sky`
+uses the same nearest-image rule. Camera-centred sky-occlusion structure/snow
+image placement and the full sphere river/basin budget remain follow-up work.
 
 
 Falling wood (`world/physics/falling_payload.*`) runs in the caller's chart.
@@ -190,7 +194,10 @@ Sphere LOD selection runs in the signed unwrapped chart on both axes
 (`TerrainLod::select(..., sphere=true)`) and canonicalizes each result through
 the joint `(blockX + blockZ)` parity rule; canonicalizing only X loses the
 reflected Z partner and leaves seam-adjacent patches missing or wrong. The
-manager measures distance and draws chunks through the nearest signed patch or
+2:1 balance grid must use floor-division cells for the signed axes:
+truncation toward zero merges `-1..31` into one cell and can leave a >2:1
+neighbour across a seam (visible T-junction cracks). The manager measures
+distance and draws chunks through the nearest signed patch or
 chunk image, and `DetailCoverage` admits columns with the same signed delta.
 The detail coverage texture marks every required signed chunk image in its
 window, so a near mesh suppresses distant LOD on both sides of a seam. Detail
@@ -198,7 +205,11 @@ joins follow the same rule: the manager passes signed patch images and signed
 detail columns, and `joinDetails` maps each tile through `canonicalTile` and
 samples the detailed and LOD sides through their own signed image frames. That
 keeps a seam-edge point inside the LOD patch (as the matching upper alias)
-instead of resampling it at the identity alias.
+instead of resampling it at the identity alias. The `patchEdge` skirt discard
+compares against the normal turned back into the drawn frame
+(`surfaceTurnNormal(v_normal)`); comparing the canonical normal with the
+eye-relative position culls the wrong side of a `Rotate180` image and leaves a
+dotted crack along the seam.
 
 `SurfaceSampler::canonicalColumn` is the two-coordinate sampling seam: a
 sphere canonicalizes the pair through the joint parity rule (a torus keeps

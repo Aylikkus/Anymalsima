@@ -363,9 +363,13 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
             const float crown = b.crown * g * boost;
             const float h = b.height * g * std::sqrt(boost);
             const float sun =
-                coarseSky ? foliage_light::coarseSky(*coarseSky, wrap, b.x,
-                                                     b.y + h * .75f, b.z)
-                          : 1.f;
+                coarseSky
+                    ? (sphere
+                           ? foliage_light::coarseSky(*coarseSky, topology, b.x,
+                                                      b.y + h * .75f, b.z)
+                           : foliage_light::coarseSky(*coarseSky, wrap, b.x,
+                                                      b.y + h * .75f, b.z))
+                    : 1.f;
             const float data[16] = {
                 float(sign * b.x + shift - ex),
                 float(b.y - ey),
