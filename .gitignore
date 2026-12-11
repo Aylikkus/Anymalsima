@@ -2,3 +2,4 @@ external/*
 build
 saves/
 cache/
+__pycache__
