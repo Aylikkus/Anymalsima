@@ -1793,7 +1793,7 @@ streamed in as voxel chunks. Two frame errors caused it:
 
 Validation: `python3 generate_assets.py` compiles `terrain_lod`, `block`,
 `foliage` and `world_item`; `cmake --build build --target app --parallel 8`
-succeeds; the full `ctest` suite passes 991/991. The dark-band disappearance on
+succeeds; the full `ctest` suite passes 992/992. The dark-band disappearance on
 a device was not re-captured in this headless environment.
 
 ### Transient seam darkening and LOD gap fix (2026-12-11)
@@ -1825,3 +1825,23 @@ Validation: shaders regenerate, `app` builds, and the full `ctest` suite
 passes. The sphere selection test now also checks 2:1 spacing between adjacent
 signed patch images. Device confirmation of the transient darkness and the
 gaps is still pending.
+
+### Seamless sphere clouds (2026-12-11)
+
+Cloud shape was still a two-dimensional atlas lattice: `terrain_sky.frag`
+evaluated `cloudNoise3` from `u_sky_cloud_offset` (drift-adjusted canonical
+region plus local offset) and wrapped its cells independently on X and Z.
+Crossing a seam rebased the camera, changed the region anchor, and selected
+the `Rotate180` copy of the noise field, so the cloud deck visibly jumped.
+
+`SkyState::cloudSphere` now carries the eye's signed chart XZ and the atlas
+size; `WeatherRenderer` fills it for a sphere and `SkyRenderer` binds
+`u_sky_cloud_sphere`. `mappedCloudNoise` canonicalizes each sampled atlas point
+with the joint parity rule, converts it through
+`sphereDirectionFromAtlas`, and evaluates the same octaves on that unit
+direction (scaled by `128*sqrt(4*pi)` so one lattice cell keeps the old
+128-tile size). All signed images of one physical cloud column therefore
+produce the same shape. The torus path is unchanged.
+
+Validation: `terrain_sky` compiles, the app builds, and the full `ctest` suite
+passes 992/992. Device confirmation is still pending.

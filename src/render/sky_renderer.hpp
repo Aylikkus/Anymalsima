@@ -24,6 +24,7 @@ class SkyRenderer {
     bgfx::UniformHandle sunUniform;
     bgfx::UniformHandle weatherUniform;
     bgfx::UniformHandle cloudOffsetUniform;
+    bgfx::UniformHandle cloudSphereUniform;
     bgfx::UniformHandle seedUniform;
     bgfx::UniformHandle gridProjection;
     bgfx::UniformHandle gridLimits;

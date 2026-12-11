@@ -6,11 +6,15 @@ $input v_ray
 #include "../sky_galaxy.sh"
 #include "../water_fog.sh"
 #include "../weather_map.sh"
+#include "../sphere_sun.sh"
 
 uniform vec4 u_sky_camera;
 uniform vec4 u_sky_seed;
 uniform vec4 u_sky_weather; // cloud cover, visual precipitation, snow, hours
 uniform vec4 u_sky_cloud_offset; // mapped: drift-adjusted region XZ and local XZ
+// Sphere cloud presentation: xy = eye signed chart XZ, z = atlas tiles,
+// w = 1 on a sphere. See mappedCloudNoiseSphere.
+uniform vec4 u_sky_cloud_sphere;
 SAMPLER2D(u_sky_sun_map, 0);
 SAMPLER2D(u_sky_moon_map, 1);
 
@@ -118,6 +122,24 @@ vec3 shadeCloud(vec3 sky, vec3 ray, float day,
 // lattice origin from the fractional coordinate to retain small motion.
 float mappedCloudNoise(vec2 relative, float height, float cells, vec3 offset)
 {
+    if (u_sky_cloud_sphere.w > 0.5) {
+        // A sphere atlas has no continuous two-dimensional lattice: the same
+        // physical cloud column is reached through an Identity or Rotate180
+        // image, and a rebase across a seam switches copies. Evaluate the
+        // noise on the shared unit sphere direction so all images agree.
+        // 128*sqrt(4*pi) keeps one lattice cell at the old 128-tile scale.
+        float size = u_sky_cloud_sphere.z;
+        vec2 absolute = u_sky_cloud_sphere.xy + relative;
+        vec2 block = floor(absolute / size);
+        vec2 local = absolute - block * size;
+        vec2 canonical =
+            mod(block.x + block.y, 2.0) < 0.5 ? local
+                                             : vec2_splat(size) - local;
+        vec3 direction = sphereDirectionFromAtlas(canonical, size);
+        float scale = cells * size * (1.0 / 453.74812);
+        vec3 position = direction * scale + vec3(0.0, height, 0.0) + offset;
+        return cloudNoise3(position, vec3_splat(0.0), vec2_splat(0.0));
+    }
     vec2 local = (u_sky_cloud_offset.zw + relative) * (cells / 128.0);
     vec2 anchor = u_sky_cloud_offset.xy * cells;
     return cloudNoise3(vec3(local.x, height, local.y) + offset,

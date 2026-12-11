@@ -16,4 +16,8 @@ struct SkyState {
     std::array<double, 2> cloudDrift{};
     // Shader input populated by WeatherRenderer.
     std::array<float, 4> cloudOffset{};
+    // Sphere cloud presentation: xy = eye signed chart XZ, z = atlas tiles,
+    // w = 1 on a sphere. The cloud lattice is evaluated from the shared
+    // sphere direction so a seam rebase cannot move the pattern.
+    std::array<float, 4> cloudSphere{};
 };

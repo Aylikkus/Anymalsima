@@ -87,10 +87,10 @@ class Field {
 
     Window window(const World& world) const {
         if (world.wrap().wrapsZ())
-            return {std::max(centreX - radius, centreX - world.width / 2),
-                    std::min(centreX + radius + 1,
-                             centreX + (world.width + 1) / 2),
-                    centreZ - radius, centreZ + radius + 1};
+            return {
+                std::max(centreX - radius, centreX - world.width / 2),
+                std::min(centreX + radius + 1, centreX + (world.width + 1) / 2),
+                centreZ - radius, centreZ + radius + 1};
         return {std::max(centreX - radius, centreX - world.width / 2),
                 std::min(centreX + radius + 1, centreX + (world.width + 1) / 2),
                 std::clamp(centreZ - radius, 0, world.height),
@@ -105,34 +105,46 @@ class Field {
                               std::optional<Fixture> fixture = {},
                               int force = 0) {
         if (world.width <= 0 || world.regions.empty()) return std::nullopt;
-        if (world.wrap().wrapsZ())
-            rz = int(WorldWrap::mod(rz, world.height));
-        else if (rz < 0 || rz >= world.height)
-            return std::nullopt;
-        rx = imageRegion(world, rx);
-        const int canonical = int(world.wrap().wrapRegion(rx));
-        auto& entry = cache[size_t(WorldWrap::mod(rz, Side) * Side +
+        int canonical = 0, canonicalZ = 0;
+        if (world.isSphere()) {
+            // Joint parity, not independent X/Z period: a region just across
+            // a seam is the Rotate180 image of its canonical partner.
+            const auto image = world.topology().canonicalRegion(rx, rz);
+            canonical = image.canonicalX;
+            canonicalZ = image.canonicalZ;
+        } else {
+            if (world.wrap().wrapsZ())
+                rz = int(WorldWrap::mod(rz, world.height));
+            else if (rz < 0 || rz >= world.height)
+                return std::nullopt;
+            rx = imageRegion(world, rx);
+            canonical = int(world.wrap().wrapRegion(rx));
+            canonicalZ = rz;
+        }
+        const int canonicalX = canonical;
+        auto& entry = cache[size_t(WorldWrap::mod(canonicalZ, Side) * Side +
                                    WorldWrap::mod(rx, Side))];
-        const float ground = float(
-            world.regions[size_t(rz) * world.width + canonical].land_height_m);
-        const bool newDate =
-            entry.x != canonical || entry.z != rz || entry.interval != interval;
+        const float ground =
+            float(world.regions[size_t(canonicalZ) * world.width + canonicalX]
+                      .land_height_m);
+        const bool newDate = entry.x != canonicalX || entry.z != canonicalZ ||
+                             entry.interval != interval;
         if (newDate) {
             constexpr int cells = RegionSize / weather_history::CellSize;
             const auto sample = [&](int64_t bin) {
                 return weather_history::sampleCell(
-                    world, canonical * cells + cells / 2,
-                    rz * cells + cells / 2, bin,
+                    world, canonicalX * cells + cells / 2,
+                    canonicalZ * cells + cells / 2, bin,
                     bin < firstCurrentInterval
                         ? world_weather::LegacyModelVersion
                         : world_weather::ModelVersion);
             };
-            const bool reuse = entry.x == canonical && entry.z == rz &&
+            const bool reuse = entry.x == canonicalX && entry.z == canonicalZ &&
                                entry.interval + 1 == interval;
             entry.first = reuse ? entry.next : sample(interval);
             entry.next = sample(interval + 1);
-            entry.x = canonical;
-            entry.z = rz;
+            entry.x = canonicalX;
+            entry.z = canonicalZ;
             entry.interval = interval;
             ++rebuildCount;
         }

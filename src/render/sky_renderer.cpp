@@ -20,6 +20,8 @@ SkyRenderer::SkyRenderer(const ResourceManager& resources)
           bgfx::createUniform("u_sky_weather", bgfx::UniformType::Vec4)),
       cloudOffsetUniform(
           bgfx::createUniform("u_sky_cloud_offset", bgfx::UniformType::Vec4)),
+      cloudSphereUniform(
+          bgfx::createUniform("u_sky_cloud_sphere", bgfx::UniformType::Vec4)),
       seedUniform(bgfx::createUniform("u_sky_seed", bgfx::UniformType::Vec4)),
       gridProjection(
           bgfx::createUniform("u_weather_grid", bgfx::UniformType::Vec4)),
@@ -37,7 +39,8 @@ SkyRenderer::~SkyRenderer() {
         if (bgfx::isValid(uniform)) bgfx::destroy(uniform);
     for (const auto uniform :
          {cameraUniform, sunUniform, weatherUniform, cloudOffsetUniform,
-          seedUniform, gridProjection, gridLimits, gridAnchor})
+          cloudSphereUniform, seedUniform, gridProjection, gridLimits,
+          gridAnchor})
         if (bgfx::isValid(uniform)) bgfx::destroy(uniform);
 }
 
@@ -50,6 +53,7 @@ void SkyRenderer::draw(const Camera& camera, float aspect,
     bgfx::setUniform(sunUniform, camera.sky.sun.data());
     bgfx::setUniform(weatherUniform, camera.sky.weather.data());
     bgfx::setUniform(cloudOffsetUniform, camera.sky.cloudOffset.data());
+    bgfx::setUniform(cloudSphereUniform, camera.sky.cloudSphere.data());
     bgfx::setUniform(seedUniform, camera.sky.seed.data());
     bgfx::setUniform(gridProjection, camera.weatherMap.grid.data());
     bgfx::setUniform(gridLimits, camera.weatherMap.limits.data());

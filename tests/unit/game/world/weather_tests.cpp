@@ -1,11 +1,11 @@
 #include <cmath>
 
 #include "test.hpp"
+#include "world/climate/world_climate.hpp"
 #include "world/weather/weather_history.hpp"
 #include "world/weather/weather_presentation.hpp"
-#include "world/world.hpp"
-#include "world/climate/world_climate.hpp"
 #include "world/weather/world_weather.hpp"
+#include "world/world.hpp"
 #include "world/world_wrap.hpp"
 
 namespace {
@@ -87,6 +87,26 @@ TEST(weather_x_seam_is_continuous) {
         world_weather::at(world, .5 * size, size + .001, 3.0, 70.0);
     CHECK(std::abs(north.cloudCover - south.cloudCover) < .02f);
     CHECK(std::abs(north.temperatureOffsetC - south.temperatureOffsetC) < .02f);
+}
+
+TEST(weather_presentation_sphere_region_images_agree) {
+    // The presentation field addresses regions canonically. A signed region
+    // across a seam is the Rotate180 image of its canonical partner; using
+    // independent X/Z wrapping would read a different region's weather.
+    auto world = makeWorld(4, 4, 8.f);
+    world.shape = WorldShape::SphereOctahedral;
+    world.projectionVersion = SphereOctahedralProjectionVersion;
+    world.genSettings.seed = 123;
+    weather_presentation::Field field;
+    const double size = WorldWrap::RegionSize;
+    field.begin(world, 1.5 * size, 0.5 * size, 12.25, 2 * size);
+    const auto canonical = field.at(world, 0, 3);
+    const auto image = field.at(world, -1, 0);
+    CHECK(canonical && image);
+    CHECK(near(canonical->weather.cloudCover, image->weather.cloudCover));
+    CHECK(near(canonical->weather.precipitationRate,
+               image->weather.precipitationRate));
+    CHECK(near(canonical->weather.baselineC, image->weather.baselineC));
 }
 
 TEST(weather_time_is_continuous) {

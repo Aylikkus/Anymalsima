@@ -297,6 +297,7 @@ set(world_cases
     climate_clock_pause_and_midnight_save
     weather_field_reproducible_and_seeded
     weather_x_seam_is_continuous
+    weather_presentation_sphere_region_images_agree
     weather_time_is_continuous
     weather_condition_thresholds
     weather_temperature_and_rate_bounds

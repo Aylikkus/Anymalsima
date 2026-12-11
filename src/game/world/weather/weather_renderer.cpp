@@ -203,6 +203,14 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
     camera.sky.cloudOffset = {float(drift[0]), float(drift[1]), 0, 0};
     const auto eye = camera.eyeD();
     const auto wrap = world.wrap();
+    // The sphere cloud shape is a function of the shared sphere direction, so
+    // crossing a seam cannot switch to the rotated copy of an atlas lattice.
+    camera.sky.cloudSphere =
+        world.isSphere() && world.topology().tilesX() > 0
+            ? std::array<float, 4>{float(eye.x - 6.0 * drift[0]),
+                                   float(eye.z - 6.0 * drift[1]),
+                                   float(world.topology().tilesX()), 1.f}
+            : std::array<float, 4>{};
     const float range = std::min({frame.distance, wrap.tiles * .5f,
                                   float(MaxRangeRegions * RegionSize)});
     field.begin(world, eye.x, eye.z, frame.modelDays, range,
@@ -240,11 +248,20 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                                           (1.f - weather.snowFraction));
                 const auto snow =
                     channel(weather.visualDensity * weather.snowFraction);
-                const auto rz = wrap.wrapsZ()
-                                    ? int(wrap.wrapRegionZ(z0 + z))
-                                    : std::clamp(z0 + z, 0, world.height - 1);
-                const auto& region = world.regions[size_t(rz) * world.width +
-                                                   wrap.wrapRegion(x0 + x)];
+                int regionX = 0, regionZ = 0;
+                if (world.isSphere()) {
+                    const auto image =
+                        world.topology().canonicalRegion(x0 + x, z0 + z);
+                    regionX = image.canonicalX;
+                    regionZ = image.canonicalZ;
+                } else {
+                    regionZ = wrap.wrapsZ()
+                                  ? int(wrap.wrapRegionZ(z0 + z))
+                                  : std::clamp(z0 + z, 0, world.height - 1);
+                    regionX = int(wrap.wrapRegion(x0 + x));
+                }
+                const auto& region =
+                    world.regions[size_t(regionZ) * world.width + regionX];
                 const float cloudBase = float(region.land_height_m) + 125.f;
                 next[size_t(z) * Field::Side + x] = {
                     channel(weather.cloudCover), rain, snow,

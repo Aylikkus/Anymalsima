@@ -146,10 +146,15 @@ cloud, precipitation, temperature offset and wind from the shared unit
 direction with seeded 3D noise, drifts storms by rotating that direction and
 returns chart wind through the projection Jacobian; `Sample::daylight` carries
 `daylightFactor` from the local surface direction. `weather_history` cell keys
-use `canonicalTile`. `Reservoirs` takes `SurfaceTopology`, canonicalizes local
-cells and steps six-neighbour flow with the target `SurfaceTurn`, rotating a
-partial-cell `fluid::Profile` for a turned image. `ChunkManager` installs the
-live topology and canonicalizes its water access/profile/source/sink helpers.
+use `canonicalTile`. Cloud presentation follows the same rule:
+`terrain_sky.frag` evaluates the cloud shape noise on the shared unit sphere
+direction (`SkyState::cloudSphere`) instead of a two-dimensional atlas lattice,
+because a rebase across a seam would otherwise switch to the `Rotate180` copy
+of the noise and visibly move the clouds. `Reservoirs` takes `SurfaceTopology`,
+canonicalizes local cells and steps six-neighbour flow with the target
+`SurfaceTurn`, rotating a partial-cell `fluid::Profile` for a turned image.
+`ChunkManager` installs the live topology and canonicalizes its water
+access/profile/source/sink helpers.
 `SnowSettlement`, `precipitation`, `surface_ice::Simulation` and the snow/ice
 chunk adapters canonicalize settlement and weather columns jointly (Torus
 keeps its X-wrap/closed-Z settlement contract). `thermal::Query`, `RoomAir`,
