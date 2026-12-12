@@ -1277,8 +1277,8 @@ Limitations / follow-ups:
    coastline feature.
 3. **Landmark trees at seams:** keep the current `blocksAtlasSeam` rejection or
    add topology-image crowns for full parity.
-4. **Sphere natural shapes:** accept cube-only cliffs/ravines until the
-   natural-shape ramp migration reaches sphere, or schedule that migration
-   first for visual parity.
+4. **Sphere natural shapes:** generator 62 applies the shared ramp and corner
+   rules to sphere terrain, including atlas seams. The usual cliff and river
+   eligibility exclusions apply on both world shapes.
 5. **Performance budget:** decide the acceptable generation-time increase for
    landmark selection and shaping on large sphere atlases before optimizing.

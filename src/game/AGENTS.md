@@ -348,11 +348,14 @@ only when its low neighbour and opposite landing agree. Generator 26
 ramps may meet each other at a ridge or meet a higher wall. Generator 27
 (`NaturalShapeDiagonalVersion`) adds profile 24, a single-plane diagonal
 corner ramp for cells that step down in both horizontal axes; a 26 world keeps
-its block corners and a 25 world the narrower cube-landing rule.
+its block corners and a 25 world the narrower cube-landing rule. Generator 62
+(`SphereNaturalShapeVersion`) enables the same rules on spheres. The sampler
+uses canonical voxel heights for seam neighbours and rotates the profile
+when queried through a turned image. Older sphere saves keep their cube
+baseline so their chunks regenerate consistently.
 `TerrainSampler::columns` stores the result in
 `ColumnGenerationInput::groundShape`; `SurfaceSampler`, chunk generation, the
-edit baseline, flora and trees all read the same field. Worlds saved with an
-older generator stay cube-only, including unseen chunks. `TerrainSampler`
+edit baseline, flora and trees all read the same field. `TerrainSampler`
 memoizes the column heights used by the pure shape rule, and `SurfaceSampler`
 keeps one sampler per region so a patch does not rebuild the shape caches per
 column. Stepped `terrain_lod` patches draw the actual profile, corner diagonal

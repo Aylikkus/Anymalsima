@@ -14,6 +14,7 @@
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
+#include "world/generation/location_generator.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -1374,8 +1375,10 @@ TEST(sphere_landmark_cliff_surface_is_seam_consistent) {
     CHECK(reference.present);
     const double referenceSurface = sampler.surface(foundX, foundZ);
     const SurfaceTopology topology = world.topology();
+    // Tile centres identify the same voxel in every image. The sample point
+    // at a tile corner and the owning voxel rotate by different offsets.
     const auto images =
-        topology.pointImages(foundX, foundZ, -n, -n, 2 * n, 2 * n);
+        topology.pointImages(foundX + .5, foundZ + .5, -n, -n, 2 * n, 2 * n);
     CHECK(images.size() >= 2);
     CHECK(
         std::any_of(images.begin(), images.end(), [](const PointImage& image) {
@@ -1395,8 +1398,11 @@ TEST(sphere_landmark_cliff_surface_is_seam_consistent) {
               "seam cliff owner region x");
         EQUAL(sample.ownerRegionZ, reference.ownerRegionZ,
               "seam cliff owner region z");
-        CHECK(nearly(sampler.surface(x, z), referenceSurface, 1e-9));
     }
+    for (const auto& image :
+         topology.pointImages(foundX, foundZ, -n, -n, 2 * n, 2 * n))
+        CHECK(
+            nearly(sampler.surface(image.x, image.z), referenceSurface, 1e-9));
 }
 
 TEST(sphere_landmark_cliff_lod_matches_detailed_columns) {
@@ -1830,6 +1836,57 @@ TEST(sphere_generation_climate_uses_spherical_latitude) {
         world_climate::at(world, world.width * WorldWrap::RegionSize / 2,
                           world.height * WorldWrap::RegionSize / 2, 100.0);
     CHECK(std::isfinite(sample.temperatureC));
+}
+
+TEST(sphere_natural_ramps_reach_chunks_and_lod_across_seams) {
+    const auto world = generateSphere(31337, 8);
+    test::Assets assets;
+    SurfaceSampler lod(world, assets);
+    const int n = world.topology().tilesX();
+    const std::vector<RegionLayer> layers = {
+        {RegionLayerType::Rock, 1, WORLD_HEIGHT_Y, 0, 0, 1}};
+    bool found = false;
+    for (int z = 0; z < n && !found; z += Chunk::SIZE_Z) {
+        const int rz = z / WorldWrap::RegionSize;
+        const auto halo =
+            TerrainNeighborhood::capture(world, {0, unsigned(rz)}, assets);
+        const TerrainSampler sampler(halo);
+        const auto columns = sampler.columns(0, z / Chunk::SIZE_Z);
+        for (int lz = 0; lz < Chunk::SIZE_Z; ++lz) {
+            const auto& column = columns.columns[lz * Chunk::SIZE_X];
+            if (column.water.wet() || !column.groundShape.code()) continue;
+            const int y = column.surface_y;
+            const int imageZ = n - 1 - (z + lz);
+            const auto seamHalo = TerrainNeighborhood::capture(
+                world, {0, unsigned(imageZ / WorldWrap::RegionSize)}, assets);
+            const TerrainSampler acrossSeam(seamHalo);
+            // (-1, imageZ) is the rotated image of the canonical edge tile.
+            EQUAL(acrossSeam.tileSurface(-1, imageZ), y, "signed image height");
+            EQUAL(acrossSeam.surfaceShape(-1, imageZ).code(),
+                  column.groundShape.rotated(2).code(), "signed image ramp");
+            EQUAL(lod.groundShape(0, z + lz).code(), column.groundShape.code(),
+                  "LOD ramp");
+            EQUAL(lod.groundShape(-1, imageZ).code(),
+                  column.groundShape.rotated(2).code(), "signed LOD ramp");
+
+            Chunk chunk;
+            LocationGenerator{}.generateChunk(
+                chunk,
+                {0, unsigned(y / Chunk::SIZE_Y), unsigned(z / Chunk::SIZE_Z)},
+                {}, world.regions[size_t(rz) * world.width], layers, {},
+                &columns);
+            const auto cell = chunk.cellAt(0, y % Chunk::SIZE_Y, lz);
+            CHECK(cell.tile.isSolid());
+            EQUAL(cell.shape.code(), column.groundShape.code(), "chunk ramp");
+
+            auto legacy = halo;
+            legacy.generatorVersion = WorldMeta::SphereNaturalShapeVersion - 1;
+            CHECK(!TerrainSampler(legacy).surfaceShape(0, z + lz).code());
+            found = true;
+            break;
+        }
+    }
+    CHECK(found);
 }
 
 TEST(sphere_terrain_sampling_is_seam_consistent) {

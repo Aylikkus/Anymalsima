@@ -1146,6 +1146,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_elevation_matches_the_torus_height_distribution
              sphere_generation_is_deterministic
              sphere_generation_climate_uses_spherical_latitude
+             sphere_natural_ramps_reach_chunks_and_lod_across_seams
              sphere_terrain_sampling_is_seam_consistent
              sphere_surface_field_delegates_and_is_continuous
              sphere_daylight_helper_matches_sun_dot

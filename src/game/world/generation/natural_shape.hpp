@@ -14,8 +14,8 @@
 // single low diagonal between two straight approaches forms an inner corner.
 //
 // The rule only reads heights and eligibility, never chunk load order. All
-// coordinates are world tiles; the height callback owns X wrapping and Z
-// clamping. Results are cached per queried cell.
+// coordinates are world tiles in one chart. The callbacks resolve the
+// topology's column ownership, and results are cached per queried cell.
 namespace natural_shape {
 
 class Field {

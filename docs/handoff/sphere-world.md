@@ -1080,7 +1080,7 @@ Done:
   `at()` resolves a sphere query through the joint-parity signed offset.
 - `TerrainSampler` has one continuous sphere height path
   (`normalHeightsAt` -> `SurfaceField::surfaceYAt`), sphere sea fill, seam-free
-  `belowSea`, and no natural-shape ramps on sphere yet. Torus sampling, coasts,
+  `belowSea`, and cube-only terrain at this stage. Torus sampling, coasts,
   cliffs, landforms and Ice Grave remain on the existing code path.
 - `world_climate` adds `seasonalAmplitudeSphere`/`seasonalOffsetSphere` and a
   sphere `at()` branch. Latitude comes from `direction.y`, so seasonal
@@ -1131,8 +1131,10 @@ Deliberately deferred and explicit limitations:
   fallback and seam-consistent region/water queries; the remaining families
   still have Torus-only selection and geometry. The staged parity plan is
   [`sphere-world-landmarks.md`](sphere-world-landmarks.md).
-- Sphere natural-shape ramps are disabled; chunks use full cubes until the
-  oriented neighbour migration.
+- Starting with generator 62, sphere terrain uses the shared natural ramp and
+  corner rules. The rules read canonical voxel heights across folded atlas
+  edges, and signed chunk and LOD images rotate the resulting profiles with
+  the local chart. Earlier sphere saves retain their cube-only baseline.
 - Soil, ground-cover and vegetation micro-fields still use the Torus periodic
   helper with the atlas period; terrain heights and climate are the seam-free
   fields above. Canonical chunk generation is single-valued, so this is a

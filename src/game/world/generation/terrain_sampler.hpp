@@ -179,9 +179,10 @@ struct TerrainNeighborhood {
     // while feature selection is still writing flags.
     static TerrainNeighborhood baseCapture(const World& world, Vec2u center,
                                            bool includeFeatures = true);
-    // Natural ramps were introduced with WorldMeta::NaturalShapeVersion.
-    // Older saved generators keep the cube-only surface rule.
+    // Each topology has its own first generator with natural ramps.
     bool naturalShapes() const;
+    // Resolve a canonical sphere region to a signed slot in the captured halo.
+    const TerrainRegion& sphereRegionAt(int x, int z) const;
     // Generator 26 matches shared ramp edges; 25 kept cube landings.
     bool ridgeShapes() const;
     // Generator 27 uses the diagonal corner ramp for two-axis steps.
@@ -537,7 +538,6 @@ class TerrainSampler {
     // reuses them across every query, including the terrain halo primed by
     // columns(); a bounded cache keeps a long-lived sampler cheap.
     Heights shapeHeights(int64_t x, int64_t z) const;
-    void rememberShapeHeight(int64_t x, int64_t z, Heights value) const;
 
     const TerrainNeighborhood& data;
     mutable std::optional<std::array<int, 9>> iceFeatures;

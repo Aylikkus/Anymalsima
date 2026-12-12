@@ -401,7 +401,16 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
 }
 
 bool TerrainNeighborhood::naturalShapes() const {
-    return generatorVersion >= WorldMeta::NaturalShapeVersion;
+    return generatorVersion >= (isSphere()
+                                    ? WorldMeta::SphereNaturalShapeVersion
+                                    : WorldMeta::NaturalShapeVersion);
+}
+
+const TerrainRegion& TerrainNeighborhood::sphereRegionAt(int x, int z) const {
+    const auto image = topology.nearestRegionImage({x, z}, center.x, center.y);
+    const auto dx = std::clamp<int64_t>(image.unwrappedX - center.x, -2, 2);
+    const auto dz = std::clamp<int64_t>(image.unwrappedZ - center.y, -2, 2);
+    return regions[(dz + 2) * 5 + dx + 2];
 }
 
 bool TerrainNeighborhood::ridgeShapes() const {
@@ -942,7 +951,10 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     const auto cell =
         landforms::cliffCellAt(cellStartX, cellStartZ, data.width, data.height);
     if (!cell.valid()) return cliffOwnerCache.emplace(key, owner).first->second;
-    const auto& center = data.at(cell.centerX, cell.centerZ).region;
+    const auto& center = (data.isSphere() && data.naturalShapes()
+                              ? data.sphereRegionAt(cell.centerX, cell.centerZ)
+                              : data.at(cell.centerX, cell.centerZ))
+                             .region;
     if (!center.hasFeature(FeatureMask::CLIFF))
         return cliffOwnerCache.emplace(key, owner).first->second;
     constexpr double Region = WorldWrap::RegionSize;
@@ -1235,11 +1247,12 @@ double TerrainSampler::snowSlope(int64_t x, int64_t z) const {
 }
 
 bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
-    // Sphere worlds keep full cubes for now. The natural-shape rule and its
-    // ramp field are tuned against atlas-periodic neighbour comparisons; a
-    // later step can extend them to oriented seam neighbours.
-    if (data.isSphere()) return false;
-    if (!data.naturalShapes() || data.periodX() <= 0) return false;
+    if (data.periodX() <= 0) return false;
+    if (data.isSphere()) {
+        const auto tile = data.topology.canonicalTile(x, z).canonical;
+        x = tile.x;
+        z = tile.z;
+    }
     const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
     if (const auto found = shapeEligibleCache.find(key);
         found != shapeEligibleCache.end())
@@ -1257,9 +1270,15 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         // open side for the water to escape.
         bool pool = false;
         for (int dz = -1; dz <= 1 && !pool; ++dz)
-            for (int dx = -1; dx <= 1 && !pool; ++dx)
-                pool =
-                    landmarks.needsLocalGround(double(x + dx), double(z + dz));
+            for (int dx = -1; dx <= 1 && !pool; ++dx) {
+                if (data.isSphere()) {
+                    const auto tile =
+                        data.topology.canonicalTile(x + dx, z + dz).canonical;
+                    pool = landmarks.needsLocalGround(tile.x, tile.z);
+                } else {
+                    pool = landmarks.needsLocalGround(x + dx, z + dz);
+                }
+            }
         if (pool) {
             bool bank = false;
             if (data.hydrology) {
@@ -1296,20 +1315,22 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         eligible = slope <= 1.0 + 1e-6 && originalSlope <= slope + 1e-6;
     }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
-    const int period = data.periodX();
-    const int wx = period > 0 ? int(WorldWrap::mod(x, period)) : int(x);
+    const int wx =
+        data.isSphere() ? int(x) : int(WorldWrap::mod(x, data.periodX()));
     if (eligible && data.hydrology && data.hydrology->riverAt(wx, int(z)))
         eligible = false;
     const int rx = wx / sx, rz = int(z) / sz;
     if (eligible && data.hydrology &&
         !data.hydrology->containsColumn(wx, int(z)))
         eligible = false;
-    if (eligible && data.cliffOverhangs() && shapeHeights(x, z).roofUnder >= 0)
+    if (eligible && data.cliffOverhangs() && center.roofUnder >= 0)
         eligible = false;
-    if (eligible && data.cliffLandmarks() && shapeHeights(x, z).cliffShaped)
+    if (eligible && data.cliffLandmarks() && center.cliffShaped)
         eligible = false;
     if (eligible) {
-        const auto& region = data.at(rx, rz).region;
+        const auto& region =
+            (data.isSphere() ? data.sphereRegionAt(rx, rz) : data.at(rx, rz))
+                .region;
         const bool legacyRavine =
             data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
             region.hasFeature(FeatureMask::RAVINE);
@@ -1322,6 +1343,13 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
 
 TerrainSampler::Heights TerrainSampler::shapeHeights(int64_t x,
                                                      int64_t z) const {
+    if (data.isSphere() && data.naturalShapes()) {
+        // The voxel column owns its canonical corner sample. Rotating the
+        // lattice point itself would read the far corner of the same cell.
+        const auto tile = data.topology.canonicalTile(x, z).canonical;
+        x = tile.x;
+        z = tile.z;
+    }
     const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
     if (const auto found = shapeHeightCache.find(key);
         found != shapeHeightCache.end())
@@ -1331,15 +1359,7 @@ TerrainSampler::Heights TerrainSampler::shapeHeights(int64_t x,
         .first->second;
 }
 
-void TerrainSampler::rememberShapeHeight(int64_t x, int64_t z,
-                                         Heights value) const {
-    const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
-    if (shapeHeightCache.size() >= (1u << 16)) shapeHeightCache.clear();
-    shapeHeightCache.emplace(key, value);
-}
-
 TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
-    if (data.isSphere()) return {};
     if (!data.naturalShapes()) return {};
     if (!shapeField) {
         shapeField = std::make_unique<natural_shape::Field>(
@@ -1348,6 +1368,13 @@ TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
             },
             [this](int64_t px, int64_t pz) { return shapeEligible(px, pz); },
             data.ridgeShapes(), data.diagonalShapes());
+    }
+    if (data.isSphere()) {
+        // Resolve corner choices once in the owning frame. The field reads
+        // signed neighbours around that cell and the result faces the caller.
+        const auto image = data.topology.canonicalTile(x, z);
+        const auto shape = shapeField->at(image.canonical.x, image.canonical.z);
+        return image.turn == SurfaceTurn::Rotate180 ? shape.rotated(2) : shape;
     }
     return shapeField->at(x, z);
 }
@@ -1365,10 +1392,14 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     }
     if (data.isSphere()) {
         if (data.depressionAt(x, z) && !data.hydrology) return {};
-        if (data.hydrology)
-            return data.hydrology->waterAt(int(x), int(z), bedY);
         // Detached sphere samplers without hydrology keep the one global sea.
-        return WaterSurface::sea(bedY);
+        const auto result = data.hydrology
+                                ? data.hydrology->waterAt(int(x), int(z), bedY)
+                                : WaterSurface::sea(bedY);
+        if (data.naturalShapes() && result.wet() &&
+            result.surfaceY <= bedY + 1 && !surfaceShape(x, z).code())
+            return {};
+        return result;
     }
     WaterSurface result;
     if (!data.hydrology) {
@@ -1828,8 +1859,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
     for (int z = -margin; z < Chunk::SIZE_Z + margin; ++z)
         for (int x = -margin; x < Chunk::SIZE_X + margin; ++x) {
             const auto index = (z + margin) * pitch + x + margin;
-            heights[index] = heightsAt(originX + x, originZ + z);
-            rememberShapeHeight(originX + x, originZ + z, heights[index]);
+            heights[index] = shapeHeights(originX + x, originZ + z);
         }
     const auto legacyIceDepth =
         int8_t(coastalIceDepth(int(originX / TerrainTuning::RegionX),

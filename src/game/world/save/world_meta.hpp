@@ -203,7 +203,10 @@ struct WorldMeta : ISerializable {
     // Sphere seas use connected ocean footprints and the climate admits
     // warm, dry inland regions. Torus river valleys retain their lowland label.
     static constexpr int TerrainParityVersion = 61;
-    static constexpr int GeneratorVersion = TerrainParityVersion;
+    // Sphere columns use the shared natural ramp and corner rules. Older
+    // sphere saves retain their cube baseline for chunk regeneration.
+    static constexpr int SphereNaturalShapeVersion = 62;
+    static constexpr int GeneratorVersion = SphereNaturalShapeVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

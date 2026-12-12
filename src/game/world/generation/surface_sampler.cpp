@@ -449,6 +449,9 @@ uint16_t SurfaceSampler::material(const RegionInput& data,
 }
 
 SurfaceColumn SurfaceSampler::column(int x, int z) {
+    const auto turn = world.isSphere()
+                          ? world.topology().canonicalTile(x, z).turn
+                          : SurfaceTurn::Identity;
     auto result = generatedColumn(x, z);
     const auto* edit = editAt(x, z);
     result.water = waterAt(x, z);
@@ -476,6 +479,8 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
         result.material = frozenMaterial(x, z, top);
         if (result.roofUnderY < 0) result.rockMaterial = result.material;
     }
+    if (turn == SurfaceTurn::Rotate180)
+        result.groundShape = result.groundShape.rotated(2);
     return result;
 }
 
