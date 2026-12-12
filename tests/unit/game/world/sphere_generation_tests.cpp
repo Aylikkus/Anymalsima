@@ -390,6 +390,54 @@ TEST(sphere_elevation_matches_the_torus_height_distribution) {
     CHECK(peak == 0);
 }
 
+TEST(sphere_generation_produces_dunes_and_dry_lowlands) {
+    const World world = generateSphere(2, 128);
+    CHECK(world.hydrology != nullptr);
+    const auto& hydro = *world.hydrology;
+    const auto topology = world.topology();
+    constexpr int Side = WorldWrap::RegionSize;
+    const int atlas = world.width * Side;
+    int dunes = 0;
+    bool foundDryColumn = false;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        const Region& region = world.regions[i];
+        if (region.hasFeature(FeatureMask::DESERT_DUNES)) {
+            ++dunes;
+            CHECK(region.temperature_c >= 18.f);
+            CHECK(region.humidity < .3f);
+        }
+        if (region.land != LandType::DEPRESSION) continue;
+        CHECK(region.land_height_m < SEA_LEVEL_Y);
+        CHECK(!world.previewWater[i]);
+        CHECK(hydro.candidateBody(int(i)) != GeneratedHydrology::Sea);
+        if (foundDryColumn) continue;
+
+        const int x = int(region.coord.x) * Side + Side / 2;
+        const int z = int(region.coord.y) * Side + Side / 2;
+        const auto [ground, water] = hydro.sampleColumn(x, z);
+        if (ground >= SEA_LEVEL_Y || water.wet()) continue;
+        CHECK(!hydro.connectedAt(GeneratedHydrology::Sea, x, z,
+                                 WaterSurface::SeaBoundary));
+        const auto image = topology.nearestTileImage({x, 0, z}, -atlas, z);
+        CHECK(image.unwrapped != image.canonical);
+        CHECK(
+            !hydro.waterAt(image.unwrapped.x, image.unwrapped.z, ground).wet());
+        bool resolved = false;
+        CHECK(!hydro.previewWaterAt(x, z, ground, true, &resolved).wet());
+        CHECK(resolved);
+
+        World legacy = world;
+        legacy.generatorVersion = WorldMeta::SphereLandmarksVersion;
+        const auto legacyWater = GeneratedHydrology::build(legacy, {}, false);
+        CHECK(legacyWater != nullptr);
+        EQUAL(legacyWater->waterAt(x, z, ground).body, GeneratedHydrology::Sea,
+              "legacy sphere sea rule");
+        foundDryColumn = true;
+    }
+    CHECK(dunes > 0);
+    CHECK(foundDryColumn);
+}
+
 TEST(sphere_generation_is_deterministic) {
     const World first = generateSphere(777, 4);
     const World second = generateSphere(777, 4);
@@ -429,8 +477,9 @@ TEST(sphere_landmark_baseline) {
     // roll, so an 8-region atlas carries one even when no natural roll passed.
     // Existing sphere saves keep their stored region arrays and remain
     // loadable.
+    // Generator 61 updates the fingerprint for the new climate and drainage.
     const World world = generateSphere(20261212, 8);
-    EQUAL(sphereRegionFingerprint(world), 6148617124888216928ull,
+    EQUAL(sphereRegionFingerprint(world), 6453130952198640565ull,
           "recorded sphere region fingerprint including the crater fallback");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -446,8 +495,9 @@ TEST(sphere_landmark_relief_baseline) {
     // ravines before the cliff pass. Step 6 runs the clustered dry provinces
     // first, so the same seed now also suppresses a relief site inside a
     // badlands cell; the previous value was 2330839022307863298.
+    // Generator 61 updates the fingerprint for the new climate and drainage.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 13676433218884929253ull,
+    EQUAL(sphereRegionFingerprint(world), 17520250355369080871ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -457,8 +507,9 @@ TEST(sphere_landmark_cliff_baseline) {
     // pass now runs before cliffs; step 6 rebases it again because the
     // clustered dry provinces run before the relief selection. The previous
     // value was 7033634635781964195.
+    // Generator 61 updates the fingerprint for the new climate and drainage.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 7402039065012631267ull,
+    EQUAL(sphereRegionFingerprint(world), 16938258940922151039ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1481,8 +1532,9 @@ TEST(sphere_landmark_ravine_baseline) {
     // because the same seeds now select strips. Step 6 rebases it again
     // because badlands and salt provinces are selected before relief; the
     // previous value was 14644340753605240538.
+    // Generator 61 updates the fingerprint for the new climate and drainage.
     const World world = generateSphere(90, 64);
-    EQUAL(sphereRegionFingerprint(world), 3176980642274586466ull,
+    EQUAL(sphereRegionFingerprint(world), 12646484833174850792ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -2025,6 +2077,9 @@ TEST(sphere_saved_map_round_trips_with_sphere_hydrology) {
     for (size_t i = 0; i < loaded->rivers.size(); ++i)
         CHECK(loaded->rivers[i].frames == world.rivers[i].frames);
     for (size_t i = 0; i < world.regions.size(); ++i) {
+        CHECK(loaded->regions[i].land == world.regions[i].land);
+        EQUAL(loaded->hydrology->candidateBody(int(i)),
+              world.hydrology->candidateBody(int(i)), "saved water body");
         EQUAL(reliefFlags(loaded->regions[i]), reliefFlags(world.regions[i]),
               "saved relief flag");
         EQUAL(loaded->regions[i].landform_level_m,
@@ -2261,6 +2316,15 @@ TEST(sphere_landmark_salt_pan_surface_is_seam_consistent) {
     const double shaped = sampler.surface(sampleX, sampleZ);
     CHECK(base > shaped + 4.0);
     CHECK(nearly(shaped, level, 1.5));
+
+    World depression = world;
+    for (auto& region : depression.regions)
+        if (region.hasFeature(FeatureMask::SALT_FLATS))
+            region.land = LandType::DEPRESSION;
+    const auto dryHalo =
+        TerrainNeighborhood::baseCapture(depression, center, true);
+    CHECK(nearly(TerrainSampler(dryHalo).surface(sampleX, sampleZ), shaped,
+                 1e-9));
 
     const double n = double(world.width) * WorldWrap::RegionSize;
     const auto images =

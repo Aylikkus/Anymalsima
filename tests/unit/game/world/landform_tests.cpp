@@ -1559,18 +1559,41 @@ TEST(landform_dry_lowlands_clear_coral) {
         if (region.hasFeature(FeatureMask::SALT_FLATS)) {
             ++saltPans;
             CHECK(region.landform_level_m > 0);
+            CHECK(!world.hydrology->regionHasRiverWater(int(i)));
         }
         CHECK(region.land_height_m < SEA_LEVEL_Y);
         CHECK(!region.hasFeature(FeatureMask::CORAL_REEF));
         CHECK(!world.previewWater[i]);
         CHECK(lakeCoverage[i] == 0);
         CHECK(!world.hydrology->regionHasOcean(int(i)));
-        CHECK(!world.hydrology->regionHasRiverWater(int(i)));
         if (region.temperature_c > 20) warmDepression = &region;
     }
     CHECK(saltPans > 0);
     CHECK(warmDepression != nullptr);
     CHECK(!LayersGenerator(settings, &assets).get(*warmDepression, 20).empty());
+}
+
+TEST(landform_lowland_rivers_keep_depression_label) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(3);
+    settings.width = settings.height = 128;
+    const auto world =
+        WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    CHECK(world.hydrology != nullptr);
+    const auto& hydro = *world.hydrology;
+    const auto lakeCoverage = hydro.refinedLakeCoverage();
+    int riverLowlands = 0;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        const auto& region = world.regions[i];
+        if (region.land_height_m >= SEA_LEVEL_Y || lakeCoverage[i] != 0 ||
+            hydro.regionHasOcean(int(i)) || !hydro.regionHasRiverWater(int(i)))
+            continue;
+        CHECK(region.land == LandType::DEPRESSION);
+        CHECK(!world.previewWater[i]);
+        ++riverLowlands;
+    }
+    CHECK(riverLowlands > 0);
 }
 
 TEST(landform_depression_salt_pan_replays_as_bare_crust) {

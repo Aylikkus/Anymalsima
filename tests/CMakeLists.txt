@@ -404,6 +404,7 @@ set(world_cases
     landform_natural_seed_probe
     landform_ravine_natural_seed_probe
     landform_dry_lowlands_clear_coral
+    landform_lowland_rivers_keep_depression_label
     landform_depression_salt_pan_replays_as_bare_crust
     landform_cliff_natural_seed_probe
     landform_floodplain_selection_is_rare_and_gentle
@@ -1141,6 +1142,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_world_generation_produces_a_map
              sphere_world_save_catalog_shape_authority
              sphere_generation_produces_a_map
+             sphere_generation_produces_dunes_and_dry_lowlands
              sphere_elevation_matches_the_torus_height_distribution
              sphere_generation_is_deterministic
              sphere_generation_climate_uses_spherical_latitude
@@ -1205,7 +1207,10 @@ foreach(case sphere_projection_cardinal_points
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;sphere" TIMEOUT 15)
 endforeach()
-set_tests_properties(game.world.torus_baseline_region_and_chunk_hashes
+set_tests_properties(
+    game.world.torus_baseline_region_and_chunk_hashes
+    game.world.sphere_generation_produces_dunes_and_dry_lowlands
+    game.world.landform_lowland_rivers_keep_depression_label
     PROPERTIES TIMEOUT 60)
 
 # The elder as the tree optimization sample: break, cut, crown and voxel

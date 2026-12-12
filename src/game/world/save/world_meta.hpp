@@ -200,7 +200,10 @@ struct WorldMeta : ISerializable {
     // seam-safe feature pass. A sphere saved before this version keeps its
     // stored region array (no landmark flags) and its previous water map.
     static constexpr int SphereLandmarksVersion = 60;
-    static constexpr int GeneratorVersion = SphereLandmarksVersion;
+    // Sphere seas use connected ocean footprints and the climate admits
+    // warm, dry inland regions. Torus river valleys retain their lowland label.
+    static constexpr int TerrainParityVersion = 61;
+    static constexpr int GeneratorVersion = TerrainParityVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

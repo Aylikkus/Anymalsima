@@ -18,6 +18,9 @@
 
 namespace {
 constexpr int SeaY = WaterSurface::SeaBoundary;
+// Below-sea sphere lakes spread across broad, shallow floors. Give their
+// bounded flood room to reach the shore before clipping the water level.
+constexpr size_t MaxSubseaLakeRegions = 96;
 constexpr std::array<Vec2i, 4> Directions{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
 // Standing water in a hot, dry region is a landmark, not a routine basin.
 // Only a small deterministic fraction of candidate desert lakes survives, so
@@ -82,14 +85,17 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->boundedBanks = boundRivers;
     result->riverSediment = riverSediment;
     result->connectCoastalBasins = connectCoastalBasins;
-    result->oceanAcrossBasins = oceanAcrossBasins;
+
     result->heightSeed = world.genSettings.height_seed;
     result->featureSeed = world.genSettings.feature_seed;
     result->generatorVersion = world.generatorVersion;
+    result->oceanAcrossBasins =
+        oceanAcrossBasins || result->connectedSphereOcean();
     // Landmark water owners (floodplains, wetlands, salt pans) are selected
     // from the feature flags. A sphere enables the same field only from the
     // landmark generator version, so an older sphere save keeps its previous
     // uncarved water map and cannot inject a phantom bench or river clearance.
+    const bool sphereSea = result->connectedSphereOcean();
     const bool sphereLandmarks =
         world.isSphere() &&
         world.generatorVersion >= WorldMeta::SphereLandmarksVersion;
@@ -114,7 +120,12 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                 world.isSphere() &&
                 world.generatorVersion >= WorldMeta::SphereLandmarksVersion &&
                 region.hasFeature(FeatureMask::SALT_FLATS) &&
-                region.land != LandType::DEPRESSION &&
+                (sphereSea || region.land != LandType::DEPRESSION) &&
+                region.landform_level_m > 0;
+            const bool depressionSalt =
+                world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
+                region.land == LandType::DEPRESSION &&
+                region.hasFeature(FeatureMask::SALT_FLATS) &&
                 region.landform_level_m > 0;
             const bool desert =
                 sphereSaltPan || (dryLand && region.temperature_c >= 18.f &&
@@ -123,14 +134,10 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                 {region.features,
                  int16_t(
                      std::clamp(region.land_height_m, 0, WORLD_HEIGHT_Y - 1)),
-                 static_cast<int16_t>(
-                     world.generatorVersion >=
-                                 WorldMeta::DepressionTerrainVersion &&
-                             region.land == LandType::DEPRESSION &&
-                             region.hasFeature(FeatureMask::SALT_FLATS) &&
-                             region.landform_level_m > 0
-                         ? region.landform_level_m
-                         : -1),
+                 static_cast<int16_t>(depressionSalt ||
+                                              (sphereSea && sphereSaltPan)
+                                          ? region.landform_level_m
+                                          : -1),
                  land, desert,
                  // Most hot, dry regions refuse standing lake water. The rare
                  // admitted region can hold a landmark lake; the flood fill
@@ -148,12 +155,12 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     {
         anym::measure::ScopedPhase phase("Hydrology/ocean",
                                          world.regions.size());
-        if (!result->buildOcean(cancelled)) return {};
+        if (!result->buildOcean(world, cancelled)) return {};
     }
     {
         anym::measure::ScopedPhase phase("Hydrology/basins",
                                          world.regions.size());
-        if (!result->buildBasins(cancelled)) return {};
+        if (!result->buildBasins(world, cancelled)) return {};
     }
     {
         anym::measure::ScopedPhase phase("Hydrology/river beds",
@@ -382,6 +389,7 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
             ? generatorVersion
             : (wrapZ ? WorldWrap::ZWrapGeneratorVersion : 0);
     if (isSphere()) {
+        const bool sphereSea = connectedSphereOcean();
         for (int dz = -2; dz <= 2; ++dz)
             for (int dx = -2; dx <= 2; ++dx) {
                 const auto image = topology.canonicalRegion(
@@ -394,11 +402,11 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
                                        unsigned(image.canonicalZ)};
                 target.region.land_height_m = source.y;
                 target.region.features = source.features;
-                target.region.land = source.depressionSaltY > 0
+                target.region.land = !sphereSea && source.saltLevelY > 0
                                          ? LandType::DEPRESSION
                                          : source.land;
-                if (source.depressionSaltY > 0)
-                    target.region.landform_level_m = source.depressionSaltY;
+                if (source.saltLevelY > 0)
+                    target.region.landform_level_m = source.saltLevelY;
             }
         return data;
     }
@@ -416,39 +424,100 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
             target.land_height_m = source.y;
             target.features = source.features;
             target.land =
-                source.depressionSaltY > 0 ? LandType::DEPRESSION : source.land;
-            if (source.depressionSaltY > 0)
-                target.landform_level_m = source.depressionSaltY;
+                source.saltLevelY > 0 ? LandType::DEPRESSION : source.land;
+            if (source.saltLevelY > 0)
+                target.landform_level_m = source.saltLevelY;
         }
     return data;
 }
 
-bool GeneratedHydrology::buildOcean(const std::function<bool()>& cancelled) {
+bool GeneratedHydrology::connectedSphereOcean() const {
+    return isSphere() && generatorVersion >= WorldMeta::TerrainParityVersion;
+}
+
+std::vector<bool> GeneratedHydrology::sphereOceanRegions(
+    const World& world, const std::function<bool()>& cancelled) {
+    const int width = world.width;
+    const auto topology = world.topology();
+    std::vector<bool> examined(world.regions.size());
+    std::vector<int> component, largest;
+    const auto admit = [&](int i) {
+        if (examined[i]) return;
+        examined[i] = true;
+        const auto& region = world.regions[i];
+        if (region.land_height_m < SEA_LEVEL_Y &&
+            waterLand(elevationLandType(region.height)))
+            component.push_back(i);
+    };
+    for (int i = 0; i < int(world.regions.size()); ++i) {
+        if (stopped(cancelled)) return {};
+        if (examined[i]) continue;
+        component.clear();
+        admit(i);
+        for (size_t j = 0; j < component.size(); ++j) {
+            if (stopped(cancelled)) return {};
+            const int current = component[j];
+            for (const auto dir : Directions) {
+                const auto next = topology.canonicalRegion(
+                    current % width + dir.x, current / width + dir.y);
+                admit(next.canonicalZ * width + next.canonicalX);
+            }
+        }
+        if (component.size() > largest.size()) largest.swap(component);
+    }
+    std::vector<bool> sea(world.regions.size());
+    for (int i : largest) sea[i] = true;
+    return sea;
+}
+
+bool GeneratedHydrology::buildOcean(const World& world,
+                                    const std::function<bool()>& cancelled) {
     if (isSphere()) {
-        // A sphere has no map edge: every region whose surface lies below the
-        // global sea level is ocean, and all those regions share that one
-        // connected body. This mirrors the terrain sampler, where a sphere
-        // column below sea level is always sea regardless of a land lock.
+        const bool connected = connectedSphereOcean();
+        std::vector<int> shoreline;
+        const auto sea = connected ? sphereOceanRegions(world, cancelled)
+                                   : std::vector<bool>{};
+        if (connected && sea.empty()) return false;
         for (int i = 0; i < int(regions.size()); ++i)
-            if (ground[i].y < SEA_LEVEL_Y) {
+            if (connected ? sea[i] : ground[i].y < SEA_LEVEL_Y) {
                 regions[i].ocean = true;
                 regions[i].oceanSource = true;
             }
+        std::vector<bool> possible(connected ? regions.size() : 0);
         for (int i = 0; i < int(regions.size()); ++i) {
             if (stopped(cancelled)) return false;
             const auto adjacent = shoreNeighborhood(i);
-            if (regions[i].ocean) {
+            if (regions[i].ocean || connected) {
                 regions[i].deep = std::all_of(
                     adjacent.begin(), adjacent.end(),
-                    [&](int j) { return j < 0 || ground[j].y < SEA_LEVEL_Y; });
-                regions[i].possibleOcean = true;
+                    [&](int j) { return ground[j].y < SEA_LEVEL_Y; });
             }
-            for (const int j : adjacent)
-                if (j >= 0 && regions[j].ocean) {
-                    regions[i].nearOcean = true;
-                    if (ground[i].y >= SEA_LEVEL_Y)
-                        regions[i].possibleOcean = true;
+            regions[i].nearOcean =
+                std::any_of(adjacent.begin(), adjacent.end(),
+                            [&](int j) { return regions[j].ocean; });
+            if (connected) {
+                possible[i] = std::any_of(
+                    adjacent.begin(), adjacent.end(),
+                    [&](int j) { return ground[j].y < SEA_LEVEL_Y; });
+                if (regions[i].ocean)
+                    regions[i].possibleOcean = true;
+                else if (regions[i].nearOcean && possible[i]) {
+                    regions[i].possibleOcean = true;
+                    shoreline.push_back(i);
                 }
+            } else {
+                regions[i].possibleOcean = regions[i].nearOcean;
+            }
+        }
+        // Keep only the coastal candidate band reachable from the sea. A
+        // closed ring of dry regions rules out ocean before any tile surveys.
+        for (size_t k = 0; k < shoreline.size(); ++k) {
+            if (stopped(cancelled)) return false;
+            for (int next : neighbors(shoreline[k])) {
+                if (!possible[next] || regions[next].possibleOcean) continue;
+                regions[next].possibleOcean = true;
+                shoreline.push_back(next);
+            }
         }
         return true;
     }
@@ -555,7 +624,8 @@ bool GeneratedHydrology::buildOcean(const std::function<bool()>& cancelled) {
     return true;
 }
 
-bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
+bool GeneratedHydrology::buildBasins(const World& world,
+                                     const std::function<bool()>& cancelled) {
     // Priority flood finds the minimum regional escape height. Stable queue
     // ordering also fixes the parent used for tied outlet saddles.
     const int count = int(regions.size());
@@ -574,22 +644,23 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
         parent[i] = from;
         frontier[y].push(i);
     };
+    const bool hasOpenEdge = !wrapZ && !connectedSphereOcean();
     bool seeded = false;
     for (int i = 0; i < count; ++i) {
         if (regions[i].oceanSource) {
             regions[i].body = Sea;
             insert(i, SeaY, -1);
             seeded = true;
-        } else if (!wrapZ && (i / width == 0 || i / width == height - 1)) {
+        } else if (hasOpenEdge && (i / width == 0 || i / width == height - 1)) {
             insert(i, ground[i].y + 1, -1);
             seeded = true;
         }
     }
-    // A wrapped land world has no map edge to drain through. If it also has
+    // A closed land world has no map edge to drain through. If it also has
     // no ocean source, seed the lowest region so the priority flood still
     // yields deterministic catchment ranks instead of leaving every basin
     // unvisited.
-    if (wrapZ && !seeded) {
+    if (!hasOpenEdge && !seeded) {
         auto lowest = std::min_element(
             ground.begin(), ground.end(),
             [](const Ground& a, const Ground& b) { return a.y < b.y; });
@@ -613,6 +684,7 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
 
     std::vector<bool> seen(count);
     std::vector<int> component;
+    const bool sphereLowlands = connectedSphereOcean();
     const auto depressed = [&](int i) {
         return !regions[i].body && ground[i].y + 1 < spill[i];
     };
@@ -626,8 +698,12 @@ bool GeneratedHydrology::buildBasins(const std::function<bool()>& cancelled) {
         int outlet = -1;
         for (size_t k = 0; k < component.size(); ++k) {
             const int j = component[k];
-            // Sub-sea dry map terrain supplies no standing-water source.
-            if ((ground[j].y >= SEA_LEVEL_Y || waterLand(ground[j].land)) &&
+            // A landlocked sphere basin can collect rain-fed water when its
+            // floor is humid. Dry floors have no standing-water source.
+            const bool lakeSource = sphereLowlands
+                                        ? world.regions[j].humidity >= .40f
+                                        : waterLand(ground[j].land);
+            if ((ground[j].y >= SEA_LEVEL_Y || lakeSource) &&
                 (seed < 0 || Node{ground[j].y, j} < Node{ground[seed].y, seed}))
                 seed = j;
             const int from = parent[j];
@@ -799,7 +875,9 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
         if (!oceanAcrossBasins || !canSurveyOcean(regions[region]))
             return false;
         auto& survey = ocean[region];
-        if (!survey) survey = footprint(uint64_t(region) << 1);
+        if (!survey)
+            survey = footprint(connectedSphereOcean() ? oceanKey(region, SeaY)
+                                                      : uint64_t(region) << 1);
         return survey->masks.at(region).test(index(tile));
     };
     const auto seed = center(basin.seed);
@@ -820,6 +898,11 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
     frontier[minimum].push_back({&start, seed});
     const int period = width * Side;
     const int depth = height * Side;
+    const bool sphere = isSphere();
+    const size_t maxLakeRegions =
+        connectedSphereOcean() && ground[basin.seed].y < SEA_LEVEL_Y
+            ? MaxSubseaLakeRegions
+            : MaxLakeRegions;
     int searchLimit = basin.sillY;
     unsigned visitedTiles = 0;
     for (int level = minimum; level <= searchLimit; ++level) {
@@ -830,8 +913,10 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
             bucket.pop_back();
             for (const auto dir : Directions) {
                 Vec2i next{tile.x + dir.x, tile.y + dir.y};
-                if (isSphere()) {
-                    next = canonicalStep(tile, dir);
+                if (sphere) {
+                    if (next.x < 0 || next.x >= period || next.y < 0 ||
+                        next.y >= depth)
+                        next = canonicalStep(tile, dir);
                 } else {
                     if (next.x < 0) next.x += period;
                     if (next.x == period) next.x = 0;
@@ -873,7 +958,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
                 if (!sameRegion) {
                     auto it = search.find(i);
                     if (it == search.end()) {
-                        if (search.size() >= MaxLakeRegions) {
+                        if (search.size() >= maxLakeRegions) {
                             // The work limit leaves this connection unknown.
                             // Keep only the fully surveyed lower levels.
                             const int threshold =
@@ -970,7 +1055,9 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
                 // A dry boundary cannot justify a full ocean survey.
                 if (!candidate.survey &&
                     candidate.sampler.belowSea(tile.x, tile.y))
-                    candidate.survey = footprint(uint64_t(i) << 1);
+                    candidate.survey =
+                        footprint(connectedSphereOcean() ? oceanKey(i, SeaY)
+                                                         : uint64_t(i) << 1);
                 if (candidate.survey)
                     result.ocean = candidate.survey->masks.at(i).test(index);
             }
@@ -1125,6 +1212,23 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     const auto* thresholds = lowered ? &seaThresholds() : nullptr;
     const auto index = [](Vec2i p) { return p.y % Side * Side + p.x % Side; };
     const int period = width * Side;
+    const bool sphere = isSphere();
+    const bool sphereSea = connectedSphereOcean();
+    const bool hasOpenEdge = !wrapZ && !sphere;
+    const auto canonical = [&](Vec2i p) {
+        if (sphere) {
+            if (p.x >= 0 && p.x < period && p.y >= 0 && p.y < height * Side)
+                return p;
+            return canonicalTile(p);
+        }
+        if (p.x < 0) p.x += period;
+        if (p.x == period) p.x = 0;
+        if (wrapZ) {
+            if (p.y < 0) p.y += height * Side;
+            if (p.y == height * Side) p.y = 0;
+        }
+        return p;
+    };
     std::unordered_map<int, SurveyTerrain> neighborhoods;
     // Shared connectivity knowledge is copied per region on first touch, so
     // the per-tile search below never takes a lock; the results are merged
@@ -1176,7 +1280,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         if (i < 0 || !regions[i].possibleOcean) return false;
         const auto& r = regions[i];
         const bool edge =
-            !wrapZ && (tile.y == 0 || tile.y == height * Side - 1);
+            hasOpenEdge && (tile.y == 0 || tile.y == height * Side - 1);
         auto& known = localFor(i);
         if (!lowered && r.deep) {
             // All columns of a fully submerged region touch each other.
@@ -1205,8 +1309,11 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         }
         pending.push_back({tile, i, false});
         seen.set(cell);
-        return edge || (lowered ? (*thresholds)[i] <= level
-                                : r.oceanSource && tile == center(i));
+        // The sphere ocean is seeded by a submerged regional component.
+        // Each wet column inside it can seed the adjacent coastal fringe.
+        return edge ||
+               (lowered ? (*thresholds)[i] <= level
+                        : r.oceanSource && (sphereSea || tile == center(i)));
     };
 
     const auto visit = [&](Vec2i start) {
@@ -1216,19 +1323,16 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         for (size_t k = 0; !connected && k < pending.size(); ++k) {
             const auto [tile, i, deep] = pending[k];
             const auto adjacent = [&](Vec2i p) {
-                if (p.x < 0) p.x += period;
-                if (p.x == period) p.x = 0;
-                if (wrapZ) {
-                    if (p.y < 0) p.y += height * Side;
-                    if (p.y == height * Side) p.y = 0;
-                }
-                return enqueue(p, regionAt(p.x, p.y));
+                p = canonical(p);
+                const int across = sphere ? p.y / Side * width + p.x / Side
+                                          : regionAt(p.x, p.y);
+                return enqueue(p, across);
             };
             if (deep) {
                 // Uniform neighbors share a wet face. Visit the neighboring
                 // region once and sample individual columns only at a shore.
                 const int x = i % width * Side, z = i / width * Side;
-                connected = !wrapZ && (z == 0 || z == (height - 1) * Side);
+                connected = hasOpenEdge && (z == 0 || z == (height - 1) * Side);
                 const auto next = neighbors(i);
                 for (size_t side = 0; !connected && side < next.size();
                      ++side) {
@@ -1246,11 +1350,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                                 z + (edge.y < 0   ? -1
                                      : edge.y > 0 ? Side
                                                   : d)};
-                        if (p.x < 0) p.x += period;
-                        if (p.x == period) p.x = 0;
-                        if (wrapZ)
-                            p.y = int(WorldWrap::mod(p.y, height * Side));
-                        connected = enqueue(p, across);
+                        connected = enqueue(canonical(p), across);
                     }
                 }
             } else {
@@ -1323,7 +1423,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
 }
 
 bool GeneratedHydrology::surveyedOceanAt(int region, Vec2i tile) const {
-    if (isSphere()) {
+    if (isSphere() && !connectedSphereOcean()) {
         const auto canonical = canonicalTile(tile);
         const int index = canonical.y % Side * Side + canonical.x % Side;
         return footprint(oceanKey(region, SeaY))->masks.at(region).test(index);
@@ -1794,7 +1894,8 @@ bool GeneratedHydrology::mayHaveStandingWater(int region) const {
 bool GeneratedHydrology::regionHasOcean(int region) const {
     const auto& water = regions[region];
     if (water.oceanSource) return true;
-    if (isSphere()) return water.nearOcean && water.possibleOcean;
+    if (isSphere() && !connectedSphereOcean())
+        return water.nearOcean && water.possibleOcean;
     if (!canProjectOcean(water)) return false;
     const auto key = oceanKey(region, SeaY);
     const auto containsWater = [&](const Footprint& survey) {
@@ -1950,7 +2051,8 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
     } else if (wrapZ) {
         z = int(WorldWrap::mod(z, height * Side));
     }
-    if (isSphere() && groundY < SEA_LEVEL_Y) return {SeaY, Sea};
+    if (isSphere() && !connectedSphereOcean() && groundY < SEA_LEVEL_Y)
+        return {SeaY, Sea};
     const auto channel = riverAt(x, z);
     const int i = regionAt(x, z);
     if (i < 0) return {};
@@ -2077,7 +2179,8 @@ WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
         const auto canonical = canonicalTile({x, z});
         x = canonical.x;
         z = canonical.y;
-        if (groundY < SEA_LEVEL_Y) return {SeaY, Sea};
+        if (!connectedSphereOcean() && groundY < SEA_LEVEL_Y)
+            return {SeaY, Sea};
     } else if (wrapZ) {
         z = int(WorldWrap::mod(z, height * Side));
     }
@@ -2262,14 +2365,16 @@ const std::vector<int16_t>& GeneratedHydrology::seaThresholds() const {
             for (int dz = -1; dz <= 1; ++dz)
                 for (int dx = -1; dx <= 1; ++dx) {
                     int zz = c.y + dz * Side;
-                    zz = wrapZ ? int(WorldWrap::mod(zz, height * Side))
-                               : std::clamp(zz, 0, height * Side - 1);
+                    if (!isSphere())
+                        zz = wrapZ ? int(WorldWrap::mod(zz, height * Side))
+                                   : std::clamp(zz, 0, height * Side - 1);
                     const int j = regionAt(c.x + dx * Side, zz);
                     depth = std::max(depth, ground[j].y + 2);
                 }
             bounds[i] = int16_t(std::min(SeaY, depth));
             if (bounds[i] == SeaY) continue;
-            if (wrapZ || i / width == 0 || i / width == height - 1) {
+            if (wrapZ || connectedSphereOcean() || i / width == 0 ||
+                i / width == height - 1) {
                 oceanThreshold[i] = bounds[i];
                 frontier[bounds[i]].push_back(i);
             }

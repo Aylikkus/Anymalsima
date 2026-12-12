@@ -2,6 +2,7 @@
 
 #include <BS_thread_pool.hpp>
 #include <queue>
+#include <span>
 
 #include "core/assets_api.hpp"
 #include "items/rock.hpp"
@@ -24,6 +25,8 @@ class WorldGenerator {
     World generateSphere(const WorldGenSettings& settings, IAssets* assets,
                          const std::function<bool()>& shouldCancel,
                          const PreviewStageSink& progress);
+    void classifyStandingWater(std::span<const uint16_t> lakeCoverage,
+                               const std::function<bool()>& shouldCancel);
     void generateHeight(const WorldGenSettings& settings,
                         std::function<bool()> shouldCancel);
     void generateHumidity(const WorldGenSettings& settings,

@@ -2081,18 +2081,17 @@ octahedral sphere worlds. The existing oriented `RIVR` polylines are still the
 coarse drainage graph; `GeneratedHydrology` now builds on top of them instead
 of being skipped.
 
-- `GeneratedHydrology` carries the world `SurfaceTopology` and `SurfaceField`.
-  Sphere region neighbours, shore rings and the 5x5 terrain halo use signed
-  `stepRegion`/`canonicalRegion` images, and terrain probes use the continuous
-  sphere field. Torus code paths keep their previous periodic behaviour.
-- `buildOcean` treats every region whose surface is below the global sea as the
-  one ocean body. There is no map edge to seed a flood from, and a sphere
-  column below sea level is sea in the terrain sampler as well.
+- Since generator 61, the largest face-connected group of submerged region
+  centers identifies the open ocean. The shoreline survey follows flooded
+  tiles from those regions across the octahedral seams. Enclosed lowlands can stay dry, and a river channel
+  through one keeps the surrounding region's depression label.
 - The regional priority flood and basin refinement run on canonical region
-  rings and canonical tile steps. A depression above sea level becomes a lake
-  body with a refined footprint, storage curve, outlet and map coverage; sea
-  level depressions are ocean. `refineOcean` fills the exact below-level mask
-  directly for a sphere.
+  rings and canonical tile steps. Upland lake bodies have refined footprints,
+  storage curves, outlets and map coverage. Enclosed below-sea basins can
+  collect rain-fed lakes where the climate supplies enough moisture.
+- Moisture falls off with distance at a scale proportional to the atlas
+  width. The ocean supplies moisture to basin floors. Nearby low ground
+  also moderates slopes, where warm, dry plains and hills can carry dunes.
 - River route construction stays in one signed unwrapped chart, where the
   oriented polyline is contiguous. Beds, reach profiles, lake outlets,
   confluences and springs are derived there. `finalizeSpansForSphere` then
@@ -2105,12 +2104,13 @@ of being skipped.
   columns, collision, distant LOD and previews therefore share one carved
   surface and one water table.
 - `generateSphere` builds hydrology after features, then labels `LAKE`/`OASIS`
-  regions and `previewWater` from the refined lake coverage. The finished
-  sphere atlas builds its river symbols from the canonical spans, so rivers are
-  drawn where chunks carve them.
+  and depression regions and fills `previewWater` from the ocean and refined
+  lake coverage. The finished sphere atlas builds its river symbols from the
+  canonical spans, so rivers are drawn where chunks carve them.
 - `readWorldMap` builds sphere hydrology for generator 59 and later, honouring
   the `river_profiles.dat` cache. Older sphere saves keep their uncarved
-  rivers. `RIVR` v2 frames remain the map format; the profile cache stores the
+  rivers. Generators 59 and 60 keep their original sea rule on reload.
+  `RIVR` v2 frames remain the map format, and the profile cache stores the
   canonical spans.
 
 Validation: `ctest` passes 1014/1014 (including `sphere_hydrology_carves_*`,

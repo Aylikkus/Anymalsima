@@ -280,8 +280,7 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     anym::measure::count("generation requested regions",
                          size_t(settings.width) * size_t(settings.height));
     if (world.isSphere()) {
-        // Shape-specific map generation. Torus keeps the existing passes
-        // byte-for-byte; a sphere has no bounded edge and no atlas-polar band.
+        // A sphere has no bounded edge and no atlas-polar band.
         return generateSphere(resolved, assets, shouldCancel, progress);
     }
 
@@ -422,46 +421,7 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         // The river trace can touch the coast in several regions. Only a
         // region with a real fan may carry the Delta label on the map.
         landforms::relabelDeltas(world);
-        // Candidate basins often refine to a smaller lake or none at all.
-        // Label the regions holding a meaningful part of an actual lake.
-        constexpr int RegionArea =
-            WorldWrap::RegionSize * WorldWrap::RegionSize;
-        world.previewWater.resize(world.regions.size());
-        parallelRows(0, world.height, shouldCancel, [&](int z) {
-            for (int x = 0; x < world.width; ++x) {
-                const int i = z * world.width + x;
-                const bool sea = world.hydrology->candidateBody(i) ==
-                                 GeneratedHydrology::Sea;
-                auto &region = world.regions[i];
-                const bool low = region.land_height_m < SEA_LEVEL_Y;
-                // A refined reach still owns water even when the coarse graph
-                // has no direction for this region; keep it out of the
-                // dry-basin label.
-                const bool river = low && !sea && lakeCoverage[i] == 0 &&
-                                   world.hydrology->regionHasRiverWater(i);
-                if (low && !sea && lakeCoverage[i] == 0 && !river &&
-                    !world.hydrology->regionHasOcean(i)) {
-                    region.land = LandType::DEPRESSION;
-                    region.vegetation = VegetationType::NONE;
-                    region.removeFeature(FeatureMask::CORAL_REEF |
-                                         FeatureMask::SEA_ICE |
-                                         FeatureMask::ICE_SHEET);
-                } else if (region.land == LandType::DEPRESSION) {
-                    region.land = elevationLandType(region.height);
-                }
-                if (!sea && lakeCoverage[i] >= RegionArea / 8) {
-                    region.addFeature(FeatureMask::LAKE);
-                    // A real lake inside desert dunes is an oasis even when
-                    // the regional dune mask would have hidden its bank
-                    // vegetation.
-                    if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
-                        !region.hasFeature(FeatureMask::OASIS))
-                        region.addFeature(FeatureMask::OASIS);
-                }
-                world.previewWater[i] =
-                    sea || lakeCoverage[i] >= RegionArea / 2;
-            }
-        });
+        classifyStandingWater(lakeCoverage, shouldCancel);
     }
     if (shouldCancel()) return {};
     {
@@ -476,6 +436,46 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         world.memoryUsage().total() +
             (world.hydrology ? world.hydrology->memoryUsage().total() : 0));
     return std::move(world);
+}
+
+void WorldGenerator::classifyStandingWater(
+    std::span<const uint16_t> lakeCoverage,
+    const std::function<bool()> &shouldCancel) {
+    World &world = tempWorld;
+    // Rivers occupy channels within the lowland and preserve its land type.
+    // Candidate basins often refine to a smaller lake or none at all.
+    // Label the regions holding a meaningful part of an actual lake.
+    constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
+    world.previewWater.resize(world.regions.size());
+    parallelRows(0, world.height, shouldCancel, [&](int z) {
+        for (int x = 0; x < world.width; ++x) {
+            const int i = z * world.width + x;
+            const bool sea =
+                world.hydrology->candidateBody(i) == GeneratedHydrology::Sea;
+            auto &region = world.regions[i];
+            const bool low = region.land_height_m < SEA_LEVEL_Y;
+            if (low && !sea && lakeCoverage[i] == 0 &&
+                !world.hydrology->regionHasOcean(i)) {
+                region.land = LandType::DEPRESSION;
+                region.vegetation = VegetationType::NONE;
+                region.removeFeature(FeatureMask::CORAL_REEF |
+                                     FeatureMask::SEA_ICE |
+                                     FeatureMask::ICE_SHEET);
+            } else if (region.land == LandType::DEPRESSION) {
+                region.land = elevationLandType(region.height);
+            }
+            if (!sea && lakeCoverage[i] >= RegionArea / 8) {
+                region.addFeature(FeatureMask::LAKE);
+                // A real lake inside desert dunes is an oasis even when
+                // the regional dune mask would have hidden its bank
+                // vegetation.
+                if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
+                    !region.hasFeature(FeatureMask::OASIS))
+                    region.addFeature(FeatureMask::OASIS);
+            }
+            world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
+        }
+    });
 }
 
 void WorldGenerator::generateHeight(const WorldGenSettings &settings,

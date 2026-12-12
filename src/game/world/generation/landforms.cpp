@@ -296,6 +296,9 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         generatorVersion >= WorldMeta::DepressionTerrainVersion &&
         region.land == LandType::DEPRESSION &&
         kind == LandmarkKind::SaltFlats && region.landform_level_m > 0;
+    const bool clusteredDepression =
+        sphere && generatorVersion >= WorldMeta::TerrainParityVersion &&
+        depressionSalt;
     if (!width || region.land == LandType::DEEP_WATER ||
         region.land == LandType::WATER || region.land == LandType::SHORE ||
         (region.land == LandType::DEPRESSION && !depressionSalt) ||
@@ -322,7 +325,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     // A clustered dry province owns its whole footprint. Older generator-40
     // worlds may still carry a competing oasis, marsh or plateau flag inside
     // it; the province must win or the cluster develops a region-sized hole.
-    if (!depressionSalt &&
+    if ((!depressionSalt || clusteredDepression) &&
         generatorVersion >= WorldMeta::ClusteredLandformVersion) {
         const auto clustered = [&](ClusterFamily family, FeatureMask flag) {
             if (!region.hasFeature(flag)) return false;
@@ -349,7 +352,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     out.rimY = out.baseY + 1;
     out.floorY = out.baseY;
     out.seed = salt;
-    if (depressionSalt) {
+    if (depressionSalt && !clusteredDepression) {
         // The warped rim stays inside the dry region, even at maximum jitter.
         out.radius = std::min(out.radius, 44.0);
         out.floorY = region.landform_level_m;

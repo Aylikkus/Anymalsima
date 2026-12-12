@@ -135,6 +135,10 @@ class GeneratedHydrology {
         bool oceanAcrossBasins = false,
         std::vector<uint16_t>* previewLakeCoverage = nullptr,
         ByteView riverProfiles = {}, unsigned workerCount = 0);
+    // A closed sphere has no edge to seed the sea. Use its largest
+    // face-connected component of submerged region centers.
+    static std::vector<bool> sphereOceanRegions(
+        const World& world, const std::function<bool()>& cancelled);
     Bytes encodeRiverProfiles(int generatorVersion) const;
 
     uint32_t candidateBody(int region) const;
@@ -301,7 +305,7 @@ class GeneratedHydrology {
     struct Ground {
         FeatureMask features = FeatureMask::None;
         int16_t y = 0;
-        int16_t depressionSaltY = -1;
+        int16_t saltLevelY = -1;
         LandType land = LandType::PLAINS;
         // Hot, dry land. Generator 43 keeps standing water out of most of it.
         bool desert = false;
@@ -320,6 +324,7 @@ class GeneratedHydrology {
         bool possibleOcean : 1 = false;
     };
     static_assert(sizeof(RegionWater) <= 16);
+    bool connectedSphereOcean() const;
     bool canCrossOcean(const RegionWater& region) const {
         return oceanAcrossBasins || region.body <= Sea;
     }
@@ -364,8 +369,9 @@ class GeneratedHydrology {
     std::array<int, 9> shoreNeighborhood(int region) const;
     std::array<int, 4> neighbors(int region) const;
     TerrainNeighborhood terrain(int region) const;
-    bool buildOcean(const std::function<bool()>& cancelled);
-    bool buildBasins(const std::function<bool()>& cancelled);
+    bool buildOcean(const World& world, const std::function<bool()>& cancelled);
+    bool buildBasins(const World& world,
+                     const std::function<bool()>& cancelled);
     bool buildRiverBeds(const World& world,
                         const std::function<bool()>& cancelled);
     bool restoreRiverProfiles(ByteView bytes, int generatorVersion);
