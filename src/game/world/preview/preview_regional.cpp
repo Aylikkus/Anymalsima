@@ -251,7 +251,11 @@ bool Streamer::requestView(const View& view) {
     const double top = view.centerRegionZ - halfH;
     const double bottom = view.centerRegionZ + halfH;
 
-    const auto tileAt = [rpt](double position, int regions, bool wrapped) {
+    const auto tileAt = [rpt, this](double position, int regions,
+                                    bool wrapped) {
+        // A sphere unfolds into an unbounded signed chart, so the visible
+        // rectangle is never clamped to the atlas square.
+        if (source_.sphere) return int64_t(std::floor(position / rpt));
         if (!wrapped) return int64_t(std::floor(position / rpt));
         const int64_t copies = int64_t(std::floor(position / regions));
         const auto tiles = (int64_t(regions) + rpt - 1) / rpt;
@@ -365,31 +369,65 @@ Placement Streamer::placeTile(int64_t imageTileX, int64_t imageTileZ, int scale,
     int64_t canonicalZ = 0;
     int64_t periodX = 0;
     int64_t periodZ = 0;
-    if (source_.wrap.enabled()) {
-        canonicalX = WorldWrap::mod(imageTileX, tileColumns);
-        periodX = floorDiv(imageTileX, tileColumns);
+    int64_t regionX0 = 0;
+    int64_t regionZ0 = 0;
+    int64_t displayX0 = 0;
+    int64_t displayZ0 = 0;
+    const bool sphereTiles = source_.sphere && source_.regionsX % rpt == 0 &&
+                             source_.regionsZ % rpt == 0;
+    if (sphereTiles) {
+        // Unfold the square into the signed chart. An odd atlas block is
+        // reflected in both axes and rotated 180 degrees, which is the same
+        // seam rule gameplay uses; the display cell stays where the caller
+        // asked for it.
+        const int64_t periodRegionsX = source_.regionsX;
+        const int64_t periodRegionsZ = source_.regionsZ;
+        const int64_t unwrappedX = imageTileX * rpt;
+        const int64_t unwrappedZ = imageTileZ * rpt;
+        const int64_t blockX = floorDiv(unwrappedX, periodRegionsX);
+        const int64_t blockZ = floorDiv(unwrappedZ, periodRegionsZ);
+        const int64_t localX = unwrappedX - blockX * periodRegionsX;
+        const int64_t localZ = unwrappedZ - blockZ * periodRegionsZ;
+        const bool rotate = ((blockX + blockZ) & 1) != 0;
+        regionX0 = rotate ? periodRegionsX - localX - rpt : localX;
+        regionZ0 = rotate ? periodRegionsZ - localZ - rpt : localZ;
+        displayX0 = unwrappedX;
+        displayZ0 = unwrappedZ;
+        placement.rotated = rotate;
+        canonicalX = regionX0 / rpt;
+        canonicalZ = regionZ0 / rpt;
     } else {
-        if (imageTileX < 0 || imageTileX >= tileColumns) return placement;
-        canonicalX = imageTileX;
-    }
-    if (source_.wrap.wrapsZ()) {
-        canonicalZ = WorldWrap::mod(imageTileZ, tileRows);
-        periodZ = floorDiv(imageTileZ, tileRows);
-    } else {
-        if (imageTileZ < 0 || imageTileZ >= tileRows) return placement;
-        canonicalZ = imageTileZ;
+        if (source_.wrap.enabled()) {
+            canonicalX = WorldWrap::mod(imageTileX, tileColumns);
+            periodX = floorDiv(imageTileX, tileColumns);
+        } else {
+            if (imageTileX < 0 || imageTileX >= tileColumns) return placement;
+            canonicalX = imageTileX;
+        }
+        if (source_.wrap.wrapsZ()) {
+            canonicalZ = WorldWrap::mod(imageTileZ, tileRows);
+            periodZ = floorDiv(imageTileZ, tileRows);
+        } else {
+            if (imageTileZ < 0 || imageTileZ >= tileRows) return placement;
+            canonicalZ = imageTileZ;
+        }
+        regionX0 = canonicalX * rpt;
+        regionZ0 = canonicalZ * rpt;
+        displayX0 = regionX0 + periodX * source_.regionsX;
+        displayZ0 = regionZ0 + periodZ * source_.regionsZ;
     }
 
-    const int64_t regionX0 = canonicalX * rpt;
-    const int64_t regionZ0 = canonicalZ * rpt;
     const int64_t regionX1 =
         std::min(regionX0 + rpt, int64_t(source_.regionsX));
     const int64_t regionZ1 =
         std::min(regionZ0 + rpt, int64_t(source_.regionsZ));
+    if (regionX1 <= regionX0 || regionZ1 <= regionZ0) return Placement{};
 
     placement.id = TileId{canonicalX, canonicalZ, scale};
-    placement.regionX = double(regionX0 + periodX * source_.regionsX);
-    placement.regionZ = double(regionZ0 + periodZ * source_.regionsZ);
+    placement.regionX = double(displayX0);
+    placement.regionZ = double(displayZ0);
+    placement.sourceRegionX = double(regionX0);
+    placement.sourceRegionZ = double(regionZ0);
     placement.regionsW = int(regionX1 - regionX0);
     placement.regionsH = int(regionZ1 - regionZ0);
     placement.pixelWidth = std::max(

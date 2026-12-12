@@ -63,6 +63,9 @@ struct PreviewStage {
     // World dimensions in regions.
     int width = 0;
     int height = 0;
+    // World shape, so a sphere's square atlas stays bounded while it is
+    // still being generated.
+    WorldShape shape = WorldShape::Torus;
     // Published cell grid. Full resolution until the creation menu asks for a
     // screen-bounded summary; regional coordinates still come from width and
     // height, so orbits, wrap and labels stay exact.
@@ -75,6 +78,7 @@ struct PreviewStage {
     std::vector<PreviewCell> cells;
 
     bool hasCells() const { return !cells.empty(); }
+    bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
     bool isWaterFrame() const {
         return kind == PreviewStageKind::Water && cells.empty();
     }
@@ -135,7 +139,8 @@ struct PreviewStageSink {
 
 namespace preview_stage {
 
-PreviewStage waterFrame(int width, int height, uint64_t generationId = 0);
+PreviewStage waterFrame(int width, int height, uint64_t generationId = 0,
+                        WorldShape shape = WorldShape::Torus);
 PreviewCell regionCell(const World& world, size_t index);
 PreviewStage capture(const World& world, PreviewStageKind kind,
                      int maxCellsX = 0, int maxCellsY = 0);

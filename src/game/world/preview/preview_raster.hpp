@@ -141,6 +141,10 @@ struct Request {
     // edges are different points of the sphere, so both the relief gradient
     // and the stamps clamp at the edge.
     bool periodicAtlas = true;
+    // The caller's world is a sphere. Preview palettes and samplers use this
+    // to make the octahedral outer edges fold-consistent instead of repeating
+    // the opposite edge.
+    bool sphere = false;
     // Tangent-space normal XY, height, and the upland mask in RGBA8.
     std::vector<uint8_t>* planetReliefRgba = nullptr;
 };
@@ -149,6 +153,17 @@ struct Request {
 // periodically. Cancellation discards the whole worker result.
 bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
                            const std::function<bool()>& cancelled);
+// Appends a full RGBA8 mip chain in upload order, clamping at the outer edges.
+// A sphere atlas square is not periodic, so its mips must not mix opposite
+// edges.
+bool appendClampedMipmaps(std::vector<uint8_t>& pixels, int width, int height,
+                          const std::function<bool()>& cancelled);
+// Makes the four outer edges of a sphere atlas fold-consistent at every mip
+// level. The octahedral mesh sews each square edge onto itself with the
+// opposite chart coordinate, so the two halves must carry the same texels or
+// the globe shows a meridian seam.
+void symmetrizeSphereAtlasEdges(std::vector<uint8_t>& pixels, int width,
+                                int height);
 
 struct Image {
     int width = 0;

@@ -1076,7 +1076,8 @@ TEST(preview_planet_artwork_repeats_at_both_texture_joins) {
     for (int y : {0, request.pixelHeight - 1}) {
         for (int x : {0, request.pixelWidth - 1}) {
             const size_t pixel = (size_t(y) * request.pixelWidth + x) * 4;
-            CHECK(!std::equal(planet.begin() + pixel, planet.begin() + pixel + 3,
+            CHECK(!std::equal(planet.begin() + pixel,
+                              planet.begin() + pixel + 3,
                               terrain.begin() + pixel));
         }
     }
@@ -1771,4 +1772,110 @@ TEST(preview_atlas_ice_sheet_stays_white_and_interpolates) {
             std::max(largestJump, std::abs(leftLuminance - rightLuminance));
     }
     CHECK(largestJump < 24);
+}
+
+TEST(preview_sphere_atlas_mips_clamp_and_fold_symmetry) {
+    constexpr int width = 16;
+    constexpr int height = 16;
+    std::vector<uint8_t> base(size_t(width) * height * 4, 0);
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) {
+            auto* pixel = &base[(size_t(y) * width + x) * 4];
+            pixel[0] = uint8_t(x * 14 + 8);
+            pixel[1] = uint8_t(y * 14 + 8);
+            pixel[2] = uint8_t((x + y) * 7);
+            pixel[3] = 255;
+        }
+    }
+
+    std::vector<uint8_t> pixels = base;
+    CHECK(preview_raster::appendClampedMipmaps(pixels, width, height, {}));
+    // Every mip level of the sphere atlas folds each square edge onto itself,
+    // or the octahedral mesh shows a meridian seam where it sews the two
+    // halves of that edge together.
+    preview_raster::symmetrizeSphereAtlasEdges(pixels, width, height);
+    size_t offset = 0;
+    int levelWidth = width;
+    int levelHeight = height;
+    int levels = 0;
+    while (offset + size_t(levelWidth) * size_t(levelHeight) * 4 <=
+           pixels.size()) {
+        for (int y = 0; y < levelHeight; ++y) {
+            for (int x = 0; x < levelWidth; ++x) {
+                int px = x;
+                int py = y;
+                if (x == 0 || x == levelWidth - 1) {
+                    py = levelHeight - 1 - y;
+                } else if (y == 0 || y == levelHeight - 1) {
+                    px = levelWidth - 1 - x;
+                } else {
+                    continue;
+                }
+                const auto* a =
+                    &pixels[offset + (size_t(y) * levelWidth + x) * 4];
+                const auto* b =
+                    &pixels[offset + (size_t(py) * levelWidth + px) * 4];
+                EQUAL(int(a[0]), int(b[0]), "fold red");
+                EQUAL(int(a[1]), int(b[1]), "fold green");
+                EQUAL(int(a[2]), int(b[2]), "fold blue");
+            }
+        }
+        ++levels;
+        offset += size_t(levelWidth) * size_t(levelHeight) * 4;
+        levelWidth = std::max(1, levelWidth / 2);
+        levelHeight = std::max(1, levelHeight / 2);
+        if (levelWidth == 1 && levelHeight == 1) break;
+    }
+    CHECK(levels > 1);
+
+    // Symmetrizing must not disturb the interior of the chart.
+    const size_t interior =
+        (size_t(height / 2) * width + size_t(width / 2)) * 4;
+    EQUAL(int(pixels[interior + 0]), int(base[interior + 0]), "interior red");
+    EQUAL(int(pixels[interior + 1]), int(base[interior + 1]), "interior green");
+    EQUAL(int(pixels[interior + 2]), int(base[interior + 2]), "interior blue");
+}
+
+TEST(preview_surface_sphere_columns_clamp_at_the_atlas_edge) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    World world{};
+    world.width = 2;
+    world.height = 2;
+    world.genSettings = WorldGenSettings::fromSeed(90);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.setShape(WorldShape::SphereOctahedral);
+    world.regions.resize(4);
+    for (int z = 0; z < 2; ++z) {
+        for (int x = 0; x < 2; ++x) {
+            auto& region = world.regions[size_t(z) * 2 + size_t(x)];
+            region = test::regionAt(SEA_LEVEL_Y + 40);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            region.humidity = .6f;
+            region.temperature_c = 12.f;
+            region.vegetation = VegetationType::GRASS;
+        }
+    }
+    CHECK(world.isSphere());
+
+    preview_surface::Sampler map(world, assets,
+                                 std::make_shared<SurfaceInputCache>(16));
+    const auto source = map.source();
+    const int edge = 2 * WorldWrap::RegionSize - 1;
+    // A sample one tile past the atlas edge repeats the edge column instead
+    // of wrapping to the opposite edge and drawing a hard seam.
+    bool sawOppositeDifference = false;
+    for (int z = 8; z < edge; z += 24) {
+        const auto inside = source.column(edge, z);
+        const auto outside = source.column(edge + 1, z);
+        EQUAL(outside.height, inside.height, "clamped height");
+        EQUAL(outside.waterDepth, inside.waterDepth, "clamped water");
+        EQUAL(outside.ice, inside.ice, "clamped ice");
+        const auto opposite = source.column(0, z);
+        if (opposite.height != inside.height ||
+            opposite.waterDepth != inside.waterDepth)
+            sawOppositeDifference = true;
+    }
+    CHECK(sawOppositeDifference);
 }

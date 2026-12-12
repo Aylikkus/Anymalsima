@@ -45,7 +45,7 @@ void WorldPreview::setWorld(const World* w) {
         return;
     }
 
-    navigation.reset(world->width, world->height, world->wrap());
+    navigation.reset(world->width, world->height, mapWrap(), world->isSphere());
     onSelectionChanged.emit();
 }
 
@@ -75,7 +75,7 @@ void WorldPreview::setStage(std::shared_ptr<const PreviewStage> next) {
         return;
     }
 
-    navigation.reset(stage->width, stage->height, stage->wrap());
+    navigation.reset(stage->width, stage->height, mapWrap(), stage->isSphere());
     onSelectionChanged.emit();
 }
 
@@ -219,8 +219,9 @@ int WorldPreview::mapHeight() const {
 }
 
 WorldWrap WorldPreview::mapWrap() const {
-    if (stage) return stage->wrap();
-    return world ? world->wrap() : WorldWrap{};
+    if (stage) return previewMapWrap(stage->isSphere(), stage->wrap());
+    if (!world) return WorldWrap{};
+    return previewMapWrap(world->isSphere(), world->wrap());
 }
 
 void WorldPreview::resetSelection() {
@@ -530,7 +531,9 @@ void WorldPreview::ensureRegional(const UIContext& context) {
         config.detailLevels = 3;
         config.maxCacheBytes = 24u << 20;
         regional.configure(config);
-        regional.setSource({regionsX, regionsZ, mapWrap(), rasterSourceId});
+        regional.setSource(
+            {regionsX, regionsZ, mapWrap(), rasterSourceId,
+             world ? world->isSphere() : (stage && stage->isSphere())});
         regional.setBuilder(
             [inputs](const preview_regional::BuildRequest& build,
                      preview_raster::Image& image) {
@@ -560,6 +563,12 @@ void WorldPreview::ensureRegionalBase(const UIContext& context) {
     // Canonical tiles form an overscanned backdrop. Their texel grid and
     // coverage stay fixed in world space as the viewport moves.
     constexpr int pixelsPerRegion = 8;
+    if (world ? world->isSphere() : (stage && stage->isSphere())) {
+        // A sphere unfolds into reflected blocks, and the coarse region raster
+        // would show its lattice fold. The symmetrized full-atlas underlay and
+        // the detailed streamed tiles cover this view instead.
+        return;
+    }
     if (regionalBackdropSource != rasterSourceId) {
         auto input = std::make_shared<RegionalInput>();
         input->world = world;
@@ -569,7 +578,8 @@ void WorldPreview::ensureRegionalBase(const UIContext& context) {
         config.maxCacheBytes = 4u << 20;
         regionalBackdrop.configure(config);
         regionalBackdrop.setSource(
-            {mapWidth(), mapHeight(), mapWrap(), rasterSourceId});
+            {mapWidth(), mapHeight(), mapWrap(), rasterSourceId,
+             world ? world->isSphere() : (stage && stage->isSphere())});
         regionalBackdrop.setBuilder(
             [input](const preview_regional::BuildRequest& build,
                     preview_raster::Image& image) {
@@ -727,7 +737,10 @@ void WorldPreview::drawAtlasBackdrop(RenderTarget& target,
         rasterTextureSource != rasterSourceId)
         return;
     const auto wrap = mapWrap();
+    const bool sphere =
+        world ? world->isSphere() : (stage && stage->isSphere());
     const int width = mapWidth(), height = mapHeight();
+    if (width <= 0 || height <= 0) return;
     const auto periodRange = [&](double a, double b, double origin, int period,
                                  bool wrapped) {
         if (!wrapped) return std::pair{0, 0};
@@ -736,17 +749,35 @@ void WorldPreview::drawAtlasBackdrop(RenderTarget& target,
                          int(std::ceil((b - origin) / span)) - 1};
     };
     const Rect map = transform.drawRect();
-    const auto [x0, x1] = periodRange(
-        map.x, map.x + map.width, transform.originX(), width, wrap.enabled());
-    const auto [z0, z1] = periodRange(
-        map.y, map.y + map.height, transform.originZ(), height, wrap.wrapsZ());
-    for (int z = z0; z <= z1; ++z)
-        for (int x = x0; x <= x1; ++x)
+    std::pair<int, int> xRange{0, 0};
+    std::pair<int, int> zRange{0, 0};
+    if (sphere) {
+        // Scroll forever: the octahedral square unfolds into reflected blocks.
+        // Each copy is the whole atlas rotated 180 degrees in an odd block.
+        xRange = periodRange(map.x, map.x + map.width, transform.originX(),
+                             width, true);
+        zRange = periodRange(map.y, map.y + map.height, transform.originZ(),
+                             height, true);
+    } else {
+        xRange = periodRange(map.x, map.x + map.width, transform.originX(),
+                             width, wrap.enabled());
+        zRange = periodRange(map.y, map.y + map.height, transform.originZ(),
+                             height, wrap.wrapsZ());
+    }
+    const float textureWidth = float(rasterTextureSize.x);
+    const float textureHeight = float(rasterTextureSize.y);
+    for (int z = zRange.first; z <= zRange.second; ++z) {
+        for (int x = xRange.first; x <= xRange.second; ++x) {
+            const bool rotated = sphere && (((x + z) & 1) != 0);
+            const Rect uv = rotated ? Rect{textureWidth, textureHeight,
+                                           -textureWidth, -textureHeight}
+                                    : Rect{0, 0, textureWidth, textureHeight};
             target.drawTexture(
                 transform.toScreenRect(double(x) * width, double(z) * height,
                                        width, height),
-                {0, 0, float(rasterTextureSize.x), float(rasterTextureSize.y)},
-                rasterTerrainTexture, rasterTextureSize);
+                uv, rasterTerrainTexture, rasterTextureSize);
+        }
+    }
 }
 
 void WorldPreview::drawRegionalTiles(RenderTarget& target,
@@ -768,11 +799,15 @@ void WorldPreview::drawRegionalTiles(RenderTarget& target,
                 rect.y + rect.height <= clip.y)
                 return;
             const Vec2u size = it->second.size;
-            target.drawTexture(
-                rect,
-                {float(inset), float(inset), float(size.x) - 2 * inset,
-                 float(size.y) - 2 * inset},
-                it->second.handle, size);
+            const float insetF = float(inset);
+            const Rect uv =
+                placement.rotated
+                    ? Rect{float(size.x) - insetF, float(size.y) - insetF,
+                           -(float(size.x) - 2 * insetF),
+                           -(float(size.y) - 2 * insetF)}
+                    : Rect{insetF, insetF, float(size.x) - 2 * insetF,
+                           float(size.y) - 2 * insetF};
+            target.drawTexture(rect, uv, it->second.handle, size);
             drew = true;
         };
         for (const auto& placement : streamer.plan().visible) place(placement);
@@ -1088,16 +1123,21 @@ void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
         bgfx::destroy(rasterTerrainTexture);
         rasterTerrainTexture = BGFX_INVALID_HANDLE;
     }
+    const bool spherical = world && world->isSphere();
     const auto uploadPlanet = [&](bgfx::TextureHandle& handle,
                                   const std::vector<uint8_t>& pixels) {
         if (pixels.empty()) return uint32_t(0);
         if (bgfx::isValid(handle)) bgfx::destroy(handle);
         const uint32_t bytes = uint32_t(pixels.size());
-        // Repeat on both UV axes. The full mip chain comes from the worker.
-        handle =
-            bgfx::createTexture2D(uint16_t(width), uint16_t(height), true, 1,
-                                  bgfx::TextureFormat::RGBA8, BGFX_TEXTURE_NONE,
-                                  bgfx::copy(pixels.data(), bytes));
+        // A torus planet repeats on both UV axes. A sphere atlas square is a
+        // bounded octahedral chart, so it clamps at every edge.
+        const uint64_t flags =
+            spherical ? (BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP)
+                      : BGFX_TEXTURE_NONE;
+        // The full mip chain comes from the worker.
+        handle = bgfx::createTexture2D(uint16_t(width), uint16_t(height), true,
+                                       1, bgfx::TextureFormat::RGBA8, flags,
+                                       bgfx::copy(pixels.data(), bytes));
         return bgfx::isValid(handle) ? bytes : 0;
     };
     const uint32_t planetBytes =

@@ -427,3 +427,59 @@ TEST(preview_navigation_resize_reset_and_interaction_gate) {
     CHECK(nav.back() == false);
     (void)regionalCenterX;
 }
+
+TEST(preview_navigation_sphere_regional_scrolls_forever) {
+    PreviewNavigation nav;
+    const WorldWrap torus = WorldWrap::fromRegions(4, 4);
+    const WorldWrap previewWrap = previewMapWrap(true, torus);
+    CHECK(!previewWrap.enabled());
+    CHECK(!previewWrap.wrapsZ());
+    // A torus keeps its two-axis wrap through the same helper.
+    EQUAL(previewMapWrap(false, torus).tiles, torus.tiles, "torus x period");
+    EQUAL(previewMapWrap(false, torus).depth, torus.depth, "torus z period");
+
+    nav.reset(4, 4, previewWrap, true);
+    nav.setViewport(Rect{0, 0, 800, 600}, 1.0f);
+
+    // Opening the regional view just inside the right edge is allowed.
+    const PreviewTransform world = nav.regionTransform();
+    const Vec2 nearEdge = world.toScreen(3.9, 2.0);
+    CHECK(click(nav, nearEdge.x, nearEdge.y) == PreviewAction::EnteredRegional);
+    checkClose(nav.regionalCenterX(), 3.9, "sphere regional centre", __FILE__,
+               __LINE__);
+
+    // The regional view is an unbounded unfolded chart: dragging far past an
+    // edge keeps scrolling into reflected atlas blocks.
+    const Vec2 centre = panelCentre(nav);
+    (void)drag(nav, centre.x, centre.y, centre.x - 5000.0f, centre.y);
+    CHECK(nav.regionalCenterX() > 4.0);
+    const double eastCenter = nav.regionalCenterX();
+    (void)drag(nav, centre.x, centre.y, centre.x + 9000.0f, centre.y);
+    CHECK(nav.regionalCenterX() < eastCenter);
+
+    // Hover maps the unfolded position back to a real canonical region.
+    const auto hovered = nav.regionAt(centre.x, centre.y);
+    CHECK(hovered.has_value());
+    CHECK(hovered->x >= 0 && hovered->x < 4);
+    CHECK(hovered->y >= 0 && hovered->y < 4);
+
+    // A site opened far outside the square lands on its canonical location
+    // and keeps its whole footprint inside the atlas.
+    CHECK(click(nav, centre.x, centre.y) == PreviewAction::EnteredSite);
+    const double half = 0.5 * double(nav.siteFootprintTiles());
+    CHECK(nav.siteCenterTileX() - half >= -Tolerance);
+    CHECK(nav.siteCenterTileX() + half <=
+          4.0 * WorldWrap::RegionSize + Tolerance);
+    CHECK(nav.siteCenterTileZ() - half >= -Tolerance);
+    CHECK(nav.siteCenterTileZ() + half <=
+          4.0 * WorldWrap::RegionSize + Tolerance);
+
+    // The site stays a bounded canonical window.
+    const PreviewTransform site = nav.tileTransform();
+    const Vec2 outside =
+        site.toScreen(4.0 * WorldWrap::RegionSize + 8.0, nav.siteCenterTileZ());
+    if (site.contains(outside.x, outside.y)) {
+        CHECK(!nav.tileAt(outside.x, outside.y).has_value());
+        CHECK(!nav.regionAt(outside.x, outside.y).has_value());
+    }
+}

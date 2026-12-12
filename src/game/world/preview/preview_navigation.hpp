@@ -7,6 +7,7 @@
 
 #include "core/geometry.hpp"
 #include "world/preview/preview_transform.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
 
 // The three explicit scales of the world-creation menu.
@@ -60,10 +61,17 @@ class PreviewNavigation {
     static constexpr float WorldMarginLogical = 12.0f;
 
     // A new generation replaces the whole selection.
-    void reset(int regionsX, int regionsZ, WorldWrap wrap) {
+    void reset(int regionsX, int regionsZ, WorldWrap wrap,
+               bool sphere = false) {
         regionsX_ = std::max(0, regionsX);
         regionsZ_ = std::max(0, regionsZ);
         wrap_ = wrap;
+        sphere_ = sphere;
+        topology_ =
+            sphere_
+                ? SurfaceTopology::forSphere(regionsX_ * WorldWrap::RegionSize)
+                : SurfaceTopology{};
+        if (sphere_ && !topology_.valid()) sphere_ = false;
         clearSelection();
     }
 
@@ -185,6 +193,22 @@ class PreviewNavigation {
             const auto tile = tileAt(x, y);
             if (!tile) return std::nullopt;
             return regionFromTile(*tile);
+        }
+        if (sphere_ && topology_.valid()) {
+            // The sphere regional view is an unfolded signed chart. Map the
+            // visible column through the same joint-parity rule gameplay uses
+            // so a hover or drill-down past an atlas edge names the real
+            // canonical region instead of the opposite edge.
+            const PreviewTransform transform = regionTransform();
+            if (!transform.valid() || !transform.contains(x, y))
+                return std::nullopt;
+            const double unitX =
+                (double(x) - transform.originX()) / transform.pixelsPerUnit();
+            const double unitZ =
+                (double(y) - transform.originZ()) / transform.pixelsPerUnit();
+            const auto image = topology_.canonicalRegion(
+                int64_t(std::floor(unitX)), int64_t(std::floor(unitZ)));
+            return Vec2i{image.canonicalX, image.canonicalZ};
         }
         return regionTransform().canonicalRegionAt(x, y, wrap_);
     }
@@ -317,8 +341,16 @@ class PreviewNavigation {
                 double unitX = 0.0;
                 double unitZ = 0.0;
                 if (continuousUnitAt(regionTransform(), x, y, unitX, unitZ)) {
-                    siteCenterTileX_ = unitX * double(WorldWrap::RegionSize);
-                    siteCenterTileZ_ = unitZ * double(WorldWrap::RegionSize);
+                    double centerX = unitX * double(WorldWrap::RegionSize);
+                    double centerZ = unitZ * double(WorldWrap::RegionSize);
+                    if (sphere_ && topology_.valid()) {
+                        const auto point =
+                            topology_.canonicalPoint(centerX, centerZ);
+                        centerX = point.x;
+                        centerZ = point.z;
+                    }
+                    siteCenterTileX_ = centerX;
+                    siteCenterTileZ_ = centerZ;
                     chooseSiteFootprint();
                     clampSiteCenter();
                     view_ = PreviewView::Site;
@@ -476,6 +508,10 @@ class PreviewNavigation {
     }
 
     void clampRegionalCenter() {
+        // A sphere atlas unfolds into an unbounded signed chart, so the
+        // regional view pans forever; its tiles reflect at every edge instead
+        // of repeating.
+        if (sphere_) return;
         if (!wrap_.enabled() && regionsX_ > 0)
             regionalCenterX_ =
                 std::clamp(regionalCenterX_, 0.0, double(regionsX_));
@@ -525,6 +561,10 @@ class PreviewNavigation {
     int regionsX_ = 0;
     int regionsZ_ = 0;
     WorldWrap wrap_{};
+    // Sphere worlds unfold into an unbounded signed chart; the topology maps
+    // an unwrapped hover or drill-down position back to a canonical region.
+    bool sphere_ = false;
+    SurfaceTopology topology_{};
 
     PreviewView view_ = PreviewView::World;
     double regionalCenterX_ = 0.0;

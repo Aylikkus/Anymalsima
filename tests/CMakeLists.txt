@@ -518,6 +518,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_navigation_scales_the_drag_threshold
              preview_navigation_right_click_and_back_restore
              preview_navigation_pin_and_hover_wrap_at_the_seam
+             preview_navigation_sphere_regional_scrolls_forever
              preview_navigation_resize_reset_and_interaction_gate
              preview_planet_every_numbered_cell_is_visible
              preview_planet_texture_joins_and_open_centre
@@ -552,6 +553,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_overhead_contours_join_tiles_and_wrapped_views
              preview_overhead_refines_a_narrow_channel_between_probes
              preview_overhead_uses_generated_columns_across_a_region_seam
+             preview_sphere_atlas_mips_clamp_and_fold_symmetry
+             preview_surface_sphere_columns_clamp_at_the_atlas_edge
              preview_river_clips_sample_distinct_wrapped_prefixes
              preview_river_clip_uses_distance_keeps_the_dry_base_and_curves
              preview_river_clip_playback_waits_for_a_complete_clip_and_the_overview
@@ -574,6 +577,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_landmark_footprints_show_wood_not_leaves_and_seam_copies
              preview_wetlands_and_ice_draw_readable_marks
              preview_regional_tiles_cover_the_view_across_both_seams
+             preview_regional_sphere_unfolds_infinite_blocks
+             preview_build_sphere_reflected_tile_uses_the_canonical_window
              preview_regional_zoom_narrows_coverage_without_rebuilding_tiles
              preview_regional_partial_tiles_cover_repeated_world_seams
              preview_regional_workers_claim_distinct_visible_tiles

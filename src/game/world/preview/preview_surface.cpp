@@ -3,6 +3,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <unordered_map>
 
 #include "core/measurement.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -14,6 +15,17 @@ namespace {
 float fade(float low, float high, float value) {
     const float t = std::clamp((value - low) / (high - low), 0.f, 1.f);
     return t * t * (3.f - 2.f * t);
+}
+
+// Chart distance from an octahedral outer edge, fading over one region. The
+// projection compresses chart space to zero there, so nearby physical points
+// have very different chart coordinates; the preview blends the symmetric
+// pair across the fold instead of exposing the coarse region lattice.
+float edgeFold(double coordinate, double period) {
+    if (!(period > 0.0)) return 0.f;
+    const double distance = std::min(coordinate, period - coordinate);
+    const double band = double(WorldWrap::RegionSize);
+    return float(std::clamp(1.0 - distance / band, 0.0, 1.0));
 }
 
 struct Paint {
@@ -62,77 +74,103 @@ Paint waterPaint(const GeneratedSurfaceSample& sample) {
 // carrying the patchwork of individual generated surface columns.
 class RegionalPalette {
    public:
-    explicit RegionalPalette(const preview_raster::Request& request);
+    RegionalPalette(const preview_raster::Request& request, bool sphere);
     Paint land(double x, double z, float height, float dx, float dz) const;
     bool openOcean(int x, int z) const;
 
    private:
     enum Field { Elevation, Humidity, Warmth, Sand, Ice, Fields };
     using Sample = std::array<float, Fields>;
+    struct RegionData {
+        Sample sample{};
+        bool deepSea = false;
+    };
+    const RegionData& regionData(int rx, int rz) const;
     Sample climate(double x, double z) const;
+    Sample climateRaw(double x, double z) const;
+    bool openOceanRaw(int x, int z) const;
+    float variationAt(double x, double z) const;
+    int canonicalRegionX(int x) const;
+    int canonicalRegionZ(int z) const;
 
     const preview_raster::Request& request;
-    int x0 = 0, z0 = 0, width = 0;
-    std::vector<Sample> samples;
-    std::vector<uint8_t> deepSea;
+    bool sphere = false;
+    bool valid = false;
+    mutable std::unordered_map<uint64_t, RegionData> cache;
 };
 
-RegionalPalette::RegionalPalette(const preview_raster::Request& request)
-    : request(request) {
-    if (!request.regionalView || !request.cellAt || request.regionsX <= 0 ||
-        request.regionsZ <= 0)
-        return;
-    x0 = int(std::floor(request.x0)) - 3;
-    z0 = int(std::floor(request.z0)) - 3;
-    width = int(std::ceil(request.x1)) - x0 + 4;
-    const int height = int(std::ceil(request.z1)) - z0 + 4;
-    samples.reserve(size_t(width) * height);
-    deepSea.reserve(size_t(width) * height);
-    for (int z = z0; z < z0 + height; ++z) {
-        const int rz = request.wrap.wrapsZ()
-                           ? int(WorldWrap::mod(z, request.regionsZ))
-                           : std::clamp(z, 0, request.regionsZ - 1);
-        const float seasonal = world_climate::seasonalOffsetWrappedC(
-            rz, request.regionsZ, snow::polar::StartingDay,
-            request.wrap.wrapsZ());
-        for (int x = x0; x < x0 + width; ++x) {
-            const int rx = request.wrap.enabled()
-                               ? int(WorldWrap::mod(x, request.regionsX))
-                               : std::clamp(x, 0, request.regionsX - 1);
-            const auto cell = request.cellAt(rx, rz);
-            const bool dune = cell.hasFeature(FeatureMask::DESERT_DUNES);
-            const bool ice = cell.hasFeature(FeatureMask::GLACIER) ||
-                             cell.hasFeature(FeatureMask::ICE_SHEET) ||
-                             cell.hasFeature(FeatureMask::ICE_GRAVE);
-            samples.push_back({float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
-                               cell.humidity, cell.temperatureC + seasonal,
-                               float(dune), float(ice)});
-            deepSea.push_back(cell.wet() &&
-                              cell.land == int8_t(LandType::DEEP_WATER) &&
-                              cell.landHeightM <= SEA_LEVEL_Y - 96 &&
-                              cell.temperatureC + seasonal >= 8.f && !ice &&
-                              !cell.hasFeature(FeatureMask::SEA_ICE) &&
-                              !cell.hasFeature(FeatureMask::VOLCANO) &&
-                              !cell.hasFeature(FeatureMask::LAKE));
-        }
-    }
+RegionalPalette::RegionalPalette(const preview_raster::Request& request,
+                                 bool sphere)
+    : request(request), sphere(sphere) {
+    valid = request.regionalView && request.cellAt && request.regionsX > 0 &&
+            request.regionsZ > 0;
 }
 
-bool RegionalPalette::openOcean(int x, int z) const {
-    if (deepSea.empty()) return false;
+int RegionalPalette::canonicalRegionX(int x) const {
+    return request.wrap.enabled() ? int(WorldWrap::mod(x, request.regionsX))
+                                  : std::clamp(x, 0, request.regionsX - 1);
+}
+
+int RegionalPalette::canonicalRegionZ(int z) const {
+    return request.wrap.wrapsZ() ? int(WorldWrap::mod(z, request.regionsZ))
+                                 : std::clamp(z, 0, request.regionsZ - 1);
+}
+
+const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
+                                                               int rz) const {
+    rx = canonicalRegionX(rx);
+    rz = canonicalRegionZ(rz);
+    const uint64_t key = (uint64_t(uint32_t(rx)) << 32) | uint32_t(rz);
+    if (const auto it = cache.find(key); it != cache.end()) return it->second;
+    const float seasonal = world_climate::seasonalOffsetWrappedC(
+        rz, request.regionsZ, snow::polar::StartingDay, request.wrap.wrapsZ());
+    const auto cell = request.cellAt(rx, rz);
+    const bool dune = cell.hasFeature(FeatureMask::DESERT_DUNES);
+    const bool ice = cell.hasFeature(FeatureMask::GLACIER) ||
+                     cell.hasFeature(FeatureMask::ICE_SHEET) ||
+                     cell.hasFeature(FeatureMask::ICE_GRAVE);
+    RegionData data;
+    data.sample = {float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
+                   cell.humidity, cell.temperatureC + seasonal, float(dune),
+                   float(ice)};
+    data.deepSea = cell.wet() && cell.land == int8_t(LandType::DEEP_WATER) &&
+                   cell.landHeightM <= SEA_LEVEL_Y - 96 &&
+                   cell.temperatureC + seasonal >= 8.f && !ice &&
+                   !cell.hasFeature(FeatureMask::SEA_ICE) &&
+                   !cell.hasFeature(FeatureMask::VOLCANO) &&
+                   !cell.hasFeature(FeatureMask::LAKE);
+    return cache.emplace(key, data).first->second;
+}
+
+bool RegionalPalette::openOceanRaw(int x, int z) const {
     constexpr double size = WorldWrap::RegionSize;
-    const int col = int(std::floor(x / size)) - x0;
-    const int row = int(std::floor(z / size)) - z0;
-    if (col < 1 || col >= width - 1 || row < 1 ||
-        row >= int(deepSea.size() / width) - 1)
-        return false;
+    const int col = int(std::floor(x / size));
+    const int row = int(std::floor(z / size));
     for (int dz = -1; dz <= 1; ++dz)
         for (int dx = -1; dx <= 1; ++dx)
-            if (!deepSea[size_t(row + dz) * width + col + dx]) return false;
+            if (!regionData(col + dx, row + dz).deepSea) return false;
     return true;
 }
 
-RegionalPalette::Sample RegionalPalette::climate(double x, double z) const {
+bool RegionalPalette::openOcean(int x, int z) const {
+    if (!valid) return false;
+    bool result = openOceanRaw(x, z);
+    if (!sphere) return result;
+    const double size = WorldWrap::RegionSize;
+    const double periodX = double(request.regionsX) * size;
+    const double periodZ = double(request.regionsZ) * size;
+    const float foldX = edgeFold(double(x), periodX);
+    if (foldX > 0.f) {
+        result = result && openOceanRaw(x, int(std::lround(periodZ - z)));
+    }
+    const float foldZ = edgeFold(double(z), periodZ);
+    if (foldZ > 0.f) {
+        result = result && openOceanRaw(int(std::lround(periodX - x)), z);
+    }
+    return result;
+}
+
+RegionalPalette::Sample RegionalPalette::climateRaw(double x, double z) const {
     constexpr double size = WorldWrap::RegionSize;
     const double gx = x / size - .5, gz = z / size - .5;
     const int ix = int(std::floor(gx)), iz = int(std::floor(gz));
@@ -146,18 +184,43 @@ RegionalPalette::Sample RegionalPalette::climate(double x, double z) const {
     Sample result{};
     for (int j = 0; j < 4; ++j)
         for (int i = 0; i < 4; ++i) {
-            const auto& sample =
-                samples[size_t(iz + j - 1 - z0) * width + ix + i - 1 - x0];
+            const auto& region = regionData(ix + i - 1, iz + j - 1).sample;
             const float w = wx[i] * wz[j];
-            for (int f = 0; f < Fields; ++f) result[f] += sample[f] * w;
+            for (int f = 0; f < Fields; ++f) result[f] += region[f] * w;
         }
     return result;
+}
+
+RegionalPalette::Sample RegionalPalette::climate(double x, double z) const {
+    Sample result = climateRaw(x, z);
+    if (!sphere) return result;
+    const auto blendSamples = [](const Sample& a, const Sample& b, float w) {
+        Sample out{};
+        for (int f = 0; f < Fields; ++f) out[f] = std::lerp(a[f], b[f], w);
+        return out;
+    };
+    const double size = WorldWrap::RegionSize;
+    const double periodX = double(request.regionsX) * size;
+    const double periodZ = double(request.regionsZ) * size;
+    const float foldX = edgeFold(x, periodX);
+    if (foldX > 0.f)
+        result = blendSamples(result, climateRaw(x, periodZ - z), .5f * foldX);
+    const float foldZ = edgeFold(z, periodZ);
+    if (foldZ > 0.f)
+        result = blendSamples(result, climateRaw(periodX - x, z), .5f * foldZ);
+    return result;
+}
+
+float RegionalPalette::variationAt(double x, double z) const {
+    return float(SoilGenerator::field(x, z, 252, request.featureSeed ^ 0xd198u,
+                                      request.wrap.tiles, request.wrap.depth) -
+                 .5);
 }
 
 Paint RegionalPalette::land(double x, double z, float height, float dx,
                             float dz) const {
     const auto field =
-        samples.empty() ? Sample{height, .54f, 15.f, 0.f, 0.f} : climate(x, z);
+        valid ? climate(x, z) : Sample{height, .54f, 15.f, 0.f, 0.f};
     // Keep local hills in the relief, with the larger-scale elevation
     // setting the color. Broad, softly edged tiers are filled areas.
     const float elevation = std::lerp(field[Elevation], height, .38f);
@@ -176,10 +239,20 @@ Paint RegionalPalette::land(double x, double z, float height, float dx,
     // Actual low ground still draws a pale beach along the generated bank.
     land = blend(land, {217, 192, 145},
                  (1.f - fade(1.f, 20.f, height - SEA_LEVEL_Y)) * .86f);
-    const float variation =
-        float(SoilGenerator::field(x, z, 252, request.featureSeed ^ 0xd198u,
-                                   request.wrap.tiles, request.wrap.depth) -
-              .5);
+    float variation = variationAt(x, z);
+    if (sphere) {
+        const double size = WorldWrap::RegionSize;
+        const double periodX = double(request.regionsX) * size;
+        const double periodZ = double(request.regionsZ) * size;
+        const float foldX = edgeFold(x, periodX);
+        if (foldX > 0.f)
+            variation =
+                std::lerp(variation, variationAt(x, periodZ - z), .5f * foldX);
+        const float foldZ = edgeFold(z, periodZ);
+        if (foldZ > 0.f)
+            variation =
+                std::lerp(variation, variationAt(periodX - x, z), .5f * foldZ);
+    }
     const float temperature =
         field[Warmth] - .008f * (height - field[Elevation]) + 3.f * variation;
     const float snow = fade(1.f, -8.f, temperature) *
@@ -595,10 +668,19 @@ SurfaceSampler& Sampler::terrain() {
     return *sampler;
 }
 
-GeneratedSurfaceSample Sampler::column(int x, int z) {
+GeneratedSurfaceSample Sampler::rawColumn(int x, int z) {
     auto& surface = terrain();
-    x = surface.wrapX(x);
-    z = surface.wrapZ(z);
+    if (world.isSphere()) {
+        // The preview treats the octahedral atlas as one bounded square. Its
+        // outer edges are a folded projection, not a repeat of the opposite
+        // edge, so a sample outside the atlas clamps at the edge instead of
+        // wrapping to the far side (which drew a hard seam across a site).
+        x = std::clamp(x, 0, surface.width() - 1);
+        z = std::clamp(z, 0, surface.depth() - 1);
+    } else {
+        x = surface.wrapX(x);
+        z = surface.wrapZ(z);
+    }
     const auto id = key(x, z);
     if (const auto it = samples.find(id); it != samples.end())
         return it->second;
@@ -608,9 +690,75 @@ GeneratedSurfaceSample Sampler::column(int x, int z) {
         .first->second;
 }
 
+namespace {
+
+// Fade a fold correction out over one region. The chart is strongly
+// anisotropic at an octahedral outer edge, so coarse per-region attributes on
+// the two sides of the fold can differ even though the physical points are
+// adjacent. Make the very edge symmetric and blend back to the true field
+// within a region.
+float foldFactor(int coordinate, int period) {
+    const int distance = std::min(coordinate, period - coordinate);
+    constexpr int Band = WorldWrap::RegionSize;
+    return std::clamp(1.f - float(distance) / float(Band), 0.f, 1.f);
+}
+
+GeneratedSurfaceSample mixFold(const GeneratedSurfaceSample& base,
+                               const GeneratedSurfaceSample& mirror, float w,
+                               bool baseIsCanonical) {
+    GeneratedSurfaceSample out = base;
+    out.height = std::lerp(base.height, mirror.height, w);
+    out.waterDepth = std::lerp(base.waterDepth, mirror.waterDepth, w);
+    out.snowDepth = std::lerp(base.snowDepth, mirror.snowDepth, w);
+    if (!baseIsCanonical) {
+        // Discrete fields cannot be averaged; both sides of the fold take the
+        // value at the same canonical member of the mirrored pair.
+        out.material = mirror.material;
+        out.cover = mirror.cover;
+        out.coverType = mirror.coverType;
+        out.ice = mirror.ice;
+        out.iceSheet = mirror.iceSheet;
+        out.lava = mirror.lava;
+    }
+    return out;
+}
+
+}  // namespace
+
+GeneratedSurfaceSample Sampler::column(int x, int z) {
+    const auto& surface = terrain();
+    const int periodX = surface.width();
+    const int periodZ = surface.depth();
+    x = std::clamp(x, 0, periodX - 1);
+    z = std::clamp(z, 0, periodZ - 1);
+    GeneratedSurfaceSample sample = rawColumn(x, z);
+    if (!world.isSphere()) return sample;
+    // Left/right edges fold z about the atlas centre; top/bottom edges fold x
+    // the same way. The mirror is the continuous chart fold N - z (clamped to
+    // the last column), so both unfolded copies evaluate the same pair.
+    const float foldX = foldFactor(x, periodX);
+    if (foldX > 0.f) {
+        const int mirrorZ = periodZ - z;
+        sample =
+            mixFold(sample, rawColumn(x, mirrorZ), .5f * foldX, z <= mirrorZ);
+    }
+    const float foldZ = foldFactor(z, periodZ);
+    if (foldZ > 0.f) {
+        const int mirrorX = periodX - x;
+        sample =
+            mixFold(sample, rawColumn(mirrorX, z), .5f * foldZ, x <= mirrorX);
+    }
+    return sample;
+}
+
 Source Sampler::source() {
     return {[this](int x, int z) { return column(x, z); },
             [this](int x, int z, int step) {
+                if (world.isSphere()) {
+                    auto& surface = terrain();
+                    x = std::clamp(x, 0, surface.width() - 1);
+                    z = std::clamp(z, 0, surface.depth() - 1);
+                }
                 return terrain().fineSurfaceIntersects(x, z, step);
             },
             [this](uint16_t material) {
@@ -632,7 +780,7 @@ preview_raster::Image rasterize(const preview_raster::Request& request) {
     // Use stable, nested contour levels with enough room for a readable line.
     const float contour = float(
         std::bit_ceil(unsigned(std::max(12, int(std::ceil(pixelSize * 6.f))))));
-    const RegionalPalette palette(request);
+    const RegionalPalette palette(request, request.sphere);
     const auto* regionalPalette = request.regionalView ? &palette : nullptr;
     Lattice coarse(request, step, regionalPalette),
         fine(request, 1, regionalPalette);

@@ -2025,3 +2025,44 @@ check and exercises the sphere model.
 Validation: shaders regenerate, `app` builds and the full `ctest` suite passes
 1000/1000. Device confirmation of local day/night, the polar caps and the
 local/global time panel is still pending.
+
+### Creation preview seams and infinite regional scroll (2026-12-12)
+
+The creation preview reused `World::wrap()` for the sphere atlas, and that
+helper reports a wrapping square for a sphere. The regional and site views
+therefore treated the atlas as periodic: panning or opening a site across the
+outer square edge sampled the opposite atlas side and drew a hard seam even
+though gameplay was smooth there. The 3D globe also uploaded a periodic,
+wrap-sampled texture and built periodic mip edges for a chart that is not
+periodic.
+
+A sphere atlas square is not a torus, but it can still be panned forever by
+unfolding it into the signed chart. An odd atlas block is reflected in both
+axes and rotated 180 degrees, exactly the joint-parity rule gameplay uses.
+The regional view now follows that rule and the site view remains a bounded
+canonical window.
+
+- `previewMapWrap` keeps a sphere's site window inside the square; the regional
+  centre is unbounded. `PreviewNavigation` stores the sphere topology, maps an
+  unwrapped hover or drill-down position back to a canonical region, and
+  canonicalizes a drill-down centre before opening the site.
+- `preview_regional` carries a `sphere` source flag. `placeTile` unfolds signed
+  tile cells into the canonical tile plus a 180-degree turn, keeps the display
+  cell unwrapped, and records the canonical build window separately.
+  `preview_build` samples that canonical window; the widget draws a turned tile
+  with flipped texture coordinates.
+- `WorldPreview` draws the full-atlas underlay for sphere as reflected blocks
+  and skips the coarse region backdrop, whose lattice would expose the fold.
+- The preview surface sampler and regional palette blend the symmetric chart
+  pair at the four outer atlas edges over one region, so coarse per-region
+  attributes do not leave a content seam where the unfolded copies meet.
+- The globe texture (`planetRgba`/`planetReliefRgba`) builds clamped mips and
+  symmetrizes all four square edges (and the four South-Pole corners) at every
+  mip level. The octahedral mesh sews each square edge onto itself with the
+  opposite chart coordinate, so the two halves must carry the same texels. The
+  sphere globe is uploaded with clamp sampler flags instead of repeat.
+
+The fold blend flattens the true field a little within one region of an outer
+edge; that is bounded and only affects the preview. Device confirmation of the
+globe and a long cross-edge regional scroll remains a manual check on a GPU
+build.

@@ -9,17 +9,38 @@
 
 namespace preview_build {
 
+static WorldWrap previewWrap(const World* world) {
+    return previewMapWrap(world && world->isSphere(),
+                          world ? world->wrap() : WorldWrap{});
+}
+
+static WorldWrap previewWrap(const PreviewStage* stage) {
+    return previewMapWrap(stage && stage->isSphere(),
+                          stage ? stage->wrap() : WorldWrap{});
+}
+
+static WorldWrap previewWrap(const RegionalInput& input) {
+    return input.stage ? previewWrap(input.stage.get())
+                       : previewWrap(input.world);
+}
+
+static bool previewSphere(const RegionalInput& input) {
+    return input.stage ? input.stage->isSphere()
+                       : (input.world && input.world->isSphere());
+}
+
 static void configureCellSource(preview_raster::Request& request,
                                 const RegionalInput& input) {
     if (input.stage) {
         const PreviewStage* source = input.stage.get();
         const int mapW = source->width;
         const int mapH = source->height;
-        const bool wrapsZ = source->wrapZ;
-        request.cellAt = [source, mapW, mapH, wrapsZ](int x, int z) {
-            const int cx = int(WorldWrap::mod(x, mapW));
-            const int cz = wrapsZ ? int(WorldWrap::mod(z, mapH))
-                                  : std::clamp(z, 0, mapH - 1);
+        const WorldWrap wrap = request.wrap;
+        request.cellAt = [source, mapW, mapH, wrap](int x, int z) {
+            const int cx = wrap.enabled() ? int(WorldWrap::mod(x, mapW))
+                                          : std::clamp(x, 0, mapW - 1);
+            const int cz = wrap.wrapsZ() ? int(WorldWrap::mod(z, mapH))
+                                         : std::clamp(z, 0, mapH - 1);
             return source->cellAt(cx, cz);
         };
         return;
@@ -64,11 +85,11 @@ bool buildRegionalBackdrop(const RegionalInput& input,
     preview_raster::Request request;
     request.regionsX = input.stage ? input.stage->width : input.world->width;
     request.regionsZ = input.stage ? input.stage->height : input.world->height;
-    request.wrap = input.stage ? input.stage->wrap() : input.world->wrap();
-    request.x0 = tile.regionX - padding;
-    request.z0 = tile.regionZ - padding;
-    request.x1 = tile.regionX + tile.regionsW + padding;
-    request.z1 = tile.regionZ + tile.regionsH + padding;
+    request.wrap = previewWrap(input);
+    request.x0 = tile.sourceRegionX - padding;
+    request.z0 = tile.sourceRegionZ - padding;
+    request.x1 = tile.sourceRegionX + tile.regionsW + padding;
+    request.z1 = tile.sourceRegionZ + tile.regionsH + padding;
     request.pixelWidth = tile.pixelWidth + 2;
     request.pixelHeight = tile.pixelHeight + 2;
     request.outline = false;
@@ -129,20 +150,21 @@ bool buildRegionalTile(RegionalInput& input,
     if (input.stage) {
         request.regionsX = input.stage->width;
         request.regionsZ = input.stage->height;
-        request.wrap = input.stage->wrap();
+        request.wrap = previewWrap(input.stage.get());
     } else if (input.world) {
         request.regionsX = input.world->width;
         request.regionsZ = input.world->height;
-        request.wrap = input.world->wrap();
+        request.wrap = previewWrap(input.world);
     } else {
         return false;
     }
     if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
+    request.sphere = previewSphere(input);
 
-    request.x0 = placement.regionX;
-    request.z0 = placement.regionZ;
-    request.x1 = placement.regionX + double(placement.regionsW);
-    request.z1 = placement.regionZ + double(placement.regionsH);
+    request.x0 = placement.sourceRegionX;
+    request.z0 = placement.sourceRegionZ;
+    request.x1 = placement.sourceRegionX + double(placement.regionsW);
+    request.z1 = placement.sourceRegionZ + double(placement.regionsH);
     request.pixelWidth = placement.pixelWidth;
     request.pixelHeight = placement.pixelHeight;
     // Progressive passes feed a coarser world-space grid first. Mixed wet/dry
@@ -173,15 +195,16 @@ bool buildSiteImage(RegionalInput& input,
     if (input.stage) {
         request.regionsX = input.stage->width;
         request.regionsZ = input.stage->height;
-        request.wrap = input.stage->wrap();
+        request.wrap = previewWrap(input.stage.get());
     } else if (input.world) {
         request.regionsX = input.world->width;
         request.regionsZ = input.world->height;
-        request.wrap = input.world->wrap();
+        request.wrap = previewWrap(input.world);
     } else {
         return false;
     }
     if (request.regionsX <= 0 || request.regionsZ <= 0) return false;
+    request.sphere = previewSphere(input);
 
     request.x0 = build.x0;
     request.z0 = build.z0;
@@ -214,11 +237,15 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     const int regionsZ =
         input.stage ? input.stage->height : input.world->height;
     if (regionsX <= 0 || regionsZ <= 0) return output;
+    const bool sphere = input.stage ? input.stage->isSphere()
+                                    : (input.world && input.world->isSphere());
 
     preview_raster::Request request;
     request.regionsX = regionsX;
     request.regionsZ = regionsZ;
-    request.wrap = input.stage ? input.stage->wrap() : input.world->wrap();
+    request.wrap =
+        input.stage ? previewWrap(input.stage.get()) : previewWrap(input.world);
+    request.sphere = sphere;
     request.x0 = 0.0;
     request.z0 = 0.0;
     request.x1 = double(regionsX);
@@ -236,16 +263,16 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     request.drawSymbols = true;
     request.featureSeed = input.featureSeed;
     request.cancelled = cancelled;
+    // A sphere atlas square is not a periodic texture. Its opposite edges are
+    // different points of the sphere, so do not repeat a stamp that crosses
+    // the frame edge onto the other side.
+    request.periodicAtlas = !sphere;
     if (input.world) request.terrainRgba = &output.terrainRgba;
     if (input.planet) {
         request.planetRgba = &output.planetRgba;
         request.planetReliefRgba = &output.planetReliefRgba;
         request.refineSamplesPerAxis = 2;
         request.smoothSurface = true;
-        // A sphere atlas square is not a periodic texture. Its opposite
-        // edges are different points of the sphere, so do not repeat a stamp
-        // that crosses the frame edge onto the other side.
-        request.periodicAtlas = !(input.world && input.world->isSphere());
     }
 
     RegionalInput cellSource;
@@ -353,14 +380,28 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     auto image = std::make_shared<preview_raster::Image>(
         preview_raster::rasterize(request));
     if (cancelled() || image->empty()) return output;
-    if (input.planet &&
-        (!preview_raster::appendPeriodicMipmaps(output.planetRgba,
-                                                 image->width, image->height,
-                                                 cancelled) ||
-         !preview_raster::appendPeriodicMipmaps(output.planetReliefRgba,
-                                                image->width, image->height,
-                                                cancelled)))
+    if (sphere && !output.terrainRgba.empty()) {
+        // The regional view unfolds the atlas into reflected blocks, so the
+        // low-resolution backdrop must agree along the folded outer edges.
+        preview_raster::symmetrizeSphereAtlasEdges(output.terrainRgba,
+                                                   image->width, image->height);
+    }
+    const auto appendMips = sphere ? preview_raster::appendClampedMipmaps
+                                   : preview_raster::appendPeriodicMipmaps;
+    if (input.planet && (!appendMips(output.planetRgba, image->width,
+                                     image->height, cancelled) ||
+                         !appendMips(output.planetReliefRgba, image->width,
+                                     image->height, cancelled)))
         return output;
+    if (sphere) {
+        // The globe sews each atlas square edge onto itself, so the two halves
+        // of every outer edge (and all four South Pole corners) must carry the
+        // same texels at every mip level or the seam is visible.
+        preview_raster::symmetrizeSphereAtlasEdges(output.planetRgba,
+                                                   image->width, image->height);
+        preview_raster::symmetrizeSphereAtlasEdges(output.planetReliefRgba,
+                                                   image->width, image->height);
+    }
     if (input.trace)
         input.trace->mark(input.stage ? "stage atlas raster finished"
                                       : "final atlas raster finished");

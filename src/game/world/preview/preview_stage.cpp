@@ -15,12 +15,14 @@ size_t PreviewStage::byteSize() const {
 
 namespace preview_stage {
 
-PreviewStage waterFrame(int width, int height, uint64_t generationId) {
+PreviewStage waterFrame(int width, int height, uint64_t generationId,
+                        WorldShape shape) {
     PreviewStage stage;
     stage.kind = PreviewStageKind::Water;
     stage.generationId = generationId;
     stage.width = width;
     stage.height = height;
+    stage.shape = shape;
     stage.wrapZ = true;
     return stage;
 }
@@ -58,6 +60,7 @@ PreviewStage capture(const World& world, PreviewStageKind kind, int maxCellsX,
     stage.kind = kind;
     stage.width = world.width;
     stage.height = world.height;
+    stage.shape = world.shape;
     stage.wrapZ = world.wrap().wrapsZ();
     stage.featureSeed = world.genSettings.feature_seed;
     stage.minTempC = world.min_temp_c;

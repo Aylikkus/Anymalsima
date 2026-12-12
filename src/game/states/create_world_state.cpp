@@ -265,7 +265,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         // milestones behind this one.
         worldPreview->setStage(
             std::make_shared<PreviewStage>(preview_stage::waterFrame(
-                settings.width, settings.height, generation)));
+                settings.width, settings.height, generation, settings.shape)));
         status->setText(_("Preparing the sea"));
     });
 

@@ -94,21 +94,32 @@ struct Source {
     int regionsZ = 0;
     WorldWrap wrap{};
     uint64_t generation = 0;
+    // A sphere square is unfolded into the signed chart: unwrapped tile
+    // coordinates outside the atlas reflect with a 180-degree turn instead of
+    // repeating the opposite edge. The streamer then plans an unbounded view.
+    bool sphere = false;
 };
 
 // One cached image placed in the unwrapped view. `imageTileX/Z` may lie
 // outside the canonical range after a seam crossing; `id` stays canonical.
+// `sourceRegionX/Z` is the canonical window the image was built from, which
+// differs from `regionX/Z` only when the placement is reflected.
 struct Placement {
     TileId id;
     int64_t imageTileX = 0;
     int64_t imageTileZ = 0;
     double regionX = 0.0;
     double regionZ = 0.0;
+    double sourceRegionX = 0.0;
+    double sourceRegionZ = 0.0;
     int regionsW = 0;
     int regionsH = 0;
     int pixelWidth = 0;
     int pixelHeight = 0;
     bool prefetch = false;
+    // The image is stored in the canonical chart; draw it rotated 180 degrees
+    // in this signed block.
+    bool rotated = false;
 };
 
 struct View {

@@ -880,6 +880,7 @@ TEST(preview_regional_backdrop_gutters_match_at_wrapped_seam) {
         preview_regional::BuildRequest request;
         request.placement.id.scale = 8;
         request.placement.regionX = regionX;
+        request.placement.sourceRegionX = double(int(regionX) % stage->width);
         request.placement.regionsW = request.placement.regionsH = 8;
         request.placement.pixelWidth = request.placement.pixelHeight = 64;
         Image image;
@@ -1015,4 +1016,113 @@ TEST(preview_regional_uses_flat_deep_ocean_and_samples_shallow_water) {
     CHECK(!water.empty());
     CHECK(shore.rgba[1] > water.rgba[1] && water.rgba[1] > deep.rgba[1]);
     CHECK(shore.rgba[1] - deep.rgba[1] < 28);
+}
+
+TEST(preview_regional_sphere_unfolds_infinite_blocks) {
+    Streamer streamer;
+    Config config;
+    config.async = false;
+    config.logicalPixelsPerRegion = 8;
+    config.regionsPerTile = 2;
+    streamer.configure(config);
+    streamer.setBuilder([](const preview_regional::BuildRequest& request,
+                           Image& image) {
+        image.width = request.placement.pixelWidth;
+        image.height = request.placement.pixelHeight;
+        image.rgba.assign(size_t(image.width) * size_t(image.height) * 4, 255);
+        image.wet.assign(size_t(image.width) * size_t(image.height), 0);
+        image.families.assign(size_t(image.width) * size_t(image.height), 0);
+        return true;
+    });
+    // The preview supplies a bounded wrap; the sphere flag unfolds the square
+    // into the signed chart anyway.
+    streamer.setSource({4, 4, WorldWrap{}, 1, true});
+
+    CHECK(streamer.requestView(View{3.0, 2.0, 128, 128, 1.0f}));
+    const auto& visible = streamer.plan().visible;
+    const auto find = [&](int64_t imageTileX,
+                          int64_t imageTileZ) -> const Placement* {
+        for (const auto& placement : visible)
+            if (placement.imageTileX == imageTileX &&
+                placement.imageTileZ == imageTileZ)
+                return &placement;
+        return nullptr;
+    };
+
+    // Tile 2 is the first signed tile of the next block: it reflects and
+    // rotates to canonical tile 1.
+    const Placement* east = find(2, 0);
+    CHECK(east != nullptr);
+    EQUAL(east->id.x, 1, "east canonical tile");
+    EQUAL(east->id.z, 1, "east canonical row");
+    EQUAL(east->sourceRegionX, 2.0, "east source window");
+    EQUAL(east->sourceRegionZ, 2.0, "east source row");
+    EQUAL(east->regionX, 4.0, "east display window");
+    CHECK(east->rotated);
+
+    // Tile 3 reflects to canonical tile 0, still rotated.
+    const Placement* further = find(3, 0);
+    CHECK(further != nullptr);
+    EQUAL(further->id.x, 0, "further canonical tile");
+    EQUAL(further->sourceRegionX, 0.0, "further source window");
+    EQUAL(further->regionX, 6.0, "further display window");
+    CHECK(further->rotated);
+
+    // Two blocks out is identity again.
+    const Placement* repeat = find(4, 0);
+    CHECK(repeat != nullptr);
+    EQUAL(repeat->id.x, 0, "repeat canonical tile");
+    EQUAL(repeat->id.z, 0, "repeat canonical row");
+    EQUAL(repeat->regionX, 8.0, "repeat display window");
+    CHECK(!repeat->rotated);
+
+    // The block before the atlas reflects the other way.
+    const Placement* west = find(-1, 0);
+    CHECK(west != nullptr);
+    EQUAL(west->id.x, 0, "west canonical tile");
+    EQUAL(west->sourceRegionX, 0.0, "west source window");
+    EQUAL(west->regionX, -2.0, "west display window");
+    CHECK(west->rotated);
+
+    // A real build consumes the canonical window, not the displayed one.
+    CHECK(streamer.pump(8) > 0);
+}
+
+TEST(preview_build_sphere_reflected_tile_uses_the_canonical_window) {
+    auto stage = std::make_shared<PreviewStage>();
+    stage->width = 8;
+    stage->height = 8;
+    stage->shape = WorldShape::SphereOctahedral;
+    for (int z = 0; z < stage->height; ++z) {
+        for (int x = 0; x < stage->width; ++x) {
+            PreviewCell cell = landCell(.45f + .03f * float(x));
+            cell.humidity = .2f + .06f * float(z);
+            cell.vegetation = x >= 4 ? int8_t(VegetationType::FOREST)
+                                     : int8_t(VegetationType::GRASS);
+            stage->cells.push_back(cell);
+        }
+    }
+    preview_build::RegionalInput input;
+    input.stage = stage;
+
+    const auto build = [&](double displayX, double sourceX) {
+        preview_regional::BuildRequest request;
+        request.placement.id.scale = 8;
+        request.placement.regionX = displayX;
+        request.placement.sourceRegionX = sourceX;
+        request.placement.regionsW = request.placement.regionsH = 2;
+        request.placement.pixelWidth = request.placement.pixelHeight = 16;
+        request.samplesPerRegion = 8;
+        Image image;
+        CHECK(preview_build::buildRegionalTile(input, request, image));
+        return image;
+    };
+
+    // A reflected block displays the same canonical window further out; the
+    // builder must sample the canonical region, not the displayed one.
+    const Image reflected = build(4.0, 2.0);
+    const Image canonical = build(2.0, 2.0);
+    const Image displayed = build(4.0, 4.0);
+    CHECK(reflected.rgba == canonical.rgba);
+    CHECK(reflected.rgba != displayed.rgba);
 }

@@ -66,7 +66,9 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     constexpr double RegionTiles = WorldWrap::RegionSize;
     const double atlas = double(w) * RegionTiles;
 
-    if (progress) progress(preview_stage::waterFrame(unsigned(w), unsigned(h)));
+    if (progress)
+        progress(preview_stage::waterFrame(unsigned(w), unsigned(h), 0,
+                                           WorldShape::SphereOctahedral));
 
     // 1) Deterministic height and crust. Every scalar is evaluated at the
     // region centre's shared sphere direction, so both sides of an atlas seam

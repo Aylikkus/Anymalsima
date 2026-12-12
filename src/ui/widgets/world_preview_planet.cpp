@@ -8,8 +8,10 @@
 #include "world_preview.hpp"
 
 bool WorldPreview::usesPlanet() const {
-    return overview == WorldOverview::Planet && world && mapWrap().enabled() &&
-           mapWrap().wrapsZ();
+    if (overview != WorldOverview::Planet || !world) return false;
+    if (world->isSphere()) return true;
+    const WorldWrap wrap = mapWrap();
+    return wrap.enabled() && wrap.wrapsZ();
 }
 
 void WorldPreview::releasePlanetMesh() {

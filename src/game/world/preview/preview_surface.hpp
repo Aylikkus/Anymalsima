@@ -34,6 +34,7 @@ class Sampler {
 
    private:
     GeneratedSurfaceSample column(int x, int z);
+    GeneratedSurfaceSample rawColumn(int x, int z);
     SurfaceSampler& terrain();
 
     const World& world;

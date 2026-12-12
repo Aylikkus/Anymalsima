@@ -102,3 +102,12 @@ struct WorldWrap {
         return {deltaX(x + half, refX) - half, deltaZ(z + half, refZ) - half};
     }
 };
+
+// The creation preview keeps a sphere's *site* window inside the square atlas:
+// its outer edges are a folded octahedral projection, not a repeat of the
+// opposite edge. The regional view instead unfolds those edges into reflected
+// blocks, so it is deliberately unbounded. A torus (including a legacy
+// bounded-Z world) keeps its ordinary wrap.
+inline WorldWrap previewMapWrap(bool sphere, const WorldWrap& worldWrap) {
+    return sphere ? WorldWrap{} : worldWrap;
+}

@@ -1861,8 +1861,7 @@ void drawSymbols(Image& image, const Request& request,
         drawRivers(image, request, projection, occupied);
         drawVolcanoes(image, request, projection, occupied);
         drawPeaks(image, request, projection, occupied);
-        if (!request.planetSymbols)
-            drawBillboards(image, request, projection);
+        if (!request.planetSymbols) drawBillboards(image, request, projection);
         drawLandmarkTrees(image, request, projection, occupied);
         return;
     }
@@ -3181,8 +3180,10 @@ Image rasterize(const Request& request) {
     return image;
 }
 
-bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
-                           const std::function<bool()>& cancelled) {
+namespace {
+
+bool appendMipChain(std::vector<uint8_t>& pixels, int width, int height,
+                    bool periodic, const std::function<bool()>& cancelled) {
     if (width <= 0 || height <= 0 ||
         pixels.size() != size_t(width) * height * 4)
         return false;
@@ -3196,6 +3197,10 @@ bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
     }
     pixels.reserve(capacity);
 
+    const auto at = [periodic](int index, int size) {
+        if (periodic) return (index % size + size) % size;
+        return std::clamp(index, 0, size - 1);
+    };
     while (width > 1 || height > 1) {
         const int w = std::max(1, width / 2);
         const int h = std::max(1, height / 2);
@@ -3205,12 +3210,12 @@ bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
             if (cancelled && cancelled()) return false;
             const float sy = (float(y) + .5f) * height / h - .5f;
             const int j = int(std::floor(sy));
-            const int j1 = (j + 1) % height;
+            const int j1 = at(j + 1, height);
             const float ty = sy - j;
             for (int x = 0; x < w; ++x) {
                 const float sx = (float(x) + .5f) * width / w - .5f;
                 const int i = int(std::floor(sx));
-                const int i1 = (i + 1) % width;
+                const int i1 = at(i + 1, width);
                 const float tx = sx - i;
                 const auto pixel = [&](int px, int py) {
                     return pixels.data() + base + (size_t(py) * width + px) * 4;
@@ -3235,6 +3240,75 @@ bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
         height = h;
     }
     return true;
+}
+
+}  // namespace
+
+bool appendPeriodicMipmaps(std::vector<uint8_t>& pixels, int width, int height,
+                           const std::function<bool()>& cancelled) {
+    return appendMipChain(pixels, width, height, true, cancelled);
+}
+
+bool appendClampedMipmaps(std::vector<uint8_t>& pixels, int width, int height,
+                          const std::function<bool()>& cancelled) {
+    return appendMipChain(pixels, width, height, false, cancelled);
+}
+
+void symmetrizeSphereAtlasEdges(std::vector<uint8_t>& pixels, int width,
+                                int height) {
+    if (width < 2 || height < 2 || pixels.size() < size_t(width) * height * 4)
+        return;
+    using Point = std::pair<int, int>;
+    size_t offset = 0;
+    int w = width;
+    int h = height;
+    while (w >= 2 && h >= 2 &&
+           offset + size_t(w) * size_t(h) * 4 <= pixels.size()) {
+        const auto* level = pixels.data() + offset;
+        const auto get = [&](int x, int y, int c) {
+            return int(
+                level[(size_t(y) * size_t(w) + size_t(x)) * 4 + size_t(c)]);
+        };
+        const auto set = [&](int x, int y, const std::array<int, 4>& value) {
+            auto* p = &pixels[offset + (size_t(y) * size_t(w) + size_t(x)) * 4];
+            for (int c = 0; c < 4; ++c) p[c] = uint8_t(value[size_t(c)]);
+        };
+        const auto average = [&](std::initializer_list<Point> points) {
+            std::array<int, 4> value{};
+            for (const auto& [x, y] : points)
+                for (int c = 0; c < 4; ++c) value[size_t(c)] += get(x, y, c);
+            for (int c = 0; c < 4; ++c)
+                value[size_t(c)] = int(std::lround(double(value[size_t(c)]) /
+                                                   double(points.size())));
+            return value;
+        };
+        // All four atlas corners represent the South Pole. Keep them equal.
+        const std::array<Point, 4> corners{
+            Point{0, 0}, Point{w - 1, 0}, Point{0, h - 1}, Point{w - 1, h - 1}};
+        const auto corner =
+            average({corners[0], corners[1], corners[2], corners[3]});
+        for (const auto& [x, y] : corners) set(x, y, corner);
+        // Each square edge folds onto itself with the opposite coordinate.
+        for (int y = 1; y < h - 1 - y; ++y) {
+            const auto left = average({{0, y}, {0, h - 1 - y}});
+            set(0, y, left);
+            set(0, h - 1 - y, left);
+            const auto right = average({{w - 1, y}, {w - 1, h - 1 - y}});
+            set(w - 1, y, right);
+            set(w - 1, h - 1 - y, right);
+        }
+        for (int x = 1; x < w - 1 - x; ++x) {
+            const auto bottom = average({{x, 0}, {w - 1 - x, 0}});
+            set(x, 0, bottom);
+            set(w - 1 - x, 0, bottom);
+            const auto top = average({{x, h - 1}, {w - 1 - x, h - 1}});
+            set(x, h - 1, top);
+            set(w - 1 - x, h - 1, top);
+        }
+        offset += size_t(w) * size_t(h) * 4;
+        w = std::max(1, w / 2);
+        h = std::max(1, h / 2);
+    }
 }
 
 }  // namespace preview_raster
