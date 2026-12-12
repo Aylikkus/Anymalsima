@@ -1,6 +1,6 @@
 # Handoff: sphere-world landmark parity
 
-Status: **in progress; steps 0-4 are done. Torus remains the reference
+Status: **in progress; steps 0-5 are done. Torus remains the reference
 implementation.**
 Prepared on 2026-12-12.
 
@@ -663,7 +663,7 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 5 — Ravines (not started).**
+**Current step: Step 6 — Badlands and salt flats (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
@@ -672,7 +672,7 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 | 2. Plateaus and craters | Done | 2026-12-12 | Shared small-world crater fallback, seam-consistent region/dry queries, LOD/preview/save coverage. |
 | 3. Volcanoes | Done | 2026-12-12 | Seam-safe province selection, cone shaping, dry summit and preview/LOD coverage. |
 | 4. Cliffs | Done | 2026-12-12 | Canonical 3x3 cell selection, seam-aware ridge/roof, dry-cell and post-hydrology water veto, LOD/preview coverage. |
-| 5. Ravines | Not started | — | — |
+| 5. Ravines | Done | 2026-12-12 | Canonical clipped cells, shared eligibility/selection, seam-image shaping, LOD/preview/save coverage. |
 | 6. Badlands and salt flats | Not started | — | — |
 | 7. Wetlands: oasis, swamp and marsh | Not started | — | — |
 | 8. Floodplains | Not started | — | — |
@@ -1039,19 +1039,76 @@ Limitations / follow-ups:
 
 ### Step 5 progress — Ravines
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added the shared ravine eligibility and selection authority in
+  `landforms.{hpp,cpp}`: `ravineRegionEligible`, `ravineStripEligible` and
+  `selectRavines`. The Torus feature pass now calls the same helpers at its
+  original point in the order, so the recorded Torus baseline is unchanged.
+- Defined canonical sphere ravine cells in `ravineStripAtCanonicalCell` and
+  `sphereRavineStripForRegion`. Cells are anchored at canonical multiples of
+  `RavineCellRegions`; the final cell on each axis is clipped, so every
+  canonical region belongs to exactly one cell and no wrapping cell can
+  double-own an edge region. A one-region-wide clipped cell still supports the
+  perpendicular axis; the per-selector builder rejects layouts that do not
+  fit. The selector is stored on every member region, and both aliases of a
+  clipped edge cell reconstruct the same owner key and seed.
+- The sphere feature pass calls `selectRavines` after the shared relief,
+  volcano, conflict and small-world crater passes and before cliffs, matching
+  the Torus order. Ravines are vetoed on water, rivers, lakes, wetlands,
+  floodplains, volcanoes, relief, badlands, salt flats, permafrost and dunes.
+- `RavineField::build` gates sphere ravines on `SphereLandmarksVersion`, reads
+  the signed halo slots directly, and reconstructs the strip from each
+  member's canonical coordinate. `hit`, `inside`, `intersects` and `shape`
+  resolve the strip's nearest signed image and flip its direction for a
+  `Rotate180` image; when the nearest start points away from a short strip the
+  sampler enumerates the bounded required images that can reach it. Warp and
+  roughness noise use `seam::fieldAt`, so the dent and its curve are C0 across
+  every atlas seam. The Torus branch keeps the original independent X/Z wrap
+  and periodic `SoilGenerator` noise.
+- The strip is shaped in the sphere spine before hydrology, so generated
+  reaches, lakes and outlets see the final dent. LOD and detailed chunks use
+  the same `TerrainSampler` path; the preview carries the canonical flag.
+- Added focused coverage:
+  `sphere_landmark_ravine_baseline`,
+  `sphere_landmark_ravine_selection_is_canonical`,
+  `sphere_landmark_ravine_surface_is_seam_consistent`,
+  `sphere_landmark_ravine_lod_matches_detailed_columns`,
+  `sphere_landmark_ravine_map_round_trip`,
+  `sphere_landmark_ravine_clipped_edge_cell` and
+  `sphere_landmark_old_versions_have_no_ravines`.
+- Recorded the ravine fixture `generateSphere(90, 64)` as
+  `14644340753605240538`. Rebasing the slice changed the relief fixture
+  `generateSphere(20261212, 64)` to `2330839022307863298` (was
+  `16800346884085733480`) and the cliff fixture `generateSphere(27, 64)` to
+  `7033634635781964195` (was `4878284874929918188`). The 8-region fixture stays
+  `6148617124888216928`.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark_ravine'`
+  passed 6/6.
+- `ctest --test-dir build --output-on-failure -R
+  'sphere|landform|torus_baseline|wrap_|preview_|hydrology'` passed 366/366.
+- Full default `ctest --test-dir build -j 8` passed 1053/1053.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed.
+- The recorded Torus region/chunk hash fixture passed unchanged, confirming
+  the shared selection refactor is byte-for-byte for the recorded baseline.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- No device or visual checks were performed. The seam, LOD, clipped-cell and
+  map round-trip paths are covered headlessly; a GPU/display inspection of a
+  sphere world with ravines remains unverified.
+- The preview raster has no dedicated ravine stroke; it carries the canonical
+  region flag like the other flag-driven sphere landmarks. Step 10 owns the
+  final symbol and seam-drawing audit.
+- A clipped edge cell keeps its strip inside the canonical atlas; its mirrored
+  required image carries the physical continuation across the seam. This
+  matches the unique-ownership rule used by cliffs and avoids a per-axis wrap.
 
 ### Step 6 progress — Badlands and salt flats
 

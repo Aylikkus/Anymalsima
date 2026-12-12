@@ -1,6 +1,7 @@
 #include "world/generation/landforms.hpp"
 
 #include <algorithm>
+#include <climits>
 #include <cmath>
 #include <limits>
 
@@ -1112,14 +1113,17 @@ bool RavineStrip::containsRegion(int64_t regionX, int64_t regionZ) const {
     return regionZ >= low && regionZ <= high;
 }
 
-RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
-                                   uint32_t featureSeed, int widthRegions,
-                                   int heightRegions, uint16_t selector) {
+namespace {
+// One candidate from a cell. `cellSizeX`/`cellSizeZ` describe the canonical
+// (possibly clipped) cell, so a sphere region near an atlas edge can still own
+// a shorter strip. The roll, key and geometry seed stay anchored on the
+// canonical cell start: both aliases of a clipped edge cell agree.
+RavineStrip makeRavineStrip(int cellStartX, int cellStartZ,
+                            uint32_t featureSeed, int cellSizeX, int cellSizeZ,
+                            uint16_t selector) {
     RavineStrip out;
     if (selector == 0 || selector > RavineSelectorMax) return out;
-    if (widthRegions > 0 && (cellStartX < 0 || cellStartZ < 0 ||
-                             cellStartX + RavineCellRegions > widthRegions ||
-                             cellStartZ + RavineCellRegions > heightRegions))
+    if (cellStartX < 0 || cellStartZ < 0 || cellSizeX <= 0 || cellSizeZ <= 0)
         return out;
     const int cellX = cellStartX / RavineCellRegions;
     const int cellZ = cellStartZ / RavineCellRegions;
@@ -1137,8 +1141,9 @@ RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
     const int count = 2 + ((code >> 2) & 3);
     const int offset = (code >> 4) & 7;
     const int row = (code >> 7) & 7;
-    if (offset > RavineCellRegions - count || row >= RavineCellRegions)
-        return out;
+    const int span = out.axis == 0 ? cellSizeX : cellSizeZ;
+    const int across = out.axis == 0 ? cellSizeZ : cellSizeX;
+    if (offset > span - count || row >= across) return out;
     out.selector = selector;
     out.regionCount = count;
     out.curveAmplitude = 12.0 + 14.0 * roll(0x7du);
@@ -1181,6 +1186,28 @@ RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
     out.active = true;
     return out;
 }
+}  // namespace
+
+RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
+                                   uint32_t featureSeed, int widthRegions,
+                                   int heightRegions, uint16_t selector) {
+    if (widthRegions > 0 && (cellStartX < 0 || cellStartZ < 0 ||
+                             cellStartX + RavineCellRegions > widthRegions ||
+                             cellStartZ + RavineCellRegions > heightRegions))
+        return {};
+    return makeRavineStrip(cellStartX, cellStartZ, featureSeed,
+                           RavineCellRegions, RavineCellRegions, selector);
+}
+
+RavineStrip ravineStripAtCanonicalCell(int64_t cellStartX, int64_t cellStartZ,
+                                       uint32_t featureSeed, int cellSizeX,
+                                       int cellSizeZ, uint16_t selector) {
+    if (cellStartX < 0 || cellStartZ < 0 || cellStartX > int64_t(INT_MAX) ||
+        cellStartZ > int64_t(INT_MAX))
+        return {};
+    return makeRavineStrip(int(cellStartX), int(cellStartZ), featureSeed,
+                           cellSizeX, cellSizeZ, selector);
+}
 
 RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
                                  uint32_t featureSeed, int widthRegions,
@@ -1195,6 +1222,164 @@ RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
     return strip;
 }
 
+RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
+                                       uint32_t featureSeed, int widthRegions,
+                                       int heightRegions, uint16_t selector) {
+    if (widthRegions <= 0 || heightRegions <= 0 || regionX < 0 || regionZ < 0 ||
+        regionX >= widthRegions || regionZ >= heightRegions)
+        return {};
+    const int64_t cellStartX =
+        floorDiv(regionX, RavineCellRegions) * RavineCellRegions;
+    const int64_t cellStartZ =
+        floorDiv(regionZ, RavineCellRegions) * RavineCellRegions;
+    const int cellSizeX =
+        int(std::min<int64_t>(RavineCellRegions, widthRegions - cellStartX));
+    const int cellSizeZ =
+        int(std::min<int64_t>(RavineCellRegions, heightRegions - cellStartZ));
+    auto strip = ravineStripAtCanonicalCell(cellStartX, cellStartZ, featureSeed,
+                                            cellSizeX, cellSizeZ, selector);
+    if (!strip.active || !strip.containsRegion(regionX, regionZ)) return {};
+    return strip;
+}
+
+namespace {
+// A strip direction expressed in the caller's signed chart. A Rotate180 image
+// turns the canonical direction by 180 degrees as well.
+struct RavineFrame {
+    double dx = 0;
+    double dz = 0;
+    double dirX = 1;
+    double dirZ = 0;
+};
+
+RavineFrame ravineFrame(const RavineStrip& strip, const PointImage& image,
+                        double x, double z) {
+    RavineFrame frame;
+    // The frame stores the sample's offset from the strip start; OwnerImage
+    // reports the opposite direction.
+    frame.dx = x - image.x;
+    frame.dz = z - image.z;
+    frame.dirX = strip.dirX;
+    frame.dirZ = strip.dirZ;
+    if (image.turn == SurfaceTurn::Rotate180) {
+        frame.dirX = -frame.dirX;
+        frame.dirZ = -frame.dirZ;
+    }
+    return frame;
+}
+
+double ravineNoise(const SurfaceTopology& topology, double x, double z,
+                   int scale, uint32_t seed, int periodX, int periodZ) {
+    if (topology.isSphere()) return seam::fieldAt(topology, x, z, scale, seed);
+    return SoilGenerator::field(x, z, scale, seed, periodX, periodZ);
+}
+}  // namespace
+
+bool ravineRegionEligible(const Region& region) {
+    return siteEligible(region) && region.land_height_m > SEA_LEVEL_Y + 28 &&
+           region.water_distance > 1 &&
+           !region.hasFeature(FeatureMask::LAKE | FeatureMask::DELTA |
+                              FeatureMask::OASIS | FeatureMask::SWAMP |
+                              FeatureMask::MARSH | FeatureMask::FLOODPLAIN |
+                              FeatureMask::PLATEAU | FeatureMask::CRATER |
+                              FeatureMask::BADLANDS | FeatureMask::SALT_FLATS |
+                              FeatureMask::VOLCANO | FeatureMask::PERMAFROST |
+                              FeatureMask::DESERT_DUNES);
+}
+
+bool ravineStripEligible(const World& world, const RavineStrip& strip) {
+    if (!strip.active || world.width <= 0 || world.height <= 0 ||
+        world.regions.size() != size_t(world.width) * size_t(world.height))
+        return false;
+    // Ravine strips store canonical member regions on both shapes. The cell
+    // builder keeps them inside the atlas, so this is a direct lookup rather
+    // than a per-axis or signed-image resolution.
+    const auto memberAt = [&](int64_t x, int64_t z) -> const Region* {
+        if (x < 0 || z < 0 || x >= world.width || z >= world.height)
+            return nullptr;
+        return &world.regions[size_t(z) * size_t(world.width) + size_t(x)];
+    };
+    const Region* start = memberAt(strip.startRegionX, strip.startRegionZ);
+    const Region* end = memberAt(strip.endRegionX, strip.endRegionZ);
+    if (!start || !end) return false;
+    if (start->land != LandType::HILLS && start->land != LandType::MOUNTAINS &&
+        start->land != LandType::PEAK)
+        return false;
+    if (end->land != LandType::PLAINS && end->land != LandType::HILLS)
+        return false;
+    if (start->land_height_m - end->land_height_m < 24) return false;
+    const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+    const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+    const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+    const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+    for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x) {
+            const Region* member = memberAt(x, z);
+            if (!member || !ravineRegionEligible(*member)) return false;
+        }
+    return true;
+}
+
+void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
+    const int w = world.width, h = world.height;
+    if (w <= 0 || h <= 0 || world.regions.size() != size_t(w) * size_t(h))
+        return;
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const bool sphere = world.isSphere();
+    for (int cz = 0; cz < h; cz += RavineCellRegions) {
+        if (shouldCancel && shouldCancel()) return;
+        for (int cx = 0; cx < w; cx += RavineCellRegions) {
+            // A Torus keeps the original full six-region cells. A sphere clips
+            // the final cell on each axis so every canonical region still has
+            // a chance; both aliases of a clipped edge cell use the same
+            // canonical anchor and roll.
+            if (!sphere &&
+                (cx + RavineCellRegions > w || cz + RavineCellRegions > h))
+                continue;
+            const int cellSizeX = sphere ? std::min(RavineCellRegions, w - cx)
+                                         : RavineCellRegions;
+            const int cellSizeZ = sphere ? std::min(RavineCellRegions, h - cz)
+                                         : RavineCellRegions;
+            if (cellSizeX < 1 || cellSizeZ < 1) continue;
+            std::vector<RavineStrip> plains, lower;
+            for (uint16_t selector = 1; selector <= RavineSelectorMax;
+                 ++selector) {
+                const auto strip =
+                    sphere ? ravineStripAtCanonicalCell(cx, cz, featureSeed,
+                                                        cellSizeX, cellSizeZ,
+                                                        selector)
+                           : ravineStripAtCellStart(cx, cz, featureSeed, w, h,
+                                                    selector);
+                if (!strip.active || !ravineStripEligible(world, strip))
+                    continue;
+                const Region& end =
+                    world.regions[size_t(strip.endRegionZ) * size_t(w) +
+                                  size_t(strip.endRegionX)];
+                (end.land == LandType::PLAINS ? plains : lower)
+                    .push_back(strip);
+            }
+            const auto& choices = !plains.empty() ? plains : lower;
+            if (choices.empty()) continue;
+            const double roll =
+                SoilGenerator::unit(cx, cz, featureSeed ^ RavineSelectSalt);
+            const size_t chosen = std::min(
+                choices.size() - 1, size_t(roll * double(choices.size())));
+            const auto& strip = choices[chosen];
+            const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+            const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+            const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+            const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x) {
+                    auto& member =
+                        world.regions[size_t(z) * size_t(w) + size_t(x)];
+                    member.ravine = strip.selector;
+                    member.addFeature(FeatureMask::RAVINE);
+                }
+        }
+    }
+}
+
 void RavineField::build(const TerrainNeighborhood& data) {
     strips_.clear();
     topology_ = data.topology;
@@ -1203,16 +1388,27 @@ void RavineField::build(const TerrainNeighborhood& data) {
     if (data.generatorVersion < WorldMeta::RavineLandmarkVersion ||
         data.width <= 0 || data.height <= 0)
         return;
+    // A sphere enables bounded ravines only from the sphere landmark version.
+    // Older sphere saves keep their stored maps and have no selectors.
+    if (data.isSphere() &&
+        data.generatorVersion < WorldMeta::SphereLandmarksVersion)
+        return;
     for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
-            const auto& region =
-                data.at(int(data.center.x) + dx, int(data.center.y) + dz)
-                    .region;
+            // Read the signed halo slot directly. On a sphere a member region
+            // can appear as a rotated image; its stored coord is canonical, so
+            // every image reconstructs the same owner.
+            const auto& region = data.regions[(dz + 2) * 5 + dx + 2].region;
             if (!region.hasFeature(FeatureMask::RAVINE) || !region.ravine)
                 continue;
-            const auto strip = ravineStripForRegion(
-                region.coord.x, region.coord.y, data.feature_seed, data.width,
-                data.height, region.ravine);
+            const auto strip =
+                data.isSphere()
+                    ? sphereRavineStripForRegion(region.coord.x, region.coord.y,
+                                                 data.feature_seed, data.width,
+                                                 data.height, region.ravine)
+                    : ravineStripForRegion(region.coord.x, region.coord.y,
+                                           data.feature_seed, data.width,
+                                           data.height, region.ravine);
             if (!strip.active) continue;
             const bool duplicate = std::any_of(
                 strips_.begin(), strips_.end(),
@@ -1221,15 +1417,11 @@ void RavineField::build(const TerrainNeighborhood& data) {
         }
 }
 
-bool RavineField::hit(const RavineStrip& strip, double x, double z,
-                      Hit& out) const {
-    const double dx = x - strip.startX;
-    const double dz = z - strip.startZ;
-    const double along = dx * strip.dirX + dz * strip.dirZ;
+bool RavineField::hitFrame(const RavineStrip& strip, double dx, double dz,
+                           double dirX, double dirZ, Hit& out) const {
+    const double along = dx * dirX + dz * dirZ;
     if (along < 0 || along > strip.length) return false;
-    const double perpX = -strip.dirZ;
-    const double perpZ = strip.dirX;
-    const double across = dx * perpX + dz * perpZ;
+    const double across = -dx * dirZ + dz * dirX;
     const double distance = std::abs(across - ravineOffset(strip, along));
     if (distance >= strip.rimHalfWidth) return false;
     out.strip = &strip;
@@ -1238,9 +1430,39 @@ bool RavineField::hit(const RavineStrip& strip, double x, double z,
     return true;
 }
 
+bool RavineField::hit(const RavineStrip& strip, double x, double z,
+                      Hit& out) const {
+    if (!topology_.isSphere()) {
+        return hitFrame(strip, x - strip.startX, z - strip.startZ, strip.dirX,
+                        strip.dirZ, out);
+    }
+    // The nearest image of the strip start works for local samples. A strip
+    // shorter than the atlas can still be visible through its mirrored image
+    // when that nearest start points away from the sample, so fall back to the
+    // bounded set of required images that can reach it.
+    const auto nearest =
+        seam::nearestOwnerImage(topology_, strip.startX, strip.startZ, x, z);
+    const auto frame = ravineFrame(strip, nearest.image, x, z);
+    if (hitFrame(strip, frame.dx, frame.dz, frame.dirX, frame.dirZ, out))
+        return true;
+    const double reach =
+        strip.length + strip.rimHalfWidth + strip.curveAmplitude + 1.0;
+    for (const auto& image :
+         topology_.pointImages(strip.startX, strip.startZ, x - reach, z - reach,
+                               x + reach, z + reach)) {
+        const auto candidate = ravineFrame(strip, image, x, z);
+        if (hitFrame(strip, candidate.dx, candidate.dz, candidate.dirX,
+                     candidate.dirZ, out))
+            return true;
+    }
+    return false;
+}
+
 bool RavineField::inside(double x, double z) const {
-    if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
-    if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    if (!topology_.isSphere()) {
+        if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
+        if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    }
     for (const auto& strip : strips_) {
         Hit hitAt;
         if (hit(strip, x, z, hitAt)) return true;
@@ -1250,6 +1472,31 @@ bool RavineField::inside(double x, double z) const {
 
 bool RavineField::intersects(double x, double z, double radius) const {
     for (const auto& strip : strips_) {
+        const double reach =
+            strip.length + strip.rimHalfWidth + 2. * radius + 1.0;
+        if (topology_.isSphere()) {
+            const auto nearest = seam::nearestOwnerImage(
+                topology_, strip.startX, strip.startZ, x, z);
+            const auto test = [&](const PointImage& image) {
+                const auto frame = ravineFrame(strip, image, x, z);
+                const double along =
+                    frame.dx * frame.dirX + frame.dz * frame.dirZ;
+                if (along < -radius || along > strip.length + radius)
+                    return false;
+                const double across =
+                    -frame.dx * frame.dirZ + frame.dz * frame.dirX;
+                const double bend =
+                    ravineOffset(strip, std::clamp(along, 0., strip.length));
+                return std::abs(across - bend) <=
+                       strip.rimHalfWidth + 2. * radius;
+            };
+            if (test(nearest.image)) return true;
+            for (const auto& image :
+                 topology_.pointImages(strip.startX, strip.startZ, x - reach,
+                                       z - reach, x + reach, z + reach))
+                if (test(image)) return true;
+            continue;
+        }
         const double dx = WorldWrap::deltaf(x, strip.startX, periodX_);
         const double dz = WorldWrap::deltaf(z, strip.startZ, periodZ_);
         const double along = dx * strip.dirX + dz * strip.dirZ;
@@ -1264,8 +1511,10 @@ bool RavineField::intersects(double x, double z, double radius) const {
 }
 
 double RavineField::shape(double x, double z, double terrain) const {
-    if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
-    if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    if (!topology_.isSphere()) {
+        if (periodX_ > 0) x = WorldWrap::modf(x, periodX_);
+        if (periodZ_ > 0) z = WorldWrap::modf(z, periodZ_);
+    }
     double result = terrain;
     for (const auto& strip : strips_) {
         Hit hitAt;
@@ -1277,10 +1526,11 @@ double RavineField::shape(double x, double z, double terrain) const {
         if (envelope <= 0) continue;
         // A little horizontal warp keeps the walls from reading as a swept
         // extrusion; the floor stays on the carved line.
-        const double warp = (SoilGenerator::field(x, z, 9, strip.seed ^ 0x2f17u,
-                                                  periodX_, periodZ_) -
-                             .5) *
-                            2.0;
+        const double warp =
+            (ravineNoise(topology_, x, z, 9, strip.seed ^ 0x2f17u, periodX_,
+                         periodZ_) -
+             .5) *
+            2.0;
         const double across = std::max(0.0, hitAt.distance + warp);
         double crossDepth = 0;
         if (across <= strip.floorHalfWidth) {
@@ -1291,8 +1541,8 @@ double RavineField::shape(double x, double z, double terrain) const {
         }
         if (crossDepth <= 0) continue;
         const double roughness =
-            (SoilGenerator::field(x, z, 5, strip.seed ^ 0x4c8bu, periodX_,
-                                  periodZ_) -
+            (ravineNoise(topology_, x, z, 5, strip.seed ^ 0x4c8bu, periodX_,
+                         periodZ_) -
              .5) *
             .8;
         const double floor = terrain - RavineDepth * envelope * crossDepth +

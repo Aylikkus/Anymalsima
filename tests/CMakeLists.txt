@@ -1117,6 +1117,13 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_cliff_lod_matches_detailed_columns
              sphere_landmark_cliff_map_round_trip
              sphere_landmark_old_versions_have_no_cliffs
+             sphere_landmark_ravine_baseline
+             sphere_landmark_ravine_selection_is_canonical
+             sphere_landmark_ravine_surface_is_seam_consistent
+             sphere_landmark_ravine_lod_matches_detailed_columns
+             sphere_landmark_ravine_map_round_trip
+             sphere_landmark_ravine_clipped_edge_cell
+             sphere_landmark_old_versions_have_no_ravines
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera

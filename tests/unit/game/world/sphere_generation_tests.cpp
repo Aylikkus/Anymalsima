@@ -14,6 +14,7 @@
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
@@ -96,6 +97,120 @@ World syntheticSphereVolcano(uint32_t featureSeed, int regions,
     anchor.land = LandType::HILLS;
     anchor.features = FeatureMask::VOLCANO;
     return world;
+}
+
+// Flag one canonical ravine cell in a uniform synthetic sphere atlas. The
+// returned strip is the same owner the sampler reconstructs from any member.
+World syntheticSphereRavine(uint32_t featureSeed, int regions, int cellStartX,
+                            int cellStartZ, uint16_t selector,
+                            landforms::RavineStrip* stripOut = nullptr) {
+    World world =
+        syntheticSphereRelief(featureSeed, regions, FeatureMask::None, 0, 0);
+    const int cellSizeX =
+        std::min(landforms::RavineCellRegions, regions - cellStartX);
+    const int cellSizeZ =
+        std::min(landforms::RavineCellRegions, regions - cellStartZ);
+    const auto strip = landforms::ravineStripAtCanonicalCell(
+        cellStartX, cellStartZ, uint32_t(world.genSettings.feature_seed),
+        cellSizeX, cellSizeZ, selector);
+    if (stripOut) *stripOut = strip;
+    if (!strip.active) return world;
+    const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+    const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+    const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+    const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+    for (int z = z0; z <= z1; ++z)
+        for (int x = x0; x <= x1; ++x) {
+            auto& region = world.regions[size_t(z) * regions + size_t(x)];
+            region.ravine = selector;
+            region.addFeature(FeatureMask::RAVINE);
+        }
+    return world;
+}
+
+// Find a deterministic active strip in a small synthetic atlas. With
+// `nearEdge`, the strip's row reaches the canonical right edge so its dent is
+// also visible through the mirrored seam image.
+bool findSphereRavineStrip(uint32_t& seedOut, uint16_t& selectorOut,
+                           landforms::RavineStrip& stripOut, int regions = 4,
+                           bool nearEdge = true) {
+    for (uint32_t candidate = 1; candidate < 20000; ++candidate) {
+        const uint32_t featureSeed =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
+             ++selector) {
+            const auto strip = landforms::ravineStripAtCanonicalCell(
+                0, 0, featureSeed, regions, regions, selector);
+            if (!strip.active) continue;
+            if (nearEdge &&
+                std::max(strip.startRegionX, strip.endRegionX) != regions - 1)
+                continue;
+            seedOut = candidate;
+            selectorOut = selector;
+            stripOut = strip;
+            return true;
+        }
+    }
+    return false;
+}
+
+// Mirrors the production curve so tests can sample the strip's actual
+// centreline instead of the straight start-to-end axis.
+double ravineCurveOffset(const landforms::RavineStrip& strip, double along) {
+    if (strip.length <= 0 || along <= 0 || along >= strip.length) return 0;
+    constexpr double Pi = 3.14159265358979323846;
+    const double t = along / strip.length;
+    return strip.curveAmplitude * std::sin(Pi * t) *
+           (.35 + .65 * std::sin(2 * Pi * 1.35 * t + strip.curvePhase));
+}
+
+struct SphereRavineFixture {
+    World world;
+    landforms::RavineStrip strip;
+    int sampleX = -1;
+    int sampleZ = -1;
+};
+
+// A synthetic atlas whose continuous field puts the strip's middle on dry
+// land, so the dent can actually form above sea level. This isolates ravine
+// seam handling from other landmarks and from hydrology.
+bool findSphereRavineFixture(SphereRavineFixture& out, int regions = 4,
+                             bool nearEdge = true) {
+    for (uint32_t candidate = 1; candidate < 20000; ++candidate) {
+        const uint32_t featureSeed =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
+             ++selector) {
+            const auto strip = landforms::ravineStripAtCanonicalCell(
+                0, 0, featureSeed, regions, regions, selector);
+            if (!strip.active) continue;
+            if (nearEdge &&
+                std::max(strip.startRegionX, strip.endRegionX) != regions - 1)
+                continue;
+            World world =
+                syntheticSphereRavine(candidate, regions, 0, 0, selector);
+            const auto halo = TerrainNeighborhood::baseCapture(
+                world, {unsigned(regions / 2), unsigned(regions / 2)}, true);
+            const double along = strip.length * .5;
+            const double bend = ravineCurveOffset(strip, along);
+            const double perpX = -strip.dirZ;
+            const double perpZ = strip.dirX;
+            const int sampleX = int(
+                std::floor(strip.startX + strip.dirX * along + perpX * bend));
+            const int sampleZ = int(
+                std::floor(strip.startZ + strip.dirZ * along + perpZ * bend));
+            const double base = halo.field.surfaceYAt(sampleX, sampleZ);
+            if (base < SEA_LEVEL_Y + 40) continue;
+            const TerrainSampler sampler(halo);
+            if (base - sampler.surface(sampleX, sampleZ) <= 10) continue;
+            out.world = std::move(world);
+            out.strip = strip;
+            out.sampleX = sampleX;
+            out.sampleZ = sampleZ;
+            return true;
+        }
+    }
+    return false;
 }
 
 float nearLatitude(const World& world, int rx, int rz) {
@@ -262,22 +377,22 @@ TEST(sphere_landmark_baseline) {
 
 TEST(sphere_landmark_relief_baseline) {
     // First sphere world that actually selects the broad relief slice. Step 3
-    // rebases this fixture: volcano selection now shares the same sphere
-    // feature pass, so a world whose province carries a cone changes its
-    // feature flags and shaped columns. Step 4 leaves it unchanged: this
-    // atlas has no cliff cell that passes the water/river veto. Cliff
-    // coverage has its own fixture below.
+    // rebased this fixture for volcano selection, step 4 left it unchanged
+    // (this atlas has no cliff cell that passes the water/river veto), and
+    // step 5 rebases it again because the same atlas now selects bounded
+    // ravines before the cliff pass. The previous value was
+    // 16800346884085733480.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 16800346884085733480ull,
+    EQUAL(sphereRegionFingerprint(world), 2330839022307863298ull,
           "recorded sphere landmark region fingerprint");
 }
 
 TEST(sphere_landmark_cliff_baseline) {
     // Small atlas with one canonical cliff cell after relief, volcanoes and
-    // the dry/river vetoes. Recorded before the cliff slice had no flag; the
-    // pass adds the cell centre bit and the preview carries it unchanged.
+    // the dry/river vetoes. Step 5 rebases this fingerprint because the ravine
+    // pass now runs before cliffs; the previous value was 4878284874929918188.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 4878284874929918188ull,
+    EQUAL(sphereRegionFingerprint(world), 7033634635781964195ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1288,6 +1403,262 @@ TEST(sphere_landmark_old_versions_have_no_cliffs) {
         TerrainNeighborhood::baseCapture(control, {3, 3}, true);
     const TerrainSampler sampler(halo);
     const TerrainSampler reference(controlHalo);
+    const int n = 4 * WorldWrap::RegionSize;
+    for (int z = 0; z < n; z += 16)
+        for (int x = 0; x < n; x += 16)
+            CHECK(nearly(sampler.surface(x, z), reference.surface(x, z), 1e-9));
+}
+
+TEST(sphere_landmark_ravine_baseline) {
+    // Bounded ravines join the sphere feature pass before cliffs. Recorded
+    // after the step-5 slice; the earlier relief/cliff fixtures were rebased
+    // because the same seeds now select strips.
+    const World world = generateSphere(90, 64);
+    EQUAL(sphereRegionFingerprint(world), 14644340753605240538ull,
+          "recorded sphere ravine fingerprint");
+    CHECK(std::any_of(world.regions.begin(), world.regions.end(),
+                      [](const Region& region) {
+                          return region.hasFeature(FeatureMask::RAVINE);
+                      }));
+}
+
+TEST(sphere_landmark_ravine_selection_is_canonical) {
+    const uint32_t seed = 90;
+    const World world = generateSphere(seed, 64);
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const int w = world.width, h = world.height;
+    std::vector<char> expected(world.regions.size(), 0);
+    int selected = 0;
+    for (int cz = 0; cz < h; cz += landforms::RavineCellRegions)
+        for (int cx = 0; cx < w; cx += landforms::RavineCellRegions) {
+            const int cellSizeX =
+                std::min(landforms::RavineCellRegions, w - cx);
+            const int cellSizeZ =
+                std::min(landforms::RavineCellRegions, h - cz);
+            if (cellSizeX < 1 || cellSizeZ < 1) continue;
+            std::vector<landforms::RavineStrip> plains, lower;
+            for (uint16_t selector = 1;
+                 selector <= landforms::RavineSelectorMax; ++selector) {
+                const auto strip = landforms::ravineStripAtCanonicalCell(
+                    cx, cz, featureSeed, cellSizeX, cellSizeZ, selector);
+                if (!strip.active ||
+                    !landforms::ravineStripEligible(world, strip))
+                    continue;
+                const Region& end =
+                    world.regions[size_t(strip.endRegionZ) * size_t(w) +
+                                  size_t(strip.endRegionX)];
+                (end.land == LandType::PLAINS ? plains : lower)
+                    .push_back(strip);
+            }
+            const auto& choices = !plains.empty() ? plains : lower;
+            if (choices.empty()) continue;
+            const double roll = SoilGenerator::unit(
+                cx, cz, featureSeed ^ landforms::RavineSelectSalt);
+            const size_t chosen = std::min(
+                choices.size() - 1, size_t(roll * double(choices.size())));
+            const auto& strip = choices[chosen];
+            const int x0 = std::min(strip.startRegionX, strip.endRegionX);
+            const int x1 = std::max(strip.startRegionX, strip.endRegionX);
+            const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
+            const int z1 = std::max(strip.startRegionZ, strip.endRegionZ);
+            for (int z = z0; z <= z1; ++z)
+                for (int x = x0; x <= x1; ++x)
+                    expected[size_t(z) * size_t(w) + size_t(x)] = 1;
+            ++selected;
+        }
+    CHECK(selected > 0);
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        const Region& region = world.regions[i];
+        const uint32_t flags =
+            uint32_t(region.features) & uint32_t(FeatureMask::RAVINE);
+        EQUAL(flags, expected[i] ? uint32_t(FeatureMask::RAVINE) : 0u,
+              "sphere ravine canonical flag");
+        if (!flags) {
+            EQUAL(region.ravine, 0, "unflagged region selector");
+            continue;
+        }
+        CHECK(region.ravine >= 1 &&
+              region.ravine <= landforms::RavineSelectorMax);
+        CHECK(landforms::ravineRegionEligible(region));
+        const auto strip = landforms::sphereRavineStripForRegion(
+            region.coord.x, region.coord.y, featureSeed, w, h, region.ravine);
+        CHECK(strip.active);
+        EQUAL(strip.selector, region.ravine, "member selector");
+        CHECK(strip.containsRegion(region.coord.x, region.coord.y));
+        CHECK(landforms::ravineStripEligible(world, strip));
+    }
+
+    const PreviewStage stage =
+        preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    EQUAL(stage.cells.size(), world.regions.size(), "preview cell count");
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        EQUAL(
+            uint32_t(stage.cells[i].features) & uint32_t(FeatureMask::RAVINE),
+            uint32_t(world.regions[i].features) & uint32_t(FeatureMask::RAVINE),
+            "preview ravine flag");
+}
+
+TEST(sphere_landmark_ravine_surface_is_seam_consistent) {
+    SphereRavineFixture fixture;
+    CHECK(findSphereRavineFixture(fixture, 4, true));
+    if (fixture.sampleX < 0) return;
+    const World& world = fixture.world;
+    const auto halo = TerrainNeighborhood::baseCapture(world, {2, 2}, true);
+    const TerrainSampler sampler(halo);
+    const double reference = sampler.surface(fixture.sampleX, fixture.sampleZ);
+    const double base = halo.field.surfaceYAt(fixture.sampleX, fixture.sampleZ);
+    CHECK(base - reference > 10.0);
+
+    const SurfaceTopology topology = world.topology();
+    const double n = double(world.width) * WorldWrap::RegionSize;
+    const auto images = topology.pointImages(fixture.sampleX, fixture.sampleZ,
+                                             -n, -n, 2 * n, 2 * n);
+    CHECK(images.size() >= 2);
+    CHECK(
+        std::any_of(images.begin(), images.end(), [](const PointImage& image) {
+            return image.turn == SurfaceTurn::Rotate180;
+        }));
+    for (const auto& image : images) {
+        const double surface = sampler.surface(image.x, image.z);
+        CHECK(nearly(surface, reference, 1e-9));
+        CHECK(halo.field.surfaceYAt(image.x, image.z) - surface > 10.0);
+    }
+}
+
+TEST(sphere_landmark_ravine_lod_matches_detailed_columns) {
+    test::Assets assets;
+    SphereRavineFixture fixture;
+    CHECK(findSphereRavineFixture(fixture, 4, false));
+    if (fixture.sampleX < 0) return;
+    const World& world = fixture.world;
+    const auto halo = TerrainNeighborhood::capture(
+        world,
+        {unsigned(fixture.sampleX / WorldWrap::RegionSize),
+         unsigned(fixture.sampleZ / WorldWrap::RegionSize)},
+        assets);
+    const TerrainSampler detailed(halo);
+    SurfaceSampler lod(world, assets);
+    const double base = halo.field.surfaceYAt(fixture.sampleX, fixture.sampleZ);
+    CHECK(base - detailed.surface(fixture.sampleX, fixture.sampleZ) > 10);
+    EQUAL(detailed.tileSurface(fixture.sampleX, fixture.sampleZ),
+          lod.height(fixture.sampleX, fixture.sampleZ),
+          "detailed and LOD ravine column disagree");
+    const auto columns =
+        detailed.columns(unsigned(fixture.sampleX / Chunk::SIZE_X),
+                         unsigned(fixture.sampleZ / Chunk::SIZE_Z));
+    EQUAL(columns
+              .columns[size_t(fixture.sampleZ % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                       size_t(fixture.sampleX % Chunk::SIZE_X)]
+              .surface_y,
+          lod.height(fixture.sampleX, fixture.sampleZ),
+          "detailed chunk column and LOD ravine disagree");
+}
+
+TEST(sphere_landmark_ravine_map_round_trip) {
+    SphereRavineFixture fixture;
+    CHECK(findSphereRavineFixture(fixture, 4, false));
+    if (fixture.sampleX < 0) return;
+    const World& world = fixture.world;
+    const auto bytes = world_map_codec::encode(world);
+    World decoded = world_map_codec::decode(bytes);
+    decoded.setShape(world.shape);
+    decoded.generatorVersion = world.generatorVersion;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(
+            uint32_t(decoded.regions[i].features) &
+                uint32_t(FeatureMask::RAVINE),
+            uint32_t(world.regions[i].features) & uint32_t(FeatureMask::RAVINE),
+            "ravine flag round-trip");
+        EQUAL(decoded.regions[i].ravine, world.regions[i].ravine,
+              "ravine selector round-trip");
+    }
+
+    World before = world;
+    before.hydrology.reset();
+    World after = decoded;
+    after.hydrology.reset();
+    const Vec2u center{unsigned(fixture.sampleX / WorldWrap::RegionSize),
+                       unsigned(fixture.sampleZ / WorldWrap::RegionSize)};
+    const auto beforeHalo =
+        TerrainNeighborhood::baseCapture(before, center, true);
+    const auto afterHalo =
+        TerrainNeighborhood::baseCapture(after, center, true);
+    const TerrainSampler beforeSampler(beforeHalo);
+    const TerrainSampler afterSampler(afterHalo);
+    const double base =
+        beforeHalo.field.surfaceYAt(fixture.sampleX, fixture.sampleZ);
+    CHECK(base - beforeSampler.surface(fixture.sampleX, fixture.sampleZ) > 10);
+    CHECK(nearly(beforeSampler.surface(fixture.sampleX, fixture.sampleZ),
+                 afterSampler.surface(fixture.sampleX, fixture.sampleZ), 1e-9));
+}
+
+TEST(sphere_landmark_ravine_clipped_edge_cell) {
+    // An 8-region atlas has one full cell and one clipped two-region cell at
+    // the canonical far edge. Every region must still belong to exactly one
+    // cell, and a strip in the clipped cell must reconstruct from each member
+    // without inventing a wrapping cell.
+    constexpr int Regions = 8;
+    uint32_t seed = 0;
+    uint16_t selector = 0;
+    landforms::RavineStrip strip;
+    for (uint32_t candidate = 1; candidate < 20000 && !seed; ++candidate) {
+        const uint32_t featureSeed =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        for (uint16_t code = 1; code <= landforms::RavineSelectorMax; ++code) {
+            const auto candidateStrip = landforms::ravineStripAtCanonicalCell(
+                6, 6, featureSeed, 2, 2, code);
+            if (!candidateStrip.active) continue;
+            seed = candidate;
+            selector = code;
+            strip = candidateStrip;
+            break;
+        }
+    }
+    CHECK(seed != 0);
+    if (!seed) return;
+    World world = syntheticSphereRavine(seed, Regions, 6, 6, selector, &strip);
+    CHECK(strip.active);
+    CHECK(strip.regionCount == 2);
+    const auto halo = TerrainNeighborhood::baseCapture(world, {6, 6}, true);
+    landforms::RavineField field;
+    field.build(halo);
+    CHECK(field.any());
+    for (int z = 6; z < 8; ++z)
+        for (int x = 6; x < 8; ++x) {
+            const auto& region = world.regions[size_t(z) * Regions + size_t(x)];
+            const bool member = strip.containsRegion(x, z);
+            EQUAL(region.hasFeature(FeatureMask::RAVINE), member,
+                  "clipped cell member flag");
+            if (!member) continue;
+            EQUAL(region.ravine, selector, "clipped cell member selector");
+            const auto again = landforms::sphereRavineStripForRegion(
+                x, z, uint32_t(world.genSettings.feature_seed), Regions,
+                Regions, region.ravine);
+            CHECK(again.active);
+            EQUAL(again.key, strip.key, "clipped cell owner key");
+            CHECK(again.containsRegion(x, z));
+        }
+}
+
+TEST(sphere_landmark_old_versions_have_no_ravines) {
+    uint32_t seed = 0;
+    uint16_t selector = 0;
+    landforms::RavineStrip found;
+    CHECK(findSphereRavineStrip(seed, selector, found, 4, false));
+    if (!findSphereRavineStrip(seed, selector, found, 4, false)) return;
+    World world = syntheticSphereRavine(seed, 4, 0, 0, selector);
+    world.generatorVersion = WorldMeta::SphereLandmarksVersion - 1;
+    World control = world;
+    for (auto& region : control.regions) {
+        region.ravine = 0;
+        region.removeFeature(FeatureMask::RAVINE);
+    }
+    const auto halo = TerrainNeighborhood::baseCapture(world, {2, 2}, true);
+    const auto controlHalo =
+        TerrainNeighborhood::baseCapture(control, {2, 2}, true);
+    const TerrainSampler sampler(halo);
+    const TerrainSampler reference(controlHalo);
+    CHECK(!halo.cliffLandmarks());
     const int n = 4 * WorldWrap::RegionSize;
     for (int z = 0; z < n; z += 16)
         for (int x = 0; x < n; x += 16)

@@ -152,20 +152,24 @@ shape their columns before the hydrology carve. The same shared path includes
 the small-world crater fallback, and the relief and volcano ceiling, water and
 region queries canonicalize signed images through the topology. Volcano
 distance, summit, vent-centre and dry probes resolve the required owner image,
-so a cone crossing an atlas seam shapes both sides. The cliff pass now runs
-after those families: one canonical 3x3-region cell owns a ridge, the final
+so a cone crossing an atlas seam shapes both sides. Bounded ravines run after
+those families and before cliffs: canonical six-region cells are clipped at
+the atlas edge, every member region stores the same selector, and the sampler
+resolves the strip's nearest signed image (including a rotated direction) so
+the dent and its curve agree from both sides of a seam. The cliff pass runs
+after the ravines: one canonical 3x3-region cell owns a ridge, the final
 partial cell is clipped, and a cell may be empty. Cliff cells must be dry and
-free of rivers, wetlands and other surface landmarks; the post-hydrology check
-drops a cell whose generated lake, ocean or channel would cut the ridge. A
-sphere cliff column selects its canonical cell, resolves the nearest signed
-owner centre, rotates the ridge direction and the cell-edge fade with that
-image, and is applied after the hydrology carve as a projected roof.
-`SurfaceSampler` uses the same cell gate for detailed columns, structure/sky
-queries and LOD. A version/family gate keeps ravines, badlands, salt flats,
-wetlands, floodplains and deltas Torus-only until their steps land. Old saves
-keep their stored maps; the small-atlas and relief fingerprints were rebased
-when the fallback and volcano slice landed, and the cliff slice has its own
-fixture. The runtime
+free of rivers, wetlands, ravines and other surface landmarks; the
+post-hydrology check drops a cell whose generated lake, ocean or channel would
+cut the ridge. A sphere cliff column selects its canonical cell, resolves the
+nearest signed owner centre, rotates the ridge direction and the cell-edge
+fade with that image, and is applied after the hydrology carve as a projected
+roof. `SurfaceSampler` uses the same cell gate for detailed columns,
+structure/sky queries and LOD. A version/family gate keeps badlands, salt
+flats, wetlands, floodplains and deltas Torus-only until their steps land. Old
+saves keep their stored maps; the small-atlas, relief and cliff fingerprints
+were rebased as their slices landed, and the ravine slice has its own fixture.
+The runtime
 `Reservoirs` ledger is created for a sphere and now has the full generated
 reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,

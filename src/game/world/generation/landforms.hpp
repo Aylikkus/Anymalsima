@@ -120,6 +120,8 @@ inline constexpr double RavineDepth = 20.0;
 // Codes above the range are inactive. Every member region stores the chosen
 // code, so the sampler recovers the strip from its own halo.
 inline constexpr uint16_t RavineSelectorMax = 1024;
+// Deterministic salt that picks among the eligible layouts of one active cell.
+inline constexpr uint32_t RavineSelectSalt = 0x52415653u;  // "RAVS"
 
 struct RavineStrip {
     bool active = false;
@@ -163,6 +165,36 @@ RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
                                  uint32_t featureSeed, int widthRegions,
                                  int heightRegions, uint16_t selector);
 
+// Canonical sphere ravine cell. Cells are anchored at canonical multiples of
+// RavineCellRegions; the final cell on each axis is clipped to the atlas, so
+// every canonical region belongs to exactly one cell. A strip lies inside its
+// cell's one-region row, and its continuous dent may still be viewed through
+// a signed seam image; the sampler resolves that through SurfaceTopology. The
+// owner key and seed use the canonical cell anchor, so both aliases of a
+// clipped edge cell reconstruct the same strip.
+RavineStrip ravineStripAtCanonicalCell(int64_t cellStartX, int64_t cellStartZ,
+                                       uint32_t featureSeed, int cellSizeX,
+                                       int cellSizeZ, uint16_t selector);
+// Recover the canonical sphere candidate from any member region. The atlas
+// width and height select the clipped final cell; a region outside the atlas
+// returns an inactive strip.
+RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
+                                       uint32_t featureSeed, int widthRegions,
+                                       int heightRegions, uint16_t selector);
+
+// Shared ravine eligibility. A member must be dry continental upland with no
+// river, lake, wetland, floodplain or lifted landmark. The strip must start on
+// higher ground, end lower and keep every member eligible. Both world shapes
+// call these so the conflict rules cannot drift.
+bool ravineRegionEligible(const Region& region);
+bool ravineStripEligible(const World& world, const RavineStrip& strip);
+
+// Deterministically select at most one bounded ravine line per ravine cell.
+// Torus keeps the original full-cell lattice and selection order; a sphere
+// uses canonical clipped cells. Every member region stores the same selector.
+void selectRavines(World& world,
+                   const std::function<bool()>& shouldCancel = {});
+
 // Shapes the ravine on top of the base landform. The field is built from the
 // flagged member regions in the captured halo, so every member can reconstruct
 // the one owner.
@@ -184,6 +216,9 @@ class RavineField {
         double distance = 0;
     };
     bool hit(const RavineStrip& strip, double x, double z, Hit& out) const;
+    // One image of the strip evaluated in the caller's signed chart.
+    bool hitFrame(const RavineStrip& strip, double dx, double dz, double dirX,
+                  double dirZ, Hit& out) const;
     std::vector<RavineStrip> strips_;
     int periodX_ = 0;
     int periodZ_ = 0;

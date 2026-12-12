@@ -567,6 +567,13 @@ void WorldGenerator::generateSphereLandmarks(
     landforms::selectMissingCrater(world, shouldCancel);
     if (shouldCancel()) return;
 
+    // Bounded ravine lines run after every other surface family except cliffs,
+    // exactly as on a Torus. Canonical six-region cells are clipped at the
+    // atlas edge and every member stores one selector; a strip near a seam is
+    // sampled through its signed image by the terrain field.
+    landforms::selectRavines(world, shouldCancel);
+    if (shouldCancel()) return;
+
     // One cliff landmark per canonical 3x3-region cell, after every other
     // surface family exactly like the Torus feature pass. The canonical cell
     // containing a region is the owner; the final partial cell is clipped, so
