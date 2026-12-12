@@ -378,9 +378,8 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
 
     // 5b) Shared landmark selection. This runs after the baseline biome and
     // river passes and before hydrology, exactly like the Torus feature pass.
-    // Only the broad relief slice is enabled at this generator step; other
-    // families keep their Torus-only gates until their terrain and hydrology
-    // paths land together.
+    // Broad relief and volcano families are enabled; other families keep their
+    // Torus-only gates until their terrain and hydrology paths land together.
     if (world.generatorVersion >= WorldMeta::SphereLandmarksVersion) {
         anym::measure::ScopedPhase phase("World generation/sphere landmarks",
                                          size_t(count));
@@ -461,13 +460,14 @@ void WorldGenerator::generateSphereLandmarks(
     if (w <= 0 || h <= 0) return;
     if (world.generatorVersion < WorldMeta::SphereLandmarksVersion) return;
 
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+
     // Broad relief sites span a full 3x3 region square. The shared selector
     // reads only the region's own rolls and the seam-safe river square, so a
     // worker never depends on another row's feature writes.
     parallelRows(0, h, shouldCancel, [&](int z) {
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
-            if (region.hasFeature(FeatureMask::VOLCANO)) continue;
             const auto site = landforms::reliefSiteAt(world, x, z);
             if (!site.candidate) continue;
             if (landforms::reliefOverlapsSelected(world, x, z, site.footprint,
@@ -480,12 +480,29 @@ void WorldGenerator::generateSphereLandmarks(
     });
     if (shouldCancel()) return;
 
-    // A relief bench never shares a region with a cone. The sphere baseline
-    // has no volcano selection yet, but keep the same conflict rule in one
-    // place so a later family cannot reintroduce the overlap.
+    // Volcanoes are selected after the broad relief families, matching the
+    // Torus feature order. The roll and size are stable hashes of the
+    // canonical region, so a province footprint that crosses an atlas seam
+    // resolves to one owner key on both sides.
+    parallelRows(0, h, shouldCancel, [&](int z) {
+        for (int x = 0; x < w; ++x) {
+            Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (!landforms::siteEligible(region)) continue;
+            if (!landforms::volcanoSiteSelected(x, z, seed)) continue;
+            region.addFeature(FeatureMask::VOLCANO);
+        }
+    });
+    if (shouldCancel()) return;
+
+    // A volcano owns its summit and rim: no competing crater, basin, dune or
+    // bench cut may reshape the vent block. Keep the same conflict mask as the
+    // Torus feature pass.
     for (auto& region : world.regions) {
         if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
-        region.removeFeature(FeatureMask::CRATER | FeatureMask::PLATEAU);
+        region.removeFeature(FeatureMask::CRATER | FeatureMask::DESERT_DUNES |
+                             FeatureMask::SALT_FLATS | FeatureMask::BADLANDS |
+                             FeatureMask::PLATEAU | FeatureMask::RAVINE |
+                             FeatureMask::CLIFF);
     }
 
     // A small atlas can miss every rare crater roll. The shared fallback

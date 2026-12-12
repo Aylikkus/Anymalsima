@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <array>
 #include <bit>
 #include <climits>
 #include <cmath>
@@ -85,6 +86,16 @@ World syntheticSphereRelief(uint32_t featureSeed, int regions,
 uint32_t reliefFlags(const Region& region) {
     return uint32_t(region.features) &
            uint32_t(FeatureMask::PLATEAU | FeatureMask::CRATER);
+}
+
+World syntheticSphereVolcano(uint32_t featureSeed, int regions,
+                             unsigned anchorX, unsigned anchorZ) {
+    World world = syntheticSphereRelief(featureSeed, regions, FeatureMask::None,
+                                        anchorX, anchorZ);
+    auto& anchor = world.regions[size_t(anchorZ) * regions + anchorX];
+    anchor.land = LandType::HILLS;
+    anchor.features = FeatureMask::VOLCANO;
+    return world;
 }
 
 float nearLatitude(const World& world, int rx, int rz) {
@@ -250,11 +261,13 @@ TEST(sphere_landmark_baseline) {
 }
 
 TEST(sphere_landmark_relief_baseline) {
-    // First sphere world that actually selects the broad relief slice. The
-    // small pre-landmark fixture above stays unchanged because that seed and
-    // atlas size happen to select no relief site.
+    // First sphere world that actually selects the broad relief slice. Step 3
+    // rebases this fixture: volcano selection now shares the same sphere
+    // feature pass, so a world whose province carries a cone changes its
+    // feature flags and shaped columns. The previous value was
+    // 13869064808094034141.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 13869064808094034141ull,
+    EQUAL(sphereRegionFingerprint(world), 16800346884085733480ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -671,6 +684,284 @@ TEST(sphere_landmark_old_versions_have_no_relief_flags) {
         CHECK(nearly(sampler.surface(192, 192), halo.field.surfaceYAt(192, 192),
                      1e-9));
     }
+}
+
+TEST(sphere_landmark_volcano_surface_is_seam_consistent) {
+    constexpr int Regions = 4;
+    const double n = double(Regions) * WorldWrap::RegionSize;
+    const World world = syntheticSphereVolcano(20261212, Regions, 0, 1);
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const int baseY = world.regions[size_t(1) * Regions].land_height_m;
+    landforms::VolcanoOwner owner;
+    CHECK(landforms::volcanoOwnerForCell(0, 1, baseY, featureSeed, owner));
+    // Region (0,1) sits near the west edge, so its cone footprint reaches
+    // through the seam while its summit stays inside the canonical region.
+    CHECK(owner.outerRadius > owner.centerX + 8.0);
+
+    const auto halo = TerrainNeighborhood::baseCapture(world, {0, 1}, true);
+    const TerrainSampler sampler(halo);
+    landforms::VolcanoField field;
+    field.build(halo);
+    CHECK(field.any());
+    CHECK(sampler.volcanoAt(int64_t(owner.centerX), int64_t(owner.centerZ))
+              .present);
+    const SurfaceTopology topology = world.topology();
+
+    const auto checkPoint = [&](double x, double z, bool requiredMultiple) {
+        const auto images = topology.pointImages(x, z, -n, -n, 2 * n, 2 * n);
+        if (requiredMultiple) CHECK(images.size() >= 2);
+        if (images.size() < 2) return;
+        const auto& first = images.front();
+        const auto reference = field.at(first.x, first.z);
+        const int referenceCeiling = field.ceilingAt(first.x, first.z);
+        const bool referenceDry = field.dryAt(first.x, first.z);
+        const double referenceSurface = sampler.surface(first.x, first.z);
+        for (size_t i = 1; i < images.size(); ++i) {
+            const auto& image = images[i];
+            const auto sample = field.at(image.x, image.z);
+            EQUAL(sample.present, reference.present, "seam volcano presence");
+            EQUAL(sample.owner, reference.owner, "seam volcano owner");
+            EQUAL(sample.crater, reference.crater, "seam volcano crater");
+            EQUAL(sample.vent, reference.vent, "seam volcano vent");
+            EQUAL(sample.ventCenter, reference.ventCenter,
+                  "seam volcano vent centre");
+            EQUAL(sample.floorY, reference.floorY, "seam volcano floor");
+            EQUAL(sample.rimY, reference.rimY, "seam volcano rim");
+            EQUAL(sample.lavaTopY, reference.lavaTopY, "seam volcano lava");
+            EQUAL(field.ceilingAt(image.x, image.z), referenceCeiling,
+                  "seam volcano ceiling");
+            EQUAL(field.dryAt(image.x, image.z), referenceDry,
+                  "seam volcano dry");
+            CHECK(nearly(sampler.surface(image.x, image.z), referenceSurface,
+                         1e-9));
+        }
+    };
+
+    // The summit and rim keep the same origin from any image they expose. Use
+    // tile centres so the continuous image floor is the canonical tile.
+    checkPoint(std::floor(owner.centerX) + .5, std::floor(owner.centerZ) + .5,
+               false);
+    checkPoint(std::floor(owner.centerX + owner.rimOuter - 1.0) + .5,
+               std::floor(owner.centerZ) + .5, false);
+    // A footprint that crosses the west edge must agree from both sides.
+    checkPoint(.5, std::floor(owner.centerZ) + .5, true);
+    checkPoint(n - .5, std::floor(owner.centerZ) + .5, true);
+
+    // South corner: find a cone whose footprint reaches the corner, then
+    // compare every corner alias. All four atlas corners are one physical
+    // point around the South Pole.
+    uint32_t cornerSeed = 0;
+    landforms::VolcanoOwner cornerOwner;
+    for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
+        const uint32_t derived =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        if (!landforms::volcanoOwnerForCell(0, 0, SEA_LEVEL_Y + 80, derived,
+                                            cornerOwner))
+            continue;
+        if (cornerOwner.outerRadius >
+            std::hypot(cornerOwner.centerX, cornerOwner.centerZ) + 2.0) {
+            cornerSeed = candidate;
+            break;
+        }
+    }
+    CHECK(cornerSeed != 0);
+    const World corner = syntheticSphereVolcano(cornerSeed, Regions, 0, 0);
+    const auto cornerHalo =
+        TerrainNeighborhood::baseCapture(corner, {0, 0}, true);
+    const TerrainSampler cornerSampler(cornerHalo);
+    const double south = cornerSampler.surface(0, 0);
+    CHECK(nearly(cornerSampler.surface(n, 0), south, 1e-9));
+    CHECK(nearly(cornerSampler.surface(0, n), south, 1e-9));
+    CHECK(nearly(cornerSampler.surface(n, n), south, 1e-9));
+}
+
+TEST(sphere_landmark_volcano_selection_is_canonical) {
+    const uint32_t seed = 20261212;
+    const World world = generateSphere(seed, 64);
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    int selected = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * world.width + size_t(x)];
+            const bool expected =
+                landforms::siteEligible(region) &&
+                landforms::volcanoSiteSelected(x, z, featureSeed);
+            EQUAL(region.hasFeature(FeatureMask::VOLCANO), expected,
+                  "sphere volcano selection");
+            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            ++selected;
+            CHECK(region.river.flow == RiverFlowDirection::NO);
+            CHECK(region.land != LandType::DEEP_WATER);
+            CHECK(region.land != LandType::WATER);
+            CHECK(region.land != LandType::SHORE);
+            CHECK(!region.hasFeature(
+                FeatureMask::CRATER | FeatureMask::PLATEAU |
+                FeatureMask::DESERT_DUNES | FeatureMask::SALT_FLATS |
+                FeatureMask::BADLANDS | FeatureMask::RAVINE |
+                FeatureMask::CLIFF));
+            landforms::VolcanoOwner owner;
+            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
+                                                 featureSeed, owner));
+            EQUAL(int(owner.region.x), x, "canonical volcano owner X");
+            EQUAL(int(owner.region.y), z, "canonical volcano owner Z");
+        }
+    CHECK(selected > 0);
+}
+
+TEST(sphere_landmark_volcano_vent_lava_and_dry_summit) {
+    test::Assets assets;
+    constexpr int Regions = 5;
+    World world = syntheticSphereVolcano(20261212, Regions, 2, 2);
+    world.hydrology = GeneratedHydrology::build(world);
+    CHECK(world.hydrology != nullptr);
+    const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+    const TerrainSampler sampler(halo);
+    const auto& blocks = assets.getStorage<Block>();
+    const uint8_t basalt = blocks.get("blocks.basalt").id;
+    const uint8_t vent = blocks.get("blocks.volcanic_vent").id;
+
+    int lavaColumns = 0;
+    int ventColumns = 0;
+    int basaltColumns = 0;
+    int lavaTop = -1;
+    int ventY = -1;
+    unsigned ventCX = 0, ventCZ = 0;
+    int ventLX = 0, ventLZ = 0;
+    for (unsigned cz = 16; cz < 24; ++cz)
+        for (unsigned cx = 16; cx < 24; ++cx) {
+            const auto columns = sampler.columns(cx, cz);
+            for (int z = 0; z < Chunk::SIZE_Z; ++z)
+                for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                    const auto& column = columns.columns[z * Chunk::SIZE_X + x];
+                    if (column.soil.count &&
+                        column.soil.layers[0].block_id == basalt)
+                        ++basaltColumns;
+                    if (column.lavaTopY >= 0) {
+                        ++lavaColumns;
+                        lavaTop = std::max(lavaTop, column.lavaTopY);
+                    }
+                    if (column.ventBlockId) {
+                        ++ventColumns;
+                        EQUAL(int(column.ventBlockId), int(vent), "vent id");
+                        EQUAL(int(column.soil.cover), 0, "bare vent bed");
+                        ventY = column.surface_y;
+                        ventCX = cx;
+                        ventCZ = cz;
+                        ventLX = x;
+                        ventLZ = z;
+                    }
+                }
+        }
+    CHECK(lavaColumns > 10);
+    CHECK(lavaColumns < 260);
+    CHECK(basaltColumns > lavaColumns);
+    EQUAL(ventColumns, 1, "one vent block per sphere volcano");
+    CHECK(lavaTop > ventY);
+
+    const int ventX = int(ventCX * Chunk::SIZE_X) + ventLX;
+    const int ventZ = int(ventCZ * Chunk::SIZE_Z) + ventLZ;
+    CHECK(sampler.volcanoDry(ventX, ventZ));
+    CHECK(!sampler.water(ventX, ventZ, ventY).wet());
+    CHECK(landforms::dryAt(world, ventX, ventZ));
+    // The generated hydrology must not read the vent pool as a water body.
+    CHECK(!world.hydrology->waterAt(ventX, ventZ, ventY).wet());
+}
+
+TEST(sphere_landmark_volcano_preview_matches_generated_centre) {
+    const World world = generateSphere(20261212, 64);
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const PreviewStage stage =
+        preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    int checked = 0;
+    for (int z = 0; z < world.height && checked < 2; ++z)
+        for (int x = 0; x < world.width && checked < 2; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * world.width + size_t(x)];
+            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            const PreviewCell& cell =
+                stage.cells[size_t(z) * world.width + size_t(x)];
+            EQUAL(uint32_t(cell.features) & uint32_t(FeatureMask::VOLCANO),
+                  uint32_t(FeatureMask::VOLCANO), "preview volcano flag");
+            landforms::VolcanoOwner owner;
+            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
+                                                 featureSeed, owner));
+            // Preview draws the cone at this canonical owner centre.
+            CHECK(owner.centerX >= x * WorldWrap::RegionSize &&
+                  owner.centerX < (x + 1) * WorldWrap::RegionSize);
+            CHECK(owner.centerZ >= z * WorldWrap::RegionSize &&
+                  owner.centerZ < (z + 1) * WorldWrap::RegionSize);
+            const auto halo = TerrainNeighborhood::baseCapture(
+                world, {unsigned(x), unsigned(z)}, true);
+            const TerrainSampler sampler(halo);
+            const auto summit = sampler.volcanoAt(int64_t(owner.centerX),
+                                                  int64_t(owner.centerZ));
+            CHECK(summit.present);
+            EQUAL(summit.owner, owner.key, "preview and terrain owner key");
+            CHECK(summit.crater);
+            // The summit owns its water. A generated reach or basin must not
+            // put a lake on the crater floor or vent.
+            CHECK(!sampler
+                       .water(int64_t(owner.centerX), int64_t(owner.centerZ),
+                              summit.floorY)
+                       .wet());
+            CHECK(!world.hydrology
+                       ->waterAt(int64_t(owner.centerX), int64_t(owner.centerZ),
+                                 summit.floorY)
+                       .wet());
+            ++checked;
+        }
+    CHECK(checked > 0);
+}
+
+TEST(sphere_landmark_volcano_lod_matches_detailed_columns) {
+    const World world = generateSphere(20261212, 64);
+    test::Assets assets;
+    SurfaceSampler lod(world, assets);
+    int checked = 0;
+    for (int z = 0; z < world.height && checked < 4; ++z)
+        for (int x = 0; x < world.width && checked < 4; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * world.width + size_t(x)];
+            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            landforms::VolcanoOwner owner;
+            CHECK(landforms::volcanoOwnerForCell(
+                x, z, region.land_height_m,
+                uint32_t(world.genSettings.feature_seed), owner));
+            const int sampleX = int(std::floor(owner.centerX));
+            const int sampleZ = int(std::floor(owner.centerZ));
+            if (sampleX < 0 || sampleZ < 0 || sampleX >= lod.width() ||
+                sampleZ >= lod.depth())
+                continue;
+            const int chunkX = sampleX / Chunk::SIZE_X;
+            const int chunkZ = sampleZ / Chunk::SIZE_Z;
+            const Vec2u center{unsigned(sampleX / WorldWrap::RegionSize),
+                               unsigned(sampleZ / WorldWrap::RegionSize)};
+            const auto halo =
+                TerrainNeighborhood::capture(world, center, assets);
+            const TerrainSampler detailed(halo);
+            const auto columns = detailed.columns(chunkX, chunkZ);
+            const int localX = sampleX % Chunk::SIZE_X;
+            const int localZ = sampleZ % Chunk::SIZE_Z;
+            const int detailedY =
+                columns.columns[size_t(localZ) * Chunk::SIZE_X + localX]
+                    .surface_y;
+            EQUAL(detailedY, lod.height(sampleX, sampleZ),
+                  "detailed and LOD volcano column disagree");
+            ++checked;
+        }
+    CHECK(checked > 0);
+}
+
+TEST(sphere_landmark_old_versions_have_no_volcano) {
+    World world = syntheticSphereVolcano(20261212, 4, 1, 1);
+    world.generatorVersion = WorldMeta::SphereLandmarksVersion - 1;
+    const auto halo = TerrainNeighborhood::baseCapture(world, {1, 1}, true);
+    const TerrainSampler sampler(halo);
+    const double x = 192, z = 192;
+    CHECK(!sampler.volcanoAt(int64_t(x), int64_t(z)).present);
+    CHECK(!landforms::dryAt(world, int64_t(x), int64_t(z)));
+    CHECK(nearly(sampler.surface(x, z), halo.field.surfaceYAt(x, z), 1e-9));
 }
 
 TEST(sphere_generation_climate_uses_spherical_latitude) {

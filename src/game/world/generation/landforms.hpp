@@ -36,6 +36,13 @@ bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed);
 // site outside a province gets a random size class.
 VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed);
 
+// Canonical volcano selection roll for the sphere feature pass. It uses the
+// shared province layout and a stable per-region hash, so a footprint that
+// crosses an atlas seam resolves to the same owner key and size from either
+// image. A Torus keeps its row-major random stream and does not call this.
+bool volcanoSiteSelected(int64_t regionX, int64_t regionZ,
+                         uint32_t featureSeed);
+
 // A point sample of the active landmark family.
 struct VolcanoSample {
     bool present = false;

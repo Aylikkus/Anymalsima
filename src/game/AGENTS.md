@@ -146,13 +146,16 @@ is the seam kernel for the staged landmark parity plan in
 nearest owner images and chart deltas, local owner-image coverage, signed and
 canonical region enumeration, topology-aware region steps, canonical cell
 ownership and sphere-safe field/unit sampling. Generator 60 runs the shared
-relief selector for plateau/crater after the baseline biome and river passes
-and shapes those columns before the hydrology carve. The same shared path
-includes the small-world crater fallback, and the relief ceiling, water and
-region queries canonicalize signed images through the topology. A
-version/family gate keeps every other landmark family Torus-only until its
-step lands. Old saves keep their stored maps; the small-atlas fingerprint was
-rebased when the fallback landed. The runtime
+relief selector for plateau/crater after the baseline biome and river passes,
+then selects volcano sites from a stable canonical province roll. Both families
+shape their columns before the hydrology carve. The same shared path includes
+the small-world crater fallback, and the relief and volcano ceiling, water and
+region queries canonicalize signed images through the topology. Volcano
+distance, summit, vent-centre and dry probes resolve the required owner image,
+so a cone crossing an atlas seam shapes both sides. A version/family gate keeps
+every other landmark family Torus-only until its step lands. Old saves keep
+their stored maps; the small-atlas and relief fingerprints were rebased when
+the fallback and volcano slice landed. The runtime
 `Reservoirs` ledger is created for a sphere and now has the full generated
 reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,

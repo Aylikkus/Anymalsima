@@ -15,7 +15,8 @@
 namespace landforms {
 namespace {
 
-constexpr uint32_t VolcanoSalt = 0x564f4c43u;  // "VOLC"
+constexpr uint32_t VolcanoSalt = 0x564f4c43u;        // "VOLC"
+constexpr uint32_t VolcanoSelectSalt = 0x564c4353u;  // "VLCS"
 constexpr double RegionSize = WorldWrap::RegionSize;
 
 // Clustered dry landmarks. A cell owns at most one cluster and the cluster is
@@ -167,6 +168,28 @@ VolcanoOwner makeOwner(const TerrainRegion& region, uint32_t featureSeed) {
     owner.basaltBlock = region.basalt_block_id;
     owner.ventBlock = region.volcanic_vent_block_id;
     return owner;
+}
+
+// Signed chart delta from a sample to a volcano owner's required image. A
+// sphere uses the joint-parity topology so a cone that crosses an atlas seam
+// shapes both sides; a Torus keeps its existing independent X/Z wrap.
+struct VolcanoChartDelta {
+    double dx = 0;
+    double dz = 0;
+    double distance = 0;
+};
+
+VolcanoChartDelta volcanoChartDelta(const SurfaceTopology& topology,
+                                    const VolcanoOwner& owner, double x,
+                                    double z, int periodX, int periodZ) {
+    if (topology.isSphere()) {
+        const auto image = seam::nearestOwnerImage(topology, owner.centerX,
+                                                   owner.centerZ, x, z);
+        return {image.dx, image.dz, image.distance};
+    }
+    const double dx = WorldWrap::deltaf(x, owner.centerX, periodX);
+    const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ);
+    return {dx, dz, std::hypot(dx, dz)};
 }
 
 bool landmarkKind(const Region& region, int generatorVersion,
@@ -613,6 +636,17 @@ VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed) {
     return VolcanoSize::Low;
 }
 
+bool volcanoSiteSelected(int64_t regionX, int64_t regionZ,
+                         uint32_t featureSeed) {
+    // Same province chance and background sparsity as the Torus feature pass,
+    // but the roll is a stable hash of the canonical region so every image of
+    // a seam-crossing site makes the same decision.
+    const bool clustered =
+        volcanoProvinceActive(int(regionX), int(regionZ), featureSeed);
+    const double chance = clustered ? .88 : .9995;
+    return unit(regionX, regionZ, featureSeed ^ VolcanoSelectSalt) > chance;
+}
+
 bool siteEligible(const Region& region) {
     return region.crust == CrustType::CONTINENTAL && dryLand(region) &&
            region.land_height_m <= HeightProfile::PeakY - 120 &&
@@ -867,10 +901,19 @@ void VolcanoField::build(const TerrainNeighborhood& data) {
     if (data.width <= 0 || data.height <= 0 ||
         data.generatorVersion < WorldMeta::VolcanoVersion)
         return;
+    // A sphere selects volcanoes only from the sphere landmark version. Older
+    // sphere saves keep their stored maps even if a fixture or hand-edited
+    // region happens to carry the flag.
+    if (data.topology.isSphere() &&
+        data.generatorVersion < WorldMeta::SphereLandmarksVersion)
+        return;
     for (int dz = -2; dz <= 2 && count_ < MaxOwners; ++dz)
         for (int dx = -2; dx <= 2 && count_ < MaxOwners; ++dx) {
-            const auto& captured =
-                data.at(int(data.center.x) + dx, int(data.center.y) + dz);
+            // Read the signed halo slot directly. On a sphere each slot is the
+            // required image of one signed region offset, so a cone whose
+            // owner lies across an atlas seam is still found. Duplicate
+            // canonical owners are filtered by key below.
+            const auto& captured = data.regions[(dz + 2) * 5 + dx + 2];
             if (!captured.region.hasFeature(FeatureMask::VOLCANO)) continue;
             VolcanoOwner owner = makeOwner(captured, data.feature_seed);
             if (!owner.key) continue;
@@ -890,9 +933,10 @@ void VolcanoField::build(const TerrainNeighborhood& data) {
 bool VolcanoField::summitIntersects(double x, double z, double radius) const {
     for (int i = 0; i < count_; ++i) {
         const auto& owner = owners_[i];
-        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
-        if (std::hypot(dx, dz) <= owner.rimOuter + radius) return true;
+        const double d =
+            volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
+                .distance;
+        if (d <= owner.rimOuter + radius) return true;
     }
     return false;
 }
@@ -903,9 +947,9 @@ const VolcanoOwner* VolcanoField::nearest(double x, double z,
     double bestDistance = std::numeric_limits<double>::max();
     for (int i = 0; i < count_; ++i) {
         const auto& owner = owners_[i];
-        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
-        const double d = std::hypot(dx, dz);
+        const double d =
+            volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
+                .distance;
         if (d >= bestDistance) continue;
         bestDistance = d;
         best = &owner;
@@ -919,6 +963,8 @@ VolcanoSample VolcanoField::at(double x, double z) const {
     double d = 0;
     const auto* owner = nearest(x, z, &d);
     if (!owner || d >= owner->outerRadius) return result;
+    const VolcanoChartDelta delta =
+        volcanoChartDelta(topology_, *owner, x, z, periodX_, periodZ_);
     result.present = true;
     result.owner = owner->key;
     result.crater = d < owner->rimInner;
@@ -952,9 +998,9 @@ VolcanoSample VolcanoField::at(double x, double z) const {
     if (result.vent && owner->lavaY > result.floorY) {
         result.lavaTopY = owner->lavaY;
         // Half a tile around the rounded centre selects exactly one column.
-        const double dx = WorldWrap::deltaf(x, owner->centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner->centerZ, periodZ_);
-        result.ventCenter = std::abs(dx) < .5 && std::abs(dz) < .5;
+        // The topology image may be the rotated copy across a seam, so use
+        // the signed chart delta rather than an independent axis wrap.
+        result.ventCenter = std::abs(delta.dx) < .5 && std::abs(delta.dz) < .5;
     }
     return result;
 }
@@ -968,9 +1014,9 @@ double VolcanoField::shape(double x, double z, double terrain) const {
     double result = terrain;
     for (int i = 0; i < count_; ++i) {
         const auto& owner = owners_[i];
-        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
-        const double d = std::hypot(dx, dz);
+        const double d =
+            volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
+                .distance;
         if (d >= owner.outerRadius) continue;
         double rise = 0;
         if (d <= owner.ventRadius) {
@@ -1006,8 +1052,8 @@ int VolcanoField::ceilingAt(double x, double z) const {
     for (int i = 0; i < count_; ++i) {
         const auto& owner = owners_[i];
         const double d =
-            std::hypot(WorldWrap::deltaf(x, owner.centerX, periodX_),
-                       WorldWrap::deltaf(z, owner.centerZ, periodZ_));
+            volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
+                .distance;
         if (d < owner.outerRadius) ceiling = std::max(ceiling, owner.peakY);
     }
     return ceiling;
@@ -1017,8 +1063,8 @@ bool VolcanoField::dryAt(double x, double z) const {
     for (int i = 0; i < count_; ++i) {
         const auto& owner = owners_[i];
         const double d =
-            std::hypot(WorldWrap::deltaf(x, owner.centerX, periodX_),
-                       WorldWrap::deltaf(z, owner.centerZ, periodZ_));
+            volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
+                .distance;
         if (d <= owner.rimOuter + 2.0) return true;
     }
     return false;
@@ -2743,9 +2789,30 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 const auto* region = canonicalRegionAt(world, image.canonicalX,
                                                        image.canonicalZ);
                 if (!region) continue;
-                if (region->hasFeature(FeatureMask::VOLCANO)) continue;
                 if (world.generatorVersion < WorldMeta::SphereLandmarksVersion)
                     continue;
+                if (region->hasFeature(FeatureMask::VOLCANO)) {
+                    VolcanoOwner owner;
+                    if (!ownerAt(*region, seed, owner)) continue;
+                    // A cone footprint may cross the seam. Test every required
+                    // image of its canonical centre against this region square.
+                    const double reach = owner.outerRadius + 2.0;
+                    const auto images = seam::ownerImagesTouching(
+                        topology, owner.centerX, owner.centerZ, x0 - reach,
+                        z0 - reach, x1 + reach, z1 + reach);
+                    bool touches = false;
+                    for (const auto& point : images) {
+                        const double gapX =
+                            std::max({x0 - point.x, 0.0, point.x - x1});
+                        const double gapZ =
+                            std::max({z0 - point.z, 0.0, point.z - z1});
+                        if (std::hypot(gapX, gapZ) > reach) continue;
+                        touches = true;
+                        break;
+                    }
+                    if (touches) result = std::max(result, owner.peakY);
+                    continue;
+                }
                 LandmarkOwner landmark;
                 if (!landmarkOwnerAt(*region, seed, world.width, world.height,
                                      world.generatorVersion, landmark) ||
@@ -2974,6 +3041,8 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
         world.width <= 0 || world.height <= 0 || world.regions.empty())
         return false;
     if (world.isSphere()) {
+        if (world.generatorVersion < WorldMeta::SphereLandmarksVersion)
+            return false;
         const SurfaceTopology topology = world.topology();
         const auto tile = topology.canonicalTile(x, z);
         const int64_t cx = tile.canonical.x;

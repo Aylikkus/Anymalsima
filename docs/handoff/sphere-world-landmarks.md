@@ -1,6 +1,6 @@
 # Handoff: sphere-world landmark parity
 
-Status: **in progress; steps 0-2 are done. Torus remains the reference
+Status: **in progress; steps 0-3 are done. Torus remains the reference
 implementation.**
 Prepared on 2026-12-12.
 
@@ -663,14 +663,14 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 3 — Volcanoes (not started).**
+**Current step: Step 4 — Cliffs (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
 | 0. Seam-safe landmark kernel | Done | 2026-12-12 | Helpers and focused tests landed; no landmark family enabled yet. |
 | 1. Sphere feature pass, shaping spine and hydrology hooks | Done | 2026-12-12 | Shared relief selection, sphere shaping spine and hydrology hook landed; only plateau/crater are enabled. |
 | 2. Plateaus and craters | Done | 2026-12-12 | Shared small-world crater fallback, seam-consistent region/dry queries, LOD/preview/save coverage. |
-| 3. Volcanoes | Not started | — | — |
+| 3. Volcanoes | Done | 2026-12-12 | Seam-safe province selection, cone shaping, dry summit and preview/LOD coverage. |
 | 4. Cliffs | Not started | — | — |
 | 5. Ravines | Not started | — | — |
 | 6. Badlands and salt flats | Not started | — | — |
@@ -892,19 +892,73 @@ Limitations / follow-ups:
 
 ### Step 3 progress — Volcanoes
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added `landforms::volcanoSiteSelected`: a stable hash of the canonical
+  region with the shared province chance (`88%` inside an active province,
+  `0.05%` background). The sphere feature pass selects the broad relief sites
+  first and volcanoes second, matching the Torus order, then applies the same
+  conflict mask (`CRATER`, `DESERT_DUNES`, `SALT_FLATS`, `BADLANDS`, `PLATEAU`,
+  `RAVINE`, `CLIFF`). `selectMissingCrater` already treats `VOLCANO` as a
+  conflict, so the fallback never takes a summit.
+- Owner identity stays canonical: the key, province cell and size class come
+  from the canonical region coordinate, so both atlas images of a
+  seam-crossing footprint describe one cone.
+- `VolcanoField` now resolves every distance through the seam kernel. `at`,
+  `shape`, `ceilingAt`, `dryAt`, `summitIntersects` and the nearest-owner
+  choice use `seam::nearestOwnerImage` on a sphere and keep the original
+  independent X/Z `WorldWrap` math on a Torus. The vent-centre test uses the
+  signed chart delta, so a rotated image still selects exactly one vent
+  column.
+- Sphere volcano shaping is gated to `SphereLandmarksVersion`: an old sphere
+  save keeps its stored map even if a fixture or hand-edited region happens to
+  carry the flag. Torus keeps its existing `VolcanoVersion` gate.
+- Made the global sphere `regionCeiling(world, ...)` include a volcano's
+  `peakY` through every required image of its centre, so chunks and LOD cannot
+  clip a cone that crosses an atlas edge.
+- The existing terrain spine and hydrology already called `VolcanoField` on a
+  sphere once owners existed. The dry-summit probe now reaches the same field,
+  and the generated reservoir query is covered by a focused test that checks
+  the vent column has no water. Lava remains an independent liquid outside the
+  water ledger.
+- Added focused tests:
+  `sphere_landmark_volcano_surface_is_seam_consistent`,
+  `sphere_landmark_volcano_selection_is_canonical`,
+  `sphere_landmark_volcano_vent_lava_and_dry_summit`,
+  `sphere_landmark_volcano_preview_matches_generated_centre`,
+  `sphere_landmark_volcano_lod_matches_detailed_columns` and
+  `sphere_landmark_old_versions_have_no_volcano`.
+- Rebased the `generateSphere(20261212, 64)` fingerprint from
+  `13869064808094034141` to `16800346884085733480`. The small
+  `generateSphere(20261212, 8)` fixture stays `6148617124888216928` because
+  that atlas selects no eligible cone.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark'` passed
+  25/25.
+- `ctest --test-dir build --output-on-failure -R
+  'landform|sphere|torus_baseline|wrap_|preview_'` passed 281/281. The
+  recorded Torus region/chunk hash fixture passed unchanged.
+- Full default `ctest --test-dir build -j 8` passed 1040/1040.
+- `cmake --build build --target world_logic_tests --parallel 8` succeeds.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- No device or visual checks were performed. The preview raster is flag- and
+  owner-driven and the new tests compare its canonical owner centre with the
+  generated sampler; a GPU/display inspection of a sphere world with volcanoes
+  remains unverified.
+- Thermal vent registration is unchanged by this step. The existing
+  shape-independent `volcano_vent_registers_and_removes_thermal_source` Torus
+  test remains green; no sphere-specific tracker code was added.
+- A dense province can still hit the pre-existing `VolcanoField::MaxOwners`
+  cap exactly as a Torus can. Raising it would alter Torus output and belongs
+  to a separate bounded-headroom decision.
+- Seam-crossing preview symbols are still drawn once at the canonical owner
+  centre. Step 10 owns the final preview symbol/seam audit.
 
 ### Step 4 progress — Cliffs
 
