@@ -11,12 +11,14 @@
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/generation/height_profile.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_map_codec.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/sky/day_night.hpp"
 #include "world/topology/surface_field.hpp"
 #include "world/topology/surface_topology.hpp"
@@ -36,6 +38,50 @@ World generateSphere(uint64_t seed, int regions) {
 
 bool nearly(double a, double b, double tolerance) {
     return std::abs(a - b) <= tolerance;
+}
+
+// A synthetic square sphere atlas with one relief owner flagged at `anchor`.
+// It exercises the landmark field without paying for a full generation pass.
+World syntheticSphereRelief(uint32_t featureSeed, int regions,
+                            FeatureMask feature, unsigned anchorX,
+                            unsigned anchorZ) {
+    World world{};
+    world.width = regions;
+    world.height = regions;
+    world.setShape(WorldShape::SphereOctahedral);
+    world.genSettings = WorldGenSettings::fromSeed(featureSeed);
+    world.genSettings.width = regions;
+    world.genSettings.height = regions;
+    world.genSettings.setShape(WorldShape::SphereOctahedral);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.min_temp_c = -40;
+    world.max_temp_c = 50;
+    world.regions.resize(size_t(regions) * size_t(regions));
+    for (int z = 0; z < regions; ++z)
+        for (int x = 0; x < regions; ++x) {
+            auto& region = world.regions[size_t(z) * regions + size_t(x)];
+            region = test::regionAt(SEA_LEVEL_Y + 80);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::HILLS;
+            region.height = .65f;
+            region.vegetation = VegetationType::GRASS;
+            region.humidity = .42f;
+            region.temperature_c = 12;
+            region.water_distance = 8;
+            region.crust = CrustType::CONTINENTAL;
+            region.river.flow = RiverFlowDirection::NO;
+            region.features = FeatureMask::None;
+        }
+    auto& anchor = world.regions[size_t(anchorZ) * regions + anchorX];
+    anchor.land =
+        feature == FeatureMask::PLATEAU ? LandType::HILLS : LandType::PLAINS;
+    anchor.features = feature;
+    return world;
+}
+
+uint32_t reliefFlags(const Region& region) {
+    return uint32_t(region.features) &
+           uint32_t(FeatureMask::PLATEAU | FeatureMask::CRATER);
 }
 
 float nearLatitude(const World& world, int rx, int rz) {
@@ -191,6 +237,200 @@ TEST(sphere_landmark_baseline) {
     const World world = generateSphere(20261212, 8);
     EQUAL(sphereRegionFingerprint(world), 17923104849896595937ull,
           "recorded pre-landmark sphere region fingerprint");
+}
+
+TEST(sphere_landmark_relief_baseline) {
+    // First sphere world that actually selects the broad relief slice. The
+    // small pre-landmark fixture above stays unchanged because that seed and
+    // atlas size happen to select no relief site.
+    const World world = generateSphere(20261212, 64);
+    EQUAL(sphereRegionFingerprint(world), 13869064808094034141ull,
+          "recorded sphere landmark region fingerprint");
+}
+
+TEST(sphere_landmark_relief_selection_matches_shared_rules) {
+    // The sphere pass must select exactly what the shared Torus/sphere relief
+    // selector would choose, including its deterministic overlap rejection.
+    const uint32_t seed = 20261212;
+    const World world = generateSphere(seed, 64);
+    int candidates = 0;
+    int selected = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const auto& region = world.regions[size_t(z) * world.width + x];
+            const auto site = landforms::reliefSiteAt(world, x, z);
+            if (site.candidate) {
+                ++candidates;
+                CHECK(!landforms::riverInLandmarkSquare(world, x, z));
+            }
+            const bool keep =
+                site.candidate && !landforms::reliefOverlapsSelected(
+                                      world, x, z, site.footprint, false);
+            const uint32_t expected =
+                keep ? uint32_t(site.kind == landforms::LandmarkKind::Crater
+                                    ? FeatureMask::CRATER
+                                    : FeatureMask::PLATEAU)
+                     : 0u;
+            EQUAL(reliefFlags(region), expected, "sphere relief flag");
+            if (keep) ++selected;
+        }
+    CHECK(candidates > 0);
+    CHECK(selected > 0);
+}
+
+TEST(sphere_landmark_relief_surface_is_seam_consistent) {
+    const uint32_t seed = 20261212;
+    constexpr int Regions = 4;
+    const double n = double(Regions) * WorldWrap::RegionSize;
+    const double midpoint = n * .5;
+
+    // West edge and side midpoint: a plateau anchored at region (0,1) reaches
+    // both atlas edges around its centre.
+    {
+        const World world =
+            syntheticSphereRelief(seed, Regions, FeatureMask::PLATEAU, 0, 1);
+        const auto footprint =
+            landforms::landmarkFootprint(landforms::LandmarkKind::Plateau, 0, 1,
+                                         seed, WorldMeta::GeneratorVersion);
+        const auto halo = TerrainNeighborhood::baseCapture(world, {0, 1}, true);
+        const TerrainSampler sampler(halo);
+        CHECK(sampler.landmarkAt(footprint.centerX, footprint.centerZ).present);
+        // The relief profile actually reaches the column: the shaped surface
+        // differs from the bare base height at the owner centre.
+        CHECK(std::abs(sampler.surface(footprint.centerX, footprint.centerZ) -
+                       sampler.baseHeight(footprint.centerX,
+                                          footprint.centerZ)) > .5);
+        // Both atlas images of a boundary point are the same physical point.
+        for (const double t : {footprint.centerZ, footprint.centerZ + 8.0,
+                               footprint.centerZ - 8.0}) {
+            CHECK(
+                nearly(sampler.surface(0, t), sampler.surface(0, n - t), 1e-9));
+            CHECK(
+                nearly(sampler.surface(n, t), sampler.surface(n, n - t), 1e-9));
+        }
+        // The side midpoint is the hardest canonical alias: the same edge
+        // point appears at z = midpoint +/- delta. The relief profile must be
+        // continuous there.
+        for (const double delta : {1.0, 5.0, 12.0}) {
+            const double a = sampler.surface(0, midpoint + delta);
+            const double b = sampler.surface(0, midpoint - delta);
+            EQUAL(nearly(a, b, 1e-9), true,
+                  "side midpoint images agree at delta " +
+                      std::to_string(delta) + ": " + std::to_string(a) +
+                      " vs " + std::to_string(b));
+        }
+    }
+
+    // South corner: choose a seed whose plateau footprint reaches the corner,
+    // then compare all four corner aliases and their rotated images.
+    uint32_t cornerSeed = 0;
+    landforms::LandmarkFootprint cornerFootprint;
+    for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
+        const auto footprint = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Plateau, 0, 0, candidate,
+            WorldMeta::GeneratorVersion);
+        if (footprint.radius >
+            std::hypot(footprint.centerX, footprint.centerZ) + 2.0) {
+            cornerSeed = candidate;
+            cornerFootprint = footprint;
+            break;
+        }
+    }
+    CHECK(cornerSeed != 0);
+    const World world =
+        syntheticSphereRelief(cornerSeed, Regions, FeatureMask::PLATEAU, 0, 0);
+    const auto halo = TerrainNeighborhood::baseCapture(world, {0, 0}, true);
+    const TerrainSampler sampler(halo);
+    CHECK(sampler.landmarkAt(cornerFootprint.centerX, cornerFootprint.centerZ)
+              .present);
+    // All four atlas corners are the South Pole alias of one landmark point.
+    const double corner = sampler.surface(0, 0);
+    CHECK(nearly(sampler.surface(n, 0), corner, 1e-9));
+    CHECK(nearly(sampler.surface(0, n), corner, 1e-9));
+    CHECK(nearly(sampler.surface(n, n), corner, 1e-9));
+}
+
+TEST(sphere_landmark_crater_surface_is_seam_consistent) {
+    constexpr int Regions = 4;
+    const double n = double(Regions) * WorldWrap::RegionSize;
+    uint32_t seed = 0;
+    landforms::LandmarkFootprint footprint;
+    for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
+        const auto site = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Crater, 0, 1, candidate,
+            WorldMeta::GeneratorVersion);
+        if (site.radius > site.centerX + 8.0) {
+            seed = candidate;
+            footprint = site;
+            break;
+        }
+    }
+    CHECK(seed != 0);
+    const World world =
+        syntheticSphereRelief(seed, Regions, FeatureMask::CRATER, 0, 1);
+    const auto halo = TerrainNeighborhood::baseCapture(world, {0, 1}, true);
+    const TerrainSampler sampler(halo);
+    CHECK(sampler.landmarkAt(footprint.centerX, footprint.centerZ).present);
+    for (const double t : {footprint.centerZ, footprint.centerZ + 8.0,
+                           footprint.centerZ - 8.0}) {
+        CHECK(nearly(sampler.surface(0, t), sampler.surface(0, n - t), 1e-9));
+        CHECK(nearly(sampler.surface(n, t), sampler.surface(n, n - t), 1e-9));
+    }
+    for (const double t : {footprint.centerX, footprint.centerX + 8.0,
+                           footprint.centerX - 8.0}) {
+        CHECK(nearly(sampler.surface(t, 0), sampler.surface(n - t, 0), 1e-9));
+        CHECK(nearly(sampler.surface(t, n), sampler.surface(n - t, n), 1e-9));
+    }
+}
+
+TEST(sphere_landmark_relief_ceiling_covers_canonical_neighbours) {
+    const uint32_t seed = 20261212;
+    constexpr int Regions = 4;
+    const World world =
+        syntheticSphereRelief(seed, Regions, FeatureMask::PLATEAU, 0, 1);
+    const int baseY = SEA_LEVEL_Y + 80;
+    // The owner region and every canonical region whose square the footprint
+    // reaches must report the relief rim, so chunk/LOD bounds do not clip it.
+    int covered = 0;
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x)
+            if (landforms::regionCeiling(world, x, z, true) >= baseY + 8)
+                ++covered;
+    CHECK(landforms::regionCeiling(world, 0, 1, true) >= baseY + 8);
+    CHECK(covered >= 2);
+    CHECK(landforms::regionCeiling(world, 2, 3, true) < baseY + 8);
+}
+
+TEST(sphere_landmark_old_versions_have_no_relief_flags) {
+    CHECK(WorldMeta::SphereLandmarksVersion >
+          WorldMeta::SphereHydrologyVersion);
+    // A pre-landmark sphere save has stored regions but no feature flags. The
+    // sampler and hydrology owner must both see an empty landmark field.
+    {
+        World world =
+            syntheticSphereRelief(20261212, 4, FeatureMask::None, 0, 0);
+        world.generatorVersion = WorldMeta::SphereHydrologyVersion;
+        const auto halo = TerrainNeighborhood::baseCapture(world, {0, 0}, true);
+        const TerrainSampler sampler(halo);
+        CHECK(!sampler.landmarkAt(64, 64).present);
+    }
+    // The baseline sphere pass already sets PERMAFROST, and hydration can add
+    // OASIS to a dune lake. They are not enabled sphere landmark families yet,
+    // so neither may shape the continuous surface (and an old save that
+    // somehow stored the bits keeps its base terrain).
+    for (const int version : {WorldMeta::SphereHydrologyVersion,
+                              WorldMeta::SphereLandmarksVersion}) {
+        World world =
+            syntheticSphereRelief(20261212, 4, FeatureMask::None, 0, 0);
+        world.generatorVersion = version;
+        world.regions[size_t(1) * 4 + 1].features =
+            FeatureMask::PERMAFROST | FeatureMask::OASIS;
+        const auto halo = TerrainNeighborhood::baseCapture(world, {1, 1}, true);
+        const TerrainSampler sampler(halo);
+        CHECK(!sampler.landmarkAt(192, 192).present);
+        CHECK(nearly(sampler.surface(192, 192), halo.field.surfaceYAt(192, 192),
+                     1e-9));
+    }
 }
 
 TEST(sphere_generation_climate_uses_spherical_latitude) {

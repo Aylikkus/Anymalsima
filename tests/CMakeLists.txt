@@ -1092,6 +1092,12 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_field_noise
              sphere_landmark_torus_delegation
              sphere_landmark_baseline
+             sphere_landmark_relief_baseline
+             sphere_landmark_relief_selection_matches_shared_rules
+             sphere_landmark_relief_surface_is_seam_consistent
+             sphere_landmark_crater_surface_is_seam_consistent
+             sphere_landmark_relief_ceiling_covers_canonical_neighbours
+             sphere_landmark_old_versions_have_no_relief_flags
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera

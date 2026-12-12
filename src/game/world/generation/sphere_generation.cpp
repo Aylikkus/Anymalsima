@@ -10,8 +10,10 @@
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "world/generation/height_profile.hpp"
+#include "world/generation/landforms.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/world_meta.hpp"
 #include "world/topology/surface_field.hpp"
 
 namespace {
@@ -49,7 +51,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                                      IAssets* assets,
                                      const std::function<bool()>& shouldCancel,
                                      const PreviewStageSink& progress) {
-    (void)assets;
     ANYM_PROFILE_ZONE_NAMED("World generation/GenerateSphere");
     World& world = tempWorld;
     const int w = world.width, h = world.height;
@@ -375,6 +376,18 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     }
     if (shouldCancel()) return {};
 
+    // 5b) Shared landmark selection. This runs after the baseline biome and
+    // river passes and before hydrology, exactly like the Torus feature pass.
+    // Only the broad relief slice is enabled at this generator step; other
+    // families keep their Torus-only gates until their terrain and hydrology
+    // paths land together.
+    if (world.generatorVersion >= WorldMeta::SphereLandmarksVersion) {
+        anym::measure::ScopedPhase phase("World generation/sphere landmarks",
+                                         size_t(count));
+        generateSphereLandmarks(settings, assets, shouldCancel);
+        if (shouldCancel()) return {};
+    }
+
     // 6) Deterministic basins, lakes and carved reaches. The oriented coarse
     // paths above are the drainage graph; hydrology refines them into the
     // same width, depth, water-table and lake-footprint model a torus uses.
@@ -436,4 +449,42 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     anym::measure::snapshot("sphere generation complete",
                             world.memoryUsage().total());
     return std::move(world);
+}
+
+void WorldGenerator::generateSphereLandmarks(
+    const WorldGenSettings& settings, IAssets* assets,
+    const std::function<bool()>& shouldCancel) {
+    (void)settings;
+    (void)assets;
+    World& world = tempWorld;
+    const int w = world.width, h = world.height;
+    if (w <= 0 || h <= 0) return;
+    if (world.generatorVersion < WorldMeta::SphereLandmarksVersion) return;
+
+    // Broad relief sites span a full 3x3 region square. The shared selector
+    // reads only the region's own rolls and the seam-safe river square, so a
+    // worker never depends on another row's feature writes.
+    parallelRows(0, h, shouldCancel, [&](int z) {
+        for (int x = 0; x < w; ++x) {
+            Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (region.hasFeature(FeatureMask::VOLCANO)) continue;
+            const auto site = landforms::reliefSiteAt(world, x, z);
+            if (!site.candidate) continue;
+            if (landforms::reliefOverlapsSelected(world, x, z, site.footprint,
+                                                  false))
+                continue;
+            region.addFeature(site.kind == landforms::LandmarkKind::Crater
+                                  ? FeatureMask::CRATER
+                                  : FeatureMask::PLATEAU);
+        }
+    });
+    if (shouldCancel()) return;
+
+    // A relief bench never shares a region with a cone. The sphere baseline
+    // has no volcano selection yet, but keep the same conflict rule in one
+    // place so a later family cannot reintroduce the overlap.
+    for (auto& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+        region.removeFeature(FeatureMask::CRATER | FeatureMask::PLATEAU);
+    }
 }

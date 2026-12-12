@@ -35,6 +35,13 @@ class WorldGenerator {
                              std::function<bool()> shouldCancel);
     void generateFeatures(const WorldGenSettings& settings, IAssets* assets,
                           std::function<bool()> shouldCancel);
+    // Shared seam-safe landmark selection for a sphere. The sphere baseline
+    // pass writes climate, ice and ordinary biome flags first; this pass then
+    // applies the same eligibility and relief selection a Torus uses, before
+    // hydrology samples the shaped base.
+    void generateSphereLandmarks(const WorldGenSettings& settings,
+                                 IAssets* assets,
+                                 const std::function<bool()>& shouldCancel);
     void computeDistanceToWater(World& world, std::queue<int>& waterQ,
                                 const std::function<bool()>& shouldCancel);
 

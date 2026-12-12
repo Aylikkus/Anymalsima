@@ -36,11 +36,9 @@ constexpr uint32_t FloodplainSalt = 0x464c4f44u;  // "FLOD"
 // rises or falls by more than this, the river stage would sit on a pedestal
 // or need a levee against the hillside.
 constexpr double FloodplainCrossSectionLimit = 3.0;
-// Plateaus and craters are rare broad landmarks. Their footprint may
-// span a 3x3 region square, so a site is rejected when any region in that
-// square carries a river.
-constexpr double PlateauChance = .005;
-constexpr double CraterChance = .005;
+// Plateau/crater selection lives in landforms::reliefSiteAt so Torus and
+// sphere feature passes share one authority. The small-world fallback still
+// needs the crater roll salt to choose its best unused candidate.
 constexpr uint32_t CraterSalt = 0x43524154u;
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
 // region border. A cell may be empty; the selected ridge fades before its
@@ -1276,21 +1274,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         return true;
     };
 
-    // A plateau or crater may reach the whole 3x3 region square around its
-    // anchor. No river may run through that square: the raised bench or rim
-    // would cut the reach bed or dam the valley.
-    const auto riverInLandmarkSquare = [&](int x, int y) {
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const int nx = (x + dx + w) % w;
-                const int ny = (y + dz + h) % h;
-                if (world.regions[idx(nx, ny)].river.flow !=
-                    RiverFlowDirection::NO)
-                    return true;
-            }
-        return false;
-    };
-
     const auto craterLand = [](const Region &region) {
         return region.land == LandType::PLAINS ||
                region.land == LandType::HILLS;
@@ -1300,76 +1283,27 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     };
 
     // The plateau or crater this region would select from its own rolls,
-    // before the per-region feature vetoes. It is a pure function of the
-    // generated region grid, so the overlap rule resolves identically on
-    // every worker regardless of row scheduling.
+    // before the per-region feature vetoes. The shared selector is pure, so
+    // the overlap rule resolves identically on every worker regardless of
+    // row scheduling and matches the sphere feature pass.
     const auto reliefCandidate = [&](int x, int y,
                                      landforms::LandmarkKind &kind,
                                      landforms::LandmarkFootprint &footprint) {
-        const Region &region = world.regions[idx(x, y)];
-        if (region.river.flow != RiverFlowDirection::NO) return false;
-        const bool crater =
-            craterLand(region) && craterRoll(x, y) < CraterChance;
-        const bool plateau = region.land == LandType::HILLS &&
-                             region.height > .58f && region.height < .70f &&
-                             featureRoll(x, y, uint32_t(settings.feature_seed),
-                                         0x504c4154u) < PlateauChance;
-        if (!crater && !plateau) return false;
-        // A crater wins over a plateau when both rolls pass, matching the
-        // landmark ordering used by the terrain sampler.
-        kind = crater ? landforms::LandmarkKind::Crater
-                      : landforms::LandmarkKind::Plateau;
-        if (riverInLandmarkSquare(x, y)) return false;
-        footprint = landforms::landmarkFootprint(
-            kind, x, y, uint32_t(settings.feature_seed),
-            WorldMeta::GeneratorVersion);
-        return true;
+        const auto site = landforms::reliefSiteAt(world, x, y);
+        kind = site.kind;
+        footprint = site.footprint;
+        return site.candidate;
     };
 
     // Two wide relief landmarks would overlap. Resolve the pair by the lower
     // canonical region key so the result does not depend on generation order.
-    // The scan reaches three regions: two 1.5-region footprints can touch
-    // their neighbour's square at most that far away.
+    // The shared helper reaches three regions: two 1.5-region footprints can
+    // touch their neighbour's square at most that far away.
     const auto overlapsReliefSite =
         [&](int x, int y, const landforms::LandmarkFootprint &self,
             bool checkSelected = false) {
-            const uint64_t key = (uint64_t(uint32_t(x)) << 32) | uint32_t(y);
-            const double periodX = double(w) * WorldWrap::RegionSize;
-            const double periodZ = double(h) * WorldWrap::RegionSize;
-            for (int dz = -3; dz <= 3; ++dz)
-                for (int dx = -3; dx <= 3; ++dx) {
-                    const int nx = (x + dx + w) % w;
-                    const int ny = (y + dz + h) % h;
-                    const uint64_t otherKey =
-                        (uint64_t(uint32_t(nx)) << 32) | uint32_t(ny);
-                    if (otherKey == key) continue;
-                    // Only a higher-priority (lower key) site can suppress
-                    // this one, so each pair is decided once.
-                    if (!checkSelected && otherKey > key) continue;
-                    landforms::LandmarkKind otherKind;
-                    landforms::LandmarkFootprint other;
-                    if (checkSelected) {
-                        const auto &neighbor = world.regions[idx(nx, ny)];
-                        if (neighbor.hasFeature(FeatureMask::CRATER))
-                            otherKind = landforms::LandmarkKind::Crater;
-                        else if (neighbor.hasFeature(FeatureMask::PLATEAU))
-                            otherKind = landforms::LandmarkKind::Plateau;
-                        else
-                            continue;
-                        other = landforms::landmarkFootprint(
-                            otherKind, nx, ny, uint32_t(settings.feature_seed),
-                            world.generatorVersion);
-                    } else if (!reliefCandidate(nx, ny, otherKind, other)) {
-                        continue;
-                    }
-                    const double gapX = std::abs(WorldWrap::deltaf(
-                        self.centerX, other.centerX, periodX));
-                    const double gapZ = std::abs(WorldWrap::deltaf(
-                        self.centerZ, other.centerZ, periodZ));
-                    if (std::hypot(gapX, gapZ) < self.radius + other.radius)
-                        return true;
-                }
-            return false;
+            return landforms::reliefOverlapsSelected(world, x, y, self,
+                                                     checkSelected);
         };
 
     parallelRows(0, h, shouldCancel, [&](int y) {
@@ -1713,7 +1647,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     region.hasFeature(craterConflicts | FeatureMask::PLATEAU))
                     continue;
                 const double roll = craterRoll(x, z);
-                if (roll >= bestRoll || riverInLandmarkSquare(x, z)) continue;
+                if (roll >= bestRoll ||
+                    landforms::riverInLandmarkSquare(world, x, z))
+                    continue;
                 const auto footprint = landforms::landmarkFootprint(
                     landforms::LandmarkKind::Crater, x, z,
                     uint32_t(settings.feature_seed), world.generatorVersion);

@@ -663,12 +663,12 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 1 — Not started.**
+**Current step: Step 2 — Not started.**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
 | 0. Seam-safe landmark kernel | Done | 2026-12-12 | Helpers and focused tests landed; no landmark family enabled yet. |
-| 1. Sphere feature pass, shaping spine and hydrology hooks | Not started | — | — |
+| 1. Sphere feature pass, shaping spine and hydrology hooks | Done | 2026-12-12 | Shared relief selection, sphere shaping spine and hydrology hook landed; only plateau/crater are enabled. |
 | 2. Plateaus and craters | Not started | — | — |
 | 3. Volcanoes | Not started | — | — |
 | 4. Cliffs | Not started | — | — |
@@ -707,8 +707,10 @@ Done:
   `17923104849896595937` for `generateSphere(20261212, 8)`. The fingerprint
   covers region coordinates, height, temperature, humidity, land height, water
   distance, feature flags, land/biome/vegetation class, ravine, landform level,
-  river count and river endpoints/frames. Step 1 is expected to rebase it for
-  new worlds; old saves keep their stored region arrays independently.
+  river count and river endpoints/frames. It stayed unchanged in Step 1
+  because that seed and atlas size select no relief site; the relief-bearing
+  fixture is recorded in the Step 1 progress. Old saves keep their stored
+  region arrays independently.
 - The existing Torus baseline remains the recorded pre-change fixture
   (`game.world.torus_baseline_region_and_chunk_hashes`); no new Torus output
   was recorded because Step 0 does not change generation.
@@ -738,19 +740,86 @@ Limitations / follow-ups:
 
 ### Step 1 progress — Sphere feature pass, shaping spine and hydrology hooks
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added `WorldMeta::SphereLandmarksVersion = 60` and moved the generator
+  version to it. A sphere save below 60 keeps its stored region array and
+  rebuilds the same uncarved/carved map as before; the landmark family gate in
+  `LandmarkField::build`/`buildWater` and the hydrology `buildWater` hook both
+  check the version.
+- Extracted the shared Torus/sphere relief selection into
+  `landforms::reliefSiteAt`, `landforms::riverInLandmarkSquare` and
+  `landforms::reliefOverlapsSelected`. The Torus `generateFeatures` loop now
+  calls those helpers at the same point and in the same order, so the Torus
+  region/chunk baseline hash is unchanged. The sphere pass
+  (`WorldGenerator::generateSphereLandmarks`) runs after the baseline biome and
+  river passes and before hydrology.
+- Enabled `FeatureMask::PLATEAU` and `FeatureMask::CRATER` as the step-1
+  vertical slice. They share one relief selection and one `LandmarkField`
+  profile path; no other family is selectable on a sphere yet. Ice Grave stays
+  Torus-only.
+- Made `LandmarkField` seam-aware for the enabled families:
+  `ownerDistanceAt` uses the topology's nearest owner image on a sphere,
+  `landmarkNoise` uses the shared spherical field, `landmarkUnitAt` hashes the
+  canonical tile, `regionOwner` canonicalizes the signed region, and
+  `connectedAt`/`mayContainBody` resolve pocket images through the topology.
+  The Torus branches keep the original periodic `SoilGenerator` math.
+- Converted the sphere height path in `TerrainSampler::normalHeightsAt` from
+  `base -> hydrology carve` to
+  `base -> volcano -> landmarks -> ravine -> hydrology carve` when landforms
+  are enabled. `baseHeight` still skips the spine, and cliff overhangs remain
+  off the sphere path until their step.
+- Enabled the sphere landmark water owner in `GeneratedHydrology::build` for
+  version 60 and kept `resolveReachStages` running for both shapes. The relief
+  slice has no pocket, so the field stays empty for this step but the path is
+  ready for wetlands/floodplains.
+- Made the sphere free `regionCeiling(world, ...)` enumerate the finite signed
+  region neighbourhood and test each owner's required images, so a plateau or
+  crater crossing a seam still raises the chunk/LOD bound.
+- Added focused tests:
+  `sphere_landmark_relief_baseline`,
+  `sphere_landmark_relief_selection_matches_shared_rules`,
+  `sphere_landmark_relief_surface_is_seam_consistent`,
+  `sphere_landmark_crater_surface_is_seam_consistent`,
+  `sphere_landmark_relief_ceiling_covers_canonical_neighbours` and
+  `sphere_landmark_old_versions_have_no_relief_flags`. The crater depth roll
+  uses the continuous sphere field instead of a per-tile hash so the two
+  aliases of an edge point do not get different depths; Torus keeps its
+  original per-cell depth roll.
+- Recorded the first relief-bearing sphere fingerprint as
+  `13869064808094034141` for `generateSphere(20261212, 64)`. The older
+  `generateSphere(20261212, 8)` fixture stays
+  `17923104849896595937` because that seed and atlas size select no relief.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'landform|sphere|torus_baseline'`
+  passed 149/149.
+- `ctest --test-dir build --output-on-failure -R 'landform|sphere|wrap_|preview_'`
+  passed 264/264.
+- Full default `ctest --test-dir build -j 8` passed 1027/1027.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed.
+- The recorded Torus region/chunk hash fixture passed unchanged.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- Only plateau and crater are enabled. Permafrost, oasis, wetlands, cliffs,
+  ravines, volcanoes, badlands, salt flats, floodplains and deltas keep their
+  Torus-only selection; a sphere gate in `LandmarkField` prevents baseline
+  `PERMAFROST` or hydrology-added `OASIS` flags from shaping a phantom site.
+- The small-world crater fallback and the full plateau/crater parity suite
+  (preview symbol, detailed/LOD cross-check, save/load sweep) remain Step 2.
+  The current overlap rule already rejects relief sites whose footprints meet
+  across a seam.
+- Sphere cliff overhangs and natural-shape ramps remain cube-only; the
+  hydrology ceiling/lake path and the water-pocket families arrive with their
+  own steps.
+- No device or visual checks were performed. Terrain, bounds and selection are
+  covered headlessly; a GPU/display check of the preview and saved sphere is
+  unverified.
 
 ### Step 2 progress — Plateaus and craters
 

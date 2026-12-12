@@ -196,7 +196,11 @@ struct WorldMeta : ISerializable {
     // refined hydrology projection as a torus. Older sphere saves keep their
     // uncarved coarse rivers.
     static constexpr int SphereHydrologyVersion = 59;
-    static constexpr int GeneratorVersion = SphereHydrologyVersion;
+    // Sphere worlds select and shape landmark families through the shared
+    // seam-safe feature pass. A sphere saved before this version keeps its
+    // stored region array (no landmark flags) and its previous water map.
+    static constexpr int SphereLandmarksVersion = 60;
+    static constexpr int GeneratorVersion = SphereLandmarksVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

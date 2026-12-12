@@ -617,17 +617,25 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
     double x, double z, std::optional<double> knownCoast,
     bool withoutLandforms) const {
     if (data.isSphere()) {
-        // One continuous surface function of the sphere direction. It is
-        // independent of which atlas image requested the column and has no
-        // bounded edge, cliff roof, landmark or coast warp that could fold at
-        // a seam. Detailed collision stays atlas-Cartesian.
+        // One continuous surface function of the sphere direction, followed by
+        // the same post-processing order as a Torus: broad volcanoes, bounded
+        // landmarks, ravines and finally the hydrology carve. A sphere has no
+        // per-edge cliff roof or coast warp, so the projecting cliff pass and
+        // the shared ceiling blend stay off this path until their own steps.
+        // `withoutLandforms` still returns the bare base height used by
+        // landmark refinement probes.
         (void)knownCoast;
-        (void)withoutLandforms;
-        const double base = data.field.surfaceYAt(x, z);
-        const double y = data.hydrology
+        double shaped = data.field.surfaceYAt(x, z);
+        if (!withoutLandforms) {
+            if (volcanoes.any()) shaped = volcanoes.shape(x, z, shaped);
+            if (landmarks.any())
+                shaped = landmarks.shape(x, z, shaped, false, this);
+            if (ravines.any()) shaped = ravines.shape(x, z, shaped);
+        }
+        const double y = data.hydrology && !withoutLandforms
                              ? data.hydrology->carve(int(std::floor(x)),
-                                                     int(std::floor(z)), base)
-                             : base;
+                                                     int(std::floor(z)), shaped)
+                             : shaped;
         return {y, y, y};
     }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;

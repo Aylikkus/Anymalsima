@@ -1124,10 +1124,11 @@ Deliberately deferred and explicit limitations:
 
 - At this step sphere had no `GeneratedHydrology` and no river carving. That
   was completed by generator 59 (see "Sphere hydrology" below).
-- Complex Torus landmarks (cliffs, ravines, volcanoes, plateaus, craters, salt
-  flats, badlands, floodplains, deltas and their wetland clusters) are not
-  selected on a sphere yet. Their Torus selection and geometry are unchanged.
-  The staged parity plan is
+- Most complex Torus landmarks (cliffs, ravines, volcanoes, salt flats,
+  badlands, floodplains, deltas and their wetland clusters) are not selected
+  on a sphere yet. Generator 60 selects and shapes plateaus and craters through
+  the shared seam-safe relief selector; the remaining families still have
+  Torus-only selection and geometry. The staged parity plan is
   [`sphere-world-landmarks.md`](sphere-world-landmarks.md).
 - Sphere natural-shape ramps are disabled; chunks use full cubes until the
   oriented neighbour migration.

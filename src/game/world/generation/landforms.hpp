@@ -421,6 +421,15 @@ class LandmarkField {
 
    private:
     const LandmarkOwner* nearest(double x, double z, double* distance) const;
+    // Signed chart distance to a canonical owner centre. A sphere resolves
+    // the required owner image through the joint parity rule; a Torus keeps
+    // the existing independent X/Z wrap.
+    double ownerDistanceAt(double x, double z, double ownerX,
+                           double ownerZ) const;
+    // Seam-safe small-scale noise for a landmark profile. Torus delegates to
+    // the original periodic SoilGenerator field; sphere uses the shared unit
+    // direction so a profile is C0 across every atlas seam.
+    double landmarkNoise(double x, double z, int scale, uint32_t seed) const;
     // Region owner for the region containing a point. Swamp and marsh apply
     // one pattern across their whole region, not a circle around the centre.
     const LandmarkOwner* regionOwner(int64_t x, int64_t z) const;
@@ -467,6 +476,34 @@ class LandmarkField {
 // Site predicates shared by map generation and column sampling. A candidate
 // must be dry continental land with no mapped river course.
 bool siteEligible(const Region& region);
+
+// A broad relief site (plateau or crater) selected from a region's own rolls,
+// before overlap resolution. The same rule runs for Torus and sphere feature
+// passes, so a world shape cannot change which region carries which family.
+struct ReliefSite {
+    bool candidate = false;
+    LandmarkKind kind = LandmarkKind::Plateau;
+    LandmarkFootprint footprint{};
+};
+
+// True when a river runs through the candidate's 3x3 region square. A sphere
+// resolves the square through the joint topology parity, never independent
+// X/Z wrapping.
+bool riverInLandmarkSquare(const World& world, int64_t regionX,
+                           int64_t regionZ);
+
+// The relief candidate a region would select from its own land, height and
+// roll values. Pure: it does not read or write feature flags, so overlap
+// resolution is stable regardless of worker scheduling.
+ReliefSite reliefSiteAt(const World& world, int64_t regionX, int64_t regionZ);
+
+// True when a higher-priority relief site overlaps `self`. With
+// `checkSelected`, only already-flagged relief regions are considered (the
+// small-world fallback). A sphere compares footprints through the seam-safe
+// owner distance, so a pair meeting across an outer edge is still rejected.
+bool reliefOverlapsSelected(const World& world, int64_t regionX,
+                            int64_t regionZ, const LandmarkFootprint& self,
+                            bool checkSelected = false);
 
 // Conservative top bound of one region's volcano family, used before a
 // column has been sampled. `enabled` gates old saved generators.

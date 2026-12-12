@@ -140,14 +140,16 @@ carved channels, lake bodies and dry depressions through it. Oriented coarse
 `RIVR` paths stay in a signed unwrapped chart while `GeneratedHydrology`
 derives reaches and lake footprints; its published spans, springs, outlets,
 lake inlets, ceilings and river indexes are canonical atlas tiles, so a reach
-crossing an octant seam appears on both sides. The GPU-heavy delta/landform
-families stay Torus-only until the staged parity work in
-[`docs/handoff/sphere-world-landmarks.md`](../../docs/handoff/sphere-world-landmarks.md)
-lands. `world/generation/landmark_topology.*` is that plan's seam kernel:
+crossing an octant seam appears on both sides. `world/generation/landmark_topology.*`
+is the seam kernel for the staged landmark parity plan in
+[`docs/handoff/sphere-world-landmarks.md`](../../docs/handoff/sphere-world-landmarks.md):
 nearest owner images and chart deltas, local owner-image coverage, signed and
 canonical region enumeration, topology-aware region steps, canonical cell
-ownership and sphere-safe field/unit sampling. Step 0 stores the topology in
-the landmark fields but does not select a family yet. The runtime
+ownership and sphere-safe field/unit sampling. Generator 60 runs the shared
+relief selector for plateau/crater after the baseline biome and river passes
+and shapes those columns before the hydrology carve; a version/family gate
+keeps every other landmark family Torus-only until its step lands. The older
+sphere fingerprint and old saves keep their stored maps. The runtime
 `Reservoirs` ledger is created for a sphere and now has the full generated
 reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,

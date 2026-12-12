@@ -86,11 +86,15 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->heightSeed = world.genSettings.height_seed;
     result->featureSeed = world.genSettings.feature_seed;
     result->generatorVersion = world.generatorVersion;
-    // Torus landmark pockets (floodplains, wetlands, salt pans) are selected
-    // from atlas-specific features and have no sphere geometry. Keep the
-    // hydrology field empty on a sphere so it cannot inject a phantom bench or
-    // river clearance into the continuous surface.
-    if (!world.isSphere()) result->landmarks.buildWater(world);
+    // Landmark water owners (floodplains, wetlands, salt pans) are selected
+    // from the feature flags. A sphere enables the same field only from the
+    // landmark generator version, so an older sphere save keeps its previous
+    // uncarved water map and cannot inject a phantom bench or river clearance.
+    const bool sphereLandmarks =
+        world.isSphere() &&
+        world.generatorVersion >= WorldMeta::SphereLandmarksVersion;
+    if (!world.isSphere() || sphereLandmarks)
+        result->landmarks.buildWater(world);
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
     {

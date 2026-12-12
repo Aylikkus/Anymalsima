@@ -5,6 +5,8 @@
 #include <limits>
 
 #include "world/generation/height_profile.hpp"
+#include "world/generation/landmark_topology.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
@@ -75,6 +77,21 @@ bool dryLand(const Region& region) {
 
 bool wetlandKind(LandmarkKind kind) {
     return kind == LandmarkKind::Swamp || kind == LandmarkKind::Marsh;
+}
+
+// Per-shape family gate. A sphere baseline pass already writes PERMAFROST and
+// hydrology can later add OASIS/LAKE to dunes; those are not Torus-wide
+// landmark owners and must not shape a sphere until their own parity step
+// enables both the terrain and the water path. Step 1 ships the broad relief
+// slice only.
+bool sphereLandmarkFamilyEnabled(LandmarkKind kind) {
+    switch (kind) {
+        case LandmarkKind::Plateau:
+        case LandmarkKind::Crater:
+            return true;
+        default:
+            return false;
+    }
 }
 
 bool wetlandRegion(const Region& region) {
@@ -604,6 +621,191 @@ bool siteEligible(const Region& region) {
            !region.hasFeature(FeatureMask::ICE_GRAVE);
 }
 
+namespace {
+constexpr double ReliefPlateauChance = .005;
+constexpr double ReliefCraterChance = .005;
+constexpr uint32_t ReliefCraterSalt = 0x43524154u;   // "CRAT"
+constexpr uint32_t ReliefPlateauSalt = 0x504c4154u;  // "PLAT"
+
+bool reliefLand(const Region& region) {
+    return region.land == LandType::PLAINS || region.land == LandType::HILLS;
+}
+
+const Region* canonicalRegionAt(const World& world, int64_t regionX,
+                                int64_t regionZ) {
+    if (world.width <= 0 || world.height <= 0 ||
+        world.regions.size() != size_t(world.width) * size_t(world.height))
+        return nullptr;
+    if (world.isSphere()) {
+        const auto image = world.topology().canonicalRegion(regionX, regionZ);
+        if (image.canonicalX < 0 || image.canonicalZ < 0 ||
+            image.canonicalX >= world.width || image.canonicalZ >= world.height)
+            return nullptr;
+        return &world.regions[size_t(image.canonicalZ) * world.width +
+                              size_t(image.canonicalX)];
+    }
+    if (regionX < 0 || regionZ < 0 || regionX >= world.width ||
+        regionZ >= world.height)
+        return nullptr;
+    return &world.regions[size_t(regionZ) * world.width + size_t(regionX)];
+}
+}  // namespace
+
+bool riverInLandmarkSquare(const World& world, int64_t regionX,
+                           int64_t regionZ) {
+    if (world.width <= 0 || world.height <= 0) return true;
+    if (world.isSphere()) {
+        const SurfaceTopology topology = world.topology();
+        const auto center = topology.canonicalRegion(regionX, regionZ);
+        const auto* own = canonicalRegionAt(world, regionX, regionZ);
+        if (!own) return true;
+        if (own->river.flow != RiverFlowDirection::NO) return true;
+        for (const auto& image : seam::regionNeighbours(
+                 topology, center.canonicalX, center.canonicalZ)) {
+            const auto* neighbour =
+                canonicalRegionAt(world, image.canonicalX, image.canonicalZ);
+            if (neighbour && neighbour->river.flow != RiverFlowDirection::NO)
+                return true;
+        }
+        return false;
+    }
+    const int w = world.width, h = world.height;
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const int nx = int(WorldWrap::mod(regionX + dx, w));
+            const int ny = int(WorldWrap::mod(regionZ + dz, h));
+            if (world.regions[size_t(ny) * w + nx].river.flow !=
+                RiverFlowDirection::NO)
+                return true;
+        }
+    return false;
+}
+
+ReliefSite reliefSiteAt(const World& world, int64_t regionX, int64_t regionZ) {
+    ReliefSite site;
+    const Region* region = canonicalRegionAt(world, regionX, regionZ);
+    if (!region || region->river.flow != RiverFlowDirection::NO) return site;
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    // Use the canonical region key for the roll. On a sphere both signed
+    // images of a region therefore select the same candidate.
+    int64_t keyX = regionX, keyZ = regionZ;
+    if (world.isSphere()) {
+        const auto image = world.topology().canonicalRegion(regionX, regionZ);
+        keyX = image.canonicalX;
+        keyZ = image.canonicalZ;
+    }
+    const bool crater =
+        reliefLand(*region) &&
+        SoilGenerator::unit(keyX, keyZ, seed ^ ReliefCraterSalt) <
+            ReliefCraterChance;
+    const bool plateau =
+        region->land == LandType::HILLS && region->height > .58f &&
+        region->height < .70f &&
+        SoilGenerator::unit(keyX, keyZ, seed ^ ReliefPlateauSalt) <
+            ReliefPlateauChance;
+    if (!crater && !plateau) return site;
+    // A crater wins over a plateau when both rolls pass, matching the
+    // landmark ordering used by the terrain sampler.
+    site.kind = crater ? LandmarkKind::Crater : LandmarkKind::Plateau;
+    if (riverInLandmarkSquare(world, keyX, keyZ)) return site;
+    site.footprint = landmarkFootprint(site.kind, keyX, keyZ, seed,
+                                       WorldMeta::GeneratorVersion);
+    site.candidate = true;
+    return site;
+}
+
+bool reliefOverlapsSelected(const World& world, int64_t regionX,
+                            int64_t regionZ, const LandmarkFootprint& self,
+                            bool checkSelected) {
+    if (world.width <= 0 || world.height <= 0 ||
+        world.regions.size() != size_t(world.width) * size_t(world.height))
+        return false;
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    if (world.isSphere()) {
+        const SurfaceTopology topology = world.topology();
+        const auto center = topology.canonicalRegion(regionX, regionZ);
+        const uint64_t key = (uint64_t(uint32_t(center.canonicalX)) << 32) |
+                             uint32_t(center.canonicalZ);
+        for (int dz = -3; dz <= 3; ++dz)
+            for (int dx = -3; dx <= 3; ++dx) {
+                const auto image = topology.canonicalRegion(
+                    center.canonicalX + dx, center.canonicalZ + dz);
+                const uint64_t otherKey =
+                    (uint64_t(uint32_t(image.canonicalX)) << 32) |
+                    uint32_t(image.canonicalZ);
+                if (otherKey == key) continue;
+                // Only a higher-priority (lower key) site can suppress this
+                // one, so each pair is decided once.
+                if (!checkSelected && otherKey > key) continue;
+                LandmarkKind otherKind = LandmarkKind::Plateau;
+                LandmarkFootprint other;
+                const Region* otherRegion = canonicalRegionAt(
+                    world, image.canonicalX, image.canonicalZ);
+                if (!otherRegion) continue;
+                if (checkSelected) {
+                    if (otherRegion->hasFeature(FeatureMask::CRATER))
+                        otherKind = LandmarkKind::Crater;
+                    else if (otherRegion->hasFeature(FeatureMask::PLATEAU))
+                        otherKind = LandmarkKind::Plateau;
+                    else
+                        continue;
+                    other = landmarkFootprint(otherKind, image.canonicalX,
+                                              image.canonicalZ, seed,
+                                              world.generatorVersion);
+                } else {
+                    const auto candidate =
+                        reliefSiteAt(world, image.canonicalX, image.canonicalZ);
+                    if (!candidate.candidate) continue;
+                    other = candidate.footprint;
+                }
+                const double gap =
+                    seam::ownerDistance(topology, self.centerX, self.centerZ,
+                                        other.centerX, other.centerZ);
+                if (gap < self.radius + other.radius) return true;
+            }
+        return false;
+    }
+
+    const int w = world.width, h = world.height;
+    const uint64_t key =
+        (uint64_t(uint32_t(regionX)) << 32) | uint32_t(regionZ);
+    const double periodX = double(w) * RegionSize;
+    const double periodZ = double(h) * RegionSize;
+    for (int dz = -3; dz <= 3; ++dz)
+        for (int dx = -3; dx <= 3; ++dx) {
+            const int nx = int(WorldWrap::mod(regionX + dx, w));
+            const int ny = int(WorldWrap::mod(regionZ + dz, h));
+            const uint64_t otherKey =
+                (uint64_t(uint32_t(nx)) << 32) | uint32_t(ny);
+            if (otherKey == key) continue;
+            if (!checkSelected && otherKey > key) continue;
+            LandmarkKind otherKind = LandmarkKind::Plateau;
+            LandmarkFootprint other;
+            if (checkSelected) {
+                const auto& neighbor = world.regions[size_t(ny) * w + nx];
+                if (neighbor.hasFeature(FeatureMask::CRATER))
+                    otherKind = LandmarkKind::Crater;
+                else if (neighbor.hasFeature(FeatureMask::PLATEAU))
+                    otherKind = LandmarkKind::Plateau;
+                else
+                    continue;
+                other = landmarkFootprint(otherKind, nx, ny, seed,
+                                          world.generatorVersion);
+            } else {
+                const auto candidate = reliefSiteAt(world, nx, ny);
+                if (!candidate.candidate) continue;
+                other = candidate.footprint;
+            }
+            const double gapX = std::abs(
+                WorldWrap::deltaf(self.centerX, other.centerX, periodX));
+            const double gapZ = std::abs(
+                WorldWrap::deltaf(self.centerZ, other.centerZ, periodZ));
+            if (std::hypot(gapX, gapZ) < self.radius + other.radius)
+                return true;
+        }
+    return false;
+}
+
 void VolcanoField::build(const TerrainNeighborhood& data) {
     count_ = 0;
     topology_ = data.topology;
@@ -1045,6 +1247,10 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
             if (!landmarkOwnerAt(captured.region, data.feature_seed, data.width,
                                  data.height, data.generatorVersion, owner))
                 continue;
+            if (data.topology.isSphere() &&
+                (data.generatorVersion < WorldMeta::SphereLandmarksVersion ||
+                 !sphereLandmarkFamilyEnabled(owner.kind)))
+                continue;
             const bool duplicate = std::any_of(
                 owners_.begin(), owners_.end(),
                 [&](const auto& other) { return other.key == owner.key; });
@@ -1273,6 +1479,10 @@ void LandmarkField::buildWater(const World& world) {
                              owner) ||
             !owner.pocketCount)
             continue;
+        if (world.isSphere() &&
+            (world.generatorVersion < WorldMeta::SphereLandmarksVersion ||
+             !sphereLandmarkFamilyEnabled(owner.kind)))
+            continue;
         owners_.push_back(owner);
     }
     std::sort(owners_.begin(), owners_.end(),
@@ -1382,16 +1592,28 @@ void LandmarkField::buildWater(const World& world) {
     }
 }
 
+double LandmarkField::ownerDistanceAt(double x, double z, double ownerX,
+                                      double ownerZ) const {
+    if (topology_.isSphere())
+        return seam::ownerDistance(topology_, ownerX, ownerZ, x, z);
+    return std::hypot(WorldWrap::deltaf(x, ownerX, periodX_),
+                      WorldWrap::deltaf(z, ownerZ, periodZ_));
+}
+
+double LandmarkField::landmarkNoise(double x, double z, int scale,
+                                    uint32_t seed) const {
+    if (topology_.isSphere())
+        return seam::fieldAt(topology_, x, z, scale, seed);
+    return SoilGenerator::field(x, z, scale, seed, periodX_, periodZ_);
+}
+
 double LandmarkField::pocketDistance(const LandmarkPocket& pocket, double x,
                                      double z) const {
-    const double base = std::hypot(WorldWrap::deltaf(x, pocket.x, periodX_),
-                                   WorldWrap::deltaf(z, pocket.z, periodZ_));
+    const double base = ownerDistanceAt(x, z, pocket.x, pocket.z);
     if (pocket.radius <= 0) return base;
     const uint32_t seed = pocket.body ? pocket.body : 0x51a7u;
-    const double broad =
-        SoilGenerator::field(x, z, 11, seed ^ 0x2f41u, periodX_, periodZ_) - .5;
-    const double fine =
-        SoilGenerator::field(x, z, 5, seed ^ 0x6b93u, periodX_, periodZ_) - .5;
+    const double broad = landmarkNoise(x, z, 11, seed ^ 0x2f41u) - .5;
+    const double fine = landmarkNoise(x, z, 5, seed ^ 0x6b93u) - .5;
     return base + (broad * .25 + fine * .10) * pocket.radius;
 }
 
@@ -1498,24 +1720,12 @@ int LandmarkField::wetlandPoolDepth(const LandmarkOwner& owner, double x,
     if (strength < wetland_cluster::Minimum) return 0;
     const bool swamp = owner.kind == LandmarkKind::Swamp;
     const double mask =
-        swamp ? SoilGenerator::field(x, z, 2, owner.seed ^ 0x7a19u, periodX_,
-                                     periodZ_) *
-                        .30 +
-                    SoilGenerator::field(x, z, 7, owner.seed ^ 0x1f31u,
-                                         periodX_, periodZ_) *
-                        .36 +
-                    SoilGenerator::field(x, z, 16, owner.seed ^ 0x4c93u,
-                                         periodX_, periodZ_) *
-                        .34
-              : SoilGenerator::field(x, z, 2, owner.seed ^ 0x7a19u, periodX_,
-                                     periodZ_) *
-                        .46 +
-                    SoilGenerator::field(x, z, 6, owner.seed ^ 0x1f31u,
-                                         periodX_, periodZ_) *
-                        .32 +
-                    SoilGenerator::field(x, z, 13, owner.seed ^ 0x4c93u,
-                                         periodX_, periodZ_) *
-                        .22;
+        swamp ? landmarkNoise(x, z, 2, owner.seed ^ 0x7a19u) * .30 +
+                    landmarkNoise(x, z, 7, owner.seed ^ 0x1f31u) * .36 +
+                    landmarkNoise(x, z, 16, owner.seed ^ 0x4c93u) * .34
+              : landmarkNoise(x, z, 2, owner.seed ^ 0x7a19u) * .46 +
+                    landmarkNoise(x, z, 6, owner.seed ^ 0x1f31u) * .32 +
+                    landmarkNoise(x, z, 13, owner.seed ^ 0x4c93u) * .22;
     // The threshold rises toward the province edge, thinning the puddles to
     // nothing over several regions instead of ending at a region rectangle.
     const double threshold = (swamp ? SwampPoolThreshold : MarshPoolThreshold) +
@@ -1726,13 +1936,8 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
         // lobes into the rim beyond it. The warp is non-negative, so the
         // footprint never reaches beyond `radius` and the captured halo and
         // ceiling bounds stay valid.
-        const double broad =
-            SoilGenerator::field(x, z, 56, owner.seed ^ 0x2f43u, periodX_,
-                                 periodZ_) -
-            .5;
-        const double fine = SoilGenerator::field(x, z, 19, owner.seed ^ 0x6b1du,
-                                                 periodX_, periodZ_) -
-                            .5;
+        const double broad = landmarkNoise(x, z, 56, owner.seed ^ 0x2f43u) - .5;
+        const double fine = landmarkNoise(x, z, 19, owner.seed ^ 0x6b1du) - .5;
         const double inner = owner.radius * .65;
         const double warp = (broad * .5 + fine * .2 + .35) * owner.radius * .25;
         const double edge = std::max(inner + 4.0, owner.radius - warp);
@@ -1743,9 +1948,7 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
         owner.kind == LandmarkKind::SaltFlats) {
         // A noisy, lobed pan edge instead of a drawn circle.
         const double warp =
-            (SoilGenerator::field(x, z, 23, owner.seed ^ 0x6e71u, periodX_,
-                                  periodZ_) -
-             .5) *
+            (landmarkNoise(x, z, 23, owner.seed ^ 0x6e71u) - .5) *
             owner.radius * .55;
         return smooth((owner.radius - (distance + warp)) / fade);
     }
@@ -1786,13 +1989,25 @@ double LandmarkField::floodplainWidthAt(double x, double z) const {
 
 const LandmarkOwner* LandmarkField::regionOwner(int64_t x, int64_t z) const {
     if (width_ <= 0 || height_ <= 0) return nullptr;
-    int64_t cx = x, cz = z;
-    if (periodX_ > 0) cx = WorldWrap::mod(x, periodX_);
-    if (periodZ_ > 0)
-        cz = WorldWrap::mod(z, periodZ_);
-    else if (z < 0 || z >= int64_t(height_) * int64_t(RegionSize))
-        return nullptr;
-    const int rx = int(cx / RegionSize), rz = int(cz / RegionSize);
+    int rx = 0, rz = 0;
+    if (topology_.isSphere()) {
+        const int64_t cellX =
+            int64_t(std::floor(double(x) / double(RegionSize)));
+        const int64_t cellZ =
+            int64_t(std::floor(double(z) / double(RegionSize)));
+        const auto image = topology_.canonicalRegion(cellX, cellZ);
+        rx = image.canonicalX;
+        rz = image.canonicalZ;
+    } else {
+        int64_t cx = x, cz = z;
+        if (periodX_ > 0) cx = WorldWrap::mod(x, periodX_);
+        if (periodZ_ > 0)
+            cz = WorldWrap::mod(z, periodZ_);
+        else if (z < 0 || z >= int64_t(height_) * int64_t(RegionSize))
+            return nullptr;
+        rx = int(cx / RegionSize);
+        rz = int(cz / RegionSize);
+    }
     if (rx < 0 || rz < 0 || rx >= width_ || rz >= height_) return nullptr;
     if (!regionOwners_.empty()) {
         const size_t index = size_t(rz) * width_ + rx;
@@ -1813,9 +2028,8 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
                 regionOwner(int64_t(std::floor(x)), int64_t(std::floor(z)));
             regional && wetlandKind(regional->kind)) {
             if (distance)
-                *distance = std::hypot(
-                    WorldWrap::deltaf(x, regional->centerX, periodX_),
-                    WorldWrap::deltaf(z, regional->centerZ, periodZ_));
+                *distance =
+                    ownerDistanceAt(x, z, regional->centerX, regional->centerZ);
             return regional;
         }
     double bestDistance = std::numeric_limits<double>::max();
@@ -1823,21 +2037,12 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
     // the canonical region keeps a terrain sample O(1); scanning all owners
     // here made every height sample on a loaded marsh map take milliseconds.
     if (!regionOwners_.empty() && width_ > 0 && height_ > 0) {
-        int64_t cx = int64_t(std::floor(x));
-        int64_t cz = int64_t(std::floor(z));
-        if (periodX_ > 0) cx = WorldWrap::mod(cx, periodX_);
-        if (periodZ_ > 0) cz = WorldWrap::mod(cz, periodZ_);
-        const int rx = int(cx / RegionSize);
-        const int rz = int(cz / RegionSize);
-        if (rx < 0 || rz < 0 || rx >= width_ || rz >= height_) return nullptr;
-        const size_t index = size_t(rz) * width_ + rx;
-        if (index >= regionOwners_.size() || regionOwners_[index] < 0)
-            return nullptr;
-        const auto& owner = owners_[size_t(regionOwners_[index])];
-        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
-        if (distance) *distance = std::hypot(dx, dz);
-        return &owner;
+        const auto* owner =
+            regionOwner(int64_t(std::floor(x)), int64_t(std::floor(z)));
+        if (!owner) return nullptr;
+        if (distance)
+            *distance = ownerDistanceAt(x, z, owner->centerX, owner->centerZ);
+        return owner;
     }
     const LandmarkOwner* best = nullptr;
     const LandmarkOwner* containingBest = nullptr;
@@ -1857,9 +2062,7 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
         return d < owner.radius;
     };
     for (const auto& owner : owners_) {
-        const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
-        const double d = std::hypot(dx, dz);
+        const double d = ownerDistanceAt(x, z, owner.centerX, owner.centerZ);
         if (d < bestDistance) {
             bestDistance = d;
             best = &owner;
@@ -1889,11 +2092,8 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
             best = nullptr;
         else
             best = containing;
-        if (best) {
-            const double dx = WorldWrap::deltaf(x, best->centerX, periodX_);
-            const double dz = WorldWrap::deltaf(z, best->centerZ, periodZ_);
-            bestDistance = std::hypot(dx, dz);
-        }
+        if (best)
+            bestDistance = ownerDistanceAt(x, z, best->centerX, best->centerZ);
     }
     if (distance) *distance = bestDistance;
     return best;
@@ -1982,8 +2182,7 @@ double LandmarkField::shape(double x, double z, double terrain,
     double weight = shapeWeight(*owner, x, z, d);
     double target = terrain;
     const auto noise = [&](int scale, uint32_t salt) {
-        return SoilGenerator::field(x, z, scale, owner->seed ^ salt, periodX_,
-                                    periodZ_);
+        return landmarkNoise(x, z, scale, owner->seed ^ salt);
     };
     switch (owner->kind) {
         case LandmarkKind::Oasis: {
@@ -2129,9 +2328,14 @@ double LandmarkField::shape(double x, double z, double terrain,
         }
         case LandmarkKind::Crater: {
             const double radius = owner->radius;
-            const double depth =
-                std::lerp(10.0, 16.0,
-                          unit(int64_t(x), int64_t(z), owner->seed ^ 0x8e31u));
+            // Torus keeps the original per-cell depth roll. Sphere uses the
+            // continuous field so the two atlas aliases of an edge point give
+            // the same crater depth.
+            const double depthRoll =
+                topology_.isSphere()
+                    ? landmarkNoise(x, z, 8, owner->seed ^ 0x8e31u)
+                    : unit(int64_t(x), int64_t(z), owner->seed ^ 0x8e31u);
+            const double depth = std::lerp(10.0, 16.0, depthRoll);
             const double floor =
                 std::max(double(SEA_LEVEL_Y + 2), owner->baseY - depth);
             // Craters are shallow landmarks, not tall cones: the rim stands
@@ -2403,9 +2607,8 @@ const LandmarkPocket* LandmarkField::pocket(uint32_t body) const {
 bool LandmarkField::connectedAt(uint32_t body, int x, int z, int level) const {
     const auto* found = pocket(body);
     if (!found || level <= found->bedY) return false;
-    const double dx = WorldWrap::deltaf(double(x), found->x, periodX_);
-    const double dz = WorldWrap::deltaf(double(z), found->z, periodZ_);
-    return std::hypot(dx, dz) < found->radius;
+    return ownerDistanceAt(double(x), double(z), found->x, found->z) <
+           found->radius;
 }
 
 bool LandmarkField::mayContainBody(uint32_t body, int x0, int z0, int x1,
@@ -2414,6 +2617,16 @@ bool LandmarkField::mayContainBody(uint32_t body, int x0, int z0, int x1,
     const auto* found = pocket(body);
     if (!found) return false;
     const int r = int(std::ceil(found->radius)) + 1;
+    if (topology_.isSphere()) {
+        const auto images = seam::ownerImagesTouching(
+            topology_, found->x, found->z, double(x0 - r), double(z0 - r),
+            double(x1 + r), double(z1 + r));
+        for (const auto& point : images)
+            if (x0 <= point.x + r && x1 > point.x - r && z0 <= point.z + r &&
+                z1 > point.z - r)
+                return true;
+        return false;
+    }
     const auto intersects = [&](int shift) {
         return x0 <= found->x + shift + r && x1 > found->x + shift - r &&
                z0 <= found->z + r && z1 > found->z - r;
@@ -2444,6 +2657,60 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
     if (!enabled || world.width <= 0 || world.height <= 0 ||
         world.regions.empty())
         return 0;
+    if (world.isSphere()) {
+        const SurfaceTopology topology = world.topology();
+        const auto centerImage = topology.canonicalRegion(regionX, regionZ);
+        const int64_t rx = centerImage.canonicalX;
+        const int64_t rz = centerImage.canonicalZ;
+        if (rx < 0 || rz < 0 || rx >= world.width || rz >= world.height)
+            return 0;
+        const Region& target =
+            world.regions[size_t(rz) * world.width + size_t(rx)];
+        int result = TerrainTuning::surfaceCeiling(target.land_height_m);
+        const double x0 = double(rx) * RegionSize;
+        const double x1 = x0 + RegionSize;
+        const double z0 = double(rz) * RegionSize;
+        const double z1 = z0 + RegionSize;
+        const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+        // A relief footprint may cross an outer edge. Enumerate the finite
+        // signed region neighbourhood and test every required image of each
+        // owner against this canonical region square.
+        for (int dz = -2; dz <= 2; ++dz)
+            for (int dx = -2; dx <= 2; ++dx) {
+                const auto image =
+                    topology.canonicalRegion(regionX + dx, regionZ + dz);
+                const auto* region = canonicalRegionAt(world, image.canonicalX,
+                                                       image.canonicalZ);
+                if (!region) continue;
+                if (region->hasFeature(FeatureMask::VOLCANO)) continue;
+                if (world.generatorVersion < WorldMeta::SphereLandmarksVersion)
+                    continue;
+                LandmarkOwner landmark;
+                if (!landmarkOwnerAt(*region, seed, world.width, world.height,
+                                     world.generatorVersion, landmark) ||
+                    !sphereLandmarkFamilyEnabled(landmark.kind))
+                    continue;
+                const double reach = landmark.radius + 2.0;
+                const auto images = seam::ownerImagesTouching(
+                    topology, landmark.centerX, landmark.centerZ, x0 - reach,
+                    z0 - reach, x1 + reach, z1 + reach);
+                bool touches = false;
+                for (const auto& point : images) {
+                    const double gapX =
+                        std::max({x0 - point.x, 0.0, point.x - x1});
+                    const double gapZ =
+                        std::max({z0 - point.z, 0.0, point.z - z1});
+                    if (std::hypot(gapX, gapZ) > reach) continue;
+                    touches = true;
+                    break;
+                }
+                if (!touches) continue;
+                result = std::max({result, landmark.rimY, landmark.baseY + 8});
+                for (int i = 0; i < landmark.pocketCount; ++i)
+                    result = std::max(result, landmark.pockets[i].levelY);
+            }
+        return result;
+    }
     const WorldWrap wrap = world.wrap();
     const auto regionAt = [&](int x, int z) -> const Region* {
         if (wrap.enabled()) x = int(wrap.wrapRegion(x));
