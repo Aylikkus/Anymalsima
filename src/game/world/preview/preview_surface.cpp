@@ -8,6 +8,7 @@
 #include "core/measurement.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/preview/preview_raster.hpp"
+#include "world/topology/sphere_octahedral.hpp"
 
 namespace preview_surface {
 namespace {
@@ -75,7 +76,8 @@ Paint waterPaint(const GeneratedSurfaceSample& sample) {
 class RegionalPalette {
    public:
     RegionalPalette(const preview_raster::Request& request, bool sphere);
-    Paint land(double x, double z, float height, float dx, float dz) const;
+    Paint land(double x, double z, float height, float dx, float dz,
+               float snowDepth) const;
     bool openOcean(int x, int z) const;
 
    private:
@@ -122,8 +124,16 @@ const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
     rz = canonicalRegionZ(rz);
     const uint64_t key = (uint64_t(uint32_t(rx)) << 32) | uint32_t(rz);
     if (const auto it = cache.find(key); it != cache.end()) return it->second;
-    const float seasonal = world_climate::seasonalOffsetWrappedC(
-        rz, request.regionsZ, snow::polar::StartingDay, request.wrap.wrapsZ());
+    constexpr int size = WorldWrap::RegionSize;
+    const float seasonal = sphere
+        ? world_climate::seasonalOffsetSphere(
+              sphere_octahedral::directionFromAtlas(
+                  (rx + .5) * size, (rz + .5) * size, request.regionsX * size)
+                  .y,
+              snow::polar::StartingDay)
+        : world_climate::seasonalOffsetWrappedC(
+              rz, request.regionsZ, snow::polar::StartingDay,
+              request.wrap.wrapsZ());
     const auto cell = request.cellAt(rx, rz);
     const bool dune = cell.hasFeature(FeatureMask::DESERT_DUNES);
     const bool ice = cell.hasFeature(FeatureMask::GLACIER) ||
@@ -218,7 +228,7 @@ float RegionalPalette::variationAt(double x, double z) const {
 }
 
 Paint RegionalPalette::land(double x, double z, float height, float dx,
-                            float dz) const {
+                            float dz, float snowDepth) const {
     const auto field =
         valid ? climate(x, z) : Sample{height, .54f, 15.f, 0.f, 0.f};
     // Keep local hills in the relief, with the larger-scale elevation
@@ -239,20 +249,7 @@ Paint RegionalPalette::land(double x, double z, float height, float dx,
     // Actual low ground still draws a pale beach along the generated bank.
     land = blend(land, {217, 192, 145},
                  (1.f - fade(1.f, 20.f, height - SEA_LEVEL_Y)) * .86f);
-    float variation = variationAt(x, z);
-    if (sphere) {
-        const double size = WorldWrap::RegionSize;
-        const double periodX = double(request.regionsX) * size;
-        const double periodZ = double(request.regionsZ) * size;
-        const float foldX = edgeFold(x, periodX);
-        if (foldX > 0.f)
-            variation =
-                std::lerp(variation, variationAt(x, periodZ - z), .5f * foldX);
-        const float foldZ = edgeFold(z, periodZ);
-        if (foldZ > 0.f)
-            variation =
-                std::lerp(variation, variationAt(periodX - x, z), .5f * foldZ);
-    }
+    const float variation = sphere ? 0.f : variationAt(x, z);
     const float temperature =
         field[Warmth] - .008f * (height - field[Elevation]) + 3.f * variation;
     const float snow = fade(1.f, -8.f, temperature) *
@@ -263,7 +260,9 @@ Paint RegionalPalette::land(double x, double z, float height, float dx,
     const auto snowTint =
         blend(blend({232, 238, 236}, {196, 211, 221}, highland),
               {151, 162, 169}, .30f * fade(.20f, 1.2f, std::hypot(dx, dz)));
-    land = blend(land, snowTint, std::max(snow, field[Ice]));
+    const float cover =
+        sphere ? fade(.025f, .50f, snowDepth) : std::max(snow, field[Ice]);
+    land = blend(land, snowTint, cover);
     const float slope = dx + dz;
     const float shade =
         (.11f + .13f * highland) * slope / (.55f + std::abs(slope));
@@ -458,8 +457,9 @@ Node& Lattice::slopeNode(int x, int z) {
             // Land color varies on the same broad grid as the relief. Coast
             // coverage is resolved separately at display resolution.
             if (!n.openOcean)
-                n.color = palette->land(double(x) * step, double(z) * step,
-                                        n.regionalHeight, n.dx, n.dz);
+                n.color = palette->land(
+                    double(x) * step, double(z) * step, n.regionalHeight, n.dx,
+                    n.dz, n.sample.waterDepth > 0 ? 0.f : n.sample.snowDepth);
         } else {
             const float h = n.sample.height;
             n.curve =

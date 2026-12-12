@@ -328,6 +328,15 @@ inline int permanentIceDepth(const Region& region) {
     return region.hasFeature(FeatureMask::SEA_ICE) ? 1 : 0;
 }
 
+// Coarse region flags cannot classify every bay or inland water column.
+// Where the continuous annual mean reaches sheet-forming temperatures, any
+// generated water can carry a sheet, including across the south-pole fold.
+inline bool sphereColdWaterIce(const SurfaceField& field, int generatorVersion,
+                               int x, int z) {
+    return generatorVersion >= WorldMeta::SphereSurfaceCoverVersion &&
+           field.temperatureC(field.directionAt(x + .5, z + .5)) < -15.;
+}
+
 template <typename RegionAt>
 int coastalIceDepth(int x, int z, RegionAt regionAt) {
     const auto& region = regionAt(x, z);

@@ -549,42 +549,52 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
     const auto& terrain = samplerFor(x, z);
     const double height = terrain.continuousGround(x, z);
     const int surfaceY = int(std::floor(height));
-    const auto water = terrain.water(x, z, surfaceY);
+    const bool sphere = world.isSphere();
+    const int bed = sphere ? terrain.floorSurface(x, z) : surfaceY;
+    const auto water = terrain.water(x, z, bed);
     const auto volcano = terrain.volcanoAt(x, z);
     GeneratedSurfaceSample sample;
     sample.height = float(height);
     sample.lava = volcano.lavaTopY > surfaceY;
-    if (water.wet() && water.surfaceY > surfaceY) {
+    if (water.wet() && water.surfaceY > bed) {
         sample.waterDepth = std::max(.01f, water.height() - sample.height);
-        const bool sea = water.body == GeneratedHydrology::Sea;
+        const bool sea = sphere
+                             ? !water.reach &&
+                                   water.body <= GeneratedHydrology::Sea
+                             : water.body == GeneratedHydrology::Sea;
         const int feature = terrain.featureIceDepth(x, z, sea);
         sample.ice = feature > 0 || ice_grave::weightAt(world, x, z) > 0.f ||
                      surface_ice::regionalThickness(
                          water, surface_ice::seasonalTargetAt(
                                     world, snow::polar::StartingDay, x, z)) > 0;
         sample.iceSheet = feature >= 16;
+        if (sphere && feature > 0 && water.topTile() > surfaceY)
+            sample.snowDepth = 1.f;
     }
-    // The regional palette uses climate, elevation and the water/lava
-    // silhouette. Site pixels also need the starting-day surface appearance.
-    if (detail == PreviewSurface::Geometry) return sample;
 
-    const auto ground = terrain.sample(x, z);
-    SurfaceColumn substrate;
-    substrate.surfaceY = surfaceY;
-    substrate.soil = terrain.soil(x, z, ground, water);
-    sample.material = material(input(x, z), substrate, x, surfaceY, z);
-    sample.cover = generatedCover(x, z, substrate.soil);
-    sample.coverType = substrate.soil.cover;
-    if (volcano.ventCenter && volcano.ventBlock && !sample.lava)
-        sample.material = assets.getMaterialAlbedoLayer(
-            assets.getStorage<Block>().get(volcano.ventBlock).material);
+    const bool paintSurface = detail != PreviewSurface::Geometry;
+    if (!paintSurface && !sphere) return sample;
     const int day = snow::polar::seasonDay(snow::polar::StartingDay);
-    const double stock = sample.lava || !snow::polar::supported(world)
-                             ? 0
-                             : polar.stock(x, z, day);
+    const double stock =
+        sample.lava || (sphere && water.wet()) || !snow::polar::supported(world)
+            ? 0
+            : polar.stock(x, z, day);
+    if (!paintSurface && stock <= 0) return sample;
+    const auto ground = terrain.sample(x, z);
+    if (paintSurface) {
+        SurfaceColumn substrate;
+        substrate.surfaceY = surfaceY;
+        substrate.soil = terrain.soil(x, z, ground, water);
+        sample.material = material(input(x, z), substrate, x, surfaceY, z);
+        sample.cover = generatedCover(x, z, substrate.soil);
+        sample.coverType = substrate.soil.cover;
+        if (volcano.ventCenter && volcano.ventBlock && !sample.lava)
+            sample.material = assets.getMaterialAlbedoLayer(
+                assets.getStorage<Block>().get(volcano.ventBlock).material);
+    }
     if (stock > 0) {
         ColumnGenerationInput support;
-        if (detail == PreviewSurface::RiverClip && !water.wet()) {
+        if (!sphere && detail == PreviewSurface::RiverClip && !water.wet()) {
             // A close overhead clip resolves the gameplay ramp pattern into
             // bright dashes. Use continuous relief at the scale of the clip
             // to retain the snowline without sampling those individual ramps.

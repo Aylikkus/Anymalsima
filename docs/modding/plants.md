@@ -85,7 +85,7 @@ the tint. Older worlds keep the noise-described density below.
   "soils": { "fertility": [0.45, 1.0], "water_retention": [0.3, 1.0] },
   "placement": [
     { "allowed_land": ["Shore", "Plains", "Hills", "Mountains"],
-      "humidity_range": [0.3, 1.0], "temperature_range_c": [2, 40] }
+      "humidity_range": [0.3, 1.0], "temperature_range_c": [2, 50] }
   ],
   "vegetation": ["Grass", "Shrub"],
   "density_noise": { "scale_m": 32, "threshold": 0.0, "contrast": 3.5 },

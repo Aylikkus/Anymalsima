@@ -775,6 +775,46 @@ TEST(surface_ice_sphere_features_match_generation) {
         }
 }
 
+TEST(surface_ice_sphere_cold_columns_without_region_flags) {
+    test::Assets assets;
+    auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
+    world.setShape(WorldShape::SphereOctahedral);
+    world.generatorVersion = WorldMeta::SphereSurfaceCoverVersion;
+    world.min_temp_c = -22.f;
+    world.max_temp_c = -18.f;
+    for (auto& region : world.regions) region.temperature_c = -20.f;
+    surface_ice::Regional ice(world);
+    CHECK(ice.update(0));
+    const int n = world.width * WorldWrap::RegionSize;
+    int wetPoles = 0;
+    for (const auto [x, z] :
+         {std::pair{0, 0}, std::pair{n - 1, 0}, std::pair{0, n - 1},
+          std::pair{n - 1, n - 1}, std::pair{n / 2, n / 2}}) {
+        const auto halo =
+            TerrainNeighborhood::capture(world,
+                                         {unsigned(x / WorldWrap::RegionSize),
+                                          unsigned(z / WorldWrap::RegionSize)},
+                                         assets);
+        TerrainSampler terrain(halo);
+        for (bool sea : {true, false}) {
+            EQUAL(terrain.featureIceDepth(x, z, sea), 16, "chunk ice sheet");
+            EQUAL(ice.featureDepthAt(x, z, sea), 16, "regional ice sheet");
+            EQUAL(ice.featureDepthAt(x, z - 2 * n, sea), 16,
+                  "ice sheet is stable in an atlas image");
+        }
+        const auto columns = terrain.columns(x / Chunk::SIZE_X,
+                                             z / Chunk::SIZE_Z);
+        const auto& column = columns.columns[(z % Chunk::SIZE_Z) *
+                                                  Chunk::SIZE_X +
+                                              x % Chunk::SIZE_X];
+        if (column.water.wet()) {
+            EQUAL(column.iceDepth, 16, "generated polar water has ice");
+            ++wetPoles;
+        }
+    }
+    CHECK(wetPoles > 0);
+}
+
 TEST(lod_legacy_shelf_migrates_without_overwriting_edits) {
     test::Assets assets;
     std::vector<Block> blocks = assets.getStorage<Block>().items;

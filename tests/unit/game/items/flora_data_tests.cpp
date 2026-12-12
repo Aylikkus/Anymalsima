@@ -3,6 +3,7 @@
 #include "flora_assets.hpp"
 #include "items/flora_validation.hpp"
 #include "world/generation/ground_cover_generator.hpp"
+#include "world/world.hpp"
 
 namespace {
 Json coverJson(const std::string& name = "ground_covers.meadow") {
@@ -374,4 +375,20 @@ TEST(flora_runtime_content) {
                        .cover_id)
               .name,
           std::string("ground_covers.meadow_grass"), "temperate loam");
+
+    const auto& covers = assets.getStorage<GroundCover>();
+    auto hot = plains();
+    hot.temperature_c = WorldGenSettings{}.max_temp_c;
+    hot.humidity = .65f;
+    hot.vegetation = VegetationType::FOREST;
+    EQUAL(GroundCoverGenerator::select(hot, loam, assets, 3).cover_id,
+          covers.get("ground_covers.meadow_grass").id, "hot humid plains");
+    hot.humidity = .25f;
+    hot.vegetation = VegetationType::GRASS;
+    EQUAL(GroundCoverGenerator::select(hot, loam, assets, 3).cover_id,
+          covers.get("ground_covers.steppe_grass").id, "hot dry plains");
+    hot.humidity = .65f;
+    const auto sand = soils.get("soils.sand").id;
+    EQUAL(int(GroundCoverGenerator::select(hot, sand, assets, 3).cover_id), 0,
+          "unsuitable topsoil remains bare");
 }

@@ -1614,6 +1614,28 @@ TEST(preview_atlas_derives_snow_from_temperature_alone) {
     CHECK(peak.b < 170);
 }
 
+TEST(preview_sphere_atlas_uses_sampled_snow) {
+    constexpr int pixels = 128;
+    const auto cellAt = [](int x, int) {
+        auto cell = landCell(.65f);
+        cell.temperatureC = -20.f;
+        cell.features = uint32_t(FeatureMask::GLACIER);
+        cell.snowDepth = x < 2 ? 0.f : .5f;
+        return cell;
+    };
+    Request request = makeRequest(4, 4, 0, 0, 4, 4, pixels, pixels, cellAt);
+    request.sphere = true;
+    request.smoothSurface = true;
+    request.illustratedAtlas = true;
+    request.outline = false;
+    const auto image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+    const auto bare = pixelColor(image, 16, 64);
+    const auto snow = pixelColor(image, 112, 64);
+    CHECK(bare.b < 155);
+    CHECK(snow.b > 205);
+}
+
 TEST(preview_atlas_marks_depressions_as_brown_lowland) {
     constexpr int regions = 8;
     constexpr int pixels = 384;

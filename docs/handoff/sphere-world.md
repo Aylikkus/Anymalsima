@@ -2120,3 +2120,17 @@ Validation: `ctest` passes 1014/1014 (including `sphere_hydrology_carves_*`,
 and the full preview/hydrology/wrap suites). `cmake --build build --target app
 --parallel 8` succeeds. Device confirmation of sphere river meshes and the
 globe preview remains a manual GPU check.
+
+### Sphere ground cover and polar surfaces
+
+Generator 63 lets eligible ground covers establish topsoil in cold and dry
+sphere regions with no regional vegetation. The normal soil and ground-cover
+rules still decide which species can grow and how much cover a column gets.
+Desert dunes retain their bare-sand rule.
+
+Generated water below a −15 °C annual mean can carry a permanent ice sheet
+even between flagged regions. Chunks and distant terrain use the same
+spherical climate and signed atlas neighbours for ice. The finished sphere
+atlas samples the starting surface at regional scale. Regional and site
+previews use finer terrain samples and the same snow retention rules as
+gameplay, so below-freezing air alone does not paint a slope white.

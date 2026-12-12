@@ -549,6 +549,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_atlas_uses_the_shared_shallow_to_deep_water_gradient
              preview_illustrated_billboards_clip_continuously_at_tile_edges
              preview_atlas_derives_snow_from_temperature_alone
+             preview_sphere_atlas_uses_sampled_snow
              preview_atlas_marks_depressions_as_brown_lowland
              preview_atlas_ice_sheet_stays_white_and_interpolates
              preview_regional_uses_broad_shading_without_region_grid_ink
@@ -944,6 +945,7 @@ foreach(case lod_detail_waits_for_streamed_snow lod_surface_matches_chunks lod_g
              lod_feature_ice_cap_matches_region_and_wrap
              lod_sphere_feature_ice_matches_chunks
              surface_ice_sphere_features_match_generation
+             surface_ice_sphere_cold_columns_without_region_flags
              lod_partial_water_uses_volume_to_head
              lod_stepped_boundary_walls lod_water_and_bounds
              lod_selection_coverage_balance lod_selection_retains_detail_near_the_boundary
@@ -1156,6 +1158,8 @@ foreach(case sphere_projection_cardinal_points
              sphere_river_frames_round_trip_through_the_map_codec
              sphere_saved_map_round_trips_with_sphere_hydrology
              sphere_polar_snow_uses_direction_latitude
+             sphere_sparse_ground_cover_reaches_cold_and_dry_land
+             sphere_preview_snow_matches_generated_pack
              sphere_chunk_lookup_selects_canonical_images
              sphere_chunk_mesh_rotates_neighbour_cells
              sphere_chunk_mesh_culls_shared_side_midpoint_face

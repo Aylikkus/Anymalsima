@@ -140,8 +140,17 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     if (!target.soil.soil_id) return target;
     const auto& definition = assets.getStorage<Soil>().get(target.soil.soil_id);
     target.soil_rules = definition.placement;
-    target.cover = GroundCoverGenerator::select(r, target.soil.soil_id, assets,
-                                                world.genSettings.feature_seed);
+    // Sparse grasses and moss can establish topsoil even where the regional
+    // climate does not support ordinary vegetation.
+    Region coverRegion = r;
+    if (world.isSphere() &&
+        world.generatorVersion >= WorldMeta::SphereSurfaceCoverVersion &&
+        r.vegetation == VegetationType::NONE &&
+        !r.hasFeature(FeatureMask::DESERT_DUNES))
+        coverRegion.vegetation = VegetationType::GRASS;
+    target.cover =
+        GroundCoverGenerator::select(coverRegion, target.soil.soil_id, assets,
+                                     world.genSettings.feature_seed);
     // Preserve the variant for land columns in a neighboring region.
     if (definition.topsoil_block_name)
         target.soil.topsoil_block_id =
@@ -1722,7 +1731,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // otherwise barren dunes. The surrounding sand stays dry and bare.
     const bool oasisBank = landmark.bank && !submerged;
     auto profile = selected->soil;
-    if ((submerged || source.vegetation == VegetationType::NONE) && !oasisBank)
+    if ((submerged || (source.vegetation == VegetationType::NONE &&
+                       !selected->cover.cover_id)) &&
+        !oasisBank)
         profile.topsoil_block_id = 0;
     const auto flags = data.vegetationAt(x, z);
     const bool ash =
@@ -1963,15 +1974,27 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
 
 int TerrainSampler::featureIceDepth(int x, int z, bool sea) const {
     const int cx = int(data.center.x), cz = int(data.center.y);
+    if (data.isSphere()) {
+        const auto tile = data.topology.canonicalTile(x, z).canonical;
+        x = tile.x;
+        z = tile.z;
+        if (sphereColdWaterIce(data.field, data.generatorVersion, x, z))
+            return 16;
+    }
     if (!iceFeatures) {
         iceFeatures.emplace();
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx) {
-                const int rz = data.wrapsZ()
+                const int rz = data.isSphere() ? cz + dz
+                               : data.wrapsZ()
                                    ? int(WorldWrap::mod(cz + dz, data.height))
                                    : std::clamp(cz + dz, 0, data.height - 1);
                 (*iceFeatures)[(dz + 1) * 3 + dx + 1] = iceFeatureDepth(
                     cx + dx, rz, [&](int rx, int rz2) -> const Region& {
+                        if (data.isSphere())
+                            return data
+                                .regions[(rz2 - cz + 2) * 5 + rx - cx + 2]
+                                .region;
                         return data.at(rx, rz2).region;
                     });
             }

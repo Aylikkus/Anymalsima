@@ -206,7 +206,11 @@ struct WorldMeta : ISerializable {
     // Sphere columns use the shared natural ramp and corner rules. Older
     // sphere saves retain their cube baseline for chunk regeneration.
     static constexpr int SphereNaturalShapeVersion = 62;
-    static constexpr int GeneratorVersion = SphereNaturalShapeVersion;
+    // Sphere ground cover can establish topsoil outside vegetation regions.
+    // Deeply cold water uses the continuous sphere climate for feature ice.
+    static constexpr int SphereSurfaceCoverVersion = 63;
+    // Shipped grass placement now reaches the default upper climate limit.
+    static constexpr int GeneratorVersion = 64;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

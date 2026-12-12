@@ -48,6 +48,8 @@ struct PreviewCell {
     int8_t riverFlow = 0;
     uint8_t flags = 0;
     float riverStrength = 0.0f;
+    // Metres of generated snow, when sampled for the sphere atlas.
+    float snowDepth = -1.f;
 
     bool wet() const { return (flags & Wet) != 0; }
     bool hasFeature(FeatureMask feature) const {

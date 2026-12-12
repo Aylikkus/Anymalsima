@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "flora_assets.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
@@ -2214,6 +2215,87 @@ TEST(sphere_polar_snow_uses_direction_latitude) {
     CHECK(north > equator);
     CHECK(south > equator);
     CHECK(equator < .5);
+}
+
+TEST(sphere_sparse_ground_cover_reaches_cold_and_dry_land) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    World world = syntheticSphereRelief(42, 64, FeatureMask::None, 0, 0);
+    const auto sample = [&](float temperature, float humidity, bool dunes) {
+        for (auto& region : world.regions) {
+            region.land = LandType::PLAINS;
+            region.vegetation = VegetationType::NONE;
+            region.temperature_c = temperature;
+            region.humidity = humidity;
+            region.features =
+                dunes ? FeatureMask::DESERT_DUNES : FeatureMask::None;
+        }
+        size_t covered = 0;
+        for (int rz = 3; rz < world.height; rz += 8)
+            for (int rx = 3; rx < world.width; rx += 8) {
+                const auto halo = TerrainNeighborhood::capture(
+                    world, {unsigned(rx), unsigned(rz)}, assets);
+                TerrainSampler terrain(halo);
+                constexpr int size = WorldWrap::RegionSize;
+                for (int lz : {32, 64, 96})
+                    for (int lx : {32, 64, 96}) {
+                        const int x = rx * size + lx, z = rz * size + lz;
+                        const auto ground = terrain.sample(x, z);
+                        if (terrain.water(x, z, ground.surface_y).wet())
+                            continue;
+                        const auto soil = terrain.soil(x, z, ground, {});
+                        if (soil.cover) {
+                            CHECK(soil.layers[0].topsoil);
+                            ++covered;
+                        }
+                    }
+            }
+        return covered;
+    };
+    CHECK(sample(-20.f, .35f, false) > 20);
+    CHECK(sample(15.f, .18f, false) > 20);
+    EQUAL(sample(25.f, .18f, true), size_t(0), "dunes stay bare");
+    world.generatorVersion = WorldMeta::SphereNaturalShapeVersion;
+    EQUAL(sample(-20.f, .35f, false), size_t(0), "legacy moss baseline");
+}
+
+TEST(sphere_preview_snow_matches_generated_pack) {
+    const World world = generateSphere(2026, 16);
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const snow::polar::Baselines baseline(world);
+    SurfaceSampler preview(world, assets);
+    constexpr int day = 0;
+    constexpr int size = WorldWrap::RegionSize;
+    int packed = 0, bare = 0;
+    for (const auto& region : world.regions) {
+        const int x = int(region.coord.x) * size + size / 2;
+        const int z = int(region.coord.y) * size + size / 2;
+        if (baseline.depth(x, z, day) <= 0.) continue;
+        const auto halo =
+            TerrainNeighborhood::capture(world, region.coord, assets);
+        const auto columns =
+            TerrainSampler(halo).columns(x / Chunk::SIZE_X, z / Chunk::SIZE_Z);
+        const auto& column =
+            columns.columns[(z % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                            x % Chunk::SIZE_X];
+        if (column.generatedWet || column.lavaTopY >= 0) continue;
+        const auto pack = baseline.at(x, z, column, day);
+        const float expected =
+            pack ? float(double(pack->volume()) / snow::UnitsPerCubicMetre)
+                 : 0.f;
+        for (auto mode : {SurfaceSampler::PreviewSurface::Geometry,
+                          SurfaceSampler::PreviewSurface::Full,
+                          SurfaceSampler::PreviewSurface::RiverClip})
+            EQUAL(preview.initialSurface(x, z, mode).snowDepth, expected,
+                  "preview snow depth follows the starting pack");
+        if (pack)
+            ++packed;
+        else
+            ++bare;
+    }
+    CHECK(packed > 0);
+    CHECK(bare > 0);
 }
 
 TEST(sphere_landmark_badlands_selection_is_canonical) {

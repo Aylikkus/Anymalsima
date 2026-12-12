@@ -39,10 +39,21 @@ bool cellHas(const PreviewCell& cell, FeatureMask feature) {
     return cell.hasFeature(feature);
 }
 
+bool landIce(const PreviewCell& cell) {
+    return (cell.snowDepth < 0.f || cell.wet()) &&
+           (cellHas(cell, FeatureMask::ICE_SHEET) ||
+            cellHas(cell, FeatureMask::GLACIER));
+}
+
 bool isIce(const PreviewCell& cell) {
-    return cellHas(cell, FeatureMask::ICE_SHEET) ||
-           cellHas(cell, FeatureMask::GLACIER) ||
-           cellHas(cell, FeatureMask::SEA_ICE);
+    return landIce(cell) || cellHas(cell, FeatureMask::SEA_ICE);
+}
+
+float frozenWaterCover(const PreviewCell& cell) {
+    if (!cell.wet()) return 0.f;
+    if (cell.snowDepth >= 0.f) return float(isIce(cell));
+    return cell.temperatureC < .5f ? smoothstep(1.f, -6.f, cell.temperatureC)
+                                   : 0.f;
 }
 
 bool frameCancelled(const Request& request) {
@@ -52,9 +63,7 @@ bool frameCancelled(const Request& request) {
 }  // namespace
 
 SurfaceFamily classifySurface(const PreviewCell& cell) {
-    if (cellHas(cell, FeatureMask::ICE_SHEET) ||
-        cellHas(cell, FeatureMask::GLACIER))
-        return SurfaceFamily::IceSheet;
+    if (landIce(cell)) return SurfaceFamily::IceSheet;
     if (cellHas(cell, FeatureMask::SEA_ICE)) return SurfaceFamily::SeaIce;
 
     if (cell.wet()) {
@@ -164,6 +173,7 @@ Color surfaceColor(SurfaceFamily family, float reliefTone) {
 
 float snowCover(const PreviewCell& cell) {
     if (cell.wet()) return 0.0f;
+    if (cell.snowDepth >= 0.f) return smoothstep(.025f, .50f, cell.snowDepth);
     // Settled snow follows annual temperature alone; humidity and elevation
     // are already folded into the generated temperature. A cold basin turns
     // white like the rest of the cold ground.
@@ -233,8 +243,9 @@ Color illustratedLand(const PreviewCell& cell, float relief) {
     // lines stay visible through the cover instead of flattening into a blank
     // patch.
     float cover = snowCover(cell);
-    if (cell.hasFeature(FeatureMask::GLACIER)) cover = std::max(cover, .90f);
-    if (cell.hasFeature(FeatureMask::ICE_SHEET)) cover = std::max(cover, .94f);
+    if (landIce(cell))
+        cover = std::max(cover,
+                         cell.hasFeature(FeatureMask::ICE_SHEET) ? .94f : .90f);
     if (cover > .01f) color = mix(color, {232, 240, 245, 255}, cover);
     const Color lit = cover > .5f  ? Color{246, 248, 249, 255}
                       : depression ? Color{150, 124, 92, 255}
@@ -2464,17 +2475,18 @@ Image rasterize(const Request& request) {
                 PreviewCell dry = cell;
                 dry.flags &= uint8_t(~PreviewCell::Wet);
                 float cover = snowCover(dry);
-                if (dry.hasFeature(FeatureMask::GLACIER))
-                    cover = std::max(cover, .90f);
-                if (dry.hasFeature(FeatureMask::ICE_SHEET))
-                    cover = std::max(cover, .94f);
+                if (landIce(dry))
+                    cover = std::max(
+                        cover,
+                        dry.hasFeature(FeatureMask::ICE_SHEET) ? .94f : .90f);
                 target.cover = uint8_t(clampByte(cover * 255.f));
-                const bool landIce = cell.hasFeature(FeatureMask::ICE_SHEET) ||
-                                     cell.hasFeature(FeatureMask::GLACIER);
-                const bool frozenWater = cell.wet() && cell.temperatureC < 0.5f;
+                const bool sheet = landIce(cell);
+                const float frozenWater = frozenWaterCover(cell);
                 target.frozen =
-                    (request.illustratedAtlas && (landIce || frozenWater)) ? 1
-                                                                           : 0;
+                    request.illustratedAtlas &&
+                    (sheet || (cell.wet() && (cell.snowDepth >= 0.f
+                                                  ? frozenWater > 0.f
+                                                  : cell.temperatureC < .5f)));
                 target.land =
                     isIce(cell)
                         ? surfaceColor(classifySurface(cell))
@@ -2496,12 +2508,12 @@ Image rasterize(const Request& request) {
                     // temperature falls below freezing, which closes the thin
                     // sea-ice gaps inside an ice sheet.
                     Color water = preview_surface::waterDepthColor(depth);
-                    if (landIce) {
-                        water = target.land;
-                    } else if (frozenWater) {
-                        const float frozen =
-                            smoothstep(1.f, -6.f, cell.temperatureC);
-                        water = mix(water, {221, 232, 239, 255}, frozen);
+                    if (sheet) {
+                        water = cell.snowDepth >= 0.f
+                                    ? Color{232, 240, 245, 255}
+                                    : target.land;
+                    } else {
+                        water = mix(water, {221, 232, 239, 255}, frozenWater);
                     }
                     target.water = water;
                 }
@@ -2834,20 +2846,16 @@ Image rasterize(const Request& request) {
                     tone = std::clamp((east - west + south - north) * 3.0f,
                                       -1.0f, 1.0f);
                 }
-                const bool landIce = cell.hasFeature(FeatureMask::ICE_SHEET) ||
-                                     cell.hasFeature(FeatureMask::GLACIER);
                 Color color;
                 if (request.illustratedAtlas) {
-                    if (landIce) {
+                    if (landIce(cell)) {
                         color = illustratedLand(cell, tone);
                     } else if (cell.wet()) {
                         color = preview_surface::waterDepthColor(
                             std::max(0.f, -float(cell.landHeightSeaM)));
-                        if (cell.temperatureC < 0.5f) {
-                            const float frozen =
-                                smoothstep(1.f, -6.f, cell.temperatureC);
-                            color = mix(color, {221, 232, 239, 255}, frozen);
-                        }
+                        if (cell.snowDepth >= 0.f || cell.temperatureC < .5f)
+                            color = mix(color, {221, 232, 239, 255},
+                                        frozenWaterCover(cell));
                     } else {
                         color = illustratedLand(cell, tone);
                     }

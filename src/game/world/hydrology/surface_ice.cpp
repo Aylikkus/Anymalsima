@@ -90,9 +90,7 @@ bool Regional::update(double worldDays) {
         for (int rx = 0; rx < width; ++rx) {
             const auto i = size_t(rz) * width + rx;
             const auto& region = world.regions[i];
-            // Sphere seasonal ice follows the shared latitude, not an atlas
-            // row. Permanent feature ice is Torus-only; a sphere starts with
-            // an ordinary latitude-driven seasonal cover.
+            // Sphere seasonal ice follows the shared spherical latitude.
             const float seasonal =
                 sphere ? world_climate::seasonalOffsetSphere(
                              world.topology()
@@ -142,6 +140,10 @@ int regionalFeatureDepth(const World& world, std::span<const uint8_t> features,
     if (world.isSphere()) {
         const auto topology = world.topology();
         const auto image = topology.canonicalTile(tileX, tileZ);
+        if (sphereColdWaterIce(SurfaceField::fromWorld(world),
+                               world.generatorVersion, image.canonical.x,
+                               image.canonical.z))
+            return 16;
         const int periodX = int(world.width) * WorldWrap::RegionSize;
         const int periodZ = int(world.height) * WorldWrap::RegionSize;
         return featureIceDepthAt(

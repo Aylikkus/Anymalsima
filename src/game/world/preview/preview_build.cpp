@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 
+#include "world/climate/world_climate.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/trees/tree_generator.hpp"
 
@@ -41,7 +42,9 @@ static void configureCellSource(preview_raster::Request& request,
                                           : std::clamp(x, 0, mapW - 1);
             const int cz = wrap.wrapsZ() ? int(WorldWrap::mod(z, mapH))
                                          : std::clamp(z, 0, mapH - 1);
-            return source->cellAt(cx, cz);
+            auto cell = source->cellAt(cx, cz);
+            if (source->isSphere()) cell.snowDepth = 0.f;
+            return cell;
         };
         return;
     }
@@ -64,6 +67,7 @@ static void configureCellSource(preview_raster::Request& request,
         cell.vegetation = int8_t(region.vegetation);
         cell.riverFlow = int8_t(region.river.flow);
         cell.riverStrength = region.river.strength;
+        if (source->isSphere()) cell.snowDepth = 0.f;
         const bool wet =
             publishedWater
                 ? source->previewWater[size_t(z) * size_t(source->width) +
@@ -374,6 +378,51 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
         };
     }
     configureCellSource(request, cellSource);
+    if (sphere && !input.stage && input.world && input.assets) {
+        // Cache one starting-surface probe per atlas cell. The regional and
+        // site maps sample the same terrain at their finer display scales.
+        auto sampler = std::make_shared<SurfaceSampler>(
+            *input.world, *input.assets, std::make_shared<SurfaceInputCache>(96));
+        struct Cover {
+            float snowDepth = -1.f;
+            FeatureMask ice = FeatureMask::None;
+        };
+        auto samples =
+            std::make_shared<std::vector<Cover>>(size_t(regionsX) * regionsZ);
+        auto baseline = std::make_shared<snow::polar::Baselines>(*input.world);
+        request.cellAt = [cellAt = std::move(request.cellAt), sampler, samples,
+                          baseline, regionsX](int rx, int rz) {
+            auto cell = cellAt(rx, rz);
+            auto& cover = (*samples)[size_t(rz) * regionsX + rx];
+            if (cover.snowDepth < 0.f) {
+                constexpr int size = WorldWrap::RegionSize;
+                const int x = rx * size + size / 2;
+                const int z = rz * size + size / 2;
+                const int day =
+                    snow::polar::seasonDay(snow::polar::StartingDay);
+                cover.snowDepth = 0.f;
+                if (cell.wet() ? cell.temperatureC <
+                                     world_climate::PoleSeasonalAmplitudeC + 4.f
+                               : baseline->depth(x, z, day) > 0.) {
+                    const auto sample = sampler->initialSurface(
+                        x, z, SurfaceSampler::PreviewSurface::Geometry);
+                    if (sample.waterDepth <= 0)
+                        cover.snowDepth = sample.snowDepth;
+                    else if (sample.ice)
+                        cover.ice = sample.iceSheet ? FeatureMask::ICE_SHEET
+                                                    : FeatureMask::SEA_ICE;
+                }
+            }
+            cell.snowDepth = cover.snowDepth;
+            if (cell.wet()) {
+                cell.features &=
+                    ~uint32_t(FeatureMask::GLACIER | FeatureMask::ICE_SHEET |
+                              FeatureMask::SEA_ICE);
+                cell.features |= uint32_t(cover.ice);
+            }
+            return cell;
+        };
+    }
     if (input.world && input.world->hydrology && detail.refineBoundaries) {
         request.tileAt = [world = input.world](int64_t x, int64_t z) {
             return preview_raster::atlasTileSample(*world, int(x), int(z));
