@@ -1127,6 +1127,8 @@ Deliberately deferred and explicit limitations:
 - Complex Torus landmarks (cliffs, ravines, volcanoes, plateaus, craters, salt
   flats, badlands, floodplains, deltas and their wetland clusters) are not
   selected on a sphere yet. Their Torus selection and geometry are unchanged.
+  The staged parity plan is
+  [`sphere-world-landmarks.md`](sphere-world-landmarks.md).
 - Sphere natural-shape ramps are disabled; chunks use full cubes until the
   oriented neighbour migration.
 - Soil, ground-cover and vegetation micro-fields still use the Torus periodic

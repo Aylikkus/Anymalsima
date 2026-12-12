@@ -141,7 +141,9 @@ carved channels, lake bodies and dry depressions through it. Oriented coarse
 derives reaches and lake footprints; its published spans, springs, outlets,
 lake inlets, ceilings and river indexes are canonical atlas tiles, so a reach
 crossing an octant seam appears on both sides. The GPU-heavy delta/landform
-families stay Torus-only. The runtime `Reservoirs` ledger is created for a
+families stay Torus-only until the staged parity work in
+[`docs/handoff/sphere-world-landmarks.md`](../../docs/handoff/sphere-world-landmarks.md)
+lands. The runtime `Reservoirs` ledger is created for a
 sphere and now has the full generated reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,
 loose drops and falling payloads use the oriented topology images described
