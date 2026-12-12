@@ -505,6 +505,19 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                             int64_t regionZ, const LandmarkFootprint& self,
                             bool checkSelected = false);
 
+// The raw crater roll a region uses for the shared relief selector. The
+// small-world fallback exposes it so both shapes can choose the same unused
+// candidate instead of duplicating the salt.
+double reliefCraterRoll(int64_t regionX, int64_t regionZ, uint32_t featureSeed);
+
+// Small-world fallback shared by the Torus and sphere feature passes. When no
+// eligible crater was selected, flag the dry region with the lowest untouched
+// crater roll. Shells with no candidates stay unchanged. A sphere scans
+// canonical region coordinates and resolves rivers and overlaps through the
+// atlas topology, so images of the same site cannot be chosen twice.
+bool selectMissingCrater(World& world,
+                         const std::function<bool()>& shouldCancel = {});
+
 // Conservative top bound of one region's volcano family, used before a
 // column has been sampled. `enabled` gates old saved generators.
 int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled);

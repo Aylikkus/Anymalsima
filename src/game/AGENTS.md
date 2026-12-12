@@ -147,9 +147,12 @@ nearest owner images and chart deltas, local owner-image coverage, signed and
 canonical region enumeration, topology-aware region steps, canonical cell
 ownership and sphere-safe field/unit sampling. Generator 60 runs the shared
 relief selector for plateau/crater after the baseline biome and river passes
-and shapes those columns before the hydrology carve; a version/family gate
-keeps every other landmark family Torus-only until its step lands. The older
-sphere fingerprint and old saves keep their stored maps. The runtime
+and shapes those columns before the hydrology carve. The same shared path
+includes the small-world crater fallback, and the relief ceiling, water and
+region queries canonicalize signed images through the topology. A
+version/family gate keeps every other landmark family Torus-only until its
+step lands. Old saves keep their stored maps; the small-atlas fingerprint was
+rebased when the fallback landed. The runtime
 `Reservoirs` ledger is created for a sphere and now has the full generated
 reach/basin budget alongside its
 topology-aware local cells, rain, meltwater and phase state. Placed items,

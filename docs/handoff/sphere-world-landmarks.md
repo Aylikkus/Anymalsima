@@ -1,6 +1,6 @@
 # Handoff: sphere-world landmark parity
 
-Status: **planned; implementation not started. Torus remains the reference
+Status: **in progress; steps 0-2 are done. Torus remains the reference
 implementation.**
 Prepared on 2026-12-12.
 
@@ -663,13 +663,13 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 2 — Not started.**
+**Current step: Step 3 — Volcanoes (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
 | 0. Seam-safe landmark kernel | Done | 2026-12-12 | Helpers and focused tests landed; no landmark family enabled yet. |
 | 1. Sphere feature pass, shaping spine and hydrology hooks | Done | 2026-12-12 | Shared relief selection, sphere shaping spine and hydrology hook landed; only plateau/crater are enabled. |
-| 2. Plateaus and craters | Not started | — | — |
+| 2. Plateaus and craters | Done | 2026-12-12 | Shared small-world crater fallback, seam-consistent region/dry queries, LOD/preview/save coverage. |
 | 3. Volcanoes | Not started | — | — |
 | 4. Cliffs | Not started | — | — |
 | 5. Ravines | Not started | — | — |
@@ -823,19 +823,72 @@ Limitations / follow-ups:
 
 ### Step 2 progress — Plateaus and craters
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Moved the small-world fallback into one shared
+  `landforms::selectMissingCrater` path used by the Torus feature pass and the
+  sphere landmark pass. It scans canonical region IDs, chooses the lowest
+  untouched crater roll, and evaluates rivers and selected relief overlaps
+  through the same seam-aware helpers. `landforms::reliefCraterRoll` exposes
+  the crater roll so the two shapes cannot drift.
+- Ran the fallback after the sphere relief selection and before hydrology. A
+  small atlas that misses every natural rare crater roll now carries exactly
+  one fallback crater; a world with an existing crater is unchanged.
+- Made `LandmarkField::regionCeiling` canonicalize a signed region image
+  through `SurfaceTopology` before the owner lookup, so a halo or hydrology
+  caller gets the same relief bound from either image.
+- Made the free `landforms::dryAt` seam-aware on a sphere: it canonicalizes the
+  tile and region and compares volcano owners with
+  `landforms::seam::ownerDistance`. No sphere volcano is selectable in this
+  step, so terrain output is unchanged, but the water-exclusion probe is ready
+  for step 3 and no longer uses independent X/Z wrapping.
+- Confirmed the enabled plateau/crater paths already sample a seam-crossing
+  owner through `ownerDistanceAt`, `landmarkNoise` and the shared spherical
+  field; `at`, `shape`, `ceilingAt` and `surface` agree from both images at an
+  outer edge and the South corner.
+- Added focused coverage:
+  `sphere_landmark_small_world_crater_fallback`,
+  `sphere_landmark_relief_seam_queries_agree`,
+  `sphere_landmark_relief_overlap_rejects_seam_pair`,
+  `sphere_landmark_relief_avoids_rivers_and_marine_regions`,
+  `sphere_landmark_relief_lod_matches_detailed_columns`,
+  `sphere_landmark_relief_preview_keeps_canonical_flags` and
+  `sphere_landmark_relief_map_round_trip`.
+- Rebased the small-atlas sphere fingerprint from `17923104849896595937` to
+  `6148617124888216928` for `generateSphere(20261212, 8)`. The relief-bearing
+  `generateSphere(20261212, 64)` fixture stays `13869064808094034141`
+  because that atlas already selects a natural crater and the fallback does
+  not run.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark'` passed
+  20/20.
+- `ctest --test-dir build --output-on-failure -R
+  'landform|sphere|torus_baseline|wrap_|preview_'` passed 275/275.
+- The existing Torus region/chunk hash fixture passed unchanged, confirming
+  the shared fallback refactor is byte-for-byte for the recorded baseline.
+- `cmake --build build --target world_logic_tests --parallel 8` succeeds.
+- The LOD test compares a generated relief owner's detailed chunk column with
+  `SurfaceSampler::height`; the map round-trip test compares the shaped
+  surface after reinstalling the `world.json` shape/version authority.
+- The preview test checks that the finished preview stage carries the same
+  canonical relief flag and region height as the generated map.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- The preview raster has no dedicated plateau/crater symbol in either shape;
+  it is flag- and height-driven. Step 10 owns the final symbol audit and any
+  landing-site styling.
+- No device or visual checks were performed. A GPU/display inspection of a
+  sphere preview and a saved relief world remains unverified.
+- Sphere cliff overhangs and natural-shape ramps remain cube-only; they are
+  independent of plateau/crater parity.
+- The fallback runs with the same conflict mask as Torus, but the other dry
+  families (badlands, salt flats, wetlands) are still sphere-gated until their
+  own steps.
 
 ### Step 3 progress — Volcanoes
 

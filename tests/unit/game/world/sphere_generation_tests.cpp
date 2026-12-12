@@ -12,9 +12,12 @@
 #include "world/climate/world_climate.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/generation/landmark_topology.hpp"
+#include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_map_codec.hpp"
@@ -230,13 +233,20 @@ TEST(sphere_generation_is_deterministic) {
 }
 
 TEST(sphere_landmark_baseline) {
-    // Recorded before the sphere landmark work (docs/handoff/
-    // sphere-world-landmarks.md, step 0). Step 1 is expected to rebase this
-    // fingerprint when new worlds start selecting landmark families; existing
-    // sphere saves keep their stored region arrays and remain loadable.
+    // Recorded before the sphere landmark work as 17923104849896595937
+    // (docs/handoff/sphere-world-landmarks.md, step 0). Step 1 left this
+    // small atlas unchanged because its seed selected no relief site. Step 2
+    // rebases it: the small-world fallback now takes the best unused crater
+    // roll, so an 8-region atlas carries one even when no natural roll passed.
+    // Existing sphere saves keep their stored region arrays and remain
+    // loadable.
     const World world = generateSphere(20261212, 8);
-    EQUAL(sphereRegionFingerprint(world), 17923104849896595937ull,
-          "recorded pre-landmark sphere region fingerprint");
+    EQUAL(sphereRegionFingerprint(world), 6148617124888216928ull,
+          "recorded sphere region fingerprint including the crater fallback");
+    CHECK(std::any_of(world.regions.begin(), world.regions.end(),
+                      [](const Region& region) {
+                          return region.hasFeature(FeatureMask::CRATER);
+                      }));
 }
 
 TEST(sphere_landmark_relief_baseline) {
@@ -399,6 +409,236 @@ TEST(sphere_landmark_relief_ceiling_covers_canonical_neighbours) {
     CHECK(landforms::regionCeiling(world, 0, 1, true) >= baseY + 8);
     CHECK(covered >= 2);
     CHECK(landforms::regionCeiling(world, 2, 3, true) < baseY + 8);
+}
+
+TEST(sphere_landmark_small_world_crater_fallback) {
+    const uint32_t seed = 20261212;
+    constexpr int Regions = 4;
+    World world = syntheticSphereRelief(seed, Regions, FeatureMask::None, 0, 0);
+    CHECK(std::none_of(world.regions.begin(), world.regions.end(),
+                       [](const Region& region) {
+                           return region.hasFeature(FeatureMask::CRATER);
+                       }));
+    CHECK(landforms::selectMissingCrater(world));
+    int craters = 0;
+    int chosenX = -1, chosenZ = -1;
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x) {
+            if (!world.regions[size_t(z) * Regions + x].hasFeature(
+                    FeatureMask::CRATER))
+                continue;
+            ++craters;
+            chosenX = x;
+            chosenZ = z;
+        }
+    EQUAL(craters, 1, "small-world fallback selects exactly one crater");
+    CHECK(chosenX >= 0 && chosenZ >= 0);
+    // The shared pass rolls from the derived feature seed carried by the
+    // world, not the master seed passed to WorldGenSettings::fromSeed.
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const double chosen =
+        landforms::reliefCraterRoll(chosenX, chosenZ, featureSeed);
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x) {
+            if (x == chosenX && z == chosenZ) continue;
+            const Region& region = world.regions[size_t(z) * Regions + x];
+            if (region.land != LandType::PLAINS &&
+                region.land != LandType::HILLS)
+                continue;
+            if (region.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU))
+                continue;
+            if (landforms::riverInLandmarkSquare(world, x, z)) continue;
+            CHECK(chosen <=
+                  landforms::reliefCraterRoll(x, z, featureSeed) + 1e-15);
+        }
+    // A world that already has a crater is left alone.
+    CHECK(!landforms::selectMissingCrater(world));
+}
+
+TEST(sphere_landmark_relief_seam_queries_agree) {
+    constexpr int Regions = 4;
+    const double n = double(Regions) * WorldWrap::RegionSize;
+    // Find an owner whose footprint reaches through the west edge so the
+    // comparison exercises the landmark owner, not a bare base surface.
+    uint32_t seed = 0;
+    landforms::LandmarkFootprint footprint;
+    for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
+        // Landmark owners roll from WorldGenSettings::feature_seed, derived
+        // from the master seed, so the search must use the same value the
+        // synthetic world will carry.
+        const uint32_t featureSeed =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        const auto site = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Plateau, 0, 1, featureSeed,
+            WorldMeta::GeneratorVersion);
+        if (site.radius > site.centerX + 8.0) {
+            seed = candidate;
+            footprint = site;
+            break;
+        }
+    }
+    CHECK(seed != 0);
+    const World world =
+        syntheticSphereRelief(seed, Regions, FeatureMask::PLATEAU, 0, 1);
+    const auto halo = TerrainNeighborhood::baseCapture(world, {0, 1}, true);
+    landforms::LandmarkField field;
+    field.build(halo);
+    TerrainSampler sampler(halo);
+    const double z = footprint.centerZ;
+    CHECK(field.at(0, z).present);
+    const auto a = field.at(0, z);
+    const auto b = field.at(0, n - z);
+    EQUAL(a.present, b.present, "seam landmark presence");
+    EQUAL(a.owner, b.owner, "seam landmark owner");
+    EQUAL(int(a.kind), int(b.kind), "seam landmark kind");
+    CHECK(nearly(a.distance, b.distance, 1e-9));
+    CHECK(nearly(a.weight, b.weight, 1e-9));
+    EQUAL(field.ceilingAt(0, z), field.ceilingAt(0, n - z),
+          "seam landmark ceiling");
+    CHECK(nearly(sampler.surface(0, z), sampler.surface(0, n - z), 1e-9));
+    // A region query is stable through an even-period image of the same
+    // canonical region; that is the identity copy, not the reflected
+    // neighbour stored on the other side of the atlas.
+    EQUAL(field.regionCeiling(0, 1), field.regionCeiling(2 * Regions, 1),
+          "LandmarkField region ceiling image");
+    EQUAL(landforms::regionCeiling(world, 0, 1, true),
+          landforms::regionCeiling(world, 2 * Regions, 1, true),
+          "global region ceiling image");
+    CHECK(field.regionCeiling(0, 1) >= field.at(0, z).baseY + 8);
+    // The water-exclusion probe resolves the same signed chart image.
+    EQUAL(landforms::dryAt(world, 0, int64_t(z)),
+          landforms::dryAt(world, 0, int64_t(n - z)), "seam dry probe");
+}
+
+TEST(sphere_landmark_relief_overlap_rejects_seam_pair) {
+    constexpr int Regions = 4;
+    const auto topology =
+        SurfaceTopology::forSphere(Regions * WorldWrap::RegionSize);
+    // Regions (0,1) and (0,2) meet across the west edge on a four-region
+    // atlas. Find a seed whose two crater footprints overlap there.
+    uint32_t seed = 0;
+    uint32_t featureSeed = 0;
+    landforms::LandmarkFootprint west, east;
+    for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
+        const uint32_t derived =
+            uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
+        const auto a =
+            landforms::landmarkFootprint(landforms::LandmarkKind::Crater, 0, 1,
+                                         derived, WorldMeta::GeneratorVersion);
+        const auto b =
+            landforms::landmarkFootprint(landforms::LandmarkKind::Crater, 0, 2,
+                                         derived, WorldMeta::GeneratorVersion);
+        const double gap = landforms::seam::ownerDistance(
+            topology, a.centerX, a.centerZ, b.centerX, b.centerZ);
+        if (gap < a.radius + b.radius) {
+            seed = candidate;
+            featureSeed = derived;
+            west = a;
+            east = b;
+            break;
+        }
+    }
+    CHECK(seed != 0);
+    World world = syntheticSphereRelief(seed, Regions, FeatureMask::None, 0, 0);
+    EQUAL(uint32_t(world.genSettings.feature_seed), featureSeed,
+          "overlap fixture feature seed");
+    world.regions[size_t(1) * Regions + 0].features = FeatureMask::CRATER;
+    world.regions[size_t(2) * Regions + 0].features = FeatureMask::CRATER;
+    // The pair meets across the west edge, so the selected-site check must
+    // reject at least one of them instead of letting both shape one ridge.
+    CHECK(landforms::reliefOverlapsSelected(world, 0, 2, east, true));
+    // Reflected images must not invent an overlap for a distant region.
+    int checkedFar = 0;
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x) {
+            if ((x == 0 && (z == 1 || z == 2))) continue;
+            const auto self = landforms::landmarkFootprint(
+                landforms::LandmarkKind::Crater, x, z, featureSeed,
+                WorldMeta::GeneratorVersion);
+            bool physicalOverlap = false;
+            for (const auto& other : {west, east}) {
+                const double gap = landforms::seam::ownerDistance(
+                    topology, self.centerX, self.centerZ, other.centerX,
+                    other.centerZ);
+                physicalOverlap |= gap < self.radius + other.radius;
+            }
+            if (physicalOverlap) continue;
+            CHECK(!landforms::reliefOverlapsSelected(world, x, z, self, true));
+            ++checkedFar;
+        }
+    CHECK(checkedFar > 0);
+}
+
+TEST(sphere_landmark_relief_avoids_rivers_and_marine_regions) {
+    const World world = generateSphere(20261212, 64);
+    int relief = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const Region& region = world.regions[size_t(z) * world.width + x];
+            if (!reliefFlags(region)) continue;
+            ++relief;
+            CHECK(region.river.flow == RiverFlowDirection::NO);
+            CHECK(region.land != LandType::DEEP_WATER);
+            CHECK(region.land != LandType::WATER);
+            CHECK(region.land != LandType::SHORE);
+            CHECK(!region.hasFeature(FeatureMask::VOLCANO));
+            CHECK(!landforms::riverInLandmarkSquare(world, x, z));
+        }
+    CHECK(relief > 0);
+}
+
+TEST(sphere_landmark_relief_lod_matches_detailed_columns) {
+    const World world = generateSphere(20261212, 64);
+    test::Assets assets;
+    SurfaceSampler lod(world, assets);
+    int checked = 0;
+    for (int z = 0; z < world.height && checked < 4; ++z)
+        for (int x = 0; x < world.width && checked < 4; ++x) {
+            const Region& region = world.regions[size_t(z) * world.width + x];
+            if (!reliefFlags(region)) continue;
+            const auto kind = region.hasFeature(FeatureMask::CRATER)
+                                  ? landforms::LandmarkKind::Crater
+                                  : landforms::LandmarkKind::Plateau;
+            const auto footprint = landforms::landmarkFootprint(
+                kind, x, z, uint32_t(world.genSettings.feature_seed),
+                world.generatorVersion);
+            const int sampleX = int(std::floor(footprint.centerX));
+            const int sampleZ = int(std::floor(footprint.centerZ));
+            if (sampleX < 0 || sampleZ < 0 || sampleX >= lod.width() ||
+                sampleZ >= lod.depth())
+                continue;
+            const int chunkX = sampleX / Chunk::SIZE_X;
+            const int chunkZ = sampleZ / Chunk::SIZE_Z;
+            const Vec2u center{unsigned(sampleX / WorldWrap::RegionSize),
+                               unsigned(sampleZ / WorldWrap::RegionSize)};
+            const auto halo =
+                TerrainNeighborhood::capture(world, center, assets);
+            const TerrainSampler detailed(halo);
+            const auto columns = detailed.columns(chunkX, chunkZ);
+            const int localX = sampleX % Chunk::SIZE_X;
+            const int localZ = sampleZ % Chunk::SIZE_Z;
+            const int detailedY =
+                columns.columns[size_t(localZ) * Chunk::SIZE_X + localX]
+                    .surface_y;
+            EQUAL(detailedY, lod.height(sampleX, sampleZ),
+                  "detailed and LOD relief column disagree");
+            ++checked;
+        }
+    CHECK(checked > 0);
+}
+
+TEST(sphere_landmark_relief_preview_keeps_canonical_flags) {
+    const World world = generateSphere(20261212, 64);
+    const PreviewStage stage =
+        preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    EQUAL(stage.cells.size(), world.regions.size(), "preview cell count");
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(uint32_t(stage.cells[i].features) &
+                  uint32_t(reliefFlags(world.regions[i])),
+              reliefFlags(world.regions[i]), "preview relief flag");
+        EQUAL(stage.cells[i].height, world.regions[i].height,
+              "preview region height");
+    }
 }
 
 TEST(sphere_landmark_old_versions_have_no_relief_flags) {
@@ -724,7 +964,69 @@ TEST(sphere_saved_map_round_trips_with_sphere_hydrology) {
     EQUAL(loaded->rivers.size(), world.rivers.size(), "river count");
     for (size_t i = 0; i < loaded->rivers.size(); ++i)
         CHECK(loaded->rivers[i].frames == world.rivers[i].frames);
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(reliefFlags(loaded->regions[i]), reliefFlags(world.regions[i]),
+              "saved relief flag");
+        EQUAL(loaded->regions[i].landform_level_m,
+              world.regions[i].landform_level_m, "saved landform level");
+    }
     std::filesystem::remove_all(root);
+}
+
+TEST(sphere_landmark_relief_map_round_trip) {
+    const World world = generateSphere(20261212, 64);
+    int relief = 0;
+    int sampleX = -1, sampleZ = -1;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        if (!reliefFlags(world.regions[i])) continue;
+        ++relief;
+        if (sampleX >= 0) continue;
+        const int rx = int(i % size_t(world.width));
+        const int rz = int(i / size_t(world.width));
+        const auto kind = world.regions[i].hasFeature(FeatureMask::CRATER)
+                              ? landforms::LandmarkKind::Crater
+                              : landforms::LandmarkKind::Plateau;
+        const auto footprint = landforms::landmarkFootprint(
+            kind, rx, rz, uint32_t(world.genSettings.feature_seed),
+            world.generatorVersion);
+        sampleX = int(std::floor(footprint.centerX));
+        sampleZ = int(std::floor(footprint.centerZ));
+    }
+    CHECK(relief > 0);
+    CHECK(sampleX >= 0 && sampleZ >= 0);
+
+    const auto bytes = world_map_codec::encode(world);
+    World decoded = world_map_codec::decode(bytes);
+    // The map codec stores GENS/RGNS/RIVR only. Shape and generator version
+    // come from world.json through save_catalog::readWorldMap, so install the
+    // same authority here before sampling terrain.
+    decoded.setShape(world.shape);
+    decoded.generatorVersion = world.generatorVersion;
+    EQUAL(decoded.regions.size(), world.regions.size(), "region count");
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(reliefFlags(decoded.regions[i]), reliefFlags(world.regions[i]),
+              "relief flag round-trip");
+        EQUAL(decoded.regions[i].landform_level_m,
+              world.regions[i].landform_level_m, "landform level round-trip");
+        EQUAL(decoded.regions[i].land_height_m, world.regions[i].land_height_m,
+              "land height round-trip");
+    }
+    // Compare the shaped surface without a hydrology graph on either side, so
+    // the check isolates the relief terrain the region map owns.
+    World before = world;
+    before.hydrology.reset();
+    World after = decoded;
+    after.hydrology.reset();
+    const Vec2u center{unsigned(sampleX / WorldWrap::RegionSize),
+                       unsigned(sampleZ / WorldWrap::RegionSize)};
+    const auto beforeHalo =
+        TerrainNeighborhood::baseCapture(before, center, true);
+    const auto afterHalo =
+        TerrainNeighborhood::baseCapture(after, center, true);
+    const TerrainSampler beforeSampler(beforeHalo);
+    const TerrainSampler afterSampler(afterHalo);
+    CHECK(nearly(beforeSampler.surface(sampleX, sampleZ),
+                 afterSampler.surface(sampleX, sampleZ), 1e-9));
 }
 
 TEST(sphere_polar_snow_uses_direction_latitude) {

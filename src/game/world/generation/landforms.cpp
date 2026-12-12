@@ -806,6 +806,59 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
     return false;
 }
 
+double reliefCraterRoll(int64_t regionX, int64_t regionZ,
+                        uint32_t featureSeed) {
+    return SoilGenerator::unit(regionX, regionZ,
+                               featureSeed ^ ReliefCraterSalt);
+}
+
+bool selectMissingCrater(World& world,
+                         const std::function<bool()>& shouldCancel) {
+    const int w = world.width, h = world.height;
+    if (w <= 0 || h <= 0 || world.regions.size() != size_t(w) * size_t(h))
+        return false;
+    const FeatureMask conflicts =
+        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
+        FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
+    const auto hasCrater = [&](const Region& region) {
+        return region.hasFeature(FeatureMask::CRATER) &&
+               !region.hasFeature(conflicts);
+    };
+    if (std::any_of(world.regions.begin(), world.regions.end(), hasCrater))
+        return false;
+    const auto craterLand = [](const Region& region) {
+        return region.land == LandType::PLAINS ||
+               region.land == LandType::HILLS;
+    };
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    Region* best = nullptr;
+    double bestRoll = 1.0;
+    // Canonical coordinates are the iteration space for both shapes. On a
+    // sphere the shared helpers resolve each candidate's footprint and river
+    // square through the joint parity rule, so a site near a seam is evaluated
+    // once and its reflected images cannot select a second crater.
+    for (int z = 0; z < h; ++z) {
+        if (shouldCancel && shouldCancel()) return false;
+        for (int x = 0; x < w; ++x) {
+            Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (!craterLand(region) ||
+                region.hasFeature(conflicts | FeatureMask::PLATEAU))
+                continue;
+            const double roll = reliefCraterRoll(x, z, seed);
+            if (roll >= bestRoll || riverInLandmarkSquare(world, x, z))
+                continue;
+            const auto footprint = landmarkFootprint(
+                LandmarkKind::Crater, x, z, seed, world.generatorVersion);
+            if (reliefOverlapsSelected(world, x, z, footprint, true)) continue;
+            best = &region;
+            bestRoll = roll;
+        }
+    }
+    if (!best) return false;
+    best->addFeature(FeatureMask::CRATER);
+    return true;
+}
+
 void VolcanoField::build(const TerrainNeighborhood& data) {
     count_ = 0;
     topology_ = data.topology;
@@ -2491,6 +2544,14 @@ bool LandmarkField::needsLocalGround(double x, double z) const {
 }
 
 int LandmarkField::regionCeiling(int regionX, int regionZ) const {
+    // Owners and region IDs are canonical. A sphere caller may ask through a
+    // signed image of the region, so resolve it once through the joint parity
+    // rule; the Torus branch keeps the original exact canonical lookup.
+    if (topology_.isSphere()) {
+        const auto image = topology_.canonicalRegion(regionX, regionZ);
+        regionX = image.canonicalX;
+        regionZ = image.canonicalZ;
+    }
     int ceiling = -1;
     for (const auto& owner : owners_) {
         if (int(owner.region.x) != regionX || int(owner.region.y) != regionZ)
@@ -2912,6 +2973,30 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
     if (world.generatorVersion < WorldMeta::VolcanoVersion ||
         world.width <= 0 || world.height <= 0 || world.regions.empty())
         return false;
+    if (world.isSphere()) {
+        const SurfaceTopology topology = world.topology();
+        const auto tile = topology.canonicalTile(x, z);
+        const int64_t cx = tile.canonical.x;
+        const int64_t cz = tile.canonical.z;
+        const auto center =
+            topology.canonicalRegion(cx / RegionSize, cz / RegionSize);
+        const auto visit = [&](int rx, int rz) {
+            const auto* region = canonicalRegionAt(world, rx, rz);
+            if (!region || !region->hasFeature(FeatureMask::VOLCANO))
+                return false;
+            VolcanoOwner owner;
+            if (!ownerAt(*region, world.genSettings.feature_seed, owner))
+                return false;
+            return seam::ownerDistance(topology, owner.centerX, owner.centerZ,
+                                       double(cx),
+                                       double(cz)) <= owner.rimOuter + 2.0;
+        };
+        if (visit(center.canonicalX, center.canonicalZ)) return true;
+        for (const auto& image : seam::regionNeighbours(
+                 topology, center.canonicalX, center.canonicalZ))
+            if (visit(image.canonicalX, image.canonicalZ)) return true;
+        return false;
+    }
     const WorldWrap wrap = world.wrap();
     const int64_t w =
         wrap.enabled() ? wrap.tiles : int64_t(world.width) * RegionSize;

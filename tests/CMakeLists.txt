@@ -1097,6 +1097,13 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_relief_surface_is_seam_consistent
              sphere_landmark_crater_surface_is_seam_consistent
              sphere_landmark_relief_ceiling_covers_canonical_neighbours
+             sphere_landmark_small_world_crater_fallback
+             sphere_landmark_relief_seam_queries_agree
+             sphere_landmark_relief_overlap_rejects_seam_pair
+             sphere_landmark_relief_avoids_rivers_and_marine_regions
+             sphere_landmark_relief_lod_matches_detailed_columns
+             sphere_landmark_relief_preview_keeps_canonical_flags
+             sphere_landmark_relief_map_round_trip
              sphere_landmark_old_versions_have_no_relief_flags
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape

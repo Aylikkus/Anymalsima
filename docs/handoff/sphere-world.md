@@ -1127,8 +1127,9 @@ Deliberately deferred and explicit limitations:
 - Most complex Torus landmarks (cliffs, ravines, volcanoes, salt flats,
   badlands, floodplains, deltas and their wetland clusters) are not selected
   on a sphere yet. Generator 60 selects and shapes plateaus and craters through
-  the shared seam-safe relief selector; the remaining families still have
-  Torus-only selection and geometry. The staged parity plan is
+  the shared seam-safe relief selector, including the small-atlas crater
+  fallback and seam-consistent region/water queries; the remaining families
+  still have Torus-only selection and geometry. The staged parity plan is
   [`sphere-world-landmarks.md`](sphere-world-landmarks.md).
 - Sphere natural-shape ramps are disabled; chunks use full cubes until the
   oriented neighbour migration.

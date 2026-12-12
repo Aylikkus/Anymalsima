@@ -36,10 +36,8 @@ constexpr uint32_t FloodplainSalt = 0x464c4f44u;  // "FLOD"
 // rises or falls by more than this, the river stage would sit on a pedestal
 // or need a levee against the hillside.
 constexpr double FloodplainCrossSectionLimit = 3.0;
-// Plateau/crater selection lives in landforms::reliefSiteAt so Torus and
-// sphere feature passes share one authority. The small-world fallback still
-// needs the crater roll salt to choose its best unused candidate.
-constexpr uint32_t CraterSalt = 0x43524154u;
+// Plateau/crater selection and the small-world fallback live in landforms so
+// Torus and sphere feature passes share one authority.
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
 // region border. A cell may be empty; the selected ridge fades before its
 // edges. The old normalized 0.25 height test (roughly 400 m) almost never
@@ -1274,14 +1272,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         return true;
     };
 
-    const auto craterLand = [](const Region &region) {
-        return region.land == LandType::PLAINS ||
-               region.land == LandType::HILLS;
-    };
-    const auto craterRoll = [&](int x, int z) {
-        return featureRoll(x, z, uint32_t(settings.feature_seed), CraterSalt);
-    };
-
     // The plateau or crater this region would select from its own rolls,
     // before the per-region feature vetoes. The shared selector is pure, so
     // the overlap rule resolves identically on every worker regardless of
@@ -1629,37 +1619,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
     // Small worlds can miss every rare crater roll. Take the best roll
     // among eligible unused sites when the feature pass left no viable crater.
-    const auto craterConflicts =
-        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
-        FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
-    const auto hasCrater = [&](const Region &region) {
-        return region.hasFeature(FeatureMask::CRATER) &&
-               !region.hasFeature(craterConflicts);
-    };
-    if (std::none_of(world.regions.begin(), world.regions.end(), hasCrater)) {
-        Region *best = nullptr;
-        double bestRoll = 1.0;
-        for (int z = 0; z < h; ++z) {
-            if (shouldCancel()) return;
-            for (int x = 0; x < w; ++x) {
-                auto &region = world.regions[idx(x, z)];
-                if (!craterLand(region) ||
-                    region.hasFeature(craterConflicts | FeatureMask::PLATEAU))
-                    continue;
-                const double roll = craterRoll(x, z);
-                if (roll >= bestRoll ||
-                    landforms::riverInLandmarkSquare(world, x, z))
-                    continue;
-                const auto footprint = landforms::landmarkFootprint(
-                    landforms::LandmarkKind::Crater, x, z,
-                    uint32_t(settings.feature_seed), world.generatorVersion);
-                if (overlapsReliefSite(x, z, footprint, true)) continue;
-                best = &region;
-                bestRoll = roll;
-            }
-        }
-        if (best) best->addFeature(FeatureMask::CRATER);
-    }
+    // The shared helper keeps the sphere pass on the same rule and resolves a
+    // seam-crossing candidate through the atlas topology.
+    landforms::selectMissingCrater(world, shouldCancel);
+    if (shouldCancel()) return;
 
     const uint32_t vegetationSeed = settings.feature_seed;
     for (int z = 0; z < h; ++z) {

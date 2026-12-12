@@ -487,4 +487,10 @@ void WorldGenerator::generateSphereLandmarks(
         if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
         region.removeFeature(FeatureMask::CRATER | FeatureMask::PLATEAU);
     }
+
+    // A small atlas can miss every rare crater roll. The shared fallback
+    // scans canonical region IDs and evaluates each candidate through the
+    // seam-aware river and overlap helpers, so the chosen site is the same
+    // physical crater a Torus with the same rolls would take.
+    landforms::selectMissingCrater(world, shouldCancel);
 }
