@@ -19,6 +19,8 @@
 #include "serialization/binary_stream.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/reservoirs.hpp"
+#include "world/topology/surface_field.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world.hpp"
 
 struct TerrainNeighborhood;
@@ -26,6 +28,9 @@ struct TerrainNeighborhood;
 // Deterministic basins (generator v14) and carved reaches (v15).
 // Region IDs are row-major.
 // Body zero is dry and body one is the sea. Lake IDs derive from their seed.
+// Both shapes build this graph. A Torus works on the periodic atlas; a sphere
+// keeps route construction in one signed unwrapped chart and publishes
+// canonical spans, springs, outlets and lake inlets (generator v59).
 class GeneratedHydrology {
    public:
     static constexpr uint32_t Sea = 1;
@@ -187,6 +192,11 @@ class GeneratedHydrology {
     int periodZ() const { return height * Side; }
     int wrapPeriodZ() const { return wrapZ ? periodZ() : 0; }
     bool containsColumn(int x, int z) const {
+        if (isSphere()) {
+            const auto image = topology.canonicalTile(x, z);
+            return image.canonical.x >= 0 && image.canonical.x < periodX() &&
+                   image.canonical.z >= 0 && image.canonical.z < height * Side;
+        }
         if (wrapZ) z = int(WorldWrap::mod(z, periodZ()));
         if (wrapX) x = int(WorldWrap::mod(x, periodX()));
         return x >= 0 && x < periodX() && z >= 0 && z < height * Side;
@@ -198,6 +208,7 @@ class GeneratedHydrology {
     std::pair<int, WaterSurface> sampleRiverColumn(int x, int z) const;
     bool springRockAt(int x, int y, int z) const;
     bool usesRiverSediment() const { return riverSediment; }
+    bool isSphere() const { return topology.isSphere(); }
     bool hasChannel(int x0, int z0, int x1, int z1,
                     std::span<const uint32_t> reachFilter = {}) const;
     int channelFloorLevel(int x, int z, int radius) const;
@@ -338,6 +349,17 @@ class GeneratedHydrology {
 
     int regionAt(int x, int z) const;
     Vec2i center(int region) const;
+    // Canonical tile and the canonical neighbour one face step away. A sphere
+    // reflects the whole block, so the two axes cannot be wrapped separately.
+    Vec2i canonicalTile(Vec2i tile) const;
+    Vec2i canonicalStep(Vec2i tile, Vec2i dir) const;
+    // Signed chart delta. A sphere keeps the unwrapped route contiguous;
+    // a Torus keeps the existing periodic difference.
+    int spanDeltaX(int to, int from) const;
+    int spanDeltaZ(int to, int from) const;
+    // Cap the internal route coordinates before they are published as
+    // canonical spans. No-op for a Torus.
+    void finalizeSpansForSphere();
     int lakeSeedAt(int region, Vec2i tile) const;
     std::array<int, 9> shoreNeighborhood(int region) const;
     std::array<int, 4> neighbors(int region) const;
@@ -425,6 +447,13 @@ class GeneratedHydrology {
     // At 1024^2 this quarters the largest hydrology owner.
     static constexpr int RiverIndexBucket = 32;
     std::unordered_map<uint64_t, std::vector<uint32_t>> riverIndex;
+    // Sphere route construction keeps its beds and spans in one signed
+    // unwrapped chart. This parallel index serves those internal probes until
+    // finalizeSpansForSphere publishes canonical spans.
+    std::unordered_map<uint64_t, std::vector<uint32_t>> signedRiverIndex;
+    bool spansCanonical_ = false;
+    SurfaceTopology topology{};
+    SurfaceField field{};
     std::unordered_map<uint64_t, std::vector<uint32_t>> deltaIndex;
     std::vector<uint8_t> deltaRegions;
 

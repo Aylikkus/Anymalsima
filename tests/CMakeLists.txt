@@ -1098,8 +1098,11 @@ foreach(case sphere_projection_cardinal_points
              sphere_terrain_sampling_is_seam_consistent
              sphere_surface_field_delegates_and_is_continuous
              sphere_daylight_helper_matches_sun_dot
+             sphere_hydrology_carves_reaches_and_publishes_preview_paths
+             sphere_chunk_terrain_carves_generated_rivers
+             sphere_preview_river_symbols_stay_in_the_canonical_atlas
              sphere_river_frames_round_trip_through_the_map_codec
-             sphere_saved_map_round_trips_without_torus_hydrology
+             sphere_saved_map_round_trips_with_sphere_hydrology
              sphere_polar_snow_uses_direction_latitude
              sphere_chunk_lookup_selects_canonical_images
              sphere_chunk_mesh_rotates_neighbour_cells

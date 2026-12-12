@@ -623,7 +623,11 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
         // a seam. Detailed collision stays atlas-Cartesian.
         (void)knownCoast;
         (void)withoutLandforms;
-        const double y = data.field.surfaceYAt(x, z);
+        const double base = data.field.surfaceYAt(x, z);
+        const double y = data.hydrology
+                             ? data.hydrology->carve(int(std::floor(x)),
+                                                     int(std::floor(z)), base)
+                             : base;
         return {y, y, y};
     }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
@@ -1298,10 +1302,10 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
         if (h.roofUnder >= 0) bedY = int(std::floor(h.floor));
     }
     if (data.isSphere()) {
-        // Sphere generation has one global sea. Rivers are generated as
-        // oriented coarse paths for the later hydrology step, not carved
-        // reaches; a column below sea level is an ordinary sea column.
-        if (data.depressionAt(x, z)) return {};
+        if (data.depressionAt(x, z) && !data.hydrology) return {};
+        if (data.hydrology)
+            return data.hydrology->waterAt(int(x), int(z), bedY);
+        // Detached sphere samplers without hydrology keep the one global sea.
         return WaterSurface::sea(bedY);
     }
     WaterSurface result;

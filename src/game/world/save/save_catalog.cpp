@@ -209,8 +209,11 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         world->projectionVersion != defaultProjectionVersion(world->shape))
         throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
-    if (!world->isSphere() &&
-        slot.meta.generatorVersion >= WorldMeta::HydrologyVersion) {
+    const bool buildsHydrology =
+        world->isSphere()
+            ? slot.meta.generatorVersion >= WorldMeta::SphereHydrologyVersion
+            : slot.meta.generatorVersion >= WorldMeta::HydrologyVersion;
+    if (buildsHydrology) {
         world->hydrology = GeneratedHydrology::build(
             *world, {}, slot.meta.generatorVersion >= WorldMeta::RiverVersion,
             slot.meta.generatorVersion >= WorldMeta::NaturalRiverVersion,
@@ -221,7 +224,7 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
             slot.meta.generatorVersion >= WorldMeta::OceanShoreVersion, nullptr,
             profiles);
         // Keep the map label tied to the fans replayed from the profile cache.
-        landforms::relabelDeltas(*world);
+        if (!world->isSphere()) landforms::relabelDeltas(*world);
     }
     return world;
 }

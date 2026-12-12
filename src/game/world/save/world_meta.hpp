@@ -192,7 +192,11 @@ struct WorldMeta : ISerializable {
     // instead of the integer region-height rounding, so gentle ground no
     // longer forms a one-metre staircase that strips soil to bare rock.
     static constexpr int SphereSoilVersion = 58;
-    static constexpr int GeneratorVersion = SphereSoilVersion;
+    // Sphere worlds now build carved reaches, lake/basin bodies and the same
+    // refined hydrology projection as a torus. Older sphere saves keep their
+    // uncarved coarse rivers.
+    static constexpr int SphereHydrologyVersion = 59;
+    static constexpr int GeneratorVersion = SphereHydrologyVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

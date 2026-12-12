@@ -332,8 +332,13 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
                                       span.reach});
                             });
                     };
+                // A sphere atlas is folded, not periodic: do not stitch a
+                // canonical span ending on one outer edge to its mirrored
+                // partner on the opposite edge.
+                const WorldWrap riverWrap = previewMapWrap(
+                    input.world->isSphere(), input.world->wrap());
                 data->rivers = preview_symbols::stitchRiverPathsFrom(
-                    source, input.world->wrap(), &stitch, stop);
+                    source, riverWrap, &stitch, stop);
                 anym::measure::count("preview river spans", stitch.spans);
                 anym::measure::count("preview river paths",
                                      data->rivers.size());
@@ -342,7 +347,9 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
             {
                 anym::measure::ScopedPhase indexPhase(
                     "Preview atlas/symbol index");
-                data->buildSpatialIndex(input.world->wrap(), stop);
+                data->buildSpatialIndex(previewMapWrap(input.world->isSphere(),
+                                                       input.world->wrap()),
+                                        stop);
             }
             anym::measure::noteScalar(
                 "preview symbol index bytes",

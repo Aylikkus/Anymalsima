@@ -11,6 +11,7 @@
 #include "core/profiling.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 #include "world/topology/surface_field.hpp"
 
 namespace {
@@ -374,10 +375,50 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     }
     if (shouldCancel()) return {};
 
+    // 6) Deterministic basins, lakes and carved reaches. The oriented coarse
+    // paths above are the drainage graph; hydrology refines them into the
+    // same width, depth, water-table and lake-footprint model a torus uses.
+    // Route geometry stays in a signed unwrapped chart internally and is
+    // published as canonical spans, so a reach crossing an octahedral seam
+    // appears on both sides of the atlas.
+    if (progress)
+        progress(preview_stage::milestone(PreviewStageKind::Hydrology));
+    std::vector<uint16_t> lakeCoverage;
+    {
+        anym::measure::ScopedPhase phase("World generation/sphere hydrology",
+                                         size_t(count));
+        ANYM_PROFILE_ZONE_NAMED("World generation/SphereHydrology");
+        world.hydrology =
+            GeneratedHydrology::build(world, shouldCancel, true, true, true,
+                                      true, true, true, true, &lakeCoverage);
+        if (!world.hydrology || lakeCoverage.size() != world.regions.size() ||
+            shouldCancel())
+            return {};
+    }
+
+    // 7) Publish the majority water classification the map preview and
+    // regional labels read. Sea already covers whole marine regions; a lake
+    // changes the label only once it covers a meaningful part of one.
     world.previewWater.assign(size_t(count), 0);
-    for (int i = 0; i < count; ++i)
-        world.previewWater[size_t(i)] =
-            world.regions[size_t(i)].land_height_m < SEA_LEVEL_Y;
+    {
+        constexpr uint32_t RegionArea =
+            WorldWrap::RegionSize * WorldWrap::RegionSize;
+        parallelRows(0, h, shouldCancel, [&](int z) {
+            for (int x = 0; x < w; ++x) {
+                const size_t i = size_t(z) * size_t(w) + size_t(x);
+                Region& region = world.regions[i];
+                const bool sea = region.land_height_m < SEA_LEVEL_Y;
+                if (!sea && lakeCoverage[i] >= RegionArea / 8) {
+                    region.addFeature(FeatureMask::LAKE);
+                    if (region.hasFeature(FeatureMask::DESERT_DUNES))
+                        region.addFeature(FeatureMask::OASIS);
+                }
+                world.previewWater[i] =
+                    sea || lakeCoverage[i] >= RegionArea / 2;
+            }
+        });
+    }
+    if (shouldCancel()) return {};
 
     if (progress)
         progress(preview_stage::capture(world, PreviewStageKind::Waterways,

@@ -29,6 +29,11 @@ int groundAt(const TerrainNeighborhood& terrain, Vec2i tile) {
     return int(std::floor(TerrainSampler(terrain).surface(tile.x, tile.y)));
 }
 
+int64_t floorDiv(int64_t value, int64_t divisor) {
+    const int64_t q = value / divisor;
+    return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
+}
+
 // Each flood evaluates many columns in the same region. Node-based maps keep
 // the neighborhood at a stable address for its sampler.
 struct SurveyTerrain {
@@ -67,6 +72,8 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->surveyWorkers = std::clamp(
         workerCount ? workerCount : std::thread::hardware_concurrency(), 1u,
         12u);
+    result->topology = world.topology();
+    result->field = SurfaceField::fromWorld(world);
     result->width = world.width;
     result->height = world.height;
     result->wrapX = world.wrap().enabled();
@@ -79,7 +86,11 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->heightSeed = world.genSettings.height_seed;
     result->featureSeed = world.genSettings.feature_seed;
     result->generatorVersion = world.generatorVersion;
-    result->landmarks.buildWater(world);
+    // Torus landmark pockets (floodplains, wetlands, salt pans) are selected
+    // from atlas-specific features and have no sphere geometry. Keep the
+    // hydrology field empty on a sphere so it cannot inject a phantom bench or
+    // river clearance into the continuous surface.
+    if (!world.isSphere()) result->landmarks.buildWater(world);
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
     {
@@ -215,6 +226,11 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
 }
 
 int GeneratedHydrology::regionAt(int x, int z) const {
+    if (isSphere()) {
+        const auto image =
+            topology.canonicalRegion(floorDiv(x, Side), floorDiv(z, Side));
+        return image.canonicalZ * width + image.canonicalX;
+    }
     const int period = width * Side;
     if (wrapZ) {
         z = int(WorldWrap::mod(z, height * Side));
@@ -225,6 +241,30 @@ int GeneratedHydrology::regionAt(int x, int z) const {
     return z / Side * width + x / Side;
 }
 
+Vec2i GeneratedHydrology::canonicalTile(Vec2i tile) const {
+    if (!isSphere()) return tile;
+    const auto image = topology.canonicalTile(tile.x, tile.y);
+    return {image.canonical.x, image.canonical.z};
+}
+
+Vec2i GeneratedHydrology::canonicalStep(Vec2i tile, Vec2i dir) const {
+    if (!isSphere()) return {tile.x + dir.x, tile.y + dir.y};
+    const TileImage from{TilePos{tile.x, 0, tile.y}, TilePos{tile.x, 0, tile.y},
+                         SurfaceTurn::Identity};
+    const auto next = topology.stepTile(from, dir.x, dir.y);
+    return {next.canonical.x, next.canonical.z};
+}
+
+int GeneratedHydrology::spanDeltaX(int to, int from) const {
+    if (isSphere()) return to - from;
+    return int(WorldWrap::delta(to, from, width * Side));
+}
+
+int GeneratedHydrology::spanDeltaZ(int to, int from) const {
+    if (isSphere()) return to - from;
+    return int(WorldWrap::delta(to, from, wrapZ ? height * Side : 0));
+}
+
 Vec2i GeneratedHydrology::center(int region) const {
     return {region % width * Side + Side / 2, region / width * Side + Side / 2};
 }
@@ -232,6 +272,17 @@ Vec2i GeneratedHydrology::center(int region) const {
 std::array<int, 9> GeneratedHydrology::shoreNeighborhood(int region) const {
     const int x = region % width;
     const int row = region - x;
+    if (isSphere()) {
+        std::array<int, 9> result;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx) {
+                const auto image = topology.canonicalRegion(
+                    int64_t(x) + dx, int64_t(row / width) + dz);
+                result[(dz + 1) * 3 + dx + 1] =
+                    image.canonicalZ * width + image.canonicalX;
+            }
+        return result;
+    }
     const int left = x > 0 ? x - 1 : width - 1;
     const int right = x + 1 < width ? x + 1 : 0;
     std::array<int, 9> result;
@@ -276,6 +327,17 @@ int GeneratedHydrology::lakeSeedAt(int region, Vec2i tile) const {
 
 std::array<int, 4> GeneratedHydrology::neighbors(int region) const {
     const int x = region % width, row = region / width * width;
+    if (isSphere()) {
+        const RegionImage from{x, region / width, x, region / width,
+                               SurfaceTurn::Identity};
+        const std::array<Vec2i, 4> steps{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
+        std::array<int, 4> result{};
+        for (size_t k = 0; k < steps.size(); ++k) {
+            const auto next = topology.stepRegion(from, steps[k].x, steps[k].y);
+            result[k] = next.canonicalZ * width + next.canonicalX;
+        }
+        return result;
+    }
     const int north =
         wrapZ ? (region / width == 0 ? (height - 1) * width : region - width)
               : (region / width > 0 ? region - width : -1);
@@ -293,14 +355,38 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
     data.height = height;
     data.height_seed = heightSeed;
     data.feature_seed = featureSeed;
+    data.topology = topology;
+    data.field = field;
     // Hydrology construction samples the same bounded landforms and final
     // ground rules as chunk generation, so its beds and outlets match. Older
     // saves keep the pre-landform sampling baseline they were generated
     // with; their terrain, water and reach IDs stay reproducible.
     data.generatorVersion =
-        generatorVersion >= WorldMeta::LandformsVersion
+        isSphere() ? generatorVersion
+        : generatorVersion >= WorldMeta::LandformsVersion
             ? generatorVersion
             : (wrapZ ? WorldWrap::ZWrapGeneratorVersion : 0);
+    if (isSphere()) {
+        for (int dz = -2; dz <= 2; ++dz)
+            for (int dx = -2; dx <= 2; ++dx) {
+                const auto image = topology.canonicalRegion(
+                    int64_t(data.center.x) + dx, int64_t(data.center.y) + dz);
+                const auto& source =
+                    ground[size_t(image.canonicalZ) * width + image.canonicalX];
+                auto& target = data.regions[(dz + 2) * 5 + dx + 2];
+                target.turn = image.turn;
+                target.region.coord = {unsigned(image.canonicalX),
+                                       unsigned(image.canonicalZ)};
+                target.region.land_height_m = source.y;
+                target.region.features = source.features;
+                target.region.land = source.depressionSaltY > 0
+                                         ? LandType::DEPRESSION
+                                         : source.land;
+                if (source.depressionSaltY > 0)
+                    target.region.landform_level_m = source.depressionSaltY;
+            }
+        return data;
+    }
     for (int dz = -2; dz <= 2; ++dz)
         for (int dx = -2; dx <= 2; ++dx) {
             int rz = int(data.center.y) + dz;
@@ -323,6 +409,34 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
 }
 
 bool GeneratedHydrology::buildOcean(const std::function<bool()>& cancelled) {
+    if (isSphere()) {
+        // A sphere has no map edge: every region whose surface lies below the
+        // global sea level is ocean, and all those regions share that one
+        // connected body. This mirrors the terrain sampler, where a sphere
+        // column below sea level is always sea regardless of a land lock.
+        for (int i = 0; i < int(regions.size()); ++i)
+            if (ground[i].y < SEA_LEVEL_Y) {
+                regions[i].ocean = true;
+                regions[i].oceanSource = true;
+            }
+        for (int i = 0; i < int(regions.size()); ++i) {
+            if (stopped(cancelled)) return false;
+            const auto adjacent = shoreNeighborhood(i);
+            if (regions[i].ocean) {
+                regions[i].deep = std::all_of(
+                    adjacent.begin(), adjacent.end(),
+                    [&](int j) { return j < 0 || ground[j].y < SEA_LEVEL_Y; });
+                regions[i].possibleOcean = true;
+            }
+            for (const int j : adjacent)
+                if (j >= 0 && regions[j].ocean) {
+                    regions[i].nearOcean = true;
+                    if (ground[i].y >= SEA_LEVEL_Y)
+                        regions[i].possibleOcean = true;
+                }
+        }
+        return true;
+    }
     const auto candidate = [&](int i) {
         return ground[i].y < SEA_LEVEL_Y && waterLand(ground[i].land);
     };
@@ -598,14 +712,24 @@ bool GeneratedHydrology::buildRiverBeds(
         bed.reserve(river.path.size());
         for (const auto& [point, strength] : river.path) {
             if (!std::isfinite(point.x) || !std::isfinite(point.y)) continue;
-            // Preview integers represent region centers.
-            const int x = int(
-                WorldWrap::modf((double(point.x) + .5) * Side, width * Side));
-            int z = int((double(point.y) + .5) * Side);
-            z = wrapZ ? int(WorldWrap::mod(z, height * Side))
-                      : std::clamp(z, 0, height * Side - 1);
+            int x, z;
+            if (isSphere()) {
+                // Keep the oriented route in one signed unwrapped chart.
+                // Region and terrain lookups canonicalize on their own.
+                x = int(std::lround((double(point.x) + .5) * Side));
+                z = int(std::lround((double(point.y) + .5) * Side));
+            } else {
+                // Preview integers represent region centers.
+                x = int(WorldWrap::modf((double(point.x) + .5) * Side,
+                                        width * Side));
+                z = int((double(point.y) + .5) * Side);
+                z = wrapZ ? int(WorldWrap::mod(z, height * Side))
+                          : std::clamp(z, 0, height * Side - 1);
+            }
             const int i = regionAt(x, z);
-            const bool centered = x % Side == Side / 2 && z % Side == Side / 2;
+            const Vec2i canonical = canonicalTile({x, z});
+            const bool centered = canonical.x % Side == Side / 2 &&
+                                  canonical.y % Side == Side / 2;
             int y = centered ? centerGround[i] : -1;
             if (y < 0) {
                 if (i != last) {
@@ -691,11 +815,15 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineLake(
             bucket.pop_back();
             for (const auto dir : Directions) {
                 Vec2i next{tile.x + dir.x, tile.y + dir.y};
-                if (next.x < 0) next.x += period;
-                if (next.x == period) next.x = 0;
-                if (wrapZ) {
-                    if (next.y < 0) next.y += depth;
-                    if (next.y == depth) next.y = 0;
+                if (isSphere()) {
+                    next = canonicalStep(tile, dir);
+                } else {
+                    if (next.x < 0) next.x += period;
+                    if (next.x == period) next.x = 0;
+                    if (wrapZ) {
+                        if (next.y < 0) next.y += depth;
+                        if (next.y == depth) next.y = 0;
+                    }
                 }
                 const bool sameRegion = tile.x / Side == next.x / Side &&
                                         tile.y / Side == next.y / Side &&
@@ -859,15 +987,21 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineCoastalBasin(
         if (k % 512 == 0 && stopped(cancelled)) return {};
         const auto tile = wet[k];
         for (const auto dir : Directions) {
-            int z = tile.y + dir.y;
-            if (wrapZ) {
-                if (z < 0) z += depth;
-                if (z == depth) z = 0;
+            Vec2i next{tile.x + dir.x, tile.y + dir.y};
+            if (isSphere()) {
+                next = canonicalStep(tile, dir);
+            } else {
+                int z = next.y;
+                if (wrapZ) {
+                    if (z < 0) z += depth;
+                    if (z == depth) z = 0;
+                }
+                int x = next.x;
+                if (x < 0) x += period;
+                if (x == period) x = 0;
+                next = {x, z};
             }
-            int x = tile.x + dir.x;
-            if (x < 0) x += period;
-            if (x == period) x = 0;
-            admit({x, z});
+            admit(next);
         }
     }
     if (!result.ocean || exceededBudget) return {};
@@ -884,6 +1018,23 @@ GeneratedHydrology::Footprint GeneratedHydrology::refineOcean(int region,
     std::vector<Vec2i> wet;
     Footprint result;
     Mask& mask = result.masks[region];
+    if (isSphere()) {
+        // A sphere has no separate land-locked sea: any column below the
+        // queried level is part of the one global ocean. Fill the exact mask
+        // directly so coastal projections and LOD queries have an answer.
+        const auto local = terrain(region);
+        const auto c = center(region);
+        const int shore =
+            generatorVersion >= WorldMeta::LandformWetlandVersion ? 1 : 2;
+        const int x0 = c.x - Side / 2, z0 = c.y - Side / 2;
+        SurveyTerrain sample(local);
+        for (int z = 0; z < Side; ++z)
+            for (int x = 0; x < Side; ++x)
+                if (sample.ground({x0 + x, z0 + z}) + shore <= level)
+                    mask.set(z * Side + x);
+        result.lake = {SeaY, SeaY, {}};
+        return result;
+    }
     int admitted = 0;
     const bool lowered = level < SeaY;
     const int shore =
@@ -1157,6 +1308,11 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
 }
 
 bool GeneratedHydrology::surveyedOceanAt(int region, Vec2i tile) const {
+    if (isSphere()) {
+        const auto canonical = canonicalTile(tile);
+        const int index = canonical.y % Side * Side + canonical.x % Side;
+        return footprint(oceanKey(region, SeaY))->masks.at(region).test(index);
+    }
     const auto key = oceanKey(region, SeaY);
     const int index = tile.y % Side * Side + tile.x % Side;
     Cached ready;
@@ -1172,6 +1328,7 @@ bool GeneratedHydrology::surveyedOceanAt(int region, Vec2i tile) const {
 }
 
 bool GeneratedHydrology::oceanConnectedAt(int region, Vec2i tile) const {
+    if (isSphere()) return surveyedOceanAt(region, tile);
     // River derivation runs before the hydrology snapshot is published.
     // Reuse a full survey if an earlier outlet already needed one.
     const auto key = uint64_t(region) << 1;
@@ -1340,12 +1497,18 @@ GeneratedHydrology::MemoryUsage GeneratedHydrology::memoryUsage() const {
     const auto mapBytes = [](size_t entries, size_t valueSize) {
         return uint64_t(entries) * (valueSize + sizeof(void*) * 2 + 32);
     };
-    usage.indexes = mapBytes(springRock.size(), sizeof(int)) +
-                    mapBytes(riverCeilings.size(), sizeof(int)) +
-                    mapBytes(deltaIndex.size(), sizeof(std::vector<uint32_t>)) +
-                    mapBytes(riverIndex.size(), sizeof(std::vector<uint32_t>)) +
-                    uint64_t(deltaRegions.capacity()) * sizeof(uint8_t);
+    usage.indexes =
+        mapBytes(springRock.size(), sizeof(int)) +
+        mapBytes(riverCeilings.size(), sizeof(int)) +
+        mapBytes(deltaIndex.size(), sizeof(std::vector<uint32_t>)) +
+        mapBytes(riverIndex.size(), sizeof(std::vector<uint32_t>)) +
+        mapBytes(signedRiverIndex.size(), sizeof(std::vector<uint32_t>)) +
+        uint64_t(deltaRegions.capacity()) * sizeof(uint8_t);
     for (const auto& [key, list] : riverIndex) {
+        (void)key;
+        usage.indexes += uint64_t(list.capacity()) * sizeof(uint32_t);
+    }
+    for (const auto& [key, list] : signedRiverIndex) {
         (void)key;
         usage.indexes += uint64_t(list.capacity()) * sizeof(uint32_t);
     }
@@ -1616,6 +1779,7 @@ bool GeneratedHydrology::mayHaveStandingWater(int region) const {
 bool GeneratedHydrology::regionHasOcean(int region) const {
     const auto& water = regions[region];
     if (water.oceanSource) return true;
+    if (isSphere()) return water.nearOcean && water.possibleOcean;
     if (!canProjectOcean(water)) return false;
     const auto key = oceanKey(region, SeaY);
     const auto containsWater = [&](const Footprint& survey) {
@@ -1737,6 +1901,11 @@ bool GeneratedHydrology::needsRefinement(int x0, int z0, int x1, int z1) const {
 }
 
 int GeneratedHydrology::waterCeilingAt(int x, int z) const {
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    }
     const int i = regionAt(x, z);
     int top = i < 0 ? -1 : ceiling(i) + 1;
     if (landmarks.any())
@@ -1745,6 +1914,11 @@ int GeneratedHydrology::waterCeilingAt(int x, int z) const {
 }
 
 WaterSurface GeneratedHydrology::certifiedSeaAt(int x, int z) const {
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    }
     const int i = regionAt(x, z);
     if (i >= 0 && regions[i].deep && regions[i].oceanSource) return {SeaY, Sea};
     return {};
@@ -1754,7 +1928,14 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
                                                 bool surveyLakes,
                                                 bool* resolved) const {
     if (resolved) *resolved = true;
-    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    } else if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    }
+    if (isSphere() && groundY < SEA_LEVEL_Y) return {SeaY, Sea};
     const auto channel = riverAt(x, z);
     const int i = regionAt(x, z);
     if (i < 0) return {};
@@ -1823,7 +2004,13 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
 }
 
 WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
-    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    } else if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    }
     const auto channel = riverAt(x, z);
     if (groundY < 0 && channel) return sampleRiverColumn(x, z).second;
     const auto standing = standingWaterAt(x, z, groundY);
@@ -1844,10 +2031,22 @@ bool GeneratedHydrology::needsLocalGround(int x, int z) const {
 }
 
 bool GeneratedHydrology::wetAtPoint(int x, int z) const {
-    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    } else if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    }
     const int region = regionAt(x, z);
     if (region < 0) return false;
-    x = int(WorldWrap::mod(x, periodX()));
+    if (!isSphere())
+        x = int(WorldWrap::mod(x, periodX()));
+    else {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    }
     if (riverAt(x, z)) return sampleRiverColumn(x, z).second.wet();
     const auto& water = regions[region];
     if (water.deep && water.oceanSource) return true;
@@ -1859,7 +2058,14 @@ bool GeneratedHydrology::wetAtPoint(int x, int z) const {
 
 WaterSurface GeneratedHydrology::standingWaterAt(int x, int z, int groundY,
                                                  OceanQuery query) const {
-    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+        if (groundY < SEA_LEVEL_Y) return {SeaY, Sea};
+    } else if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    }
     const int i = regionAt(x, z);
     if (i < 0) return {};
     const auto& r = regions[i];
@@ -2139,7 +2345,13 @@ StorageCurve GeneratedHydrology::storageCurve(uint32_t body) const {
 
 bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
                                      int level) const {
-    if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
+    if (isSphere()) {
+        const auto canonical = canonicalTile({x, z});
+        x = canonical.x;
+        z = canonical.y;
+    } else if (wrapZ) {
+        z = int(WorldWrap::mod(z, height * Side));
+    }
     const int i = regionAt(x, z);
     if (body == Sea) {
         if (i < 0 || level <= 0) return false;

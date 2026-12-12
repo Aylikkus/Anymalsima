@@ -134,12 +134,18 @@ octahedral projection and keeps both size sliders on one square side. The
 selected shape is written to `WorldGenSettings` for the next generation; the
 currently displayed world is unaffected until Generate runs.
 
-A sphere world map has no `GeneratedHydrology` and no carved channels/lake
-bodies; `readWorldMap` skips that build and coarse framed rivers are not
-carved into chunks. The runtime `Reservoirs` ledger is still created for a
-sphere and owns topology-aware local cells, rain, meltwater and phase state.
-Placed items, loose drops and falling payloads use the oriented topology
-images described above.
+A sphere world map now carries the same `GeneratedHydrology` graph as a torus.
+`readWorldMap` builds it for generator 59 and later, and chunk terrain samples
+carved channels, lake bodies and dry depressions through it. Oriented coarse
+`RIVR` paths stay in a signed unwrapped chart while `GeneratedHydrology`
+derives reaches and lake footprints; its published spans, springs, outlets,
+lake inlets, ceilings and river indexes are canonical atlas tiles, so a reach
+crossing an octant seam appears on both sides. The GPU-heavy delta/landform
+families stay Torus-only. The runtime `Reservoirs` ledger is created for a
+sphere and now has the full generated reach/basin budget alongside its
+topology-aware local cells, rain, meltwater and phase state. Placed items,
+loose drops and falling payloads use the oriented topology images described
+above.
 
 Sphere runtime fields use the same seam kernel. `world_weather::at` samples
 cloud, precipitation, temperature offset and wind from the shared unit
@@ -174,7 +180,7 @@ origin on a sphere: period-shifting it with `WorldWrap::relativeWindow`
 selects the `Rotate180` copy of every column, so a map left over from before a
 camera rebase would darken distant LOD until it rebuilt. `foliage_light::sky`
 uses the same nearest-image rule. Camera-centred sky-occlusion structure/snow
-image placement and the full sphere river/basin budget remain follow-up work.
+image placement remains follow-up work.
 
 
 Falling wood (`world/physics/falling_payload.*`) runs in the caller's chart.
@@ -554,7 +560,10 @@ Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/sa
   frame.
 - `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. `RIVR`
   v2 appends one per-point image-frame byte for oriented sphere river paths;
-  v1 payloads still load and have no frames. Preview meshes are not stored.
+  v1 payloads still load and have no frames. Sphere maps from generator 59
+  (`WorldMeta::SphereHydrologyVersion`) rebuild `GeneratedHydrology` on load
+  and publish canonical reach/lake spans; older sphere saves keep their
+  uncarved coarse rivers. Preview meshes are not stored.
 - `items.dat`: `items_codec` sections `ITEM` v1, `PLAC` v2 and `DROP` v1. `ITEM` stores the next item/inventory/action ID counters, unique item records (definition key, count, optional durability/quality/charges, owner, physical holder, location and action claim), inventory records with ordered stack IDs and weight capacity, one cargo slot per holder and anatomy equipment slots. `PLAC` stores the next placed ID and revision counter, canonical snapped/free placed records (including half-tile offsets for centered placement), construction site progress, support references, and composite group links; every composite part is its own record. `DROP` stores next drop/operation IDs and revision, free loose-drop poses, Falling/Settled state, motion and the support operation/source. Missing files are empty; malformed data throws. It never stores ECS/Jolt/bgfx/Luau handles. `save_catalog::readItems`/`writeItems` own the file; the overloads with placed records and loose drops write `ITEM`, `PLAC` and `DROP` atomically.
 - `actions.dat`: `actions_codec` section `ACTN` v1, the shared action service's next ID/revision and persistent action records (actor, stable action/tool/target/station/recipe keys, total and completed work, work rate, next deadline, tool tier, skill, resolved input claims and outputs). Missing files are empty; malformed data throws. Item reservations referenced by these records remain in `items.dat`; a restored active action with missing reservations becomes interrupted. No ECS/Jolt/bgfx/Luau handles.
 - `regions/r.<x>.<z>.dat`: `region_file` sections `CHNK` (one `chunk_codec` blob per chunk, local index `slabY*64 + cz*8 + cx`; v7 stores sparse pieces and generated-piece removals, v6 stores sparse tile shapes and displaced substrate shapes, v5 records reservoir eligibility, v4 stores the shallow root shape and substrate and edit metadata, v1 through v6 still decode), `TOPS` (column ceilings) and `FLOR` (one `flora_codec` blob of plants per saved chunk, same index; a saved chunk without one regrows its generated plants; v3 blobs also carry the chunk's `TreeStamp`, and a chunk without one gets its trees once).

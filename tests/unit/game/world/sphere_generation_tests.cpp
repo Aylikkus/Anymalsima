@@ -12,6 +12,8 @@
 #include "world/generation/height_profile.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_symbols.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_map_codec.hpp"
 #include "world/sky/day_night.hpp"
@@ -55,7 +57,8 @@ TEST(sphere_generation_produces_a_map) {
     EQUAL(world.regions.size(), size_t(1024), "region count");
     CHECK(world.isSphere());
     CHECK(world.topology().valid());
-    CHECK(world.hydrology == nullptr);
+    CHECK(world.hydrology != nullptr);
+    CHECK(!world.hydrology->riverReaches().empty());
     EQUAL(world.previewWater.size(), size_t(1024), "preview water");
 
     int water = 0;
@@ -293,6 +296,81 @@ TEST(sphere_daylight_helper_matches_sun_dot) {
     CHECK(lowSun > 0.f && lowSun < 1.f);
 }
 
+TEST(sphere_hydrology_carves_reaches_and_publishes_preview_paths) {
+    const World world = generateSphere(4242, 32);
+    CHECK(world.hydrology != nullptr);
+    const auto segments = world.hydrology->previewRiverSegments();
+    CHECK(!segments.empty());
+    const int side = world.width * WorldWrap::RegionSize;
+    bool foundChannel = false;
+    bool foundWater = false;
+    for (const auto& segment : segments) {
+        // Published preview geometry must stay inside the canonical atlas.
+        CHECK(segment.fromX >= 0 && segment.fromX < side);
+        CHECK(segment.fromZ >= 0 && segment.fromZ < side);
+        CHECK(segment.toX >= 0 && segment.toX < side);
+        CHECK(segment.toZ >= 0 && segment.toZ < side);
+        CHECK(segment.radius0 > 0 && segment.radius1 > 0);
+        const int x = (segment.fromX + segment.toX) / 2;
+        const int z = (segment.fromZ + segment.toZ) / 2;
+        const auto channel = world.hydrology->riverAt(x, z);
+        if (!channel) continue;
+        foundChannel = true;
+        const auto [groundY, water] = world.hydrology->sampleColumn(x, z);
+        CHECK(groundY >= 0 && groundY < WORLD_HEIGHT_Y);
+        if (water.wet() && water.surfaceY > groundY) foundWater = true;
+    }
+    CHECK(foundChannel);
+    CHECK(foundWater);
+}
+
+TEST(sphere_chunk_terrain_carves_generated_rivers) {
+    const World world = generateSphere(4242, 32);
+    CHECK(world.hydrology != nullptr);
+    test::Assets assets;
+    bool carved = false;
+    for (const auto& segment : world.hydrology->previewRiverSegments()) {
+        const int x = (segment.fromX + segment.toX) / 2;
+        const int z = (segment.fromZ + segment.toZ) / 2;
+        const Vec2u region{unsigned(x / WorldWrap::RegionSize),
+                           unsigned(z / WorldWrap::RegionSize)};
+        const auto halo = TerrainNeighborhood::capture(world, region, assets);
+        TerrainSampler sampler(halo);
+        const int ground = sampler.tileSurface(x, z);
+        const WaterSurface water = sampler.water(x, z, ground);
+        if (!water.wet() || water.surfaceY <= ground) continue;
+        if (water.reach || water.body > GeneratedHydrology::Sea) {
+            carved = true;
+            break;
+        }
+    }
+    CHECK(carved);
+}
+
+TEST(sphere_preview_river_symbols_stay_in_the_canonical_atlas) {
+    const World world = generateSphere(4242, 32);
+    CHECK(world.hydrology != nullptr);
+    preview_symbols::StitchStats stats;
+    const preview_symbols::RiverSegmentSource source =
+        [hydro = world.hydrology.get()](
+            const preview_symbols::RiverSegmentSink& sink) {
+            hydro->forEachPreviewRiverSegment([&](const auto& span) {
+                sink({span.fromX, span.fromZ, span.toX, span.toZ, span.radius0,
+                      span.radius1, span.reach});
+            });
+        };
+    const auto paths = preview_symbols::stitchRiverPathsFrom(
+        source, previewMapWrap(true, world.wrap()), &stats,
+        [] { return false; });
+    CHECK(!paths.empty());
+    const int side = world.width * WorldWrap::RegionSize;
+    for (const auto& path : paths)
+        for (const auto& point : path.points) {
+            CHECK(point.x >= 0 && point.x <= side);
+            CHECK(point.z >= 0 && point.z <= side);
+        }
+}
+
 TEST(sphere_river_frames_round_trip_through_the_map_codec) {
     World world = generateSphere(4242, 32);
     CHECK(!world.rivers.empty());
@@ -330,7 +408,7 @@ TEST(sphere_river_frames_round_trip_through_the_map_codec) {
     CHECK(legacyDecoded.rivers[0].frames.empty());
 }
 
-TEST(sphere_saved_map_round_trips_without_torus_hydrology) {
+TEST(sphere_saved_map_round_trips_with_sphere_hydrology) {
     World world = generateSphere(4242, 32);
     const auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "sphere_map";
     std::filesystem::remove_all(root);
@@ -338,9 +416,16 @@ TEST(sphere_saved_map_round_trips_without_torus_hydrology) {
     CHECK(slot.meta.shape == WorldShape::SphereOctahedral);
     EQUAL(slot.meta.generatorVersion, WorldMeta::GeneratorVersion,
           "generator version");
+    // Exercise the sphere river-profile cache as well as the map rebuild.
+    save_catalog::writeRiverProfiles(slot, *world.hydrology);
     const auto loaded = save_catalog::readWorldMap(slot);
     CHECK(loaded->isSphere());
-    CHECK(loaded->hydrology == nullptr);
+    CHECK(loaded->hydrology != nullptr);
+    // The rebuilt graph is deterministic and keeps the carved reaches.
+    EQUAL(loaded->hydrology->riverReaches().size(),
+          world.hydrology->riverReaches().size(), "reach count");
+    EQUAL(loaded->hydrology->previewRiverSegments().size(),
+          world.hydrology->previewRiverSegments().size(), "span count");
     EQUAL(loaded->rivers.size(), world.rivers.size(), "river count");
     for (size_t i = 0; i < loaded->rivers.size(); ++i)
         CHECK(loaded->rivers[i].frames == world.rivers[i].frames);

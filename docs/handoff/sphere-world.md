@@ -1096,9 +1096,9 @@ Done:
   world carries oriented paths. Torus and legacy payloads stay on v1 and encode
   byte-identically. The reader accepts v1 and v2. `river_profiles.dat`
   fingerprints now include world shape and projection.
-- `save_catalog::readWorldMap` installs shape before any query and skips the
-  Torus `GeneratedHydrology` build for a sphere. Coarse sphere rivers are not
-  carved into chunks yet.
+- `save_catalog::readWorldMap` installs shape before any query and, at this
+  step, skipped the Torus `GeneratedHydrology` build for a sphere. Generator 59
+  later builds it for sphere maps; see "Sphere hydrology" below.
 - Added `tests/unit/game/world/sphere_generation_tests.cpp` covering map
   generation, Ice Grave absence, determinism, spherical-latitude climate and
   seasonal amplitude, seam-consistent terrain sampling at all four edges and
@@ -1122,8 +1122,8 @@ Validation on 2026-12-10:
 
 Deliberately deferred and explicit limitations:
 
-- Sphere has no `GeneratedHydrology` and no river carving; coarse paths and
-  region flow are generated for steps 5 and 9.
+- At this step sphere had no `GeneratedHydrology` and no river carving. That
+  was completed by generator 59 (see "Sphere hydrology" below).
 - Complex Torus landmarks (cliffs, ravines, volcanoes, plateaus, craters, salt
   flats, badlands, floodplains, deltas and their wetland clusters) are not
   selected on a sphere yet. Their Torus selection and geometry are unchanged.
@@ -1345,10 +1345,11 @@ Deliberately deferred and explicit limitations:
   manager still stores one canonical handle per chunk; signed image residency
   belongs to drawing/collision, so this step verifies oriented lookup, meshing
   inputs and canonical light data rather than a visible sphere world.
-- Hydrologically generated sphere rivers are not carved (step 3 deferral), and
-  the runtime weather/hydrology state remains step 9. Chunk-job water columns
-  are canonicalized, but snow/ice `SnowCover` slabs stay keyed by canonical
-  chunk and are rotated only when presented through an image; full multi-image
+- Hydrologically generated sphere rivers were not carved at this step; that
+  deferral is resolved by generator 59 (see "Sphere hydrology" below) and the
+  runtime weather/hydrology state remains step 9. Chunk-job water columns are
+  canonicalized, but snow/ice `SnowCover` slabs stay keyed by canonical chunk
+  and are rotated only when presented through an image; full multi-image
   snow/ice selection and deposition are step 9.
 - Tree/flora anchors, structure overrides and placed items remain canonical or
   Torus-shaped until step 8. Their image coverage is not yet part of mesh or
@@ -1655,8 +1656,9 @@ Done:
   measured. Vertical flow is unchanged. `ChunkManager` installs the live
   topology, and `waterAccess`, `fluidProfileAt`, `waterSourceAt`,
   `waterSinkAt` and `waterOpeningAt` canonicalize through it (including a
-  turned target profile). A sphere world now owns a local/rain/melt ledger even
-  though it has no `GeneratedHydrology`.
+  turned target profile). At this step a sphere world owned a local/rain/melt
+  ledger even though it had no `GeneratedHydrology`; generator 59 adds the
+  generated reach/basin graph too.
 - Snow and ice terrain adapters distinguish settlement canonicalization from
   weather-query canonicalization. Torus settlement keeps its historical
   X-wrap/closed-Z contract; a sphere overrides both to
@@ -1701,12 +1703,13 @@ Validation on 2026-12-10:
 
 Deliberately deferred and explicit limitations:
 
-- **Sphere rivers and generated bodies.** Sphere generation still emits framed
-  coarse river polylines but has no `GeneratedHydrology`, no carved channels,
-  no lake/basin bodies and no reach/spring budget. The runtime ledger therefore
-  covers local cells, rain, meltwater, phase state and pooled local water, not
-  the full Torus reservoir graph on a sphere. The framed rivers are preserved
-  and available for a later carving/budget pass.
+- **Sphere rivers and generated bodies (resolved in generator 59).** At this
+  step sphere generation still emitted framed coarse river polylines but had no
+  `GeneratedHydrology`, carved channels, lake/basin bodies or reach/spring
+  budget. The runtime ledger therefore covered local cells, rain, meltwater,
+  phase state and pooled local water, not the full Torus reservoir graph on a
+  sphere. The framed rivers were preserved for the later carving pass; see
+  "Sphere hydrology" below.
 - **Partial-cell snow and ice faces at a seam.** Snow settlement canonicalizes
   the target cell but `sillBetween` still uses the caller's X/Z face pair; a
   fully solid cell is unaffected, while an asymmetric partial cell crossing a
@@ -1772,9 +1775,9 @@ Measured CPU baselines (Release, no GPU or display):
 - **World generation**, seed `20241128`, 128x128 regions (16384x16384 tiles),
   synthetic test assets, `preview_baseline`:
   Torus 2.82 s and 81,508 KiB peak resident; Sphere 0.0083 s and 8,100 KiB.
-  The sphere path has no `GeneratedHydrology` build or Torus landmark/hydrology
-  pass, so this compares the two production generation paths rather than equal
-  feature work.
+  This was measured before generator 59: the old sphere path had no
+  `GeneratedHydrology` build or Torus landmark/hydrology pass, so it compared
+  the two generation paths without equal feature work.
 - **Chunk columns, generation and mesh**, `shape_benchmark`, 64 chunks over
   region 16,16 of the 32x32-region scene, one thread:
   Torus natural 51.7 ms columns, 1.6 ms chunk generation, 28.8 ms meshing
@@ -2066,3 +2069,48 @@ The fold blend flattens the true field a little within one region of an outer
 edge; that is bounded and only affects the preview. Device confirmation of the
 globe and a long cross-edge regional scroll remains a manual check on a GPU
 build.
+
+### Sphere hydrology: lakes, rivers, depressions and preview (2026-12-12)
+
+Generator 59 (`WorldMeta::SphereHydrologyVersion`) completes hydrology for
+octahedral sphere worlds. The existing oriented `RIVR` polylines are still the
+coarse drainage graph; `GeneratedHydrology` now builds on top of them instead
+of being skipped.
+
+- `GeneratedHydrology` carries the world `SurfaceTopology` and `SurfaceField`.
+  Sphere region neighbours, shore rings and the 5x5 terrain halo use signed
+  `stepRegion`/`canonicalRegion` images, and terrain probes use the continuous
+  sphere field. Torus code paths keep their previous periodic behaviour.
+- `buildOcean` treats every region whose surface is below the global sea as the
+  one ocean body. There is no map edge to seed a flood from, and a sphere
+  column below sea level is sea in the terrain sampler as well.
+- The regional priority flood and basin refinement run on canonical region
+  rings and canonical tile steps. A depression above sea level becomes a lake
+  body with a refined footprint, storage curve, outlet and map coverage; sea
+  level depressions are ocean. `refineOcean` fills the exact below-level mask
+  directly for a sphere.
+- River route construction stays in one signed unwrapped chart, where the
+  oriented polyline is contiguous. Beds, reach profiles, lake outlets,
+  confluences and springs are derived there. `finalizeSpansForSphere` then
+  samples each span and publishes canonical span pieces, springs, outlets,
+  lake inlets, reach ceilings and river indexes. A reach crossing an octant
+  seam therefore exists on both sides of the atlas instead of jumping to the
+  opposite edge.
+- `TerrainSampler` applies `GeneratedHydrology::carve` to the sphere field and
+  routes sphere water through the generated reach/lake/sea query. Chunk
+  columns, collision, distant LOD and previews therefore share one carved
+  surface and one water table.
+- `generateSphere` builds hydrology after features, then labels `LAKE`/`OASIS`
+  regions and `previewWater` from the refined lake coverage. The finished
+  sphere atlas builds its river symbols from the canonical spans, so rivers are
+  drawn where chunks carve them.
+- `readWorldMap` builds sphere hydrology for generator 59 and later, honouring
+  the `river_profiles.dat` cache. Older sphere saves keep their uncarved
+  rivers. `RIVR` v2 frames remain the map format; the profile cache stores the
+  canonical spans.
+
+Validation: `ctest` passes 1014/1014 (including `sphere_hydrology_carves_*`,
+`sphere_chunk_terrain_carves_generated_rivers`, sphere map/profile round trips
+and the full preview/hydrology/wrap suites). `cmake --build build --target app
+--parallel 8` succeeds. Device confirmation of sphere river meshes and the
+globe preview remains a manual GPU check.
