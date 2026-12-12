@@ -174,7 +174,7 @@
                            "temperature_range_c": [5, 22],
                            "humidity_range": [0.55, 1.0] } ],
             "max_slope": 0.6,
-            "density_per_100m2": 0.0005,
+            "density_per_100m2": 0.0000005,
             "spacing_m": [1500, 2500],
             "persistent_sites": true,
             "priority": 100
