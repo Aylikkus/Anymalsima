@@ -146,29 +146,35 @@ is the seam kernel for the staged landmark parity plan in
 nearest owner images and chart deltas, local owner-image coverage, signed and
 canonical region enumeration, topology-aware region steps, canonical cell
 ownership and sphere-safe field/unit sampling. Generator 60 runs the shared
-relief selector for plateau/crater after the baseline biome and river passes,
-then selects volcano sites from a stable canonical province roll. Both families
-shape their columns before the hydrology carve. The same shared path includes
-the small-world crater fallback, and the relief and volcano ceiling, water and
-region queries canonicalize signed images through the topology. Volcano
-distance, summit, vent-centre and dry probes resolve the required owner image,
-so a cone crossing an atlas seam shapes both sides. Bounded ravines run after
-those families and before cliffs: canonical six-region cells are clipped at
-the atlas edge, every member region stores the same selector, and the sampler
-resolves the strip's nearest signed image (including a rotated direction) so
-the dent and its curve agree from both sides of a seam. The cliff pass runs
-after the ravines: one canonical 3x3-region cell owns a ridge, the final
-partial cell is clipped, and a cell may be empty. Cliff cells must be dry and
-free of rivers, wetlands, ravines and other surface landmarks; the
-post-hydrology check drops a cell whose generated lake, ocean or channel would
-cut the ridge. A sphere cliff column selects its canonical cell, resolves the
-nearest signed owner centre, rotates the ridge direction and the cell-edge
-fade with that image, and is applied after the hydrology carve as a projected
-roof. `SurfaceSampler` uses the same cell gate for detailed columns,
-structure/sky queries and LOD. A version/family gate keeps badlands, salt
-flats, wetlands, floodplains and deltas Torus-only until their steps land. Old
+clustered-dry-province selection (badlands and salt flats) first, then the
+shared relief selector for plateau/crater, then volcano sites from a stable
+canonical province roll. All of those families shape their columns before the
+hydrology carve. The same shared path includes the small-world crater fallback,
+and the relief, volcano and cluster ceiling, water and region queries
+canonicalize signed images through the topology. Volcano distance, summit,
+vent-centre and dry probes resolve the required owner image, so a cone crossing
+an atlas seam shapes both sides. Bounded ravines run after those families and
+before cliffs: canonical six-region cells are clipped at the atlas edge, every
+member region stores the same selector, and the sampler resolves the strip's
+nearest signed image (including a rotated direction) so the dent and its curve
+agree from both sides of a seam. The cliff pass runs after the ravines: one
+canonical 3x3-region cell owns a ridge, the final partial cell is clipped, and
+a cell may be empty. Cliff cells must be dry and free of rivers, wetlands,
+ravines and other surface landmarks; the post-hydrology check drops a cell
+whose generated lake, ocean or channel would cut the ridge. A sphere cliff
+column selects its canonical cell, resolves the nearest signed owner centre,
+rotates the ridge direction and the cell-edge fade with that image, and is
+applied after the hydrology carve as a projected roof. `SurfaceSampler` uses
+the same cell gate for detailed columns, structure/sky queries and LOD.
+Badlands and salt flats use canonical clipped cells too: the province distance,
+noisy margin and badlands cell-edge fade resolve the nearest signed image, the
+salt-pan level is read from the lowest actual base height and stored on every
+member region, and the post-hydrology guard keeps standing water out of a
+sphere pan. A version/family gate keeps wetlands, floodplains and deltas
+Torus-only until their steps land. Old
 saves keep their stored maps; the small-atlas, relief and cliff fingerprints
-were rebased as their slices landed, and the ravine slice has its own fixture.
+were rebased as their slices landed, and the ravine and dry-cluster slices have
+their own fixtures.
 The runtime
 `Reservoirs` ledger is created for a sphere and now has the full generated
 reach/basin budget alongside its

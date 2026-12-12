@@ -229,6 +229,69 @@ uint64_t mixHash(uint64_t hash, uint64_t value) {
 // Pre-landmark sphere generation baseline. Landmark parity is expected to
 // change new-world output and rebase this fingerprint at that step; old saves
 // keep their recorded region data independently.
+// A synthetic salt pan whose canonical cell touches an atlas edge. The seed
+// search only evaluates the cluster roll, so no full world generation is
+// needed for the seam geometry case.
+bool findEdgeSaltCluster(uint32_t& seedOut,
+                         landforms::LandformCluster& clusterOut,
+                         int regions = 16) {
+    const SurfaceTopology topology =
+        SurfaceTopology::forSphere(regions * WorldWrap::RegionSize);
+    for (uint32_t seed = 1; seed < 2000; ++seed) {
+        const uint32_t featureSeed =
+            uint32_t(WorldGenSettings::fromSeed(seed).feature_seed);
+        for (int cz = 0; cz < regions; cz += landforms::SaltFlatsCellRegions)
+            for (int cx = 0; cx < regions;
+                 cx += landforms::SaltFlatsCellRegions) {
+                const auto cell = landforms::seam::canonicalCellAt(
+                    cx, cz, landforms::SaltFlatsCellRegions,
+                    landforms::SaltFlatsCellRegions, regions, regions);
+                if (!cell.valid()) continue;
+                const bool edge =
+                    cell.startX == 0 || cell.startX + cell.sizeX == regions ||
+                    cell.startZ == 0 || cell.startZ + cell.sizeZ == regions;
+                if (!edge) continue;
+                const auto cluster = landforms::clusterAtSphere(
+                    landforms::ClusterFamily::SaltFlats,
+                    cell.startX + cell.sizeX / 2, cell.startZ + cell.sizeZ / 2,
+                    featureSeed, topology);
+                if (!cluster.active || !cluster.fitsSphere(regions, regions))
+                    continue;
+                seedOut = seed;
+                clusterOut = cluster;
+                return true;
+            }
+    }
+    return false;
+}
+
+World syntheticSphereSalt(uint32_t worldSeed, int regions,
+                          const landforms::LandformCluster& cluster) {
+    World world =
+        syntheticSphereRelief(worldSeed, regions, FeatureMask::None, 0, 0);
+    // The shared level is derived from the actual uncarved base height at the
+    // pan centre, like production generation does.
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto data = TerrainNeighborhood::baseCapture(world, center, false);
+    const TerrainSampler base(data, false, true);
+    const int level = std::max(
+        1,
+        int(std::floor(base.baseHeight(cluster.centerX, cluster.centerZ))) - 8);
+    for (int z = cluster.cellStartZ; z < cluster.cellStartZ + cluster.cellSizeZ;
+         ++z)
+        for (int x = cluster.cellStartX;
+             x < cluster.cellStartX + cluster.cellSizeX; ++x) {
+            if (x < 0 || z < 0 || x >= regions || z >= regions) continue;
+            if (!cluster.coversRegionCenter(x, z)) continue;
+            auto& region =
+                world.regions[size_t(z) * size_t(regions) + size_t(x)];
+            region.addFeature(FeatureMask::SALT_FLATS);
+            region.landform_level_m = level;
+        }
+    return world;
+}
+
 uint64_t sphereRegionFingerprint(const World& world) {
     uint64_t hash = 14695981039346656037ull;
     for (const Region& region : world.regions) {
@@ -379,20 +442,23 @@ TEST(sphere_landmark_relief_baseline) {
     // First sphere world that actually selects the broad relief slice. Step 3
     // rebased this fixture for volcano selection, step 4 left it unchanged
     // (this atlas has no cliff cell that passes the water/river veto), and
-    // step 5 rebases it again because the same atlas now selects bounded
-    // ravines before the cliff pass. The previous value was
-    // 16800346884085733480.
+    // step 5 rebased it again because the same atlas now selects bounded
+    // ravines before the cliff pass. Step 6 runs the clustered dry provinces
+    // first, so the same seed now also suppresses a relief site inside a
+    // badlands cell; the previous value was 2330839022307863298.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 2330839022307863298ull,
+    EQUAL(sphereRegionFingerprint(world), 13676433218884929253ull,
           "recorded sphere landmark region fingerprint");
 }
 
 TEST(sphere_landmark_cliff_baseline) {
     // Small atlas with one canonical cliff cell after relief, volcanoes and
-    // the dry/river vetoes. Step 5 rebases this fingerprint because the ravine
-    // pass now runs before cliffs; the previous value was 4878284874929918188.
+    // the dry/river vetoes. Step 5 rebased this fingerprint because the ravine
+    // pass now runs before cliffs; step 6 rebases it again because the
+    // clustered dry provinces run before the relief selection. The previous
+    // value was 7033634635781964195.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 7033634635781964195ull,
+    EQUAL(sphereRegionFingerprint(world), 7402039065012631267ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1412,9 +1478,11 @@ TEST(sphere_landmark_old_versions_have_no_cliffs) {
 TEST(sphere_landmark_ravine_baseline) {
     // Bounded ravines join the sphere feature pass before cliffs. Recorded
     // after the step-5 slice; the earlier relief/cliff fixtures were rebased
-    // because the same seeds now select strips.
+    // because the same seeds now select strips. Step 6 rebases it again
+    // because badlands and salt provinces are selected before relief; the
+    // previous value was 14644340753605240538.
     const World world = generateSphere(90, 64);
-    EQUAL(sphereRegionFingerprint(world), 14644340753605240538ull,
+    EQUAL(sphereRegionFingerprint(world), 3176980642274586466ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -2034,4 +2102,299 @@ TEST(sphere_polar_snow_uses_direction_latitude) {
     CHECK(north > equator);
     CHECK(south > equator);
     CHECK(equator < .5);
+}
+
+TEST(sphere_landmark_badlands_selection_is_canonical) {
+    const World world = generateSphere(36, 64);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    const int w = world.width, h = world.height;
+    int flagged = 0;
+    for (int z = 0; z < h; ++z)
+        for (int x = 0; x < w; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (!region.hasFeature(FeatureMask::BADLANDS)) continue;
+            ++flagged;
+            const auto cluster = landforms::clusterAtSphere(
+                landforms::ClusterFamily::Badlands, x, z, seed, topology);
+            CHECK(cluster.active);
+            CHECK(cluster.fitsSphere(w, h));
+            CHECK(cluster.containsCellRegion(x, z));
+            CHECK(cluster.coversRegionCenter(x, z));
+            CHECK(region.river.flow == RiverFlowDirection::NO);
+            CHECK(region.land != LandType::DEEP_WATER);
+            CHECK(region.land != LandType::WATER);
+            CHECK(region.land != LandType::SHORE);
+            CHECK(!region.hasFeature(FeatureMask::VOLCANO));
+            CHECK(!region.hasFeature(FeatureMask::RAVINE));
+            CHECK(!region.hasFeature(FeatureMask::CLIFF));
+        }
+    CHECK(flagged > 0);
+
+    const PreviewStage stage =
+        preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    EQUAL(stage.cells.size(), world.regions.size(), "preview cell count");
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        EQUAL(
+            uint32_t(stage.cells[i].features) & uint32_t(FeatureMask::BADLANDS),
+            uint32_t(world.regions[i].features) &
+                uint32_t(FeatureMask::BADLANDS),
+            "preview badlands flag");
+}
+
+TEST(sphere_landmark_badlands_surface_is_seam_consistent) {
+    const World world = generateSphere(36, 64);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    int rx = -1, rz = -1;
+    landforms::LandformCluster cluster;
+    for (const Region& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::BADLANDS)) continue;
+        rx = int(region.coord.x);
+        rz = int(region.coord.y);
+        cluster = landforms::clusterAtSphere(landforms::ClusterFamily::Badlands,
+                                             rx, rz, seed, topology);
+        break;
+    }
+    CHECK(rx >= 0 && cluster.active);
+    if (rx < 0) return;
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto halo = TerrainNeighborhood::baseCapture(world, center, true);
+    const TerrainSampler sampler(halo);
+    const double sampleX = cluster.centerX;
+    const double sampleZ = cluster.centerZ;
+    const double base = halo.field.surfaceYAt(sampleX, sampleZ);
+    const double shaped = sampler.surface(sampleX, sampleZ);
+    CHECK(shaped > base + 1.0);
+
+    const double n = double(world.width) * WorldWrap::RegionSize;
+    const auto images =
+        topology.pointImages(sampleX, sampleZ, -n, -n, 2 * n, 2 * n);
+    CHECK(images.size() >= 2);
+    for (const auto& image : images)
+        CHECK(nearly(sampler.surface(image.x, image.z), shaped, 1e-9));
+}
+
+TEST(sphere_landmark_salt_selection_and_shared_level) {
+    const World world = generateSphere(2, 128);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    const int w = world.width, h = world.height;
+    std::vector<int> levels(world.regions.size(),
+                            std::numeric_limits<int>::min());
+    int flagged = 0;
+    int interiorX = -1, interiorZ = -1;
+    int interiorLevel = 0;
+    for (int z = 0; z < h; ++z)
+        for (int x = 0; x < w; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+            ++flagged;
+            const auto cluster = landforms::clusterAtSphere(
+                landforms::ClusterFamily::SaltFlats, x, z, seed, topology);
+            CHECK(cluster.active);
+            CHECK(cluster.fitsSphere(w, h));
+            CHECK(cluster.containsCellRegion(x, z));
+            CHECK(cluster.coversRegionCenter(x, z));
+            CHECK(region.river.flow == RiverFlowDirection::NO);
+            CHECK(region.land != LandType::DEEP_WATER);
+            CHECK(region.land != LandType::WATER);
+            CHECK(region.land != LandType::SHORE);
+            CHECK(region.landform_level_m > 0);
+            CHECK(region.land_height_m >= region.landform_level_m);
+            const size_t key = size_t(cluster.cellStartZ) * size_t(w) +
+                               size_t(cluster.cellStartX);
+            if (levels[key] == std::numeric_limits<int>::min())
+                levels[key] = region.landform_level_m;
+            else
+                EQUAL(region.landform_level_m, levels[key],
+                      "shared salt pan level");
+            if (region.land_height_m == region.landform_level_m) {
+                interiorX = x;
+                interiorZ = z;
+                interiorLevel = region.landform_level_m;
+            }
+        }
+    CHECK(flagged > 0);
+    CHECK(interiorX >= 0);
+    if (interiorX < 0) return;
+    const int tx = int((interiorX + .5) * WorldWrap::RegionSize);
+    const int tz = int((interiorZ + .5) * WorldWrap::RegionSize);
+    CHECK(world.hydrology);
+    CHECK(!world.hydrology->waterAt(tx, tz, interiorLevel).wet());
+
+    const auto cluster =
+        landforms::clusterAtSphere(landforms::ClusterFamily::SaltFlats,
+                                   interiorX, interiorZ, seed, topology);
+    const int crustX = int(std::floor(cluster.centerX));
+    const int crustZ = int(std::floor(cluster.centerZ));
+    CHECK(landforms::saltFlatAt(world, crustX, crustZ));
+    CHECK(!landforms::saltFlatAt(world, cluster.centerX + cluster.radiusX * 2.0,
+                                 cluster.centerZ));
+}
+
+TEST(sphere_landmark_salt_pan_surface_is_seam_consistent) {
+    uint32_t seed = 0;
+    landforms::LandformCluster cluster;
+    CHECK(findEdgeSaltCluster(seed, cluster, 16));
+    if (!cluster.active) return;
+    constexpr int Regions = 16;
+    const World world = syntheticSphereSalt(seed, Regions, cluster);
+    int level = 0;
+    for (const Region& region : world.regions)
+        if (region.hasFeature(FeatureMask::SALT_FLATS)) {
+            level = region.landform_level_m;
+            break;
+        }
+    CHECK(level > 0);
+    const auto topology = world.topology();
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto halo = TerrainNeighborhood::baseCapture(world, center, true);
+    const TerrainSampler sampler(halo);
+    const double sampleX = cluster.centerX;
+    const double sampleZ = cluster.centerZ;
+    const double base = halo.field.surfaceYAt(sampleX, sampleZ);
+    const double shaped = sampler.surface(sampleX, sampleZ);
+    CHECK(base > shaped + 4.0);
+    CHECK(nearly(shaped, level, 1.5));
+
+    const double n = double(world.width) * WorldWrap::RegionSize;
+    const auto images =
+        topology.pointImages(sampleX, sampleZ, -n, -n, 2 * n, 2 * n);
+    CHECK(images.size() >= 2);
+    for (const auto& image : images)
+        CHECK(nearly(sampler.surface(image.x, image.z), shaped, 1e-9));
+}
+
+TEST(sphere_landmark_cluster_lod_matches_detailed_columns) {
+    test::Assets assets;
+    const World world = generateSphere(2, 128);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    int rx = -1, rz = -1;
+    landforms::LandformCluster cluster;
+    for (const Region& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        rx = int(region.coord.x);
+        rz = int(region.coord.y);
+        cluster = landforms::clusterAtSphere(
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+        break;
+    }
+    CHECK(rx >= 0 && cluster.active);
+    if (rx < 0) return;
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto halo = TerrainNeighborhood::capture(world, center, assets);
+    const TerrainSampler detailed(halo);
+    SurfaceSampler lod(world, assets);
+    const int sampleX = int(std::floor(cluster.centerX));
+    const int sampleZ = int(std::floor(cluster.centerZ));
+    EQUAL(detailed.tileSurface(sampleX, sampleZ), lod.height(sampleX, sampleZ),
+          "detailed and LOD salt pan disagree");
+}
+
+TEST(sphere_landmark_cluster_map_round_trip) {
+    const World world = generateSphere(2, 128);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    int rx = -1, rz = -1;
+    landforms::LandformCluster cluster;
+    for (const Region& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        rx = int(region.coord.x);
+        rz = int(region.coord.y);
+        cluster = landforms::clusterAtSphere(
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+        break;
+    }
+    CHECK(rx >= 0 && cluster.active);
+    if (rx < 0) return;
+    const auto bytes = world_map_codec::encode(world);
+    World decoded = world_map_codec::decode(bytes);
+    decoded.setShape(world.shape);
+    decoded.generatorVersion = world.generatorVersion;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(uint32_t(decoded.regions[i].features) &
+                  uint32_t(FeatureMask::SALT_FLATS | FeatureMask::BADLANDS),
+              uint32_t(world.regions[i].features) &
+                  uint32_t(FeatureMask::SALT_FLATS | FeatureMask::BADLANDS),
+              "cluster flag round-trip");
+        EQUAL(decoded.regions[i].landform_level_m,
+              world.regions[i].landform_level_m, "salt level round-trip");
+    }
+    World before = world;
+    before.hydrology.reset();
+    World after = decoded;
+    after.hydrology.reset();
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto beforeHalo =
+        TerrainNeighborhood::baseCapture(before, center, true);
+    const auto afterHalo =
+        TerrainNeighborhood::baseCapture(after, center, true);
+    const TerrainSampler beforeSampler(beforeHalo);
+    const TerrainSampler afterSampler(afterHalo);
+    CHECK(nearly(beforeSampler.surface(cluster.centerX, cluster.centerZ),
+                 afterSampler.surface(cluster.centerX, cluster.centerZ), 1e-9));
+}
+
+TEST(sphere_landmark_old_versions_have_no_clusters) {
+    uint32_t seed = 0;
+    landforms::LandformCluster cluster;
+    CHECK(findEdgeSaltCluster(seed, cluster, 16));
+    if (!cluster.active) return;
+    constexpr int Regions = 16;
+    World world = syntheticSphereSalt(seed, Regions, cluster);
+    World control = world;
+    for (auto& region : control.regions) {
+        region.removeFeature(FeatureMask::SALT_FLATS | FeatureMask::BADLANDS);
+        region.landform_level_m = std::numeric_limits<int>::min();
+    }
+    world.generatorVersion = WorldMeta::SphereLandmarksVersion - 1;
+    control.generatorVersion = WorldMeta::SphereLandmarksVersion - 1;
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto halo = TerrainNeighborhood::baseCapture(world, center, true);
+    const auto controlHalo =
+        TerrainNeighborhood::baseCapture(control, center, true);
+    const TerrainSampler sampler(halo);
+    const TerrainSampler reference(controlHalo);
+    const int n = Regions * WorldWrap::RegionSize;
+    for (int z = 0; z < n; z += 16)
+        for (int x = 0; x < n; x += 16)
+            CHECK(nearly(sampler.surface(x, z), reference.surface(x, z), 1e-9));
+}
+
+TEST(sphere_landmark_salt_excludes_ordinary_plants) {
+    const World world = generateSphere(2, 128);
+    const auto topology = world.topology();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    int rx = -1, rz = -1;
+    landforms::LandformCluster cluster;
+    for (const Region& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        rx = int(region.coord.x);
+        rz = int(region.coord.y);
+        cluster = landforms::clusterAtSphere(
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+        break;
+    }
+    CHECK(rx >= 0 && cluster.active);
+    if (rx < 0) return;
+    const Vec2u center{unsigned(cluster.referenceRegionX),
+                       unsigned(cluster.referenceRegionZ)};
+    const auto halo = TerrainNeighborhood::baseCapture(world, center, true);
+    const TerrainSampler sampler(halo);
+    const int x = int(std::floor(cluster.centerX));
+    const int z = int(std::floor(cluster.centerZ));
+    const auto sample = sampler.landmarkAt(x, z);
+    CHECK(sample.present);
+    CHECK(int(sample.kind) == int(landforms::LandmarkKind::SaltFlats));
+    CHECK(sample.salt);
+    CHECK(landforms::saltFlatAt(world, x, z));
 }

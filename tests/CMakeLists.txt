@@ -1124,6 +1124,14 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_ravine_map_round_trip
              sphere_landmark_ravine_clipped_edge_cell
              sphere_landmark_old_versions_have_no_ravines
+             sphere_landmark_badlands_selection_is_canonical
+             sphere_landmark_badlands_surface_is_seam_consistent
+             sphere_landmark_salt_selection_and_shared_level
+             sphere_landmark_salt_pan_surface_is_seam_consistent
+             sphere_landmark_cluster_lod_matches_detailed_columns
+             sphere_landmark_cluster_map_round_trip
+             sphere_landmark_old_versions_have_no_clusters
+             sphere_landmark_salt_excludes_ordinary_plants
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera

@@ -25,8 +25,6 @@ constexpr double RegionSize = WorldWrap::RegionSize;
 // contained in the cell, so any region can recover its cluster from its own
 // canonical coordinate. Salt flats are five-region pans; badlands may reach
 // the full twenty-region square, with the summit near the middle.
-constexpr int BadlandsCellRegions = 20;
-constexpr int SaltFlatsCellRegions = 5;
 constexpr double BadlandsChance = .20;
 constexpr double BadlandsMinHalfRegions = 3.0;
 constexpr double BadlandsMaxHalfRegions = 10.0;
@@ -85,12 +83,15 @@ bool wetlandKind(LandmarkKind kind) {
 // Per-shape family gate. A sphere baseline pass already writes PERMAFROST and
 // hydrology can later add OASIS/LAKE to dunes; those are not Torus-wide
 // landmark owners and must not shape a sphere until their own parity step
-// enables both the terrain and the water path. Step 1 ships the broad relief
-// slice only.
+// enables both the terrain and the water path. Broad relief, volcanoes,
+// cliffs, ravines, badlands and salt flats are enabled; wetlands, floodplains
+// and deltas follow their own steps.
 bool sphereLandmarkFamilyEnabled(LandmarkKind kind) {
     switch (kind) {
         case LandmarkKind::Plateau:
         case LandmarkKind::Crater:
+        case LandmarkKind::Badlands:
+        case LandmarkKind::SaltFlats:
             return true;
         default:
             return false;
@@ -286,9 +287,11 @@ double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion) {
 }
 
 bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
-                     int height, int generatorVersion, LandmarkOwner& out) {
+                     int height, int generatorVersion, LandmarkOwner& out,
+                     const SurfaceTopology* topology = nullptr) {
     LandmarkKind kind;
     if (!landmarkKind(region, generatorVersion, kind)) return false;
+    const bool sphere = topology && topology->isSphere();
     const bool depressionSalt =
         generatorVersion >= WorldMeta::DepressionTerrainVersion &&
         region.land == LandType::DEPRESSION &&
@@ -306,17 +309,26 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         return false;
 
     const int64_t rx = region.coord.x, rz = region.coord.y;
+    const auto clusterFor = [&](ClusterFamily family) {
+        return sphere ? clusterAtSphere(family, rx, rz, featureSeed, *topology)
+                      : clusterAt(family, rx, rz, featureSeed);
+    };
+    const auto fitsCluster = [&](const LandformCluster& cluster) {
+        if (!cluster.active) return false;
+        if (height < 0) return true;
+        return sphere ? cluster.fitsSphere(width, height)
+                      : cluster.fitsWorld(width, height);
+    };
     // A clustered dry province owns its whole footprint. Older generator-40
     // worlds may still carry a competing oasis, marsh or plateau flag inside
     // it; the province must win or the cluster develops a region-sized hole.
     if (!depressionSalt &&
         generatorVersion >= WorldMeta::ClusteredLandformVersion) {
-        const bool checkWorld = height >= 0;
         const auto clustered = [&](ClusterFamily family, FeatureMask flag) {
             if (!region.hasFeature(flag)) return false;
-            const auto candidate = clusterAt(family, rx, rz, featureSeed);
+            const auto candidate = clusterFor(family);
             return candidate.active && candidate.coversRegionCenter(rx, rz) &&
-                   (!checkWorld || candidate.fitsWorld(width, height));
+                   fitsCluster(candidate);
         };
         if (clustered(ClusterFamily::Badlands, FeatureMask::BADLANDS))
             kind = LandmarkKind::Badlands;
@@ -355,10 +367,9 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         const auto family = kind == LandmarkKind::Badlands
                                 ? ClusterFamily::Badlands
                                 : ClusterFamily::SaltFlats;
-        auto cluster = clusterAt(family, rx, rz, featureSeed);
-        const bool checkWorld = height >= 0;
+        auto cluster = clusterFor(family);
         if (cluster.active && cluster.coversRegionCenter(rx, rz) &&
-            (!checkWorld || cluster.fitsWorld(width, height))) {
+            fitsCluster(cluster)) {
             out.clusterShape = cluster;
             out.centerX = cluster.centerX;
             out.centerZ = cluster.centerZ;
@@ -369,10 +380,14 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
                 // queries.
                 out.rimY = out.baseY + int(std::ceil(cluster.maxLift)) + 12;
             } else {
-                // The shared pan level is resolved in LandmarkField::build,
-                // where the captured halo can sample it consistently. Keep
-                // the region-local fallback conservative for culling.
-                out.floorY = out.baseY;
+                // Every sphere member region stores the shared pan level in
+                // `landform_level_m`, so a halo whose reference region is
+                // farther than its captured five-region window still reads
+                // the same flat datum. Torus keeps its reference lookup in
+                // LandmarkField::build.
+                out.floorY = sphere && region.landform_level_m > 0
+                                 ? region.landform_level_m
+                                 : out.baseY;
                 out.rimY = out.baseY + 40;
             }
         }
@@ -551,6 +566,8 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
     cluster.cellStartX = int(cellX * cellRegions);
     cluster.cellStartZ = int(cellZ * cellRegions);
     cluster.cellSize = cellRegions;
+    cluster.cellSizeX = cellRegions;
+    cluster.cellSizeZ = cellRegions;
     cluster.referenceRegionX = cellX * cellRegions + cellRegions / 2;
     cluster.referenceRegionZ = cellZ * cellRegions + cellRegions / 2;
     cluster.centerX =
@@ -569,23 +586,108 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
     return cluster;
 }
 
+LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
+                                int64_t regionZ, uint32_t featureSeed,
+                                const SurfaceTopology& topology) {
+    LandformCluster cluster;
+    cluster.family = family;
+    cluster.topology = topology;
+    if (!topology.isSphere() || topology.regionsX() <= 0 ||
+        topology.regionsZ() <= 0)
+        return cluster;
+    const int width = topology.regionsX();
+    const int height = topology.regionsZ();
+    if (regionX < 0 || regionZ < 0 || regionX >= width || regionZ >= height)
+        return cluster;
+    const bool salt = family == ClusterFamily::SaltFlats;
+    const int cellRegions = salt ? SaltFlatsCellRegions : BadlandsCellRegions;
+    const uint32_t saltHash = salt ? 0x53414c54u : 0x4241444cu;  // SALT / BADL
+    const uint32_t seed = featureSeed ^ saltHash;
+    // The canonical clipped cell owns the region; the final partial cell at
+    // the atlas edge keeps its own anchor instead of wrapping.
+    const seam::RegionCell cell = seam::canonicalCellAt(
+        regionX, regionZ, cellRegions, cellRegions, width, height);
+    if (!cell.valid()) return cluster;
+    const int64_t cellX = cell.startX / cellRegions;
+    const int64_t cellZ = cell.startZ / cellRegions;
+    cluster.seed = seed;
+    const double chance = salt ? SaltFlatsChance : BadlandsChance;
+    if (unit(cellX, cellZ, seed ^ 0x7153u) >= chance) return cluster;
+
+    double halfX = 0;
+    double halfZ = 0;
+    if (salt) {
+        // A clipped pan fills the actual cell side to side rather than
+        // drawing a five-region disc beyond the atlas.
+        halfX = halfZ = std::min(cell.sizeX, cell.sizeZ) * .5;
+    } else {
+        halfX = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+                          unit(cellX, cellZ, seed ^ 0x1a31u));
+        halfZ = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+                          unit(cellX, cellZ, seed ^ 0x2b47u));
+        halfX = std::min(halfX, cell.sizeX * .5);
+        halfZ = std::min(halfZ, cell.sizeZ * .5);
+    }
+    const double slackX = std::max(0.0, cell.sizeX * .5 - halfX) * RegionSize;
+    const double slackZ = std::max(0.0, cell.sizeZ * .5 - halfZ) * RegionSize;
+    const double centreRegionX = (cell.startX + cell.sizeX * .5) * RegionSize;
+    const double centreRegionZ = (cell.startZ + cell.sizeZ * .5) * RegionSize;
+
+    cluster.active = true;
+    cluster.cellStartX = cell.startX;
+    cluster.cellStartZ = cell.startZ;
+    cluster.cellSize = std::min(cell.sizeX, cell.sizeZ);
+    cluster.cellSizeX = cell.sizeX;
+    cluster.cellSizeZ = cell.sizeZ;
+    cluster.referenceRegionX = cell.startX + cell.sizeX / 2;
+    cluster.referenceRegionZ = cell.startZ + cell.sizeZ / 2;
+    // Keep the centre canonical so every query can resolve the nearest
+    // required image through the joint parity rule. A footprint that reaches
+    // a signed seam is still one owner.
+    const auto centre = topology.canonicalPoint(
+        centreRegionX + (unit(cellX, cellZ, seed ^ 0x3c59u) * 2 - 1) * slackX,
+        centreRegionZ + (unit(cellX, cellZ, seed ^ 0x4d6bu) * 2 - 1) * slackZ);
+    cluster.centerX = centre.x;
+    cluster.centerZ = centre.z;
+    cluster.radiusX = halfX * RegionSize;
+    cluster.radiusZ = halfZ * RegionSize;
+    cluster.exponent = 2.0;
+    cluster.edgeFade = salt ? .05 : .22;
+    cluster.maxLift =
+        salt ? 0.0 : std::lerp(20.0, 30.0, unit(cellX, cellZ, seed ^ 0x5e7du));
+    return cluster;
+}
+
 double LandformCluster::distanceAt(double x, double z, int periodX,
                                    int periodZ) const {
     if (!active || radiusX <= 0 || radiusZ <= 0)
         return std::numeric_limits<double>::infinity();
-    const double dx = WorldWrap::deltaf(x, centerX, periodX) / radiusX;
-    const double dz = WorldWrap::deltaf(z, centerZ, periodZ) / radiusZ;
+    double dx = 0;
+    double dz = 0;
+    if (topology.isSphere()) {
+        // One required owner image in the caller's signed chart. A seam
+        // crossing does not split the pan or the dome into two profiles.
+        const auto image =
+            seam::nearestOwnerImage(topology, centerX, centerZ, x, z);
+        dx = image.dx / radiusX;
+        dz = image.dz / radiusZ;
+    } else {
+        dx = WorldWrap::deltaf(x, centerX, periodX) / radiusX;
+        dz = WorldWrap::deltaf(z, centerZ, periodZ) / radiusZ;
+    }
     const double q = std::pow(
         std::pow(std::abs(dx), exponent) + std::pow(std::abs(dz), exponent),
         1.0 / exponent);
     // One low-frequency warp breaks the superellipse into a ragged, lobe-like
     // edge; salt flats keep a near-round outline. The same field drives shape
-    // and markers.
+    // and markers. A sphere samples the shared continuous field so both
+    // atlas images of an edge point see the same outline.
     const double warpScale = family == ClusterFamily::SaltFlats ? .06 : .14;
-    const double warp =
-        (SoilGenerator::field(x, z, 120, seed ^ 0x6f91u, periodX, periodZ) -
-         .5) *
-        warpScale;
+    const double warpValue =
+        topology.isSphere()
+            ? seam::fieldAt(topology, x, z, 120, seed ^ 0x6f91u)
+            : SoilGenerator::field(x, z, 120, seed ^ 0x6f91u, periodX, periodZ);
+    const double warp = (warpValue - .5) * warpScale;
     return q + warp;
 }
 
@@ -595,12 +697,23 @@ double LandformCluster::weightAt(double x, double z, int periodX,
     return smooth((1.0 - q) / std::max(.05, edgeFade));
 }
 
+bool LandformCluster::containsCellRegion(int64_t regionX,
+                                         int64_t regionZ) const {
+    if (!active) return false;
+    if (topology.isSphere()) {
+        return regionX >= cellStartX &&
+               regionX < int64_t(cellStartX) + cellSizeX &&
+               regionZ >= cellStartZ &&
+               regionZ < int64_t(cellStartZ) + cellSizeZ;
+    }
+    return regionX >= cellStartX && regionX < int64_t(cellStartX) + cellSize &&
+           regionZ >= cellStartZ && regionZ < int64_t(cellStartZ) + cellSize;
+}
+
 bool LandformCluster::coversRegionCenter(int64_t regionX,
                                          int64_t regionZ) const {
     if (!active) return false;
-    if (regionX < cellStartX || regionX >= cellStartX + cellSize ||
-        regionZ < cellStartZ || regionZ >= cellStartZ + cellSize)
-        return false;
+    if (!containsCellRegion(regionX, regionZ)) return false;
     const double x = (regionX + .5) * RegionSize;
     const double z = (regionZ + .5) * RegionSize;
     // A region square can reach this cluster even when its centre sits just
@@ -621,6 +734,44 @@ bool LandformCluster::fitsWorld(int widthRegions, int heightRegions) const {
         if (centerZ - radiusZ < 0 || centerZ + radiusZ >= depth) return false;
     }
     return true;
+}
+
+bool LandformCluster::fitsSphere(int widthRegions, int heightRegions) const {
+    if (!active) return false;
+    if (widthRegions > 0 && radiusX > widthRegions * RegionSize * .5)
+        return false;
+    if (heightRegions > 0 && radiusZ > heightRegions * RegionSize * .5)
+        return false;
+    return true;
+}
+
+double LandformCluster::cellEdgeDistance(double x, double z) const {
+    if (!active) return 0;
+    if (!topology.isSphere()) {
+        const double minX = double(cellStartX) * RegionSize;
+        const double maxX = double(cellStartX + cellSize) * RegionSize;
+        const double minZ = double(cellStartZ) * RegionSize;
+        const double maxZ = double(cellStartZ + cellSize) * RegionSize;
+        return std::min({x - minX, maxX - x, z - minZ, maxZ - z});
+    }
+    // Canonicalize the sample once, then measure the shorter arc to either
+    // side of the clipped cell. The 180-degree image reflection leaves the
+    // distance to the cell edge unchanged, so a seam-crossing fade is
+    // continuous from both sides.
+    auto arcEdge = [](double value, double start, double length,
+                      double period) {
+        value = std::fmod(value - start, period);
+        if (value < 0) value += period;
+        return std::min(value, length - value);
+    };
+    const auto point = topology.canonicalPoint(x, z);
+    const double periodX = double(topology.tilesX());
+    const double periodZ = double(topology.tilesZ());
+    const double edgeX = arcEdge(point.x, double(cellStartX) * RegionSize,
+                                 double(cellSizeX) * RegionSize, periodX);
+    const double edgeZ = arcEdge(point.z, double(cellStartZ) * RegionSize,
+                                 double(cellSizeZ) * RegionSize, periodZ);
+    return std::max(0.0, std::min(edgeX, edgeZ));
 }
 
 bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed) {
@@ -1607,7 +1758,8 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
                 data.at(int(data.center.x) + dx, int(data.center.y) + dz);
             LandmarkOwner owner;
             if (!landmarkOwnerAt(captured.region, data.feature_seed, data.width,
-                                 data.height, data.generatorVersion, owner))
+                                 data.height, data.generatorVersion, owner,
+                                 &data.topology))
                 continue;
             if (data.topology.isSphere() &&
                 (data.generatorVersion < WorldMeta::SphereLandmarksVersion ||
@@ -1673,6 +1825,11 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
         // own perimeter would fall outside the captured halo, so leave it
         // provisional.
         const auto relevant = [&](const LandmarkOwner& owner) {
+            // A sphere cluster carries its shared pan/bench datum on every
+            // member region instead of refining through a reference region
+            // that may lie outside the captured halo.
+            if (data.topology.isSphere() && owner.clusterShape.active)
+                return false;
             const int64_t dx =
                 data.width > 0
                     ? WorldWrap::delta(owner.region.x, int64_t(data.center.x),
@@ -1715,7 +1872,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
             // region is deterministic for the cluster and lies within the
             // captured halo for members used by this chunk. Use its macro
             // height so the datum needs no wider sampler neighbourhood.
-            if (anyClusteredSalt)
+            if (anyClusteredSalt && !data.topology.isSphere())
                 for (auto& owner : owners_) {
                     if (!owner.clusterShape.active ||
                         owner.kind != LandmarkKind::SaltFlats)
@@ -1838,7 +1995,7 @@ void LandmarkField::buildWater(const World& world) {
         LandmarkOwner owner;
         if (!landmarkOwnerAt(region, world.genSettings.feature_seed,
                              world.width, world.height, world.generatorVersion,
-                             owner) ||
+                             owner, &topology_) ||
             !owner.pocketCount)
             continue;
         if (world.isSphere() &&
@@ -2227,16 +2384,30 @@ double LandmarkField::shoreFadeAt(double x, double z) const {
     const int periodRegionsX = periodX_ > 0 ? int(periodX_ / RegionSize) : 0;
     const int periodRegionsZ = periodZ_ > 0 ? int(periodZ_ / RegionSize) : 0;
     const auto valueAt = [&](int64_t rx, int64_t rz) {
-        int64_t dx = periodRegionsX > 0
-                         ? WorldWrap::delta(rx, gridCenterX_, periodRegionsX)
-                         : rx - gridCenterX_;
-        int64_t dz = periodRegionsZ > 0
-                         ? WorldWrap::delta(rz, gridCenterZ_, periodRegionsZ)
-                         : rz - gridCenterZ_;
-        if (width_ > 0 && periodRegionsX == 0)
-            dx = std::clamp<int64_t>(dx, -2, 2);
-        if (height_ > 0 && periodRegionsZ == 0)
-            dz = std::clamp<int64_t>(dz, -2, 2);
+        int64_t dx = 0;
+        int64_t dz = 0;
+        if (topology_.isSphere()) {
+            // Resolve the sample's canonical region and then the signed image
+            // nearest the captured halo centre. A far preimage returned by
+            // pointImages must read the same local water-distance cell as the
+            // identity image; raw signed offsets would fall outside the halo.
+            const auto canonical = topology_.canonicalRegion(rx, rz);
+            const auto image = topology_.nearestRegionImage(
+                canonical, gridCenterX_, gridCenterZ_);
+            dx = image.unwrappedX - gridCenterX_;
+            dz = image.unwrappedZ - gridCenterZ_;
+        } else {
+            dx = periodRegionsX > 0
+                     ? WorldWrap::delta(rx, gridCenterX_, periodRegionsX)
+                     : rx - gridCenterX_;
+            dz = periodRegionsZ > 0
+                     ? WorldWrap::delta(rz, gridCenterZ_, periodRegionsZ)
+                     : rz - gridCenterZ_;
+            if (width_ > 0 && periodRegionsX == 0)
+                dx = std::clamp<int64_t>(dx, -2, 2);
+            if (height_ > 0 && periodRegionsZ == 0)
+                dz = std::clamp<int64_t>(dz, -2, 2);
+        }
         if (dx < -2 || dx > 2 || dz < -2 || dz > 2) return 8;
         return waterDistance_[(dz + 2) * 5 + dx + 2];
     };
@@ -2259,14 +2430,7 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
         // return to the local ground before that border.
         if (owner.kind == LandmarkKind::Badlands) {
             const auto& cluster = owner.clusterShape;
-            const double minX = double(cluster.cellStartX) * RegionSize;
-            const double maxX =
-                double(cluster.cellStartX + cluster.cellSize) * RegionSize;
-            const double minZ = double(cluster.cellStartZ) * RegionSize;
-            const double maxZ =
-                double(cluster.cellStartZ + cluster.cellSize) * RegionSize;
-            const double edge =
-                std::min({x - minX, maxX - x, z - minZ, maxZ - z});
+            const double edge = cluster.cellEdgeDistance(x, z);
             const double fade = std::max(
                 24.0, std::min(cluster.radiusX, cluster.radiusZ) * .22);
             weight *= smooth(edge / fade);
@@ -3078,7 +3242,8 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 }
                 LandmarkOwner landmark;
                 if (!landmarkOwnerAt(*region, seed, world.width, world.height,
-                                     world.generatorVersion, landmark) ||
+                                     world.generatorVersion, landmark,
+                                     &topology) ||
                     !sphereLandmarkFamilyEnabled(landmark.kind))
                     continue;
                 const double reach = landmark.radius + 2.0;
@@ -3252,6 +3417,42 @@ bool saltFlatAt(const World& world, double x, double z) {
     if (world.generatorVersion < WorldMeta::LandformWetlandVersion ||
         world.width <= 0 || world.height <= 0 || world.regions.empty())
         return false;
+    if (world.isSphere()) {
+        if (world.generatorVersion < WorldMeta::SphereLandmarksVersion)
+            return false;
+        const SurfaceTopology topology = world.topology();
+        const TileImage tile = topology.canonicalTile(int64_t(std::floor(x)),
+                                                      int64_t(std::floor(z)));
+        const int64_t cx = tile.canonical.x, cz = tile.canonical.z;
+        const auto center =
+            topology.canonicalRegion(cx / RegionSize, cz / RegionSize);
+        const auto visit = [&](int rx, int rz) {
+            const auto* region = canonicalRegionAt(world, rx, rz);
+            if (!region) return false;
+            LandmarkOwner owner;
+            if (!landmarkOwnerAt(*region, world.genSettings.feature_seed,
+                                 world.width, world.height,
+                                 world.generatorVersion, owner, &topology) ||
+                owner.kind != LandmarkKind::SaltFlats)
+                return false;
+            if (owner.clusterShape.active)
+                return owner.clusterShape.weightAt(double(cx), double(cz), 0,
+                                                   0) > .5;
+            const double distance = seam::ownerDistance(
+                topology, owner.centerX, owner.centerZ, double(cx), double(cz));
+            const double warp = (seam::fieldAt(topology, double(cx), double(cz),
+                                               23, owner.seed ^ 0x6e71u) -
+                                 .5) *
+                                owner.radius * .55;
+            const double fade = std::max(6.0, owner.radius * .22);
+            return smooth((owner.radius - (distance + warp)) / fade) > .5;
+        };
+        if (visit(center.canonicalX, center.canonicalZ)) return true;
+        for (const auto& image : seam::regionNeighbours(
+                 topology, center.canonicalX, center.canonicalZ))
+            if (visit(image.canonicalX, image.canonicalZ)) return true;
+        return false;
+    }
     const WorldWrap wrap = world.wrap();
     const int64_t w =
         wrap.enabled() ? wrap.tiles : int64_t(world.width) * RegionSize;

@@ -107,8 +107,18 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                                   ? elevationLandType(region.height)
                                   : region.land;
             const bool dryLand = !waterLand(land);
-            const bool desert = dryLand && region.temperature_c >= 18.f &&
-                                region.humidity < .3f;
+            // A sphere salt province is a dry pan, not a lake bed. Refuse
+            // standing water there just like an arid desert region, while a
+            // Torus keeps its established salt/depression replay.
+            const bool sphereSaltPan =
+                world.isSphere() &&
+                world.generatorVersion >= WorldMeta::SphereLandmarksVersion &&
+                region.hasFeature(FeatureMask::SALT_FLATS) &&
+                region.land != LandType::DEPRESSION &&
+                region.landform_level_m > 0;
+            const bool desert =
+                sphereSaltPan || (dryLand && region.temperature_c >= 18.f &&
+                                  region.humidity < .3f);
             result->ground.push_back(
                 {region.features,
                  int16_t(
@@ -126,12 +136,13 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                  // admitted region can hold a landmark lake; the flood fill
                  // treats a refused region as a spill boundary, so water never
                  // enters it and the lake surface stays below its bank.
-                 !desert ||
-                     result->generatorVersion <
-                         WorldMeta::SparseDesertWaterVersion ||
-                     SoilGenerator::unit(region.coord.x, region.coord.y,
-                                         result->featureSeed ^ DesertLakeSalt) <
-                         DesertLakeChance});
+                 !sphereSaltPan && (!desert ||
+                                    result->generatorVersion <
+                                        WorldMeta::SparseDesertWaterVersion ||
+                                    SoilGenerator::unit(
+                                        region.coord.x, region.coord.y,
+                                        result->featureSeed ^ DesertLakeSalt) <
+                                        DesertLakeChance)});
         }
     }
     {

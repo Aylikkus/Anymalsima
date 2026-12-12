@@ -12,6 +12,7 @@
 #include "core/profiling.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/generation/landmark_topology.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -92,6 +93,214 @@ void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
             for (int x = cell.startX; x < cell.endX && !wet; ++x)
                 wet = wetAt(x, z);
         if (wet) region.removeFeature(FeatureMask::CLIFF);
+    }
+}
+
+// Badlands and salt flats partition the canonical atlas into clipped cells.
+// Selecting a cell once and stamping its cover keeps both aliases of a
+// seam-crossing owner on the same canonical record.
+//
+// Sphere humidity is the baseline climate field blended with a strong
+// proximity-to-water term. Inverting that blend recovers the climate dryness
+// the Torus landmark rules mean by `humidity < .50`, instead of rejecting
+// every warm equatorial cell because its coastal moisture term is high.
+double sphereClimateHumidity(const Region& region) {
+    constexpr double WaterWeight = .55;
+    const double water = region.water_distance == 0
+                             ? 1.0
+                             : std::exp(-double(region.water_distance) / 48.0);
+    return std::clamp((region.humidity - water * WaterWeight) / WaterWeight,
+                      0.0, 1.0);
+}
+
+void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
+                               const std::function<bool()>& shouldCancel) {
+    const int w = world.width, h = world.height;
+    if (w <= 0 || h <= 0 || world.regions.size() != size_t(w) * size_t(h))
+        return;
+    const SurfaceTopology topology = world.topology();
+    if (!topology.isSphere()) return;
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    const bool salt = family == landforms::ClusterFamily::SaltFlats;
+    const int cellRegions =
+        salt ? landforms::SaltFlatsCellRegions : landforms::BadlandsCellRegions;
+    for (int cz = 0; cz < h; cz += cellRegions) {
+        if (shouldCancel()) return;
+        for (int cx = 0; cx < w; cx += cellRegions) {
+            const landforms::seam::RegionCell cell =
+                landforms::seam::canonicalCellAt(cx, cz, cellRegions,
+                                                 cellRegions, w, h);
+            if (!cell.valid()) continue;
+            const int64_t repX = cell.startX + cell.sizeX / 2;
+            const int64_t repZ = cell.startZ + cell.sizeZ / 2;
+            const auto cluster =
+                landforms::clusterAtSphere(family, repX, repZ, seed, topology);
+            if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
+            const Region& centre =
+                world.regions[size_t(repZ) * size_t(w) + size_t(repX)];
+            if (!landforms::siteEligible(centre)) continue;
+            if (centre.land != LandType::PLAINS &&
+                centre.land != LandType::HILLS)
+                continue;
+            if (salt) {
+                if (centre.temperature_c <= 10 ||
+                    sphereClimateHumidity(centre) >= .50f)
+                    continue;
+                // A salt pan never opens on top of a badlands province. Both
+                // footprints are compared through the seam kernel so a pair
+                // meeting across an atlas edge still resolves once.
+                const auto badlands = landforms::clusterAtSphere(
+                    landforms::ClusterFamily::Badlands, repX, repZ, seed,
+                    topology);
+                if (badlands.active && badlands.fitsSphere(w, h)) {
+                    const double gap = landforms::seam::ownerDistance(
+                        topology, cluster.centerX, cluster.centerZ,
+                        badlands.centerX, badlands.centerZ);
+                    const double reach =
+                        std::max(cluster.radiusX, cluster.radiusZ) +
+                        std::max(badlands.radiusX, badlands.radiusZ);
+                    if (gap < reach) continue;
+                }
+                // The pan is one solid disc. A river or water region whose
+                // square the disc reaches would leave a wall or a wet hole;
+                // the cell corners outside the footprint do not matter.
+                bool blocked = false;
+                for (int z = cell.startZ;
+                     z < cell.startZ + cell.sizeZ && !blocked; ++z)
+                    for (int x = cell.startX;
+                         x < cell.startX + cell.sizeX && !blocked; ++x) {
+                        if (!cluster.coversRegionCenter(x, z)) continue;
+                        const Region& member =
+                            world.regions[size_t(z) * size_t(w) + size_t(x)];
+                        blocked = member.river.flow != RiverFlowDirection::NO ||
+                                  member.land == LandType::DEEP_WATER ||
+                                  member.land == LandType::WATER ||
+                                  member.land == LandType::SHORE;
+                    }
+                if (blocked) continue;
+            } else if (sphereClimateHumidity(centre) >= .50f) {
+                continue;
+            }
+            for (int z = cell.startZ; z < cell.startZ + cell.sizeZ; ++z)
+                for (int x = cell.startX; x < cell.startX + cell.sizeX; ++x) {
+                    Region& member =
+                        world.regions[size_t(z) * size_t(w) + size_t(x)];
+                    const bool clusterLand =
+                        member.land != LandType::DEEP_WATER &&
+                        member.land != LandType::WATER &&
+                        member.land != LandType::SHORE;
+                    const bool clusterClimate = !member.hasFeature(
+                        FeatureMask::ICE_GRAVE | FeatureMask::ICE_SHEET |
+                        FeatureMask::GLACIER);
+                    const bool riverRegion =
+                        member.river.flow != RiverFlowDirection::NO;
+                    if (!clusterLand || !clusterClimate || riverRegion)
+                        continue;
+                    // Match the Torus membership rule: only a region whose
+                    // centre the footprint reaches takes the province flag.
+                    if (!cluster.coversRegionCenter(x, z)) continue;
+                    if (salt) {
+                        if (!member.hasFeature(FeatureMask::BADLANDS))
+                            member.addFeature(FeatureMask::SALT_FLATS);
+                    } else {
+                        member.addFeature(FeatureMask::BADLANDS);
+                    }
+                }
+        }
+    }
+}
+
+// One flat salt-pan level per province, read from the lowest actual base
+// height in the cell and stored on every member region. Persisting it in
+// `landform_level_m` lets a chunk halo or a distant LOD patch reconstruct the
+// same datum without reaching the reference region.
+void resolveSphereSaltPanLevels(World& world,
+                                const std::function<bool()>& shouldCancel) {
+    const int w = world.width, h = world.height;
+    if (w <= 0 || h <= 0 || world.regions.size() != size_t(w) * size_t(h))
+        return;
+    const SurfaceTopology topology = world.topology();
+    if (!topology.isSphere()) return;
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    std::vector<uint8_t> done(world.regions.size(), 0);
+    std::vector<int> levels(world.regions.size(),
+                            std::numeric_limits<int>::min());
+    // Resolve every province level before lowering any region height, so a
+    // neighbouring pan's already-lowered interior cannot pull the next pan
+    // below its original base.
+    for (int rz = 0; rz < h; ++rz) {
+        if (shouldCancel()) return;
+        for (int rx = 0; rx < w; ++rx) {
+            const size_t index = size_t(rz) * size_t(w) + size_t(rx);
+            if (done[index]) continue;
+            if (!world.regions[index].hasFeature(FeatureMask::SALT_FLATS))
+                continue;
+            const auto cluster = landforms::clusterAtSphere(
+                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+            if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
+            for (int z = cluster.cellStartZ;
+                 z < cluster.cellStartZ + cluster.cellSizeZ; ++z)
+                for (int x = cluster.cellStartX;
+                     x < cluster.cellStartX + cluster.cellSizeX; ++x) {
+                    if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                    done[size_t(z) * size_t(w) + size_t(x)] = 1;
+                }
+            int lowest = std::numeric_limits<int>::max();
+            // "Actual base height" is the continuous terrain the pan is cut
+            // into, not the region's macro ceiling. Sample the uncarved base
+            // over the whole cell so a high plateau region cannot raise the
+            // pan above its own floor.
+            const auto baseData = TerrainNeighborhood::baseCapture(
+                world,
+                Vec2u{unsigned(cluster.referenceRegionX),
+                      unsigned(cluster.referenceRegionZ)},
+                false);
+            const TerrainSampler base(baseData, false, true);
+            for (int z = cluster.cellStartZ;
+                 z < cluster.cellStartZ + cluster.cellSizeZ; ++z)
+                for (int x = cluster.cellStartX;
+                     x < cluster.cellStartX + cluster.cellSizeX; ++x) {
+                    if (x < 0 || z < 0 || x >= w || z >= h) continue;
+                    for (double dz : {.25, .75})
+                        for (double dx : {.25, .75})
+                            lowest = std::min(
+                                lowest,
+                                int(std::floor(base.baseHeight(
+                                    (x + dx) * WorldWrap::RegionSize,
+                                    (z + dz) * WorldWrap::RegionSize))));
+                }
+            if (lowest == std::numeric_limits<int>::max()) continue;
+            levels[size_t(cluster.cellStartZ) * size_t(w) +
+                   size_t(cluster.cellStartX)] = std::max(1, lowest - 4);
+        }
+    }
+    // Apply the stored datum to every member and lower fully internal region
+    // heights. Boundary regions keep their original height so the outer high
+    // ground still reports the real maximum and the rim can be a cliff.
+    for (int rz = 0; rz < h; ++rz) {
+        if (shouldCancel()) return;
+        for (int rx = 0; rx < w; ++rx) {
+            Region& member = world.regions[size_t(rz) * size_t(w) + size_t(rx)];
+            if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+            const auto cluster = landforms::clusterAtSphere(
+                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+            if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
+            const int level = levels[size_t(cluster.cellStartZ) * size_t(w) +
+                                     size_t(cluster.cellStartX)];
+            if (level == std::numeric_limits<int>::min()) continue;
+            member.landform_level_m = level;
+            const double tx0 = double(rx) * WorldWrap::RegionSize;
+            const double tz0 = double(rz) * WorldWrap::RegionSize;
+            const double tx1 = tx0 + WorldWrap::RegionSize;
+            const double tz1 = tz0 + WorldWrap::RegionSize;
+            const bool inside = cluster.distanceAt(tx0, tz0, 0, 0) <= .98 &&
+                                cluster.distanceAt(tx1, tz0, 0, 0) <= .98 &&
+                                cluster.distanceAt(tx0, tz1, 0, 0) <= .98 &&
+                                cluster.distanceAt(tx1, tz1, 0, 0) <= .98;
+            if (!inside) continue;
+            member.land_height_m = level;
+            member.land_height_sea_m = level - SEA_LEVEL_Y;
+        }
     }
 }
 
@@ -517,12 +726,28 @@ void WorldGenerator::generateSphereLandmarks(
 
     const uint32_t seed = uint32_t(world.genSettings.feature_seed);
 
+    // Clustered dry provinces run before the broad relief families, matching
+    // the Torus feature order. A canonical clipped cell owns one cluster; the
+    // same cell is recovered from either atlas image of a seam-crossing
+    // province. A salt pan is selected first and a badlands province second,
+    // exactly like the Torus pass.
+    selectSphereClusterFamily(world, landforms::ClusterFamily::SaltFlats,
+                              shouldCancel);
+    if (shouldCancel()) return;
+    selectSphereClusterFamily(world, landforms::ClusterFamily::Badlands,
+                              shouldCancel);
+    if (shouldCancel()) return;
+
     // Broad relief sites span a full 3x3 region square. The shared selector
     // reads only the region's own rolls and the seam-safe river square, so a
-    // worker never depends on another row's feature writes.
+    // worker never depends on another row's feature writes. A clustered dry
+    // province owns its square and suppresses a competing bench or bowl.
     parallelRows(0, h, shouldCancel, [&](int z) {
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
+            if (region.hasFeature(FeatureMask::BADLANDS |
+                                  FeatureMask::SALT_FLATS))
+                continue;
             const auto site = landforms::reliefSiteAt(world, x, z);
             if (!site.candidate) continue;
             if (landforms::reliefOverlapsSelected(world, x, z, site.footprint,
@@ -629,4 +854,10 @@ void WorldGenerator::generateSphereLandmarks(
                          size_t(cell.centerX)]
                 .addFeature(FeatureMask::CLIFF);
         }
+
+    // One shared flat datum per salt province, from the lowest base ground in
+    // the cell. The level is persisted on every member and also lowers fully
+    // internal region heights, so hydrology and distant LOD replay the same
+    // pan without re-sampling the reference region.
+    resolveSphereSaltPanLevels(world, shouldCancel);
 }

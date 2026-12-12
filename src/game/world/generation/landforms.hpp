@@ -277,6 +277,8 @@ struct LandmarkPocket {
 // may own a cell. The cluster is contained in its cell, so membership and
 // shaping need only the region coordinate and the feature seed. Salt flats
 // use a five-region cell; badlands may fill up to a twenty-region square.
+inline constexpr int SaltFlatsCellRegions = 5;
+inline constexpr int BadlandsCellRegions = 20;
 inline constexpr double SaltFlatsChance = .05;
 
 enum class ClusterFamily : uint8_t { Badlands, SaltFlats };
@@ -288,8 +290,12 @@ struct LandformCluster {
     int64_t referenceRegionZ = 0;
     int cellStartX = 0;
     int cellStartZ = 0;
+    // Torus keeps the original square cell size. A sphere clips the final
+    // partial cell at the atlas edge, so the owned extents are kept separately.
     int cellSize = 0;
-    double centerX = 0;  // tiles
+    int cellSizeX = 0;
+    int cellSizeZ = 0;
+    double centerX = 0;  // tiles; canonical atlas point on a sphere
     double centerZ = 0;
     double radiusX = 0;  // half extent in tiles
     double radiusZ = 0;
@@ -297,11 +303,17 @@ struct LandformCluster {
     double maxLift = 0;     // badlands summit rise in metres
     double edgeFade = .22;  // fraction of the radius used by the outer fade
     uint32_t seed = 0;
+    // Sphere geometry resolves the nearest required image through the joint
+    // parity rule. A Torus keeps the original independent X/Z periods.
+    SurfaceTopology topology{};
     // Zero at the centre, one at the nominal edge. The noisy warp makes the
     // footprint ragged instead of a drawn ellipse. Period arguments use the
-    // same wrapped distance as the terrain field.
+    // same wrapped distance as the terrain field; a sphere ignores them and
+    // resolves its nearest image through `topology`.
     double distanceAt(double x, double z, int periodX, int periodZ) const;
     double weightAt(double x, double z, int periodX, int periodZ) const;
+    // True when a region belongs to this cluster's cell.
+    bool containsCellRegion(int64_t regionX, int64_t regionZ) const;
     // True when a region centre is close enough to the footprint that the
     // whole region square must be flagged. A small margin keeps every shaped
     // column inside a region whose owner exists.
@@ -310,12 +322,25 @@ struct LandformCluster {
     // inside the canonical region grid. A negative height skips the depth
     // check for callers that only need a region-local ceiling.
     bool fitsWorld(int widthRegions, int heightRegions) const;
+    // Sphere fit rule: the footprint must stay inside half the atlas on each
+    // axis so its nearest required image is unambiguous.
+    bool fitsSphere(int widthRegions, int heightRegions) const;
+    // Distance from a sample to the nearest edge of the owner's cell, in
+    // tiles. A sphere resolves the sample in the canonical atlas and measures
+    // the arc inside the clipped cell, so the badlands cell fade continues
+    // across a signed seam image.
+    double cellEdgeDistance(double x, double z) const;
 };
 
 // The single candidate cluster owning a region's cell, if its activation
-// roll passed. Terrain eligibility is decided by the caller.
+// roll passed. Terrain eligibility is decided by the caller. A sphere uses
+// the canonical clipped cell and the seam kernel, so both atlas images of a
+// region reconstruct the same owner.
 LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
                           int64_t regionZ, uint32_t featureSeed);
+LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
+                                int64_t regionZ, uint32_t featureSeed,
+                                const SurfaceTopology& topology);
 
 namespace wetland_cluster {
 // Wetlands are rare, coherent provinces rather than every wet shoreline. A

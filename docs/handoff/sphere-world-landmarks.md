@@ -663,7 +663,7 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 6 — Badlands and salt flats (not started).**
+**Current step: Step 7 — Wetlands: oasis, swamp and marsh (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
@@ -673,7 +673,7 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 | 3. Volcanoes | Done | 2026-12-12 | Seam-safe province selection, cone shaping, dry summit and preview/LOD coverage. |
 | 4. Cliffs | Done | 2026-12-12 | Canonical 3x3 cell selection, seam-aware ridge/roof, dry-cell and post-hydrology water veto, LOD/preview coverage. |
 | 5. Ravines | Done | 2026-12-12 | Canonical clipped cells, shared eligibility/selection, seam-image shaping, LOD/preview/save coverage. |
-| 6. Badlands and salt flats | Not started | — | — |
+| 6. Badlands and salt flats | Done | 2026-12-12 | Canonical clipped cells, seam-aware cluster geometry, shared salt-pan level and dry-pan hydrology landed. |
 | 7. Wetlands: oasis, swamp and marsh | Not started | — | — |
 | 8. Floodplains | Not started | — | — |
 | 9. Deltas and mangroves (optional) | Not started | — | — |
@@ -1112,19 +1112,97 @@ Limitations / follow-ups:
 
 ### Step 6 progress — Badlands and salt flats
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added `landforms::clusterAtSphere`. A sphere owns badlands and salt flats
+  through the canonical clipped cell (`seam::canonicalCellAt`), so the final
+  partial cell at an atlas edge keeps its own anchor and both atlas images of
+  a region reconstruct the same owner. `LandformCluster` now carries the cell
+  extents, the captured `SurfaceTopology`, `containsCellRegion`, `fitsSphere`
+  and `cellEdgeDistance`. `fitsSphere` rejects a footprint wider than half the
+  atlas. The Torus `clusterAt`/`fitsWorld` path is unchanged.
+- Cluster distance, the noisy superellipse margin and the badlands cell-edge
+  fade now resolve the nearest required owner image through the seam kernel
+  and use `seam::fieldAt` for sphere noise. The edge fade measures the shorter
+  arc inside the clipped cell, which is invariant under a `Rotate180` image.
+  Torus keeps the original periodic `SoilGenerator` field and independent X/Z
+  deltas.
+- The sphere feature pass now selects salt flats and then badlands before the
+  relief pass, matching the Torus order. It reuses `siteEligible`, dry-land,
+  climate, river and ice vetoes, and suppresses relief inside a clustered dry
+  province. Salt also rejects a cell whose covered regions are water, shore or
+  river and compares the badlands footprint through the seam kernel. Each
+  selected cluster stamps only the regions its footprint reaches.
+- Sphere region humidity is the baseline climate field blended with a strong
+  proximity-to-water term, so raw `humidity < .50` would reject every warm
+  equatorial cell. `sphereClimateHumidity` inverts that known blend before
+  applying the same Torus dry-climate threshold. This is sphere-only and only
+  affects new worlds; it does not change Torus selection.
+- `resolveSphereSaltPanLevels` samples the lowest actual uncarved base height
+  over the province cell (not the region macro height), subtracts four metres,
+  and writes the shared level into `landform_level_m` on every member region.
+  The level is persisted by the existing region codec and is available to a
+  halo or a distant LOD patch without reaching the reference region.
+  `LandmarkField::build` reads the owning member's level on a sphere and skips
+  the reference-region refinement that would otherwise replace it.
+- `LandmarkField::shoreFadeAt` now resolves a sphere sample to the signed region
+  image nearest the captured halo centre, so a far preimage of an edge point
+  reads the same water-distance cell. The badlands lift/erosion and the salt
+  dent are applied in the existing pre-hydrology `normalHeightsAt` spine.
+- `saltFlatAt` has a sphere branch over canonical tiles and seam-aware neighbours
+  so ordinary flora and trees are excluded from an exposed crust. Generated
+  hydrology marks a sphere salt province as a dry boundary and refuses standing
+  water there; the Torus salt/depression replay is unchanged.
+- Added focused coverage:
+  `sphere_landmark_badlands_selection_is_canonical`,
+  `sphere_landmark_badlands_surface_is_seam_consistent`,
+  `sphere_landmark_salt_selection_and_shared_level`,
+  `sphere_landmark_salt_pan_surface_is_seam_consistent`,
+  `sphere_landmark_cluster_lod_matches_detailed_columns`,
+  `sphere_landmark_cluster_map_round_trip`,
+  `sphere_landmark_old_versions_have_no_clusters` and
+  `sphere_landmark_salt_excludes_ordinary_plants`. The seam cases sample every
+  topology image of a canonical point and require the same shaped height.
+- Fixtures: the 8-region sphere baseline stays `6148617124888216928`. Step 6
+  rebased `generateSphere(20261212, 64)` to `13676433218884929253` (was
+  `2330839022307863298`), `generateSphere(27, 64)` to
+  `7402039065012631267` (was `7033634635781964195`) and
+  `generateSphere(90, 64)` to `3176980642274586466` (was
+  `14644340753605240538`), because clustered dry provinces now run before
+  relief. New development fixtures select salt on `generateSphere(2, 128)` and
+  badlands on `generateSphere(36, 64)`.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark'` passed
+  47/47 (including the eight new cases).
+- `ctest --test-dir build --output-on-failure -R
+  'landform|sphere|torus_baseline|wrap_|preview_|hydrology'` passed 375/375.
+  The recorded Torus region/chunk hash fixture passed unchanged.
+- Full default `ctest --test-dir build -j 8` passed 1061/1061.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- No device or visual checks were performed. Selection, seam images, LOD,
+  hydrology, map round-trip and preview flags are covered headlessly; a
+  GPU/display inspection of a sphere world with badlands or a salt pan remains
+  unverified.
+- The preview raster is still flag-driven. There is no dedicated badlands or
+  salt-pan symbol or seam-drawn stroke; step 10 owns the final symbol audit.
+- The sphere humidity blend means the same dry-climate threshold needs a
+  sphere-specific inversion. If the sphere humidity generator is recalibrated,
+  `sphereClimateHumidity` must be updated with it.
+- A 64-region test atlas is too coarse for a warm continental dry lowland, so
+  natural salt selection is exercised on a 128-region atlas. The geometry and
+  old-version cases use a synthetic edge-cell pan to stay fast and focused.
+- Cluster overlap between selected salt and badlands candidates is compared
+  through the seam kernel, but the dedicated generated-overlap fixture from the
+  plan was not added; the canonical cell layout keeps members of one family
+  disjoint, and the dry-cluster selection test covers member ownership.
 
 ### Step 7 progress — Wetlands: oasis, swamp and marsh
 
