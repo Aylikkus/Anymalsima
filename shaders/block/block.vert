@@ -30,9 +30,10 @@ void main()
     if (a_texcoord1 < -1.5 && u_light_chunk.w > 0.5)
         v_light.y = phase.y - u_light_chunk.y + 0.5 * a_normal.y;
     v_owner = vec4(0.0, 0.0, 0.0, -1.0);
-    // Explicit faces (including clipped cubes) carry their owning cell.
+    // Explicit solid faces carry their owning cell. Clipped liquid polygons
+    // reuse that geometry path but still sample light at their actual position.
     // Decode Chunk::cell in a 16-cubed slab and add the halo and half texel.
-    if (a_tangent.x >= 2.0 && u_light_chunk.w > 0.5) {
+    if (a_texcoord1 >= -1.5 && a_tangent.x >= 2.0 && u_light_chunk.w > 0.5) {
         float index = a_tangent.x - 2.0; // BlockVertex::ExplicitCellTag
         float z = floor(index / 256.0);
         float y = floor(index / 16.0) - 16.0 * z;

@@ -825,9 +825,10 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
         const size_t base = mesh.water.vertices.size();
         emitPolygon(mesh.water, polygon, normal, false, {}, TileShape{},
                     {nullptr, UINT16_MAX, NeutralTint}, climate);
+        const float layer = (flow.x || flow.y) ? (movingRiver ? -3 : -4) : -2;
         for (size_t i = base; i < mesh.water.vertices.size(); ++i) {
             auto& vertex = mesh.water.vertices[i];
-            vertex.layer = movingRiver ? -3 : -4;
+            vertex.layer = layer;
             vertex.u = flow.x;
             vertex.v = flow.y;
         }

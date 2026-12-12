@@ -117,6 +117,7 @@ TEST(mesh_water_top_clips_to_rotated_ramp) {
             if (a.ny < .999f) continue;
             const auto& b = result.water.vertices[result.water.indices[i + 1]];
             const auto& c = result.water.vertices[result.water.indices[i + 2]];
+            CHECK(a.layer == -2.f && b.layer == -2.f && c.layer == -2.f);
             surface += triangleArea(a, b, c);
             CHECK(std::abs(a.y - (3 + 128.f / 255)) < .0001f);
         }
