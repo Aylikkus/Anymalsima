@@ -5,12 +5,14 @@
 #include <functional>
 #include <limits>
 #include <queue>
+#include <span>
 #include <vector>
 
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_meta.hpp"
@@ -43,6 +45,54 @@ bool isMarine(const Region& region) {
     return region.land_height_m < SEA_LEVEL_Y &&
            (region.land == LandType::DEEP_WATER ||
             region.land == LandType::WATER || region.land == LandType::SHORE);
+}
+
+// A cliff ridge may span its whole 3x3 cell. The Torus pass removes cells
+// that touch generated water after hydrology; this is the same rule on the
+// canonical sphere atlas. The ridge fades before the cell edge, so the cell's
+// own canonical regions are its complete footprint and no per-axis wrap is
+// needed.
+void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
+                           const std::function<bool()>& shouldCancel) {
+    const int w = world.width, h = world.height;
+    const size_t count = size_t(std::max(w, 0)) * size_t(std::max(h, 0));
+    if (w <= 0 || h <= 0 || lakeCoverage.size() != count) return;
+    constexpr int Side = WorldWrap::RegionSize;
+    const auto pocketFeatures = FeatureMask::FLOODPLAIN | FeatureMask::SWAMP |
+                                FeatureMask::MARSH | FeatureMask::OASIS;
+    const auto wetFeatures =
+        pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
+    const bool continental =
+        world.generatorVersion >= WorldMeta::WideRiverVersion &&
+        std::max(w, h) > 512;
+    const auto wetAt = [&](int x, int z) {
+        if (x < 0 || z < 0 || x >= w || z >= h) return false;
+        const size_t i = size_t(z) * size_t(w) + size_t(x);
+        const Region& region = world.regions[i];
+        const int tx = int(region.coord.x) * Side;
+        const int tz = int(region.coord.y) * Side;
+        if (region.land_height_m < SEA_LEVEL_Y ||
+            region.river.flow != RiverFlowDirection::NO ||
+            region.hasFeature(wetFeatures) || lakeCoverage[i] != 0)
+            return true;
+        if (!world.hydrology) return false;
+        if (continental)
+            return world.hydrology->mayHaveStandingWater(int(i)) ||
+                   world.hydrology->regionHasOcean(int(i));
+        return world.hydrology->hasChannel(tx, tz, tx + Side, tz + Side) ||
+               world.hydrology->regionHasOcean(int(i));
+    };
+    for (Region& region : world.regions) {
+        if (shouldCancel()) return;
+        if (!region.hasFeature(FeatureMask::CLIFF)) continue;
+        const auto cell = landforms::cliffCellAt(int(region.coord.x),
+                                                 int(region.coord.y), w, h);
+        bool wet = false;
+        for (int z = cell.startZ; z < cell.endZ && !wet; ++z)
+            for (int x = cell.startX; x < cell.endX && !wet; ++x)
+                wet = wetAt(x, z);
+        if (wet) region.removeFeature(FeatureMask::CLIFF);
+    }
 }
 
 }  // namespace
@@ -408,6 +458,11 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
             return {};
     }
 
+    // Cliffs are a roof-only pass over the carved surface, so removing a cell
+    // that touches generated water does not require rebuilding hydrology.
+    removeWetSphereCliffs(world, lakeCoverage, shouldCancel);
+    if (shouldCancel()) return {};
+
     // 7) Publish the majority water classification the map preview and
     // regional labels read. Sea already covers whole marine regions; a lake
     // changes the label only once it covers a meaningful part of one.
@@ -510,4 +565,61 @@ void WorldGenerator::generateSphereLandmarks(
     // seam-aware river and overlap helpers, so the chosen site is the same
     // physical crater a Torus with the same rolls would take.
     landforms::selectMissingCrater(world, shouldCancel);
+    if (shouldCancel()) return;
+
+    // One cliff landmark per canonical 3x3-region cell, after every other
+    // surface family exactly like the Torus feature pass. The canonical cell
+    // containing a region is the owner; the final partial cell is clipped, so
+    // the union still covers each region once. A ridge in a clipped edge cell
+    // may reach an atlas seam, where the sampler reconstructs its rotated
+    // signed image from the same canonical owner.
+    for (int cz = 0; cz < h; cz += TerrainTuning::CliffCellRegions)
+        for (int cx = 0; cx < w; cx += TerrainTuning::CliffCellRegions) {
+            const auto cell = landforms::cliffCellAt(cx, cz, w, h);
+            if (!cell.valid()) continue;
+            const Region& center =
+                world.regions[size_t(cell.centerZ) * size_t(w) +
+                              size_t(cell.centerX)];
+            if (center.land == LandType::DEEP_WATER ||
+                center.land == LandType::WATER ||
+                center.land == LandType::SHORE ||
+                center.river.flow != RiverFlowDirection::NO ||
+                center.hasFeature(FeatureMask::SWAMP) ||
+                center.hasFeature(FeatureMask::MARSH) ||
+                center.hasFeature(FeatureMask::OASIS) ||
+                center.hasFeature(FeatureMask::FLOODPLAIN) ||
+                center.hasFeature(FeatureMask::LAKE) ||
+                center.hasFeature(FeatureMask::DELTA))
+                continue;
+            bool blocked = false;
+            for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
+                for (int x = cell.startX; x < cell.endX && !blocked; ++x) {
+                    const Region& member =
+                        world.regions[size_t(z) * size_t(w) + size_t(x)];
+                    blocked = member.land == LandType::DEEP_WATER ||
+                              member.land == LandType::WATER ||
+                              member.land == LandType::SHORE ||
+                              member.land_height_m < SEA_LEVEL_Y ||
+                              member.river.flow != RiverFlowDirection::NO ||
+                              member.hasFeature(
+                                  FeatureMask::SWAMP | FeatureMask::MARSH |
+                                  FeatureMask::OASIS | FeatureMask::FLOODPLAIN |
+                                  FeatureMask::LAKE | FeatureMask::DELTA) ||
+                              member.hasFeature(FeatureMask::BADLANDS) ||
+                              member.hasFeature(FeatureMask::SALT_FLATS) ||
+                              member.hasFeature(FeatureMask::PLATEAU) ||
+                              member.hasFeature(FeatureMask::CRATER) ||
+                              member.hasFeature(FeatureMask::VOLCANO) ||
+                              member.hasFeature(FeatureMask::RAVINE) ||
+                              member.hasFeature(FeatureMask::ICE_SHEET) ||
+                              member.hasFeature(FeatureMask::GLACIER);
+                }
+            if (blocked) continue;
+            if (!landforms::cliffSiteSelected(cell.startX, cell.startZ, seed))
+                continue;
+            world
+                .regions[size_t(cell.centerZ) * size_t(w) +
+                         size_t(cell.centerX)]
+                .addFeature(FeatureMask::CLIFF);
+        }
 }

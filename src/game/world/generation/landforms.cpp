@@ -17,6 +17,7 @@ namespace {
 
 constexpr uint32_t VolcanoSalt = 0x564f4c43u;        // "VOLC"
 constexpr uint32_t VolcanoSelectSalt = 0x564c4353u;  // "VLCS"
+constexpr uint32_t CliffSelectSalt = 0x434c4946u;    // "CLIF"
 constexpr double RegionSize = WorldWrap::RegionSize;
 
 // Clustered dry landmarks. A cell owns at most one cluster and the cluster is
@@ -465,6 +466,10 @@ bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
 CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
     CliffCell cell;
     if (width <= 0 || height <= 0) return cell;
+    // Canonical cells are anchored at non-negative multiples of three and the
+    // final cell on each axis is clipped, never wrapped. A torus sampler wraps
+    // its signed coordinate before calling this, so the same rule keeps every
+    // region in one cell on both shapes.
     cell.startX = (regionX / 3) * 3;
     cell.startZ = (regionZ / 3) * 3;
     cell.endX = std::min(cell.startX + 3, width);
@@ -472,6 +477,14 @@ CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
     cell.centerX = (cell.startX + cell.endX - 1) / 2;
     cell.centerZ = (cell.startZ + cell.endZ - 1) / 2;
     return cell;
+}
+
+bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
+                       uint32_t featureSeed) {
+    // Same roll as the Torus feature pass. The canonical anchor is the hash
+    // key, so an atlas image of a clipping edge cell cannot roll differently.
+    return SoilGenerator::unit(int(cellStartX), int(cellStartZ),
+                               featureSeed ^ CliffSelectSalt) < CliffCellChance;
 }
 
 LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,

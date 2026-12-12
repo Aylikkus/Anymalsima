@@ -41,9 +41,8 @@ constexpr double FloodplainCrossSectionLimit = 3.0;
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
 // region border. A cell may be empty; the selected ridge fades before its
 // edges. The old normalized 0.25 height test (roughly 400 m) almost never
-// passed.
-constexpr double CliffCellChance = .010;
-constexpr uint32_t CliffSalt = 0x434c4946u;  // "CLIF"
+// passed. The chance and salt live in landforms so the sphere pass uses the
+// same canonical roll.
 // One ravine strip is chosen per active six-region cell from the layouts that
 // actually start in upland and end lower. This salt picks among valid layouts.
 constexpr uint32_t RavineSelectSalt = 0x52415653u;  // "RAVS"
@@ -1760,10 +1759,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                   region.hasFeature(FeatureMask::GLACIER);
                     }
                 if (blocked) continue;
-                const double roll =
-                    featureRoll(cell.startX, cell.startZ,
-                                uint32_t(settings.feature_seed), CliffSalt);
-                if (roll < CliffCellChance)
+                if (landforms::cliffSiteSelected(
+                        cell.startX, cell.startZ,
+                        uint32_t(settings.feature_seed)))
                     world.regions[idx(cell.centerX, cell.centerZ)].addFeature(
                         FeatureMask::CLIFF);
             }

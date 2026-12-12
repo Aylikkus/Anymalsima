@@ -210,8 +210,12 @@ struct TerrainNeighborhood {
     bool cliffOverhangs() const {
         return generatorVersion >= WorldMeta::CliffVersion;
     }
-    // Generator 45 cliff landmarks replace the per-edge roof.
+    // Generator 45 cliff landmarks replace the per-edge roof. A sphere only
+    // selects them from the landmark version; older sphere saves keep the
+    // legacy per-edge rule and their stored maps.
     bool cliffLandmarks() const {
+        if (isSphere())
+            return generatorVersion >= WorldMeta::SphereLandmarksVersion;
         return generatorVersion >= WorldMeta::CliffLandmarkVersion;
     }
     // Local density-flag strengths at a canonical column.

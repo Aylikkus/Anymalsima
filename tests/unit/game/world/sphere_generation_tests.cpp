@@ -264,11 +264,25 @@ TEST(sphere_landmark_relief_baseline) {
     // First sphere world that actually selects the broad relief slice. Step 3
     // rebases this fixture: volcano selection now shares the same sphere
     // feature pass, so a world whose province carries a cone changes its
-    // feature flags and shaped columns. The previous value was
-    // 13869064808094034141.
+    // feature flags and shaped columns. Step 4 leaves it unchanged: this
+    // atlas has no cliff cell that passes the water/river veto. Cliff
+    // coverage has its own fixture below.
     const World world = generateSphere(20261212, 64);
     EQUAL(sphereRegionFingerprint(world), 16800346884085733480ull,
           "recorded sphere landmark region fingerprint");
+}
+
+TEST(sphere_landmark_cliff_baseline) {
+    // Small atlas with one canonical cliff cell after relief, volcanoes and
+    // the dry/river vetoes. Recorded before the cliff slice had no flag; the
+    // pass adds the cell centre bit and the preview carries it unchanged.
+    const World world = generateSphere(27, 64);
+    EQUAL(sphereRegionFingerprint(world), 4878284874929918188ull,
+          "recorded sphere cliff fingerprint");
+    CHECK(std::any_of(world.regions.begin(), world.regions.end(),
+                      [](const Region& region) {
+                          return region.hasFeature(FeatureMask::CLIFF);
+                      }));
 }
 
 TEST(sphere_landmark_relief_selection_matches_shared_rules) {
@@ -962,6 +976,322 @@ TEST(sphere_landmark_old_versions_have_no_volcano) {
     CHECK(!sampler.volcanoAt(int64_t(x), int64_t(z)).present);
     CHECK(!landforms::dryAt(world, int64_t(x), int64_t(z)));
     CHECK(nearly(sampler.surface(x, z), halo.field.surfaceYAt(x, z), 1e-9));
+}
+
+TEST(sphere_landmark_cliff_selection_is_canonical) {
+    const uint32_t seed = 27;
+    const World world = generateSphere(seed, 64);
+    const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    const auto centerEligible = [](const Region& region) {
+        return region.land != LandType::DEEP_WATER &&
+               region.land != LandType::WATER &&
+               region.land != LandType::SHORE &&
+               region.river.flow == RiverFlowDirection::NO &&
+               !region.hasFeature(FeatureMask::SWAMP) &&
+               !region.hasFeature(FeatureMask::MARSH) &&
+               !region.hasFeature(FeatureMask::OASIS) &&
+               !region.hasFeature(FeatureMask::FLOODPLAIN) &&
+               !region.hasFeature(FeatureMask::LAKE) &&
+               !region.hasFeature(FeatureMask::DELTA);
+    };
+    const auto memberBlocked = [](const Region& region) {
+        return region.land == LandType::DEEP_WATER ||
+               region.land == LandType::WATER ||
+               region.land == LandType::SHORE ||
+               region.land_height_m < SEA_LEVEL_Y ||
+               region.river.flow != RiverFlowDirection::NO ||
+               region.hasFeature(FeatureMask::SWAMP) ||
+               region.hasFeature(FeatureMask::MARSH) ||
+               region.hasFeature(FeatureMask::OASIS) ||
+               region.hasFeature(FeatureMask::FLOODPLAIN) ||
+               region.hasFeature(FeatureMask::LAKE) ||
+               region.hasFeature(FeatureMask::DELTA) ||
+               region.hasFeature(FeatureMask::BADLANDS) ||
+               region.hasFeature(FeatureMask::SALT_FLATS) ||
+               region.hasFeature(FeatureMask::PLATEAU) ||
+               region.hasFeature(FeatureMask::CRATER) ||
+               region.hasFeature(FeatureMask::VOLCANO) ||
+               region.hasFeature(FeatureMask::RAVINE) ||
+               region.hasFeature(FeatureMask::ICE_SHEET) ||
+               region.hasFeature(FeatureMask::GLACIER);
+    };
+    const std::vector<uint16_t> lakeCoverage =
+        world.hydrology ? world.hydrology->refinedLakeCoverage()
+                        : std::vector<uint16_t>{};
+    const auto cellWet = [&](const landforms::CliffCell& cell) {
+        constexpr int Side = WorldWrap::RegionSize;
+        for (int z = cell.startZ; z < cell.endZ; ++z)
+            for (int x = cell.startX; x < cell.endX; ++x) {
+                const size_t i = size_t(z) * world.width + size_t(x);
+                const Region& region = world.regions[i];
+                const int tx = int(region.coord.x) * Side;
+                const int tz = int(region.coord.y) * Side;
+                if (region.land_height_m < SEA_LEVEL_Y ||
+                    region.river.flow != RiverFlowDirection::NO ||
+                    region.hasFeature(FeatureMask::SWAMP | FeatureMask::MARSH |
+                                      FeatureMask::OASIS |
+                                      FeatureMask::FLOODPLAIN |
+                                      FeatureMask::LAKE | FeatureMask::DELTA))
+                    return true;
+                if (i < lakeCoverage.size() && lakeCoverage[i] != 0)
+                    return true;
+                if (world.hydrology &&
+                    (world.hydrology->hasChannel(tx, tz, tx + Side,
+                                                 tz + Side) ||
+                     world.hydrology->regionHasOcean(int(i))))
+                    return true;
+            }
+        return false;
+    };
+    int selected = 0;
+    for (int cz = 0; cz < world.height; cz += TerrainTuning::CliffCellRegions)
+        for (int cx = 0; cx < world.width;
+             cx += TerrainTuning::CliffCellRegions) {
+            const auto cell =
+                landforms::cliffCellAt(cx, cz, world.width, world.height);
+            if (!cell.valid()) continue;
+            const Region& center =
+                world.regions[size_t(cell.centerZ) * world.width +
+                              size_t(cell.centerX)];
+            bool blocked = false;
+            for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
+                for (int x = cell.startX; x < cell.endX && !blocked; ++x)
+                    blocked = memberBlocked(
+                        world.regions[size_t(z) * world.width + size_t(x)]);
+            const bool expected = centerEligible(center) && !blocked &&
+                                  !cellWet(cell) &&
+                                  landforms::cliffSiteSelected(
+                                      cell.startX, cell.startZ, featureSeed);
+            EQUAL(center.hasFeature(FeatureMask::CLIFF), expected,
+                  "sphere cliff cell selection");
+            if (!expected) continue;
+            ++selected;
+            for (int z = cell.startZ; z < cell.endZ; ++z)
+                for (int x = cell.startX; x < cell.endX; ++x) {
+                    const Region& member =
+                        world.regions[size_t(z) * world.width + size_t(x)];
+                    // A ridge may span the whole cell, so no member region
+                    // may already carry a river, sea or wet landmark.
+                    CHECK(member.land_height_m >= SEA_LEVEL_Y);
+                    CHECK(member.river.flow == RiverFlowDirection::NO);
+                    CHECK(!member.hasFeature(
+                        FeatureMask::SWAMP | FeatureMask::MARSH |
+                        FeatureMask::OASIS | FeatureMask::FLOODPLAIN |
+                        FeatureMask::LAKE | FeatureMask::DELTA));
+                    if (x == cell.centerX && z == cell.centerZ) continue;
+                    CHECK(!member.hasFeature(FeatureMask::CLIFF));
+                }
+        }
+    CHECK(selected > 0);
+
+    // The flag is stored only on the canonical cell centre, so every chunk
+    // derives the same owner from its own cell.
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const Region& region =
+                world.regions[size_t(z) * world.width + size_t(x)];
+            if (!region.hasFeature(FeatureMask::CLIFF)) continue;
+            const auto cell =
+                landforms::cliffCellAt(x, z, world.width, world.height);
+            EQUAL(cell.centerX, x, "cliff flag canonical centre x");
+            EQUAL(cell.centerZ, z, "cliff flag canonical centre z");
+        }
+
+    // The preview raster keeps the canonical flags without duplicating them
+    // across a seam.
+    const PreviewStage stage =
+        preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    EQUAL(stage.cells.size(), world.regions.size(), "preview cell count");
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        EQUAL(
+            uint32_t(stage.cells[i].features) & uint32_t(FeatureMask::CLIFF),
+            uint32_t(world.regions[i].features) & uint32_t(FeatureMask::CLIFF),
+            "preview cliff flag");
+}
+
+TEST(sphere_landmark_cliff_surface_is_seam_consistent) {
+    constexpr int Regions = 4;
+    const double n = double(Regions) * WorldWrap::RegionSize;
+    uint32_t foundSeed = 0;
+    int foundX = -1, foundZ = -1;
+    for (uint32_t candidate = 1; candidate < 2000 && foundSeed == 0;
+         ++candidate) {
+        const World world =
+            syntheticSphereRelief(candidate, Regions, FeatureMask::CLIFF, 3, 3);
+        const auto halo = TerrainNeighborhood::baseCapture(world, {3, 3}, true);
+        const TerrainSampler sampler(halo);
+        for (int z = 0; z < int(n) && foundSeed == 0; z += 2)
+            for (int x = int(n) - 1; x >= int(n) - 64 && foundSeed == 0; --x) {
+                const auto cliff = sampler.cliff(x, z);
+                if (!cliff.shaped || !cliff.present) continue;
+                foundSeed = candidate;
+                foundX = x;
+                foundZ = z;
+            }
+    }
+    CHECK(foundSeed != 0);
+    CHECK(foundX >= 0 && foundZ >= 0);
+    if (foundSeed == 0) return;
+
+    const World world =
+        syntheticSphereRelief(foundSeed, Regions, FeatureMask::CLIFF, 3, 3);
+    const auto halo = TerrainNeighborhood::baseCapture(world, {3, 3}, true);
+    const TerrainSampler sampler(halo);
+    const auto reference = sampler.cliff(foundX, foundZ);
+    CHECK(reference.shaped);
+    CHECK(reference.present);
+    const double referenceSurface = sampler.surface(foundX, foundZ);
+    const SurfaceTopology topology = world.topology();
+    const auto images =
+        topology.pointImages(foundX, foundZ, -n, -n, 2 * n, 2 * n);
+    CHECK(images.size() >= 2);
+    CHECK(
+        std::any_of(images.begin(), images.end(), [](const PointImage& image) {
+            return image.turn == SurfaceTurn::Rotate180;
+        }));
+    for (const auto& image : images) {
+        const int x = int(std::floor(image.x));
+        const int z = int(std::floor(image.z));
+        const auto sample = sampler.cliff(x, z);
+        EQUAL(sample.shaped, reference.shaped, "seam cliff shaped");
+        EQUAL(sample.present, reference.present, "seam cliff roof presence");
+        EQUAL(sample.floorY, reference.floorY, "seam cliff floor");
+        EQUAL(sample.roofTopY, reference.roofTopY, "seam cliff roof top");
+        EQUAL(sample.roofUnderY, reference.roofUnderY,
+              "seam cliff roof underside");
+        EQUAL(sample.ownerRegionX, reference.ownerRegionX,
+              "seam cliff owner region x");
+        EQUAL(sample.ownerRegionZ, reference.ownerRegionZ,
+              "seam cliff owner region z");
+        CHECK(nearly(sampler.surface(x, z), referenceSurface, 1e-9));
+    }
+}
+
+TEST(sphere_landmark_cliff_lod_matches_detailed_columns) {
+    constexpr int Regions = 4;
+    // The shared test asset set only provides intrusive rock. A synthetic
+    // continental atlas keeps both the chunk columns and the distant sampler
+    // on the same rock path while still exercising the sphere cliff owner.
+    test::Assets assets;
+    int checked = 0;
+    for (uint32_t candidate = 1; candidate < 2000 && checked == 0;
+         ++candidate) {
+        World world =
+            syntheticSphereRelief(candidate, Regions, FeatureMask::CLIFF, 3, 3);
+        const Vec2u centerRegion{3, 3};
+        const auto halo =
+            TerrainNeighborhood::capture(world, centerRegion, assets);
+        const TerrainSampler detailed(halo);
+        SurfaceSampler lod(world, assets);
+        const auto cell =
+            landforms::cliffCellAt(3, 3, world.width, world.height);
+        const double cxWorld = (double(cell.startX) + double(cell.endX)) * .5 *
+                               TerrainTuning::RegionX;
+        const double czWorld = (double(cell.startZ) + double(cell.endZ)) * .5 *
+                               TerrainTuning::RegionZ;
+        for (int dz = -2; dz <= 2 && checked == 0; ++dz)
+            for (int dx = -2; dx <= 2 && checked == 0; ++dx) {
+                const int sampleX =
+                    int(std::floor(cxWorld + dx * TerrainTuning::RegionX / 2));
+                const int sampleZ =
+                    int(std::floor(czWorld + dz * TerrainTuning::RegionZ / 2));
+                if (sampleX < 0 || sampleZ < 0 || sampleX >= lod.width() ||
+                    sampleZ >= lod.depth())
+                    continue;
+                const auto cliff = detailed.cliff(sampleX, sampleZ);
+                if (!cliff.shaped) continue;
+                EQUAL(cliff.roofTopY, lod.height(sampleX, sampleZ),
+                      "detailed and LOD cliff column disagree");
+                const auto columns = detailed.columns(sampleX / Chunk::SIZE_X,
+                                                      sampleZ / Chunk::SIZE_Z);
+                const int localX = sampleX % Chunk::SIZE_X;
+                const int localZ = sampleZ % Chunk::SIZE_Z;
+                EQUAL(columns.columns[size_t(localZ) * Chunk::SIZE_X + localX]
+                          .surface_y,
+                      lod.height(sampleX, sampleZ),
+                      "detailed chunk column and LOD cliff disagree");
+                ++checked;
+            }
+    }
+    CHECK(checked > 0);
+}
+
+TEST(sphere_landmark_cliff_map_round_trip) {
+    const World world = generateSphere(27, 64);
+    int cellX = -1, cellZ = -1, sampleX = -1, sampleZ = -1;
+    for (int z = 0; z < world.height && sampleX < 0; ++z)
+        for (int x = 0; x < world.width && sampleX < 0; ++x) {
+            if (!world.regions[size_t(z) * world.width + size_t(x)].hasFeature(
+                    FeatureMask::CLIFF))
+                continue;
+            const auto cell =
+                landforms::cliffCellAt(x, z, world.width, world.height);
+            const Vec2u center{unsigned(cell.centerX), unsigned(cell.centerZ)};
+            const auto halo =
+                TerrainNeighborhood::baseCapture(world, center, true);
+            const TerrainSampler sampler(halo);
+            for (int sz = cell.startZ * WorldWrap::RegionSize;
+                 sz < cell.endZ * WorldWrap::RegionSize && sampleX < 0; ++sz)
+                for (int sx = cell.startX * WorldWrap::RegionSize;
+                     sx < cell.endX * WorldWrap::RegionSize; ++sx)
+                    if (sampler.cliff(sx, sz).shaped) {
+                        cellX = cell.centerX;
+                        cellZ = cell.centerZ;
+                        sampleX = sx;
+                        sampleZ = sz;
+                        break;
+                    }
+        }
+    CHECK(sampleX >= 0 && sampleZ >= 0);
+    if (sampleX < 0) return;
+
+    const auto bytes = world_map_codec::encode(world);
+    World decoded = world_map_codec::decode(bytes);
+    decoded.setShape(world.shape);
+    decoded.generatorVersion = world.generatorVersion;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        EQUAL(
+            uint32_t(decoded.regions[i].features) &
+                uint32_t(FeatureMask::CLIFF),
+            uint32_t(world.regions[i].features) & uint32_t(FeatureMask::CLIFF),
+            "cliff flag round-trip");
+    }
+
+    World before = world;
+    before.hydrology.reset();
+    World after = decoded;
+    after.hydrology.reset();
+    const Vec2u center{unsigned(cellX), unsigned(cellZ)};
+    const auto beforeHalo =
+        TerrainNeighborhood::baseCapture(before, center, true);
+    const auto afterHalo =
+        TerrainNeighborhood::baseCapture(after, center, true);
+    const TerrainSampler beforeSampler(beforeHalo);
+    const TerrainSampler afterSampler(afterHalo);
+    EQUAL(beforeSampler.cliff(sampleX, sampleZ).roofTopY,
+          afterSampler.cliff(sampleX, sampleZ).roofTopY,
+          "cliff roof round-trip");
+    CHECK(nearly(beforeSampler.surface(sampleX, sampleZ),
+                 afterSampler.surface(sampleX, sampleZ), 1e-9));
+}
+
+TEST(sphere_landmark_old_versions_have_no_cliffs) {
+    CHECK(WorldMeta::SphereLandmarksVersion > WorldMeta::CliffLandmarkVersion);
+    World world = syntheticSphereRelief(20261212, 4, FeatureMask::CLIFF, 3, 3);
+    world.generatorVersion = WorldMeta::SphereLandmarksVersion - 1;
+    const auto halo = TerrainNeighborhood::baseCapture(world, {3, 3}, true);
+    CHECK(halo.cliffOverhangs());
+    CHECK(!halo.cliffLandmarks());
+    World control = world;
+    control.regions[size_t(3) * 4 + 3].features = FeatureMask::None;
+    const auto controlHalo =
+        TerrainNeighborhood::baseCapture(control, {3, 3}, true);
+    const TerrainSampler sampler(halo);
+    const TerrainSampler reference(controlHalo);
+    const int n = 4 * WorldWrap::RegionSize;
+    for (int z = 0; z < n; z += 16)
+        for (int x = 0; x < n; x += 16)
+            CHECK(nearly(sampler.surface(x, z), reference.surface(x, z), 1e-9));
 }
 
 TEST(sphere_generation_climate_uses_spherical_latitude) {

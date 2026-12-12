@@ -343,7 +343,9 @@ struct LandmarkOwner {
 
 // One 3x3-region cliff cell. The canonical region containing a point selects
 // the cell; the cell never overlaps its neighbours. Edge cells are clipped to
-// the world instead of wrapping, so a cliff fades before the seam.
+// the world instead of wrapping, so every canonical region belongs to exactly
+// one cell. A ridge in a clipped edge cell can still reach an atlas seam; the
+// sampler reconstructs its rotated signed image through SurfaceTopology.
 struct CliffCell {
     int startX = 0, startZ = 0;
     int endX = 0, endZ = 0;
@@ -351,6 +353,12 @@ struct CliffCell {
     bool valid() const { return endX > startX && endZ > startZ; }
 };
 CliffCell cliffCellAt(int regionX, int regionZ, int width, int height);
+
+// One cliff landmark per 3x3-region cell. The roll is a stable hash of the
+// canonical cell anchor, so both atlas images of a seam-crossing cell agree.
+inline constexpr double CliffCellChance = .010;
+bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
+                       uint32_t featureSeed);
 
 // A point sample of the bounded landform family.
 struct LandmarkSample {

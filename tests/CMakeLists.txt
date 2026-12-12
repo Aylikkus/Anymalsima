@@ -1111,6 +1111,12 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_volcano_preview_matches_generated_centre
              sphere_landmark_volcano_lod_matches_detailed_columns
              sphere_landmark_old_versions_have_no_volcano
+             sphere_landmark_cliff_baseline
+             sphere_landmark_cliff_selection_is_canonical
+             sphere_landmark_cliff_surface_is_seam_consistent
+             sphere_landmark_cliff_lod_matches_detailed_columns
+             sphere_landmark_cliff_map_round_trip
+             sphere_landmark_old_versions_have_no_cliffs
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera

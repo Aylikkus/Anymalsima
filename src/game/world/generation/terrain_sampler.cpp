@@ -1041,13 +1041,24 @@ bool TerrainSampler::cliffIntersects(int x, int z, int size) const {
 TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
     double x, double z, const Heights& normal) const {
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
-    const int periodX = data.periodX();
-    if (periodX > 0) x = WorldWrap::modf(x, periodX);
-    if (!data.wrapsZ())
-        z = std::clamp(z, 0.0, double(data.height) * sz - 1.0);
-    else if (data.periodZ() > 0)
-        z = WorldWrap::modf(z, data.periodZ());
-    const int rx = int(x / sx), rz = int(z / sz);
+    int rx = 0, rz = 0;
+    if (data.isSphere()) {
+        // The canonical region owns the cell. Signed images of the same column
+        // come through the topology, never an independent per-axis modulo.
+        const auto image = data.topology.canonicalRegion(
+            int64_t(std::floor(x / sx)), int64_t(std::floor(z / sz)));
+        rx = image.canonicalX;
+        rz = image.canonicalZ;
+    } else {
+        const int periodX = data.periodX();
+        if (periodX > 0) x = WorldWrap::modf(x, periodX);
+        if (!data.wrapsZ())
+            z = std::clamp(z, 0.0, double(data.height) * sz - 1.0);
+        else if (data.periodZ() > 0)
+            z = WorldWrap::modf(z, data.periodZ());
+        rx = int(x / sx);
+        rz = int(z / sz);
+    }
     const int cellX = (rx / TerrainTuning::CliffCellRegions) *
                       TerrainTuning::CliffCellRegions;
     const int cellZ = (rz / TerrainTuning::CliffCellRegions) *
@@ -1057,12 +1068,56 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
     if (!cell.valid()) return normal;
     const auto& owner = cliffOwner(cellX, cellZ);
     if (!owner.active) return normal;
+
+    // The ridge belongs to one canonical owner. On a sphere the caller's
+    // signed chart selects the nearest required image of that owner, and the
+    // cell rectangle is transformed by the same turn so the edge fade matches
+    // from either side of an atlas seam. Torus keeps its periodic chart.
+    double dx = 0, dz = 0;
+    double dirX = owner.dirX, dirZ = owner.dirZ;
+    double cellMinX = double(cell.startX) * TerrainTuning::RegionX;
+    double cellMaxX = double(cell.endX) * TerrainTuning::RegionX;
+    double cellMinZ = double(cell.startZ) * TerrainTuning::RegionZ;
+    double cellMaxZ = double(cell.endZ) * TerrainTuning::RegionZ;
+    if (data.isSphere()) {
+        const auto image =
+            data.topology.nearestPointImage(owner.centerX, owner.centerZ, x, z);
+        const bool rotate = image.turn == SurfaceTurn::Rotate180;
+        dx = x - image.x;
+        dz = z - image.z;
+        if (rotate) {
+            dirX = -dirX;
+            dirZ = -dirZ;
+        }
+        // An identity image adds a translation; a rotated image reflects the
+        // canonical cell about its origin before translating it.
+        const double canonicalMinX =
+            double(cell.startX) * TerrainTuning::RegionX;
+        const double canonicalMaxX = double(cell.endX) * TerrainTuning::RegionX;
+        const double canonicalMinZ =
+            double(cell.startZ) * TerrainTuning::RegionZ;
+        const double canonicalMaxZ = double(cell.endZ) * TerrainTuning::RegionZ;
+        const double tx =
+            rotate ? image.x + owner.centerX : image.x - owner.centerX;
+        const double tz =
+            rotate ? image.z + owner.centerZ : image.z - owner.centerZ;
+        if (rotate) {
+            cellMinX = tx - canonicalMaxX;
+            cellMaxX = tx - canonicalMinX;
+            cellMinZ = tz - canonicalMaxZ;
+            cellMaxZ = tz - canonicalMinZ;
+        } else {
+            cellMinX = tx + canonicalMinX;
+            cellMaxX = tx + canonicalMaxX;
+            cellMinZ = tz + canonicalMinZ;
+            cellMaxZ = tz + canonicalMaxZ;
+        }
+    } else {
+        dx = x - owner.centerX;
+        dz = z - owner.centerZ;
+    }
     // Keep the ridge inside its cell: a small fade at the cell edge avoids a
     // vertical wall against the neighbouring cell.
-    const double cellMinX = double(cell.startX) * TerrainTuning::RegionX;
-    const double cellMaxX = double(cell.endX) * TerrainTuning::RegionX;
-    const double cellMinZ = double(cell.startZ) * TerrainTuning::RegionZ;
-    const double cellMaxZ = double(cell.endZ) * TerrainTuning::RegionZ;
     const double halfX = (cellMaxX - cellMinX) * .5;
     const double halfZ = (cellMaxZ - cellMinZ) * .5;
     if (halfX <= 0 || halfZ <= 0) return normal;
@@ -1072,9 +1127,8 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
                                  std::abs(z - cellCenterZ) / halfZ);
     const double cellFade = smooth((1.0 - edge) / .18);
     if (cellFade <= 0) return normal;
-    const double dx = x - owner.centerX, dz = z - owner.centerZ;
-    const double u = (dx * owner.dirX + dz * owner.dirZ) / owner.halfLength;
-    const double v = (-dx * owner.dirZ + dz * owner.dirX) / owner.halfWidth;
+    const double u = (dx * dirX + dz * dirZ) / owner.halfLength;
+    const double v = (-dx * dirZ + dz * dirX) / owner.halfWidth;
     if (data.generatorVersion >= WorldMeta::CliffArrowVersion) {
         if (std::abs(u) >= 1.0) return normal;
         const double t = (u + 1.0) * .5;
@@ -1124,8 +1178,8 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
     // The top cap is wider than the solid support; the difference is the
     // projecting lip. Near the high tip the support ends entirely, so the
     // cap becomes a cantilever.
-    const double uActual = dx * owner.dirX + dz * owner.dirZ;
-    const double vActual = std::abs(-dx * owner.dirZ + dz * owner.dirX);
+    const double uActual = dx * dirX + dz * dirZ;
+    const double vActual = std::abs(-dx * dirZ + dz * dirX);
     const double topHalf = owner.halfWidth * widthScale;
     const double supportHalf = topHalf;
     const double supportEnd =

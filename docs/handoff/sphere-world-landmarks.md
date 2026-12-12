@@ -1,6 +1,6 @@
 # Handoff: sphere-world landmark parity
 
-Status: **in progress; steps 0-3 are done. Torus remains the reference
+Status: **in progress; steps 0-4 are done. Torus remains the reference
 implementation.**
 Prepared on 2026-12-12.
 
@@ -663,7 +663,7 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 4 — Cliffs (not started).**
+**Current step: Step 5 — Ravines (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
@@ -671,7 +671,7 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 | 1. Sphere feature pass, shaping spine and hydrology hooks | Done | 2026-12-12 | Shared relief selection, sphere shaping spine and hydrology hook landed; only plateau/crater are enabled. |
 | 2. Plateaus and craters | Done | 2026-12-12 | Shared small-world crater fallback, seam-consistent region/dry queries, LOD/preview/save coverage. |
 | 3. Volcanoes | Done | 2026-12-12 | Seam-safe province selection, cone shaping, dry summit and preview/LOD coverage. |
-| 4. Cliffs | Not started | — | — |
+| 4. Cliffs | Done | 2026-12-12 | Canonical 3x3 cell selection, seam-aware ridge/roof, dry-cell and post-hydrology water veto, LOD/preview coverage. |
 | 5. Ravines | Not started | — | — |
 | 6. Badlands and salt flats | Not started | — | — |
 | 7. Wetlands: oasis, swamp and marsh | Not started | — | — |
@@ -962,19 +962,80 @@ Limitations / follow-ups:
 
 ### Step 4 progress — Cliffs
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added `landforms::cliffSiteSelected` as the shared deterministic cell roll.
+  Torus and the sphere feature pass now use the same chance/salt and the same
+  canonical cell anchor, so a clipped atlas-edge cell cannot roll differently
+  from its signed image.
+- The sphere landmark pass selects `FeatureMask::CLIFF` after relief, volcano
+  and the small-world crater fallback. Cells are canonical 3x3 regions; the
+  final partial cell is clipped, never wrapped, and only the cell centre
+  carries the flag. A cell is rejected when its centre or any member region is
+  water, shore, river, lake, delta, wetland, badlands, salt flat, relief,
+  volcano, ravine, ice sheet or glacier.
+- Generated water is checked after hydrology. `removeWetSphereCliffs` walks
+  canonical cells and drops a selected cliff if a lake, ocean, reach or wet
+  landmark touches the cell. Cliffs are roof-only, so this does not require a
+  hydrology rebuild. The cell bounds are canonical and the ridge fades before
+  them, so the check introduces no per-axis modulo.
+- Made `cliffLandmarkAt` seam-aware. A sphere column canonicalizes its region
+  to find the owning cell, resolves the nearest signed image of the canonical
+  owner centre with `nearestPointImage`, rotates the ridge direction by the
+  returned turn and transforms the cell rectangle with the same image. The
+  floor, projected roof, underside and gap therefore agree from both sides of
+  a seam, including a rotated image.
+- Gated landmark cliffs on a sphere to `SphereLandmarksVersion`. Older sphere
+  saves keep the legacy per-edge roof behavior; their stored maps are not
+  reinterpreted.
+- `SurfaceSampler` uses the same sphere version gate for `hasCliffCell`,
+  `hasCliffRoof` and `hasCliffGeometry`, so detailed chunks, structure/sky
+  queries and LOD agree on whether a cliff exists.
+- The preview is flag-driven and carries the canonical cliff bit unchanged;
+  there is no dedicated cliff symbol yet.
+- Added focused coverage:
+  `sphere_landmark_cliff_baseline`,
+  `sphere_landmark_cliff_selection_is_canonical`,
+  `sphere_landmark_cliff_surface_is_seam_consistent`,
+  `sphere_landmark_cliff_lod_matches_detailed_columns`,
+  `sphere_landmark_cliff_map_round_trip` and
+  `sphere_landmark_old_versions_have_no_cliffs`. The selection case replays
+  the canonical cell rule, verifies every member is dry and checks that only
+  cell centres carry the flag. The seam case finds a shaped roof near an atlas
+  edge and compares floor/top/underside/owner through every required image.
+- Recorded the cliff fixture `generateSphere(27, 64)` as
+  `4878284874929918188`. The relief-bearing `generateSphere(20261212, 64)`
+  fixture stays `16800346884085733480` because that atlas has no cliff cell
+  that passes the water/river veto. The 8-region fixture stays
+  `6148617124888216928`.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark'` passed
+  32/32.
+- `ctest --test-dir build --output-on-failure -R
+  'sphere|landform|torus_baseline|terrain_cliff|wrap_|preview_'` passed
+  292/292. The recorded Torus region/chunk hash fixture passed unchanged.
+- `ctest --test-dir build -j 8` passed 1046/1046.
+- `cmake --build build --target world_logic_tests app --parallel 8`
+  succeeds.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- No device or visual checks were performed. The seam, LOD and shape paths are
+  covered headlessly; a GPU/display inspection of a sphere world with a cliff
+  remains unverified.
+- The preview raster has no dedicated cliff symbol or seam-drawn stroke. Step
+  10 owns the final symbol/seam audit.
+- The sphere feature pass is stricter than Torus at selection time: it rejects
+  a cell if any member is wet, where Torus relies on the post-hydrology removal
+  pass alone. The result is the same visible rule (no ridge cuts water), but a
+  cell that Torus would briefly select and later remove is never selected here.
+- A clipped edge cell still fades to zero exactly at the canonical atlas edge;
+  its rotated signed image carries the physical continuation. This matches the
+  existing cell-edge fade and leaves the seam line itself unchanged.
 
 ### Step 5 progress — Ravines
 

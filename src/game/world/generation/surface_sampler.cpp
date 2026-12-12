@@ -367,8 +367,16 @@ void SurfaceSampler::setEdits(std::shared_ptr<const EditMap> value) {
     regionalIceTops.clear();
 }
 
+namespace {
+bool landmarkCliffs(const World& world) {
+    if (world.isSphere())
+        return world.generatorVersion >= WorldMeta::SphereLandmarksVersion;
+    return world.generatorVersion >= WorldMeta::CliffLandmarkVersion;
+}
+}  // namespace
+
 bool SurfaceSampler::hasCliffCell(int x, int z) const {
-    if (world.generatorVersion < WorldMeta::CliffLandmarkVersion) return false;
+    if (!landmarkCliffs(world)) return false;
     constexpr int size = TerrainTuning::CliffCellRegions;
     canonicalColumn(x, z);
     const int rx = x / TerrainTuning::RegionX;
@@ -382,8 +390,7 @@ bool SurfaceSampler::hasCliffCell(int x, int z) const {
 
 bool SurfaceSampler::hasCliffRoof(int x, int z) {
     if (world.generatorVersion < WorldMeta::CliffVersion ||
-        (world.generatorVersion >= WorldMeta::CliffLandmarkVersion &&
-         !hasCliffCell(x, z)))
+        (landmarkCliffs(world) && !hasCliffCell(x, z)))
         return false;
     canonicalColumn(x, z);
     const auto cliff = samplerFor(x, z).cliff(x, z);
@@ -395,7 +402,7 @@ bool SurfaceSampler::hasCliffRoof(int x, int z) {
 }
 
 bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
-    if (world.generatorVersion < WorldMeta::CliffLandmarkVersion) return false;
+    if (!landmarkCliffs(world)) return false;
     constexpr int side = 32;
     const int firstX = x0 - WorldWrap::mod(x0, side);
     const int firstZ = z0 - WorldWrap::mod(z0, side);
