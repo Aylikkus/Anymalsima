@@ -663,11 +663,11 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 0 — Not started.**
+**Current step: Step 1 — Not started.**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
-| 0. Seam-safe landmark kernel | Not started | — | — |
+| 0. Seam-safe landmark kernel | Done | 2026-12-12 | Helpers and focused tests landed; no landmark family enabled yet. |
 | 1. Sphere feature pass, shaping spine and hydrology hooks | Not started | — | — |
 | 2. Plateaus and craters | Not started | — | — |
 | 3. Volcanoes | Not started | — | — |
@@ -681,19 +681,60 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
 ### Step 0 progress — Seam-safe landmark kernel
 
-Status: **Not started**
+Status: **Done (2026-12-12)**
 
 Done:
 
-- Nothing recorded yet.
+- Added `src/game/world/generation/landmark_topology.{hpp,cpp}`. The helpers
+  cover nearest owner images and chart deltas, local owner-image coverage,
+  signed and canonical region enumeration for tile/region bounds, topology-aware
+  face and eight-neighbour steps, canonical cell ownership, and small-scale
+  field/unit sampling.
+- `fieldAt` delegates Torus to the existing periodic `SoilGenerator` path and
+  Sphere to `SurfaceField::value`, so landmark noise shares the terrain field
+  authority. `unitAt` hashes the canonical tile on Sphere and keeps the raw
+  coordinate hash on Torus.
+- `VolcanoField`, `LandmarkField` and `RavineField` now retain the
+  `SurfaceTopology` of their captured halo (and `World::topology()` for the
+  global water build). No existing query behaviour or Torus output changed.
+- Regional cell ownership is anchored at canonical multiples of the requested
+  size. The final cell on each axis is clipped at the atlas edge; this keeps
+  every canonical region in exactly one cell. A cell can still own a footprint
+  that crosses a seam, because footprint bounds and cell bounds are separate.
+- Registered the new source in the `game` and headless `world_logic_cpu`
+  targets and added `tests/unit/game/world/landmark_topology_tests.cpp`.
+- Recorded the pre-landmark sphere fingerprint as
+  `17923104849896595937` for `generateSphere(20261212, 8)`. The fingerprint
+  covers region coordinates, height, temperature, humidity, land height, water
+  distance, feature flags, land/biome/vegetation class, ravine, landform level,
+  river count and river endpoints/frames. Step 1 is expected to rebase it for
+  new worlds; old saves keep their stored region arrays independently.
+- The existing Torus baseline remains the recorded pre-change fixture
+  (`game.world.torus_baseline_region_and_chunk_hashes`); no new Torus output
+  was recorded because Step 0 does not change generation.
 
 Validation:
 
-- Nothing recorded yet.
+- `ctest --test-dir build --output-on-failure -R 'sphere_landmark'` passed
+  7/7.
+- `ctest --test-dir build --output-on-failure -R
+  'sphere|landform|torus_baseline'` passed 146/146.
+- `ctest --test-dir build --output-on-failure -R
+  'game.world.(wrap_|preview_)'` passed 120/120.
+- `cmake --build build --target world_logic_tests --parallel 8` and
+  `cmake --build build --target app --parallel 8` succeed.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- No landmark family is selected or shaped on a sphere yet. The fields only
+  store the topology; Step 1 wires the helpers into production queries.
+- `canonicalCellAt` clips the final cell at the canonical positive atlas edge
+  rather than inventing a wrapping cell that would double-own a region. If a
+  family's cell geometry cannot tolerate a clipped edge cell, that family needs
+  its own explicit seam representation in its step.
+- The sphere baseline fingerprint is a development fixture. Rebase it when
+  Step 1 changes new-world output and note the old value in that step's record.
+- No device or visual checks were performed; Step 0 has no visible output.
 
 ### Step 1 progress — Sphere feature pass, shaping spine and hydrology hooks
 

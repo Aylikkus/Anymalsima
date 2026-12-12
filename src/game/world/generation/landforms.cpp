@@ -606,6 +606,7 @@ bool siteEligible(const Region& region) {
 
 void VolcanoField::build(const TerrainNeighborhood& data) {
     count_ = 0;
+    topology_ = data.topology;
     periodX_ = data.periodX();
     periodZ_ = data.wrapsZ() ? data.periodZ() : 0;
     if (data.width <= 0 || data.height <= 0 ||
@@ -882,6 +883,7 @@ RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
 
 void RavineField::build(const TerrainNeighborhood& data) {
     strips_.clear();
+    topology_ = data.topology;
     periodX_ = data.periodX();
     periodZ_ = data.wrapsZ() ? data.periodZ() : 0;
     if (data.generatorVersion < WorldMeta::RavineLandmarkVersion ||
@@ -990,6 +992,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
     owners_.clear();
     regionOwners_.clear();
     hasWaterDistance_ = false;
+    topology_ = data.topology;
     width_ = data.width;
     height_ = data.height;
     periodX_ = data.periodX();
@@ -1248,6 +1251,7 @@ void LandmarkField::buildWater(const World& world) {
     owners_.clear();
     regionOwners_.clear();
     hasWaterDistance_ = false;
+    topology_ = world.topology();
     generatorVersion_ = world.generatorVersion;
     if (world.generatorVersion < WorldMeta::LandformsVersion ||
         world.width <= 0 || world.height <= 0 ||

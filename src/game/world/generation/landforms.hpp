@@ -8,6 +8,7 @@
 
 #include "world/generation/region.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/topology/surface_topology.hpp"
 
 struct TerrainNeighborhood;
 class TerrainSampler;
@@ -94,6 +95,9 @@ class VolcanoField {
     int count_ = 0;
     int periodX_ = 0;
     int periodZ_ = 0;
+    // Shape-aware seam kernel for later landmark queries. Torus delegates to
+    // the existing WorldWrap periods; sphere uses the joint parity rule.
+    SurfaceTopology topology_{};
 };
 
 // Ravines are narrow dents, not lifted region edges. One candidate occupies a
@@ -176,6 +180,7 @@ class RavineField {
     std::vector<RavineStrip> strips_;
     int periodX_ = 0;
     int periodZ_ = 0;
+    SurfaceTopology topology_{};
 };
 
 // Landmark water bodies live above the generated basin and reach IDs and
@@ -456,6 +461,7 @@ class LandmarkField {
     uint32_t featureSeed_ = 0;
     int generatorVersion_ = 0;
     bool wrapsZ_ = false;
+    SurfaceTopology topology_{};
 };
 
 // Site predicates shared by map generation and column sampling. A candidate

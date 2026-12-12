@@ -10,6 +10,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/landmark_topology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/lava_flow.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/reservoirs.cpp
@@ -141,6 +142,7 @@ add_executable(world_logic_tests
     unit/game/world/tile_interaction_tests.cpp
     unit/game/world/generation_tests.cpp
     unit/game/world/landform_tests.cpp
+    unit/game/world/landmark_topology_tests.cpp
     unit/game/world/hydrology_tests.cpp
     unit/game/world/soil_tests.cpp
     unit/game/world/soil_quality_tests.cpp
@@ -1083,6 +1085,13 @@ foreach(case sphere_projection_cardinal_points
              sphere_topology_nearest_images
              sphere_topology_torus_delegation
              sphere_topology_north_south_routes
+             sphere_landmark_owner_images
+             sphere_landmark_region_coverage
+             sphere_landmark_region_steps
+             sphere_landmark_cell_partition
+             sphere_landmark_field_noise
+             sphere_landmark_torus_delegation
+             sphere_landmark_baseline
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera

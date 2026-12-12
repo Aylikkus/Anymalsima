@@ -1,4 +1,5 @@
 #include <algorithm>
+#include <bit>
 #include <climits>
 #include <cmath>
 #include <filesystem>
@@ -43,6 +44,50 @@ float nearLatitude(const World& world, int rx, int rz) {
     const auto direction = sphere_octahedral::directionFromAtlas(
         (rx + .5) * Region, (rz + .5) * Region, topology.tilesX());
     return float(std::abs(direction.y));
+}
+
+uint64_t mixHash(uint64_t hash, uint64_t value) {
+    hash ^= value + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
+    return hash;
+}
+
+// Pre-landmark sphere generation baseline. Landmark parity is expected to
+// change new-world output and rebase this fingerprint at that step; old saves
+// keep their recorded region data independently.
+uint64_t sphereRegionFingerprint(const World& world) {
+    uint64_t hash = 14695981039346656037ull;
+    for (const Region& region : world.regions) {
+        hash = mixHash(hash, uint64_t(region.coord.x));
+        hash = mixHash(hash, uint64_t(region.coord.y));
+        hash = mixHash(hash, std::bit_cast<uint32_t>(region.height));
+        hash = mixHash(hash, std::bit_cast<uint32_t>(region.temperature));
+        hash = mixHash(hash, std::bit_cast<uint32_t>(region.temperature_c));
+        hash = mixHash(hash, std::bit_cast<uint32_t>(region.humidity));
+        hash = mixHash(hash, uint64_t(region.land_height_m));
+        hash = mixHash(hash, uint64_t(uint32_t(region.water_distance)));
+        hash = mixHash(hash, uint64_t(static_cast<uint32_t>(region.features)));
+        hash = mixHash(hash, uint64_t(region.land));
+        hash = mixHash(hash, uint64_t(region.biome));
+        hash = mixHash(hash, uint64_t(region.vegetation));
+        hash = mixHash(hash, uint64_t(region.ravine));
+        hash = mixHash(hash, uint64_t(region.landform_level_m));
+    }
+    hash = mixHash(hash, uint64_t(world.rivers.size()));
+    for (const RiverPolyline& river : world.rivers) {
+        hash = mixHash(hash, uint64_t(river.path.size()));
+        hash = mixHash(hash, uint64_t(river.frames.size()));
+        if (!river.path.empty()) {
+            hash = mixHash(hash,
+                           std::bit_cast<uint32_t>(river.path.front().first.x));
+            hash = mixHash(hash,
+                           std::bit_cast<uint32_t>(river.path.front().first.y));
+            hash = mixHash(hash,
+                           std::bit_cast<uint32_t>(river.path.back().first.x));
+            hash = mixHash(hash,
+                           std::bit_cast<uint32_t>(river.path.back().first.y));
+        }
+    }
+    return hash;
 }
 
 }  // namespace
@@ -136,6 +181,16 @@ TEST(sphere_generation_is_deterministic) {
                   second.rivers[i].path[k].first.y, "river z");
         }
     }
+}
+
+TEST(sphere_landmark_baseline) {
+    // Recorded before the sphere landmark work (docs/handoff/
+    // sphere-world-landmarks.md, step 0). Step 1 is expected to rebase this
+    // fingerprint when new worlds start selecting landmark families; existing
+    // sphere saves keep their stored region arrays and remain loadable.
+    const World world = generateSphere(20261212, 8);
+    EQUAL(sphereRegionFingerprint(world), 17923104849896595937ull,
+          "recorded pre-landmark sphere region fingerprint");
 }
 
 TEST(sphere_generation_climate_uses_spherical_latitude) {

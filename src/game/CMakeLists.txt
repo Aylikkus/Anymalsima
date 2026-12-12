@@ -31,6 +31,7 @@ add_library(game
     world/generation/terrain_sampler.cpp
     world/generation/soil_quality.cpp
     world/generation/landforms.cpp
+    world/generation/landmark_topology.cpp
     world/generation/natural_shape.cpp
     world/hydrology/lava_flow.cpp
     world/hydrology/reservoirs.cpp
