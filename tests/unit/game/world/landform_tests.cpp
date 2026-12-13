@@ -41,10 +41,10 @@ void checkDryLandmarkCell(const World& world,
                 const auto& region = world.regions[i];
                 CHECK(region.land_height_m >= SEA_LEVEL_Y);
                 CHECK(region.river.flow == RiverFlowDirection::NO);
-                CHECK(!region.hasFeature(
-                    FeatureMask::LAKE | FeatureMask::OASIS |
-                    FeatureMask::SWAMP | FeatureMask::MARSH |
-                    FeatureMask::FLOODPLAIN | FeatureMask::DELTA));
+                CHECK(
+                    !region.hasFeature(FeatureMask::LAKE | FeatureMask::OASIS |
+                                       FeatureMask::SWAMP | FeatureMask::MARSH |
+                                       FeatureMask::DELTA));
                 CHECK(lakeCoverage[i] == 0);
                 CHECK(!world.hydrology->regionHasOcean(i));
             }
@@ -1127,30 +1127,6 @@ TEST(landform_wetland_mosaic_and_adjacent_regions) {
     CHECK(s[2] <= 5);
 }
 
-TEST(landform_floodplain_inherits_reach_stage) {
-    test::FloraAssets assets;
-    test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::FLOODPLAIN, SEA_LEVEL_Y + 55);
-    // A saved-looking river reach crosses the flagged region. Hydrology
-    // derives the stage; the floodplain pockets then follow it.
-    auto& river = world.rivers.emplace_back();
-    river.path = {{{2, 1}, 8}, {{2, 2}, 8}, {{2, 3}, 8}, {{2, 4}, 8}};
-    world.hydrology = GeneratedHydrology::build(world);
-    CHECK(world.hydrology != nullptr);
-    const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
-    landforms::LandmarkField field;
-    field.build(data);
-    const auto hit = findPocket(field, 2, 2);
-    if (!hit.sample.pocket) return;  // no pocket happened to fit the stage
-    TerrainSampler sampler(data);
-    const auto ground = sampler.sample(hit.x, hit.z);
-    const auto water = sampler.water(hit.x, hit.z, ground.surface_y);
-    if (water.wet()) {
-        CHECK(water.surfaceY >= SEA_LEVEL_Y + 1);
-        CHECK(water.surfaceY <= ground.surface_y + 8);
-    }
-}
-
 TEST(landform_wetland_pools_yield_to_the_river) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
@@ -1172,7 +1148,7 @@ TEST(landform_wetland_pools_yield_to_the_river) {
             if (!channel ||
                 channel->distance >
                     channel->radius +
-                        GeneratedHydrology::wetlandRiverClearance(*channel))
+                        GeneratedHydrology::RiverBankWidth)
                 continue;
             ++riverCells;
             const auto sample = field.at(x, z);
@@ -1210,34 +1186,6 @@ TEST(landform_wetland_version_gate_keeps_legacy_water) {
     EQUAL(oldHit.sample.waterY, std::max(SEA_LEVEL_Y + 1, SEA_LEVEL_Y + 60 - 1),
           "legacy macro pond level");
 
-    const auto makeFlood = [&](int version) {
-        auto world = landmarkWorld(FeatureMask::FLOODPLAIN, SEA_LEVEL_Y + 55);
-        world.generatorVersion = version;
-        auto& river = world.rivers.emplace_back();
-        river.path = {{{2, 1}, 8}, {{2, 2}, 8}, {{2, 3}, 8}, {{2, 4}, 8}};
-        world.hydrology = GeneratedHydrology::build(world);
-        return world;
-    };
-    auto oldFlood = makeFlood(WorldMeta::LandformWetlandVersion - 1);
-    auto newFlood = makeFlood(WorldMeta::GeneratorVersion);
-    const auto oldFloodData =
-        TerrainNeighborhood::capture(oldFlood, {2, 2}, assets);
-    const auto newFloodData =
-        TerrainNeighborhood::capture(newFlood, {2, 2}, assets);
-    landforms::LandmarkField oldReach, newReach;
-    oldReach.build(oldFloodData);
-    newReach.build(newFloodData);
-    int oldWide = 0, newWide = 0;
-    for (int z = 2 * TerrainTuning::RegionZ; z < 3 * TerrainTuning::RegionZ;
-         z += 4)
-        for (int x = 2 * TerrainTuning::RegionX; x < 3 * TerrainTuning::RegionX;
-             x += 4) {
-            oldWide += oldReach.floodplainWidthAt(x, z) > 0;
-            newWide += newReach.floodplainWidthAt(x, z) > 0;
-        }
-    EQUAL(oldWide, 0, "legacy floodplain has no widened reach");
-    CHECK(newWide > 0);
-
     // Salt flats existed before 36; their ordinary trees stay until a world
     // is regenerated with the wetland baseline.
     auto salt = landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70);
@@ -1261,85 +1209,6 @@ TEST(landform_wetland_version_gate_keeps_legacy_water) {
         CHECK(!floraSuits(table.sites(), rule.site, site));
     }
     CHECK(ordinary > 0);
-}
-
-TEST(landform_floodplain_widens_the_reach_without_a_pond) {
-    test::FloraAssets assets;
-    test::loadAllContent(assets);
-    auto make = [&](bool flagged) {
-        auto world =
-            landmarkWorld(flagged ? FeatureMask::FLOODPLAIN : FeatureMask::None,
-                          SEA_LEVEL_Y + 55);
-        auto& river = world.rivers.emplace_back();
-        river.path = {{{2, 1}, 8}, {{2, 2}, 8}, {{2, 3}, 8}, {{2, 4}, 8}};
-        world.hydrology = GeneratedHydrology::build(world);
-        return world;
-    };
-    auto flagged = make(true);
-    auto control = make(false);
-    const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
-    const auto cold = TerrainNeighborhood::capture(control, {2, 2}, assets);
-    TerrainSampler wide(hot), narrow(cold);
-    const int z = 2 * TerrainTuning::RegionZ + 64;
-    const auto width = [&](TerrainSampler& sampler, int& wet, int& minX,
-                           int& maxX, bool& allReach) {
-        wet = 0, minX = INT_MAX, maxX = INT_MIN, allReach = true;
-        for (int x = 2 * TerrainTuning::RegionX; x < 3 * TerrainTuning::RegionX;
-             ++x) {
-            const int ground = sampler.sample(x, z).surface_y;
-            const auto water = sampler.water(x, z, ground);
-            if (!water.wet()) continue;
-            ++wet;
-            minX = std::min(minX, x);
-            maxX = std::max(maxX, x);
-            allReach &= water.reach != 0 && water.body == 0;
-        }
-    };
-    int wetWide = 0, wetNarrow = 0, minWide = 0, maxWide = 0, minNarrow = 0,
-        maxNarrow = 0;
-    bool wideReach = false, narrowReach = false;
-    width(wide, wetWide, minWide, maxWide, wideReach);
-    width(narrow, wetNarrow, minNarrow, maxNarrow, narrowReach);
-    CHECK(wetWide > 8);
-    CHECK(wetWide > wetNarrow);
-    CHECK(maxWide - minWide > maxNarrow - minNarrow + 4);
-    CHECK(wideReach);
-    CHECK(narrowReach);
-    // The widened water is still the reach, never a detached body.
-    for (int x = minWide; x <= maxWide; ++x) {
-        const int ground = wide.sample(x, z).surface_y;
-        const auto water = wide.water(x, z, ground);
-        if (!water.wet()) continue;
-        EQUAL(water.reach,
-              wide.water(minWide, z, wide.sample(minWide, z).surface_y).reach,
-              "floodplain reach");
-        EQUAL(water.body, 0u, "no detached floodplain body");
-    }
-    // A higher bank on both sides stays dry.
-    const int left = minWide - 24, right = maxWide + 24;
-    CHECK(!wide.water(left, z, wide.sample(left, z).surface_y).wet());
-    CHECK(!wide.water(right, z, wide.sample(right, z).surface_y).wet());
-
-    // The widened water is bordered: no wet column may sit beside dry ground
-    // lower than its stage. Otherwise the sheet would visibly spill down the
-    // shoulder instead of resting in a banked bench.
-    int spill = 0, bordered = 0;
-    for (int x = minWide; x <= maxWide; ++x) {
-        const int ground = wide.sample(x, z).surface_y;
-        const auto water = wide.water(x, z, ground);
-        if (!water.wet()) continue;
-        for (int dx : {-1, 1}) {
-            const int nx = x + dx;
-            const int neighborGround = wide.sample(nx, z).surface_y;
-            if (wide.water(nx, z, neighborGround).wet()) continue;
-            ++bordered;
-            // A flush bank (ground at the water top tile) is allowed; a bank
-            // below it would leave the water hanging over lower ground.
-            if (neighborGround < water.surfaceY) ++spill;
-        }
-    }
-    CHECK(bordered > 0);
-    EQUAL(spill, 0, "floodplain water spills over a lower bank");
 }
 
 TEST(landform_surface_profiles_and_materials) {
@@ -1779,8 +1648,8 @@ TEST(landform_natural_seed_probe) {
     WorldGenerator generator;
     const World world =
         generator.generate(settings, &assets, [] { return false; });
-    int oasis = 0, swamp = 0, marsh = 0, floodplain = 0, plateau = 0,
-        crater = 0, badlands = 0, salt = 0, permafrost = 0;
+    int oasis = 0, swamp = 0, marsh = 0, plateau = 0, crater = 0, badlands = 0,
+        salt = 0, permafrost = 0;
     int dune = 0, lake = 0, duneLake = 0, duneOasis = 0, desert = 0,
         desertLake = 0;
     Vec2u marshRegion{};
@@ -1805,7 +1674,6 @@ TEST(landform_natural_seed_probe) {
         oasis += region.hasFeature(FeatureMask::OASIS);
         swamp += region.hasFeature(FeatureMask::SWAMP);
         marsh += region.hasFeature(FeatureMask::MARSH);
-        floodplain += region.hasFeature(FeatureMask::FLOODPLAIN);
         plateau += region.hasFeature(FeatureMask::PLATEAU);
         crater += region.hasFeature(FeatureMask::CRATER);
         badlands += region.hasFeature(FeatureMask::BADLANDS);
@@ -1813,13 +1681,12 @@ TEST(landform_natural_seed_probe) {
         permafrost += region.hasFeature(FeatureMask::PERMAFROST);
     }
     std::cout << "landform seed 90: oasis=" << oasis << " swamp=" << swamp
-              << " marsh=" << marsh << " floodplain=" << floodplain
-              << " plateau=" << plateau << " crater=" << crater
-              << " badlands=" << badlands << " salt=" << salt
-              << " permafrost=" << permafrost << " dune=" << dune
-              << " lake=" << lake << " duneLake=" << duneLake
-              << " duneOasis=" << duneOasis << " desert=" << desert
-              << " desertLake=" << desertLake
+              << " marsh=" << marsh << " plateau=" << plateau
+              << " crater=" << crater << " badlands=" << badlands
+              << " salt=" << salt << " permafrost=" << permafrost
+              << " dune=" << dune << " lake=" << lake
+              << " duneLake=" << duneLake << " duneOasis=" << duneOasis
+              << " desert=" << desert << " desertLake=" << desertLake
               << " marsh region=" << marshRegion.x << "," << marshRegion.y
               << "\n";
     CHECK(world.hydrology != nullptr);
@@ -1857,197 +1724,6 @@ TEST(landform_natural_seed_probe) {
         CHECK(dry > 100);
         EQUAL(maxDepth, 1, "natural marsh pool depth");
     }
-}
-
-TEST(landform_floodplain_selection_is_rare_and_gentle) {
-    test::FloraAssets assets;
-    test::loadAllContent(assets);
-    auto settings = WorldGenSettings::fromSeed(5);
-    settings.width = 64;
-    settings.height = 64;
-    WorldGenerator generator;
-    const World world =
-        generator.generate(settings, &assets, [] { return false; });
-
-    const auto lateralDiff = [&](const Region& region) {
-        Vec2i along{};
-        switch (region.river.flow) {
-            case RiverFlowDirection::NW:
-                along = {-1, -1};
-                break;
-            case RiverFlowDirection::N:
-                along = {0, -1};
-                break;
-            case RiverFlowDirection::NE:
-                along = {1, -1};
-                break;
-            case RiverFlowDirection::E:
-                along = {1, 0};
-                break;
-            case RiverFlowDirection::SE:
-                along = {1, 1};
-                break;
-            case RiverFlowDirection::S:
-                along = {0, 1};
-                break;
-            case RiverFlowDirection::SW:
-                along = {-1, 1};
-                break;
-            case RiverFlowDirection::W:
-                along = {-1, 0};
-                break;
-            case RiverFlowDirection::NO:
-                break;
-        }
-        float diff = 0;
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                if (!dx && !dz) continue;
-                if ((dx == along.x && dz == along.y) ||
-                    (dx == -along.x && dz == -along.y))
-                    continue;
-                const int nx =
-                    (int(region.coord.x) + dx + world.width) % world.width;
-                const int nz =
-                    (int(region.coord.y) + dz + world.height) % world.height;
-                diff = std::max(
-                    diff,
-                    std::abs(
-                        world.regions[size_t(nz) * world.width + nx].height -
-                        region.height));
-            }
-        return diff;
-    };
-
-    const auto crossRelief = [&](const Region& region) {
-        const Vec2i along = [&] {
-            switch (region.river.flow) {
-                case RiverFlowDirection::NW:
-                    return Vec2i{-1, -1};
-                case RiverFlowDirection::N:
-                    return Vec2i{0, -1};
-                case RiverFlowDirection::NE:
-                    return Vec2i{1, -1};
-                case RiverFlowDirection::E:
-                    return Vec2i{1, 0};
-                case RiverFlowDirection::SE:
-                    return Vec2i{1, 1};
-                case RiverFlowDirection::S:
-                    return Vec2i{0, 1};
-                case RiverFlowDirection::SW:
-                    return Vec2i{-1, 1};
-                case RiverFlowDirection::W:
-                    return Vec2i{-1, 0};
-                case RiverFlowDirection::NO:
-                    return Vec2i{0, 0};
-            }
-            return Vec2i{0, 0};
-        }();
-        const Vec2i across{-along.y, along.x};
-        const double length = std::hypot(double(across.x), double(across.y));
-        if (length == 0) return 0.0;
-        const double ux = across.x / length, uz = across.y / length;
-        const auto data =
-            TerrainNeighborhood::baseCapture(world, region.coord, false);
-        TerrainSampler base(data, false, true);
-        const double cx = (region.coord.x + .5) * TerrainTuning::RegionX;
-        const double cz = (region.coord.y + .5) * TerrainTuning::RegionZ;
-        int low = INT_MAX, high = INT_MIN;
-        for (int step : {-2, -1, 0, 1, 2}) {
-            const int y = int(std::floor(
-                base.baseHeight(cx + ux * step * 20.0, cz + uz * step * 20.0)));
-            low = std::min(low, y);
-            high = std::max(high, y);
-        }
-        return double(high - low);
-    };
-
-    int river = 0, floodplain = 0, conflict = 0, steepFloodplain = 0, delta = 0,
-        overlap = 0;
-    for (const auto& region : world.regions) {
-        const bool riverRegion = region.river.flow != RiverFlowDirection::NO;
-        river += riverRegion;
-        const bool flood = region.hasFeature(FeatureMask::FLOODPLAIN);
-        floodplain += flood;
-        const bool deltaRegion = region.hasFeature(FeatureMask::DELTA);
-        delta += deltaRegion;
-        overlap += deltaRegion && flood;
-        conflict += riverRegion && (region.hasFeature(FeatureMask::CRATER) ||
-                                    region.hasFeature(FeatureMask::PLATEAU) ||
-                                    region.hasFeature(FeatureMask::BADLANDS) ||
-                                    region.hasFeature(FeatureMask::SALT_FLATS));
-        if (flood) {
-            CHECK(region.land == LandType::PLAINS ||
-                  region.land == LandType::HILLS);
-            // The delta claims the coastal mouth; the floodplain bench is
-            // strictly inland.
-            CHECK(region.water_distance > 1);
-            steepFloodplain += lateralDiff(region) > .04f;
-            CHECK(crossRelief(region) <= 3.0);
-        }
-    }
-    std::cout << "floodplain seed 5 64x64: river=" << river
-              << " floodplain=" << floodplain << " delta=" << delta << "\n";
-    CHECK(river > 0);
-    // Floodplains are a rare landform, not a flag on every reach.
-    CHECK(floodplain > 0);
-    CHECK(floodplain < river / 2);
-    CHECK(delta > 0);
-    CHECK(world.hydrology->deltaFans().size() > 0);
-    EQUAL(overlap, 0, "delta and floodplain never share a coast");
-    EQUAL(steepFloodplain, 0, "floodplain on a steep valley");
-    EQUAL(conflict, 0, "relief family on a river region");
-}
-
-TEST(landform_floodplain_joins_adjacent_regions) {
-    test::FloraAssets assets;
-    test::loadAllContent(assets);
-    const auto make = [&](bool join) {
-        auto world = landmarkWorld(FeatureMask::FLOODPLAIN, SEA_LEVEL_Y + 55);
-        if (join)
-            world.regions[size_t(3) * world.width + 2].addFeature(
-                FeatureMask::FLOODPLAIN);
-        auto& river = world.rivers.emplace_back();
-        river.path = {{{2, 1}, 8}, {{2, 2}, 8}, {{2, 3}, 8}, {{2, 4}, 8}};
-        world.hydrology = GeneratedHydrology::build(world);
-        return world;
-    };
-    auto joined = make(true);
-    auto single = make(false);
-
-    const auto joinedData =
-        TerrainNeighborhood::capture(joined, {2, 2}, assets);
-    const auto singleData =
-        TerrainNeighborhood::capture(single, {2, 2}, assets);
-    landforms::LandmarkField joinedField, singleField;
-    joinedField.build(joinedData);
-    singleField.build(singleData);
-
-    const int x = 2 * TerrainTuning::RegionX + TerrainTuning::RegionX / 2;
-    const int borderZ = 3 * TerrainTuning::RegionZ;
-    // Both sides of the shared border keep the full floodplain width. A lone
-    // flagged region fades out at the same border instead.
-    CHECK(joinedField.floodplainWidthAt(x, borderZ - 2) > 6.0);
-    CHECK(joinedField.floodplainWidthAt(x, borderZ) > 6.0);
-    CHECK(joinedField.floodplainWidthAt(x, borderZ + 2) > 6.0);
-    CHECK(singleField.floodplainWidthAt(x, borderZ) < .5);
-    CHECK(singleField.floodplainWidthAt(x, borderZ - 2) <
-          joinedField.floodplainWidthAt(x, borderZ - 2) - 4.0);
-
-    // The hydrology owner reads the same joined footprint, so the reach
-    // itself stays widened across the region seam.
-    const auto joinedChannel = joined.hydrology->riverAt(x, borderZ);
-    const auto singleChannel = single.hydrology->riverAt(x, borderZ);
-    CHECK(joinedChannel);
-    CHECK(singleChannel);
-    if (joinedChannel && singleChannel) {
-        CHECK(joinedChannel->floodWidth > 6.f);
-        CHECK(singleChannel->floodWidth < .5f);
-    }
-    // The widened water itself crosses the seam only when both owners join.
-    const int floodX = x + 6;
-    CHECK(joined.hydrology->sampleColumn(floodX, borderZ).second.wet());
-    CHECK(!single.hydrology->sampleColumn(floodX, borderZ).second.wet());
 }
 
 TEST(landform_wetland_pools_stay_shallow_on_relief) {
@@ -2598,12 +2274,11 @@ TEST(landform_wide_relief_sites_do_not_overlap) {
         }
 }
 
-TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
+TEST(landform_delta_spreads_distributaries) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const int width = 6, height = 5;
-    const auto make = [&](int version, bool delta, bool floodplain,
-                          int shift = 0) {
+    const auto make = [&](int version, bool delta, int shift = 0) {
         World world{};
         world.genSettings.width = world.width = width;
         world.genSettings.height = world.height = height;
@@ -2640,7 +2315,6 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
         // The last land region is the coast that owns the delta mouth.
         auto& mouth = regionAt(width - 2, 2);
         if (delta) mouth.addFeature(FeatureMask::DELTA);
-        if (floodplain) mouth.addFeature(FeatureMask::FLOODPLAIN);
         auto& river = world.rivers.emplace_back();
         for (int x = 1; x < width; ++x) {
             const auto p = coord(x, 2);
@@ -2650,7 +2324,7 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
         return world;
     };
 
-    auto current = make(WorldMeta::DeltaVersion, true, false);
+    auto current = make(WorldMeta::DeltaVersion, true);
     CHECK(current.hydrology != nullptr);
     if (!current.hydrology) return;
     CHECK(!current.hydrology->deltaFans().empty());
@@ -2701,19 +2375,6 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
     CHECK(dryGaps > 0);
     CHECK(deepest <= 2);
 
-    // Deliberately overlapping flags must not produce a floodplain owner.
-    auto both = make(WorldMeta::DeltaVersion, true, true);
-    const auto data = TerrainNeighborhood::capture(both, {2, 2}, assets);
-    landforms::LandmarkField field;
-    field.build(data);
-    int floodWidth = 0;
-    for (int z = 2 * TerrainTuning::RegionZ; z < 3 * TerrainTuning::RegionZ;
-         z += 8)
-        for (int x = 2 * TerrainTuning::RegionX; x < 3 * TerrainTuning::RegionX;
-             x += 8)
-            floodWidth += field.floodplainWidthAt(x, z) > 0;
-    EQUAL(floodWidth, 0, "delta and floodplain never overlap");
-
     // The distributaries and fan are part of the saved river profile cache,
     // so a reload rebuilds the same delta without regenerating reaches.
     const auto profiles =
@@ -2743,7 +2404,7 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
         return replay;
     };
 
-    auto wrapped = make(WorldMeta::DeltaVersion, true, false, 1);
+    auto wrapped = make(WorldMeta::DeltaVersion, true, 1);
     CHECK(!wrapped.hydrology->deltaFans().empty());
     constexpr int Side = WorldWrap::RegionSize;
     // The branches cross the X seam just past the shore. In the middle of
@@ -2771,7 +2432,7 @@ TEST(landform_delta_spreads_distributaries_and_excludes_floodplain) {
     CHECK(!northReplay->riverAt(midX, 2 * Side));
 
     // Legacy worlds keep the old single mouth and profile cache.
-    auto legacy = make(WorldMeta::DeltaVersion - 1, true, false);
+    auto legacy = make(WorldMeta::DeltaVersion - 1, true);
     CHECK(legacy.hydrology != nullptr);
     if (legacy.hydrology) CHECK(legacy.hydrology->deltaFans().empty());
 }

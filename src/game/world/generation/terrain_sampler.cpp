@@ -270,14 +270,6 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
     if (!baseOnly) {
         landmarks.build(data);
         ravines.build(data);
-        if (data.hydrology)
-            landmarks.resolveReachStages(
-                [&](double x, double z) -> std::optional<WaterSurface> {
-                    if (const auto channel =
-                            data.hydrology->riverAt(int(x), int(z)))
-                        return channel->water;
-                    return std::nullopt;
-                });
     }
     if (!repeatedCenterSamples) return;
     const int rx = int(data.center.x), rz = int(data.center.y);
@@ -654,8 +646,7 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
                 const bool bank =
                     channel &&
                     channel->distance <=
-                        channel->radius +
-                            GeneratedHydrology::wetlandRiverClearance(*channel);
+                        channel->radius + GeneratedHydrology::RiverBankWidth;
                 shaped = landmarks.shape(x, z, shaped, bank, this);
             }
             if (ravines.any()) shaped = ravines.shape(x, z, shaped);
@@ -772,8 +763,7 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
             if (const auto channel = data.hydrology->riverAt(int(x), int(z));
                 channel &&
                 channel->distance <=
-                    channel->radius +
-                        GeneratedHydrology::wetlandRiverClearance(*channel))
+                    channel->radius + GeneratedHydrology::RiverBankWidth)
                 suppressWetland = true;
         }
         shaped = landmarks.shape(x, z, shaped, suppressWetland, this);
@@ -1305,8 +1295,7 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
                         data.hydrology->riverAt(int(x), int(z));
                     channel &&
                     channel->distance <=
-                        channel->radius +
-                            GeneratedHydrology::wetlandRiverClearance(*channel))
+                        channel->radius + GeneratedHydrology::RiverBankWidth)
                     bank = true;
             }
             if (!bank) return false;
@@ -1513,8 +1502,7 @@ landforms::LandmarkSample TerrainSampler::landmarkAt(int64_t x,
             const auto channel = data.hydrology->riverAt(tile.x, tile.z);
             if (channel &&
                 channel->distance <=
-                    channel->radius +
-                        GeneratedHydrology::wetlandRiverClearance(*channel)) {
+                    channel->radius + GeneratedHydrology::RiverBankWidth) {
                 sample.pocket = false;
                 sample.bank = false;
                 sample.body = 0;

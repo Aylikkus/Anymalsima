@@ -71,7 +71,7 @@ struct WorldMeta : ISerializable {
     // warm coastal shelves grow reefs. Older saves keep their generated
     // cover, growth and plant candidates.
     static constexpr int SoilQualityVersion = 33;
-    // 34 shapes oases, wetlands, floodplains, plateaus, craters, badlands,
+    // 34 shapes oases, wetlands, plateaus, craters, badlands,
     // salt flats and permafrost, and registers their deterministic water
     // pockets with the hydrology owner. Older saves keep their surface,
     // water and reservoir baselines.
@@ -98,15 +98,8 @@ struct WorldMeta : ISerializable {
     // region's ground for the ledger and bounds. Worlds saved at 37 keep
     // their generated surface.
     static constexpr int ShallowWetlandVersion = 38;
-    // 39 makes floodplains a rare, gentle-river landform instead of a flag on
-    // every reach. Site selection rejects locally hilly cross-sections, the
-    // widened reach ends in a low alluvial bank above its stage so the water
-    // is bordered instead of spilling down a slope, adjacent floodplain
-    // regions join across their shared side, and relief families (craters,
-    // plateaus, badlands and salt flats) no longer compete with a river
-    // region. Older saves keep their generated features, floodplain width and
-    // cross-section.
-    static constexpr int FloodplainRevisionVersion = 39;
+    // 39 keeps relief families clear of existing river regions.
+    static constexpr int RiverReliefExclusionVersion = 39;
     // 40 turns badlands and salt flats into connected regional clusters.
     // Badlands cells span up to twenty regions and lift their centre by up
     // to thirty metres, with the existing ribs and erosion grooves cut into
@@ -127,9 +120,7 @@ struct WorldMeta : ISerializable {
     // 42 turns a river mouth into a delta when its coastal region carries
     // FeatureMask::DELTA: several shallow distributary channels spread from a
     // fork inland of the shore, and the land between them is cut into a low
-    // alluvial plain. A delta region never also selects FLOODPLAIN, so the two
-    // widened-water features cannot overlap. Worlds saved at 41 keep their
-    // single straight mouth, floodplain flags and river profile cache.
+    // alluvial plain.
     static constexpr int DeltaVersion = 42;
     // 43 keeps open water scarce in hot, dry regions. A desert dune region no
     // longer becomes an oasis just because its aquifer is saturated: only a
@@ -162,9 +153,7 @@ struct WorldMeta : ISerializable {
     // 49 applies the four density flags as local vegetation modifiers:
     // dense forest raises quality toward 100, clearing caps it at 50, dead
     // cores collapse it to zero with sparse survivors, and burned areas keep
-    // their quality while sparse ash patches replace the surface. It also
-    // adds the coastal mangrove tree. Older saves keep their generated
-    // cover, candidates, growth and surface.
+    // their quality while sparse ash patches replace the surface.
     static constexpr int VegetationFlagsVersion = 49;
     // 50 rolls for rare burned regions and square dead zones on vegetated
     // land. Existing worlds retain the feature flags in their saved maps.
@@ -209,11 +198,11 @@ struct WorldMeta : ISerializable {
     // Sphere ground cover can establish topsoil outside vegetation regions.
     // Deeply cold water uses the continuous sphere climate for feature ice.
     static constexpr int SphereSurfaceCoverVersion = 63;
-    // Shipped grass placement now reaches the default upper climate limit.
-    static constexpr int TorusGeneratorVersion = 64;
     // Sphere aquifer wetlands use seam-safe terrain and generated bodies.
     static constexpr int SphereWetlandVersion = 65;
-    static constexpr int GeneratorVersion = SphereWetlandVersion;
+    // 66 and 67 retire two region features while keeping the content IDs.
+    static constexpr int TorusGeneratorVersion = 66;
+    static constexpr int GeneratorVersion = 67;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

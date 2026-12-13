@@ -1227,7 +1227,6 @@ TEST(sphere_landmark_cliff_selection_is_canonical) {
                !region.hasFeature(FeatureMask::SWAMP) &&
                !region.hasFeature(FeatureMask::MARSH) &&
                !region.hasFeature(FeatureMask::OASIS) &&
-               !region.hasFeature(FeatureMask::FLOODPLAIN) &&
                !region.hasFeature(FeatureMask::LAKE) &&
                !region.hasFeature(FeatureMask::DELTA);
     };
@@ -1240,7 +1239,6 @@ TEST(sphere_landmark_cliff_selection_is_canonical) {
                region.hasFeature(FeatureMask::SWAMP) ||
                region.hasFeature(FeatureMask::MARSH) ||
                region.hasFeature(FeatureMask::OASIS) ||
-               region.hasFeature(FeatureMask::FLOODPLAIN) ||
                region.hasFeature(FeatureMask::LAKE) ||
                region.hasFeature(FeatureMask::DELTA) ||
                region.hasFeature(FeatureMask::BADLANDS) ||
@@ -1266,9 +1264,8 @@ TEST(sphere_landmark_cliff_selection_is_canonical) {
                 if (region.land_height_m < SEA_LEVEL_Y ||
                     region.river.flow != RiverFlowDirection::NO ||
                     region.hasFeature(FeatureMask::SWAMP | FeatureMask::MARSH |
-                                      FeatureMask::OASIS |
-                                      FeatureMask::FLOODPLAIN |
-                                      FeatureMask::LAKE | FeatureMask::DELTA))
+                                      FeatureMask::OASIS | FeatureMask::LAKE |
+                                      FeatureMask::DELTA))
                     return true;
                 if (i < lakeCoverage.size() && lakeCoverage[i] != 0)
                     return true;
@@ -1313,8 +1310,8 @@ TEST(sphere_landmark_cliff_selection_is_canonical) {
                     CHECK(member.river.flow == RiverFlowDirection::NO);
                     CHECK(!member.hasFeature(
                         FeatureMask::SWAMP | FeatureMask::MARSH |
-                        FeatureMask::OASIS | FeatureMask::FLOODPLAIN |
-                        FeatureMask::LAKE | FeatureMask::DELTA));
+                        FeatureMask::OASIS | FeatureMask::LAKE |
+                        FeatureMask::DELTA));
                     if (x == cell.centerX && z == cell.centerZ) continue;
                     CHECK(!member.hasFeature(FeatureMask::CLIFF));
                 }
@@ -2741,7 +2738,7 @@ TEST(sphere_landmark_wetland_yields_to_seam_reach) {
             if (!channel ||
                 channel->distance >
                     channel->radius +
-                        GeneratedHydrology::wetlandRiverClearance(*channel))
+                        GeneratedHydrology::RiverBankWidth)
                 continue;
             if (!world.hydrology->needsLocalGround(x, z)) continue;
             ++overlap;

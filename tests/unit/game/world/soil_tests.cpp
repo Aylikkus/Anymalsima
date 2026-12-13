@@ -138,20 +138,20 @@ TEST(soil_placement_priority) {
     loadBlocks(assets);
     auto ordinary = soilJson("soils.ordinary");
     auto special = soilJson("soils.special");
-    special["placement"] = Json::array(
-        {{{"priority", 10}, {"required_features", {"Floodplain"}}}});
+    special["placement"] =
+        Json::array({{{"priority", 10}, {"required_features", {"Marsh"}}}});
     assets.load<Soil>(Json::array({ordinary, special}));
     auto r = soilRegion();
     EQUAL(int(SoilGenerator::select(r, assets, 42).soil_id), 1,
           "ordinary terrain");
-    r.addFeature(FeatureMask::FLOODPLAIN);
+    r.addFeature(FeatureMask::MARSH);
     EQUAL(int(SoilGenerator::select(r, assets, 42).soil_id), 2, "deposit wins");
     r.land_height_m = SEA_LEVEL_Y - 1;
     CHECK(SoilGenerator::select(r, assets, 42).block_id == 0);
     SoilPlacement p{};
     p.allow_underwater = true;
     CHECK(SoilGenerator::allowed(p, r));
-    p.forbidden_features = {FeatureMask::FLOODPLAIN};
+    p.forbidden_features = {FeatureMask::MARSH};
     CHECK(!SoilGenerator::allowed(p, r));
     p.forbidden_features.clear();
     p.humidity_range = {.6, 1};

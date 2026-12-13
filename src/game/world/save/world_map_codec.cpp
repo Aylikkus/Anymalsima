@@ -114,7 +114,9 @@ void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
     r.biome = readEnum<BiomeType>(in);
     r.land = readEnum<LandType>(in);
     r.vegetation = readEnum<VegetationType>(in);
-    r.features = readEnum<FeatureMask>(in);
+    // Older maps may contain the retired river and coastal region flags.
+    constexpr auto retiredFeatures = FeatureMask((1u << 14) | (1u << 15));
+    r.features = readEnum<FeatureMask>(in) & ~retiredFeatures;
     r.river.flow = readEnum<RiverFlowDirection>(in);
     r.river.strength = in.read<float>();
     r.crust = readEnum<CrustType>(in);

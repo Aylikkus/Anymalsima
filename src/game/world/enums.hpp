@@ -18,8 +18,7 @@ enum class FeatureMask {
     CRATER = 1 << 11,
     SWAMP = 1 << 12,
     MARSH = 1 << 13,
-    FLOODPLAIN = 1 << 14,
-    MANGROVE = 1 << 15,
+    // Bits 14 and 15 are reserved for retired feature IDs.
     DENSE_FOREST = 1 << 16,
     CLEARING = 1 << 17,
     DEAD_ZONE = 1 << 18,

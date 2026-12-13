@@ -197,15 +197,9 @@ bool landmarkKind(const Region& region, int generatorVersion,
     // bed. New worlds never flag them on a river region; this guard also
     // covers fixtures and saved worlds that already carry both bits.
     const bool riverRegion = region.river.flow != RiverFlowDirection::NO;
-    // A delta owns its river mouth and the low distributary plain around it.
-    // It never shares a region with the floodplain bench: both widen the same
-    // reach, and two overlapping wet profiles would fight over the channel.
-    // New worlds already skip the floodplain roll there; this guard also
-    // covers fixtures and saved worlds that carry both bits.
-    const bool deltaConflict = generatorVersion >= WorldMeta::DeltaVersion &&
-                               region.hasFeature(FeatureMask::DELTA);
     const bool skipRelief =
-        riverRegion && generatorVersion >= WorldMeta::FloodplainRevisionVersion;
+        riverRegion &&
+        generatorVersion >= WorldMeta::RiverReliefExclusionVersion;
     if (region.hasFeature(FeatureMask::OASIS))
         kind = LandmarkKind::Oasis;
     else if (region.hasFeature(FeatureMask::SWAMP))
@@ -222,8 +216,6 @@ bool landmarkKind(const Region& region, int generatorVersion,
         kind = LandmarkKind::SaltFlats;
     else if (region.hasFeature(FeatureMask::PERMAFROST))
         kind = LandmarkKind::Permafrost;
-    else if (region.hasFeature(FeatureMask::FLOODPLAIN) && !deltaConflict)
-        kind = LandmarkKind::Floodplain;
     else
         return false;
     return true;
@@ -237,8 +229,6 @@ uint32_t landmarkSalt(LandmarkKind kind) {
             return 0x53574150u;  // SWAP
         case LandmarkKind::Marsh:
             return 0x4d415253u;  // MARS
-        case LandmarkKind::Floodplain:
-            return 0x464c4f44u;  // FLOD
         case LandmarkKind::Plateau:
             return 0x504c4154u;  // PLAT
         case LandmarkKind::Crater:
@@ -259,7 +249,6 @@ double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion) {
             return std::lerp(30.0, 36.0, roll);
         case LandmarkKind::Swamp:
         case LandmarkKind::Marsh:
-        case LandmarkKind::Floodplain:
             return std::lerp(44.0, 50.0, roll);
         case LandmarkKind::Plateau:
             if (generatorVersion >= WorldMeta::PlateauCraterRevisionVersion) {
@@ -302,7 +291,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         return false;
     // Older worlds keep their pre-revision crater guard. New worlds skip every
     // relief family on a river region in landmarkKind above.
-    if (generatorVersion < WorldMeta::FloodplainRevisionVersion &&
+    if (generatorVersion < WorldMeta::RiverReliefExclusionVersion &&
         kind == LandmarkKind::Crater &&
         region.river.flow != RiverFlowDirection::NO)
         return false;
@@ -397,8 +386,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         return LandmarkBodyBase + uint32_t(regionIndex) * 4u + uint32_t(index);
     };
     const auto addPocket = [&](int index, double angle, double distance,
-                               double radius, int levelY, int bedY,
-                               bool floodplain) {
+                               double radius, int levelY, int bedY) {
         LandmarkPocket& pocket = out.pockets[out.pocketCount++];
         pocket.x = out.centerX + std::cos(angle) * distance;
         pocket.z = out.centerZ + std::sin(angle) * distance;
@@ -406,7 +394,6 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         pocket.levelY = levelY;
         pocket.bedY = bedY;
         pocket.body = body(index);
-        pocket.floodplain = floodplain;
     };
     const auto aboveSea = [](int level) {
         return std::max(level, SEA_LEVEL_Y + 1);
@@ -421,7 +408,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
                 std::max(aboveSea(level - 8),
                          level - int(std::lround(std::lerp(
                                      5.0, 9.0, unit(rx, rz, salt ^ 0x62u)))));
-            addPocket(0, 0, 0, r, level, bed, false);
+            addPocket(0, 0, 0, r, level, bed);
             out.rimY = level + 2;
             out.floorY = bed;
             out.radius = std::max(out.radius, r + 14.0);
@@ -439,7 +426,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         const int bed =
             level -
             int(std::lround(std::lerp(4.0, 6.0, unit(rx, rz, salt ^ 0x72u))));
-        addPocket(0, 0, 0, radius, level, std::max(1, bed), false);
+        addPocket(0, 0, 0, radius, level, std::max(1, bed));
         out.rimY = level + 1;
         out.floorY = bed;
     } else if (kind == LandmarkKind::Marsh) {
@@ -450,23 +437,9 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         const int bed =
             level -
             int(std::lround(std::lerp(3.0, 5.0, unit(rx, rz, salt ^ 0xc2u))));
-        addPocket(0, 0, 0, radius, level, std::max(1, bed), false);
+        addPocket(0, 0, 0, radius, level, std::max(1, bed));
         out.rimY = level + 1;
         out.floorY = bed;
-    } else if (kind == LandmarkKind::Floodplain) {
-        // This water is the reach itself, widened over a low flood bench.
-        // It has no independent ledger body; resolveReachStages supplies the
-        // nearby reach id and stage. From generator 39 the owner also carries
-        // its full region square so adjacent floodplain regions join.
-        out.floodplainWidth = std::min(9.0, out.radius * .20);
-        const int level = aboveSea(out.baseY - 2);
-        const double radius =
-            out.radius * std::lerp(.56, .64, unit(rx, rz, salt ^ 0x110u));
-        const int bed =
-            level -
-            int(std::lround(std::lerp(4.0, 6.0, unit(rx, rz, salt ^ 0x120u))));
-        addPocket(0, 0, 0, radius, level, std::max(1, bed), true);
-        out.pockets[0].body = 0;
     }
     return true;
 }
@@ -1428,13 +1401,12 @@ double ravineNoise(const SurfaceTopology& topology, double x, double z,
 bool ravineRegionEligible(const Region& region) {
     return siteEligible(region) && region.land_height_m > SEA_LEVEL_Y + 28 &&
            region.water_distance > 1 &&
-           !region.hasFeature(FeatureMask::LAKE | FeatureMask::DELTA |
-                              FeatureMask::OASIS | FeatureMask::SWAMP |
-                              FeatureMask::MARSH | FeatureMask::FLOODPLAIN |
-                              FeatureMask::PLATEAU | FeatureMask::CRATER |
-                              FeatureMask::BADLANDS | FeatureMask::SALT_FLATS |
-                              FeatureMask::VOLCANO | FeatureMask::PERMAFROST |
-                              FeatureMask::DESERT_DUNES);
+           !region.hasFeature(
+               FeatureMask::LAKE | FeatureMask::DELTA | FeatureMask::OASIS |
+               FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::PLATEAU |
+               FeatureMask::CRATER | FeatureMask::BADLANDS |
+               FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
+               FeatureMask::PERMAFROST | FeatureMask::DESERT_DUNES);
 }
 
 bool ravineStripEligible(const World& world, const RavineStrip& strip) {
@@ -1775,50 +1747,6 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
               [](const LandmarkOwner& a, const LandmarkOwner& b) {
                   return a.key < b.key;
               });
-    if (generatorVersion_ >= WorldMeta::FloodplainRevisionVersion) {
-        // Floodplains own their whole region square so two adjacent flagged
-        // reaches join. Only sides without a floodplain neighbour fade.
-        const auto atCoord = [&](int rx, int rz) -> std::optional<Vec2u> {
-            try {
-                return data.at(rx, rz).region.coord;
-            } catch (const std::out_of_range&) {
-                return std::nullopt;
-            }
-        };
-        const auto floodplainAt = [&](Vec2u coord) {
-            return std::any_of(owners_.begin(), owners_.end(),
-                               [&](const LandmarkOwner& owner) {
-                                   return owner.kind ==
-                                              LandmarkKind::Floodplain &&
-                                          owner.region.x == coord.x &&
-                                          owner.region.y == coord.y;
-                               });
-        };
-        for (auto& owner : owners_) {
-            if (owner.kind != LandmarkKind::Floodplain) continue;
-            owner.centerX = (owner.region.x + .5) * RegionSize;
-            owner.centerZ = (owner.region.y + .5) * RegionSize;
-            owner.radius = RegionSize * .5 + 2.0;
-            uint8_t neighbors = 0;
-            if (const auto coord =
-                    atCoord(int(owner.region.x) - 1, int(owner.region.y));
-                coord && floodplainAt(*coord))
-                neighbors |= 1;
-            if (const auto coord =
-                    atCoord(int(owner.region.x) + 1, int(owner.region.y));
-                coord && floodplainAt(*coord))
-                neighbors |= 2;
-            if (const auto coord =
-                    atCoord(int(owner.region.x), int(owner.region.y) - 1);
-                coord && floodplainAt(*coord))
-                neighbors |= 4;
-            if (const auto coord =
-                    atCoord(int(owner.region.x), int(owner.region.y) + 1);
-                coord && floodplainAt(*coord))
-                neighbors |= 8;
-            owner.floodplainNeighbors = neighbors;
-        }
-    }
     if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {
         // Base heights exclude bounded landforms themselves, so this is the
         // landscape a pool is cut into, not the pool's own shaped floor. An
@@ -2035,33 +1963,6 @@ void LandmarkField::buildWater(const World& world) {
         const size_t index =
             size_t(owner.region.y) * world.width + owner.region.x;
         if (index < regionOwners_.size()) regionOwners_[index] = int32_t(i);
-    }
-    if (generatorVersion_ >= WorldMeta::FloodplainRevisionVersion) {
-        const auto neighbourOwner = [&](const LandmarkOwner& owner, int dx,
-                                        int dz) -> const LandmarkOwner* {
-            int rx = int(owner.region.x) + dx;
-            int rz = int(owner.region.y) + dz;
-            if (wrap.enabled()) rx = int(wrap.wrapRegion(rx));
-            if (wrap.wrapsZ()) rz = int(wrap.wrapRegionZ(rz));
-            if (rx < 0 || rz < 0 || rx >= world.width || rz >= world.height)
-                return nullptr;
-            const int32_t index = regionOwners_[size_t(rz) * world.width + rx];
-            return index < 0 ? nullptr : &owners_[size_t(index)];
-        };
-        for (auto& owner : owners_) {
-            if (owner.kind != LandmarkKind::Floodplain) continue;
-            owner.centerX = (owner.region.x + .5) * RegionSize;
-            owner.centerZ = (owner.region.y + .5) * RegionSize;
-            owner.radius = RegionSize * .5 + 2.0;
-            uint8_t neighbors = 0;
-            for (const auto [bit, dx, dz] : std::array<std::array<int, 3>, 4>{
-                     {{1, -1, 0}, {2, 1, 0}, {4, 0, -1}, {8, 0, 1}}}) {
-                const auto* other = neighbourOwner(owner, dx, dz);
-                if (other && other->kind == LandmarkKind::Floodplain)
-                    neighbors |= uint8_t(bit);
-            }
-            owner.floodplainNeighbors = neighbors;
-        }
     }
     if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {
         const auto wetlandAt = [&](int rx, int rz) {
@@ -2364,7 +2265,6 @@ WaterSurface LandmarkField::sphereWetlandWater(const LandmarkOwner& owner,
 void LandmarkField::refineOwner(
     LandmarkOwner& owner,
     const std::function<double(double, double)>& baseAt) const {
-    if (owner.kind == LandmarkKind::Floodplain) return;
     // Clustered salt pans take their level from the cluster reference, not
     // from this region's own ring of samples. Clustered badlands use the
     // world-space province profile and need no local spill probe either.
@@ -2593,38 +2493,6 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
     return smooth((owner.radius - distance) / fade);
 }
 
-double LandmarkField::floodplainWidthAt(double x, double z) const {
-    if (generatorVersion_ < WorldMeta::LandformWetlandVersion) return 0;
-    double d = 0;
-    const auto* owner = nearest(x, z, &d);
-    if (!owner || owner->kind != LandmarkKind::Floodplain) return 0;
-    if (generatorVersion_ >= WorldMeta::FloodplainRevisionVersion) {
-        // The owner covers its region square. A side shared with another
-        // floodplain region keeps full width; the other sides fade over a
-        // few metres so a floodplain can start and end naturally.
-        if (!containsRegionSquare(*owner, x, z)) return 0;
-        const double half = RegionSize * .5;
-        const double dx = WorldWrap::deltaf(x, owner->centerX, periodX_);
-        const double dz = WorldWrap::deltaf(z, owner->centerZ, periodZ_);
-        double edge = half;
-        if (dx < 0 && !(owner->floodplainNeighbors & 1))
-            edge = std::min(edge, half + dx);
-        if (dx > 0 && !(owner->floodplainNeighbors & 2))
-            edge = std::min(edge, half - dx);
-        if (dz < 0 && !(owner->floodplainNeighbors & 4))
-            edge = std::min(edge, half + dz);
-        if (dz > 0 && !(owner->floodplainNeighbors & 8))
-            edge = std::min(edge, half - dz);
-        const double width = owner->floodplainWidth > 0
-                                 ? owner->floodplainWidth
-                                 : std::min(9.0, owner->radius * .20);
-        return width * smooth(edge / 8.0);
-    }
-    if (d >= owner->radius) return 0;
-    const double fade = std::max(6.0, owner->radius * .25);
-    return owner->radius * .34 * smooth((owner->radius - d) / fade);
-}
-
 const LandmarkOwner* LandmarkField::regionOwner(int64_t x, int64_t z) const {
     if (width_ <= 0 || height_ <= 0) return nullptr;
     int rx = 0, rz = 0;
@@ -2689,14 +2557,10 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
         const bool wetlandMosaic =
             generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
             wetlandKind(owner.kind);
-        const bool floodplainSquare =
-            generatorVersion_ >= WorldMeta::FloodplainRevisionVersion &&
-            owner.kind == LandmarkKind::Floodplain;
         if (owner.clusterShape.active)
             return owner.clusterShape.distanceAt(x, z, periodX_, periodZ_) <
                    1.0;
-        if (wetlandMosaic || floodplainSquare)
-            return containsRegionSquare(owner, x, z);
+        if (wetlandMosaic) return containsRegionSquare(owner, x, z);
         return d < owner.radius;
     };
     for (const auto& owner : owners_) {
@@ -2745,17 +2609,13 @@ LandmarkSample LandmarkField::at(double x, double z) const {
     const bool wetlandMosaic =
         generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         wetlandKind(owner->kind);
-    const bool floodplainSquare =
-        generatorVersion_ >= WorldMeta::FloodplainRevisionVersion &&
-        owner->kind == LandmarkKind::Floodplain;
     const bool clustered = owner->clusterShape.active;
     const double clusterDistance =
         clustered ? owner->clusterShape.distanceAt(x, z, periodX_, periodZ_)
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
-                  : ((wetlandMosaic || floodplainSquare)
-                         ? !containsRegionSquare(*owner, x, z)
-                         : d >= owner->radius))
+                  : (wetlandMosaic ? !containsRegionSquare(*owner, x, z)
+                                   : d >= owner->radius))
         return result;
     result.present = true;
     result.owner = owner->key;
@@ -2815,17 +2675,13 @@ double LandmarkField::shape(double x, double z, double terrain,
     const bool wetlandMosaic =
         generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         wetlandKind(owner->kind);
-    const bool floodplainSquare =
-        generatorVersion_ >= WorldMeta::FloodplainRevisionVersion &&
-        owner->kind == LandmarkKind::Floodplain;
     const bool clustered = owner->clusterShape.active;
     const double clusterDistance =
         clustered ? owner->clusterShape.distanceAt(x, z, periodX_, periodZ_)
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
-                  : ((wetlandMosaic || floodplainSquare)
-                         ? !containsRegionSquare(*owner, x, z)
-                         : d >= owner->radius))
+                  : (wetlandMosaic ? !containsRegionSquare(*owner, x, z)
+                                   : d >= owner->radius))
         return terrain;
     double weight = shapeWeight(*owner, x, z, d);
     double target = terrain;
@@ -2943,29 +2799,6 @@ double LandmarkField::shape(double x, double z, double terrain,
                         target =
                             std::max(target, std::lerp(rim, terrain + 1.0, t));
                     }
-                }
-            }
-            break;
-        }
-        case LandmarkKind::Floodplain: {
-            if (generatorVersion_ < WorldMeta::LandformWetlandVersion) {
-                // Legacy round side pool. New worlds follow the reach itself
-                // in GeneratedHydrology::carve instead.
-                const double hummock = (noise(21, 0x1f31u) - .5) * 4.2 +
-                                       (noise(8, 0x2a77u) - .5) * 2.0 +
-                                       (noise(3, 0x3b81u) - .5) * .8;
-                target = terrain - 2.0 + hummock;
-                for (int i = 0; i < owner->pocketCount; ++i) {
-                    const auto& pocket = owner->pockets[i];
-                    const double pd = pocketDistance(pocket, x, z);
-                    if (pd > pocket.radius) continue;
-                    const double t = std::clamp(pd / pocket.radius, 0.0, 1.0);
-                    const double bed =
-                        pocket.bedY +
-                        (pocket.levelY - 1 - pocket.bedY) * std::pow(t, 1.5);
-                    const double island = (noise(10, 0x4c93u) - .5) * 5.6 +
-                                          (noise(4, 0x5da1u) - .5) * 2.2;
-                    target = std::min(target, bed + island);
                 }
             }
             break;
@@ -3095,11 +2928,6 @@ WaterSurface LandmarkField::waterAt(double x, double z, int groundY,
     }
     for (int i = 0; i < owner->pocketCount; ++i) {
         const auto& pocket = owner->pockets[i];
-        // Floodplain water belongs to the reach: from generator 36 it is
-        // widened in the hydrology owner, not stored as a fixed side pond.
-        if (pocket.floodplain &&
-            generatorVersion_ >= WorldMeta::LandformWetlandVersion)
-            continue;
         if (pocket.levelY <= pocket.bedY) continue;
         if (wetland) {
             // From generator 38 the pools follow the local ground: a pool
@@ -3117,7 +2945,6 @@ WaterSurface LandmarkField::waterAt(double x, double z, int groundY,
                     // Independent tile water: no reservoir body, no shared
                     // level and no refill. Local flow adopts it on an edit.
                     result.body = 0;
-                    result.reach = pocket.reach;
                     result.flow = {};
                 }
                 continue;
@@ -3133,15 +2960,9 @@ WaterSurface LandmarkField::waterAt(double x, double z, int groundY,
         if (pocket.levelY <= result.surfaceY) continue;
         result.surfaceY = pocket.levelY;
         result.body = pocket.body;
-        result.reach = pocket.reach;
         result.flow = {};
     }
-    // `topFill` is a construction-time default that reads `body`. Independent
-    // wetland water has no body, and every landmark pool still rests one
-    // eighth below its tile edge; only a flowing reach fills to the brim.
-    if (result.wet())
-        result.topFill =
-            result.reach ? uint8_t(255) : WaterSurface::RestingFill;
+    if (result.wet()) result.topFill = WaterSurface::RestingFill;
     return result;
 }
 
@@ -3200,17 +3021,13 @@ int LandmarkField::ceilingAt(double x, double z) const {
     const bool wetland =
         generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         wetlandKind(owner->kind);
-    const bool floodplainSquare =
-        generatorVersion_ >= WorldMeta::FloodplainRevisionVersion &&
-        owner->kind == LandmarkKind::Floodplain;
     const bool clustered = owner->clusterShape.active;
     const double clusterDistance =
         clustered ? owner->clusterShape.distanceAt(x, z, periodX_, periodZ_)
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
-                  : ((wetland || floodplainSquare)
-                         ? !containsRegionSquare(*owner, x, z)
-                         : d >= owner->radius))
+                  : (wetland ? !containsRegionSquare(*owner, x, z)
+                             : d >= owner->radius))
         return -1;
     int ceiling = std::max(owner->rimY, owner->baseY + 8);
     if (topology_.isSphere() && wetland) {
@@ -3225,47 +3042,6 @@ int LandmarkField::ceilingAt(double x, double z) const {
     for (int i = 0; i < owner->pocketCount; ++i)
         ceiling = std::max(ceiling, owner->pockets[i].levelY);
     return ceiling;
-}
-
-void LandmarkField::resolveReachStages(
-    const std::function<std::optional<WaterSurface>(double, double)>& stageAt) {
-    for (auto& owner : owners_) {
-        if (owner.kind != LandmarkKind::Floodplain) continue;
-        for (int i = 0; i < owner.pocketCount; ++i) {
-            auto& pocket = owner.pockets[i];
-            std::optional<WaterSurface> stage;
-            if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {
-                // A reach can cross anywhere in the owner; probe the whole
-                // footprint and keep the waterline nearest the owner centre.
-                double bestDistance = std::numeric_limits<double>::max();
-                for (int zi = -6; zi <= 6; ++zi)
-                    for (int xi = -6; xi <= 6; ++xi) {
-                        const double x = pocket.x + xi * owner.radius / 6.0;
-                        const double z = pocket.z + zi * owner.radius / 6.0;
-                        auto candidate = stageAt(x, z);
-                        if (!candidate || !candidate->wet()) continue;
-                        const double distance =
-                            std::hypot(x - pocket.x, z - pocket.z);
-                        if (distance >= bestDistance) continue;
-                        bestDistance = distance;
-                        stage = candidate;
-                    }
-            } else {
-                for (const auto [dx, dz] : std::array<Vec2i, 5>{
-                         {{0, 0}, {16, 0}, {-16, 0}, {0, 16}, {0, -16}}}) {
-                    stage = stageAt(pocket.x + dx, pocket.z + dz);
-                    if (stage && stage->wet()) break;
-                }
-            }
-            if (!stage || !stage->wet()) continue;
-            const int level = std::min(stage->surfaceY, owner.baseY + 3);
-            if (level <= pocket.bedY + 1) continue;
-            pocket.levelY = level;
-            pocket.reach = stage->reach;
-            // Floodplain water belongs to the reach, not a separate body.
-            pocket.body = 0;
-        }
-    }
 }
 
 const LandmarkOwner* LandmarkField::ownerForBody(uint32_t body) const {
@@ -3517,9 +3293,6 @@ void relabelDeltas(World& world) {
         if (world.wrap().wrapsZ()) rz = int(world.wrap().wrapRegionZ(rz));
         if (rx < 0 || rz < 0 || rx >= world.width || rz >= world.height) return;
         auto& region = world.regions[size_t(rz) * world.width + rx];
-        // A fan that reaches an inland bench owns that part of the reach; the
-        // floodplain flag must not survive beside it.
-        region.removeFeature(FeatureMask::FLOODPLAIN);
         region.addFeature(FeatureMask::DELTA);
     };
     for (const auto& fan : world.hydrology->deltaFans()) {

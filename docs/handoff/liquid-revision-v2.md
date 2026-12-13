@@ -90,12 +90,9 @@ files are unavailable in a later session.
   profiling setup. Separate generation, active work, reconciled cells and columns,
   mesh/light dirties, uploads and frame time.
 - Establish the save policy before removing definitions or changing reach identities.
-  Floodplains and mangroves have **no legacy gameplay behavior**. Reserve retired
-  serialized feature bits and prevent raw block IDs, tree IDs or form values from
-  silently decoding as other content. If a pre-v2 slot depends on an incompatible
-  layout, classify it as requiring a new world before loading its region blobs or
-  attaching its liquid ledger. Preserve slot files. Support unaffected saves where
-  compatibility can be verified without retaining either retired feature.
+  Reserve the retired floodplain and mangrove feature bits. Mangrove tree assets and
+  serialized IDs remain valid. Check reach and body identities before changing
+  hydrology, and keep the saved liquid volume authoritative.
 - Version new generation for both shapes through the actual creation and load paths.
   Audit `WorldMeta`, Torus and Sphere generator entry points, world-map replay,
   `river_profiles.dat`, chunk baselines, terrain edit comparisons and the references in
@@ -133,7 +130,7 @@ removing the bank. It checks that the second break adds sea input and the source
 waterline stays level. The fixture coordinates and the original failure are recorded
 in [the baseline](liquid-baseline.md).
 
-## 2. Remove floodplains and mangroves (item 9)
+## 2. Remove the floodplain and mangrove region features (item 9)
 
 - Remove both feature selectors, runtime flag consumers, generation branches, preview
   and inspector labels, localization entries and feature-specific tests on Sphere and
@@ -141,21 +138,27 @@ in [the baseline](liquid-baseline.md).
   `sphere_generation.cpp`, and shared uses in `landforms`, hydrology, flora, trees and
   preview. Remove the dedicated floodplain footprint, widening, bank and sediment
   inputs, overlap rules and legacy switches. Keep ordinary wide rivers, wetlands, flood
-  physics and their valid data. Remove feature-specific fields from new river profiles
-  using the save boundary in step 0.
-- Remove the mangrove tree form, its special habitat and skeleton/root branches, its
-  built-in tree, wood block, materials, foliage entries and uniquely referenced
-  textures. Keep shared tree generation and assets used elsewhere. Verify serialized IDs
-  before removing or reordering content definitions. Regenerate the asset manifest and
-  translations, verify the copied runtime assets, and update active handoff and modding
-  references.
+  physics and their valid data. The river profile payload stores the underlying reach
+  and does not serialize floodplain width.
+- Keep the mangrove tree form, habitat, skeleton, wood, and materials. Let the tree's
+  existing habitat rules determine where it grows. Remove only the mangrove region
+  flag and its map and inspector labels. Keep content IDs and verify the copied assets.
+- Drop the retired flags when reading older maps. Preserve the save format and the
+  stored voxels and liquid ledgers. Increment the generator version for new worlds.
 - The [Sphere landmarks plan](sphere-world-landmarks.md) now tracks deltas through this
   handoff.
 
-**Exit check.** Generate both world shapes. There are no floodplain or mangrove feature
-selections, labels, assets or executable gameplay paths. Ordinary wide rivers,
-oasis/swamp/marsh, shoreline trees, tree saves and region queries still work. Exercise
-the chosen compatibility boundary with old slots.
+**Exit check.** Generate both world shapes and check that neither region feature
+appears. Verify mangroves still grow in eligible habitat, ordinary wide rivers and
+wetlands still generate, and old maps load with the retired flags stripped.
+
+**Implementation.** Torus generator 66 and Sphere generator 67 omit the feature bits.
+The map decoder discards both bits from existing saves, with no change to the format,
+river-profile layout, or mangrove asset IDs. The Torus seed 90 tree regression finds
+natural mangroves using the existing habitat rules without a region flag. The shared
+habitat and skeleton test still checks shallow-water placement and stilt roots.
+The app built successfully, and the affected headless selection passed 308 of 309
+cases. The remaining failure is the Sphere wetland seam case recorded in step 0.
 
 ## 3. Fix snowy shores and blend depression shoulders (items 2 and 4)
 

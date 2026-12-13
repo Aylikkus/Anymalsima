@@ -501,8 +501,8 @@ ordinary spans of the parent reach,
 so `riverAt`, detailed fill, distant queries, edits and the reservoir ledger
 all see them. `landforms::relabelDeltas` moves the map label to the regions
 that actually own a fan. The fan records are saved with the river-profile
-cache. Floodplains stay strictly inland of the coastal delta, so the two
-widened-water features never share a mouth.
+cache. [Liquid revision v2](liquid-revision-v2.md) retires the dedicated
+floodplain feature.
 
 The spring record supplies a bounded per-step input for the fluid solver.
 Water introduced by edits can render exposed faces. Opening new aquifer

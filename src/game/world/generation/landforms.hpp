@@ -184,7 +184,7 @@ RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
                                        int heightRegions, uint16_t selector);
 
 // Shared ravine eligibility. A member must be dry continental upland with no
-// river, lake, wetland, floodplain or lifted landmark. The strip must start on
+// river, lake, wetland or lifted landmark. The strip must start on
 // higher ground, end lower and keep every member eligible. Both world shapes
 // call these so the conflict rules cannot drift.
 bool ravineRegionEligible(const Region& region);
@@ -241,7 +241,6 @@ enum class LandmarkKind : uint8_t {
     Oasis,
     Swamp,
     Marsh,
-    Floodplain,
     Plateau,
     Crater,
     Badlands,
@@ -269,8 +268,6 @@ struct LandmarkPocket {
     int bedY = -1;
     int levelY = -1;
     uint32_t body = 0;
-    uint32_t reach = 0;
-    bool floodplain = false;
 };
 
 // Badlands and salt flats are regional landmarks, not per-region specks.
@@ -393,13 +390,6 @@ struct LandmarkOwner {
     // the former per-region footprint and profile.
     LandformCluster clusterShape{};
     bool depressionSalt = false;
-    // Sides that continue into another floodplain region. From
-    // FloodplainRevisionVersion a floodplain owns its whole region square and
-    // only fades on sides whose neighbour is not also a floodplain.
-    uint8_t floodplainNeighbors = 0;
-    // Extra wetted half-width at full owner strength. Kept separate from the
-    // region-square footprint radius used for joins and ceilings.
-    double floodplainWidth = 0;
     std::array<LandmarkPocket, 3> pockets{};
     int pocketCount = 0;
 };
@@ -474,12 +464,6 @@ class LandmarkField {
     // Region-wide ceiling used by slabs, chunk culling and distant water.
     int regionCeiling(int regionX, int regionZ) const;
     int ceilingAt(double x, double z) const;
-    // Floodplain water inherits the nearby reach stage and identity after
-    // reaches are built. `stageAt` returns no surface when no channel is
-    // close enough.
-    void resolveReachStages(
-        const std::function<std::optional<WaterSurface>(double, double)>&
-            stageAt);
     const LandmarkPocket* pocket(uint32_t body) const;
     // Owner that carries a body, or null. The canonical region in the owner
     // lets the reservoir ledger rebuild a wetland's storage from its mosaic.
@@ -490,12 +474,6 @@ class LandmarkField {
     bool connectedAt(uint32_t body, int x, int z, int level) const;
     bool mayContainBody(uint32_t body, int x0, int z0, int x1, int z1,
                         int width) const;
-    // Floodplain water follows the actual reach: the extra wetted half-width
-    // around the channel, fading out at the owner edge. Zero for other kinds
-    // and for worlds before LandformWetlandVersion. From
-    // FloodplainRevisionVersion the width is smaller and `carve` banks the
-    // outer part above the reach stage.
-    double floodplainWidthAt(double x, double z) const;
 
    private:
     const LandmarkOwner* nearest(double x, double z, double* distance) const;

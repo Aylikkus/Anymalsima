@@ -93,14 +93,7 @@ class GeneratedHydrology {
         int bedY;
         float distance;
         float radius;
-        // Extra wetted half-width where a floodplain owner widens this reach.
-        float floodWidth = 0;
     };
-    // Wetland pools yield across the damp bank and any floodplain bench.
-    static double wetlandRiverClearance(const Channel& channel) {
-        return std::max(RiverBankWidth,
-                        double(channel.floodWidth) + RiverBankWidth);
-    }
     struct LakeInflow {
         uint32_t body;
         Vec2i mouth;

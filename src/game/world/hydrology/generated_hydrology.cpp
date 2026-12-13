@@ -91,7 +91,7 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->generatorVersion = world.generatorVersion;
     result->oceanAcrossBasins =
         oceanAcrossBasins || result->connectedSphereOcean();
-    // Landmark water owners (floodplains, wetlands, salt pans) are selected
+    // Landmark water owners (wetlands and salt pans) are selected
     // from the feature flags. A sphere enables the same field only from the
     // landmark generator version, so an older sphere save keeps its previous
     // uncarved water map and cannot inject a phantom bench or river clearance.
@@ -207,23 +207,6 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
         anym::measure::count("hydrology river index entries", entries);
         anym::measure::noteScalar("hydrology river index bytes",
                                   double(result->memoryUsage().indexes));
-    }
-    // Floodplain side pools follow the nearby reach stage rather than a
-    // separate static level. This happens once, after spans exist, so
-    // detailed chunks and unloaded queries share the same datum.
-    {
-        anym::measure::ScopedPhase phase("Hydrology/landmark water");
-        result->landmarks.resolveReachStages(
-            [&](double x, double z) -> std::optional<WaterSurface> {
-                const auto tile =
-                    result->isSphere()
-                        ? result->canonicalTile(
-                              {int(std::floor(x)), int(std::floor(z))})
-                        : Vec2i{int(x), int(z)};
-                if (const auto channel = result->riverAt(tile.x, tile.y))
-                    return channel->water;
-                return std::nullopt;
-            });
     }
     result->preparedLakes.clear();
     result->preparedLakes.rehash(0);
@@ -2113,9 +2096,10 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
     if (!standing.wet() && landmarks.any())
         standing = landmarks.waterAt(
             double(x), double(z), groundY,
-            channel && channel->distance <=
-                           channel->radius + wetlandRiverClearance(*channel));
-    if (channel && channel->distance <= channel->radius + channel->floodWidth &&
+            channel &&
+                channel->distance <=
+                    channel->radius + GeneratedHydrology::RiverBankWidth);
+    if (channel && channel->distance <= channel->radius &&
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.depth(groundY) > 0 &&
@@ -2136,7 +2120,7 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
     const auto channel = riverAt(x, z);
     if (groundY < 0 && channel) return sampleRiverColumn(x, z).second;
     const auto standing = standingWaterAt(x, z, groundY);
-    if (channel && channel->distance <= channel->radius + channel->floodWidth &&
+    if (channel && channel->distance <= channel->radius &&
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.surfaceY > groundY + 1 &&
@@ -2250,7 +2234,7 @@ after_lake:
         const auto channel = riverAt(x, z);
         const bool bank =
             channel && channel->distance <=
-                           channel->radius + wetlandRiverClearance(*channel);
+                           channel->radius + GeneratedHydrology::RiverBankWidth;
         const auto pocket =
             landmarks.waterAt(double(x), double(z), groundY, bank);
         if (pocket.wet()) return pocket;
@@ -2527,7 +2511,7 @@ bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
             const auto channel = riverAt(x, z);
             if (channel &&
                 channel->distance <=
-                    channel->radius + wetlandRiverClearance(*channel))
+                    channel->radius + GeneratedHydrology::RiverBankWidth)
                 return false;
         }
         return landmarks.connectedAt(body, x, z, level);

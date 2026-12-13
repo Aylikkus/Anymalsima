@@ -379,6 +379,7 @@ set(world_cases
     vegetation_flags_burned_area_places_sparse_ash_and_bumps
     vegetation_flags_change_tree_candidate_counts
     vegetation_flags_natural_seed_mangrove
+    liquid_revision_no_retired_features
     coral_aquatic_site_rules
     coral_mesh_recipe
     coral_generation_accepts_shallow_sea_and_rejects_controls
@@ -390,10 +391,8 @@ set(world_cases
     landform_wetland_ice_adopts_a_local_cell
     landform_wetland_mosaic_and_adjacent_regions
     landform_lod_natural_seed_halo
-    landform_floodplain_inherits_reach_stage
     landform_wetland_pools_yield_to_the_river
     landform_wetland_version_gate_keeps_legacy_water
-    landform_floodplain_widens_the_reach_without_a_pond
     landform_salt_crust_rejects_ordinary_trees
     landform_surface_profiles_and_materials
     landform_wide_relief_profiles
@@ -407,8 +406,6 @@ set(world_cases
     landform_lowland_rivers_keep_depression_label
     landform_depression_salt_pan_replays_as_bare_crust
     landform_cliff_natural_seed_probe
-    landform_floodplain_selection_is_rare_and_gentle
-    landform_floodplain_joins_adjacent_regions
     landform_wetland_pools_stay_shallow_on_relief
     landform_dune_lake_is_an_oasis_bank
     landform_global_water_lookup_matches_halo
@@ -417,7 +414,7 @@ set(world_cases
     landform_salt_clusters_share_one_pan_level
     landform_badlands_cluster_meets_its_shore_smoothly
     landform_salt_clusters_form_a_flat_dent
-    landform_delta_spreads_distributaries_and_excludes_floodplain
+    landform_delta_spreads_distributaries
     chunk_lookup_boundaries
     chunk_missing
     chunk_unregister_lifetime

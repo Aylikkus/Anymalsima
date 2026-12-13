@@ -269,12 +269,13 @@ TEST(vegetation_flags_natural_seed_mangrove) {
     const auto* mangrove = findTree(assets, "trees.mangrove");
     CHECK(mangrove != nullptr);
     const TreeSpeciesTable table(assets);
-    int flagged = 0, mangroves = 0;
+    int mangroves = 0;
     for (int rz = 0; rz < world.height && mangroves == 0; ++rz)
         for (int rx = 0; rx < world.width && mangroves == 0; ++rx) {
             const auto& region = world.regions[size_t(rz) * world.width + rx];
-            if (!region.hasFeature(FeatureMask::MANGROVE)) continue;
-            ++flagged;
+            if (region.water_distance > 1 || region.temperature_c < 18.f ||
+                region.humidity < .65f)
+                continue;
             const auto terrain = TerrainNeighborhood::capture(
                 world, {unsigned(rx), unsigned(rz)}, assets);
             RegionTreesInput input{
@@ -282,6 +283,24 @@ TEST(vegetation_flags_natural_seed_mangrove) {
             for (const auto& tree : generateRegionTrees(input))
                 if (tree->species == mangrove->id) ++mangroves;
         }
-    CHECK(flagged > 0);
     CHECK(mangroves > 0);
+}
+
+TEST(liquid_revision_no_retired_features) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    CHECK(findTree(assets, "trees.mangrove"));
+    constexpr auto retired = FeatureMask((1u << 14) | (1u << 15));
+    for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto settings = WorldGenSettings::fromSeed(90);
+        settings.width = settings.height = 24;
+        settings.setShape(shape);
+        const auto world =
+            WorldGenerator{}.generate(settings, &assets, [] { return false; });
+        CHECK(world.shape == shape);
+        CHECK(world.hydrology);
+        CHECK(std::ranges::none_of(world.regions, [](const Region& region) {
+            return region.hasFeature(retired);
+        }));
+    }
 }

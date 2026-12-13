@@ -27,15 +27,6 @@ double featureRoll(int x, int z, uint32_t seed, uint32_t salt) {
     return SoilGenerator::unit(x, z, seed ^ salt);
 }
 
-// A floodplain is a low alluvial bench, not a river terrace. Keep it on
-// lowland reaches whose neighbouring regions do not climb or drop sharply.
-constexpr float FloodplainNeighborHeightLimit = .04f;
-constexpr double FloodplainChance = .20;
-constexpr uint32_t FloodplainSalt = 0x464c4f44u;  // "FLOD"
-// A floodplain must fit across its valley. If the local cross-section already
-// rises or falls by more than this, the river stage would sit on a pedestal
-// or need a levee against the hillside.
-constexpr double FloodplainCrossSectionLimit = 3.0;
 // Plateau/crater selection and the small-world fallback live in landforms so
 // Torus and sphere feature passes share one authority.
 // Cliffs are one landmark per 3x3-region cell, not a hairline on every steep
@@ -80,57 +71,6 @@ constexpr double DeadZoneChance = .005;
 constexpr uint32_t BurnedAreaSalt = 0x4255524eu;  // "BURN"
 constexpr uint32_t DeadZoneSalt = 0x44454144u;    // "DEAD"
 
-Vec2i flowDelta(RiverFlowDirection flow) {
-    switch (flow) {
-        case RiverFlowDirection::NW:
-            return {-1, -1};
-        case RiverFlowDirection::N:
-            return {0, -1};
-        case RiverFlowDirection::NE:
-            return {1, -1};
-        case RiverFlowDirection::E:
-            return {1, 0};
-        case RiverFlowDirection::SE:
-            return {1, 1};
-        case RiverFlowDirection::S:
-            return {0, 1};
-        case RiverFlowDirection::SW:
-            return {-1, 1};
-        case RiverFlowDirection::W:
-            return {-1, 0};
-        case RiverFlowDirection::NO:
-            break;
-    }
-    return {0, 0};
-}
-
-// Height span across the river at a region centre, perpendicular to its flow.
-// The river route visits region centres, so this sees the valley the flood
-// bench would be cut into without letting the reach's own downhill grade
-// disqualify an otherwise flat site. Features are excluded because they are
-// still being selected while this probe runs.
-double floodplainCrossSectionRelief(const World &world, const Region &region) {
-    const Vec2i along = flowDelta(region.river.flow);
-    if (!along.x && !along.y) return 0;
-    const Vec2i across{-along.y, along.x};
-    const double length = std::hypot(double(across.x), double(across.y));
-    const double ux = across.x / length, uz = across.y / length;
-    const auto data =
-        TerrainNeighborhood::baseCapture(world, region.coord, false);
-    TerrainSampler base(data, false, true);
-    const double cx = (region.coord.x + .5) * TerrainTuning::RegionX;
-    const double cz = (region.coord.y + .5) * TerrainTuning::RegionZ;
-    int low = std::numeric_limits<int>::max();
-    int high = std::numeric_limits<int>::min();
-    for (int step : {-2, -1, 0, 1, 2}) {
-        const double x = cx + ux * step * 20.0;
-        const double z = cz + uz * step * 20.0;
-        const int y = int(std::floor(base.baseHeight(x, z)));
-        low = std::min(low, y);
-        high = std::max(high, y);
-    }
-    return double(high - low);
-}
 // A small pan stays inside its depression region. Keep mapped water and
 // even the dry banks of refined channels out of that footprint.
 bool depressionPanIsDry(const World &world,
@@ -153,8 +93,8 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
     const auto index = [&](int x, int z) {
         return size_t(wrap.wrapRegionZ(z)) * w + wrap.wrapRegion(x);
     };
-    const auto pocketFeatures = FeatureMask::FLOODPLAIN | FeatureMask::SWAMP |
-                                FeatureMask::MARSH | FeatureMask::OASIS;
+    const auto pocketFeatures =
+        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::OASIS;
     const auto wetFeatures =
         pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
     constexpr int Side = WorldWrap::RegionSize;
@@ -1440,54 +1380,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.addFeature(FeatureMask::BEACH);
             }
 
-            // --- FLOODPLAIN ---
-            // Only a fraction of gentle lowland reaches get a floodplain, and
-            // never one whose neighbours rise or fall steeply: the widened
-            // bench would otherwise need a levee against a hillside. A delta
-            // is a river mouth, not the valley bench behind it: when the
-            // coast marks a delta, keep the two widened-water features apart.
-            const bool riverRegion = r.river.flow != RiverFlowDirection::NO;
-            // A delta claims the coastal mouth, so the floodplain bench
-            // starts one region inland from the sea. This is what keeps the
-            // two features from stacking their widened water on one reach.
-            const bool deltaCoast =
-                world.generatorVersion >= WorldMeta::DeltaVersion &&
-                r.water_distance <= 1;
-            if (riverRegion && !is_water(r) && !deltaCoast &&
-                (r.land == LandType::PLAINS || r.land == LandType::HILLS) &&
-                featureRoll(x, y, settings.feature_seed, FloodplainSalt) <
-                    FloodplainChance) {
-                // Measure the valley sides, not the river's own gradient: a
-                // reach descending at a steady grade is still a floodplain.
-                const Vec2i along = flowDelta(r.river.flow);
-                float neighborHeightDiff = 0.0f;
-                for (int dy = -1; dy <= 1; ++dy)
-                    for (int dx = -1; dx <= 1; ++dx) {
-                        if (dx == 0 && dy == 0) continue;
-                        if ((dx == along.x && dy == along.y) ||
-                            (dx == -along.x && dy == -along.y))
-                            continue;
-                        const int nx = (x + dx + w) % w;
-                        const int ny = (y + dy + h) % h;
-                        neighborHeightDiff = std::max(
-                            neighborHeightDiff,
-                            std::abs(world.regions[idx(nx, ny)].height -
-                                     r.height));
-                    }
-                if (neighborHeightDiff <= FloodplainNeighborHeightLimit &&
-                    floodplainCrossSectionRelief(world, r) <=
-                        FloodplainCrossSectionLimit)
-                    r.addFeature(FeatureMask::FLOODPLAIN);
-            }
-
-            // --- MANGROVE ---
-            if (r.river.flow != RiverFlowDirection::NO &&
-                r.water_distance == 1 && r.temperature_c > 20 &&
-                r.humidity > 0.7f) {
-                r.addFeature(FeatureMask::MANGROVE);
-            }
-
             // --- DESERT DUNES ---
+            const bool riverRegion = r.river.flow != RiverFlowDirection::NO;
             if (r.temperature_c >= 18.f && r.humidity < .3f &&
                 (r.land == LandType::PLAINS || r.land == LandType::HILLS)) {
                 const float sx = x + settings.feature_seed * 13.37f;
@@ -1620,7 +1514,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             }
 
             // A clustered dry province owns its whole footprint. Competing
-            // wetland, oasis and floodplain families would win in the landmark
+            // wetland and oasis families would win in the landmark
             // ordering and cut a green or wet hole out of the badlands or
             // salt disc.
             if (r.hasFeature(FeatureMask::BADLANDS) ||
@@ -1721,7 +1615,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     center.hasFeature(FeatureMask::SWAMP) ||
                     center.hasFeature(FeatureMask::MARSH) ||
                     center.hasFeature(FeatureMask::OASIS) ||
-                    center.hasFeature(FeatureMask::FLOODPLAIN) ||
                     center.hasFeature(FeatureMask::LAKE) ||
                     center.hasFeature(FeatureMask::DELTA))
                     continue;

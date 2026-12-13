@@ -1,5 +1,8 @@
 # Overworld generation v1 implementation plan
 
+This handoff records the original generation work. [Liquid revision v2](liquid-revision-v2.md)
+retires floodplains and the mangrove region flag. Mangrove trees continue to use their habitat rules.
+
 The finish line is a world the player can read from the ground. They can spot a volcano on the horizon, stand beneath a projecting cliff, find palms by desert water, and follow changes in vegetation from open marsh to wooded swamp. Soil has one lasting quality at each horizontal position. Two equally grassy plots can grow plants at different speeds.
 
 Implement the numbered slices in order. Each ends with a check that can be run before starting the next. The maintainer chose a stationary lava pool with a hot vent, marine reefs confined to warm coastal shallows, and permanently sparse burned areas. Dimensions, growth rates and density values suggested below are initial tuning choices. Farming, inspection tools and fertilizer items belong to subsequent gameplay work.

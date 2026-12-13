@@ -419,14 +419,6 @@ msgstr "Swamp"
 msgid "Marsh"
 msgstr "Marsh"
 
-#: src/game/utils/region_enum_maps.hpp:59
-msgid "Floodplain"
-msgstr "Floodplain"
-
-#: src/game/utils/region_enum_maps.hpp:60
-msgid "Mangrove"
-msgstr "Mangrove"
-
 #: src/game/utils/region_enum_maps.hpp:61
 msgid "Dense Forest"
 msgstr "Dense Forest"

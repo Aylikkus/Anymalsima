@@ -53,8 +53,8 @@ void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
     const size_t count = size_t(std::max(w, 0)) * size_t(std::max(h, 0));
     if (w <= 0 || h <= 0 || lakeCoverage.size() != count) return;
     constexpr int Side = WorldWrap::RegionSize;
-    const auto pocketFeatures = FeatureMask::FLOODPLAIN | FeatureMask::SWAMP |
-                                FeatureMask::MARSH | FeatureMask::OASIS;
+    const auto pocketFeatures =
+        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::OASIS;
     const auto wetFeatures =
         pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
     const bool continental =
@@ -804,7 +804,6 @@ void WorldGenerator::generateSphereLandmarks(
                 center.hasFeature(FeatureMask::SWAMP) ||
                 center.hasFeature(FeatureMask::MARSH) ||
                 center.hasFeature(FeatureMask::OASIS) ||
-                center.hasFeature(FeatureMask::FLOODPLAIN) ||
                 center.hasFeature(FeatureMask::LAKE) ||
                 center.hasFeature(FeatureMask::DELTA))
                 continue;
@@ -820,8 +819,8 @@ void WorldGenerator::generateSphereLandmarks(
                               member.river.flow != RiverFlowDirection::NO ||
                               member.hasFeature(
                                   FeatureMask::SWAMP | FeatureMask::MARSH |
-                                  FeatureMask::OASIS | FeatureMask::FLOODPLAIN |
-                                  FeatureMask::LAKE | FeatureMask::DELTA) ||
+                                  FeatureMask::OASIS | FeatureMask::LAKE |
+                                  FeatureMask::DELTA) ||
                               member.hasFeature(FeatureMask::BADLANDS) ||
                               member.hasFeature(FeatureMask::SALT_FLATS) ||
                               member.hasFeature(FeatureMask::PLATEAU) ||

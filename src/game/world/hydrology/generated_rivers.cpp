@@ -204,10 +204,6 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     if (!candidates) return {};
     std::optional<Channel> result;
     float best = std::numeric_limits<float>::infinity();
-    // A floodplain widens the reach without changing the channel itself.
-    // Query once per candidate point; the owner lookup is O(1).
-    const float floodWidth =
-        landmarks.any() ? float(landmarks.floodplainWidthAt(x, z)) : 0.f;
     const int deltaSurface = deltas.empty() ? -1 : deltaSurfaceAt(x, z);
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     const bool deltaArea =
@@ -219,10 +215,7 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
         const auto p = project(x, z, from, to, isSphere() ? 0 : width * Side,
                                isSphere() ? 0 : height * Side);
         const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
-        const float extra =
-            wideRivers ? std::min(floodWidth, MaxRiverWidth * .5f - radius)
-                       : floodWidth;
-        if (p.distance > radius + BankWidth + extra) continue;
+        if (p.distance > radius + BankWidth) continue;
         // Wet channel cores take precedence over another channel's bank.
         const float priority =
             p.distance <= radius
@@ -251,8 +244,7 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
         result = Channel{{level, 0, span.reach, {dx / length, dz / length}},
                          level - depth - 1,
                          p.distance,
-                         radius,
-                         extra};
+                         radius};
         result->water.riverDepth = uint8_t(
             deltaSurface >= 0 || deltaArea ? 1 : std::round(centerDepth));
         if (naturalProfiles) {
@@ -340,60 +332,6 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
             if (high != riverCeilings.end() && bed < high->second &&
                 (river || hasChannel(x - 1, z - 1, x + 2, z + 2)))
                 bed = std::max(bed, double(bankTop(x, z)));
-        }
-    }
-    const double minBed = std::max(0., originalY - MaxRiverCut);
-    const double floodLimit =
-        river ? river->radius + river->floodWidth +
-                    (generatorVersion >= WorldMeta::FloodplainRevisionVersion
-                         ? BankWidth
-                         : 0.0)
-              : 0.0;
-    if (river && river->floodWidth > .5f && river->distance <= floodLimit &&
-        !standingWaterAt(x, z, int(originalY)).wet()) {
-        // A floodplain is a widened reach, not a detached pond. Cut a low
-        // braided bench around the actual channel and leave bars above the
-        // stage.
-        const double surface = double(river->water.surfaceY);
-        const double braid =
-            (SoilGenerator::field(x, z, 7, featureSeed ^ 0x464c5031u, periodX(),
-                                  periodZ()) -
-             .5) *
-            3.6;
-        const double bench = surface - 2.4 + braid;
-        if (generatorVersion >= WorldMeta::FloodplainRevisionVersion) {
-            // Border the wet bench with a low alluvial bank. The bank starts
-            // one column inside the wet half-width and stands at least one
-            // block above the reach stage, so water cannot run over a
-            // downhill shoulder. The owner still fades to zero at its edge,
-            // so the bank never cuts across the flowing channel.
-            const double outer = river->radius + river->floodWidth;
-            const double bankStart =
-                std::max(double(river->radius), outer - 1.0);
-            const double bank = std::max(originalY, surface);
-            if (river->distance <= river->radius) {
-                // The core channel keeps its deeper bed.
-            } else if (river->distance <= bankStart) {
-                bed = bench;
-            } else if (river->distance <= outer) {
-                bed = bank;
-            } else {
-                // Carry the bank one damp-bank width past the wet bench, so
-                // the first dry column outside the reach never sits below
-                // the water top.
-                bed = std::max(bed, bank);
-            }
-            bed = std::max(bed, minBed);
-        } else {
-            // Generator 37/38 cross-section: fade the bench back to the
-            // original ground. Kept for saved worlds.
-            const double across = std::clamp(
-                double(river->distance - river->radius) / river->floodWidth, 0.,
-                1.);
-            const double fade = across * across * (3.0 - 2.0 * across);
-            const double lowered = std::lerp(bench, originalY, fade);
-            bed = std::min(bed, lowered);
-            bed = std::clamp(bed, minBed, originalY);
         }
     }
     // The whole delta region uses the shallow distributary bed, including a
@@ -494,9 +432,7 @@ bool GeneratedHydrology::regionHasRiverWater(int region,
     TerrainSampler sampler(data, true);
     const auto wetAt = [&](int x, int z) {
         const auto channel = riverAt(x, z);
-        if (!channel ||
-            channel->distance > channel->radius + channel->floodWidth)
-            return false;
+        if (!channel || channel->distance > channel->radius) return false;
         const int groundY = int(std::floor(carve(x, z, sampler.surface(x, z))));
         return waterAt(x, z, groundY).reach != 0;
     };
@@ -586,15 +522,8 @@ void GeneratedHydrology::indexSpan(uint32_t id) {
     const auto& span = spans[id];
     const Vec2i from = span.from();
     const Vec2i to = span.to();
-    int pad =
+    const int pad =
         int(std::ceil(std::max(span.radius0(), span.radius1()) + BankWidth));
-    // A floodplain widens the wetted reach beyond the bank. Index the span in
-    // every bucket a widened query can reach, or a distant query would see a
-    // normal channel and stop the bench at a bucket edge. The revised
-    // floodplain caps its width at 9 tiles; older worlds keep the old 20.
-    if (generatorVersion >= WorldMeta::LandformWetlandVersion)
-        pad +=
-            generatorVersion >= WorldMeta::FloodplainRevisionVersion ? 9 : 20;
     const int x0 = std::min(from.x, to.x) - pad;
     int z0 = std::min(from.y, to.y) - pad;
     const int x1 = std::max(from.x, to.x) + pad;

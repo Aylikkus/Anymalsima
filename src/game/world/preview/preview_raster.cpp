@@ -1482,8 +1482,7 @@ void drawForestAndWetlands(Image& image, const Request& request,
             const bool forest =
                 cell.vegetation == int8_t(VegetationType::FOREST) ||
                 cell.vegetation == int8_t(VegetationType::RAINFOREST) ||
-                cell.hasFeature(FeatureMask::DENSE_FOREST) ||
-                cell.hasFeature(FeatureMask::MANGROVE);
+                cell.hasFeature(FeatureMask::DENSE_FOREST);
             if (!marsh && !swamp && !forest) continue;
             // The start site already has the generated tree billboards, so
             // only keep the open-water wetland marks here. Generation stages

@@ -152,26 +152,13 @@ visual agreement remain unmeasured here.
 
 ### Save boundary for feature removal
 
-Adopt format 6 when the incompatible removals land in step 2. Activate the new
-minimum format and the asset and serialized layout changes together. Formats
-4 and 5 can contain mangrove tree and block IDs in region blobs, terrain edits,
-tree overrides or placed data. The catalogue cannot prove an individual old
-slot safe from its metadata. Require a new world for those slots without
-reading their payloads. Keep their files intact and their entries visible in
-Load World. A format 6 slot must also carry a new, recognized generator version
-for its actual shape. Allocate those versions in step 2 alongside the actual
-generator changes. Reserve the old feature bit positions 14 and 15.
-
-Reuse `WorldMeta::supportsWorldLoad` and `save_catalog::requireSupported`. The
-latter already guards world-map loading, ledger loading and gameplay startup.
-Keep this format boundary distinct from invalidating the derived
-`river_profiles.dat` cache. The cache is checked against the map, generator and
-payload version. Never use a cache rebuild to migrate or discard `water.dat`.
-Audit the Torus and Sphere creation paths, generation replay and loaded
-region baselines together when reach IDs change. The existing
-`save_catalog_liquid_format_boundary` test confirms the preexisting rejection
-mechanism. In step 2, extend it with format 4 and 5 sentinel payloads and format
-6 round trips on each topology.
+The final removal keeps mangrove content and its serialized IDs. Formats 4
+and 5 retain their existing load boundary. World-map decoding drops retired
+region feature bits 14 and 15. New worlds use Torus generator 66 or Sphere
+generator 67. River profile records retain their existing layout. Their cache
+already checks the map, generator and payload version, and ledger volume
+continues to load through `water.dat`. Previously explored terrain remains
+in its saved region blobs.
 
 ### Headless results
 

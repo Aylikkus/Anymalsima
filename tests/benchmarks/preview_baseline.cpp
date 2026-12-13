@@ -487,8 +487,6 @@ int main(int argc, char** argv) {
         {"delta", FeatureMask::DELTA},
         {"swamp", FeatureMask::SWAMP},
         {"marsh", FeatureMask::MARSH},
-        {"mangrove", FeatureMask::MANGROVE},
-        {"floodplain", FeatureMask::FLOODPLAIN},
         {"depression", FeatureMask::SALT_FLATS},
         {"volcano", FeatureMask::VOLCANO},
         {"sea ice", FeatureMask::SEA_ICE},

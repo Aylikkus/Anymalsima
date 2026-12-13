@@ -221,14 +221,6 @@
             },
             {
                 "required_features": [
-                    "Floodplain"
-                ],
-                "allow_underwater": true,
-                "priority": 10,
-                "weight": 2
-            },
-            {
-                "required_features": [
                     "Delta"
                 ],
                 "allow_underwater": true,
@@ -283,14 +275,6 @@
                 "allow_underwater": false,
                 "priority": 0,
                 "weight": 1
-            },
-            {
-                "required_features": [
-                    "Floodplain"
-                ],
-                "allow_underwater": true,
-                "priority": 10,
-                "weight": 2
             },
             {
                 "required_features": [
@@ -442,14 +426,6 @@
             },
             {
                 "required_features": [
-                    "Floodplain"
-                ],
-                "allow_underwater": true,
-                "priority": 10,
-                "weight": 2
-            },
-            {
-                "required_features": [
                     "Delta"
                 ],
                 "allow_underwater": true,
@@ -548,14 +524,6 @@
             },
             {
                 "required_features": [
-                    "Floodplain"
-                ],
-                "allow_underwater": true,
-                "priority": 10,
-                "weight": 2
-            },
-            {
-                "required_features": [
                     "Delta"
                 ],
                 "allow_underwater": true,
@@ -619,14 +587,6 @@
                 "allow_underwater": false,
                 "priority": 0,
                 "weight": 1
-            },
-            {
-                "required_features": [
-                    "Floodplain"
-                ],
-                "allow_underwater": true,
-                "priority": 10,
-                "weight": 2
             },
             {
                 "required_features": [

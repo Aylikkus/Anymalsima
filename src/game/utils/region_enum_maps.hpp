@@ -56,8 +56,6 @@ struct RegionEnumMaps {
             {__("Crater"), FeatureMask::CRATER},
             {__("Swamp"), FeatureMask::SWAMP},
             {__("Marsh"), FeatureMask::MARSH},
-            {__("Floodplain"), FeatureMask::FLOODPLAIN},
-            {__("Mangrove"), FeatureMask::MANGROVE},
             {__("Dense Forest"), FeatureMask::DENSE_FOREST},
             {__("Clearing"), FeatureMask::CLEARING},
             {__("Dead Zone"), FeatureMask::DEAD_ZONE},
