@@ -508,10 +508,7 @@ class TerrainSampler {
         return volcanoes.any() ? volcanoes.at(double(x), double(z))
                                : landforms::VolcanoSample{};
     }
-    landforms::LandmarkSample landmarkAt(int64_t x, int64_t z) const {
-        return landmarks.any() ? landmarks.at(double(x), double(z))
-                               : landforms::LandmarkSample{};
-    }
+    landforms::LandmarkSample landmarkAt(int64_t x, int64_t z) const;
     int featureIceDepth(int x, int z, bool sea = true) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,

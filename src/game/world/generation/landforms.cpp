@@ -80,13 +80,9 @@ bool wetlandKind(LandmarkKind kind) {
     return kind == LandmarkKind::Swamp || kind == LandmarkKind::Marsh;
 }
 
-// Per-shape family gate. A sphere baseline pass already writes PERMAFROST and
-// hydrology can later add OASIS/LAKE to dunes; those are not Torus-wide
-// landmark owners and must not shape a sphere until their own parity step
-// enables both the terrain and the water path. Broad relief, volcanoes,
-// cliffs, ravines, badlands and salt flats are enabled; wetlands, floodplains
-// and deltas follow their own steps.
-bool sphereLandmarkFamilyEnabled(LandmarkKind kind) {
+bool sphereLandmarkFamilyEnabled(LandmarkKind kind, int version) {
+    if (kind == LandmarkKind::Oasis || wetlandKind(kind))
+        return version >= WorldMeta::SphereWetlandVersion;
     switch (kind) {
         case LandmarkKind::Plateau:
         case LandmarkKind::Crater:
@@ -1711,6 +1707,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
     regionOwners_.clear();
     hasWaterDistance_ = false;
     topology_ = data.topology;
+    if (data.isSphere()) sphereField_ = data.field;
     width_ = data.width;
     height_ = data.height;
     periodX_ = data.periodX();
@@ -1766,7 +1763,8 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
                 continue;
             if (data.topology.isSphere() &&
                 (data.generatorVersion < WorldMeta::SphereLandmarksVersion ||
-                 !sphereLandmarkFamilyEnabled(owner.kind)))
+                 !sphereLandmarkFamilyEnabled(owner.kind,
+                                              data.generatorVersion)))
                 continue;
             const bool duplicate = std::any_of(
                 owners_.begin(), owners_.end(),
@@ -1833,6 +1831,9 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
             // that may lie outside the captured halo.
             if (data.topology.isSphere() && owner.clusterShape.active)
                 return false;
+            if (data.isSphere() &&
+                (wetlandKind(owner.kind) || owner.kind == LandmarkKind::Oasis))
+                return true;
             const int64_t dx =
                 data.width > 0
                     ? WorldWrap::delta(owner.region.x, int64_t(data.center.x),
@@ -1904,7 +1905,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
             // below. Owners in the outer ring cannot afford the sampler's
             // coast/cliff neighbourhood, so they fall back to the macro
             // height.
-            if (anyWetland)
+            if (anyWetland && !data.isSphere())
                 for (auto& owner : owners_) {
                     if (!wetlandKind(owner.kind)) continue;
                     const int64_t dx = WorldWrap::delta(
@@ -1930,7 +1931,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
     }
     if (generatorVersion_ >= WorldMeta::LandformWetlandVersion) {
         for (auto& owner : owners_) {
-            if (!wetlandKind(owner.kind)) continue;
+            if (!wetlandKind(owner.kind) || topology_.isSphere()) continue;
             const auto neighbor = [&](int dx, int dz) {
                 try {
                     return wetlandRegion(data.at(int(owner.region.x) + dx,
@@ -1980,6 +1981,7 @@ void LandmarkField::buildWater(const World& world) {
     regionOwners_.clear();
     hasWaterDistance_ = false;
     topology_ = world.topology();
+    if (world.isSphere()) sphereField_ = SurfaceField::fromWorld(world);
     generatorVersion_ = world.generatorVersion;
     if (world.generatorVersion < WorldMeta::LandformsVersion ||
         world.width <= 0 || world.height <= 0 ||
@@ -2003,7 +2005,7 @@ void LandmarkField::buildWater(const World& world) {
             continue;
         if (world.isSphere() &&
             (world.generatorVersion < WorldMeta::SphereLandmarksVersion ||
-             !sphereLandmarkFamilyEnabled(owner.kind)))
+             !sphereLandmarkFamilyEnabled(owner.kind, world.generatorVersion)))
             continue;
         owners_.push_back(owner);
     }
@@ -2070,7 +2072,7 @@ void LandmarkField::buildWater(const World& world) {
             return wetlandRegion(world.regions[size_t(rz) * world.width + rx]);
         };
         for (auto& owner : owners_) {
-            if (!wetlandKind(owner.kind)) continue;
+            if (!wetlandKind(owner.kind) || topology_.isSphere()) continue;
             owner.wetlandNeighbors = uint8_t(
                 (wetlandAt(int(owner.region.x) - 1, int(owner.region.y)) ? 1
                                                                          : 0) |
@@ -2152,7 +2154,7 @@ constexpr double WetlandClusterChance = .100;         // of candidate cells
 // raise them for sparser puddles. The mask is a weighted sum centred near
 // 0.5, so a 0.02 change is already noticeable.
 constexpr double MarshPoolThreshold = .65;
-constexpr double SwampPoolThreshold = .5;
+constexpr double SwampPoolThreshold = .60;
 // Extra threshold toward the province edge. This only thins the fringe; it
 // does not change the centre.
 constexpr double WetlandEdgeThreshold = .32;
@@ -2224,6 +2226,70 @@ wetland_cluster::Cluster wetland_cluster::clusterAt(int64_t x, int64_t z,
     return best;
 }
 
+wetland_cluster::Cluster wetland_cluster::clusterAt(
+    double x, double z, uint32_t featureSeed, const SurfaceTopology& topology) {
+    const int regions = int(topology.regionsX());
+    if (regions <= 0) return {};
+    const int cellRegions = std::clamp(regions / 3, 6, int(WetlandClusterCell));
+    const int cells = (regions + cellRegions - 1) / cellRegions;
+    const int candidateCount = cells * cells;
+    const double chance =
+        candidateCount >= 4
+            ? std::max(WetlandClusterChance, 1.5 / double(candidateCount))
+            : WetlandClusterChance;
+    const double span = double(regions) * RegionSize;
+    const double cell = double(cellRegions) * RegionSize;
+    const double reach = std::min(span * .5, cell * WetlandClusterRadiusMax);
+    const auto point = topology.canonicalPoint(x, z);
+    Cluster best;
+    const uint32_t salt = featureSeed ^ WetlandClusterSalt;
+    // Query the finite set of images whose search disk touches the atlas.
+    // Each image compares against clipped canonical cells in its own window.
+    for (const auto& image :
+         seam::ownerImagesTouching(topology, point.x, point.z, -reach, -reach,
+                                   span + reach, span + reach)) {
+        const int firstX =
+            std::max(0, int(std::floor((image.x - reach) / cell)));
+        const int firstZ =
+            std::max(0, int(std::floor((image.z - reach) / cell)));
+        const int lastX = std::min(cells - 1, int((image.x + reach) / cell));
+        const int lastZ = std::min(cells - 1, int((image.z + reach) / cell));
+        for (int cz = firstZ; cz <= lastZ; ++cz)
+            for (int cx = firstX; cx <= lastX; ++cx) {
+                if (unit(cx, cz, salt) >= chance) continue;
+                const double left = cx * cell, top = cz * cell;
+                const double centerX =
+                    left + std::min(cell, span - left) *
+                               (.25 + .5 * unit(cx, cz, salt ^ 0x1a31u));
+                const double centerZ =
+                    top + std::min(cell, span - top) *
+                              (.25 + .5 * unit(cx, cz, salt ^ 0x2b47u));
+                const double radius = std::min(
+                    span * .5, cell * std::lerp(WetlandClusterRadiusMin,
+                                                WetlandClusterRadiusMax,
+                                                unit(cx, cz, salt ^ 0x3c59u)));
+                const double distance =
+                    std::hypot(image.x - centerX, image.z - centerZ);
+                const double weight = smooth((radius - distance) /
+                                             (WetlandClusterFade * RegionSize));
+                if (weight > best.strength ||
+                    (weight > 0 && weight == best.strength &&
+                     std::pair{centerX, centerZ} <
+                         std::pair{best.centerX, best.centerZ}))
+                    best = {true, centerX, centerZ, radius, weight};
+            }
+    }
+    return best;
+}
+
+bool LandmarkField::containsRegionSquare(const LandmarkOwner& owner, double x,
+                                         double z) const {
+    if (topology_.isSphere())
+        return regionOwner(int64_t(std::floor(x)), int64_t(std::floor(z))) ==
+               &owner;
+    return insideRegionSquare(owner, x, z, periodX_, periodZ_);
+}
+
 double wetland_cluster::weightAt(const Cluster& cluster, double x, double z,
                                  int periodX, int periodZ) {
     if (!cluster.active) return 0;
@@ -2235,19 +2301,30 @@ double wetland_cluster::weightAt(const Cluster& cluster, double x, double z,
 
 int LandmarkField::wetlandPoolDepth(const LandmarkOwner& owner, double x,
                                     double z) const {
-    const double strength =
-        owner.cluster.active
-            ? wetland_cluster::weightAt(owner.cluster, x, z, periodX_, periodZ_)
-            : 1.0;
+    double strength = 1.0;
+    if (owner.cluster.active) {
+        if (topology_.isSphere()) {
+            const double distance = ownerDistanceAt(x, z, owner.cluster.centerX,
+                                                    owner.cluster.centerZ);
+            strength = smooth((owner.cluster.radius - distance) /
+                              (WetlandClusterFade * RegionSize));
+        } else {
+            strength = wetland_cluster::weightAt(owner.cluster, x, z, periodX_,
+                                                 periodZ_);
+        }
+    }
+    // One seed for the whole sphere mosaic, so neighbouring owners sample
+    // the same field. Swamp and marsh still use their own pool densities.
+    const uint32_t seed = topology_.isSphere() ? featureSeed_ : owner.seed;
     if (strength < wetland_cluster::Minimum) return 0;
     const bool swamp = owner.kind == LandmarkKind::Swamp;
-    const double mask =
-        swamp ? landmarkNoise(x, z, 2, owner.seed ^ 0x7a19u) * .30 +
-                    landmarkNoise(x, z, 7, owner.seed ^ 0x1f31u) * .36 +
-                    landmarkNoise(x, z, 16, owner.seed ^ 0x4c93u) * .34
-              : landmarkNoise(x, z, 2, owner.seed ^ 0x7a19u) * .46 +
-                    landmarkNoise(x, z, 6, owner.seed ^ 0x1f31u) * .32 +
-                    landmarkNoise(x, z, 13, owner.seed ^ 0x4c93u) * .22;
+    const double mask = swamp
+                            ? landmarkNoise(x, z, 2, seed ^ 0x7a19u) * .30 +
+                                  landmarkNoise(x, z, 7, seed ^ 0x1f31u) * .36 +
+                                  landmarkNoise(x, z, 16, seed ^ 0x4c93u) * .34
+                            : landmarkNoise(x, z, 2, seed ^ 0x7a19u) * .46 +
+                                  landmarkNoise(x, z, 6, seed ^ 0x1f31u) * .32 +
+                                  landmarkNoise(x, z, 13, seed ^ 0x4c93u) * .22;
     // The threshold rises toward the province edge, thinning the puddles to
     // nothing over several regions instead of ending at a region rectangle.
     const double threshold = (swamp ? SwampPoolThreshold : MarshPoolThreshold) +
@@ -2257,6 +2334,31 @@ int LandmarkField::wetlandPoolDepth(const LandmarkOwner& owner, double x,
     // Swamp pools deepen toward the cluster core, which lets the depth tint
     // shade across a basin instead of switching between two flat tones.
     return 1 + int(std::lround((deepest - 1) * strength));
+}
+
+WaterSurface LandmarkField::sphereWetlandWater(const LandmarkOwner& owner,
+                                               double x, double z,
+                                               int* bed) const {
+    const auto tile =
+        topology_.canonicalTile(int64_t(std::floor(x)), int64_t(std::floor(z)))
+            .canonical;
+    const int depth = wetlandPoolDepth(owner, tile.x + .5, tile.z + .5);
+    if (!depth) return {};
+    const int local = int(std::floor(sphereField_.surfaceYAt(tile.x, tile.z)));
+    int spill = local;
+    for (const auto [dx, dz] :
+         std::array<Vec2i, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+        const auto neighbor =
+            topology_.canonicalTile(tile.x + dx, tile.z + dz).canonical;
+        spill = std::min(
+            spill,
+            int(std::floor(sphereField_.surfaceYAt(neighbor.x, neighbor.z))));
+    }
+    // Keep the scrape shallow and leave downhill cells open. Every projected
+    // pool starts below its lowest surrounding bank, including across a seam.
+    if (spill < local || spill <= SEA_LEVEL_Y) return {};
+    if (bed) *bed = spill - depth;
+    return {spill + 1, owner.pockets[0].body};
 }
 
 void LandmarkField::refineOwner(
@@ -2304,9 +2406,11 @@ void LandmarkField::refineOwner(
         // not a single lowest sample, so a mostly flat wetland gets a sensible
         // body volume. The mosaic itself follows the local ground and does not
         // depend on this number.
-        const int base = generatorVersion_ >= WorldMeta::ShallowWetlandVersion
-                             ? samples[count / 4]
-                             : lowest;
+        const int base =
+            generatorVersion_ >= WorldMeta::ShallowWetlandVersion &&
+                    !topology_.isSphere()
+                ? samples[count / 4]
+                : lowest;
         // Keep the table at least one water cell above that ground and round
         // it to a two-metre step: the halo and hydrology must derive the same
         // number from the same base samples.
@@ -2316,9 +2420,12 @@ void LandmarkField::refineOwner(
         const int level = std::max(SEA_LEVEL_Y + 1, table);
         owner.wetlandBase = lowest;
         if (generatorVersion_ >= WorldMeta::ShallowWetlandVersion)
-            owner.cluster =
-                wetland_cluster::clusterAt(int64_t(centreX), int64_t(centreZ),
-                                           featureSeed_, periodX_, periodZ_);
+            owner.cluster = topology_.isSphere()
+                                ? wetland_cluster::clusterAt(
+                                      centreX, centreZ, featureSeed_, topology_)
+                                : wetland_cluster::clusterAt(
+                                      int64_t(centreX), int64_t(centreZ),
+                                      featureSeed_, periodX_, periodZ_);
         auto& pocket = owner.pockets[0];
         pocket.x = owner.centerX;
         pocket.z = owner.centerZ;
@@ -2442,6 +2549,8 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
     }
     if (generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         wetlandKind(owner.kind)) {
+        if (topology_.isSphere())
+            return containsRegionSquare(owner, x, z) ? 1.0 : 0.0;
         const double half = RegionSize * .5;
         const double dx = WorldWrap::deltaf(x, owner.centerX, periodX_);
         const double dz = WorldWrap::deltaf(z, owner.centerZ, periodZ_);
@@ -2493,7 +2602,7 @@ double LandmarkField::floodplainWidthAt(double x, double z) const {
         // The owner covers its region square. A side shared with another
         // floodplain region keeps full width; the other sides fade over a
         // few metres so a floodplain can start and end naturally.
-        if (!insideRegionSquare(*owner, x, z, periodX_, periodZ_)) return 0;
+        if (!containsRegionSquare(*owner, x, z)) return 0;
         const double half = RegionSize * .5;
         const double dx = WorldWrap::deltaf(x, owner->centerX, periodX_);
         const double dz = WorldWrap::deltaf(z, owner->centerZ, periodZ_);
@@ -2587,7 +2696,7 @@ const LandmarkOwner* LandmarkField::nearest(double x, double z,
             return owner.clusterShape.distanceAt(x, z, periodX_, periodZ_) <
                    1.0;
         if (wetlandMosaic || floodplainSquare)
-            return insideRegionSquare(owner, x, z, periodX_, periodZ_);
+            return containsRegionSquare(owner, x, z);
         return d < owner.radius;
     };
     for (const auto& owner : owners_) {
@@ -2645,7 +2754,7 @@ LandmarkSample LandmarkField::at(double x, double z) const {
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
                   : ((wetlandMosaic || floodplainSquare)
-                         ? !insideRegionSquare(*owner, x, z, periodX_, periodZ_)
+                         ? !containsRegionSquare(*owner, x, z)
                          : d >= owner->radius))
         return result;
     result.present = true;
@@ -2655,9 +2764,19 @@ LandmarkSample LandmarkField::at(double x, double z) const {
     result.distance = d;
     result.radius = owner->radius;
     result.weight = shapeWeight(*owner, x, z, d);
-    // Generator-38 swamp/marsh water is a plain tile volume. It has no stable
-    // body id and no shared level: each puddle is adopted into local flow only
-    // when a player opens it.
+    if (wetlandMosaic && topology_.isSphere()) {
+        int bed = 0;
+        const auto water = sphereWetlandWater(*owner, x, z, &bed);
+        if (water.wet()) {
+            result.pocket = true;
+            result.bedY = bed;
+            result.waterY = water.surfaceY;
+            result.body = water.body;
+            result.pocketRadius = owner->pockets[0].radius;
+        }
+        return result;
+    }
+    // Torus generator 38 puddles are adopted into local flow on edit.
     const bool independentWetland =
         wetlandMosaic && generatorVersion_ >= WorldMeta::ShallowWetlandVersion;
     double nearestPocket = std::numeric_limits<double>::max();
@@ -2705,7 +2824,7 @@ double LandmarkField::shape(double x, double z, double terrain,
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
                   : ((wetlandMosaic || floodplainSquare)
-                         ? !insideRegionSquare(*owner, x, z, periodX_, periodZ_)
+                         ? !containsRegionSquare(*owner, x, z)
                          : d >= owner->radius))
         return terrain;
     double weight = shapeWeight(*owner, x, z, d);
@@ -2713,6 +2832,9 @@ double LandmarkField::shape(double x, double z, double terrain,
     const auto noise = [&](int scale, uint32_t salt) {
         return landmarkNoise(x, z, scale, owner->seed ^ salt);
     };
+    if (topology_.isSphere() && suppressWetland &&
+        (wetlandMosaic || owner->kind == LandmarkKind::Oasis))
+        return terrain;
     switch (owner->kind) {
         case LandmarkKind::Oasis: {
             for (int i = 0; i < owner->pocketCount; ++i) {
@@ -2735,6 +2857,12 @@ double LandmarkField::shape(double x, double z, double terrain,
         }
         case LandmarkKind::Swamp:
         case LandmarkKind::Marsh: {
+            if (topology_.isSphere()) {
+                int bed = 0;
+                if (!sphereWetlandWater(*owner, x, z, &bed).wet())
+                    return terrain;
+                return std::min(terrain, double(bed));
+            }
             if (generatorVersion_ >= WorldMeta::ShallowWetlandVersion &&
                 owner->pocketCount) {
                 if (suppressWetland) break;
@@ -2956,8 +3084,15 @@ WaterSurface LandmarkField::waterAt(double x, double z, int groundY,
     const bool wetland =
         generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         wetlandKind(owner->kind);
-    if (wetland && !insideRegionSquare(*owner, x, z, periodX_, periodZ_))
-        return result;
+    if (wetland && !containsRegionSquare(*owner, x, z)) return result;
+    if (topology_.isSphere()) {
+        if (suppressWetland && (wetland || owner->kind == LandmarkKind::Oasis))
+            return {};
+        if (wetland) {
+            const auto pool = sphereWetlandWater(*owner, x, z);
+            return pool.surfaceY > groundY + 1 ? pool : WaterSurface{};
+        }
+    }
     for (int i = 0; i < owner->pocketCount; ++i) {
         const auto& pocket = owner->pockets[i];
         // Floodplain water belongs to the reach: from generator 36 it is
@@ -2991,7 +3126,7 @@ WaterSurface LandmarkField::waterAt(double x, double z, int groundY,
             // The one-cell bank at the table stays dry.
             if (groundY + 1 >= pocket.levelY) continue;
         } else {
-            if (pocket.levelY <= groundY) continue;
+            if (pocket.levelY <= groundY + int(topology_.isSphere())) continue;
             const double pd = pocketDistance(pocket, x, z);
             if (pd > pocket.radius) continue;
         }
@@ -3014,8 +3149,17 @@ bool LandmarkField::needsLocalGround(double x, double z) const {
     if (generatorVersion_ < WorldMeta::ShallowWetlandVersion) return false;
     double d = 0;
     const auto* owner = nearest(x, z, &d);
-    if (!owner || !wetlandKind(owner->kind)) return false;
-    if (!insideRegionSquare(*owner, x, z, periodX_, periodZ_)) return false;
+    if (!owner) return false;
+    if (topology_.isSphere()) {
+        if (owner->kind == LandmarkKind::Oasis)
+            return owner->pocketCount &&
+                   pocketDistance(owner->pockets[0], x, z) <=
+                       owner->pockets[0].radius;
+        return wetlandKind(owner->kind) &&
+               sphereWetlandWater(*owner, x, z).wet();
+    }
+    if (!wetlandKind(owner->kind) || !containsRegionSquare(*owner, x, z))
+        return false;
     return wetlandPoolDepth(*owner, x, z) > 0;
 }
 
@@ -3027,6 +3171,15 @@ int LandmarkField::regionCeiling(int regionX, int regionZ) const {
         const auto image = topology_.canonicalRegion(regionX, regionZ);
         regionX = image.canonicalX;
         regionZ = image.canonicalZ;
+    }
+    if (topology_.isSphere() && !regionOwners_.empty()) {
+        const auto* owner = regionOwner(int64_t(regionX) * RegionSize,
+                                        int64_t(regionZ) * RegionSize);
+        if (!owner) return -1;
+        int ceiling = std::max({owner->rimY, owner->baseY + 8, owner->floorY});
+        for (int i = 0; i < owner->pocketCount; ++i)
+            ceiling = std::max(ceiling, owner->pockets[i].levelY);
+        return ceiling;
     }
     int ceiling = -1;
     for (const auto& owner : owners_) {
@@ -3056,10 +3209,19 @@ int LandmarkField::ceilingAt(double x, double z) const {
                   : std::numeric_limits<double>::infinity();
     if (clustered ? clusterDistance >= 1.0
                   : ((wetland || floodplainSquare)
-                         ? !insideRegionSquare(*owner, x, z, periodX_, periodZ_)
+                         ? !containsRegionSquare(*owner, x, z)
                          : d >= owner->radius))
         return -1;
     int ceiling = std::max(owner->rimY, owner->baseY + 8);
+    if (topology_.isSphere() && wetland) {
+        const auto tile =
+            topology_
+                .canonicalTile(int64_t(std::floor(x)), int64_t(std::floor(z)))
+                .canonical;
+        ceiling = std::max(
+            ceiling,
+            int(std::floor(sphereField_.surfaceYAt(tile.x, tile.z))) + 1);
+    }
     for (int i = 0; i < owner->pocketCount; ++i)
         ceiling = std::max(ceiling, owner->pockets[i].levelY);
     return ceiling;
@@ -3127,7 +3289,9 @@ const LandmarkOwner* LandmarkField::ownerForBody(uint32_t body) const {
 }
 
 bool LandmarkField::shallowWetlandBody(uint32_t body) const {
-    if (generatorVersion_ < WorldMeta::ShallowWetlandVersion) return false;
+    if (topology_.isSphere() ||
+        generatorVersion_ < WorldMeta::ShallowWetlandVersion)
+        return false;
     const auto* owner = ownerForBody(body);
     return owner && wetlandKind(owner->kind);
 }
@@ -3143,7 +3307,19 @@ const LandmarkPocket* LandmarkField::pocket(uint32_t body) const {
 
 bool LandmarkField::connectedAt(uint32_t body, int x, int z, int level) const {
     const auto* found = pocket(body);
-    if (!found || level <= found->bedY) return false;
+    if (!found) return false;
+    if (topology_.isSphere()) {
+        const auto* owner = ownerForBody(body);
+        if (wetlandKind(owner->kind)) {
+            int bed = 0;
+            const auto pool = sphereWetlandWater(*owner, x, z, &bed);
+            return regionOwner(x, z) == owner && pool.wet() &&
+                   level > bed + 1 && level <= pool.surfaceY;
+        }
+        return level > found->bedY && level <= found->levelY &&
+               pocketDistance(*found, x, z) <= found->radius;
+    }
+    if (level <= found->bedY) return false;
     return ownerDistanceAt(double(x), double(z), found->x, found->z) <
            found->radius;
 }
@@ -3247,7 +3423,8 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 if (!landmarkOwnerAt(*region, seed, world.width, world.height,
                                      world.generatorVersion, landmark,
                                      &topology) ||
-                    !sphereLandmarkFamilyEnabled(landmark.kind))
+                    !sphereLandmarkFamilyEnabled(landmark.kind,
+                                                 world.generatorVersion))
                     continue;
                 const double reach = landmark.radius + 2.0;
                 const auto images = seam::ownerImagesTouching(
@@ -3359,6 +3536,22 @@ bool oasisBankAt(const World& world, double x, double z) {
     if (world.generatorVersion < WorldMeta::LandformsVersion ||
         world.width <= 0 || world.height <= 0 || world.regions.empty())
         return false;
+    if (world.isSphere()) {
+        if (world.generatorVersion < WorldMeta::SphereWetlandVersion)
+            return false;
+        const auto tile =
+            world.topology()
+                .canonicalTile(int64_t(std::floor(x)), int64_t(std::floor(z)))
+                .canonical;
+        const Vec2u region{unsigned(tile.x / RegionSize),
+                           unsigned(tile.z / RegionSize)};
+        if (!world.regions[size_t(region.y) * world.width + region.x]
+                 .hasFeature(FeatureMask::OASIS))
+            return false;
+        const auto halo = TerrainNeighborhood::baseCapture(world, region);
+        const TerrainSampler sampler(halo);
+        return sampler.landmarkAt(tile.x, tile.z).bank;
+    }
     const WorldWrap wrap = world.wrap();
     const int64_t w =
         wrap.enabled() ? wrap.tiles : int64_t(world.width) * RegionSize;

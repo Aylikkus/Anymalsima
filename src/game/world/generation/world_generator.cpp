@@ -48,6 +48,32 @@ constexpr double FloodplainCrossSectionLimit = 3.0;
 // oases read as landmarks rather than scattered ponds.
 constexpr double OasisChance = .02;
 constexpr uint32_t OasisSalt = 0x4f415349u;       // "OASI"
+enum class AquiferWetland { None, Oasis, Swamp, Marsh };
+
+AquiferWetland surveyWetland(LayersGenerator &layers, const Region &region) {
+    constexpr int SurveyDepth = 20;
+    if (LayersGenerator::maxAquiferSaturation(region, SurveyDepth) <= .18f)
+        return AquiferWetland::None;
+    auto result = AquiferWetland::None;
+    for (const auto &layer : layers.get(region, SurveyDepth)) {
+        if (region.hasFeature(FeatureMask::DESERT_DUNES) &&
+            layer.aquifer_saturation > .20f)
+            return AquiferWetland::Oasis;
+        if (layer.aquifer_saturation > .28f && region.humidity > .40f)
+            result = AquiferWetland::Swamp;
+        else if (layer.aquifer_saturation > .18f &&
+                 result == AquiferWetland::None)
+            result = AquiferWetland::Marsh;
+    }
+    return result;
+}
+
+bool oasisSelected(const Region &region, int version, uint32_t seed) {
+    return version < WorldMeta::SparseDesertWaterVersion ||
+           featureRoll(region.coord.x, region.coord.y, seed, OasisSalt) <
+               OasisChance;
+}
+
 constexpr uint32_t DepressionSalt = 0x4453414cu;  // DSAL
 constexpr double BurnedAreaChance = .005;
 constexpr double DeadZoneChance = .005;
@@ -271,7 +297,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     world.height = resolved.height;
     world.genSettings = resolved;
     world.setShape(resolved.shape);
-    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.generatorVersion = world.isSphere()
+                                 ? WorldMeta::GeneratorVersion
+                                 : WorldMeta::TorusGeneratorVersion;
     workers = std::make_unique<BS::thread_pool<>>(
         std::clamp(std::thread::hardware_concurrency(), 1u, 12u));
     anym::measure::noteScalar("generation workers",
@@ -438,6 +466,50 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     return std::move(world);
 }
 
+void WorldGenerator::selectSphereWetlands(
+    const WorldGenSettings &settings, IAssets *assets,
+    const std::function<bool()> &shouldCancel) {
+    World &world = tempWorld;
+    if (!assets || world.generatorVersion < WorldMeta::SphereWetlandVersion)
+        return;
+    const auto topology = world.topology();
+    constexpr int Side = WorldWrap::RegionSize;
+    const auto Excluded = FeatureMask::VOLCANO | FeatureMask::BADLANDS |
+                          FeatureMask::SALT_FLATS | FeatureMask::SEA_ICE |
+                          FeatureMask::ICE_SHEET | FeatureMask::GLACIER |
+                          FeatureMask::ICE_GRAVE;
+    parallelRows(0, world.height, shouldCancel, [&](int z) {
+        LayersGenerator layers(settings, assets);
+        for (int x = 0; x < world.width; ++x) {
+            auto &region = world.regions[size_t(z) * world.width + x];
+            if (region.land == LandType::DEEP_WATER ||
+                region.land == LandType::WATER ||
+                region.land == LandType::SHORE ||
+                region.land_height_m <= SEA_LEVEL_Y ||
+                region.hasFeature(Excluded))
+                continue;
+            const auto wetland = surveyWetland(layers, region);
+            if (wetland == AquiferWetland::None) continue;
+            if (wetland == AquiferWetland::Oasis) {
+                if (oasisSelected(region, world.generatorVersion,
+                                  settings.feature_seed))
+                    region.addFeature(FeatureMask::OASIS);
+                continue;
+            }
+            const auto province = landforms::wetland_cluster::clusterAt(
+                x * Side + Side / 2, z * Side + Side / 2, settings.feature_seed,
+                topology);
+            if (province.strength < landforms::wetland_cluster::Minimum)
+                continue;
+            region.addFeature(wetland == AquiferWetland::Swamp &&
+                                      province.strength >
+                                          landforms::wetland_cluster::SwampCore
+                                  ? FeatureMask::SWAMP
+                                  : FeatureMask::MARSH);
+        }
+    });
+}
+
 void WorldGenerator::classifyStandingWater(
     std::span<const uint16_t> lakeCoverage,
     const std::function<bool()> &shouldCancel) {
@@ -465,7 +537,13 @@ void WorldGenerator::classifyStandingWater(
                 region.land = elevationLandType(region.height);
             }
             if (!sea && lakeCoverage[i] >= RegionArea / 8) {
-                region.addFeature(FeatureMask::LAKE);
+                // An aquifer oasis already shaped the basin in this build.
+                // Keep its pond flag on replay; the lake coverage still
+                // supplies the actual standing-water footprint.
+                if (!world.isSphere() ||
+                    world.generatorVersion < WorldMeta::SphereWetlandVersion ||
+                    !region.hasFeature(FeatureMask::OASIS))
+                    region.addFeature(FeatureMask::LAKE);
                 // A real lake inside desert dunes is an oasis even when
                 // the regional dune mask would have hidden its bank
                 // vegetation.
@@ -1549,35 +1627,11 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.hasFeature(FeatureMask::SALT_FLATS))
                 continue;
 
-            constexpr int SurveyDepth = 20;
-            if (LayersGenerator::maxAquiferSaturation(r, SurveyDepth) <= .18f)
-                continue;
-            const auto layers = lg.get(r, SurveyDepth);
-
-            bool shouldHaveOasis = false;
-            bool shouldHaveSwamp = false;
-            bool shouldHaveMarsh = false;
-
-            for (auto &layer : layers) {
-                if (r.hasFeature(FeatureMask::DESERT_DUNES) &&
-                    layer.aquifer_saturation > 0.20f) {
-                    shouldHaveOasis = true;
-                } else if (layer.aquifer_saturation > 0.28f &&
-                           r.humidity > 0.40f) {
-                    shouldHaveSwamp = true;
-                } else if (layer.aquifer_saturation > 0.18f) {
-                    shouldHaveMarsh = true;
-                }
-            }
-
-            if (shouldHaveOasis) {
-                // New worlds no longer turn every saturated dune region into
-                // an oasis. The sparse roll is canonical, so chunks and the
-                // map agree without storing the decision.
-                if (world.generatorVersion <
-                        WorldMeta::SparseDesertWaterVersion ||
-                    featureRoll(x, y, settings.feature_seed, OasisSalt) <
-                        OasisChance)
+            const auto wetland = surveyWetland(lg, r);
+            if (wetland == AquiferWetland::None) continue;
+            if (wetland == AquiferWetland::Oasis) {
+                if (oasisSelected(r, world.generatorVersion,
+                                  settings.feature_seed))
                     r.addFeature(FeatureMask::OASIS);
                 continue;
             }
@@ -1601,12 +1655,12 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 clusterPeriodX, clusterPeriodZ);
             if (cluster.strength < landforms::wetland_cluster::Minimum)
                 continue;
-            if (shouldHaveSwamp) {
+            if (wetland == AquiferWetland::Swamp) {
                 // Swamps hold the wet core; the province fringe is marsh.
                 const bool core =
                     cluster.strength > landforms::wetland_cluster::SwampCore;
                 r.addFeature(core ? FeatureMask::SWAMP : FeatureMask::MARSH);
-            } else if (shouldHaveMarsh) {
+            } else {
                 r.addFeature(FeatureMask::MARSH);
             }
         }

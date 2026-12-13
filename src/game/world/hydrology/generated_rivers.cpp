@@ -457,6 +457,11 @@ std::pair<int, WaterSurface> GeneratedHydrology::sampleRiverColumn(
 
 std::pair<int, WaterSurface> GeneratedHydrology::sampleColumn(int x,
                                                               int z) const {
+    if (isSphere() && generatorVersion >= WorldMeta::SphereWetlandVersion) {
+        const auto tile = canonicalTile({x, z});
+        x = tile.x;
+        z = tile.y;
+    }
     const int region = regionAt(x, z);
     if (region < 0) return {-1, {}};
     const auto data = terrain(region);

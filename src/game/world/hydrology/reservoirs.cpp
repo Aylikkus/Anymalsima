@@ -582,7 +582,10 @@ void Reservoirs::publish(std::shared_ptr<ReservoirSnapshot> next,
              {p, TilePos{p.x + 1, p.y, p.z}, TilePos{p.x - 1, p.y, p.z},
               TilePos{p.x, p.y, p.z + 1}, TilePos{p.x, p.y, p.z - 1},
               TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z}}) {
-            if (generated) q.x = int(WorldWrap::mod(q.x, generated->periodX()));
+            if (topology_.isSphere())
+                q = canonicalCell(q);
+            else if (generated)
+                q.x = int(WorldWrap::mod(q.x, generated->periodX()));
             dormantFilms.erase(q);
             if (next->cells.contains(q))
                 activeCells.insert(q);
@@ -1695,10 +1698,12 @@ bool Reservoirs::setSpringOpen(uint32_t reach, bool open) {
 Reservoirs::BasinSurvey::BasinSurvey(Vec2i opening, int head, int periodX,
                                      SurfaceFloor floor, bool needRoute,
                                      bool needOutlet, SinkQuery receiver,
-                                     size_t maxSamples)
+                                     size_t maxSamples,
+                                     SurfaceTopology topology)
     : opening(opening),
       head(head),
       periodX(periodX),
+      topology(std::move(topology)),
       floor(std::move(floor)),
       needRoute(needRoute),
       needOutlet(needOutlet),
@@ -1706,6 +1711,11 @@ Reservoirs::BasinSurvey::BasinSurvey(Vec2i opening, int head, int periodX,
       maxSamples(maxSamples),
       landing(opening) {
     result.head = head;
+    if (this->topology.isSphere()) {
+        const auto tile =
+            this->topology.canonicalTile(opening.x, opening.y).canonical;
+        this->opening = landing = {tile.x, tile.z};
+    }
     if (!this->floor || head <= 0 || head > WORLD_HEIGHT_Y)
         state = Status::Failed;
 }
@@ -1714,8 +1724,14 @@ Reservoirs::BasinSurvey::Neighbors Reservoirs::BasinSurvey::neighbors(
     Vec2i p) const {
     Neighbors result{
         {{p.x - 1, p.y}, {p.x + 1, p.y}, {p.x, p.y - 1}, {p.x, p.y + 1}}};
-    if (periodX > 0)
+    if (topology.isSphere()) {
+        for (auto& q : result) {
+            const auto tile = topology.canonicalTile(q.x, q.y).canonical;
+            q = {tile.x, tile.z};
+        }
+    } else if (periodX > 0) {
         for (auto& q : result) q.x = int(WorldWrap::mod(q.x, periodX));
+    }
     return result;
 }
 
@@ -1747,6 +1763,15 @@ std::optional<int> Reservoirs::BasinSurvey::sample(Vec2i p) {
 
 bool Reservoirs::BasinSurvey::touches(int x, int z, int radius) const {
     if (minX == INT_MAX) return true;  // nothing sampled yet
+    if (topology.isSphere()) {
+        for (int dz = -radius; dz <= radius; ++dz)
+            for (int dx = -radius; dx <= radius; ++dx) {
+                const auto tile =
+                    topology.canonicalTile(x + dx, z + dz).canonical;
+                if (sampleCache.contains(key({tile.x, tile.z}))) return true;
+            }
+        return false;
+    }
     if (z < minZ - radius || z > maxZ + radius) return false;
     if (periodX <= 0) return x >= minX - radius && x <= maxX + radius;
     for (const int shift : {0, -periodX, periodX}) {
@@ -1760,7 +1785,7 @@ bool Reservoirs::BasinSurvey::intersectsBox(int x0, int z0, int x1,
                                             int z1) const {
     if (minX == INT_MAX) return true;  // nothing sampled yet
     if (maxZ < z0 || minZ > z1) return false;
-    if (periodX <= 0) return !(maxX < x0 || minX > x1);
+    if (topology.isSphere() || periodX <= 0) return !(maxX < x0 || minX > x1);
     for (const int shift : {0, -periodX, periodX})
         if (!(maxX + shift < x0 || minX + shift > x1)) return true;
     return false;
@@ -2000,9 +2025,9 @@ void Reservoirs::BasinSurvey::stepBowl() {
 std::optional<Reservoirs::BreachSurvey> Reservoirs::surveyBreach(
     Vec2i opening, int head, int periodX, const SurfaceFloor& floor,
     std::vector<TilePos>* route, ValleyOutlet* outlet,
-    const SinkQuery& receiver) {
+    const SinkQuery& receiver, SurfaceTopology topology) {
     BasinSurvey walker(opening, head, periodX, floor, route != nullptr,
-                       outlet != nullptr, receiver, 8192);
+                       outlet != nullptr, receiver, 8192, std::move(topology));
     while (walker.step(4096) == BasinSurvey::Status::Running) {
     }
     if (walker.status() != BasinSurvey::Status::Complete) return {};

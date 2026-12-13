@@ -3123,6 +3123,7 @@ std::optional<Reservoirs::Sink> ChunkManager::waterSinkAt(TilePos p) {
 bool ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth,
                                  size_t& cellBudget) {
     const auto canonical = [&](TilePos p) {
+        if (terrainWorld.isSphere()) return water.canonicalCell(p);
         p.x = int(wrap().wrapTile(p.x));
         if (wrap().wrapsZ()) p.z = canonicalTileZ(p.z);
         return p;
@@ -3281,7 +3282,9 @@ bool ChunkManager::surveyChannel(Reservoirs& water, TilePos mouth,
         pending->prefix.assign(passage.begin(), passage.end() - 2);
         pending->revision = waterTerrainRevision;
         pending->survey.emplace(Vec2i{runoff->x, runoff->z}, head, wrap().tiles,
-                                sampleFloor, true, true, receiver);
+                                sampleFloor, true, true, receiver,
+                                Reservoirs::BasinSurvey::DefaultMaxSamples,
+                                topology());
         basinSurveys[mouth] = std::move(pending);
         return true;
     }
@@ -3321,8 +3324,12 @@ void ChunkManager::surveyChannels(Reservoirs& water, size_t mouths) {
 }
 
 const ColumnGenerationInput* ChunkManager::waterColumnAt(TilePos p) const {
-    p.x = int(wrap().wrapTile(p.x));
-    p.z = canonicalTileZ(p.z);
+    if (terrainWorld.isSphere()) {
+        p = topology().canonicalTile(p.x, p.z, p.y).canonical;
+    } else {
+        p.x = int(wrap().wrapTile(p.x));
+        p.z = canonicalTileZ(p.z);
+    }
     if (p.x < 0 || p.z < 0) return nullptr;
     const auto key =
         (uint64_t(p.x / Chunk::SIZE_X) << 32) | unsigned(p.z / Chunk::SIZE_Z);
@@ -3339,8 +3346,12 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
     for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x - 1, p.y, p.z},
                    TilePos{p.x + 1, p.y, p.z}, TilePos{p.x, p.y, p.z - 1},
                    TilePos{p.x, p.y, p.z + 1}}) {
-        q.x = int(wrap().wrapTile(q.x));
-        q.z = canonicalTileZ(q.z);
+        if (terrainWorld.isSphere()) {
+            q = topology().canonicalTile(q.x, q.z, q.y).canonical;
+        } else {
+            q.x = int(wrap().wrapTile(q.x));
+            q.z = canonicalTileZ(q.z);
+        }
         if (!hydrology->containsColumn(q.x, q.z)) continue;
         // Plain wetland tile water is adopted by adoptWetlandWater instead of
         // entering the channel survey; it has no body or reach to drain.
@@ -3363,6 +3374,7 @@ bool ChunkManager::adoptWetlandWater(TilePos p, bool wake) {
     auto* water = reservoirs();
     if (!water || !terrainWorld.hydrology) return false;
     const auto canonical = [&](TilePos q) {
+        if (terrainWorld.isSphere()) return water->canonicalCell(q);
         q.x = int(wrap().wrapTile(q.x));
         q.z = canonicalTileZ(q.z);
         return q;
@@ -3464,6 +3476,7 @@ void ChunkManager::detectLakeSplit(Reservoirs& water, TilePos outlet) {
     constexpr size_t MaxPocketCells = 1024;
     const auto wrapX = wrap();
     const auto canonical = [&](TilePos p) {
+        if (terrainWorld.isSphere()) return water.canonicalCell(p);
         p.x = int(wrapX.wrapTile(p.x));
         if (wrapX.wrapsZ()) p.z = canonicalTileZ(p.z);
         return p;
@@ -3820,11 +3833,15 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         for (auto q :
              {TilePos{p.x - 1, p.y, p.z}, TilePos{p.x + 1, p.y, p.z},
               TilePos{p.x, p.y, p.z - 1}, TilePos{p.x, p.y, p.z + 1}}) {
-            q.x = int(wrap().wrapTile(q.x));
-            if (wrap().wrapsZ())
-                q.z = canonicalTileZ(q.z);
-            else if (q.z < 0 || q.z >= depth)
-                continue;
+            if (terrainWorld.isSphere()) {
+                q = water.canonicalCell(q);
+            } else {
+                q.x = int(wrap().wrapTile(q.x));
+                if (wrap().wrapsZ())
+                    q.z = canonicalTileZ(q.z);
+                else if (q.z < 0 || q.z >= depth)
+                    continue;
+            }
             const auto* inlet = waterColumnAt(q);
             const auto source =
                 inlet ? std::pair{inlet->waterBedY(), inlet->mobileWater()}
@@ -3872,8 +3889,10 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                 pending->source = body;
                 pending->revision = waterTerrainRevision;
                 pending->floor = floorContext;
-                pending->survey.emplace(opening, head, wrap().tiles,
-                                        sampleFloor, true, true, receiver);
+                pending->survey.emplace(
+                    opening, head, wrap().tiles, sampleFloor, true, true,
+                    receiver, Reservoirs::BasinSurvey::DefaultMaxSamples,
+                    topology());
                 basinSurveys[p] = std::move(pending);
                 break;
             }
@@ -3889,7 +3908,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                     if (water.wet()) return {};
                     return floor(v, head);
                 },
-                nullptr, nullptr);
+                nullptr, nullptr, {}, topology());
             if (survey && water.openBreach(source.second.reach, p, *survey)) {
                 waterEdits.erase(p);
                 break;

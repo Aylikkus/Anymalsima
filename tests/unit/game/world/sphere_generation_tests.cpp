@@ -6,6 +6,7 @@
 #include <filesystem>
 #include <limits>
 #include <string>
+#include <tuple>
 #include <vector>
 
 #include "flora_assets.hpp"
@@ -15,12 +16,14 @@
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
+#include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_stage.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/save/save_catalog.hpp"
@@ -2600,4 +2603,244 @@ TEST(sphere_landmark_salt_excludes_ordinary_plants) {
     CHECK(int(sample.kind) == int(landforms::LandmarkKind::SaltFlats));
     CHECK(sample.salt);
     CHECK(landforms::saltFlatAt(world, x, z));
+}
+
+TEST(sphere_landmark_wetland_bodies_and_replay) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    constexpr int Side = WorldWrap::RegionSize;
+    for (const auto [flag, rx, rz] :
+         std::array{std::tuple{FeatureMask::OASIS, 0, 1},
+                    std::tuple{FeatureMask::SWAMP, 0, 1},
+                    std::tuple{FeatureMask::MARSH, 0, 1}}) {
+        World world = syntheticSphereRelief(2026, 8, flag, rx, rz);
+        world.hydrology = GeneratedHydrology::build(world, {}, false);
+        CHECK(world.hydrology);
+        const auto halo = TerrainNeighborhood::baseCapture(
+            world, {unsigned(rx), unsigned(rz)});
+        const TerrainSampler terrain(halo);
+        SurfaceSampler lod(world, assets);
+        const auto topology = world.topology();
+        const uint32_t body =
+            landforms::LandmarkBodyBase + (rz * world.width + rx) * 4;
+        int count = 0;
+        int sampleX = 0, sampleZ = 0;
+        WaterVolume volume = 0;
+        for (int z = rz * Side; z < (rz + 1) * Side; ++z)
+            for (int x = rx * Side; x < (rx + 1) * Side; ++x) {
+                const int floor = terrain.floorSurface(x, z);
+                const auto water = terrain.water(x, z, floor);
+                if (water.body != body) continue;
+                ++count;
+                for (int y = floor + 1; y < water.surfaceY; ++y)
+                    volume += water.fillAt(y, floor);
+                if (count > 1 && x > sampleX) continue;
+                sampleX = x;
+                sampleZ = z;
+                const auto distant = lod.waterAt(x, z);
+                EQUAL(distant.body, body, "distant wetland body");
+                EQUAL(distant.surfaceY, water.surfaceY, "distant waterline");
+                const auto image = topology.nearestTileImage(
+                    TilePos{x, 0, z}, -Side, world.height * Side - z - 1);
+                EQUAL(
+                    terrain.floorSurface(image.unwrapped.x, image.unwrapped.z),
+                    floor, "signed image floor");
+                EQUAL(world.hydrology
+                          ->waterAt(image.unwrapped.x, image.unwrapped.z, floor)
+                          .body,
+                      body, "signed image body");
+                CHECK(world.hydrology->needsLocalGround(image.unwrapped.x,
+                                                        image.unwrapped.z));
+                CHECK(world.hydrology->connectedAt(body, image.unwrapped.x,
+                                                   image.unwrapped.z,
+                                                   water.surfaceY));
+            }
+        CHECK(count > 0);
+        CHECK(body >= landforms::LandmarkBodyBase && body < 0x80000000u);
+        if (flag == FeatureMask::OASIS) {
+            bool bank = false;
+            for (int z = rz * Side; z < (rz + 1) * Side && !bank; ++z)
+                for (int x = rx * Side; x < (rx + 1) * Side; ++x) {
+                    if (!terrain.landmarkAt(x, z).bank) continue;
+                    const auto image = topology.nearestTileImage(
+                        {x, 0, z}, -Side, world.height * Side - z - 1);
+                    CHECK(landforms::oasisBankAt(world, image.unwrapped.x,
+                                                 image.unwrapped.z));
+                    bank = true;
+                    break;
+                }
+            CHECK(bank);
+        }
+        EQUAL(world.hydrology->storageCurve(body).capacity(), volume,
+              "generated water volume");
+        World decoded = world_map_codec::decode(world_map_codec::encode(world));
+        decoded.setShape(world.shape);
+        decoded.generatorVersion = world.generatorVersion;
+        decoded.hydrology = GeneratedHydrology::build(decoded, {}, false);
+        CHECK(decoded.hydrology);
+        EQUAL(decoded.hydrology->storageCurve(body).capacity(), volume,
+              "replayed water volume");
+        if (count > 0) {
+            const int floor = terrain.floorSurface(sampleX, sampleZ);
+            const auto natural = terrain.water(sampleX, sampleZ, floor);
+            EQUAL(decoded.hydrology->waterAt(sampleX, sampleZ, floor).body,
+                  body, "replayed water body");
+            const auto preview =
+                preview_raster::atlasTileSample(world, sampleX, sampleZ);
+            CHECK(preview.wet);
+            EQUAL(preview.groundY, floor, "preview wetland bed");
+            EQUAL(preview.waterSurfaceY, natural.surfaceY, "preview waterline");
+            CHECK(!world.hydrology->uniformWater(sampleX, sampleZ, sampleX + 1,
+                                                 sampleZ + 1, 0, true));
+
+            Reservoirs ledger(world.hydrology);
+            ledger.setTopology(topology);
+            SurfaceIceInput lid;
+            lid.body = body;
+            lid.cellY = int16_t(natural.topTile());
+            lid.waterline = natural.height();
+            lid.thickness = .05f;
+            lid.stage = 1;
+            EQUAL(ledger.freezeSurface({sampleX, sampleZ}, 12, lid), 12,
+                  "freeze credits ice from the generated pool");
+            Reservoirs restored(decoded.hydrology);
+            restored.setTopology(topology);
+            restored.restore(ledger.encode());
+            EQUAL(restored.volume(body), volume - 12, "saved liquid volume");
+            CHECK(restored.snapshot()->surfaceIceAt(sampleX, sampleZ));
+        }
+        decoded.generatorVersion = WorldMeta::SphereWetlandVersion - 1;
+        decoded.hydrology = GeneratedHydrology::build(decoded, {}, false);
+        EQUAL(decoded.hydrology->storageCurve(body).capacity(), 0,
+              "legacy sphere has no generated wetland body");
+    }
+}
+
+TEST(sphere_landmark_wetland_yields_to_seam_reach) {
+    constexpr int Side = WorldWrap::RegionSize;
+    World world = syntheticSphereRelief(2026, 8, FeatureMask::SWAMP, 0, 1);
+    const auto topology = world.topology();
+    const auto opposite = topology.canonicalRegion(-1, 1);
+    world
+        .regions[size_t(opposite.canonicalZ) * world.width +
+                 opposite.canonicalX]
+        .addFeature(FeatureMask::SWAMP);
+    auto& river = world.rivers.emplace_back();
+    for (int x : {1, 0, -1, -2}) {
+        const auto region = topology.canonicalRegion(x, 1);
+        river.path.emplace_back(Vec2{float(x), 1.f}, 8.f);
+        river.frames.push_back(region.turn == SurfaceTurn::Rotate180 ? 1 : 0);
+    }
+    world.hydrology = GeneratedHydrology::build(world);
+    CHECK(world.hydrology);
+    int overlap = 0;
+    int riverWater = 0;
+    for (int z = Side; z < 2 * Side; ++z)
+        for (int x = -Side; x < Side; ++x) {
+            const auto channel = world.hydrology->riverAt(x, z);
+            if (!channel ||
+                channel->distance >
+                    channel->radius +
+                        GeneratedHydrology::wetlandRiverClearance(*channel))
+                continue;
+            if (!world.hydrology->needsLocalGround(x, z)) continue;
+            ++overlap;
+            const auto [ground, water] = world.hydrology->sampleColumn(x, z);
+            CHECK(water.body < landforms::LandmarkBodyBase);
+            riverWater += water.reach != 0;
+        }
+    CHECK(overlap > 0);
+    CHECK(riverWater > 0);
+}
+
+TEST(sphere_landmark_wetland_aquifer_selection) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(2);
+    settings.width = settings.height = 128;
+    settings.setShape(WorldShape::SphereOctahedral);
+    const World world =
+        WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    CHECK(world.hydrology);
+    LayersGenerator layers(settings, &assets);
+    const auto topology = world.topology();
+    constexpr int Side = WorldWrap::RegionSize;
+    std::array<bool, 3> haveWater{};
+    int seamRegions = 0;
+    const auto wetland =
+        FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
+    for (const auto& region : world.regions) {
+        if (!region.hasFeature(wetland) || region.hasFeature(FeatureMask::LAKE))
+            continue;
+        CHECK(!region.hasFeature(FeatureMask::SALT_FLATS |
+                                 FeatureMask::BADLANDS | FeatureMask::VOLCANO));
+        const bool oasis = region.hasFeature(FeatureMask::OASIS);
+        const bool swamp = region.hasFeature(FeatureMask::SWAMP);
+        if (oasis) CHECK(region.hasFeature(FeatureMask::DESERT_DUNES));
+        const float minimum = oasis ? .20f : swamp ? .28f : .18f;
+        CHECK(
+            std::ranges::any_of(layers.get(region, 20), [&](const auto& layer) {
+                return layer.aquifer_saturation > minimum;
+            }));
+        const int index =
+            int(region.coord.y) * world.width + int(region.coord.x);
+        const int family = oasis ? 0 : swamp ? 1 : 2;
+        if (!haveWater[family]) {
+            const uint32_t body =
+                landforms::LandmarkBodyBase + uint32_t(index) * 4;
+            haveWater[family] =
+                world.hydrology->storageCurve(body).capacity() > 0;
+        }
+
+        const int edge = world.width - 1;
+        const double span = world.width * Side;
+        const double x = (region.coord.x + .5) * Side;
+        const double z = (region.coord.y + .5) * Side;
+        const bool edgeX = region.coord.x == 0 || int(region.coord.x) == edge;
+        const bool edgeZ = region.coord.y == 0 || int(region.coord.y) == edge;
+        if (!oasis && (edgeX || edgeZ)) {
+            const auto original = landforms::wetland_cluster::clusterAt(
+                x, z, settings.feature_seed, topology);
+            const auto image =
+                edgeX ? topology.nearestPointImage(
+                            x, z, region.coord.x == 0 ? -Side : span + Side,
+                            span - z)
+                      : topology.nearestPointImage(
+                            x, z, span - x,
+                            region.coord.y == 0 ? -Side : span + Side);
+            const auto reflected = landforms::wetland_cluster::clusterAt(
+                image.x, image.z, settings.feature_seed, topology);
+            CHECK(original.active && reflected.active);
+            CHECK(image.x < 0 || image.x > span || image.z < 0 ||
+                  image.z > span);
+            EQUAL(reflected.centerX, original.centerX, "province owner X");
+            EQUAL(reflected.centerZ, original.centerZ, "province owner Z");
+            CHECK(nearly(reflected.strength, original.strength, 1e-9));
+            ++seamRegions;
+        }
+    }
+    CHECK(haveWater[0] && haveWater[1] && haveWater[2]);
+    CHECK(seamRegions > 0);
+}
+
+TEST(sphere_landmark_wetland_breach_survey_crosses_seam) {
+    const World world =
+        syntheticSphereRelief(2026, 8, FeatureMask::SWAMP, 0, 1);
+    const auto topology = world.topology();
+    const Vec2i gate{0, 172};
+    const auto image = topology.canonicalTile(gate.x - 1, gate.y).canonical;
+    const Vec2i valley{image.x, image.z};
+    CHECK(valley != gate && valley.y != gate.y);
+
+    Reservoirs::BasinSurvey survey(
+        gate, 10, world.wrap().tiles,
+        [&](Vec2i column) {
+            return column == gate ? 8 : column == valley ? 6 : 12;
+        },
+        true, false, {}, 32, topology);
+    for (int step = 0; step < 32 && !survey.finished(); ++step) survey.step(2);
+    CHECK(survey.status() == Reservoirs::BasinSurvey::Status::Complete);
+    CHECK(survey.survey().columns.front().tile == valley);
+    CHECK(survey.route().front() == TilePos(valley.x, 6, valley.y));
+    CHECK(survey.touches(gate.x - 1, gate.y, 0));
 }

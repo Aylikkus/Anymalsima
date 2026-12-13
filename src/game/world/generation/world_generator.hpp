@@ -25,6 +25,8 @@ class WorldGenerator {
     World generateSphere(const WorldGenSettings& settings, IAssets* assets,
                          const std::function<bool()>& shouldCancel,
                          const PreviewStageSink& progress);
+    void selectSphereWetlands(const WorldGenSettings& settings, IAssets* assets,
+                              const std::function<bool()>& shouldCancel);
     void classifyStandingWater(std::span<const uint16_t> lakeCoverage,
                                const std::function<bool()>& shouldCancel);
     void generateHeight(const WorldGenSettings& settings,

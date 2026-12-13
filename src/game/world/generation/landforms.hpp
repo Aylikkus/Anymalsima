@@ -8,6 +8,7 @@
 
 #include "world/generation/region.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/topology/surface_field.hpp"
 #include "world/topology/surface_topology.hpp"
 
 struct TerrainNeighborhood;
@@ -360,6 +361,8 @@ struct Cluster {
 // candidate lattice and the feature seed.
 Cluster clusterAt(int64_t x, int64_t z, uint32_t featureSeed, int periodX,
                   int periodZ);
+Cluster clusterAt(double x, double z, uint32_t featureSeed,
+                  const SurfaceTopology& topology);
 // Smooth 0..1 strength of a stored cluster at a tile.
 double weightAt(const Cluster& cluster, double x, double z, int periodX,
                 int periodZ);
@@ -459,14 +462,14 @@ class LandmarkField {
                  bool suppressWetland = false,
                  const TerrainSampler* base = nullptr) const;
     // Water of a deterministic pocket at a column, if the ground is below
-    // its level. The query never samples terrain, so hydrology can use it
-    // while constructing its own footprints.
+    // its level. Sphere wetland banks read the uncarved base field, so this
+    // can also run while hydrology surveys standing footprints.
     // `suppressWetland` leaves swamp/marsh water out of a river's wet bank;
     // the reach owns those cells.
     WaterSurface waterAt(double x, double z, int groundY,
                          bool suppressWetland = false) const;
-    // True where generator 38's local wetland pool needs the column's ground
-    // to answer `waterAt`; distant sampling must not use the flat body level.
+    // Distant sampling needs the actual bed at a wetland pocket to decide
+    // whether water can occupy the column.
     bool needsLocalGround(double x, double z) const;
     // Region-wide ceiling used by slabs, chunk culling and distant water.
     int regionCeiling(int regionX, int regionZ) const;
@@ -510,6 +513,10 @@ class LandmarkField {
     const LandmarkOwner* regionOwner(int64_t x, int64_t z) const;
     // Irregular pocket edge shared by terrain shaping, the water query and
     // the bank marker, so the shoreline reads as one place.
+    bool containsRegionSquare(const LandmarkOwner& owner, double x,
+                              double z) const;
+    WaterSurface sphereWetlandWater(const LandmarkOwner& owner, double x,
+                                    double z, int* bed = nullptr) const;
     double pocketDistance(const LandmarkPocket& pocket, double x,
                           double z) const;
     // One-metre wetland tile mosaic. The same field shapes the scrape and
@@ -546,6 +553,7 @@ class LandmarkField {
     int generatorVersion_ = 0;
     bool wrapsZ_ = false;
     SurfaceTopology topology_{};
+    SurfaceField sphereField_{};
 };
 
 // Site predicates shared by map generation and column sampling. A candidate

@@ -215,7 +215,12 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
         anym::measure::ScopedPhase phase("Hydrology/landmark water");
         result->landmarks.resolveReachStages(
             [&](double x, double z) -> std::optional<WaterSurface> {
-                if (const auto channel = result->riverAt(int(x), int(z)))
+                const auto tile =
+                    result->isSphere()
+                        ? result->canonicalTile(
+                              {int(std::floor(x)), int(std::floor(z))})
+                        : Vec2i{int(x), int(z)};
+                if (const auto channel = result->riverAt(tile.x, tile.y))
                     return channel->water;
                 return std::nullopt;
             });
@@ -2142,6 +2147,10 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
 
 bool GeneratedHydrology::needsLocalGround(int x, int z) const {
     if (!landmarks.any()) return false;
+    if (isSphere()) {
+        const auto tile = canonicalTile({x, z});
+        return landmarks.needsLocalGround(tile.x, tile.y);
+    }
     if (wrapZ) z = int(WorldWrap::mod(z, height * Side));
     x = int(WorldWrap::mod(x, periodX()));
     return landmarks.needsLocalGround(double(x), double(z));
@@ -2167,7 +2176,9 @@ bool GeneratedHydrology::wetAtPoint(int x, int z) const {
     if (riverAt(x, z)) return sampleRiverColumn(x, z).second.wet();
     const auto& water = regions[region];
     if (water.deep && water.oceanSource) return true;
-    if (water.shore == -1 && !canProjectOcean(water)) return false;
+    if (water.shore == -1 && !canProjectOcean(water) &&
+        !(isSphere() && landmarks.needsLocalGround(x, z)))
+        return false;
     const auto data = terrain(region);
     return standingWaterAt(x, z, groundAt(data, {x, z}), OceanQuery::Point)
         .wet();
@@ -2284,6 +2295,9 @@ bool GeneratedHydrology::uniformWater(int x0, int z0, int x1, int z1,
             const int span = std::min(x1 - x, Side - localX);
             const int i = regionAt(x, z);
             if (i < 0) return expectedBody == 0;
+            if (isSphere() && landmarks.any() &&
+                landmarks.pocket(landforms::LandmarkBodyBase + uint32_t(i) * 4))
+                return false;
             const auto& r = regions[i];
             const auto matches = [&](const Mask& mask, bool wet) {
                 return mask.matches(localX, z % Side, localX + span,
@@ -2411,6 +2425,29 @@ StorageCurve GeneratedHydrology::storageCurve(uint32_t body) const {
         if (basin(body))
             return StorageCurve(footprint((uint64_t(body) << 1) | 1)->storage);
         if (const auto* pocket = landmarks.pocket(body)) {
+            if (isSphere()) {
+                // A sphere wetland owns a mosaic of shallow columns with
+                // different natural tops. Count the actual generated volume
+                // once per canonical column, excluding reaches and lakes.
+                const auto* owner = landmarks.ownerForBody(body);
+                const int rx = int(owner->region.x), rz = int(owner->region.y);
+                const auto local = terrain(rz * width + rx);
+                const TerrainSampler sampler(local);
+                StorageCurve::Levels storage{};
+                for (int z = rz * Side; z < (rz + 1) * Side; ++z)
+                    for (int x = rx * Side; x < (rx + 1) * Side; ++x) {
+                        if (!landmarks.needsLocalGround(x, z)) continue;
+                        const int floor =
+                            int(std::floor(carve(x, z, sampler.surface(x, z))));
+                        const auto water = standingWaterAt(x, z, floor);
+                        if (water.body != body) continue;
+                        for (int y = floor + 1; y < water.surfaceY; ++y)
+                            storage[y + 1] += water.fillAt(y, floor);
+                    }
+                for (int y = 1; y <= WORLD_HEIGHT_Y; ++y)
+                    storage[y] += storage[y - 1];
+                return StorageCurve(std::move(storage));
+            }
             const int floor = std::max(0, pocket->bedY);
             const int top = std::min(WORLD_HEIGHT_Y, pocket->levelY);
             if (top > floor) {
@@ -2485,7 +2522,16 @@ bool GeneratedHydrology::connectedAt(uint32_t body, int x, int z,
         return survey->masks.at(i).test(z % Side * Side +
                                         WorldWrap::mod(x, Side));
     }
-    if (landmarks.pocket(body)) return landmarks.connectedAt(body, x, z, level);
+    if (landmarks.pocket(body)) {
+        if (isSphere()) {
+            const auto channel = riverAt(x, z);
+            if (channel &&
+                channel->distance <=
+                    channel->radius + wetlandRiverClearance(*channel))
+                return false;
+        }
+        return landmarks.connectedAt(body, x, z, level);
+    }
     if (i < 0 || !basin(body)) return false;
     const auto wet = footprint((uint64_t(body) << 1) | 1);
     const auto it = wet->thresholds.find(i);

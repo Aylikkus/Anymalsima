@@ -643,8 +643,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
 
     // 5b) Shared landmark selection. This runs after the baseline biome and
     // river passes and before hydrology, exactly like the Torus feature pass.
-    // Broad relief and volcano families are enabled; other families keep their
-    // Torus-only gates until their terrain and hydrology paths land together.
     if (world.generatorVersion >= WorldMeta::SphereLandmarksVersion) {
         anym::measure::ScopedPhase phase("World generation/sphere landmarks",
                                          size_t(count));
@@ -703,8 +701,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
 void WorldGenerator::generateSphereLandmarks(
     const WorldGenSettings& settings, IAssets* assets,
     const std::function<bool()>& shouldCancel) {
-    (void)settings;
-    (void)assets;
     World& world = tempWorld;
     const int w = world.width, h = world.height;
     if (w <= 0 || h <= 0) return;
@@ -770,6 +766,9 @@ void WorldGenerator::generateSphereLandmarks(
                              FeatureMask::PLATEAU | FeatureMask::RAVINE |
                              FeatureMask::CLIFF);
     }
+
+    selectSphereWetlands(settings, assets, shouldCancel);
+    if (shouldCancel()) return;
 
     // A small atlas can miss every rare crater roll. The shared fallback
     // scans canonical region IDs and evaluates each candidate through the

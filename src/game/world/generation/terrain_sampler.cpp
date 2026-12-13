@@ -646,8 +646,18 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
         double shaped = data.field.surfaceYAt(x, z);
         if (!withoutLandforms) {
             if (volcanoes.any()) shaped = volcanoes.shape(x, z, shaped);
-            if (landmarks.any())
-                shaped = landmarks.shape(x, z, shaped, false, this);
+            if (landmarks.any()) {
+                const auto channel =
+                    data.hydrology ? data.hydrology->riverAt(int(std::floor(x)),
+                                                             int(std::floor(z)))
+                                   : std::nullopt;
+                const bool bank =
+                    channel &&
+                    channel->distance <=
+                        channel->radius +
+                            GeneratedHydrology::wetlandRiverClearance(*channel);
+                shaped = landmarks.shape(x, z, shaped, bank, this);
+            }
             if (ravines.any()) shaped = ravines.shape(x, z, shaped);
         }
         const double y = data.hydrology && !withoutLandforms
@@ -1402,9 +1412,13 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     if (data.isSphere()) {
         if (data.depressionAt(x, z) && !data.hydrology) return {};
         // Detached sphere samplers without hydrology keep the one global sea.
-        const auto result = data.hydrology
-                                ? data.hydrology->waterAt(int(x), int(z), bedY)
-                                : WaterSurface::sea(bedY);
+        auto result = data.hydrology
+                          ? data.hydrology->waterAt(int(x), int(z), bedY)
+                          : WaterSurface::sea(bedY);
+        if (!data.hydrology && !result.wet() && landmarks.any()) {
+            const auto tile = data.topology.canonicalTile(x, z).canonical;
+            result = landmarks.waterAt(tile.x, tile.z, bedY);
+        }
         if (data.naturalShapes() && result.wet() &&
             result.surfaceY <= bedY + 1 && !surfaceShape(x, z).code())
             return {};
@@ -1488,6 +1502,29 @@ WaterSurface TerrainSampler::water(int64_t x, int64_t z, int groundY) const {
     return result;
 }
 
+landforms::LandmarkSample TerrainSampler::landmarkAt(int64_t x,
+                                                     int64_t z) const {
+    if (!landmarks.any()) return {};
+    if (data.isSphere() &&
+        data.generatorVersion >= WorldMeta::SphereWetlandVersion) {
+        const auto tile = data.topology.canonicalTile(x, z).canonical;
+        auto sample = landmarks.at(tile.x, tile.z);
+        if ((sample.pocket || sample.bank) && data.hydrology) {
+            const auto channel = data.hydrology->riverAt(tile.x, tile.z);
+            if (channel &&
+                channel->distance <=
+                    channel->radius +
+                        GeneratedHydrology::wetlandRiverClearance(*channel)) {
+                sample.pocket = false;
+                sample.bank = false;
+                sample.body = 0;
+            }
+        }
+        return sample;
+    }
+    return landmarks.at(double(x), double(z));
+}
+
 SoilColumn TerrainSampler::soil(int64_t x, int64_t z,
                                 const TerrainSample& terrain) const {
     return soil(x, z, terrain, water(x, z, terrain.surface_y));
@@ -1560,8 +1597,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             return rock;
         }
     }
-    const auto landmark = landmarks.any() ? landmarks.at(double(x), double(z))
-                                          : landforms::LandmarkSample{};
+    const auto landmark = landmarkAt(x, z);
     const auto cliff =
         data.cliffOverhangs() ? this->cliff(x, z) : CliffSample{};
     const bool roof = !floorColumn &&

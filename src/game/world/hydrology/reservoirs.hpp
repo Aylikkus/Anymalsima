@@ -443,7 +443,8 @@ class Reservoirs {
 
         BasinSurvey(Vec2i opening, int head, int periodX, SurfaceFloor floor,
                     bool needRoute, bool needOutlet, SinkQuery receiver = {},
-                    size_t maxSamples = DefaultMaxSamples);
+                    size_t maxSamples = DefaultMaxSamples,
+                    SurfaceTopology topology = {});
         // Runs until the budget of new terrain samples is spent, the basin is
         // certified or the frontier is rejected. Cached samples are free.
         Status step(size_t sampleBudget);
@@ -455,7 +456,7 @@ class Reservoirs {
         size_t samples() const { return sampleCache.size(); }
         size_t sampleLimit() const { return maxSamples; }
         // True when any sampled column is within radius of this tile, on
-        // either side of the X seam. Used to discard superseded work.
+        // either side of a seam. Used to discard superseded work.
         bool touches(int x, int z, int radius = 1) const;
         // True when the sampled footprint intersects this horizontal box,
         // including across the X seam. A newly loaded slab uses it to drop
@@ -481,6 +482,7 @@ class Reservoirs {
         Vec2i opening{};
         int head = 0;
         int periodX = 0;
+        SurfaceTopology topology;
         SurfaceFloor floor;
         bool needRoute = false;
         bool needOutlet = false;
@@ -522,7 +524,7 @@ class Reservoirs {
     static std::optional<BreachSurvey> surveyBreach(
         Vec2i opening, int head, int periodX, const SurfaceFloor& floor,
         std::vector<TilePos>* route = nullptr, ValleyOutlet* outlet = nullptr,
-        const SinkQuery& receiver = {});
+        const SinkQuery& receiver = {}, SurfaceTopology topology = {});
     bool connectValley(uint32_t source, TilePos gate, TilePos intake,
                        BreachSurvey survey, std::vector<TilePos> route = {},
                        ValleyOutlet outlet = {{0, 0, -1}, {}});

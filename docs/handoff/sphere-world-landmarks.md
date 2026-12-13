@@ -663,7 +663,7 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 7 — Wetlands: oasis, swamp and marsh (not started).**
+**Current step: Step 8 — Floodplains (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
@@ -674,7 +674,7 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 | 4. Cliffs | Done | 2026-12-12 | Canonical 3x3 cell selection, seam-aware ridge/roof, dry-cell and post-hydrology water veto, LOD/preview coverage. |
 | 5. Ravines | Done | 2026-12-12 | Canonical clipped cells, shared eligibility/selection, seam-image shaping, LOD/preview/save coverage. |
 | 6. Badlands and salt flats | Done | 2026-12-12 | Canonical clipped cells, seam-aware cluster geometry, shared salt-pan level and dry-pan hydrology landed. |
-| 7. Wetlands: oasis, swamp and marsh | Not started | — | — |
+| 7. Wetlands: oasis, swamp and marsh | Done | 2026-12-13 | Aquifer selection, seam-safe pools and banks, reservoir accounting and preview landed. |
 | 8. Floodplains | Not started | — | — |
 | 9. Deltas and mangroves (optional) | Not started | — | — |
 | 10. Trees, preview, persistence and acceptance | Not started | — | — |
@@ -1206,19 +1206,43 @@ Limitations / follow-ups:
 
 ### Step 7 progress — Wetlands: oasis, swamp and marsh
 
-Status: **Not started**
+Status: **Done (2026-12-13)**
 
 Done:
 
-- Nothing recorded yet.
+- Sphere generator 65 uses the shared 20-metre aquifer survey and the existing
+  two-percent oasis roll. Marsh and swamp provinces use canonical clipped cells
+  and resolve the same centre and fade through either atlas image. Test-only
+  generation without asset definitions skips the aquifer pass.
+- Swamp and marsh use a spherical one-tile mosaic. Each scrape uses the lowest
+  uncarved ground in its bank neighbourhood and keeps downhill cells open.
+  Oases use their local spill rim and the existing moist-bank habitat.
+- Generated hydrology owns one canonical body per qualifying wetland region.
+  Its storage curve counts the wet columns and their resting surface fill.
+  Reaches have clearance across the bank in both terrain shaping and water
+  projection. Breach surveys follow the joint seam rule. Edits and ice
+  use the existing reservoir ledger and save format.
+- Detailed columns, distant sampling and fine atlas preview use the generated
+  waterline. Distant patches subdivide in wetland regions, so a dry sample
+  cannot hide an isolated pool. Trees and flora use the same oasis bank and
+  salt-crust tests as the detailed terrain.
+- Sphere saves through generator 64 retain their existing terrain and water.
+  Torus generation stays at version 64 with its existing standalone shallow
+  puddles and dry landmark cleanup.
 
 Validation:
 
-- Nothing recorded yet.
+- Built `app` and `world_logic_tests` with `--parallel 8`.
+- All 12 focused tests passed, including generated selection with the shipped
+  rock definitions, signed-image water and bank sampling, reach clearance,
+  breach surveys, ice and reservoir round-trips, and the Torus hashes.
+- Full CTest passed 1072/1072.
 
 Limitations / follow-ups:
 
-- Nothing recorded yet.
+- For a visual check, generate a 128-region sphere with seed 2 and inspect
+  oasis banks and mixed marsh/swamp terrain at local zoom. GPU visual
+  validation remains pending.
 
 ### Step 8 progress — Floodplains
 

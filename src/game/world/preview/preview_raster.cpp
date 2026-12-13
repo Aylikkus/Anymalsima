@@ -192,6 +192,10 @@ TileSample atlasTileSample(const World& world, int x, int z) {
         sample.resolved = false;
         return sample;
     }
+    if (world.isSphere() && world.hydrology->needsLocalGround(x, z)) {
+        const auto [ground, water] = world.hydrology->sampleColumn(x, z);
+        return {water.wet(), ground, water.surfaceY};
+    }
     const int rx = x / WorldWrap::RegionSize;
     const int rz = z / WorldWrap::RegionSize;
     sample.groundY = world.regions[size_t(rz) * world.width + rx].land_height_m;

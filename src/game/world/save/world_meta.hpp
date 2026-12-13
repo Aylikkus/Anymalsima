@@ -210,7 +210,10 @@ struct WorldMeta : ISerializable {
     // Deeply cold water uses the continuous sphere climate for feature ice.
     static constexpr int SphereSurfaceCoverVersion = 63;
     // Shipped grass placement now reaches the default upper climate limit.
-    static constexpr int GeneratorVersion = 64;
+    static constexpr int TorusGeneratorVersion = 64;
+    // Sphere aquifer wetlands use seam-safe terrain and generated bodies.
+    static constexpr int SphereWetlandVersion = 65;
+    static constexpr int GeneratorVersion = SphereWetlandVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

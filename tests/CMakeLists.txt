@@ -1135,6 +1135,10 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_cluster_map_round_trip
              sphere_landmark_old_versions_have_no_clusters
              sphere_landmark_salt_excludes_ordinary_plants
+             sphere_landmark_wetland_bodies_and_replay
+             sphere_landmark_wetland_yields_to_seam_reach
+             sphere_landmark_wetland_aquifer_selection
+             sphere_landmark_wetland_breach_survey_crosses_seam
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera
