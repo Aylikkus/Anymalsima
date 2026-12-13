@@ -4528,68 +4528,57 @@ void ChunkManager::advanceWater(
                       int64_t(waterWorkStats_.pendingSurveys));
     size_t flowBudget = waterWorkLimits.flowCells;
     size_t drainBudget = waterWorkLimits.drainCells;
+    constexpr int MaxLocalRounds = 4;
+    int localRounds = 0;
     const auto start = std::chrono::steady_clock::now();
+    const auto sweep = [&] {
+        if (!flowBudget || localRounds == MaxLocalRounds) return;
+        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
+        const auto visited = flowWater(flowBudget, true);
+        flowBudget -= std::min(flowBudget, visited);
+        waterWorkStats_.flowCells += visited;
+        localRounds += visited != 0;
+    };
+    sweep();
     for (size_t i = 0; i < MaxWaterStepsPerUpdate && water->step() < targetStep;
          ++i) {
+        if ((!flowBudget || localRounds == MaxLocalRounds) &&
+            water->hasActiveLocalWater())
+            break;
         if (!water->needsFixedSteps()) {
-            if (waterEdits.empty()) {
-                if (targetStep <= water->step()) {
-                    if (flowBudget) {
-                        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-                        const auto visited = flowWater(flowBudget);
-                        flowBudget -= std::min(flowBudget, visited);
-                        waterWorkStats_.flowCells += visited;
-                    }
-                    return;
-                }
+            if (waterEdits.empty() && !water->hasActiveLocalWater()) {
                 {
                     ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
-                    water->advanceTo(targetStep);
+                    water->advanceTo(targetStep, {}, {}, 0, true);
                 }
-                // Local water is a frame-bounded sweep, not a per-second
-                // simulation. One budget per update keeps catch-up bounded
-                // even when the clock jumps by hundreds of seconds.
-                if (flowBudget) {
-                    ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-                    const auto visited = flowWater(flowBudget);
-                    flowBudget -= std::min(flowBudget, visited);
-                    waterWorkStats_.flowCells += visited;
-                }
+                sweep();
                 return;
             }
             // A surveyed channel has a known sink and a storage curve. Only
             // that case can skip local steps without skipping a flow front.
-            if (targetStep - water->step() > MaxWaterStepsPerUpdate &&
+            if (!water->hasActiveLocalWater() &&
+                targetStep - water->step() > MaxWaterStepsPerUpdate &&
                 std::all_of(
                     waterEdits.begin(), waterEdits.end(),
                     [&](TilePos p) { return water->hasChannelMouth(p); })) {
-                tickWater(*water, targetStep, drainBudget, flowBudget);
-                if (flowBudget) {
-                    ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-                    const auto visited = flowWater(flowBudget);
-                    flowBudget -= std::min(flowBudget, visited);
-                    waterWorkStats_.flowCells += visited;
-                }
+                tickWater(*water, targetStep, drainBudget);
+                sweep();
                 if (flowBudget == 0 || drainBudget == 0)
                     waterWorkStats_.limited = true;
                 return;
             }
         }
-        tickWater(*water, water->step() + 1, drainBudget, flowBudget);
+        tickWater(*water, water->step() + 1, drainBudget);
+        sweep();
         if (std::chrono::steady_clock::now() - start >= workBudget) break;
     }
-    if (flowBudget) {
-        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-        const auto visited = flowWater(flowBudget);
-        flowBudget -= std::min(flowBudget, visited);
-        waterWorkStats_.flowCells += visited;
-    }
+    waterWorkStats_.limited |= water->step() < targetStep;
     ANYM_PROFILE_PLOT("Water/Drain cell budget",
                       int64_t(waterWorkStats_.drainCells));
 }
 
 void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
-                             size_t& drainCellBudget, size_t& flowCellBudget) {
+                             size_t& drainCellBudget) {
     const auto elapsed = step - water.step();
     std::vector<Reservoirs::RiverIntake> intakes;
     auto it = waterEditCursor ? waterEdits.upper_bound(*waterEditCursor)
@@ -4641,7 +4630,7 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
             const auto moved = water.drainCut(
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
                 [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles,
-                opening, limit, &visited);
+                opening, limit, &visited, true);
             drainCellBudget -= std::min(drainCellBudget, visited);
             waterWorkStats_.drainCells += visited;
         }
@@ -4650,28 +4639,19 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water budget");
         water.advanceTo(
             step, intakes, [&](TilePos p) { return waterAccess(p); },
-            wrap().tiles);
+            wrap().tiles, true);
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water reconcile");
         water.reconcile();
     }
-    // Spread what the drains just delivered. A full 512-cell sweep every
-    // second would dominate a long catch-up; every fourth step still settles
-    // the moving front while bounding the frame.
-    if (flowCellBudget > 0 && (step & 3) == 0) {
-        ANYM_PROFILE_ZONE_NAMED("Chunks/Water local flow");
-        const auto visited = flowWater(std::min<size_t>(flowCellBudget, 512));
-        flowCellBudget -= std::min(flowCellBudget, visited);
-        waterWorkStats_.flowCells += visited;
-    }
 }
 
-size_t ChunkManager::flowWater(size_t cellBudget) {
+size_t ChunkManager::flowWater(size_t cellBudget, bool gameTime) {
     if (!reservoirs()) return 0;
     return reservoirs()->flow(
         cellBudget, [&](TilePos p) { return waterAccess(p); }, wrap().tiles,
-        [&](TilePos p) { return waterSinkAt(p); });
+        [&](TilePos p) { return waterSinkAt(p); }, gameTime);
 }
 
 std::shared_ptr<const ChunkColumnInputs> ChunkManager::projectedColumns(

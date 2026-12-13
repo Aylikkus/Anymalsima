@@ -41,9 +41,7 @@ int flatFloor(const SolidCellSnapshot& cell) {
 }  // namespace
 
 TilePos ChunkManager::canonicalLava(TilePos p) const {
-    p.x = int(wrap().wrapTile(p.x));
-    p.z = canonicalTileZ(p.z);
-    return p;
+    return topology().canonicalTile(p.x, p.z, p.y).canonical;
 }
 
 uint64_t ChunkManager::generatedLavaOwner(TilePos p) const {
@@ -312,6 +310,7 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                                   : fluid::openFace();
         return *slot;
     };
+    const auto surfaceTopology = topology();
     LavaFlow::Access access{
         .canonical = [this](TilePos p) { return canonicalLava(p); },
         .capacity = [this, &cells, &load](TilePos p) -> std::optional<int> {
@@ -340,22 +339,26 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                        (!body || !body->excluded.contains(LavaFlow::key(p)));
             },
         .opening =
-            [this, &faceOf](TilePos from, TilePos to) {
-                const auto dx =
-                    wrap().enabled()
-                        ? WorldWrap::delta(to.x, from.x, wrap().tiles)
-                        : to.x - from.x;
-                const auto dz = wrap().deltaTileZ(to.z, from.z);
-                if (std::abs(dx) + std::abs(dz) + std::abs(to.y - from.y) != 1)
+            [this, &faceOf, &surfaceTopology](TilePos from, TilePos to) {
+                const auto image =
+                    surfaceTopology.nearestTileImage(to, from.x, from.z);
+                const int dx = image.unwrapped.x - from.x;
+                const int dz = image.unwrapped.z - from.z;
+                const int dy = to.y - from.y;
+                if (std::abs(dx) + std::abs(dz) + std::abs(dy) != 1)
                     return LavaFlow::Passage{};
-                const auto face = to.y < from.y ? Face::NegY
-                                  : dx > 0      ? Face::PosX
-                                  : dx < 0      ? Face::NegX
-                                  : dz > 0      ? Face::PosZ
-                                                : Face::NegZ;
+                const auto face = dy < 0   ? Face::NegY
+                                  : dy > 0 ? Face::PosY
+                                  : dx > 0 ? Face::PosX
+                                  : dx < 0 ? Face::NegX
+                                  : dz > 0 ? Face::PosZ
+                                           : Face::NegZ;
                 const auto source = faceOf(canonicalLava(from), face);
-                const auto target =
-                    faceOf(canonicalLava(to), fluid::oppositeFace(face));
+                const auto targetFace =
+                    !dy && image.turn == SurfaceTurn::Rotate180
+                        ? face
+                        : fluid::oppositeFace(face);
+                const auto target = faceOf(canonicalLava(to), targetFace);
                 const auto sill = fluid::sharedOpening(source, target);
                 if (!sill) return LavaFlow::Passage{};
                 if (from.y == to.y) {
@@ -438,11 +441,14 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
             if (!changed) continue;
             if (!rockSlabs.contains(coord)) remesh.insert(coord);
             for (const auto d : LavaFlow::Neighbors) {
-                const auto x = wrap().wrapChunk(int64_t(coord.x) + d.x);
                 const auto y = int64_t(coord.y) + d.y;
-                const auto z = canonicalChunkZ(int64_t(coord.z) + d.z);
-                if (x >= 0 && y >= 0 && z >= 0)
-                    remesh.insert({unsigned(x), unsigned(y), unsigned(z)});
+                if (y < 0 || y >= Y_CHUNKS) continue;
+                const auto neighbor = surfaceTopology.canonicalChunk(
+                    int64_t(coord.x) + d.x, y, int64_t(coord.z) + d.z);
+                if (surfaceTopology.enabled() &&
+                    neighbor.canonical.z >= unsigned(surfaceTopology.chunksZ()))
+                    continue;
+                remesh.insert(neighbor.canonical);
             }
         }
     }

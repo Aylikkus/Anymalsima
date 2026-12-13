@@ -19,6 +19,7 @@ class LavaFlow {
     using PosKey = std::tuple<int, int, int>;
     static constexpr int Full = 255;
     static constexpr int UnitsPerSecond = 8;
+    static constexpr int CraterUnitsPerSecond = 16;
 
     struct Crater {
         // Generated wet cells grouped by elevation. The vent is small and
@@ -26,6 +27,8 @@ class LavaFlow {
         std::map<int, int> area;
         int remaining = 0;
         std::set<PosKey> excluded;
+        uint64_t outflowStep = 0;
+        unsigned outflowUsed = 0;
         int head() const;
         uint8_t fill(TilePos pos) const;
         // fill() with a head already computed for the whole column.
@@ -103,6 +106,7 @@ class LavaFlow {
     std::map<uint64_t, Crater> craters;
     std::map<PosKey, Deposit> deposits;
     std::multimap<PosKey, Mouth> mouths;
+    std::map<uint64_t, size_t> mouthCounts;
     std::map<PosKey, std::set<PosKey>> tracked;
     std::map<std::pair<PosKey, bool>, uint64_t> deadlines;
     std::set<std::tuple<uint64_t, PosKey, bool>> events;

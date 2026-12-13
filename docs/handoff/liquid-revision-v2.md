@@ -330,6 +330,23 @@ elapsed gameplay time across frame schedules once the work is caught up. With a
 saturated budget, check bounded work, backlog fairness, eventual progress, no wake-based
 allowance reset and conservation. Run a lava quench/basalt and autosave regression.
 
+**Implementation.** Transport uses one-game-second periods. A full block is
+255 units, and normal speed advances 20 game seconds per real second.
+
+| Delivery site | Maximum units per game second | Maximum m³ per real second at 1× |
+| --- | ---: | ---: |
+| Local water cell, shared across faces | 64 | 5.02 |
+| Standing-water cut or certified outlet | 96 | 7.53 |
+| Lava deposit, shared across faces | 8 | 0.63 |
+| Crater, shared across mouths | 16 | 1.25 |
+
+The opening, head and receiving capacity can reduce those rates. The baseline
+drop transferred a full 255-unit water block in one visit. Local flow now
+moves down one cell at a time. A gameplay update runs at most four local
+water sweeps within its cell budget and carries unfinished work forward.
+Settled water sleeps until a change wakes it. The water save records the local
+flow schedule, and the lava save records crater allowances and cooling deadlines.
+
 ## 7. Simulate loaded rivers and waterfalls (item 7)
 
 1. Start with one reach crossing a loaded/unloaded boundary. Keep coarse spring, lake,

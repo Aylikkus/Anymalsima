@@ -497,7 +497,7 @@ void Reservoirs::setTopology(SurfaceTopology topology) {
 }
 
 TilePos Reservoirs::canonicalCell(TilePos cell) const {
-    if (topology_.isSphere())
+    if (topology_.enabled())
         return topology_.canonicalTile(cell.x, cell.z, cell.y).canonical;
     if (generated) cell.x = int(WorldWrap::mod(cell.x, generated->periodX()));
     return cell;
@@ -582,18 +582,18 @@ void Reservoirs::publish(std::shared_ptr<ReservoirSnapshot> next,
              {p, TilePos{p.x + 1, p.y, p.z}, TilePos{p.x - 1, p.y, p.z},
               TilePos{p.x, p.y, p.z + 1}, TilePos{p.x, p.y, p.z - 1},
               TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z}}) {
-            if (topology_.isSphere())
-                q = canonicalCell(q);
-            else if (generated)
-                q.x = int(WorldWrap::mod(q.x, generated->periodX()));
-            dormantFilms.erase(q);
+            q = canonicalCell(q);
+            unparkFilm(q);
             if (next->cells.contains(q))
-                activeCells.insert(q);
-            else
+                wakeFlowCell(q,
+                             change.deferFlowWake && !activeCells.contains(q));
+            else {
                 activeCells.erase(q);
+                deferredFlowCells.erase(q);
+            }
         }
     };
-    if (change.wakeLocals && (!next->cells.empty() || !activeCells.empty())) {
+    if (change.wakeLocals && (!next->cells.empty() || hasActiveLocalWater())) {
         if (change.local) wake(*change.local);
         for (const auto p : change.locals) wake(p);
     }
@@ -729,18 +729,15 @@ namespace {
 // solver visits, and geometry is rebuilt only for partial solids.
 class ProfileView {
    public:
-    ProfileView(const Reservoirs::ProfileQuery& query, int period,
-                const SurfaceTopology* topology = nullptr)
-        : query(query), periodX(period), topology(topology) {}
+    ProfileView(const Reservoirs::ProfileQuery& query, int period)
+        : query(query), periodX(period) {}
 
     const fluid::Profile* at(TilePos p) {
         if (!query) return nullptr;
-        const auto key = (uint64_t(uint32_t(p.x)) << 32) ^ uint32_t(p.z);
-        const auto id = (key << 8) ^ uint16_t(p.y);
-        const auto found = cache.find(id);
+        const auto found = cache.find(p);
         if (found != cache.end())
             return found->second ? &*found->second : nullptr;
-        const auto inserted = cache.emplace(id, query(p)).first;
+        const auto inserted = cache.emplace(p, query(p)).first;
         return inserted->second ? &*inserted->second : nullptr;
     }
 
@@ -791,7 +788,7 @@ class ProfileView {
     // target swaps its X and Z openings before the shared face is measured.
     std::optional<float> opening(TilePos a, TilePos b, int dx, int dz,
                                  SurfaceTurn bTurn) {
-        if (!topology || !topology->isSphere()) return opening(a, b);
+        if (!dx && !dz) return opening(a, b);
         static const fluid::Profile open = fluid::Profile::open();
         const auto* pa = at(a);
         const auto* pb = at(b);
@@ -808,11 +805,28 @@ class ProfileView {
         return fluid::sharedOpening(source, target, face);
     }
 
+    float area(TilePos a, TilePos b, int dx, int dz, SurfaceTurn turn) {
+        static const fluid::Profile open = fluid::Profile::open();
+        const auto* pa = at(a);
+        const auto* pb = at(b);
+        const auto& source = pa ? *pa : open;
+        const auto& target = pb ? *pb : open;
+        const Face face = dx > 0      ? Face::PosX
+                          : dx < 0    ? Face::NegX
+                          : dz > 0    ? Face::PosZ
+                          : dz < 0    ? Face::NegZ
+                          : b.y < a.y ? Face::NegY
+                                      : Face::PosY;
+        return fluid::sharedOpeningArea(
+            source,
+            turn == SurfaceTurn::Rotate180 ? target.rotated180() : target,
+            face);
+    }
+
    private:
     const Reservoirs::ProfileQuery& query;
     int periodX = 0;
-    const SurfaceTopology* topology = nullptr;
-    std::unordered_map<uint64_t, std::optional<fluid::Profile>> cache;
+    std::unordered_map<TilePos, std::optional<fluid::Profile>> cache;
 };
 
 template <typename Capacity, typename Connected>
@@ -947,7 +961,7 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
 WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                                  const CellQuery& access, int periodX,
                                  uint8_t opening, size_t cellLimit,
-                                 size_t* cellsVisited) {
+                                 size_t* cellsVisited, bool gameTime) {
     const auto* shape = curve(body);
     if (!shape || !elapsed || !opening || access(mouth) != CellAccess::Open)
         return 0;
@@ -962,8 +976,10 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
         std::clamp<int64_t>(headUnits * 1000 / 255, 0, 1000);
     if (!headMilli) return 0;
     auto& remainder = cutRemainders[mouth];
-    auto available =
-        scaledUnits(int64_t(opening) * headMilli, elapsed, remainder);
+    const int64_t rate = int64_t(opening) * headMilli;
+    auto available = scaledUnits(
+        gameTime ? rate * CutUnitsPerSecond / WaterUnitsPerBlock : rate,
+        elapsed, remainder);
     const auto limit = before - shape->volumeAt(mouth.y);
     if (limit <= 0) return 0;
     if (available >= limit) {
@@ -975,7 +991,7 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
         generated && (body == GeneratedHydrology::Sea || generated->basin(body))
             ? shape->levelAt(shape->capacity()) - 1
             : -1;
-    ProfileView profiles(profileQuery, periodX, &topology_);
+    ProfileView profiles(profileQuery, periodX);
     const auto capacity = [&](TilePos p, WaterVolume moved) -> int {
         // Water that has already crossed the sill can fall even as the
         // reservoir runs dry. Below the sill there is no head constraint.
@@ -2931,35 +2947,57 @@ void Reservoirs::wakeLocalBox(TilePos lo, TilePos hi, int periodX) {
         int wx = periodX > 0 ? int(WorldWrap::mod(x, periodX)) : x;
         state->cells.visitRow(wx, lo.z, hi.z, [&](TilePos p, uint8_t) {
             if (p.y < lo.y || p.y > hi.y) return;
-            dormantFilms.erase(p);
-            activeCells.insert(p);
+            unparkFilm(p);
+            wakeFlowCell(p, false);
         });
     }
 }
 
+void Reservoirs::wakeFlowCell(TilePos cell, bool defer) {
+    if (defer || processedFlowCells.contains(cell)) {
+        activeCells.erase(cell);
+        deferredFlowCells.insert(cell);
+    } else if (!deferredFlowCells.contains(cell)) {
+        activeCells.insert(cell);
+    }
+}
+
+void Reservoirs::unparkFilm(TilePos p) {
+    if (const auto it = dormantFilms.find(p); it != dormantFilms.end()) {
+        evaporationDeadlines.erase({it->second + 300, p.x, p.y, p.z});
+        dormantFilms.erase(it);
+    }
+}
+
 size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
-                        const SinkQuery& sink) {
+                        const SinkQuery& sink, bool gameTime) {
     if (!budget || !access) return 0;
+    if (gameTime && localFlowStep < budgetStep) {
+        activeCells.merge(deferredFlowCells);
+        deferredFlowCells.clear();
+        processedFlowCells.clear();
+        localFlowStep = budgetStep;
+    }
     ANYM_PROFILE_PLOT("Water/Active cells", int64_t(activeCells.size()));
     const auto current = snapshot();
     // A parked film only needs another visit once its evaporation deadline
     // is due. Waking them in a bounded pass keeps a large thin spill from
     // keeping the entire solver hot for hundreds of game seconds.
-    for (auto it = dormantFilms.begin(); it != dormantFilms.end();) {
-        if (budgetStep - it->second < 300) {
-            ++it;
-            continue;
-        }
-        activeCells.insert(it->first);
-        it = dormantFilms.erase(it);
+    for (size_t i = 0; i < budget && !evaporationDeadlines.empty(); ++i) {
+        const auto [due, x, y, z] = *evaporationDeadlines.begin();
+        if (due > budgetStep) break;
+        evaporationDeadlines.erase(evaporationDeadlines.begin());
+        dormantFilms.erase({x, y, z});
+        wakeFlowCell({x, y, z}, false);
     }
     if (activeCells.empty()) return 0;
     auto cursor =
         flowCursor ? activeCells.upper_bound(*flowCursor) : activeCells.begin();
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
+    change.deferFlowWake = gameTime;
     const auto visited = std::min(budget, activeCells.size());
-    ProfileView profiles(profileQuery, periodX, &topology_);
+    ProfileView profiles(profileQuery, periodX);
     auto fillAt = [&](TilePos p) -> int {
         const auto& cells = next ? next->cells : current->cells;
         return cells.fill(p);
@@ -2970,7 +3008,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         SurfaceTurn turn = SurfaceTurn::Identity;
     };
     const auto step = [&](TilePos p, int dx, int dz) {
-        if (!topology_.isSphere()) {
+        if (!topology_.enabled()) {
             TilePos q{p.x + dx, p.y, p.z + dz};
             if (periodX > 0) q.x = int(WorldWrap::mod(q.x, periodX));
             return Step{q, dx, dz, SurfaceTurn::Identity};
@@ -2980,7 +3018,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         return Step{image.canonical, dx, dz, image.turn};
     };
     const auto canonical = [&](TilePos p) {
-        if (topology_.isSphere())
+        if (topology_.enabled())
             return topology_.canonicalTile(p.x, p.z, p.y).canonical;
         if (periodX > 0) {
             p.x %= periodX;
@@ -2994,6 +3032,8 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         cursor = activeCells.erase(cursor);
         flowCursor = source;
         if (!fillAt(source) || access(source) != CellAccess::Open) continue;
+        if (gameTime) processedFlowCells.insert(source);
+        int allowance = gameTime ? LocalUnitsPerSecond : WaterUnitsPerBlock;
         const auto open = [&](TilePos p) {
             return p.x >= 0 && p.z >= 0 && p.y >= 0 && p.y < WORLD_HEIGHT_Y &&
                    access(p) == CellAccess::Open;
@@ -3005,6 +3045,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 next->cells.set(source, 0);
             else
                 next->cells.set(source, uint8_t(from - amount));
+            allowance -= amount;
             change.locals.push_back(source);
         };
         const auto absorb = [&](TilePos dest, int amount) {
@@ -3015,11 +3056,12 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             receive(*target, amount, next, change);
             return true;
         };
-        if (absorb(source, fillAt(source))) continue;
+        if (absorb(source, std::min<int>(fillAt(source), allowance))) continue;
         const auto transfer = [&](TilePos dest, bool downward, int dx, int dz,
                                   SurfaceTurn turn) {
             dest = canonical(dest);
-            if (dest == source || dest.y < 0) return;
+            if (dest == source || dest.y < 0 || (gameTime && !allowance))
+                return;
             const int from = fillAt(source);
             const auto shared = profiles.opening(source, dest, dx, dz, turn);
             if (!shared) return;
@@ -3056,6 +3098,12 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 }
                 offered = low;
             }
+            if (gameTime) {
+                const auto area = profiles.area(source, dest, dx, dz, turn);
+                const int faceLimit =
+                    std::max(1, int(LocalUnitsPerSecond * area));
+                offered = std::min({offered, allowance, faceLimit});
+            }
             if (offered <= 0) return;
             if ((downward && absorb(dest, offered)) || !open(dest) ||
                 fillAt(dest) >= profiles.capacity(dest))
@@ -3063,8 +3111,8 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             const int entryY = dest.y;
             // A parcel can fall through a loaded air column in one sweep.
             // Never leap over a full cell, a solid block or an unloaded slab.
-            for (TilePos below{dest.x, dest.y - 1, dest.z}; below.y >= 0;
-                 --below.y) {
+            for (TilePos below{dest.x, dest.y - 1, dest.z};
+                 !gameTime && below.y >= 0; --below.y) {
                 if (absorb(below, offered)) return;
                 if (!open(below) || fillAt(below) >= profiles.capacity(below) ||
                     !profiles.opening(dest, below))
@@ -3093,7 +3141,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             !current->portals.contains(source)) {
             const auto since = filmSince.try_emplace(source, budgetStep).first;
             if (budgetStep - since->second >= 300) {
-                dormantFilms.erase(source);
+                unparkFilm(source);
                 remove(film);
                 totals[size_t(ReservoirExchange::Evaporation)] -= film;
                 continue;
@@ -3101,11 +3149,13 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             // Park it until the deadline. A real movement path will wake it
             // through wakeLocalBox or a future flow pass.
             dormantFilms[source] = since->second;
+            evaporationDeadlines.emplace(since->second + 300, source.x,
+                                         source.y, source.z);
         } else {
             filmSince.erase(source);
-            dormantFilms.erase(source);
+            unparkFilm(source);
         }
-        if (film < 2) continue;
+        if (film < 2 || (gameTime && !allowance)) continue;
         // Alternating axes avoids a fixed directional preference across steps.
         const int sign = (budgetStep & 1) ? -1 : 1;
         const std::array<Vec2i, 4> directions{
@@ -3300,7 +3350,7 @@ bool Reservoirs::clearChannelMouth(TilePos mouth) {
 
 void Reservoirs::drainChannels(uint64_t elapsed,
                                std::shared_ptr<ReservoirSnapshot>& next,
-                               ReservoirChange& change) {
+                               ReservoirChange& change, bool gameTime) {
     std::set<TilePos, TilePosLess> moving;
     const auto previous = snapshot();
     const bool seaFixed = seaBoundary();
@@ -3339,7 +3389,10 @@ void Reservoirs::drainChannels(uint64_t elapsed,
                 // Delivery is limited by the actual opening and the head
                 // above its sill. A full face and a full block of head
                 // deliver one block per second.
-                rateQ += int64_t(cert.opening) * headMilli * runoffFactor;
+                const auto faceRate = int64_t(cert.opening) * headMilli;
+                rateQ += gameTime
+                             ? faceRate * CutUnitsPerSecond / WaterUnitsPerBlock
+                             : faceRate * runoffFactor;
                 ceiling = std::max(ceiling, cert.threshold);
             }
             if (!rateQ || ceiling < 0) break;
@@ -3508,7 +3561,9 @@ bool Reservoirs::needsFixedSteps() const {
                        [](const auto& entry) { return entry.second.open; });
 }
 
-bool Reservoirs::hasActiveLocalWater() const { return !activeCells.empty(); }
+bool Reservoirs::hasActiveLocalWater() const {
+    return !activeCells.empty() || !deferredFlowCells.empty();
+}
 
 std::optional<std::vector<Reservoirs::Route>> Reservoirs::routes(
     const std::map<uint32_t, ReachDelivery>& state) const {
@@ -3668,7 +3723,8 @@ void Reservoirs::applyBudget(uint32_t body, WaterVolume amount,
 }
 
 void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
-                           const CellQuery& access, int periodX) {
+                           const CellQuery& access, int periodX,
+                           bool gameTime) {
     if (step <= budgetStep) return;
     const auto elapsed = step - budgetStep;
     budgetStep = step;
@@ -3676,12 +3732,12 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
     std::unordered_map<Node, WaterVolume> incoming;
     std::shared_ptr<ReservoirSnapshot> next;
     ReservoirChange change;
-    ProfileView profiles(profileQuery, periodX, &topology_);
+    ProfileView profiles(profileQuery, periodX);
     ANYM_PROFILE_PLOT("Water/Advance seconds", double(elapsed));
     ANYM_PROFILE_PLOT("Water/Channels", int64_t(channels.size()));
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Water drain channels");
-        drainChannels(elapsed, next, change);
+        drainChannels(elapsed, next, change, gameTime);
     }
     // Arrivals at full bodies continue through the budget graph; a body
     // outside it is terminal, so they leave as disposal.
@@ -4192,7 +4248,30 @@ Bytes Reservoirs::encode() const {
     }
     SectionContainer file;
     file.put("RSVR", 15, out.take());
-    if (lava.revision()) file.put("LAVA", 1, lava.encode());
+    if (lava.revision()) file.put("LAVA", 2, lava.encode());
+    if (!processedFlowCells.empty() || !deferredFlowCells.empty() ||
+        !cutRemainders.empty()) {
+        BinaryWriter flow;
+        flow.write(localFlowStep);
+        const auto writeCells = [&](const auto& cells) {
+            flow.write(uint32_t(cells.size()));
+            for (const auto& p : cells) {
+                flow.write(int32_t(p.x));
+                flow.write(int16_t(p.y));
+                flow.write(int32_t(p.z));
+            }
+        };
+        writeCells(processedFlowCells);
+        writeCells(deferredFlowCells);
+        flow.write(uint32_t(cutRemainders.size()));
+        for (const auto& [p, remainder] : cutRemainders) {
+            flow.write(int32_t(p.x));
+            flow.write(int16_t(p.y));
+            flow.write(int32_t(p.z));
+            flow.write(uint16_t(remainder));
+        }
+        file.put("WFLW", 1, flow.take());
+    }
     return file.encode();
 }
 
@@ -4200,7 +4279,7 @@ void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
     LavaFlow savedLava;
     if (const auto* section = file.find("LAVA")) {
-        if (section->version != 1)
+        if (section->version != 1 && section->version != 2)
             throw SerializationError("Unsupported lava ledger");
         savedLava.restore(section->data);
     }
@@ -4616,6 +4695,42 @@ void Reservoirs::restore(ByteView bytes) {
         }
     }
     if (!in.atEnd()) throw SerializationError("Trailing reservoir data");
+    uint64_t savedFlowStep = savedStep;
+    decltype(processedFlowCells) savedProcessed, savedDeferred;
+    decltype(cutRemainders) savedCutRemainders;
+    if (const auto* section = file.find("WFLW")) {
+        if (section->version != 1)
+            throw SerializationError("Unsupported local flow schedule");
+        BinaryReader flow(section->data);
+        savedFlowStep = flow.read<uint64_t>();
+        if (savedFlowStep > savedStep)
+            throw SerializationError("Invalid local flow time");
+        const auto readCells = [&](auto& cells) {
+            const auto count = flow.read<uint32_t>();
+            if (count > flow.remaining() / 10)
+                throw SerializationError("Invalid local flow count");
+            for (uint32_t i = 0; i < count; ++i) {
+                const TilePos p{flow.read<int32_t>(), flow.read<int16_t>(),
+                                flow.read<int32_t>()};
+                if (p.y < 0 || p.y >= WORLD_HEIGHT_Y || !cells.insert(p).second)
+                    throw SerializationError("Invalid local flow position");
+            }
+        };
+        readCells(savedProcessed);
+        readCells(savedDeferred);
+        const auto count = flow.read<uint32_t>();
+        if (count > flow.remaining() / 12)
+            throw SerializationError("Invalid water cut credit count");
+        for (uint32_t i = 0; i < count; ++i) {
+            const TilePos p{flow.read<int32_t>(), flow.read<int16_t>(),
+                            flow.read<int32_t>()};
+            const auto credit = flow.read<uint16_t>();
+            if (p.y < 0 || p.y >= WORLD_HEIGHT_Y || credit >= 1000 ||
+                !savedCutRemainders.emplace(p, credit).second)
+                throw SerializationError("Invalid water cut credit");
+        }
+        if (!flow.atEnd()) throw SerializationError("Trailing local flow data");
+    }
     partialCells = savedPartialCells;
     auto recoveredOrder = routes(savedDeliveries);
     if (!recoveredOrder) throw SerializationError("Cyclic reservoir route");
@@ -4629,10 +4744,17 @@ void Reservoirs::restore(ByteView bytes) {
     budgetStep = savedStep;
     riverTransit = std::move(savedTransit);
     activeCells.clear();
-    next->cells.forEach([&](TilePos p, uint8_t) { activeCells.insert(p); });
+    localFlowStep = savedFlowStep;
+    cutRemainders = std::move(savedCutRemainders);
+    processedFlowCells = std::move(savedProcessed);
+    deferredFlowCells.clear();
+    next->cells.forEach([&](TilePos p, uint8_t) {
+        wakeFlowCell(p, savedDeferred.contains(p));
+    });
     flowCursor.reset();
     filmSince.clear();
     dormantFilms.clear();
+    evaporationDeadlines.clear();
     next->portals = std::move(savedPortals);
     outlets = std::move(savedOutlets);
     if (section->version == 2)

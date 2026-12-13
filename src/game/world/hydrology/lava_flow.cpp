@@ -136,6 +136,7 @@ void LavaFlow::connect(uint64_t id, TilePos source, TilePos target,
             return;
         }
     mouths.emplace(k, Mouth{id, source});
+    ++mouthCounts[id];
     track(k);
     schedule(k, true, now + 1);
 }
@@ -164,6 +165,11 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
     int received = 0;
     int lastDelivery = 0;
     const auto [first, last] = mouths.equal_range(k);
+    if (first != last && std::next(first) != last) seconds = 1;
+    for (auto it = first; it != last; ++it)
+        if (mouthCounts.at(it->second.owner) > 1) seconds = 1;
+    bool deferred = false;
+    bool yieldNextSecond = false;
     for (auto it = first; it != last; ++it) {
         const auto [owner, source] = it->second;
         auto& body = craters.at(owner);
@@ -180,18 +186,32 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
         } else {
             const int before = received;
             for (int elapsed = 0; elapsed < seconds; ++elapsed) {
+                const auto when = step + elapsed;
+                if (when < body.outflowStep ||
+                    (when == body.outflowStep &&
+                     body.outflowUsed == CraterUnitsPerSecond)) {
+                    deferred = true;
+                    break;
+                }
+                if (when != body.outflowStep) {
+                    body.outflowStep = when;
+                    body.outflowUsed = 0;
+                }
                 const int downstream = floor + fill + received;
                 const int head = body.head() - target.y * Full;
                 const int amount =
                     std::min({delivery(head, std::max(sill, downstream), area),
+                              CraterUnitsPerSecond - int(body.outflowUsed),
                               Full - downstream, head - downstream,
                               int(body.fill(source)) - sill, body.remaining});
                 if (amount <= 0) break;
+                body.outflowUsed += unsigned(amount);
                 body.remaining -= amount;
                 received += amount;
                 lastDelivery = std::max(lastDelivery, elapsed);
             }
             if (before == received) continue;
+            yieldNextSecond |= mouthCounts.at(owner) > 2;
         }
         access.craterChanged(owner);
         ++revision_;
@@ -199,7 +219,9 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
     if (received) {
         const auto deliveredAt = step + lastDelivery;
         receive(target, received, deliveredAt, access);
-        schedule(k, true, deliveredAt + 1);
+        schedule(k, true, deliveredAt + (yieldNextSecond ? 2 : 1));
+    } else if (deferred) {
+        schedule(k, true, step + 1);
     }
 }
 
@@ -383,6 +405,12 @@ Bytes LavaFlow::encode() const {
         writePos(pos);
         out.write(uint8_t(mouth));
     }
+    out.write(uint32_t(craters.size()));
+    for (const auto& [id, crater] : craters) {
+        out.write(id);
+        out.write(crater.outflowStep);
+        out.write(uint8_t(crater.outflowUsed));
+    }
     return out.take();
 }
 
@@ -445,6 +473,7 @@ void LavaFlow::restore(ByteView bytes) {
         if (!next.craters.contains(id))
             throw SerializationError("Unknown lava source");
         next.mouths.emplace(pos, Mouth{id, position(source)});
+        ++next.mouthCounts[id];
         next.track(pos);
     }
     const auto eventCount = in.read<uint32_t>();
@@ -455,6 +484,23 @@ void LavaFlow::restore(ByteView bytes) {
         if (mouth > 1 || next.deadlines.contains({pos, bool(mouth)}))
             throw SerializationError("Invalid lava deadline");
         next.schedule(pos, mouth, step);
+    }
+    if (!in.atEnd()) {
+        const auto count = in.read<uint32_t>();
+        if (count != next.craters.size())
+            throw SerializationError("Invalid lava discharge ledger");
+        std::set<uint64_t> seen;
+        for (uint32_t i = 0; i < count; ++i) {
+            const auto id = in.read<uint64_t>();
+            const auto crater = next.craters.find(id);
+            const auto step = in.read<uint64_t>();
+            const auto amount = in.read<uint8_t>();
+            if (crater == next.craters.end() || !seen.insert(id).second ||
+                amount > CraterUnitsPerSecond)
+                throw SerializationError("Invalid crater discharge allowance");
+            crater->second.outflowStep = step;
+            crater->second.outflowUsed = amount;
+        }
     }
     if (!in.atEnd()) throw SerializationError("Trailing lava data");
     next.revision_ = revision_ + 1;

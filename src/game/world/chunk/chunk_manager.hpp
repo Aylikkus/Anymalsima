@@ -126,7 +126,7 @@ class ChunkManager {
                               ReservoirExchange reason);
     WaterVolume divertWater(uint32_t body, TilePos recipient,
                             WaterVolume amount);
-    size_t flowWater(size_t cellBudget);
+    size_t flowWater(size_t cellBudget, bool gameTime = false);
     // The standing body or reach owning a loaded reservoir water cell. The
     // dated weather input boundary uses it to route rain and meltwater.
     std::optional<Reservoirs::Sink> waterSinkAt(TilePos pos);
@@ -740,8 +740,7 @@ class ChunkManager {
         TilePos pos, bool existing = false);
     std::optional<TilePos> riverMouthAnchor(Vec2i source, uint32_t reach) const;
     std::vector<TilePos> riverWallCandidates(TilePos source, uint32_t reach);
-    void tickWater(Reservoirs& water, uint64_t step, size_t& drainCellBudget,
-                   size_t& flowCellBudget);
+    void tickWater(Reservoirs& water, uint64_t step, size_t& drainCellBudget);
     void reservoirChanged(const ReservoirChange& change);
     void indexWater(ChunkCoord coord, const ChunkColumnInputs& columns);
     std::shared_ptr<const ChunkColumnInputs> projectedColumns(

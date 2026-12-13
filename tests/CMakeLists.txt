@@ -144,6 +144,7 @@ add_executable(world_logic_tests
     unit/game/world/landform_tests.cpp
     unit/game/world/landmark_topology_tests.cpp
     unit/game/world/hydrology_tests.cpp
+    unit/game/world/liquid_cadence_tests.cpp
     unit/game/world/soil_tests.cpp
     unit/game/world/soil_quality_tests.cpp
     unit/game/world/vegetation_tests.cpp
@@ -1318,6 +1319,9 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_generated_drainage_replays_real_outlets
              hydrology_revised_outlets_share_water_faces_on_both_worlds
              hydrology_certified_delta_outlets_on_both_worlds
+             liquid_water_cadence_survives_wake_and_reload
+             liquid_water_cadence_limits_openings_across_frame_schedules
+             liquid_crater_mouths_share_one_discharge_budget
              hydrology_parallel_lake_preview_matches_lazy_footprints
              hydrology_lod_fallback_refines_visible_water
              hydrology_wrapped_river_profiles_and_meshes

@@ -256,6 +256,7 @@ struct ReservoirChange {
     // Adopted generated water should reconcile and project, but not enter
     // the active flow set until an edit or melt actually needs it.
     bool wakeLocals = true;
+    bool deferFlowWake = false;
     // Phase owners whose ice or progress changed without a liquid top change.
     std::vector<PhaseKey> phaseOwners;
     // Water columns whose surface ice changed.
@@ -545,8 +546,10 @@ class Reservoirs {
     // resting on a reservoir cell (sink) merges into that body or reach.
     // An edit or newly loaded slab can open a face beside resting water.
     void wakeLocalBox(TilePos lo, TilePos hi, int periodX);
+    static constexpr int LocalUnitsPerSecond = 64;
+    static constexpr int CutUnitsPerSecond = 96;
     size_t flow(size_t budget, const CellQuery& access, int periodX = 0,
-                const SinkQuery& sink = {});
+                const SinkQuery& sink = {}, bool gameTime = false);
     // A verified downhill channel connects a standing body to a lower
     // receiver (neither body nor reach means discharge onto open terrain).
     // It runs only above the threshold (mouth, path and tailwater sill).
@@ -572,7 +575,8 @@ class Reservoirs {
         uint8_t opening = 255;
     };
     void advanceTo(uint64_t step, std::span<const RiverIntake> intakes = {},
-                   const CellQuery& access = {}, int periodX = 0);
+                   const CellQuery& access = {}, int periodX = 0,
+                   bool gameTime = false);
     uint64_t step() const { return budgetStep; }
 
     // Runtime standing water registered by gameplay: a dammed reach's
@@ -633,7 +637,7 @@ class Reservoirs {
     WaterVolume drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                          const CellQuery& access, int periodX,
                          uint8_t opening = 255, size_t cellLimit = 4096,
-                         size_t* cellsVisited = nullptr);
+                         size_t* cellsVisited = nullptr, bool gameTime = false);
 
     struct ReachDelivery {
         unsigned percent = 100;
@@ -695,7 +699,7 @@ class Reservoirs {
                  ReservoirChange& change);
     void drainChannels(uint64_t elapsed,
                        std::shared_ptr<ReservoirSnapshot>& next,
-                       ReservoirChange& change);
+                       ReservoirChange& change, bool gameTime);
     using Totals = std::array<WaterVolume, size_t(ReservoirExchange::Count)>;
     const StorageCurve* curve(uint32_t body);
     void updateLevel(ReservoirSnapshot& next, const StorageCurve& curve,
@@ -814,11 +818,17 @@ class Reservoirs {
         }
     };
     std::set<TilePos, FlowOrder> activeCells;
+    std::set<TilePos, FlowOrder> deferredFlowCells;
+    std::set<TilePos, FlowOrder> processedFlowCells;
+    uint64_t localFlowStep = 0;
+    void wakeFlowCell(TilePos cell, bool defer);
+    void unparkFilm(TilePos cell);
     std::optional<TilePos> flowCursor;
     std::unordered_map<TilePos, uint64_t> filmSince;
     // Thin films that found nowhere to go are parked until their evaporation
     // deadline instead of being revisited by every solver sweep.
     std::unordered_map<TilePos, uint64_t> dormantFilms;
+    std::set<std::tuple<uint64_t, int, int, int>> evaporationDeadlines;
     std::atomic<std::shared_ptr<const ReservoirSnapshot>> view =
         std::make_shared<const ReservoirSnapshot>();
 };

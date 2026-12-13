@@ -3058,17 +3058,18 @@ TEST(hydrology_editor_connects_generated_water) {
         CHECK(f.tile(cut).liquidLevel > 0);
         const auto after = world.reservoirs->snapshot();
         if (kind == 0) {
-            EQUAL(after->cells.at(cut), WaterUnitsPerBlock,
-                  "standing water feeds the opening from above");
+            EQUAL(int(after->cells.at(cut)), Reservoirs::CutUnitsPerSecond,
+                  "standing water feeds the opening at the cut rate");
             EQUAL(world.reservoirs->volume(baseline.body), before,
                   "the fixed sea does not drop");
             EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input),
-                  WaterUnitsPerBlock, "the sea is an explicit boundary input");
+                  Reservoirs::CutUnitsPerSecond,
+                  "the sea is an explicit boundary input");
         } else if (kind == 1) {
-            EQUAL(after->cells.at(cut), WaterUnitsPerBlock,
-                  "standing water feeds the opening from above");
+            EQUAL(int(after->cells.at(cut)), Reservoirs::CutUnitsPerSecond,
+                  "standing water feeds the opening at the cut rate");
             EQUAL(world.reservoirs->volume(baseline.body),
-                  before - WaterUnitsPerBlock,
+                  before - Reservoirs::CutUnitsPerSecond,
                   "the finite lake pays for the fill");
             EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input), 0,
                   "excavation transfers existing water");
@@ -3110,8 +3111,11 @@ TEST(hydrology_editor_water_crosses_ready_boundary) {
     f.chunks.advanceWater(2);
     constexpr int head = 240 * WaterSurface::RestingFill / 255;
     EQUAL(f.tile(west).liquidLevel, head, "sea is at a fractional level");
+    CHECK(f.tile(cut).liquidLevel > 0);
+    CHECK(f.tile(cut).liquidLevel <= Reservoirs::CutUnitsPerSecond);
+    for (uint64_t step = 3; step <= 7; ++step) f.chunks.advanceWater(step);
     EQUAL(f.tile(cut).liquidLevel, f.tile(west).liquidLevel,
-          "the opening matches the source across X wrap");
+          "the opening settles to its source across X wrap");
     const ChunkCoord c{0, unsigned(cut.y / 16), unsigned(cut.z / 16)};
     const auto mesh = ChunkMesher(f.assets).build(
         *f.chunks.getChunk(c), c,
@@ -4050,7 +4054,7 @@ TEST(hydrology_time_speed_consumes_the_same_water_steps) {
                 world.reservoirs->step(), 1u,
                 "high speed leaves pending water time instead of skipping it");
         // Catch up at a fixed clock reading, without accruing any more time.
-        for (int frame = 0; frame < 8 && world.reservoirs->step() < End;
+        for (uint64_t frame = 0; frame < End && world.reservoirs->step() < End;
              ++frame)
             f.chunks.advanceWater(target, Unlimited);
         EQUAL(world.reservoirs->step(), End, "pending time is processed");
@@ -4240,6 +4244,7 @@ TEST(hydrology_water_time_budget_and_coarse_fast_forward) {
 }
 
 TEST(hydrology_cavern_fills_up_from_submerged_tunnel) {
+    constexpr uint64_t End = 96;
     for (const bool fast : {false, true}) {
         auto world = basinWorld();
         world.hydrology = GeneratedHydrology::build(world, {}, false);
@@ -4265,12 +4270,13 @@ TEST(hydrology_cavern_fills_up_from_submerged_tunnel) {
             WorldClock clock;
             clock.setOfflineSpeed(7200);
             clock.advance(1.0 / 60);
-            const auto target = uint64_t(clock.days() * 86400);
+            const auto target =
+                std::min(End, uint64_t(clock.days() * 86400));
             while (water.step() < target)
                 f.chunks.advanceWater(
                     target, std::chrono::steady_clock::duration::max());
         } else {
-            for (uint64_t step = 1; step <= 24; ++step)
+            for (uint64_t step = 1; step <= End; ++step)
                 f.chunks.advanceWater(step);
         }
         for (int y = bottom; y <= bed - 2; ++y)
