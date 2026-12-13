@@ -1,0 +1,346 @@
+# Liquid revision v2
+
+Implementation handoff for **both Sphere and Torus**. Every step applies to both world
+shapes, including delta generation, simulated rivers and waterfalls, and lava rendering.
+Use the existing [liquid revision](liquid-revision.md) and [water handoff](water.md) for
+the standing-water, dam, ice and storage contracts. The [game vision](../../IDEA.md)
+calls for connected volumes, vertical flow, dangerous flooding and gradual freezing.
+
+## What the references show
+
+The reference pack was supplied at `/tmp/water`. Use the written checks below if the
+files are unavailable in a later session.
+
+| Reference | What to reproduce or aim for |
+| --- | --- |
+| `water4.png` | The two-edit shoreline case. Remove the wet partial block, then open the adjacent block. Water should enter the new opening when the shared face is both open and submerged. |
+| `lake-border-no-snow.png` | A bare strip around cold water in distant terrain. Snow should reach the dry side of the shore wherever the same surface carries snow in detailed chunks. |
+| `depression.png` | A straight, region-shaped material boundary between exposed rock and soil. Keep the exposed basin interior and blend its shoulders into nearby soil. |
+| `delta.png` and `delta-desired.png` | Start with a broad trunk. Divide it into several narrow, visibly separate channels across the mouth, with exposed strips between them. Let each channel enter the same receiving body. |
+| `water1.png` and `water3.png` | A continuous rock retaining wall and a river raised above its valley. Give the channel a terrain-supported bed and banks that merge into their surroundings. |
+| `water2.png` and `water6.png` | A dry strip between river and receiving water. Check connectivity through the final voxels and their open faces. |
+| `water5.png` and `water7.png` | Repeated static stairs of water on slopes. Show shallow running flow and falling water driven by actual transfers. |
+
+## How the current paths fit together
+
+- **Shore edits and volume.**
+  [WorldEditor](../../src/game/world/editing/world_editor.cpp) sends solid and piece
+  changes to [ChunkManager](../../src/game/world/chunk/chunk_manager.cpp). The manager
+  maintains recorded cut candidates, checks generated wet neighbors, surveys edited
+  connections and measures openings using
+  [fluid profiles](../../src/game/world/hydrology/fluid_cell.cpp). The `Reservoirs`
+  ledger owns finite lake storage and local cell volume. Sea is a fixed boundary. A
+  local wake only wakes existing local volume. One nearby code path excludes edited sea
+  cells from `waterSourceAt`, and another skips standing-water projection into edited
+  partial cells. Candidate discovery also starts from the generated footprint. These are
+  concrete leads for the two-edit failure. Identify the first failing stage in a
+  regression before changing any guard.
+- **Terrain and routing.**
+  [GeneratedHydrology](../../src/game/world/hydrology/generated_hydrology.cpp) resolves
+  standing footprints and uses the coarse drainage paths to build fine
+  [reaches](../../src/game/world/hydrology/generated_rivers.cpp). Some routes can
+  publish a `Plateau` or `ClosedBasin` endpoint with no receiver. A route with a
+  receiver can still have a gap in its final sampled bed, stage or footprint. The grade
+  solver, bed-depth floor and dry-bank closure can raise low ground to contain a
+  prescribed stage. Soil gives some river columns sediment, but that classification
+  alone cannot hide a raised wall. The wide Torus delta planner carves a raised plain
+  and multiple spans under one reach with a representative outlet. The delta publishing
+  path is currently Torus-only.
+- **Snow and depression materials.**
+  [SurfaceSampler](../../src/game/world/generation/surface_sampler.cpp) derives distant
+  seasonal pack eligibility from generated water, terrain shape and slope, then
+  [terrain LOD](../../src/game/world/lod/terrain_lod.cpp) samples heights and materials
+  at different footprints. Detailed snow uses `snow::polar::Baselines` and environment
+  geometry. Compare dry-edge classification, pack support, mesh sampling and
+  invalidation before assigning the snow bug to a single layer.
+  [TerrainSampler::soilColumn](../../src/game/world/generation/terrain_sampler.cpp)
+  returns early for depression regions, producing bare substrate or salt crust before
+  the normal neighboring-soil blend.
+- **Runtime rivers.** [Reservoirs](../../src/game/world/hydrology/reservoirs.cpp) routes
+  spring discharge, lake outlets, dam holds and downstream transit on a coarse budget
+  clock. Chunk reconciliation projects mean river stages back into voxels. The
+  [chunk mesher](../../src/game/world/chunk/chunk_mesher.cpp) uses generated direction
+  and can draw a waterfall sheet along a rock face. Local spill flow already uses
+  capacity, shared openings and gravity, but its sweeps are also bounded per update and
+  can move a parcel down a loaded air column in one sweep. The ordinary river channel
+  uses stage projection for its visible fill.
+- **Rates and lava.** [GameplayState](../../src/game/states/gameplay_state.cpp) passes
+  integer game seconds to water and lava. At normal speed one real second is 20 game
+  seconds. Water has a per-visit lateral limit and frame work limits, including a
+  65,536-cell default local visit budget. Vertical local transfers can offer the full
+  source fill. [LavaFlow](../../src/game/world/hydrology/lava_flow.cpp) already
+  schedules deadlines, uses a local deposit cap of 8 of 16 volume units per game second
+  across its outgoing faces, and advances at most 32 events per update in
+  [ChunkManager](../../src/game/world/chunk/chunk_lava.cpp). Multiple mouths can draw
+  from the same crater. The lava mesh already emits variable-height tops and sides into
+  the chunk liquid mesh, using layer `-5`. [block.frag](../../shaders/block/block.frag)
+  selects a dedicated molten-color function from
+  [world_surface.sh](../../shaders/world_surface.sh). Terrain LOD has a water shading
+  path. Its preview lava flag is separate from a distant molten mesh.
+
+## 0. Pin the fixtures and save boundary
+
+- Capture one reproducible example per reference category, recording seed, topology,
+  world dimensions, generator version, coordinates, time, camera, terrain detail and
+  edit order. Add small deterministic CPU fixtures where exact reference locations are
+  unknown. Include an ordinary chunk edge, a vertical slab edge, a Torus wrap and a
+  rotated Sphere seam.
+- Record baseline progress and costs on a still river, active river, waterfall, coast
+  cut, lava breach and dry control. Use [liquid-baseline.md](liquid-baseline.md) for the
+  profiling setup. Separate generation, active work, reconciled cells and columns,
+  mesh/light dirties, uploads and frame time.
+- Establish the save policy before removing definitions or changing reach identities.
+  Floodplains and mangroves have **no legacy gameplay behavior**. Reserve retired
+  serialized feature bits and prevent raw block IDs, tree IDs or form values from
+  silently decoding as other content. If a pre-v2 slot depends on an incompatible
+  layout, classify it as requiring a new world before loading its region blobs or
+  attaching its liquid ledger. Preserve slot files. Support unaffected saves where
+  compatibility can be verified without retaining either retired feature.
+- Version new generation for both shapes through the actual creation and load paths.
+  Audit `WorldMeta`, Torus and Sphere generator entry points, world-map replay,
+  `river_profiles.dat`, chunk baselines, terrain edit comparisons and the references in
+  `water.dat`. Version changed save payloads explicitly. Treat generated profiles as a
+  rebuildable cache and ledger volume as authoritative.
+
+## 1. Fix the two-edit shoreline connection (item 1)
+
+1. Exercise both natural partial shapes and the piece-removal path through
+   `WorldEditor`. After each edit, record the composed geometry, tile ownership,
+   projected source head, wet face, capacity, edit tracking and delivered volume. Start
+   from the same source shape and Y-level as the screenshot fixture. Test both orders of
+   excavation.
+2. Revalidate the edited cell and its face neighbors against committed geometry. Where a
+   previously recorded or newly edited cut becomes connected, re-arm it. Resolve the
+   source from real body or local ownership and an open, wetted part of the shared face.
+   Use `SurfaceTopology` for endpoint identity and opening orientation. A lake debit and
+   accepted destination credit must agree. A sea supplies only accepted volume and keeps
+   its level.
+3. Retain a bounded pending contact when a recorded edit touches unknown geometry.
+   Resume it when that geometry loads. Revalidate before delivery if the opening was
+   plugged, re-cut or rotated. Keep ordinary untouched shores idle.
+
+**Exit check.** At lake, sea and ocean shore fixtures, the second break starts a
+physical flow, including across a seam and after save/reload between edits. An
+above-water notch, a closed face and a full plug leave the destination dry. A soaked
+isolated pocket can empty only the water it owns.
+
+## 2. Remove floodplains and mangroves (item 9)
+
+- Remove both feature selectors, runtime flag consumers, generation branches, preview
+  and inspector labels, localization entries and feature-specific tests on Sphere and
+  Torus. Trace Torus selection in `world_generator.cpp`, Sphere masks in
+  `sphere_generation.cpp`, and shared uses in `landforms`, hydrology, flora, trees and
+  preview. Remove the dedicated floodplain footprint, widening, bank and sediment
+  inputs, overlap rules and legacy switches. Keep ordinary wide rivers, wetlands, flood
+  physics and their valid data. Remove feature-specific fields from new river profiles
+  using the save boundary in step 0.
+- Remove the mangrove tree form, its special habitat and skeleton/root branches, its
+  built-in tree, wood block, materials, foliage entries and uniquely referenced
+  textures. Keep shared tree generation and assets used elsewhere. Verify serialized IDs
+  before removing or reordering content definitions. Regenerate the asset manifest and
+  translations, verify the copied runtime assets, and update active handoff and modding
+  references.
+- The [Sphere landmarks plan](sphere-world-landmarks.md) now tracks deltas through this
+  handoff.
+
+**Exit check.** Generate both world shapes. There are no floodplain or mangrove feature
+selections, labels, assets or executable gameplay paths. Ordinary wide rivers,
+oasis/swamp/marsh, shoreline trees, tree saves and region queries still work. Exercise
+the chosen compatibility boundary with old slots.
+
+## 3. Fix snowy shores and blend depression shoulders (items 2 and 4)
+
+1. Reuse the detailed snow baseline rule for distant support, including the effective
+   ground shape and wet/dry decision. Compare cold dry cubes and ramps, partly submerged
+   ramps, open water and ice-covered shore. If pack sampling already agrees, fix
+   shoreline/material sampling or invalidation at the affected LOD levels. Use
+   sufficiently fine dry-edge samples so a coarse material texel across the shoreline
+   cannot erase a valid pack. Preserve separate ice support and the Ice Grave regime
+   where applicable.
+2. Keep the depression geometry and salt-pan mask. Replace the hard soil cutoff with a
+   deterministic blend from the exposed interior to the neighboring eligible soil. Use
+   the existing soil transition, topology and terrain slope inputs where they fit.
+   Change actual thin soil/rock layers so terrain generation, LOD, surface queries and
+   vegetation agree. Keep rock on steep faces and intentional salt crust in the pan.
+   Test contiguous depression regions as one interior rather than drawing a ring at each
+   region boundary.
+
+**Exit check.** A cold lake and sea shore retain snow on eligible dry ground as detail
+streams in and out. Open liquid remains exposed and icy ground agrees across LODs.
+Depression shoulders no longer trace region edges. Check Torus wraps, folded Sphere
+neighbors, warm shores, salt pans and a snow update after thaw or excavation.
+
+## 4. Grade the channel against terrain and certify every outlet (items 5 and 6)
+
+1. Resolve each generated route downstream-first against an actual receiving sea/ocean,
+   lake or already certified reach. Pick contacts in the refined standing-water
+   footprint and use receiving stage and bed as constraints. Re-route within a bounded
+   corridor if a saddle or drop fails grading. A genuine terminal basin can receive a
+   river once it has a resolved wet footprint and storage. When no valid route or basin
+   can be found, omit that candidate and repair dependent routes and coarse preview
+   strokes. A bare plateau or dry closed-basin endpoint cannot terminate a published
+   channel.
+2. Solve the longitudinal bed and water grade together with the cross-section. Allow
+   level pools, natural grade breaks and a designated waterfall lip and landing. Prefer
+   realistic incision or rerouting over lifting the bed and adjacent land into a
+   retaining wall. Set a bounded allowance for shallow irregularities and intentional
+   fill. Test the support and visibility of the whole wetted width, including rivers up
+   to a region wide. Drive gradual shoulder slopes and sediment thickness from the
+   channel profile and local soil, with exposed bedrock at actual cuts and steep falls.
+3. Certify on the final sampled representation, after water priority, bed/floor shaping,
+   rasterization and partial geometry. Require a continuous face-connected wet route or
+   a connected falling path between lip and landing. At a confluence verify the target
+   reach owns the downstream receiving cells. At standing mouths verify shared wet
+   cross-section at the final receiver level and no dry lip. Validate the combined
+   reach/body graph for cycles, missing bodies and orphaned outlets. Preserve a lake's
+   own spill rule and finite storage.
+4. Publish the certified channel and receiver identities to the chunk, distant, preview
+   and reservoir paths. Keep search bounded, deterministic across worker counts,
+   seam-safe and cancellable. Record reason counts for candidate reroutes and omissions
+   so an empty or unusually sparse network cannot pass by construction.
+
+**Exit check.** Inspect cross-sections on flats, valley flanks, at a waterfall and at a
+lake inlet and ocean mouth. Compare near terrain, LOD and map view on both shapes. Sweep
+fixed world seeds and verify every published reach has a wet route to its actual
+receiver. Add fixtures with an awkward saddle, a diagonal raster gap, lake
+inflow/outflow, a true terminal basin and a receiver across a seam.
+
+## 5. Build real deltas from certified receivers (item 3)
+
+1. Use `delta-desired.png` as the silhouette target. Taper the main reach into several
+   narrow, gently divergent channels across the width of the approach. Preserve
+   connected bars or inter-channel land where the reference shows separation. Use a
+   shallow, irregular alluvial bed and gradually merge it with the coast. Keep a plain
+   certified single mouth where the coast cannot support separated distributaries.
+2. Resolve each branch against its own contact in the receiver footprint and the actual
+   local shoreline. Certify every branch with step 4's wet connection checks. Store
+   branch identity and outlet separately and split incoming discharge by verified
+   capacity. Tie branch totals to parent supply. A blocked branch should accumulate
+   water or divert it through available openings. Test the runtime behavior when step 7
+   lands.
+3. Replace Torus-only world deltas with a shared topology-aware path. Use a local
+   oriented chart through a Sphere fold and canonicalize identities at publication.
+   Derive delta labels, preview strokes and LOD from the same certified distributaries.
+   Relabel only the occupied fan and mouth regions.
+
+**Exit check.** Compare the same mouth top-down in preview, at distant LOD and in a low
+flyover. See the broad approach, distinct channels and exposed land between them, with
+every branch entering the standing body. Verify source totals, labels, cache replay and
+branch order at a wrapped Torus mouth and a folded Sphere mouth.
+
+## 6. Rate-limit liquid transport and bound the work (item 8)
+
+- Use one declared transport time basis tied to gameplay time. A source cell becomes
+  eligible at a fixed period with a total outbound volume allowance shared by all faces.
+  Clamp by available volume, shared opening, head and destination capacity. Treat crater
+  mouths and standing-body outlets as rate-limited delivery sites sharing their owner's
+  available budget. Cooling and phase changes have their own deadlines. An edit may wake
+  a site without resetting its spent allowance.
+- Keep tuning separate from work limits. Express rates in volume per game second and
+  provide their real-time equivalents at 1× when reporting results. Start by measuring
+  current one-tile water delivery and using lava's existing 8/16 per game second as the
+  cap to compare against. Pick and document explicit water and lava periods and caps
+  from the trench, drop and lava breach scenes. Water should visibly progress at normal
+  speed, lava should read as slower, and a newly opened narrow face should deliver less
+  than a broad one. Keep fractional credits if needed for small openings.
+- Schedule due cells and allow settled cells to sleep. Limit unique visits, geometry
+  samples, vertical traversal, transfers and publications per update. Route repeated
+  wakes through one due record. Retain overdue work fairly across sites. Constrain
+  catch-up so it cannot spend future allowance or move a visible front through many
+  cells in one render update. Coarse batch arithmetic is appropriate only when the
+  receiving route and storage are certified and skipped intermediate steps cannot change
+  the outcome.
+- Keep the water and lava ledgers separate while sharing scheduling or rate arithmetic
+  that has the same contract. Reuse lava's existing due-event and cooling behavior.
+  Audit its mouth path, contacts and checkpoint pause. Separate due-time progress from
+  graphics FPS. Preserve the allowable cumulative transfer through save/reload, chunk
+  eviction, clock pause and accelerated time.
+
+**Exit check.** Assert total outbound allowance for one source with several exits, both
+vertically and laterally, and for several mouths competing for one owner. Compare equal
+elapsed gameplay time across frame schedules once the work is caught up. With a
+saturated budget, check bounded work, backlog fairness, eventual progress, no wake-based
+allowance reset and conservation. Run a lava quench/basalt and autosave regression.
+
+## 7. Simulate loaded rivers and waterfalls (item 7)
+
+1. Start with one reach crossing a loaded/unloaded boundary. Keep coarse spring, lake,
+   confluence, dam and offscreen transit accounting. Represent moving water through
+   loaded channels with the same finite local transfer and geometry rules as excavated
+   spills. Connect the local section to the coarse graph with explicit upstream and
+   downstream transfers through certified faces. Use the coarse mean stage for distant
+   representation and boundary conditions. In a simulated section, local volume
+   determines mobile voxel fill, wet edges and height. Standing lakes, upstream pools
+   and ice keep their own ownership.
+2. Give every accepted quantity one owner across activation, unload and reload. Seed any
+   initial moving volume from an accounted reach allocation or its actual upstream
+   source. Debit throughput at the entry and credit only what exits at the downstream
+   boundary. A blocked, unready or full destination holds water upstream or in recorded
+   transit. Persist affected local water and handoff state, including stranded pools, so
+   it cannot duplicate or vanish. Suppress generated mobile fill and generated waterfall
+   sheets wherever local flow owns the detail. Avoid using the coarse receiver as a sink
+   for water that is still inside its own simulated section.
+3. Advance liquid along head gradients and actual openings, with gravity at drops.
+   Represent falling water through occupied drop cells or a short-lived face flow
+   derived from timestamped approved transfers. Bound the distance advanced or shown per
+   step and ensure the falling water reaches the landing. Drive rendered direction and
+   intensity from committed state or transfer data. Shader ripples can contribute
+   surface detail. With shader animation disabled, the arrival of a front, changing
+   depth, diversion and waterfall cutoff must still be visible.
+4. Extend to a wide reach, then confluences, distributaries, lake mouths, partial and
+   complete dams, bypasses, rain/melt, spring closure and ice. Cover all eligible loaded
+   river sections, including streams through seams. Limit the active work to cells with
+   movement or a reason to wake. Reuse immutable snapshots for mesh jobs, reject stale
+   revisions and coalesce dirty geometry, LOD and light updates. Measure wide-channel
+   activation and waterfall traversal against the step 0 baseline before increasing
+   budgets.
+
+**Exit check.** Follow an unedited stream and waterfall, plug and reopen the feed, and
+watch the downstream front and landing respond with shader motion disabled. Dam a trunk
+above a tributary and a delta split, stream away and return, and compare saved and live
+volume. Repeat at a Torus wrap and a rotated Sphere seam. Check that near-to-far
+transition under camera travel has a consistent waterline, no double surface and no
+repeated surge on reload.
+
+## 8. Give lava the same visual capabilities (item 10)
+
+1. Use the existing liquid surface output and shared shader code where they serve both
+   materials. Make the material explicit at the mesh/shader boundary. Share surface and
+   side lighting, directional flow, falling sheets driven by transfer, fog, coverage and
+   near-to-far handling. Give lava its own molten palette, emissive response, opacity
+   and slower motion. Preserve the link between visible height and molten volume.
+2. Extend distant terrain where it currently has only water or a preview lava flag. Use
+   the existing crater and deposit data for molten top, edge and fill, with a coarse
+   representation for far volcano pools and visible spills. Keep lava out of lake-only
+   height correction, water attenuation and any gameplay systems that interpret water
+   coverage as a reservoir. Check mixed water/lava scenes and transitions to cooled
+   basalt. Use the same chart orientation for flow and shading through Torus wraps and
+   Sphere folds.
+3. Compile affected shaders with the repository's `shaderc`, check freshly generated
+   binaries and rebuild copied assets. Check slopes, waterfalls, still pools, low fill,
+   daylight, darkness, fog, seams and LOD overlap. Keep material-driven motion and
+   emissive appearance consistent when the camera rebases.
+
+**Exit check.** Compare a still pool, shallow advancing front, vertical drop and cooling
+edge at detail and distance in both shapes. Lava has the same readable liquid geometry
+and flow capability, with a distinct color and lighting response. The water render paths
+and basalt conversion pass their existing regressions.
+
+## Completion and handoff
+
+- Run focused cases as each step lands. Extend production-logic fixtures in
+  `tests/unit/game/world/` and register them with CTest. Update assertions that encode
+  retired bank raising, evenly spaced decorative mouths or removed features to assert
+  the new behavior. Use generated-world and save fixtures for end-to-end ownership and
+  routing. Build with bounded parallelism and run the gameplay and save suites before
+  completion.
+- Run the visual route matrix above in both shapes and retain comparison views with
+  seed, coordinates, time and LOD. Record transfer/visit limits, CPU and upload costs,
+  queues and p95/p99 frame time for still, flowing and edit scenes. Compare against the
+  same build settings and hardware from step 0. Check that untouched shores stay idle
+  and that high-flow work drains without starving distant active sites.
+- Record the final generator and codec versions, save policy, tuned rates and known
+  limits in the active handoffs. The authoring baseline used source inspection, the
+  supplied references and eight focused tests from the configured build. Those tests
+  passed. The pictured issues still need reproducible gameplay fixtures and in-game
+  validation during implementation.

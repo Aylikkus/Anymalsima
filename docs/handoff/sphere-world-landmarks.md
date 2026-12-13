@@ -1,6 +1,6 @@
 # Handoff: sphere-world landmark parity
 
-Status: **in progress; steps 0-5 are done. Torus remains the reference
+Status: **in progress. Steps 0–7 are done. Torus remains the reference
 implementation.**
 Prepared on 2026-12-12.
 
@@ -22,10 +22,9 @@ Landmarks in this plan:
 - plateaus and craters;
 - badlands and salt flats;
 - oasis, swamp and marsh wetlands;
-- floodplains;
 - landmark water bodies and their reservoir identities;
 - landmark trees (massive species), which are already partly sphere-aware;
-- deltas and mangroves as an optional final family.
+- deltas, tracked in [Liquid revision v2](liquid-revision-v2.md).
 
 Ice Grave is deliberately excluded. It is a Torus polar-band layout and the
 existing sphere design says sphere worlds use ordinary latitude-driven polar
@@ -44,7 +43,7 @@ same behaviour in every consumer:
 - preview raster, symbols and landing selection;
 - save/load round-trip and old-world compatibility.
 
-## 2. Current state and blockers
+## 2. Starting state and blockers
 
 The deferred limitations are recorded in `sphere-world.md`. The code-level
 blockers are:
@@ -60,7 +59,7 @@ blockers are:
    `LandmarkField`, `RavineField`, cliff shaping or landmark ceilings.
 3. **Sphere hydrology skips landmark water.** `GeneratedHydrology::build()`
    calls `landmarks.buildWater(world)` only for non-sphere worlds. Oasis,
-   swamp, marsh and floodplain pockets therefore do not exist on a sphere.
+   swamp and marsh pockets therefore do not exist on a sphere.
 4. **Landmark geometry assumes independent X/Z wrapping.** `landforms.cpp`
    uses `WorldWrap::deltaf`, `wrapRegion`, `wrapRegionZ`, independent X/Z
    periods and periodic `SoilGenerator::field` noise. That is invalid on the
@@ -70,10 +69,9 @@ blockers are:
    cells and badlands/salt clusters currently either clip at the world edge or
    require the whole candidate to fit inside the grid. A sphere has no edge.
 6. **Torus feature selection is a large ordered pass.** Wetlands depend on
-   rivers, aquifer saturation and `LayersGenerator`; floodplains depend on
-   reaches; volcanoes remove competing features; cliffs and ravines run after
-   other families. A sphere port must preserve that order and its conflict
-   rules.
+   rivers, aquifer saturation and `LayersGenerator`. Volcanoes remove
+   competing features. Cliffs and ravines run after other families. A sphere
+   port must preserve that order and its conflict rules.
 
 Landmark trees are the exception. `placeTreeLandmarks()` already checks
 `blocksAtlasSeam` and is used by `WorldEntry` and `ChunkManager` on a sphere.
@@ -344,7 +342,7 @@ both exist.
    ridge is reconstructed from the caller's signed image.
 2. Select `FeatureMask::CLIFF` after other surface families, exactly as Torus
    does, and reject cells whose centre is water, river, lake, delta, wetland,
-   floodplain, volcano, ravine or other landmark.
+   volcano, ravine or other landmark.
 3. Apply the cliff landmark in the sphere `heightsAt` path after normal
    post-shaping, preserving the ordinary floor and projecting roof fields.
 4. Ensure `SurfaceSampler`/LOD use the same cliff cell and roof data as near
@@ -386,9 +384,8 @@ both exist.
    every canonical member region so a chunk halo can recover it.
 3. Make `RavineField` sample the strip in the caller's chart and apply the same
    head/mouth fade and depth.
-4. Keep ravines away from rivers, water, wetlands, floodplains and every
-   lifted landmark. Preserve the legacy edge-lift behavior only for old
-   generator versions.
+4. Keep ravines away from rivers, water, wetlands and every lifted landmark.
+   Preserve the legacy edge-lift behavior only for old generator versions.
 5. Verify save/load of the selector and that a chunk at either side of a seam
    reconstructs the same strip.
 
@@ -494,77 +491,13 @@ both exist.
 - Wetland selection, terrain, water, reservoir accounting, flora/tree habitat
   and preview are equivalent to Torus.
 
-### Step 8: floodplains
+### Deltas
 
-**Files**
+The [Liquid revision v2 delta step](liquid-revision-v2.md#5-build-real-deltas-from-certified-receivers-item-3)
+owns Sphere and Torus delta generation, certified mouths and preview parity.
+Include its folded-seam fixture in final landmark acceptance.
 
-- `src/game/world/generation/world_generator.cpp` (floodplain selection).
-- `src/game/world/generation/landforms.{hpp,cpp}` (floodplain owner,
-  neighbour joins, width).
-- `src/game/world/hydrology/generated_hydrology.cpp` and
-  `generated_rivers.cpp` (reach stage, clearance, bank carve).
-- `src/game/world/generation/terrain_sampler.cpp`.
-
-**Work**
-
-1. Select floodplain regions on sphere with the same river, lowland, gentle
-   valley and delta-exclusion rules.
-2. Build floodplain neighbour bits through `SurfaceTopology`, so a plain that
-   continues across an outer edge does not fade on the seam side.
-3. Carry the reach stage and width through sphere-oriented river spans, and
-   carve the outer bank above the reach stage.
-4. Keep the delta rule: a coastal mouth claims the delta and the floodplain
-   bench starts inland.
-5. Make distant water and reservoir views use the same stage and body.
-
-**Tests**
-
-- A floodplain reach crosses a seam: stage, width and bank height agree from
-  both sides.
-- Adjacent floodplain regions join without an inner fade.
-- A floodplain never creates a pond; its water follows the reach.
-- Delta/floodplain exclusion is preserved.
-- Reservoir volume and save/reload remain stable.
-
-**Acceptance**
-
-- Floodplain selection, banks, reaches, water and preview match Torus
-  behaviour on a sphere.
-
-### Step 9: deltas and mangroves (optional family)
-
-This step is optional if “landmark” is interpreted strictly as the landform
-families. Deltas are listed as a deferred complex Torus landmark in
-`sphere-world.md` and should be included for full coastline parity.
-
-**Files**
-
-- `src/game/world/generation/world_generator.cpp` (`relabelDeltas`).
-- `src/game/world/hydrology/generated_hydrology.cpp`,
-  `generated_rivers.cpp` and preview river clipping.
-- `src/game/world/preview/*`.
-
-**Work**
-
-1. Relabel delta regions after sphere hydrology from actual generated fan
-   spans, as Torus does after its reaches exist.
-2. Keep delta and floodplain mutually exclusive at a coastal mouth.
-3. Add sphere mangrove selection on warm, humid, river-mouth coasts.
-4. Make preview river strokes and delta symbols use the same canonical spans.
-
-**Tests**
-
-- A delta crossing a seam draws both sides and keeps one region label.
-- No floodplain widens the delta mouth.
-- Mangrove placement follows the same coast/river rules.
-- Preview agrees with the generated hydrology.
-
-**Acceptance**
-
-- Coastline landmark parity is complete, or the omission is explicitly
-  recorded as out of scope.
-
-### Step 10: landmark trees, preview, persistence and final acceptance
+### Step 8: landmark trees, preview, persistence and final acceptance
 
 **Files**
 
@@ -635,8 +568,8 @@ These apply to every step:
 - **Determinism:** selection depends on canonical coordinates, seed and
   generator version, never worker order or which image requested the chunk.
 - **Order and conflict:** feature order and conflict removal stay identical to
-  Torus. Volcano wins over other surface families; wetlands yield to rivers;
-  floodplains exclude deltas; dry clusters exclude wetlands.
+  Torus. Volcanoes take precedence over other surface families. Wetlands
+  yield to rivers and dry clusters exclude wetlands.
 - **Version gates:** old sphere saves keep their maps. New families are
   introduced behind the new sphere landmark version; per-family internal gates
   are acceptable while the work is split across sessions.
@@ -663,7 +596,7 @@ GPU/display is available.
 
 Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 
-**Current step: Step 8 — Floodplains (not started).**
+**Current step: Step 8 — Landmark trees, preview, persistence and acceptance (not started).**
 
 | Step | Status | Last updated | Notes |
 | --- | --- | --- | --- |
@@ -675,9 +608,7 @@ Status legend: **Not started**, **In progress**, **Done**, **Blocked**.
 | 5. Ravines | Done | 2026-12-12 | Canonical clipped cells, shared eligibility/selection, seam-image shaping, LOD/preview/save coverage. |
 | 6. Badlands and salt flats | Done | 2026-12-12 | Canonical clipped cells, seam-aware cluster geometry, shared salt-pan level and dry-pan hydrology landed. |
 | 7. Wetlands: oasis, swamp and marsh | Done | 2026-12-13 | Aquifer selection, seam-safe pools and banks, reservoir accounting and preview landed. |
-| 8. Floodplains | Not started | — | — |
-| 9. Deltas and mangroves (optional) | Not started | — | — |
-| 10. Trees, preview, persistence and acceptance | Not started | — | — |
+| 8. Trees, preview, persistence and acceptance | Not started | — | — |
 
 ### Step 0 progress — Seam-safe landmark kernel
 
@@ -774,7 +705,7 @@ Done:
 - Enabled the sphere landmark water owner in `GeneratedHydrology::build` for
   version 60 and kept `resolveReachStages` running for both shapes. The relief
   slice has no pocket, so the field stays empty for this step but the path is
-  ready for wetlands/floodplains.
+  ready for wetlands.
 - Made the sphere free `regionCeiling(world, ...)` enumerate the finite signed
   region neighbourhood and test each owner's required images, so a plateau or
   crater crossing a seam still raises the chunk/LOD bound.
@@ -807,7 +738,7 @@ Validation:
 Limitations / follow-ups:
 
 - Only plateau and crater are enabled. Permafrost, oasis, wetlands, cliffs,
-  ravines, volcanoes, badlands, salt flats, floodplains and deltas keep their
+  ravines, volcanoes, badlands, salt flats and deltas keep their
   Torus-only selection; a sphere gate in `LandmarkField` prevents baseline
   `PERMAFROST` or hydrology-added `OASIS` flags from shaping a phantom site.
 - The small-world crater fallback and the full plateau/crater parity suite
@@ -880,7 +811,7 @@ Validation:
 Limitations / follow-ups:
 
 - The preview raster has no dedicated plateau/crater symbol in either shape;
-  it is flag- and height-driven. Step 10 owns the final symbol audit and any
+  it is flag- and height-driven. Step 8 owns the final symbol audit and any
   landing-site styling.
 - No device or visual checks were performed. A GPU/display inspection of a
   sphere preview and a saved relief world remains unverified.
@@ -958,7 +889,7 @@ Limitations / follow-ups:
   cap exactly as a Torus can. Raising it would alter Torus output and belongs
   to a separate bounded-headroom decision.
 - Seam-crossing preview symbols are still drawn once at the canonical owner
-  centre. Step 10 owns the final preview symbol/seam audit.
+  centre. Step 8 owns the final preview symbol/seam audit.
 
 ### Step 4 progress — Cliffs
 
@@ -1058,7 +989,7 @@ Done:
 - The sphere feature pass calls `selectRavines` after the shared relief,
   volcano, conflict and small-world crater passes and before cliffs, matching
   the Torus order. Ravines are vetoed on water, rivers, lakes, wetlands,
-  floodplains, volcanoes, relief, badlands, salt flats, permafrost and dunes.
+  volcanoes, relief, badlands, salt flats, permafrost and dunes.
 - `RavineField::build` gates sphere ravines on `SphereLandmarksVersion`, reads
   the signed halo slots directly, and reconstructs the strip from each
   member's canonical coordinate. `hit`, `inside`, `intersects` and `shape`
@@ -1104,7 +1035,7 @@ Limitations / follow-ups:
   map round-trip paths are covered headlessly; a GPU/display inspection of a
   sphere world with ravines remains unverified.
 - The preview raster has no dedicated ravine stroke; it carries the canonical
-  region flag like the other flag-driven sphere landmarks. Step 10 owns the
+  region flag like the other flag-driven sphere landmarks. Step 8 owns the
   final symbol and seam-drawing audit.
 - A clipped edge cell keeps its strip inside the canonical atlas; its mirrored
   required image carries the physical continuation across the seam. This
@@ -1192,7 +1123,7 @@ Limitations / follow-ups:
   GPU/display inspection of a sphere world with badlands or a salt pan remains
   unverified.
 - The preview raster is still flag-driven. There is no dedicated badlands or
-  salt-pan symbol or seam-drawn stroke; step 10 owns the final symbol audit.
+  salt-pan symbol or seam-drawn stroke; step 8 owns the final symbol audit.
 - The sphere humidity blend means the same dry-climate threshold needs a
   sphere-specific inversion. If the sphere humidity generator is recalibrated,
   `sphereClimateHumidity` must be updated with it.
@@ -1244,39 +1175,7 @@ Limitations / follow-ups:
   oasis banks and mixed marsh/swamp terrain at local zoom. GPU visual
   validation remains pending.
 
-### Step 8 progress — Floodplains
-
-Status: **Not started**
-
-Done:
-
-- Nothing recorded yet.
-
-Validation:
-
-- Nothing recorded yet.
-
-Limitations / follow-ups:
-
-- Nothing recorded yet.
-
-### Step 9 progress — Deltas and mangroves (optional)
-
-Status: **Not started**
-
-Done:
-
-- Nothing recorded yet.
-
-Validation:
-
-- Nothing recorded yet.
-
-Limitations / follow-ups:
-
-- Nothing recorded yet.
-
-### Step 10 progress — Trees, preview, persistence and acceptance
+### Step 8 progress — Trees, preview, persistence and acceptance
 
 Status: **Not started**
 
@@ -1297,12 +1196,10 @@ Limitations / follow-ups:
 1. **Seam-crossing scope:** support seam-crossing landmarks (this plan’s
    default) or start with a seam-clipped milestone that rejects candidates near
    an atlas edge. Seam clipping is cheaper but is not proper parity.
-2. **Delta/mangrove scope:** include step 9 or record it as a separate
-   coastline feature.
-3. **Landmark trees at seams:** keep the current `blocksAtlasSeam` rejection or
+2. **Landmark trees at seams:** keep the current `blocksAtlasSeam` rejection or
    add topology-image crowns for full parity.
-4. **Sphere natural shapes:** generator 62 applies the shared ramp and corner
+3. **Sphere natural shapes:** generator 62 applies the shared ramp and corner
    rules to sphere terrain, including atlas seams. The usual cliff and river
    eligibility exclusions apply on both world shapes.
-5. **Performance budget:** decide the acceptable generation-time increase for
+4. **Performance budget:** decide the acceptable generation-time increase for
    landmark selection and shaping on large sphere atlases before optimizing.
