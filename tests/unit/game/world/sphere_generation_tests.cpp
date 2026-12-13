@@ -2715,7 +2715,9 @@ TEST(sphere_landmark_wetland_bodies_and_replay) {
 
 TEST(sphere_landmark_wetland_yields_to_seam_reach) {
     constexpr int Side = WorldWrap::RegionSize;
-    World world = syntheticSphereRelief(2026, 8, FeatureMask::SWAMP, 0, 1);
+    // This route intersects pools on both sides of the fold at the current
+    // swamp pool threshold.
+    World world = syntheticSphereRelief(2045, 8, FeatureMask::SWAMP, 0, 1);
     world.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     const auto topology = world.topology();
     const auto opposite = topology.canonicalRegion(-1, 1);
@@ -2726,13 +2728,13 @@ TEST(sphere_landmark_wetland_yields_to_seam_reach) {
     auto& river = world.rivers.emplace_back();
     for (int x : {1, 0, -1, -2}) {
         const auto region = topology.canonicalRegion(x, 1);
-        river.path.emplace_back(Vec2{float(x), 1.f}, 8.f);
+        river.path.emplace_back(Vec2{float(x), 1.125f}, 8.f);
         river.frames.push_back(region.turn == SurfaceTurn::Rotate180 ? 1 : 0);
     }
     world.hydrology = GeneratedHydrology::build(world);
     CHECK(world.hydrology);
     int overlap = 0;
-    int riverWater = 0;
+    std::array<int, 2> riverWater{};
     for (int z = Side; z < 2 * Side; ++z)
         for (int x = -Side; x < Side; ++x) {
             const auto channel = world.hydrology->riverAt(x, z);
@@ -2745,10 +2747,11 @@ TEST(sphere_landmark_wetland_yields_to_seam_reach) {
             ++overlap;
             const auto [ground, water] = world.hydrology->sampleColumn(x, z);
             CHECK(water.body < landforms::LandmarkBodyBase);
-            riverWater += water.reach != 0;
+            if (water.reach) ++riverWater[x < 0];
         }
     CHECK(overlap > 0);
-    CHECK(riverWater > 0);
+    CHECK(riverWater[0] > 0);
+    CHECK(riverWater[1] > 0);
 }
 
 TEST(sphere_landmark_wetland_aquifer_selection) {

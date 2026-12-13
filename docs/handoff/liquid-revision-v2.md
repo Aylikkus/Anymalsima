@@ -277,6 +277,11 @@ needs at least three distributaries and exposed ground between neighboring
 channels. It keeps the original mouth when the final terrain can't support
 those conditions.
 
+Torus generator 74 and Sphere generator 75 carry the full trunk width into
+the approach, then taper into nearly parallel channels across the mouth.
+Shallow bars divide the flow without leaving broad wedges between branches.
+Their crests follow the local waterline and can extend onto a shallow shelf.
+
 The cache records branch order, sea contacts and capacities. A capacity-weighted
 split assigns the full parent supply to the branches. The authored channels
 also supply the detailed terrain, LOD and map geometry. Loaded transport uses

@@ -107,7 +107,9 @@ void GeneratedHydrology::indexDeltas() {
     };
     for (uint32_t i = 0; i < deltas.size(); ++i) {
         const auto& delta = deltas[i];
-        if (!delta.outlets.empty()) continue;
+        if (!delta.outlets.empty() &&
+            generatorVersion < WorldMeta::DeltaShoalVersion)
+            continue;
         for (int step = 0; step <= 8; ++step) {
             const double u = step / 8.0;
             markRegion(delta.x + delta.dirX * delta.length * u,
@@ -130,12 +132,16 @@ void GeneratedHydrology::indexDeltas() {
             for (int x = x0; x <= x1;
                  x +=
                  RiverIndexBucket - int(WorldWrap::mod(x, RiverIndexBucket))) {
+                const auto sample = canonicalTile({x, z});
                 const int bx =
-                    int(WorldWrap::mod(x, periodX())) / RiverIndexBucket;
-                const int bz = wrapZ ? int(WorldWrap::mod(z, height * Side)) /
-                                           RiverIndexBucket
-                                     : z / RiverIndexBucket;
-                deltaIndex[bucketKey(bx, bz)].push_back(i);
+                    int(WorldWrap::mod(sample.x, periodX())) / RiverIndexBucket;
+                const int bz =
+                    (wrapZ ? int(WorldWrap::mod(sample.y, height * Side))
+                           : sample.y) /
+                    RiverIndexBucket;
+                auto& entries = deltaIndex[bucketKey(bx, bz)];
+                if (entries.empty() || entries.back() != i)
+                    entries.push_back(i);
             }
     }
 }
@@ -149,6 +155,11 @@ bool GeneratedHydrology::inDeltaRegion(int x, int z) const {
 
 const std::vector<uint32_t>* GeneratedHydrology::deltasAt(int x, int z) const {
     if (deltaIndex.empty()) return nullptr;
+    if (isSphere()) {
+        const auto tile = canonicalTile({x, z});
+        x = tile.x;
+        z = tile.y;
+    }
     if (wrapZ)
         z = int(WorldWrap::mod(z, height * Side));
     else if (z < 0 || z >= height * Side)
@@ -206,7 +217,10 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     if (!candidates) return {};
     std::optional<Channel> result;
     float best = std::numeric_limits<float>::infinity();
-    const int deltaSurface = deltas.empty() ? -1 : deltaSurfaceAt(x, z);
+    const int deltaSurface =
+        !deltas.empty() && generatorVersion < WorldMeta::CertifiedDeltaVersion
+            ? deltaSurfaceAt(x, z)
+            : -1;
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     const bool deltaArea =
         !wideRivers && !deltas.empty() && inDeltaRegion(x, z);
@@ -277,6 +291,7 @@ int GeneratedHydrology::deltaSurfaceAt(double x, double z) const {
     const int datum = wideRivers ? WaterSurface::SeaBoundary : SEA_LEVEL_Y;
     for (uint32_t i : *candidates) {
         const auto& delta = deltas[i];
+        if (!delta.outlets.empty()) continue;
         const double dx = WorldWrap::deltaf(x, delta.x, periodX());
         const double dz = WorldWrap::deltaf(z, delta.z, periodZ());
         const double along = dx * delta.dirX + dz * delta.dirZ;
@@ -362,7 +377,8 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
     // slot just above the fork still reads as a tall water column.
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     const bool deltaCore =
-        river && river->distance <= river->radius &&
+        generatorVersion < WorldMeta::CertifiedDeltaVersion && river &&
+        river->distance <= river->radius &&
         (wideRivers ? inDeltaPlain(x, z) : inDeltaRegion(x, z));
     if (const auto* candidates = deltasAt(x, z)) {
         // A delta is an alluvial plain as well as several channels. Fill the
@@ -370,10 +386,41 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
         // stage; merely lowering high ground left natural pits below the
         // waterline, which read as tall standing water columns. The channel
         // core keeps its own bed and is unified below.
-        const bool core = river && river->distance <= river->radius;
         const int datum = wideRivers ? WaterSurface::SeaBoundary : SEA_LEVEL_Y;
         for (uint32_t i : *candidates) {
             const auto& delta = deltas[i];
+            if (!delta.outlets.empty()) {
+                if (core || !river || river->water.reach != delta.reach)
+                    continue;
+                const auto tile = topology.canonicalTile(x, z);
+                const auto image = topology.nearestTileImage(
+                    tile.canonical, int64_t(delta.x), int64_t(delta.z));
+                const double dx = image.unwrapped.x - delta.x;
+                const double dz = image.unwrapped.z - delta.z;
+                const double t =
+                    (dx * delta.dirX + dz * delta.dirZ) / delta.length;
+                const double across = -dx * delta.dirZ + dz * delta.dirX;
+                if (t < .45 || t > 1.12 ||
+                    std::abs(across) > .70 * delta.halfWidth)
+                    continue;
+
+                // Keep the original land between channels close to the
+                // waterline, with the crest grading down toward the sea.
+                const double crest = std::clamp(
+                    river->water.topTile() +
+                        std::clamp((1.04 - t) * 2.0, 0.0, 1.0),
+                    std::max(0.0, originalY - MaxRiverCut), originalY);
+                const double blend = std::clamp((t - .45) / .22, 0.0, 1.0);
+                bed = std::lerp(bed, crest, blend * blend * (3 - 2 * blend));
+                // A bar can continue over a shallow part of the shelf.
+                // Deeper ocean stays open, and the central channel widths
+                // determine the dry strip before deposition is considered.
+                if (t >= .65 && t <= 1.04 &&
+                    originalY >= river->water.topTile() - 1 &&
+                    originalY < river->water.topTile())
+                    return river->water.topTile();
+                continue;
+            }
             const double dx = WorldWrap::deltaf(x, delta.x, periodX());
             const double dz = WorldWrap::deltaf(z, delta.z, periodZ());
             const double along = dx * delta.dirX + dz * delta.dirZ;
@@ -1594,6 +1641,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
 
 bool GeneratedHydrology::buildCertifiedDeltas(
     const std::function<bool()>& cancelled) {
+    const bool shoals = generatorVersion >= WorldMeta::DeltaShoalVersion;
     const auto tileAt = [&](Vec2i tile) {
         return topology.canonicalTile(tile.x, tile.y).canonical;
     };
@@ -1611,6 +1659,12 @@ bool GeneratedHydrology::buildCertifiedDeltas(
         size_t cut;
         std::vector<Branch> branches;
         bool valid = true;
+    };
+    struct LocalTerrain {
+        explicit LocalTerrain(TerrainNeighborhood input)
+            : data(std::move(input)), sampler(data, true) {}
+        TerrainNeighborhood data;
+        TerrainSampler sampler;
     };
     std::unordered_map<uint32_t, size_t> last;
     for (size_t i = 0; i < spans.size(); ++i) last[spans[i].reach] = i;
@@ -1675,12 +1729,6 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                   {}},
                  cut,
                  {}};
-        struct LocalTerrain {
-            explicit LocalTerrain(TerrainNeighborhood input)
-                : data(std::move(input)), sampler(data, true) {}
-            TerrainNeighborhood data;
-            TerrainSampler sampler;
-        };
         std::unordered_map<int, LocalTerrain> terrainCache;
         const auto groundAt = [&](Vec2i pos) {
             const auto p = pointAt(pos);
@@ -1692,13 +1740,18 @@ bool GeneratedHydrology::buildCertifiedDeltas(
         };
         const int count = halfWidth >= 16 ? 5 : 3;
         const int limit = int(length + std::min(36.0, 12.0 + halfWidth));
+        const double spacing = 1.68 * halfWidth / (count - 1);
+        const double barHalfWidth = std::clamp(halfWidth * .09, .65, 1.5);
         for (int i = 0; i < count; ++i) {
             const double wobble = SoilGenerator::unit(i, 1, seed) - .5;
             const double spread =
                 (double(2 * i) / (count - 1) - 1.0) + .12 * wobble;
             const double width = halfWidth * (1.0 + .18 * wobble);
-            const float radius = std::max(
-                1.25f, float(width * (1.0 - .38 * std::abs(spread)) / count));
+            const float radius =
+                shoals ? std::max(1.25f, float(spacing * .5 - barHalfWidth))
+                       : std::max(1.25f,
+                                  float(width * (1.0 - .38 * std::abs(spread)) /
+                                        count));
             const int depth = std::abs(spread) < .5 ? 3 : 2;
             Branch branch;
             branch.capacity = uint16_t(std::lround(2 * radius * depth));
@@ -1706,7 +1759,8 @@ bool GeneratedHydrology::buildCertifiedDeltas(
             bool dry = false;
             bool reachedSea = false;
             int level = plan.delta.stage;
-            const auto add = [&](Vec2i to, int nextLevel) {
+            float lastRadius = shoals ? spans[cut].radius0() : radius;
+            const auto add = [&](Vec2i to, int nextLevel, float nextRadius) {
                 const auto from = pointAt(branch.path.back());
                 auto target = pointAt(to);
                 if (from == target) return;
@@ -1715,18 +1769,35 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                 if (std::abs(sx) <= 1 && std::abs(sz) <= 1) {
                     target = {from.x + sx, from.y + sz};
                     branch.spans.emplace_back(from, target, level, nextLevel,
-                                              depth, depth, radius, radius,
-                                              reach.id);
+                                              depth, depth, lastRadius,
+                                              nextRadius, reach.id);
                 }
                 branch.path.push_back(to);
                 level = nextLevel;
+                lastRadius = nextRadius;
             };
             for (int j = 1; j <= 2 * limit && !reachedSea && !dry; ++j) {
                 const double along = j * .5;
                 const float t = float(std::min(along / length, 1.0));
+                // The channels approach their final spacing before the
+                // shoreline, so the water follows the mouth in parallel.
+                const double s = std::clamp((t - .10) / .70, 0., 1.);
                 const double across =
-                    spread * width * t * (.8 + .5 * t) +
-                    wobble * radius * std::sin(std::numbers::pi * t);
+                    shoals
+                        ? (.84 * (2 * i - count + 1) / (count - 1) * halfWidth +
+                           .35 * wobble) *
+                              s * s * (3 - 2 * s)
+                        : spread * width * t * (.8 + .5 * t) +
+                              wobble * radius * std::sin(std::numbers::pi * t);
+                const double taper = std::clamp((t - .18) / .56, 0., 1.);
+                const float widthAtStation =
+                    shoals ? float(std::min(
+                                 std::lerp(double(spans[cut].radius0()),
+                                           double(radius),
+                                           taper * taper * (3 - 2 * taper)),
+                                 std::max(double(radius),
+                                          1.18 * halfWidth - std::abs(across))))
+                           : radius;
                 const Vec2i destination{
                     int(std::lround(fork.x + dirX * along - dirZ * across)),
                     int(std::lround(fork.y + dirZ * along + dirX * across))};
@@ -1743,7 +1814,7 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                             dry = true;
                             return;
                         }
-                        add(p, datum);
+                        add(p, datum, widthAtStation);
                         reachedSea = along > length * .42;
                         dry = !reachedSea;
                         return;
@@ -1756,7 +1827,7 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                         dry = true;
                         return;
                     }
-                    add(p, stage);
+                    add(p, stage, widthAtStation);
                 };
                 if (destination.x != previous.x &&
                     destination.y != previous.y) {
@@ -1773,8 +1844,9 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                 [&](const Branch& prior) {
                     const auto other = prior.path.back();
                     const auto here = branch.path.back();
-                    const double separation =
-                        radius + prior.spans.back().radius1() + 2;
+                    const double separation = radius +
+                                              prior.spans.back().radius1() +
+                                              (shoals ? .5 : 2.0);
                     return std::hypot(other.x - here.x, other.y - here.y) <
                            separation;
                 });
@@ -1809,15 +1881,23 @@ bool GeneratedHydrology::buildCertifiedDeltas(
             }
         }
         for (uint32_t i = 0; i < spans.size(); ++i) indexSpan(i);
+        indexDeltas();
     };
     install();
     const std::shared_ptr<const GeneratedHydrology> self(
         std::shared_ptr<void>{}, this);
+    std::unordered_map<int, LocalTerrain> finalTerrain;
     const auto finalColumn = [&](Vec2i tile) {
         const auto p = pointAt(tile);
-        auto data = terrain(regionAt(p.x, p.y));
-        data.hydrology = self;
-        const TerrainSampler sampler(data);
+        const int id = regionAt(p.x, p.y);
+        auto it = finalTerrain.find(id);
+        if (it == finalTerrain.end()) {
+            if (finalTerrain.size() == 8) finalTerrain.clear();
+            auto data = terrain(id);
+            data.hydrology = self;
+            it = finalTerrain.try_emplace(id, std::move(data)).first;
+        }
+        const auto& sampler = it->second.sampler;
         const int floor = sampler.floorSurface(p.x, p.y);
         return std::pair{floor, sampler.water(p.x, p.y, floor)};
     };
@@ -1865,6 +1945,21 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                 const auto [ground, water] =
                     finalColumn({(p.x + q.x) / 2, (p.y + q.y) / 2});
                 separated = water.depth(ground) <= 0;
+                if (separated && shoals) {
+                    const int count =
+                        std::max(std::abs(q.x - p.x), std::abs(q.y - p.y));
+                    const int maxDry = std::clamp(
+                        int(std::ceil(plan.delta.halfWidth * .17)) + 1, 2, 5);
+                    int dry = 0;
+                    for (int j = 1; j < count && dry <= maxDry; ++j) {
+                        const double t = double(j) / count;
+                        const auto [bed, surface] = finalColumn(
+                            {int(std::lround(std::lerp(p.x, q.x, t))),
+                             int(std::lround(std::lerp(p.y, q.y, t)))});
+                        dry += surface.depth(bed) <= 0;
+                    }
+                    separated = dry > 0 && dry <= maxDry;
+                }
             }
             plan.valid = separated && plan.delta.outlets[i - 1].mouth !=
                                           plan.delta.outlets[i].mouth;

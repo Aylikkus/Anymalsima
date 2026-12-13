@@ -1304,8 +1304,37 @@ TEST(hydrology_certified_delta_outlets_on_both_worlds) {
             const int floor = sampler.floorSurface(p.x, p.z);
             return std::pair{floor, sampler.water(p.x, p.z, floor)};
         };
+        bool sawBroadMouth = false;
         for (const auto& fan : hydro.deltaFans()) {
             CHECK(fan.outlets.size() >= 3);
+            // The approach stays broad past the fork. Near the sea only a
+            // small fraction of a split cross-section should be dry land.
+            const auto crossSection = [&](double t) {
+                const int extent = int(std::ceil(1.35 * fan.halfWidth));
+                int first = extent + 1, last = -extent - 1, wet = 0;
+                for (int side = -extent; side <= extent; ++side) {
+                    const int x = int(std::lround(
+                        fan.x + fan.dirX * fan.length * t - fan.dirZ * side));
+                    const int z = int(std::lround(
+                        fan.z + fan.dirZ * fan.length * t + fan.dirX * side));
+                    const auto [floor, water] = hydro.sampleColumn(x, z);
+                    if (water.depth(floor) <= 0 ||
+                        (water.reach != fan.reach && water.body != Hydro::Sea))
+                        continue;
+                    first = std::min(first, side);
+                    last = side;
+                    ++wet;
+                }
+                return std::pair{wet, std::max(0, last - first + 1)};
+            };
+            const auto [approachWet, approachSpan] = crossSection(.35);
+            if (approachWet >= 1.7 * fan.halfWidth &&
+                approachWet == approachSpan) {
+                for (const double t : {.70, .78, .86, .94}) {
+                    const auto [wet, span] = crossSection(t);
+                    sawBroadMouth |= wet < span && wet >= .75 * span;
+                }
+            }
             const auto split = fan.splitDischarge(4093);
             CHECK(split.size() == fan.outlets.size());
             EQUAL(std::accumulate(split.begin(), split.end(), uint32_t(0)),
@@ -1340,6 +1369,9 @@ TEST(hydrology_certified_delta_outlets_on_both_worlds) {
                 CHECK(world.regions[index].hasFeature(FeatureMask::DELTA));
             }
         }
+        EQUAL(sawBroadMouth, true,
+              sphere ? "Sphere has a broad approach and narrow bars"
+                     : "Torus has a broad approach and narrow bars");
         const auto profiles = hydro.encodeRiverProfiles(world.generatorVersion);
         const auto replay =
             Hydro::build(world, {}, true, true, true, true, true, true, true,
