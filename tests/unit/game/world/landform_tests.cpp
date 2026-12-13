@@ -1491,13 +1491,65 @@ TEST(landform_depression_salt_pan_replays_as_bare_crust) {
           int(assets.getStorage<Block>().get("blocks.salt_crust").id),
           "salt crust block");
     CHECK(!terrain.water(x, z, floor.surface_y).wet());
-    CHECK(terrain.soil(2 * TerrainTuning::RegionX, z, floor).count == 0);
+
+    auto legacy = world;
+    legacy.generatorVersion = WorldMeta::DepressionShoulderVersion - 1;
+    const auto legacyHalo =
+        TerrainNeighborhood::capture(legacy, region.coord, assets);
+    const TerrainSampler legacyTerrain(legacyHalo);
+    CHECK(legacyTerrain.soil(2 * TerrainTuning::RegionX, z, floor).count == 0);
 
     auto saved = world_map_codec::decode(world_map_codec::encode(world));
     saved.generatorVersion = world.generatorVersion;
     const auto replay = GeneratedHydrology::build(saved);
     EQUAL(replay->sampleColumn(x, z).first, floor.surface_y,
           "hydrology replays the saved depression pan level");
+}
+
+TEST(landform_depression_shoulders_mix_soil_and_rock) {
+    test::FloraAssets assets;
+    test::loadMeadow(assets);
+    constexpr int side = WorldWrap::RegionSize;
+    constexpr int boundary = 2 * side;
+    for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto world = landmarkWorld(FeatureMask::None);
+        world.setShape(shape);
+        for (int z = 0; z < world.height; ++z)
+            for (int x = 0; x < 2; ++x)
+                world.regions[z * world.width + x].land = LandType::DEPRESSION;
+
+        const auto left = TerrainNeighborhood::capture(world, {1, 2}, assets);
+        const auto right = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler bare(left), vegetated(right);
+        const TerrainSample sheltered{SEA_LEVEL_Y + 70};
+        const auto hasSoil = [&](int x, int z) {
+            const auto& sampler = x < boundary ? bare : vegetated;
+            return sampler.soil(x, z, sheltered, {}).count > 0;
+        };
+        int soilInside = 0, rockOutside = 0, ordinarySoil = 0;
+        for (int z = 2 * side + 12; z < 3 * side - 12; ++z) {
+            CHECK(!hasSoil(boundary - side / 2, z));
+            ordinarySoil += hasSoil(boundary + side / 2, z);
+            for (int offset = 1; offset <= 12; ++offset) {
+                soilInside += hasSoil(boundary - offset, z);
+                rockOutside += !hasSoil(boundary + offset - 1, z);
+            }
+        }
+        CHECK(ordinarySoil > side / 2);
+        CHECK(soilInside > 0);
+        CHECK(rockOutside > 0);
+
+        for (int z = side; z < 2 * side; z += 4) {
+            const auto image = world.topology().canonicalTile(-1, z);
+            const auto p = image.canonical;
+            const auto halo = TerrainNeighborhood::capture(
+                world, {unsigned(p.x / side), unsigned(p.z / side)}, assets);
+            const TerrainSampler sampler(halo);
+            EQUAL(sampler.soil(-1, z, sheltered, {}).depth_m,
+                  sampler.soil(p.x, p.z, sheltered, {}).depth_m,
+                  "the shoulder agrees across the topology seam");
+        }
+    }
 }
 
 TEST(landform_cliff_natural_seed_probe) {

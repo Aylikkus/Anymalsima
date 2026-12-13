@@ -259,8 +259,15 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     } else if (depth > 0) {
         auto& sampler = samplerFor(x, z);
         const auto ground = sampler.sample(x, z);
-        // Use generated water before local reservoir and ice projection.
-        const auto water = generatedWater(x, z, groundBed(x, z));
+        // Match the detailed pack's dry/wet decision. The raw footprint can
+        // include a full shore cube that leaves no room for water.
+        const bool provisional = provisionalWater();
+        auto water = provisional
+                         ? generatedWater(x, z, sampler.floorSurface(x, z))
+                         : sampler.water(x, z, ground.surface_y);
+        if (provisional && water.wet() &&
+            water.height() <= ground.surface_y + 1)
+            water = sampler.water(x, z, ground.surface_y);
         if (water.wet()) {
             if (grave > 0.f)
                 pack = snow::polar::Baselines::runAbove(

@@ -4531,3 +4531,71 @@ TEST(hydrology_editor_drains_removed_partial_shore) {
               "the sea keeps its waterline after the bank opens");
     }
 }
+
+TEST(hydrology_lod_snow_reaches_dry_shore) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    test::Assets fixtureAssets;
+    for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto world = basinWorld();
+        world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+        if (shape == WorldShape::SphereOctahedral) {
+            auto settings = WorldGenSettings::fromSeed(4242);
+            settings.width = settings.height = 32;
+            settings.setShape(shape);
+            world = WorldGenerator{}.generate(settings, &assets,
+                                              [] { return false; });
+        } else {
+            world.hydrology = GeneratedHydrology::build(world, {}, false);
+        }
+        for (auto& region : world.regions) {
+            region.temperature_c = -26.f;
+            region.humidity = .9f;
+        }
+        world.min_temp_c = -30.f;
+        world.max_temp_c = -22.f;
+
+        auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+        snow->block = 1;
+        auto& terrainAssets =
+            world.isSphere() ? static_cast<IAssets&>(assets) : fixtureAssets;
+        SurfaceSampler lod(world, terrainAssets);
+        lod.setSnow(snow);
+        SurfaceSampler fallback(world, terrainAssets, nullptr, nullptr,
+                                SurfaceSampler::WaterDetail::CertifiedSea);
+        fallback.setSnow(snow);
+        snow::polar::Baselines detailed(world);
+        const Vec2i beach = world.isSphere() ? Vec2i{895, 66} : Vec2i{15, 33};
+        bool found = false;
+        for (int cz = beach.y / 16 - 1; cz <= beach.y / 16 + 1; ++cz)
+            for (int cx = std::max(0, beach.x / 16 - 1); cx <= beach.x / 16 + 1;
+                 ++cx) {
+                const auto data = TerrainNeighborhood::capture(
+                    world, {unsigned(cx / 8), unsigned(cz / 8)}, terrainAssets);
+                const auto columns = TerrainSampler(data).columns(cx, cz);
+                for (int lz = 0; lz < Chunk::SIZE_Z; ++lz)
+                    for (int lx = 0; lx < Chunk::SIZE_X; ++lx) {
+                        const int x = cx * Chunk::SIZE_X + lx;
+                        const int z = cz * Chunk::SIZE_Z + lz;
+                        const auto& column =
+                            columns.columns[lz * Chunk::SIZE_X + lx];
+                        if (column.generatedWet ||
+                            column.surface_y != SEA_LEVEL_Y ||
+                            !world.hydrology->waterAt(x, z, column.surface_y)
+                                 .wet())
+                            continue;
+                        const auto pack = detailed.at(x, z, column, snow->day);
+                        if (!pack) continue;
+                        found = true;
+                        const float top =
+                            float(double(snow::projectedPackTop(*pack)) /
+                                  snow::UnitsPerCubicMetre);
+                        EQUAL(lod.packTop(x, z), top,
+                              "the detailed pack remains visible at distance");
+                        EQUAL(fallback.packTop(x, z), top,
+                              "the early LOD patch retains the shore pack");
+                    }
+            }
+        CHECK(found);
+    }
+}

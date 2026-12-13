@@ -1546,6 +1546,13 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                                       const TerrainSample& terrain,
                                       WaterSurface surfaceWater,
                                       bool floorColumn) const {
+    const bool blendDepressions =
+        data.generatorVersion >= WorldMeta::DepressionShoulderVersion;
+    if (blendDepressions) {
+        const auto tile = data.topology.canonicalTile(x, z).canonical;
+        x = tile.x;
+        z = tile.z;
+    }
     if (data.depressionAt(x, z)) {
         const auto& owner = data.at(
             int(WorldWrap::mod(x, data.periodX()) / TerrainTuning::RegionX),
@@ -1557,8 +1564,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                 RegionLayerType::Soil, owner.salt_crust_block_id, 1, 0, 0, 0};
             soil.count = 1;
             soil.depth_m = 1;
+            return soil;
         }
-        return soil;
+        if (!blendDepressions) return {};
     }
     // Only the upper cone and summit bowl expose basalt. The broad lower
     // apron keeps the regional soil and vegetation, so the volcano rises out
@@ -1612,6 +1620,10 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         double weight;
     };
     std::array<Choice, 4> choices{};
+    const auto bareDepression = [&](const TerrainRegion& region) {
+        return blendDepressions && region.region.land == LandType::DEPRESSION;
+    };
+    double rockWeight = 0;
     // A cliff roof belongs to the high side that built it. Its soil, cover and
     // trees use that region's climate, not the low ground below the lip. The
     // floor keeps the local low-side soil.
@@ -1674,6 +1686,12 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                 if (weight <= 0) continue;
                 const auto& candidate =
                     data.at(rx + (ix ? dx : 0), rz + (iz ? dz : 0));
+                if (bareDepression(candidate)) {
+                    choices[count++] = {&candidate, weight};
+                    total += weight;
+                    rockWeight += weight;
+                    continue;
+                }
                 if (!candidate.soil.block_id) continue;
                 // Each region already chose its soil (SoilGenerator::select,
                 // by priority). Its rules are checked against that region's
@@ -1698,7 +1716,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                 total += weight;
             }
     }
-    if (total <= 0) return {};
+    if (total <= rockWeight) return {};
     // Canonical spatial ordering prevents a coin flip at the owning-region
     // boundary, where the same candidates would otherwise swap order.
     std::sort(choices.begin(), choices.begin() + count,
@@ -1732,6 +1750,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             pattern = std::lerp(pattern, rotated(double(x), double(z) - period),
                                 smooth(into / SeamBlend));
     }
+    if (rockWeight > 0 && data.isSphere())
+        pattern = data.field.value(x, z, 21, data.feature_seed ^ 0x6187u);
     double choice = pattern * total;
     const TerrainRegion* selected = choices[count - 1].region;
     for (int i = 0; i < count; ++i) {
@@ -1741,6 +1761,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             break;
         }
     }
+    if (bareDepression(*selected)) return {};
     // Topsoil (vegetation), bare-rock exposure and depth rules come from the
     // region the soil was taken from, not from the column's own region:
     // otherwise they switch along the region border even when both sides

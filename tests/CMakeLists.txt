@@ -405,6 +405,7 @@ set(world_cases
     landform_dry_lowlands_clear_coral
     landform_lowland_rivers_keep_depression_label
     landform_depression_salt_pan_replays_as_bare_crust
+    landform_depression_shoulders_mix_soil_and_rock
     landform_cliff_natural_seed_probe
     landform_wetland_pools_stay_shallow_on_relief
     landform_dune_lake_is_an_oasis_bank
@@ -1276,6 +1277,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_cavern_fills_up_from_submerged_tunnel
              hydrology_editor_connects_generated_water
              hydrology_editor_drains_removed_partial_shore
+             hydrology_lod_snow_reaches_dry_shore
              hydrology_editor_water_crosses_ready_boundary
              hydrology_broken_bank_fills_unloaded_valley
              hydrology_editor_seals_spring_and_restores_river

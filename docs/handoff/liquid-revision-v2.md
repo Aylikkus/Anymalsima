@@ -182,6 +182,17 @@ streams in and out. Open liquid remains exposed and icy ground agrees across LOD
 Depression shoulders no longer trace region edges. Check Torus wraps, folded Sphere
 neighbors, warm shores, salt pans and a snow update after thaw or excavation.
 
+**Implementation.** Distant seasonal snow uses the detailed terrain wet/dry rule.
+Provisional LOD water still uses the certified footprint and checks shallow shore
+cells against the detailed rule before suppressing snow. Torus generator 68 and
+Sphere generator 69 also blend bare depression rock with the neighboring soil
+weights. The blend preserves exposed interiors and the salt crust layer. The
+previous soil profile remains available when older terrain is regenerated.
+
+The headless checks compare cold shore packs in detailed, exact LOD and provisional
+LOD sampling on both world shapes. The depression fixture checks mixed soil and rock
+across the shoulder and agreement between signed and canonical seam images.
+
 ## 4. Grade the channel against terrain and certify every outlet (items 5 and 6)
 
 1. Resolve each generated route downstream-first against an actual receiving sea/ocean,

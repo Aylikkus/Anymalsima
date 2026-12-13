@@ -200,9 +200,10 @@ struct WorldMeta : ISerializable {
     static constexpr int SphereSurfaceCoverVersion = 63;
     // Sphere aquifer wetlands use seam-safe terrain and generated bodies.
     static constexpr int SphereWetlandVersion = 65;
-    // 66 and 67 retire two region features while keeping the content IDs.
-    static constexpr int TorusGeneratorVersion = 66;
-    static constexpr int GeneratorVersion = 67;
+    // 68 blends exposed depressions into the neighboring soil profile.
+    static constexpr int DepressionShoulderVersion = 68;
+    static constexpr int TorusGeneratorVersion = DepressionShoulderVersion;
+    static constexpr int GeneratorVersion = 69;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.
