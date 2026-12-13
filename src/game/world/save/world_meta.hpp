@@ -202,8 +202,9 @@ struct WorldMeta : ISerializable {
     static constexpr int SphereWetlandVersion = 65;
     // 68 blends exposed depressions into the neighboring soil profile.
     static constexpr int DepressionShoulderVersion = 68;
-    static constexpr int TorusGeneratorVersion = DepressionShoulderVersion;
-    static constexpr int GeneratorVersion = 69;
+    static constexpr int RiverOutletVersion = 70;
+    static constexpr int TorusGeneratorVersion = RiverOutletVersion;
+    static constexpr int GeneratorVersion = 71;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

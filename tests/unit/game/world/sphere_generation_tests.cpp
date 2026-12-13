@@ -482,9 +482,9 @@ TEST(sphere_landmark_baseline) {
     // roll, so an 8-region atlas carries one even when no natural roll passed.
     // Existing sphere saves keep their stored region arrays and remain
     // loadable.
-    // Generator 61 updates the fingerprint for the new climate and drainage.
+    // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(20261212, 8);
-    EQUAL(sphereRegionFingerprint(world), 6453130952198640565ull,
+    EQUAL(sphereRegionFingerprint(world), 6453130932358645699ull,
           "recorded sphere region fingerprint including the crater fallback");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -500,9 +500,9 @@ TEST(sphere_landmark_relief_baseline) {
     // ravines before the cliff pass. Step 6 runs the clustered dry provinces
     // first, so the same seed now also suppresses a relief site inside a
     // badlands cell; the previous value was 2330839022307863298.
-    // Generator 61 updates the fingerprint for the new climate and drainage.
+    // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 17520250355369080871ull,
+    EQUAL(sphereRegionFingerprint(world), 12032550467003208086ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -512,9 +512,9 @@ TEST(sphere_landmark_cliff_baseline) {
     // pass now runs before cliffs; step 6 rebases it again because the
     // clustered dry provinces run before the relief selection. The previous
     // value was 7033634635781964195.
-    // Generator 61 updates the fingerprint for the new climate and drainage.
+    // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 16938258940922151039ull,
+    EQUAL(sphereRegionFingerprint(world), 11922749619533473180ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1539,9 +1539,9 @@ TEST(sphere_landmark_ravine_baseline) {
     // because the same seeds now select strips. Step 6 rebases it again
     // because badlands and salt provinces are selected before relief; the
     // previous value was 14644340753605240538.
-    // Generator 61 updates the fingerprint for the new climate and drainage.
+    // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(90, 64);
-    EQUAL(sphereRegionFingerprint(world), 12646484833174850792ull,
+    EQUAL(sphereRegionFingerprint(world), 11254416028471442261ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -2716,6 +2716,7 @@ TEST(sphere_landmark_wetland_bodies_and_replay) {
 TEST(sphere_landmark_wetland_yields_to_seam_reach) {
     constexpr int Side = WorldWrap::RegionSize;
     World world = syntheticSphereRelief(2026, 8, FeatureMask::SWAMP, 0, 1);
+    world.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     const auto topology = world.topology();
     const auto opposite = topology.canonicalRegion(-1, 1);
     world

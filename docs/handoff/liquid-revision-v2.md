@@ -228,6 +228,24 @@ fixed world seeds and verify every published reach has a wet route to its actual
 receiver. Add fixtures with an awkward saddle, a diagonal raster gap, lake
 inflow/outflow, a true terminal basin and a receiver across a seam.
 
+**Implementation.** Torus generator 70 and Sphere generator 71 grade inland
+channels from open water back toward the spring. Sphere paths follow their
+oriented drainage edges through atlas folds and extend into the ocean. The
+channel grade selects cardinal links and can bypass a blocked station on an
+adjacent row or column. It cuts the bed and blends the shoulders down into the
+channel. A dry saddle can shorten the upstream end of a viable reach.
+
+After terrain and water ownership resolve, a bounded corridor survey follows
+face-connected water and downhill falls from each source to its receiver.
+Failed routes and their dependent confluences are filtered before chunk, LOD,
+preview or reservoir consumers see the reaches. A lake with a certified inlet
+keeps its own spill and storage rules. The water budget and the rendered
+waterfall still use the generated profile until loaded flow is added in step 7.
+
+The generated-world tests check receiver ownership and shared wet faces on both
+shapes, including lake inlets and confluences on Torus. The receiver checks
+sample the liquid bed before the Ice Grave freezes it.
+
 ## 5. Build real deltas from certified receivers (item 3)
 
 1. Use `delta-desired.png` as the silhouette target. Taper the main reach into several

@@ -422,6 +422,7 @@ class GeneratedHydrology {
     static_assert(sizeof(Span) <= 24);
     int bankTop(int x, int z) const;
     void indexSpan(uint32_t index);
+    bool certifyReaches(const std::function<bool()>& cancelled);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
     void indexDeltas();
     const std::vector<uint32_t>* deltasAt(int x, int z) const;

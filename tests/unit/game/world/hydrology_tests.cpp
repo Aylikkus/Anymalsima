@@ -1212,6 +1212,72 @@ TEST(hydrology_parallel_lake_preview_matches_lazy_footprints) {
           lazy->encodeRiverProfiles(WorldMeta::GeneratorVersion));
 }
 
+TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
+    using Hydro = GeneratedHydrology;
+    constexpr std::array<Vec2i, 4> sides{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    for (const auto shape : {WorldShape::SphereOctahedral, WorldShape::Torus}) {
+        const bool sphere = shape == WorldShape::SphereOctahedral;
+        auto settings = WorldGenSettings::fromSeed(
+            sphere ? 4242ULL : 2296655828246361127ULL);
+        settings.width = settings.height = sphere ? 32 : 128;
+        settings.setShape(shape);
+        const auto world =
+            WorldGenerator{}.generate(settings, &assets, [] { return false; });
+        CHECK(world.hydrology);
+        const auto& reaches = world.hydrology->riverReaches();
+        CHECK(reaches.size() >= (sphere ? 20u : 50u));
+        int sea = 0, lake = 0;
+        std::set<uint32_t> verified;
+        const auto columnAt = [&](const TileImage& image) {
+            const int x = image.canonical.x, z = image.canonical.z;
+            const auto data = TerrainNeighborhood::capture(
+                world, {unsigned(x / Side), unsigned(z / Side)}, assets);
+            const TerrainSampler terrain(data);
+            const int floor = terrain.floorSurface(x, z);
+            return std::pair{floor, terrain.water(x, z, floor)};
+        };
+        const auto topology = world.topology();
+        for (const auto& reach : reaches) {
+            CHECK(reach.receiver);
+            const auto receiver =
+                topology.canonicalTile(reach.outlet.x, reach.outlet.y);
+            const auto [floor, water] = columnAt(receiver);
+            CHECK(water.depth(floor) > 0);
+            if (reach.end == Hydro::RiverEnd::Confluence) {
+                CHECK(verified.contains(reach.receiver));
+                EQUAL(water.reach, reach.receiver,
+                      "downstream reach owns outlet");
+            } else {
+                CHECK(reach.end == Hydro::RiverEnd::Sea ||
+                      reach.end == Hydro::RiverEnd::Lake);
+                EQUAL(water.body, reach.receiver, "standing body owns outlet");
+                sea += reach.end == Hydro::RiverEnd::Sea;
+                lake += reach.end == Hydro::RiverEnd::Lake;
+            }
+            bool contact = false;
+            for (const auto [dx, dz] : sides) {
+                const auto neighbor = topology.stepTile(receiver, dx, dz);
+                const auto [bed, stream] = columnAt(neighbor);
+                if (stream.reach != reach.id || stream.depth(bed) <= 0)
+                    continue;
+                const bool commonCell =
+                    std::min(water.surfaceY, stream.surfaceY) >
+                    std::max(floor, bed) + 1;
+                const int sign =
+                    neighbor.turn == SurfaceTurn::Rotate180 ? 1 : -1;
+                contact |= commonCell ||
+                           stream.fallsToward(water, dx * sign, dz * sign);
+            }
+            CHECK(contact);
+            verified.insert(reach.id);
+        }
+        CHECK(sea > 0);
+        if (!sphere) CHECK(lake > 0);
+    }
+}
+
 TEST(hydrology_river_sediment_matches_local_soil) {
     auto scene = riverLodScene(32);
     // Compare the sediment gate on the same reach profile generation.

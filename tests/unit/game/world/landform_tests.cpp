@@ -1131,6 +1131,8 @@ TEST(landform_wetland_pools_yield_to_the_river) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+    // This isolated fixture has no receiving body.
+    world.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     auto& river = world.rivers.emplace_back();
     river.path = {{{2, 0}, 8}, {{2, 1}, 8}, {{2, 2}, 8}, {{2, 3}, 8}};
     world.hydrology = GeneratedHydrology::build(world);
@@ -1445,7 +1447,7 @@ TEST(landform_dry_lowlands_clear_coral) {
 TEST(landform_lowland_rivers_keep_depression_label) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto settings = WorldGenSettings::fromSeed(3);
+    auto settings = WorldGenSettings::fromSeed(2296655828246361127ULL);
     settings.width = settings.height = 128;
     const auto world =
         WorldGenerator{}.generate(settings, &assets, [] { return false; });
@@ -2472,6 +2474,8 @@ TEST(landform_delta_spreads_distributaries) {
     replayProfiles(wrapped);
 
     auto north = landmarkWorld(FeatureMask::None);
+    // Replay a pre-certification wrap fixture with a dry endpoint.
+    north.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     north.rivers.emplace_back().path = {{{2, 4}, 8}, {{2, 0}, 8}, {{2, 1}, 8}};
     north.hydrology = GeneratedHydrology::build(north);
     const int midX = 2 * Side + Side / 2;

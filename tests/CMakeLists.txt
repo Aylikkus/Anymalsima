@@ -1316,6 +1316,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_wide_river_splits_across_full_delta_width
              hydrology_continental_preview_refines_small_lakes_on_demand
              hydrology_generated_drainage_replays_real_outlets
+             hydrology_revised_outlets_share_water_faces_on_both_worlds
              hydrology_parallel_lake_preview_matches_lazy_footprints
              hydrology_lod_fallback_refines_visible_water
              hydrology_wrapped_river_profiles_and_meshes
@@ -1335,6 +1336,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
     endif()
 endforeach()
 set_tests_properties(game.world.hydrology_generated_drainage_replays_real_outlets
+    game.world.hydrology_revised_outlets_share_water_faces_on_both_worlds
     PROPERTIES TIMEOUT 90)
 # A split lake at 7200x runs the full local flow budget before it drains.
 set_tests_properties(game.world.hydrology_split_lake_drains_channel_at_7200

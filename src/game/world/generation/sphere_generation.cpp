@@ -495,8 +495,12 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                 if (nextSpill >= spill[size_t(next)]) continue;
                 spill[size_t(next)] = nextSpill;
                 receiver[size_t(next)] = current;
-                receiverStepX[size_t(next)] = dx;
-                receiverStepZ[size_t(next)] = dz;
+                const auto upstream =
+                    topology.canonicalRegion(cx + dx, cz + dz);
+                const int reverse =
+                    upstream.turn == SurfaceTurn::Rotate180 ? 1 : -1;
+                receiverStepX[size_t(next)] = int8_t(reverse * dx);
+                receiverStepZ[size_t(next)] = int8_t(reverse * dz);
                 frontier.emplace(nextSpill, next);
             }
         }
@@ -547,6 +551,7 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
             }
             std::reverse(trunk.begin(), trunk.end());
             if (trunk.size() < 2) continue;
+            trunk.push_back(receiver[size_t(mouth)]);
             RiverPolyline river;
             double x = trunk.front() % w;
             double z = trunk.front() / w;
@@ -557,18 +562,21 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
             float maxX = minX, maxZ = minZ;
             for (size_t k = 1; k < trunk.size(); ++k) {
                 const int previous = trunk[k - 1];
-                const int next = trunk[k];
-                const int dx = int(WorldWrap::delta(next % w, previous % w, w));
-                const int dz = int(WorldWrap::delta(next / w, previous / w, h));
-                x += dx;
-                z += dz;
-                const RegionImage image = topology.canonicalRegion(
-                    int64_t(std::llround(x)), int64_t(std::llround(z)));
+                const auto from =
+                    topology.canonicalRegion(int64_t(x), int64_t(z));
+                const int sign = from.turn == SurfaceTurn::Rotate180 ? -1 : 1;
+                const auto image = topology.stepRegion(
+                    from, sign * receiverStepX[size_t(previous)],
+                    sign * receiverStepZ[size_t(previous)]);
+                x = double(image.unwrappedX);
+                z = double(image.unwrappedZ);
                 river.frames.push_back(image.turn == SurfaceTurn::Rotate180
                                            ? uint8_t(1)
                                            : uint8_t(0));
-                river.path.emplace_back(Vec2{float(x), float(z)},
-                                        float(drainageArea[size_t(next)]));
+                const int flowRegion = k + 1 == trunk.size() ? mouth : trunk[k];
+                river.path.emplace_back(
+                    Vec2{float(x), float(z)},
+                    float(drainageArea[size_t(flowRegion)]));
                 minX = std::min(minX, float(x));
                 minZ = std::min(minZ, float(z));
                 maxX = std::max(maxX, float(x));
