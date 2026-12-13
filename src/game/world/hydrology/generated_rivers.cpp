@@ -107,6 +107,7 @@ void GeneratedHydrology::indexDeltas() {
     };
     for (uint32_t i = 0; i < deltas.size(); ++i) {
         const auto& delta = deltas[i];
+        if (!delta.outlets.empty()) continue;
         for (int step = 0; step <= 8; ++step) {
             const double u = step / 8.0;
             markRegion(delta.x + delta.dirX * delta.length * u,
@@ -301,6 +302,26 @@ int GeneratedHydrology::deltaSurfaceAt(double x, double z) const {
 
 bool GeneratedHydrology::inDeltaPlain(double x, double z) const {
     return deltaSurfaceAt(x, z) >= 0;
+}
+
+std::vector<uint32_t> GeneratedHydrology::DeltaFan::splitDischarge(
+    uint32_t units) const {
+    const auto total =
+        std::accumulate(outlets.begin(), outlets.end(), uint32_t(0),
+                        [](uint32_t sum, const DeltaOutlet& branch) {
+                            return sum + branch.capacity;
+                        });
+    if (!total) return {};
+    std::vector<uint32_t> split;
+    split.reserve(outlets.size());
+    uint32_t capacity = 0, assigned = 0;
+    for (const auto& outlet : outlets) {
+        capacity += outlet.capacity;
+        const auto through = uint32_t(uint64_t(units) * capacity / total);
+        split.push_back(through - assigned);
+        assigned = through;
+    }
+    return split;
 }
 
 double GeneratedHydrology::carve(int x, int z, double originalY) const {
@@ -1009,8 +1030,15 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
             }
         }
         deltas.push_back({double(profile[fork].tile.x),
-                          double(profile[fork].tile.y), dirX, dirZ, length,
-                          halfWidth, stage, reach.id, seed});
+                          double(profile[fork].tile.y),
+                          dirX,
+                          dirZ,
+                          length,
+                          halfWidth,
+                          stage,
+                          reach.id,
+                          seed,
+                          {}});
     };
 
     struct WideDelta {
@@ -1043,8 +1071,16 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         const uint32_t seed =
             featureSeed ^ (DeltaSalt + reach.id * 0x9e3779b9u);
         WideDelta plan{fork,
-                       {double(start.x), double(start.y), dirX, dirZ, length,
-                        halfWidth, profile[fork].level, reach.id, seed},
+                       {double(start.x),
+                        double(start.y),
+                        dirX,
+                        dirZ,
+                        length,
+                        halfWidth,
+                        profile[fork].level,
+                        reach.id,
+                        seed,
+                        {}},
                        {}};
         const int branches = 2 * std::clamp(int(halfWidth / 16.0) + 2, 2, 4);
         for (int i = 0; i < branches; ++i) {
@@ -1165,9 +1201,11 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
             retainOutletLake(reach.lakeSource->body);
         }
         reach.outlet = profile.back().tile;
-        const auto delta = wideRivers && !isSphere()
-                               ? planWideDelta(profile, reach, qualifyingMouth)
-                               : std::nullopt;
+        const auto delta =
+            wideRivers && !isSphere() &&
+                    generatorVersion < WorldMeta::CertifiedDeltaVersion
+                ? planWideDelta(profile, reach, qualifyingMouth)
+                : std::nullopt;
         const size_t trunkEnd = delta ? delta->fork + 1 : profile.size();
         for (size_t i = 1; i < trunkEnd;) {
             const auto& a = profile[i - 1];
@@ -1537,6 +1575,9 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         finalizeSpansForSphere();
         indexDeltas();
         if (!certifyReaches(cancelled)) return false;
+        if (generatorVersion >= WorldMeta::CertifiedDeltaVersion &&
+            !buildCertifiedDeltas(cancelled))
+            return false;
     }
     {
         anym::measure::ScopedPhase inflowPhase("Hydrology/lake inflow",
@@ -1549,6 +1590,295 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
     }
     finalizeSpansForSphere();
     return true;
+}
+
+bool GeneratedHydrology::buildCertifiedDeltas(
+    const std::function<bool()>& cancelled) {
+    const auto tileAt = [&](Vec2i tile) {
+        return topology.canonicalTile(tile.x, tile.y).canonical;
+    };
+    const auto pointAt = [&](Vec2i tile) {
+        const auto p = tileAt(tile);
+        return Vec2i{p.x, p.z};
+    };
+    struct Branch {
+        std::vector<Vec2i> path;
+        std::vector<Span> spans;
+        uint16_t capacity = 0;
+    };
+    struct Fan {
+        DeltaFan delta;
+        size_t cut;
+        std::vector<Branch> branches;
+        bool valid = true;
+    };
+    std::unordered_map<uint32_t, size_t> last;
+    for (size_t i = 0; i < spans.size(); ++i) last[spans[i].reach] = i;
+    std::unordered_map<uint32_t, std::vector<Vec2i>> confluences;
+    for (const auto& reach : reaches)
+        if (reach.end == RiverEnd::Confluence)
+            confluences[reach.receiver].push_back(reach.outlet);
+
+    std::vector<Fan> plans;
+    for (const auto& reach : reaches) {
+        if (cancelled && cancelled()) return false;
+        if (reach.end != RiverEnd::Sea) continue;
+        const auto tail = last.find(reach.id);
+        if (tail == last.end()) continue;
+        const auto shore = reach.outlet;
+        const auto imageOf = [&](Vec2i tile) {
+            return topology.nearestTileImage(tileAt(tile), shore.x, shore.y);
+        };
+        const double halfWidth = spans[tail->second].radius0();
+        if (halfWidth < 6) continue;
+        size_t cut = tail->second;
+        double dx = 0, dz = 0, length = 0;
+        Vec2i fork{};
+        while (spans[cut].reach == reach.id) {
+            const auto start = imageOf(spans[cut].from());
+            fork = {int(start.unwrapped.x), int(start.unwrapped.z)};
+            dx = shore.x - fork.x;
+            dz = shore.y - fork.y;
+            length = std::hypot(dx, dz);
+            if (length >= 22.0 + halfWidth || cut == 0 ||
+                spans[cut - 1].reach != reach.id)
+                break;
+            --cut;
+        }
+        if (length < 22.0 + halfWidth || length > 110 ||
+            spans[cut].level0 > WaterSurface::SeaBoundary + 15)
+            continue;
+        const double dirX = dx / length, dirZ = dz / length;
+        const auto meetsTributary = [&](Vec2i tile) {
+            const auto p = imageOf(tile).unwrapped;
+            const double x = p.x - fork.x, z = p.z - fork.y;
+            const double along = x * dirX + z * dirZ;
+            return along >= -halfWidth &&
+                   std::hypot(x, z) <= length + 2 * halfWidth;
+        };
+        if (const auto tributaries = confluences.find(reach.id);
+            tributaries != confluences.end() &&
+            std::any_of(tributaries->second.begin(), tributaries->second.end(),
+                        meetsTributary))
+            continue;
+        const uint32_t seed =
+            featureSeed ^ (DeltaSalt + reach.id * 0x9e3779b9u);
+        Fan plan{{double(fork.x),
+                  double(fork.y),
+                  dirX,
+                  dirZ,
+                  length,
+                  halfWidth,
+                  spans[cut].level0,
+                  reach.id,
+                  seed,
+                  {}},
+                 cut,
+                 {}};
+        struct LocalTerrain {
+            explicit LocalTerrain(TerrainNeighborhood input)
+                : data(std::move(input)), sampler(data, true) {}
+            TerrainNeighborhood data;
+            TerrainSampler sampler;
+        };
+        std::unordered_map<int, LocalTerrain> terrainCache;
+        const auto groundAt = [&](Vec2i pos) {
+            const auto p = pointAt(pos);
+            const int id = regionAt(p.x, p.y);
+            auto it = terrainCache.find(id);
+            if (it == terrainCache.end())
+                it = terrainCache.try_emplace(id, terrain(id)).first;
+            return it->second.sampler.floorSurface(p.x, p.y);
+        };
+        const int count = halfWidth >= 16 ? 5 : 3;
+        const int limit = int(length + std::min(36.0, 12.0 + halfWidth));
+        for (int i = 0; i < count; ++i) {
+            const double wobble = SoilGenerator::unit(i, 1, seed) - .5;
+            const double spread =
+                (double(2 * i) / (count - 1) - 1.0) + .12 * wobble;
+            const double width = halfWidth * (1.0 + .18 * wobble);
+            const float radius = std::max(
+                1.25f, float(width * (1.0 - .38 * std::abs(spread)) / count));
+            const int depth = std::abs(spread) < .5 ? 3 : 2;
+            Branch branch;
+            branch.capacity = uint16_t(std::lround(2 * radius * depth));
+            branch.path.push_back(fork);
+            bool dry = false;
+            bool reachedSea = false;
+            int level = plan.delta.stage;
+            const auto add = [&](Vec2i to, int nextLevel) {
+                const auto from = pointAt(branch.path.back());
+                auto target = pointAt(to);
+                if (from == target) return;
+                const int sx = spanDeltaX(target.x, from.x);
+                const int sz = spanDeltaZ(target.y, from.y);
+                if (std::abs(sx) <= 1 && std::abs(sz) <= 1) {
+                    target = {from.x + sx, from.y + sz};
+                    branch.spans.emplace_back(from, target, level, nextLevel,
+                                              depth, depth, radius, radius,
+                                              reach.id);
+                }
+                branch.path.push_back(to);
+                level = nextLevel;
+            };
+            for (int j = 1; j <= 2 * limit && !reachedSea && !dry; ++j) {
+                const double along = j * .5;
+                const float t = float(std::min(along / length, 1.0));
+                const double across =
+                    spread * width * t * (.8 + .5 * t) +
+                    wobble * radius * std::sin(std::numbers::pi * t);
+                const Vec2i destination{
+                    int(std::lround(fork.x + dirX * along - dirZ * across)),
+                    int(std::lround(fork.y + dirZ * along + dirX * across))};
+                const auto previous = branch.path.back();
+                const auto inspect = [&](Vec2i p) {
+                    if (p == branch.path.back() || dry || reachedSea) return;
+                    const int floor = groundAt(p);
+                    const auto canonical = pointAt(p);
+                    const int datum = WaterSurface::SeaBoundary;
+                    if (floor < datum - 1 &&
+                        standingWaterAt(canonical.x, canonical.y, floor).body ==
+                            Sea) {
+                        if (level > datum + 1) {
+                            dry = true;
+                            return;
+                        }
+                        add(p, datum);
+                        reachedSea = along > length * .42;
+                        dry = !reachedSea;
+                        return;
+                    }
+                    const int stage = std::clamp(
+                        floor + 1, std::max(datum, level - 1), level);
+                    // Favor a shallow cut that follows the coast. A high
+                    // promontory or a low inland pocket gets a plain mouth.
+                    if (stage < floor - 5 || stage > floor + 5) {
+                        dry = true;
+                        return;
+                    }
+                    add(p, stage);
+                };
+                if (destination.x != previous.x &&
+                    destination.y != previous.y) {
+                    const Vec2i a{destination.x, previous.y};
+                    const Vec2i b{previous.x, destination.y};
+                    inspect(groundAt(a) <= groundAt(b) ? a : b);
+                }
+                inspect(destination);
+            }
+            if (!reachedSea || branch.spans.empty()) continue;
+            const auto mouth = pointAt(branch.path.back());
+            const bool crowded = std::any_of(
+                plan.branches.begin(), plan.branches.end(),
+                [&](const Branch& prior) {
+                    const auto other = prior.path.back();
+                    const auto here = branch.path.back();
+                    const double separation =
+                        radius + prior.spans.back().radius1() + 2;
+                    return std::hypot(other.x - here.x, other.y - here.y) <
+                           separation;
+                });
+            if (crowded) continue;
+            plan.delta.outlets.push_back(
+                {pointAt(branch.path[branch.path.size() * 2 / 3]), mouth,
+                 branch.capacity});
+            plan.branches.push_back(std::move(branch));
+        }
+        if (plan.branches.size() >= 3) plans.push_back(std::move(plan));
+    }
+    if (plans.empty()) return true;
+
+    std::unordered_map<uint32_t, Fan*> byReach;
+    for (auto& plan : plans) byReach.emplace(plan.delta.reach, &plan);
+    const auto plain = std::move(spans);
+    const auto install = [&] {
+        spans.clear();
+        riverIndex.clear();
+        riverCeilings.clear();
+        deltas.clear();
+        for (size_t i = 0; i < plain.size(); ++i) {
+            const auto it = byReach.find(plain[i].reach);
+            if (it == byReach.end() || !it->second->valid ||
+                i < it->second->cut) {
+                spans.push_back(plain[i]);
+            } else if (i == it->second->cut) {
+                for (const auto& branch : it->second->branches)
+                    spans.insert(spans.end(), branch.spans.begin(),
+                                 branch.spans.end());
+                deltas.push_back(it->second->delta);
+            }
+        }
+        for (uint32_t i = 0; i < spans.size(); ++i) indexSpan(i);
+    };
+    install();
+    const std::shared_ptr<const GeneratedHydrology> self(
+        std::shared_ptr<void>{}, this);
+    const auto finalColumn = [&](Vec2i tile) {
+        const auto p = pointAt(tile);
+        auto data = terrain(regionAt(p.x, p.y));
+        data.hydrology = self;
+        const TerrainSampler sampler(data);
+        const int floor = sampler.floorSurface(p.x, p.y);
+        return std::pair{floor, sampler.water(p.x, p.y, floor)};
+    };
+    bool fallback = false;
+    for (auto& plan : plans) {
+        if (cancelled && cancelled()) return false;
+        for (size_t index = 0; index < plan.branches.size(); ++index) {
+            const auto& branch = plan.branches[index];
+            auto [ground, water] = finalColumn(branch.path.front());
+            if (water.reach != plan.delta.reach || water.depth(ground) <= 0) {
+                plan.valid = false;
+                break;
+            }
+            bool joined = false;
+            for (size_t i = 1; i < branch.path.size(); ++i) {
+                const auto p = branch.path[i];
+                const auto [bed, next] = finalColumn(p);
+                if (next.depth(bed) <= 0 ||
+                    std::min(next.surfaceY, water.surfaceY) <=
+                        std::max(ground, bed) + 1)
+                    break;
+                if (next.body == Sea) {
+                    joined = i > branch.path.size() / 2;
+                    plan.delta.outlets[index].mouth = pointAt(p);
+                    plan.delta.outlets[index].inlet =
+                        pointAt(branch.path[i * 2 / 3]);
+                    break;
+                }
+                if (next.reach != plan.delta.reach) break;
+                ground = bed;
+                water = next;
+            }
+            if (!joined) {
+                plan.valid = false;
+                break;
+            }
+        }
+        for (size_t i = 1; i < plan.branches.size() && plan.valid; ++i) {
+            const auto& a = plan.branches[i - 1].path;
+            const auto& b = plan.branches[i].path;
+            bool separated = false;
+            for (size_t step = 6; step < 10 && !separated; ++step) {
+                const auto p = a[(a.size() - 1) * step / 10];
+                const auto q = b[(b.size() - 1) * step / 10];
+                const auto [ground, water] =
+                    finalColumn({(p.x + q.x) / 2, (p.y + q.y) / 2});
+                separated = water.depth(ground) <= 0;
+            }
+            plan.valid = separated && plan.delta.outlets[i - 1].mouth !=
+                                          plan.delta.outlets[i].mouth;
+        }
+        fallback |= !plan.valid;
+    }
+    if (fallback) {
+        install();
+    } else {
+        for (auto& fan : deltas)
+            fan.outlets = std::move(byReach.at(fan.reach)->delta.outlets);
+    }
+    anym::measure::count("hydrology certified delta fans", deltas.size());
+    return deltas.empty() || certifyReaches(cancelled);
 }
 
 bool GeneratedHydrology::certifyReaches(
@@ -1894,6 +2224,14 @@ Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
             out.write(int32_t(delta.stage));
             out.write(delta.reach);
             out.write(delta.seed);
+            if (generatorVersion >= WorldMeta::CertifiedDeltaVersion) {
+                out.writeVarint(delta.outlets.size());
+                for (const auto& outlet : delta.outlets) {
+                    point(outlet.inlet);
+                    point(outlet.mouth);
+                    out.write(outlet.capacity);
+                }
+            }
         }
     }
     return out.take();
@@ -2070,6 +2408,22 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
                       std::isfinite(delta.halfWidth) && delta.length > 0 &&
                       delta.halfWidth > 0 && std::abs(magnitude - 1.0) < 1e-3 &&
                       validLevel(delta.stage) && ids.contains(delta.reach));
+                if (generatorVersion >= WorldMeta::CertifiedDeltaVersion) {
+                    delta.outlets.resize(count(18));
+                    check(delta.outlets.size() >= 3 &&
+                          delta.outlets.size() <= 5);
+                    std::unordered_set<uint64_t> mouths;
+                    for (auto& outlet : delta.outlets) {
+                        outlet.inlet = point();
+                        outlet.mouth = point();
+                        outlet.capacity = in.read<uint16_t>();
+                        check(outlet.capacity > 0 &&
+                              mouths
+                                  .insert(
+                                      bucketKey(outlet.mouth.x, outlet.mouth.y))
+                                  .second);
+                    }
+                }
             }
         }
         check(in.atEnd());

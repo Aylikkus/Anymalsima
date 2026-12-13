@@ -3296,6 +3296,17 @@ void relabelDeltas(World& world) {
         region.addFeature(FeatureMask::DELTA);
     };
     for (const auto& fan : world.hydrology->deltaFans()) {
+        if (!fan.outlets.empty()) {
+            const auto fork = world.topology()
+                                  .canonicalTile(int64_t(fan.x), int64_t(fan.z))
+                                  .canonical;
+            mark(fork.x, fork.z);
+            for (const auto& outlet : fan.outlets) {
+                mark(outlet.inlet.x, outlet.inlet.y);
+                mark(outlet.mouth.x, outlet.mouth.y);
+            }
+            continue;
+        }
         // Mark the fork and the shore end, plus the middle so a fan crossing
         // a region border labels the whole mouth rather than one side.
         mark(fan.x, fan.z);

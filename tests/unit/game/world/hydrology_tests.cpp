@@ -1,5 +1,6 @@
 #include <filesystem>
 #include <map>
+#include <numeric>
 #include <queue>
 #include <set>
 
@@ -1275,6 +1276,75 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
         }
         CHECK(sea > 0);
         if (!sphere) CHECK(lake > 0);
+    }
+}
+
+TEST(hydrology_certified_delta_outlets_on_both_worlds) {
+    using Hydro = GeneratedHydrology;
+    constexpr std::array<Vec2i, 4> sides{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    for (const auto shape : {WorldShape::SphereOctahedral, WorldShape::Torus}) {
+        const bool sphere = shape == WorldShape::SphereOctahedral;
+        auto settings = WorldGenSettings::fromSeed(2296655828246361127ULL);
+        settings.width = settings.height = sphere ? 64 : 128;
+        settings.setShape(shape);
+        const auto world =
+            WorldGenerator{}.generate(settings, &assets, [] { return false; });
+        CHECK(world.hydrology);
+        const auto& hydro = *world.hydrology;
+        CHECK(!hydro.deltaFans().empty());
+        const auto topology = world.topology();
+        SurfaceSampler lod(world, assets, nullptr, nullptr,
+                           SurfaceSampler::WaterDetail::Preview);
+        const auto sample = [&](const TilePos& p) {
+            const auto terrain = TerrainNeighborhood::capture(
+                world, {unsigned(p.x / Side), unsigned(p.z / Side)}, assets);
+            const TerrainSampler sampler(terrain);
+            const int floor = sampler.floorSurface(p.x, p.z);
+            return std::pair{floor, sampler.water(p.x, p.z, floor)};
+        };
+        for (const auto& fan : hydro.deltaFans()) {
+            CHECK(fan.outlets.size() >= 3);
+            const auto split = fan.splitDischarge(4093);
+            CHECK(split.size() == fan.outlets.size());
+            EQUAL(std::accumulate(split.begin(), split.end(), uint32_t(0)),
+                  4093u, "branches share their parent's supply");
+            std::set<std::pair<int, int>> mouths;
+            for (const auto& outlet : fan.outlets) {
+                CHECK(outlet.capacity > 0);
+                CHECK(mouths.emplace(outlet.mouth.x, outlet.mouth.y).second);
+                const auto image =
+                    topology.canonicalTile(outlet.mouth.x, outlet.mouth.y);
+                const auto [bed, sea] = sample(image.canonical);
+                EQUAL(sea.body, Hydro::Sea, "branch mouth reaches the sea");
+                CHECK(sea.depth(bed) > 0);
+                const int aliasX = sphere ? -outlet.mouth.x - 1
+                                          : outlet.mouth.x - topology.tilesX();
+                const int aliasZ = sphere
+                                       ? topology.tilesZ() - outlet.mouth.y - 1
+                                       : outlet.mouth.y;
+                EQUAL(lod.waterAt(aliasX, aliasZ).body, sea.body,
+                      "the delta mouth survives its alternate chart image");
+                bool sharedFace = false;
+                for (const auto [dx, dz] : sides) {
+                    const auto next = topology.stepTile(image, dx, dz);
+                    const auto [ground, branch] = sample(next.canonical);
+                    sharedFace |= branch.reach == fan.reach &&
+                                  std::min(branch.surfaceY, sea.surfaceY) >
+                                      std::max(ground, bed) + 1;
+                }
+                CHECK(sharedFace);
+                const int index =
+                    outlet.mouth.y / Side * world.width + outlet.mouth.x / Side;
+                CHECK(world.regions[index].hasFeature(FeatureMask::DELTA));
+            }
+        }
+        const auto profiles = hydro.encodeRiverProfiles(world.generatorVersion);
+        const auto replay =
+            Hydro::build(world, {}, true, true, true, true, true, true, true,
+                         nullptr, profiles, 1);
+        CHECK(replay->encodeRiverProfiles(world.generatorVersion) == profiles);
     }
 }
 

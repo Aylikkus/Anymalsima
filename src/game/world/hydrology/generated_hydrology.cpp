@@ -1597,6 +1597,8 @@ GeneratedHydrology::MemoryUsage GeneratedHydrology::memoryUsage() const {
         usage.reaches += uint64_t(reach.falls.capacity()) * sizeof(Waterfall);
     usage.spans = uint64_t(spans.capacity()) * sizeof(Span);
     usage.deltas = uint64_t(deltas.capacity()) * sizeof(DeltaFan);
+    for (const auto& fan : deltas)
+        usage.deltas += uint64_t(fan.outlets.capacity()) * sizeof(DeltaOutlet);
     const auto mapBytes = [](size_t entries, size_t valueSize) {
         return uint64_t(entries) * (valueSize + sizeof(void*) * 2 + 32);
     };

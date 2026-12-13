@@ -99,11 +99,17 @@ class GeneratedHydrology {
         Vec2i mouth;
         Channel channel;
     };
+    struct DeltaOutlet {
+        // The first separated part of the branch and its certified sea cell.
+        Vec2i inlet;
+        Vec2i mouth;
+        uint16_t capacity;
+    };
     // The low alluvial fan a DELTA reach spreads into at its sea mouth.
     // `x,z` is the inland fork, the unit `dir` points seaward, and the fan is
     // `length` tiles long and `halfWidth` wide at the shore. `stage` is the
-    // reach surface at the fork. Only the fan shape is stored: its
-    // distributary channels are ordinary spans in the same reach.
+    // reach surface at the fork. The distributaries share the parent reach
+    // and have stable identities in cross-shore order.
     struct DeltaFan {
         double x = 0;
         double z = 0;
@@ -114,6 +120,8 @@ class GeneratedHydrology {
         int stage = 0;
         uint32_t reach = 0;
         uint32_t seed = 0;
+        std::vector<DeltaOutlet> outlets;
+        std::vector<uint32_t> splitDischarge(uint32_t units) const;
     };
     const std::vector<DeltaFan>& deltaFans() const { return deltas; }
     // True inside a delta's low alluvial plain, used by carve so the land
@@ -423,6 +431,7 @@ class GeneratedHydrology {
     int bankTop(int x, int z) const;
     void indexSpan(uint32_t index);
     bool certifyReaches(const std::function<bool()>& cancelled);
+    bool buildCertifiedDeltas(const std::function<bool()>& cancelled);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
     void indexDeltas();
     const std::vector<uint32_t>* deltasAt(int x, int z) const;

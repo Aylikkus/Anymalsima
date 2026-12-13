@@ -685,6 +685,7 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     if (shouldCancel()) return {};
 
     // 7) Apply the same standing-water and lowland labels as Torus.
+    landforms::relabelDeltas(world);
     classifyStandingWater(lakeCoverage, shouldCancel);
     if (shouldCancel()) return {};
 

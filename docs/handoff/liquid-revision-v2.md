@@ -269,6 +269,19 @@ flyover. See the broad approach, distinct channels and exposed land between them
 every branch entering the standing body. Verify source totals, labels, cache replay and
 branch order at a wrapped Torus mouth and a folded Sphere mouth.
 
+**Implementation.** Torus generator 72 and Sphere generator 73 test candidate
+fans on top of the certified single-mouth profile. A fan follows the local
+coast in the mouth's oriented chart. Each distributary has a shallow grade,
+an individual sea contact and a capacity based on its width and depth. A fan
+needs at least three distributaries and exposed ground between neighboring
+channels. It keeps the original mouth when the final terrain can't support
+those conditions.
+
+The cache records branch order, sea contacts and capacities. A capacity-weighted
+split assigns the full parent supply to the branches. The authored channels
+also supply the detailed terrain, LOD and map geometry. Loaded transport uses
+the branch contacts when step 7 adds local river simulation.
+
 ## 6. Rate-limit liquid transport and bound the work (item 8)
 
 - Use one declared transport time basis tied to gameplay time. A source cell becomes
