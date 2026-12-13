@@ -124,6 +124,15 @@ physical flow, including across a seam and after save/reload between edits. An
 above-water notch, a closed face and a full plug leave the destination dry. A soaked
 isolated pocket can empty only the water it owns.
 
+**Implementation.** A generated wet ramp can hold reservoir water at the same Y as
+the bed. Cut discovery includes that tile and delivery checks the current waterline
+against the shared opening. The reservoir projection and slab index keep that source
+available after the solid is removed. The two-edit regression exercises block removal
+on Torus and piece removal on Sphere, then encodes and reloads the shore slab before
+removing the bank. It checks that the second break adds sea input and the source
+waterline stays level. The fixture coordinates and the original failure are recorded
+in [the baseline](liquid-baseline.md).
+
 ## 2. Remove floodplains and mangroves (item 9)
 
 - Remove both feature selectors, runtime flag consumers, generation branches, preview

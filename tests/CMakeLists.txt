@@ -1278,6 +1278,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_local_flow_settles_saved_suspended_water
              hydrology_cavern_fills_up_from_submerged_tunnel
              hydrology_editor_connects_generated_water
+             hydrology_editor_drains_removed_partial_shore
              hydrology_editor_water_crosses_ready_boundary
              hydrology_broken_bank_fills_unloaded_valley
              hydrology_editor_seals_spring_and_restores_river

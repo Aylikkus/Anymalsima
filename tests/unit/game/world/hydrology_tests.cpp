@@ -117,10 +117,13 @@ int inlandBasins(const World& world) {
 
 class WaterEditFixture {
    public:
-    explicit WaterEditFixture(World& world, bool withIce = false)
+    explicit WaterEditFixture(World& world, bool withIce = false,
+                              IAssets* worldAssets = nullptr)
         : world(world),
-          chunks(generator, pool, nullptr, world, configureAssets(withIce)),
-          editor(chunks, nullptr, assets.getStorage<Block>()) {}
+          chunks(generator, pool, nullptr, world,
+                 worldAssets ? worldAssets : configureAssets(withIce)),
+          editor(chunks, nullptr,
+                 (worldAssets ? *worldAssets : assets).getStorage<Block>()) {}
 
     void load(TilePos p, ChunkBlob blob = {}) {
         const ChunkCoord c{unsigned(p.x / 16), unsigned(p.y / 16),
@@ -4461,4 +4464,70 @@ TEST(hydrology_partial_lake_edge_generates_liquid) {
                     v.z >= localZ && v.z <= localZ + 1 &&
                     v.y > firstY - baseY && v.y < firstY - baseY + 1;
     CHECK(waterTop);
+}
+
+TEST(hydrology_editor_drains_removed_partial_shore) {
+    for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto world = basinWorld();
+        test::FloraAssets sphereAssets;
+        world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+        if (shape == WorldShape::SphereOctahedral) {
+            test::loadAllContent(sphereAssets);
+            auto settings = WorldGenSettings::fromSeed(4242);
+            settings.width = settings.height = 32;
+            settings.setShape(shape);
+            world = WorldGenerator{}.generate(settings, &sphereAssets,
+                                              [] { return false; });
+        } else {
+            world.hydrology = GeneratedHydrology::build(world, {}, false);
+        }
+        CHECK(world.hydrology);
+        world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+        WaterEditFixture f(world, false,
+                           world.isSphere() ? &sphereAssets : nullptr);
+        const TilePos partial = world.isSphere() ? TilePos{895, SEA_LEVEL_Y, 66}
+                                                 : TilePos{15, SEA_LEVEL_Y, 33};
+        const TilePos bank = world.isSphere() ? TilePos{894, SEA_LEVEL_Y, 66}
+                                              : TilePos{15, SEA_LEVEL_Y, 32};
+        f.load(partial);
+        f.load(bank);
+        CHECK(f.tile(partial).isSolid());
+        CHECK(f.tile(partial).liquid == LiquidType::Water);
+        CHECK(f.tile(bank).isSolid());
+        CHECK(!f.tile(bank).isLiquid());
+        if (world.isSphere()) {
+            const auto solid = f.chunks.solidCellAt(partial);
+            CHECK(solid);
+            const auto pieces = solid->cell.pieces();
+            EQUAL(pieces.size(), 1u, "the shoreline has one natural piece");
+            CHECK(f.editor.removePiece(partial, solid->revision,
+                                       pieces.front().geometry.id) ==
+                  CellPieceEdit::Applied);
+        } else {
+            CHECK(f.editor.removeBlock(partial) == EditStatus::Applied);
+        }
+        f.chunks.advanceWater(1);
+        CHECK(!f.tile(partial).isSolid());
+        CHECK(f.tile(partial).liquid == LiquidType::Water);
+        CHECK(f.tile(bank).isSolid());
+        const ChunkCoord slab{unsigned(partial.x / Chunk::SIZE_X),
+                              unsigned(partial.y / Chunk::SIZE_Y),
+                              unsigned(partial.z / Chunk::SIZE_Z)};
+        const auto saved = std::make_shared<const Bytes>(
+            chunk_codec::encode(*f.chunks.getChunk(slab)));
+        f.chunks.unregister(slab);
+        f.load(partial, saved);
+        CHECK(f.tile(partial).liquid == LiquidType::Water);
+        const auto standingLevel = f.tile(partial).liquidLevel;
+        const auto initialInput =
+            world.reservoirs->exchanged(ReservoirExchange::Input);
+        CHECK(f.editor.removeBlock(bank) == EditStatus::Applied);
+        for (uint64_t step = 2; step <= 20 && !f.tile(bank).isLiquid(); ++step)
+            f.chunks.advanceWater(step);
+        CHECK(f.tile(bank).liquid == LiquidType::Water);
+        CHECK(world.reservoirs->exchanged(ReservoirExchange::Input) >
+              initialInput);
+        EQUAL(f.tile(partial).liquidLevel, standingLevel,
+              "the sea keeps its waterline after the bank opens");
+    }
 }

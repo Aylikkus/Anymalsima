@@ -209,3 +209,21 @@ ctest --test-dir build --output-on-failure -j 4 \
 ./build/tests/lod_benchmark --sphere
 ./build/tests/fluid_benchmark
 ```
+
+### Two-edit shoreline regression
+
+`hydrology_editor_drains_removed_partial_shore` uses these generated shore
+pairs. Each coordinate is X, Y, Z.
+
+| Topology | World | Wet ramp | Adjacent bank |
+| --- | --- | --- | --- |
+| Torus | Synthetic seed 2024, 12 × 9, generator 64 | (15, 384, 33) | (15, 384, 32) |
+| Sphere | Full generation seed 4242, 32 × 32, generator 65 | (895, 384, 66) | (894, 384, 66) |
+
+The original Torus code left the first excavation wet but failed to deliver
+water to the bank after the second break. The first excavation occupies the
+same Y as the generated bed, so the standard source predicate excluded it.
+The regression now reopens the edited slab from its encoded chunk before the
+second break on each topology. Both newly opened banks receive water while
+the source retains its sea level. The existing lake, ready-boundary, partial
+geometry and slab/fold cases supplement this exact two-edit coastal fixture.

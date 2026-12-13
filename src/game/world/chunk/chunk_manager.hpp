@@ -718,7 +718,7 @@ class ChunkManager {
     WaterSurface waterSourceAt(TilePos pos);
     // Open fraction (0..255) of the face joining two cells, using the same
     // partial-solid geometry as local flow, meshing and collision.
-    uint8_t waterOpeningAt(TilePos from, TilePos to);
+    uint8_t waterOpeningAt(TilePos from, TilePos to, float sourceFill = 1.f);
     // Certifies dug channels whose local water links a standing body to a
     // lower receiver. New mouths start a resumable survey; stepBasinSurveys
     // advances them within the update's numeric budget.
