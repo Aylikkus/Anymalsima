@@ -512,9 +512,9 @@ TEST(sphere_landmark_cliff_baseline) {
     // pass now runs before cliffs; step 6 rebases it again because the
     // clustered dry provinces run before the relief selection. The previous
     // value was 7033634635781964195.
-    // Generator 71 records the ocean receiver in each coarse path.
+    // Generator 76 excludes river channels from sharp landmark footprints.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 11922749619533473180ull,
+    EQUAL(sphereRegionFingerprint(world), 14968212085891600042ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1670,6 +1670,13 @@ TEST(sphere_landmark_ravine_lod_matches_detailed_columns) {
     EQUAL(detailed.tileSurface(fixture.sampleX, fixture.sampleZ),
           lod.height(fixture.sampleX, fixture.sampleZ),
           "detailed and LOD ravine column disagree");
+    const auto hydrology = GeneratedHydrology::build(world, {}, false);
+    CHECK(hydrology);
+    const auto [bed, water] =
+        hydrology->sampleColumn(fixture.sampleX, fixture.sampleZ);
+    EQUAL(bed, detailed.floorSurface(fixture.sampleX, fixture.sampleZ),
+          "hydrology sees the carved ravine floor");
+    CHECK(!water.reach);
     const auto columns =
         detailed.columns(unsigned(fixture.sampleX / Chunk::SIZE_X),
                          unsigned(fixture.sampleZ / Chunk::SIZE_Z));

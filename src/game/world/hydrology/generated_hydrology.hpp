@@ -312,6 +312,7 @@ class GeneratedHydrology {
         bool desert = false;
         // False where a desert region rejects lake water outright.
         bool desertWater = true;
+        uint16_t ravine = 0;
     };
     static_assert(sizeof(Ground) <= 16);
     struct RegionWater {

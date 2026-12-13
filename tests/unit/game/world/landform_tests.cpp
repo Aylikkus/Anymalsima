@@ -1677,6 +1677,13 @@ TEST(landform_ravine_natural_seed_probe) {
             const auto controlData =
                 TerrainNeighborhood::capture(control, {rx, rz}, assets);
             TerrainSampler shaped(data), flat(controlData);
+            const auto [bed, water] = world.hydrology->sampleColumn(
+                int(std::lround(midX)), int(std::lround(midZ)));
+            EQUAL(bed,
+                  shaped.floorSurface(int(std::lround(midX)),
+                                      int(std::lround(midZ))),
+                  "hydrology sees the carved ravine floor");
+            CHECK(!water.reach);
             const double perpX = -strip.dirZ, perpZ = strip.dirX;
             double deepest = 0, outside = 0;
             for (int v = -40; v <= 40; ++v) {

@@ -1242,6 +1242,23 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
         const auto topology = world.topology();
         for (const auto& reach : reaches) {
             CHECK(reach.receiver);
+            if (!reach.lakeSource) {
+                const auto [x, z] = reach.spring.tile;
+                const auto [bed, spring] =
+                    columnAt(topology.canonicalTile(x, z));
+                EQUAL(bed, reach.spring.rockY, "spring opens on solid ground");
+                EQUAL(spring.depth(bed), 1, "spring starts one cell deep");
+                EQUAL(spring.reach, reach.id, "the reach owns its source");
+                CHECK(world.hydrology->riverAt(x, z)->radius <= 1.25f);
+                const auto neighborhood = TerrainNeighborhood::capture(
+                    world, {unsigned(x / Side), unsigned(z / Side)}, assets);
+                CHECK(!TerrainSampler(neighborhood)
+                           .fineSurfaceIntersects(x, z, 1));
+                // A deeper final floor must not inherit the authored spring
+                // waterline, even when the footprint still owns the column.
+                CHECK(!world.hydrology->waterAt(x, z, bed - 3).reach);
+                CHECK(!world.hydrology->previewWaterAt(x, z, bed - 3).reach);
+            }
             const auto receiver =
                 topology.canonicalTile(reach.outlet.x, reach.outlet.y);
             const auto [floor, water] = columnAt(receiver);

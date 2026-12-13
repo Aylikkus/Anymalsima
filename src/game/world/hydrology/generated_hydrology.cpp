@@ -149,7 +149,10 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                                     SoilGenerator::unit(
                                         region.coord.x, region.coord.y,
                                         result->featureSeed ^ DesertLakeSalt) <
-                                        DesertLakeChance)});
+                                        DesertLakeChance),
+                 world.generatorVersion >= WorldMeta::GroundedSpringVersion
+                     ? region.ravine
+                     : uint16_t(0)});
         }
     }
     {
@@ -390,6 +393,7 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
                                        unsigned(image.canonicalZ)};
                 target.region.land_height_m = source.y;
                 target.region.features = source.features;
+                target.region.ravine = source.ravine;
                 target.region.land = !sphereSea && source.saltLevelY > 0
                                          ? LandType::DEPRESSION
                                          : source.land;
@@ -411,6 +415,7 @@ TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
             target.coord = {unsigned(rx), unsigned(cz)};
             target.land_height_m = source.y;
             target.features = source.features;
+            target.ravine = source.ravine;
             target.land =
                 source.saltLevelY > 0 ? LandType::DEPRESSION : source.land;
             if (source.saltLevelY > 0)
@@ -2105,6 +2110,8 @@ WaterSurface GeneratedHydrology::previewWaterAt(int x, int z, int groundY,
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.depth(groundY) > 0 &&
+        (generatorVersion < WorldMeta::GroundedSpringVersion ||
+         groundY >= channel->bedY - 2) &&
         channel->water.depth(groundY) <= MaxRiverDepth)
         return channel->water;
     if (resolved) *resolved = complete || standing.wet();
@@ -2126,6 +2133,8 @@ WaterSurface GeneratedHydrology::waterAt(int x, int z, int groundY) const {
         (!boundedBanks || !standing.wet()) &&
         channel->water.surfaceY > standing.surfaceY &&
         channel->water.surfaceY > groundY + 1 &&
+        (generatorVersion < WorldMeta::GroundedSpringVersion ||
+         groundY >= channel->bedY - 2) &&
         channel->water.depth(groundY) <= MaxRiverDepth)
         return channel->water;
     return standing;

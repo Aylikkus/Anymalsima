@@ -246,6 +246,15 @@ The generated-world tests check receiver ownership and shared wet faces on both
 shapes, including lake inlets and confluences on Torus. The receiver checks
 sample the liquid bed before the Ice Grave freezes it.
 
+**Step 4 revision.** Torus generator 76 and Sphere generator 77 anchor springs
+at the first point where the downstream grade can meet the terrain. Water
+starts one cell deep against the spring bed and the channel widens downstream.
+The source check runs on the same sampled terrain as the outlet check.
+The survey includes the ravine selectors used by chunk terrain. Springs,
+channels and distributaries avoid ravines, cliff relief and volcano summits.
+Grade and width follow the surrounding banks. Projection leaves a deep
+landmark cut dry when its floor can't support the planned river bed.
+
 ## 5. Build real deltas from certified receivers (item 3)
 
 1. Use `delta-desired.png` as the silhouette target. Taper the main reach into several

@@ -349,7 +349,10 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
         bed = river->bedY;
         if (!core) {
             const double t = (river->distance - river->radius) / BankWidth;
-            const double edge = river->water.topTile() - (graded ? 1 : 0);
+            const bool blendBelowSurface =
+                graded && generatorVersion < WorldMeta::GroundedSpringVersion;
+            const double edge =
+                river->water.topTile() - (blendBelowSurface ? 1 : 0);
             bed = std::lerp(edge, std::max(originalY, edge),
                             graded ? t * t * (3 - 2 * t) : t);
         }
@@ -746,12 +749,16 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         Vec2i tile;
         int ground, level, depth;
         float radius;
+        int bank = WORLD_HEIGHT_Y;
+        bool landmark = false;
     };
     constexpr int SteepWindow = 8;
     constexpr int SteepDrop = 18;
     const bool drainageNetwork =
         generatorVersion >= WorldMeta::DrainageNetworkVersion;
     const bool graded = generatorVersion >= WorldMeta::RiverOutletVersion;
+    const bool groundedSprings =
+        generatorVersion >= WorldMeta::GroundedSpringVersion;
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     size_t reroutes = 0;
     size_t unresolved = 0;
@@ -766,10 +773,16 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 reach.lakeSource ? profile.front().level : WORLD_HEIGHT_Y;
             const auto gradeEdge = [&](Station& up, const Station& down,
                                        bool lakeShore) {
-                const int drop = lakeShore ? MaxFallDrop
-                                           : std::clamp(up.ground - down.ground,
-                                                        1, MaxFallDrop);
-                const int preferred = lakeShore ? sourceCap : up.ground + 1;
+                if (up.landmark) return false;
+                const int slope = up.ground - down.ground;
+                const int drop =
+                    lakeShore ? MaxFallDrop : std::clamp(slope, 1, MaxFallDrop);
+                const int supported = std::min(up.ground, up.bank) + 1;
+                const int preferred =
+                    lakeShore         ? sourceCap
+                    : groundedSprings ? std::clamp(supported + 1, up.ground - 1,
+                                                   up.ground + 1)
+                                      : up.ground + 1;
                 const int level =
                     std::clamp(preferred, down.level,
                                std::min(sourceCap, down.level + drop));
@@ -780,6 +793,13 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 up.level = level;
                 up.depth = std::min(
                     {up.depth, level - 1, MaxRiverCut + level - up.ground - 1});
+                if (groundedSprings && !lakeShore) {
+                    up.depth = std::min(up.depth, 5);
+                    if (level > supported + 2)
+                        up.radius = std::max(
+                            1.25f,
+                            up.radius - .5f * float(level - supported - 2));
+                }
                 return true;
             };
             size_t first = profile.size() - 1;
@@ -823,9 +843,15 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                         }
                         const int region = regionAt(path[i].x, path[i].y);
                         const auto data = terrain(region);
-                        const int floor = TerrainSampler(data).tileSurface(
-                            path[i].x, path[i].y);
+                        const TerrainSampler sampler(data);
+                        const int floor =
+                            sampler.tileSurface(path[i].x, path[i].y);
                         bypass[i] = {path[i], floor, 0, up.depth, up.radius};
+                        bypass[i].landmark =
+                            (ground[region].features & FeatureMask::BADLANDS) !=
+                                FeatureMask::None ||
+                            sampler.fineSurfaceIntersects(path[i].x, path[i].y,
+                                                          1);
                         if (!gradeEdge(bypass[i], previous, false)) {
                             usable = false;
                             break;
@@ -1206,11 +1232,27 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
     const auto publish = [&](std::vector<Station>& profile, Reach& reach,
                              bool qualifyingMouth) {
         if (profile.size() < 2 || (graded && !reach.receiver) ||
+            (groundedSprings && profile.back().landmark) ||
             (drainageNetwork && reach.lakeSource && !reach.receiver))
             return;
         const int sourceLevel = profile.front().level;
         if (naturalRivers) grade(profile, reach);
         if (profile.size() < 2) return;
+        if (groundedSprings && !reach.lakeSource) {
+            // Keep the downstream grade. Move the source past a perched
+            // head instead of lowering it below the next water station.
+            const auto head = std::find_if(
+                profile.begin(), profile.end() - 1,
+                [](const Station& p) { return p.level <= p.ground + 1; });
+            if (head == profile.end() - 1) return;
+            profile.erase(profile.begin(), head);
+            profile.front().depth = 1;
+            // A spring starts as a narrow runnel and gains the channel's
+            // normal width downstream, without stamping a full-width cap.
+            for (size_t i = 0; i < profile.size() && i < 16; ++i)
+                profile[i].radius =
+                    std::min(profile[i].radius, 1.25f + .5f * float(i));
+        }
         if (reach.lakeSource &&
             (!reach.receiver || profile.front().level != sourceLevel))
             return;
@@ -1305,6 +1347,8 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         Vec2i tile;
         int ground;
         float scale, radius;
+        int bank;
+        bool landmark;
     };
     using TerrainCache = std::unordered_map<int, GroundSamples>;
     const auto sampleRoute = [&](size_t route, TerrainCache& terrainCache,
@@ -1314,6 +1358,10 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         int lastRegion = -1;
         std::optional<Vec2i> lastTile;
         const auto groundAtTile = [&](Vec2i tile) {
+            if (!isSphere()) {
+                tile.x = int(WorldWrap::mod(tile.x, period));
+                tile.y = int(WorldWrap::mod(tile.y, height * Side));
+            }
             const auto local = canonicalTile(tile);
             const int region = regionAt(local.x, local.y);
             if (lastRegion != region) {
@@ -1333,6 +1381,18 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                     std::floor(active->sampler.surface(tile.x, tile.y)));
             return int(ground);
         };
+        const auto intersectsLandmark = [&](Vec2i tile, float radius) {
+            if (!groundedSprings) return false;
+            groundAtTile(tile);
+            const auto p = topology.canonicalTile(tile.x, tile.y).canonical;
+            const int region = regionAt(p.x, p.z);
+            if ((ground[region].features & FeatureMask::BADLANDS) !=
+                FeatureMask::None)
+                return true;
+            const int pad = int(std::ceil(radius));
+            return active->sampler.fineSurfaceIntersects(p.x - pad, p.z - pad,
+                                                         2 * pad + 1);
+        };
         for (size_t i = 1; i < candidate.size(); ++i) {
             const auto a = candidate[i - 1].tile, b = candidate[i].tile;
             const int dx = spanDeltaX(b.x, a.x), dz = spanDeltaZ(b.y, a.y);
@@ -1341,6 +1401,17 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
             // fractional steps at mouths). Bound malformed route segments.
             if (steps == 0) continue;
             if (steps > 2 * Side) return true;
+            const double length = std::hypot(dx, dz);
+            const auto banksAt = [&](Vec2i tile, float radius) {
+                if (!groundedSprings) return WORLD_HEIGHT_Y;
+                const int offsetX =
+                    int(std::lround(-dz * (radius + 1) / length));
+                const int offsetZ =
+                    int(std::lround(dx * (radius + 1) / length));
+                return std::min(
+                    groundAtTile({tile.x + offsetX, tile.y + offsetZ}),
+                    groundAtTile({tile.x - offsetX, tile.y - offsetZ}));
+            };
             const float from = discharge(candidate[i - 1].strength);
             const float to = discharge(candidate[i].strength);
             const auto previousPoint = i >= 2 ? candidate[i - 2].tile : a;
@@ -1415,13 +1486,16 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                     const int xGround = groundAtTile(xFirst);
                     const int zGround = groundAtTile(zFirst);
                     const auto bridge = xGround <= zGround ? xFirst : zFirst;
-                    if (!emit(
-                            {bridge, std::min(xGround, zGround), scale, radius},
-                            false))
+                    if (!emit({bridge, std::min(xGround, zGround), scale,
+                               radius, banksAt(bridge, radius),
+                               intersectsLandmark(bridge, radius)},
+                              false))
                         return true;
                 }
                 lastTile = tile;
-                if (!emit(Sample{tile, groundAtTile(tile), scale, radius},
+                if (!emit(Sample{tile, groundAtTile(tile), scale, radius,
+                                 banksAt(tile, radius),
+                                 intersectsLandmark(tile, radius)},
                           step == 0))
                     return true;
             }
@@ -1463,7 +1537,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         bool ended = false;
         sample([&](const Sample& point, bool newSegment) {
             if (ended && newSegment) return false;
-            const auto [tile, ground, scale, radius] = point;
+            const auto [tile, ground, scale, radius, bank, landmark] = point;
             if (!profile.empty() && tile == profile.back().tile) return true;
             const auto channel = riverAt(tile.x, tile.y);
             auto standing =
@@ -1538,7 +1612,8 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 ended = true;
                 return false;
             }
-            profile.push_back({tile, ground, level, depth, radius});
+            profile.push_back(
+                {tile, ground, level, depth, radius, bank, landmark});
             if (lake) {
                 publish(profile, reach, qualifyingMouth);
                 ended = !startLakeOutlet(standing, tile, ground, radius);
@@ -1730,13 +1805,17 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                  cut,
                  {}};
         std::unordered_map<int, LocalTerrain> terrainCache;
-        const auto groundAt = [&](Vec2i pos) {
+        const auto surveyAt = [&](Vec2i pos) -> const TerrainSampler& {
             const auto p = pointAt(pos);
             const int id = regionAt(p.x, p.y);
             auto it = terrainCache.find(id);
             if (it == terrainCache.end())
                 it = terrainCache.try_emplace(id, terrain(id)).first;
-            return it->second.sampler.floorSurface(p.x, p.y);
+            return it->second.sampler;
+        };
+        const auto groundAt = [&](Vec2i pos) {
+            const auto p = pointAt(pos);
+            return surveyAt(p).floorSurface(p.x, p.y);
         };
         const int count = halfWidth >= 16 ? 5 : 3;
         const int limit = int(length + std::min(36.0, 12.0 + halfWidth));
@@ -1806,6 +1885,19 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                     if (p == branch.path.back() || dry || reachedSea) return;
                     const int floor = groundAt(p);
                     const auto canonical = pointAt(p);
+                    if (generatorVersion >= WorldMeta::GroundedSpringVersion) {
+                        const int pad = int(std::ceil(widthAtStation));
+                        const auto features =
+                            ground[regionAt(canonical.x, canonical.y)].features;
+                        if ((features & FeatureMask::BADLANDS) !=
+                                FeatureMask::None ||
+                            surveyAt(canonical).fineSurfaceIntersects(
+                                canonical.x - pad, canonical.y - pad,
+                                2 * pad + 1)) {
+                            dry = true;
+                            return;
+                        }
+                    }
                     const int datum = WaterSurface::SeaBoundary;
                     if (floor < datum - 1 &&
                         standingWaterAt(canonical.x, canonical.y, floor).body ==
@@ -2056,7 +2148,12 @@ bool GeneratedHydrology::certifyReaches(
             };
             std::vector<std::pair<Vec2i, Column>> queue;
             const auto first = sample(source);
-            if (belongs(first)) queue.emplace_back(source, first);
+            const bool grounded =
+                generatorVersion < WorldMeta::GroundedSpringVersion ||
+                reach.lakeSource ||
+                (first.ground == reach.spring.rockY &&
+                 first.water.depth(first.ground) == 1);
+            if (grounded && belongs(first)) queue.emplace_back(source, first);
             corridor.erase(bucketKey(source.x, source.y));
             bool connected = false;
             for (size_t i = 0; i < queue.size() && !connected; ++i) {
