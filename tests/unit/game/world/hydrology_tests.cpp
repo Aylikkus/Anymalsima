@@ -2444,26 +2444,40 @@ TEST(hydrology_exposed_film_dries_after_supply_stops) {
 }
 
 TEST(hydrology_local_flow_falls_across_slab_and_wrap) {
-    Reservoirs water(nullptr);
-    EQUAL(water.creditLocal({31, 16, 2}, 255, ReservoirExchange::Input), 255,
-          "source is full");
-    const auto access = [](TilePos p) {
-        if (p.z != 2) return Reservoirs::CellAccess::Blocked;
-        if ((p.x == 31 && p.y == 16) || (p.x == 31 && p.y == 15) ||
-            (p.x == 0 && p.y == 15))
-            return Reservoirs::CellAccess::Open;
-        return Reservoirs::CellAccess::Unknown;
-    };
-    water.flow(1, access, 32);
-    const auto state = water.snapshot();
-    CHECK(!state->cells.contains({31, 16, 2}));
-    EQUAL(int(state->cells.at({31, 15, 2})), 255,
-          "downward transfer crosses a slab exactly");
-    EQUAL(state->localTop(31, 2), 16, "drained surface follows the lower slab");
-    water.flow(1, access, 32);
-    const auto after = water.snapshot();
-    EQUAL(int(after->cells.at({31, 15, 2})) + int(after->cells.at({0, 15, 2})),
-          255, "wrapped transfer conserves the cell");
+    constexpr int period = 2 * Chunk::SIZE_X;
+    constexpr int slabY = Chunk::SIZE_Y;
+    const TilePos source{period - 1, slabY, 2};
+    const TilePos landing{source.x, slabY - 1, source.z};
+    for (const auto& topology : {SurfaceTopology::forTorus({period, period}),
+                                 SurfaceTopology::forSphere(period)}) {
+        const auto image = topology.canonicalTile(period, landing.z, landing.y);
+        const auto receiver = image.canonical;
+        const auto expectedTurn = topology.isSphere() ? SurfaceTurn::Rotate180
+                                                      : SurfaceTurn::Identity;
+        CHECK(image.turn == expectedTurn);
+
+        Reservoirs water(nullptr);
+        water.setTopology(topology);
+        EQUAL(water.creditLocal(source, 255, ReservoirExchange::Input), 255,
+              "source is full");
+        const auto access = [&](TilePos p) {
+            if (p == source || p == landing || p == receiver)
+                return Reservoirs::CellAccess::Open;
+            return Reservoirs::CellAccess::Blocked;
+        };
+        EQUAL(water.flow(1, access, period), 1u, "one source visit");
+        const auto state = water.snapshot();
+        CHECK(!state->cells.contains(source));
+        EQUAL(int(state->cells.at(landing)), 255,
+              "the vertical transfer crosses the slab boundary");
+        EQUAL(state->localTop(landing.x, landing.z), slabY,
+              "the new surface follows the lower slab");
+        EQUAL(water.flow(1, access, period), 1u, "one landing visit");
+        const auto after = water.snapshot();
+        CHECK(after->cells.fill(receiver) > 0);
+        EQUAL(int(after->cells.fill(landing)) + after->cells.fill(receiver),
+              255, "the transfer conserves the cell across the seam");
+    }
 }
 
 TEST(hydrology_partial_cell_local_flow_uses_geometry_capacity) {

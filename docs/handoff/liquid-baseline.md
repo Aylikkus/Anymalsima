@@ -117,3 +117,95 @@ and liquid publication counters. The [water handoff](water.md) records
 the investigation that traced the historical marsh slowdown to repeated
 intake discovery. This marsh trace has no Ice Grave crossing. The cause
 of the current Ice Grave slowdown still needs a capture.
+
+## Liquid revision v2, step 0
+
+The baseline source is commit `74c8ad9` with the Release build, development
+tools enabled and Tracy disabled. Current generated worlds use Torus generator
+64 and Sphere generator 65. The screenshots in `/tmp/water` have no world seed,
+position, camera or simulation metadata. The entries below pin independent
+reference fixtures. They do not identify the worlds in those screenshots.
+
+### Fixture matrix
+
+Run the named cases from the repository root using CTest. Seeds refer to
+synthetic worlds unless the row says full generation. Where a case chooses a
+sample, its deterministic search in the test defines the coordinates.
+
+| Scene | Torus fixture | Sphere fixture | Baseline observation |
+| --- | --- | --- | --- |
+| Standing-water cut and ordinary chunk boundary | Seed 2024, 12 × 9 regions. In `hydrology_editor_connects_generated_water`, break the lake bed at X 448, Z 576, then advance one game second. `hydrology_editor_water_crosses_ready_boundary` repeats admission after the wrapped source slab becomes ready. | `sphere_landmark_wetland_breach_survey_crosses_seam`, seed 2026, 8 × 8, gate X 0, Z 172. Use the signed neighbor X −1 at the same Z. | Torus admits the cut and distinguishes the finite lake debit from fixed sea input. Sphere certifies the cross-seam route. The two-edit regression still needs an actual `WorldEditor` case on each shape. |
+| Cold shore and partial water | `hydrology_partial_lake_edge_generates_liquid` uses the same seed 2024 basin layout and locates a wetted ramp in regions near (3, 4). `lod_polar_snow_surface` and `lod_seasonal_ice_hides_water_and_retains_snow` pin LOD snow and ice checks. | `sphere_preview_snow_matches_generated_pack` and `sphere_polar_snow_uses_direction_latitude` compare detailed and sampled cold surfaces. | The existing pack cases pass. Add an exact dry/wet edge comparison when correcting shoreline snow. |
+| Dry depression and control | `landform_depression_salt_pan_replays_as_bare_crust` preserves the exposed pan interior. In the seed 2024 basin layout, region (6, 6) is the dry control in `hydrology_basin_outlets_and_wrap`. | `sphere_landmark_salt_pan_surface_is_seam_consistent` covers the pan and its folded image. | These fixtures pin dry and salt-crust behavior. The soil transition across the depression shoulder needs its own samples. |
+| Still river, banks, lake outlet and delta | `hydrology_generated_drainage_replays_real_outlets` generates seed 2296655828246361127, 128 × 128, and follows a lake outlet into the sea. `hydrology_wide_river_splits_across_full_delta_width` uses seed 90, 12 × 12, trunk X 832, Z 960. | `sphere_hydrology_carves_reaches_and_publishes_preview_paths` generates seed 4242, 32 × 32, and samples the canonical spans. `sphere_landmark_wetland_yields_to_seam_reach` exercises the path across the west fold of an 8 × 8 seed 2026 atlas. | The Torus delta fixture has a 128 m trunk and several sea mouths. Sphere publishes wet reaches in the generated world. The wetland seam fixture reaches the wetland clearance but reports zero river-owned wet columns in its overlap. Sphere deltas have no baseline implementation. |
+| Active moving water, drop and seams | `hydrology_local_flow_falls_across_slab_and_wrap` starts at (31, 16, 2) in a 32 m period and crosses Y 16 into an X wrap. | The same fixture runs on a 32 m Sphere test atlas and requires a rotated receiver image. | Existing local water drops the full 255 units on the first visit, then makes a positive lateral transfer across the correct seam on the next visit. The sum stays 255. Use this as the pre-rate-limit reference. |
+| Lava breach, surface and dry summit | `volcano_finite_lava_sill_cooling_and_water_contact`, `volcano_lava_catches_up_after_clock_jumps` and `volcano_lava_mesh_exposes_top_and_sides`. | `sphere_landmark_volcano_vent_lava_and_dry_summit`, seed 20261212, 5 × 5, crater region (2, 2), plus `sphere_landmark_volcano_lod_matches_detailed_columns`. | The transport cases confirm finite release, cooling and water contact. Both shapes have detailed molten geometry. The Sphere fixture checks generated lava and a dry summit, with a simulated Sphere breach still to exercise in the timed transport step. |
+
+For the gameplay runs, use the capture settings above and add stationary
+20-second recordings at the untouched river, spill front, waterfall landing,
+lava mouth and paired dry terrain. Record the actual seed, topology, generator,
+camera, settings and edit coordinates alongside every capture. The CPU
+fixtures use neither a gameplay clock rate nor camera settings. In this
+session X11 and Wayland did not expose a usable game window and there was no
+hardware Vulkan device. Gameplay frame times, light refreshes, GPU uploads and
+visual agreement remain unmeasured here.
+
+### Save boundary for feature removal
+
+Adopt format 6 when the incompatible removals land in step 2. Activate the new
+minimum format and the asset and serialized layout changes together. Formats
+4 and 5 can contain mangrove tree and block IDs in region blobs, terrain edits,
+tree overrides or placed data. The catalogue cannot prove an individual old
+slot safe from its metadata. Require a new world for those slots without
+reading their payloads. Keep their files intact and their entries visible in
+Load World. A format 6 slot must also carry a new, recognized generator version
+for its actual shape. Allocate those versions in step 2 alongside the actual
+generator changes. Reserve the old feature bit positions 14 and 15.
+
+Reuse `WorldMeta::supportsWorldLoad` and `save_catalog::requireSupported`. The
+latter already guards world-map loading, ledger loading and gameplay startup.
+Keep this format boundary distinct from invalidating the derived
+`river_profiles.dat` cache. The cache is checked against the map, generator and
+payload version. Never use a cache rebuild to migrate or discard `water.dat`.
+Audit the Torus and Sphere creation paths, generation replay and loaded
+region baselines together when reach IDs change. The existing
+`save_catalog_liquid_format_boundary` test confirms the preexisting rejection
+mechanism. In step 2, extend it with format 4 and 5 sentinel payloads and format
+6 round trips on each topology.
+
+### Headless results
+
+The focused Release run passed 34 of 35 cases. The same Sphere wetland seam
+assertion failed on the original test binary and in an isolated rerun. Keep the
+case enabled and revisit it during channel and outlet grading. The revised
+drop fixture passed on the Torus and on a rotated Sphere image.
+
+On an AMD Ryzen 7 3700X, the CPU-only LOD benchmark produced these readings.
+The synthetic landscape uses height seed 1234, feature seed 5678, 96 × 96
+regions, a 4096 m range and a 1280 × 720 viewport. Each run built 244 patches.
+The reported largest mesh size is a CPU estimate of the upload, and both
+layouts exceed the Low-preset resident and per-upload budgets. The benchmark
+therefore exits with status 1 on both. Record that outcome as the v2 starting
+point.
+
+| Topology | CPU build | Mesh data | Largest upload | Water vertices | Water triangles |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Torus | 9.05 s | 152.66 MiB | 13.81 MiB | 382,244 | 486,405 |
+| Sphere | 9.33 s | 158.02 MiB | 14.77 MiB | 221,238 | 272,454 |
+
+`lod_benchmark --river` built two Torus root patches at every quality with
+1,616 water vertices and 1,188 water triangles. Low quality reported 831,024
+bytes and 85.88 ms. `fluid_benchmark` timed 50,000 iterations over each of four
+partial geometries at 34.44 s for volume profiles and 0.60 s for face openings.
+These are single-run CPU baseline timings. Repeat on the same build and machine
+when evaluating a performance change.
+
+```bash
+cmake --build build --target world_logic_tests fluid_benchmark lod_benchmark --parallel 8
+ctest --test-dir build --output-on-failure -j 4 \
+    -R 'game.world.(sphere_(landmark_(salt_pan|volcano|wetland)|hydrology|reservoir_local_flow|saved_map|snow|ice|polar_snow|preview_snow)|hydrology_(basin_outlets|editor_connects|partial_lake|local_flow_falls|wide_river_splits|generated_drainage|drainage_branch|still_local_pool|river_banks|sea_boundary|river_fractional|editor_water_crosses)|landform_depression|lod_(polar_snow|seasonal_ice)|volcano_(lava_mesh|finite_lava|lava_catches))|save_catalog_liquid_format_boundary'
+./build/tests/lod_benchmark --river
+./build/tests/lod_benchmark
+./build/tests/lod_benchmark --sphere
+./build/tests/fluid_benchmark
+```
