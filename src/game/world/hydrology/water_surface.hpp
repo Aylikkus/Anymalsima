@@ -1,11 +1,12 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
-#include "world/consts.hpp"
 #include "core/geometry.hpp"
+#include "world/consts.hpp"
 #include "world/tile.hpp"
 
 // Integer boundary above the last occupied tile. Body IDs identify generated
@@ -20,6 +21,45 @@ struct WaterSurface {
     static constexpr uint8_t RestingFill = 223;
     uint8_t topFill = body && !reach ? RestingFill : 255;
     uint8_t riverDepth = 0;  // centerline depth for reach-wide drawdown
+    bool gradedRiver = false;
+
+    // A lattice corner has the same four contributors in every incident
+    // tile, including when the mesh samples it across a chunk boundary.
+    template <class Sample>
+    std::array<float, 4> riverCorners(int x, int z, Sample sample) const {
+        std::array<float, 4> corners;
+        corners.fill(height());
+        if (!gradedRiver) return corners;
+        std::array<WaterSurface, 9> nearby;
+        for (int dz = -1; dz <= 1; ++dz)
+            for (int dx = -1; dx <= 1; ++dx)
+                nearby[(dz + 1) * 3 + dx + 1] =
+                    dx || dz ? sample(x + dx, z + dz) : *this;
+        for (int i = 0; i < 4; ++i) {
+            float low = height(), high = height(), sum = 0;
+            int count = 0;
+            const auto center = (1 - (i & 1)) + 2 * (1 - (i >> 1));
+            const auto tile = [&](int j) -> const WaterSurface& {
+                return nearby[3 * ((i >> 1) + (j >> 1)) + (i & 1) + (j & 1)];
+            };
+            const auto joins = [&](int j) {
+                return tile(j).gradedRiver && tile(j).reach == reach;
+            };
+            for (int j = 0; j < 4; ++j) {
+                if (!joins(j) || ((j ^ center) == 3 && !joins(center ^ 1) &&
+                                  !joins(center ^ 2)))
+                    continue;
+                const float level = tile(j).height();
+                low = std::min(low, level);
+                high = std::max(high, level);
+                sum += level;
+                ++count;
+            }
+            // Two one-block steps can meet diagonally at a bend.
+            if (high - low <= 2.01f) corners[i] = sum / count;
+        }
+        return corners;
+    }
 
     // Water vertices carry normalized depth in their color alpha.
     static constexpr uint32_t depthTint(float depth) {

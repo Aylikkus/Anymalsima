@@ -447,6 +447,7 @@ set(world_cases
     mesh_skips_hidden_chunks
     mesh_local_positions_overlap
     mesh_river_step_edges
+    mesh_graded_river_joins_across_chunk_edge
     mesh_water_top_clips_to_rotated_ramp
     light_volume_encoding shaped_light_shared_face_and_volume
     light_volume_neighbor_borders

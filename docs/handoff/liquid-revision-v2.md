@@ -19,7 +19,7 @@ files are unavailable in a later session.
 | `delta.png` and `delta-desired.png` | Start with a broad trunk. Divide it into several narrow, visibly separate channels across the mouth, with exposed strips between them. Let each channel enter the same receiving body. |
 | `water1.png` and `water3.png` | A continuous rock retaining wall and a river raised above its valley. Give the channel a terrain-supported bed and banks that merge into their surroundings. |
 | `water2.png` and `water6.png` | A dry strip between river and receiving water. Check connectivity through the final voxels and their open faces. |
-| `water5.png` and `water7.png` | Repeated static stairs of water on slopes. Show shallow running flow and falling water driven by actual transfers. |
+| `water5.png` and `water7.png` | Repeated full-block steps on slopes. Grade the channel with downhill water ramps and show falling water at supported drops. |
 
 ## How the current paths fit together
 
@@ -347,47 +347,92 @@ water sweeps within its cell budget and carries unfinished work forward.
 Settled water sleeps until a change wakes it. The water save records the local
 flow schedule, and the lava save records crater allowances and cooling deadlines.
 
-## 7. Simulate loaded rivers and waterfalls (item 7)
+## 7. Generate stable river channels and downhill water ramps (item 7)
 
-1. Start with one reach crossing a loaded/unloaded boundary. Keep coarse spring, lake,
-   confluence, dam and offscreen transit accounting. Represent moving water through
-   loaded channels with the same finite local transfer and geometry rules as excavated
-   spills. Connect the local section to the coarse graph with explicit upstream and
-   downstream transfers through certified faces. Use the coarse mean stage for distant
-   representation and boundary conditions. In a simulated section, local volume
-   determines mobile voxel fill, wet edges and height. Standing lakes, upstream pools
-   and ice keep their own ownership.
-2. Give every accepted quantity one owner across activation, unload and reload. Seed any
-   initial moving volume from an accounted reach allocation or its actual upstream
-   source. Debit throughput at the entry and credit only what exits at the downstream
-   boundary. A blocked, unready or full destination holds water upstream or in recorded
-   transit. Persist affected local water and handoff state, including stranded pools, so
-   it cannot duplicate or vanish. Suppress generated mobile fill and generated waterfall
-   sheets wherever local flow owns the detail. Avoid using the coarse receiver as a sink
-   for water that is still inside its own simulated section.
-3. Advance liquid along head gradients and actual openings, with gravity at drops.
-   Represent falling water through occupied drop cells or a short-lived face flow
-   derived from timestamped approved transfers. Bound the distance advanced or shown per
-   step and ensure the falling water reaches the landing. Drive rendered direction and
-   intensity from committed state or transfer data. Shader ripples can contribute
-   surface detail. With shader animation disabled, the arrival of a front, changing
-   depth, diversion and waterfall cutoff must still be visible.
-4. Extend to a wide reach, then confluences, distributaries, lake mouths, partial and
-   complete dams, bypasses, rain/melt, spring closure and ice. Cover all eligible loaded
-   river sections, including streams through seams. Limit the active work to cells with
-   movement or a reason to wake. Reuse immutable snapshots for mesh jobs, reject stale
-   revisions and coalesce dirty geometry, LOD and light updates. Measure wide-channel
-   activation and waterfall traversal against the step 0 baseline before increasing
-   budgets.
+1. Check all four horizontal faces of every generated river-water cell against the
+   final terrain and wet footprint. A wetted side must be sealed by solid geometry
+   or meet neighboring water across the opening. Air may touch an exposed wetted
+   face only on a certified downstream link, and the cell directly below that air
+   cell must contain water connected to the downstream channel. Check the wetted
+   part of each face, including partial blocks and faces above a shallower neighbor.
+   Apply the rule at both banks, around bends, across the full wetted width and at
+   branch mouths. Resolve downstream orientation and neighbors through
+   `SurfaceTopology` at wraps and folds.
+2. Solve bed, banks and water surface together within the grading limits from
+   step 4. Prefer cutting the channel deeper, then adjust its grade, width or route
+   where needed to satisfy the face rule without raising retaining walls. Recheck
+   source and outlet connectivity on the final voxels after any change. Omit a reach
+   or distributary that still fails certification using step 4's publication rules.
+   Validate the placement with step 6's ordinary transport rules. If every cell in
+   an intact reach becomes eligible on the same tick, water must stay in the channel
+   or enter a certified receiver. Continue the check over subsequent ticks under the
+   generated supply. Bank containment must come from the geometry and water levels
+   and hold regardless of wake order. A terrain edit or backed-up dam can create a
+   real overflow through the resulting openings.
+3. Keep level stretches flat and give each graded descent a sloped water surface.
+   Use a high edge against upstream water and a low edge that meets the downstream
+   waterline. Coordinate adjacent ramps across the channel, including turns and
+   seams, so the surface joins without cracks or repeated full-block risers. Include
+   the ramp fill and wetted faces in placement, capacity and connectivity checks.
+   Where a genuine waterfall is needed, certify a wetted entry immediately below
+   the lip's exposed downstream face and a connected fall to the landing. Regrade
+   drops that cannot satisfy that entry rule. Use the same channel grade for chunk
+   geometry and distant water so the waterline follows the bed at both scales.
+4. Exercise a reach that crosses a loaded boundary with local transport active.
+   Seed the sloped channel's initial fill from accounted river volume and use
+   step 6's finite transfers through the certified openings. Keep coarse supply and
+   offscreen transit at the boundaries. Hand off each quantity once, crediting the
+   receiver only for water that actually leaves the local section. Save local fill
+   and pending transfers across unload and reload. Where loaded flow owns the water,
+   derive the current surface from its volume and show a fall only while water is
+   moving through the drop. Bound the loaded work using step 6's limits.
 
-**Exit check.** Follow an unedited stream and waterfall, plug and reopen the feed, and
-watch the downstream front and landing respond with shader motion disabled. Dam a trunk
-above a tributary and a delta split, stream away and return, and compare saved and live
-volume. Repeat at a Torus wrap and a rotated Sphere seam. Check that near-to-far
-transition under camera travel has a consistent waterline, no double surface and no
-repeated surge on reload.
+**Exit check.** On Sphere and Torus, inspect a level reach, a steep hillside, a
+wide bend, a waterfall and a confluence or delta. Reject any exposed wet bank face
+or downstream air face without water immediately below it. Wake the full intact
+reach on one tick and verify zero transfer onto dry banks or neighboring ground
+through subsequent ticks, including under normal upstream supply. With shader
+motion disabled, the hillside should show joined downhill ramps, the flat reach
+should stay level and the waterfall should reach its landing. Repeat across a chunk
+or slab edge, a Torus wrap and a rotated Sphere seam. Breach a bank and close and
+reopen the feed to verify that water still responds to real changes. Check waterline
+continuity at distance and volume conservation through unload and reload.
 
-## 8. Give lava the same visual capabilities (item 10)
+**Implementation.** Torus generator 78 and Sphere generator 79 fit the grade
+across the rasterized channel width. The final terrain and water survey checks
+the banks as well as the path to the receiver. Where a shallow rim needs fill,
+the bank can rise up to two blocks. Larger differences constrain the channel's
+grade. A route that still fails containment or connectivity is discarded.
+The river profile cache carries the adjusted column levels. Nearby chunk water
+and distant terrain share corner heights for the downhill surface.
+
+Generated reaches still use reservoir stage projection in gameplay. The
+simultaneous activation regression runs the ordinary finite-volume solver on
+generated river cells. Transferring ownership between the coarse graph and a
+loaded natural reach remains open.
+
+## 8. Give flowing liquids directional ramps
+
+1. Reuse step 7's inclined surface for flowing liquid in general, including water
+   released by excavation and moving lava. Derive orientation from committed
+   lateral transfers and fit the high and low edges to the local fill, openings
+   and adjoining liquid. Show the incline in the geometry so the flow direction
+   reads with shader motion disabled. A vertical transfer should read as falling
+   liquid and a settled free surface should read as level.
+2. Preserve the authoritative volume and respect partial solid geometry. Clip the
+   surface to the available space and meet adjacent wet edges without gaps, liquid
+   projecting through a bank, or a visible jump at a seam. At turns and splits,
+   resolve the shape deterministically from the actual outgoing transfers and
+   adjoining surfaces. Update when the direction or fill changes and level the
+   surface as flow settles. Use the existing mesh invalidation and work budgets.
+
+**Exit check.** With shader motion disabled, follow water and lava through a level
+trench, a turn, a split, a shallow opening and a drop. Check that the slope shows
+the direction of an advancing front, changes when flow diverts, and levels when
+it settles. Check adjoining cells and seams for cracks and confirm that the surface
+shape preserves the tracked volume and existing transport rates.
+
+## 9. Give lava the same visual capabilities (item 10)
 
 1. Use the existing liquid surface output and shared shader code where they serve both
    materials. Make the material explicit at the mesh/shader boundary. Share surface and

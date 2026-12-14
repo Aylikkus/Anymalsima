@@ -125,6 +125,54 @@ TEST(mesh_water_top_clips_to_rotated_ramp) {
     }
 }
 
+TEST(mesh_graded_river_joins_across_chunk_edge) {
+    const test::Assets assets;
+    const ChunkMesher mesher(assets);
+    const Tile air;
+    const Tile solid{.block_id = 1, .lightLevel = {}};
+    const Tile water{.liquid = LiquidType::Water,
+                     .waterOrigin = WaterOrigin::Reservoir,
+                     .liquidLevel = 128,
+                     .lightLevel = {}};
+    const auto column = [](int x, int z) -> std::pair<int, WaterSurface> {
+        if (z != 8 || x < 14 || x > 17) return {-1, {}};
+        const int surface = x < 16 ? 7 : 6;
+        return {surface - 2,
+                {.surfaceY = surface,
+                 .reach = 1,
+                 .flow = {1, 0},
+                 .topFill = 128,
+                 .gradedRiver = true}};
+    };
+    for (unsigned cx : {0u, 1u}) {
+        Chunk chunk;
+        for (int x = cx ? 16 : 14; x < (cx ? 18 : 16); ++x)
+            chunk.tiles[8][column(x, 8).second.topTile()][x % 16] = water;
+        const auto mesh = mesher.build(
+            chunk, {cx, 0, 0},
+            [&](int x, int y, int z) {
+                const auto [bed, wet] = column(x, z);
+                if (y <= bed) return &solid;
+                return wet.fills(y, bed) ? &water : &air;
+            },
+            {}, {}, column);
+        const float face = cx ? 0 : 16;
+        size_t slopedEdge = 0, internalSides = 0;
+        for (const auto& vertex : mesh.water.vertices) {
+            if (vertex.x != face) continue;
+            if (vertex.ny > 0) {
+                CHECK(vertex.nx > 0);
+                CHECK(std::abs(vertex.y - (5.5f + 128 / 255.f)) < .0001f);
+                ++slopedEdge;
+            } else if (std::abs(vertex.nx) > .99f) {
+                ++internalSides;
+            }
+        }
+        CHECK(slopedEdge > 0);
+        EQUAL(internalSides, 0u, "a shared ramp edge has no vertical riser");
+    }
+}
+
 TEST(mesh_greedy_prism) {
     Chunk chunk;
     chunk.tiles[8][8][8].block_id = 1;

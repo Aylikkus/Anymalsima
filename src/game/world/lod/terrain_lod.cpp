@@ -136,6 +136,8 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
     auto& mesh = patch.water;
     const double a = x, b = x + 1, c = z, d = z + 1;
     const float y = water.height();
+    const auto corners = water.riverCorners(
+        x, z, [&](int px, int pz) { return sampler.waterAt(px, pz); });
     if (top) {
         const bool flowing = water.flow.x || water.flow.y;
         const float layer = flowing ? (water.reach ? -3 : -4) : -2;
@@ -145,8 +147,9 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
         const auto shape =
             water.topTile() == ground ? sampler.groundShape(x, z) : TileShape{};
         if (!shape.code()) {
-            quad(mesh, {a, y, c}, {a, y, d}, {b, y, d}, {b, y, c}, layer, u,
-                 water.flow.y, tint);
+            quad(mesh, {a, corners[0], c}, {a, corners[2], d},
+                 {b, corners[3], d}, {b, corners[1], c}, layer, u, water.flow.y,
+                 tint);
         } else {
             tile_geometry::CellGeometry solid;
             solid.tryAdd({1, 1, shape});
@@ -174,6 +177,9 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
             (!wrapX && (x + dx < 0 || x + dx >= sampler.width())))
             continue;
         const auto other = sampler.waterAt(x + dx, z + dz);
+        if (water.gradedRiver && other.gradedRiver &&
+            water.reach == other.reach && std::abs(y - other.height()) <= 1.01f)
+            continue;
         if (other.height() >= water.height()) continue;
         float bottom =
             std::max(other.height(), sampler.exteriorHeight(x + dx, z + dz));
@@ -183,7 +189,10 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
         const Vec2 flow = water.reach ? water.flow : Vec2(float(dx), float(dz));
         const float sx = a + (dx > 0 || dz > 0);
         const float sz = c + (dz > 0 || dx < 0);
-        quad(mesh, {sx, bottom, sz}, {sx, y, sz}, {sx - dz, y, sz + dx},
+        const int first = int(sx > a) + 2 * int(sz > c);
+        const int last = int(sx - dz > a) + 2 * int(sz + dx > c);
+        quad(mesh, {sx, bottom, sz}, {sx, std::max(bottom, corners[first]), sz},
+             {sx - dz, std::max(bottom, corners[last]), sz + dx},
              {sx - dz, bottom, sz + dx}, water.reach ? -3 : -4, flow.x, flow.y);
     }
 }
@@ -199,7 +208,9 @@ void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
         for (int xx = x; xx < x1; ++xx) {
             auto& sample = at(xx, zz);
             sample = sampler.waterAt(xx, zz);
-            waterTile(patch, sampler, xx, zz, sample, wrapX, wrapZ, false);
+            waterTile(patch, sampler, xx, zz, sample, wrapX, wrapZ,
+                      sample.gradedRiver);
+            if (sample.gradedRiver) sample = {};
         }
     const auto same = [](WaterSurface a, WaterSurface b) {
         return a.height() == b.height() && a.reach == b.reach &&

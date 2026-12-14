@@ -448,6 +448,7 @@ class GeneratedHydrology {
     std::vector<Span> spans;
     std::vector<DeltaFan> deltas;
     std::unordered_map<uint64_t, int> springRock;
+    std::unordered_map<uint64_t, uint16_t> riverGrade;
     // Region ceilings and a finer sparse index, both including the banks.
     std::unordered_map<int, int> riverCeilings;
     static constexpr int RiverBucket = 16;

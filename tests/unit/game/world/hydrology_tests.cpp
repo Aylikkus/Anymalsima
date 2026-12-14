@@ -1293,6 +1293,110 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
         }
         CHECK(sea > 0);
         if (!sphere) CHECK(lake > 0);
+
+        SurfaceSampler sampler(world, assets);
+        std::optional<Vec2i> descent;
+        uint32_t activeReach = 0;
+        const auto spans = world.hydrology->previewRiverSegments();
+        for (const auto& span : spans) {
+            const auto reach =
+                std::ranges::find(reaches, span.reach, &Hydro::Reach::id);
+            if (reach == reaches.end() || reach->lakeSource) continue;
+            const auto water = sampler.waterAt(span.fromX, span.fromZ);
+            const auto next = sampler.waterAt(span.toX, span.toZ);
+            if (water.gradedRiver && next.reach == water.reach &&
+                water.topTile() == next.topTile() + 1 && span.fromX >= 8 &&
+                span.fromZ >= 8 && span.fromX < sampler.width() - 8 &&
+                span.fromZ < sampler.depth() - 8) {
+                descent = Vec2i{span.fromX, span.fromZ};
+                activeReach = water.reach;
+                break;
+            }
+        }
+        CHECK(descent.has_value());
+        const auto profiles =
+            world.hydrology->encodeRiverProfiles(world.generatorVersion);
+        auto replay = world;
+        replay.rivers.clear();
+        const auto restored =
+            GeneratedHydrology::build(replay, {}, true, true, true, true, true,
+                                      true, true, nullptr, profiles);
+        CHECK(restored->encodeRiverProfiles(world.generatorVersion) ==
+              profiles);
+        const auto cached = restored->riverAt(descent->x, descent->y);
+        CHECK(cached && cached->water.gradedRiver);
+        const auto original = world.hydrology->riverAt(descent->x, descent->y);
+        CHECK(original && cached->bedY == original->bedY &&
+              cached->water.height() == original->water.height());
+        const TerrainLod::Patch patch{descent->x / Side * Side,
+                                      descent->y / Side * Side, 4};
+        const std::atomic_bool cancel{false};
+        const auto lod = TerrainLod::build(patch, sampler, cancel, 8, true);
+        CHECK(std::ranges::any_of(lod.water.vertices, [](const auto& v) {
+            return v.layer == -3 && v.ny > 0.f && v.ny < .999f;
+        }));
+        using Access = Reservoirs::CellAccess;
+        Reservoirs activated(world.hydrology);
+        WaterVolume initial = 0;
+        std::set<std::pair<int, int>> columns;
+        for (const auto& span : spans) {
+            if (span.reach != activeReach) continue;
+            const int pad =
+                int(std::ceil(std::max(span.radius0, span.radius1)));
+            for (int z = std::min(span.fromZ, span.toZ) - pad;
+                 z <= std::max(span.fromZ, span.toZ) + pad; ++z)
+                for (int x = std::min(span.fromX, span.toX) - pad;
+                     x <= std::max(span.fromX, span.toX) + pad; ++x) {
+                    const auto p = topology.canonicalTile(x, z).canonical;
+                    if (!columns.emplace(p.x, p.z).second) continue;
+                    const auto wet = sampler.waterAt(p.x, p.z);
+                    if (wet.reach != activeReach) continue;
+                    const int bed = sampler.groundBed(p.x, p.z);
+                    for (int y = bed + 1; y <= wet.topTile(); ++y)
+                        initial += activated.creditLocal(
+                            {p.x, y, p.z}, wet.fillAt(y, bed),
+                            ReservoirExchange::Input);
+                }
+        }
+        const auto access = [&](TilePos p) {
+            const int bed = sampler.groundBed(p.x, p.z);
+            if (p.y > bed) return Access::Open;
+            return p.y == bed && sampler.groundShape(p.x, p.z).code()
+                       ? Access::Open
+                       : Access::Blocked;
+        };
+        activated.setProfileQuery(
+            [&](TilePos p) -> std::optional<fluid::Profile> {
+                if (p.y != sampler.groundBed(p.x, p.z)) return {};
+                const auto shape = sampler.groundShape(p.x, p.z);
+                if (!shape.code()) return {};
+                tile_geometry::CellGeometry solid;
+                solid.tryAdd({1, 1, shape});
+                return fluid::Profile::make(solid);
+            });
+        CHECK(activated.hasActiveLocalWater());
+        const auto before = activated.snapshot();
+        const auto& spring =
+            std::ranges::find(reaches, activeReach, &Hydro::Reach::id)->spring;
+        const TilePos feed{spring.tile.x, spring.rockY + 1, spring.tile.y};
+        bool moved = false;
+        for (int tick = 1; tick <= 6; ++tick) {
+            initial += activated.creditLocal(feed, spring.unitsPerStep,
+                                             ReservoirExchange::Input);
+            activated.advanceTo(tick, {}, access, 0, true);
+            activated.flow(std::max<size_t>(65536, before->cells.size()),
+                           access, 0, {}, true);
+            const auto state = activated.snapshot();
+            WaterVolume total = 0;
+            state->cells.forEach([&](TilePos p, uint8_t amount) {
+                CHECK(sampler.waterAt(p.x, p.z).wet());
+                total += amount;
+                moved |= amount != before->cells.fill(p);
+            });
+            EQUAL(total, initial, "activation conserves liquid volume");
+            if (tick == 3) activated.restore(activated.encode());
+        }
+        CHECK(moved);
     }
 }
 

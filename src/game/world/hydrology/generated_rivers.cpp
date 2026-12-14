@@ -2,8 +2,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <map>
 #include <numbers>
 #include <numeric>
+#include <queue>
 #include <unordered_set>
 
 #include "core/measurement.hpp"
@@ -263,11 +265,25 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
                          radius};
         result->water.riverDepth = uint8_t(
             deltaSurface >= 0 || deltaArea ? 1 : std::round(centerDepth));
-        if (naturalProfiles) {
+        result->water.gradedRiver =
+            generatorVersion >= WorldMeta::ContainedRiverVersion;
+        if (result->water.gradedRiver) {
+            result->water.topFill = 128;
+        } else if (naturalProfiles) {
             const float grade = std::lerp(span.level0, span.level1, t) - level;
             // The bed gets shallower toward the banks, not the waterline.
             result->water.topFill =
                 uint8_t(std::clamp(std::lround(255 * (.5f + grade)), 1l, 255l));
+        }
+    }
+    if (result && result->water.gradedRiver) {
+        const auto key =
+            bucketKey(int(WorldWrap::mod(x, periodX())),
+                      wrapZ ? int(WorldWrap::mod(z, periodZ())) : z);
+        if (const auto grade = riverGrade.find(key);
+            grade != riverGrade.end()) {
+            result->bedY -= result->water.surfaceY - grade->second;
+            result->water.surfaceY = grade->second;
         }
     }
     return result;
@@ -357,6 +373,14 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
                             graded ? t * t * (3 - 2 * t) : t);
         }
         bed = std::clamp(bed, std::max(0., originalY - MaxRiverCut), originalY);
+    }
+    if (river && !core &&
+        generatorVersion >= WorldMeta::ContainedRiverVersion) {
+        const int required = bankTop(x, z);
+        // Close shallow depressions at the rim. Larger relief belongs in
+        // the channel grade and cannot be filled by a high retaining wall.
+        if (required <= std::floor(originalY) + RiverFillAllowance)
+            bed = std::max(bed, double(required));
     }
     if (boundedBanks && !graded) {
         if (core) {
@@ -759,6 +783,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
     const bool graded = generatorVersion >= WorldMeta::RiverOutletVersion;
     const bool groundedSprings =
         generatorVersion >= WorldMeta::GroundedSpringVersion;
+    const bool contained = generatorVersion >= WorldMeta::ContainedRiverVersion;
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     size_t reroutes = 0;
     size_t unresolved = 0;
@@ -1321,7 +1346,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                                a.depth, target.depth, a.radius, target.radius,
                                reach.id);
             indexSpan(uint32_t(spans.size() - 1));
-            if (a.level - target.level >= MinFallDrop)
+            if (!contained && a.level - target.level >= MinFallDrop)
                 reach.falls.push_back({a.tile, Vec2i{tx, tz}, a.level,
                                        target.level, 2 * b.radius});
             i = end + 1;
@@ -1955,6 +1980,9 @@ bool GeneratedHydrology::buildCertifiedDeltas(
     std::unordered_map<uint32_t, Fan*> byReach;
     for (auto& plan : plans) byReach.emplace(plan.delta.reach, &plan);
     const auto plain = std::move(spans);
+    // Per-column adjustments describe the original trunks. Inspect the
+    // provisional fan geometry with its own authored grade.
+    auto trunkGrade = std::exchange(riverGrade, {});
     const auto install = [&] {
         spans.clear();
         riverIndex.clear();
@@ -2064,8 +2092,31 @@ bool GeneratedHydrology::buildCertifiedDeltas(
         for (auto& fan : deltas)
             fan.outlets = std::move(byReach.at(fan.reach)->delta.outlets);
     }
+    if (!deltas.empty()) {
+        const bool contained =
+            generatorVersion >= WorldMeta::ContainedRiverVersion;
+        const auto trunks = contained ? reaches : std::vector<Reach>{};
+        if (!certifyReaches(cancelled)) return false;
+        if (contained && trunks.size() != reaches.size()) {
+            // A fan can expose a bank of its trunk or a neighboring reach.
+            // Restore the previously certified mouths if the combined fan
+            // geometry fails the final survey.
+            reaches = trunks;
+            riverGrade = std::move(trunkGrade);
+            for (auto& plan : plans) plan.valid = false;
+            install();
+            springRock.clear();
+            for (const auto& reach : reaches)
+                if (!reach.lakeSource)
+                    springRock.emplace(
+                        bucketKey(reach.spring.tile.x, reach.spring.tile.y),
+                        reach.spring.rockY);
+        }
+    } else {
+        riverGrade = std::move(trunkGrade);
+    }
     anym::measure::count("hydrology certified delta fans", deltas.size());
-    return deltas.empty() || certifyReaches(cancelled);
+    return true;
 }
 
 bool GeneratedHydrology::certifyReaches(
@@ -2074,6 +2125,7 @@ bool GeneratedHydrology::certifyReaches(
                                      reaches.size());
     constexpr std::array<Vec2i, 4> sides{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
     constexpr int Corridor = 2;
+    const bool contained = generatorVersion >= WorldMeta::ContainedRiverVersion;
     const auto canonical = [&](Vec2i tile) {
         const auto image = topology.canonicalTile(tile.x, tile.y);
         return Vec2i{image.canonical.x, image.canonical.z};
@@ -2090,20 +2142,151 @@ bool GeneratedHydrology::certifyReaches(
     };
 
     size_t dryRoutes = 0;
+    size_t uncontained = 0;
     size_t missingReceivers = 0;
     // Removing a competing channel can change which reach owns a column.
     // Recheck the reduced snapshot until the ownership and graph are stable.
     for (;;) {
+        riverGrade.clear();
         std::unordered_map<uint32_t, std::vector<const Span*>> byReach;
         for (const auto& span : spans) byReach[span.reach].push_back(&span);
         std::unordered_set<uint32_t> certified;
         std::unordered_map<int, RegionSampler> samplers;
-        for (auto& reach : reaches) {
+        const auto inspect = [&](Reach& reach, bool fitting) -> bool {
             if (cancelled && cancelled()) return false;
             const bool confluence = reach.end == RiverEnd::Confluence;
-            if (confluence && !certified.contains(reach.receiver)) {
+            if (!fitting && confluence && !certified.contains(reach.receiver)) {
                 ++missingReceivers;
-                continue;
+                return true;
+            }
+            const auto terrainAt = [&](Vec2i tile) -> const TerrainSampler& {
+                const int region = regionAt(tile.x, tile.y);
+                auto it = samplers.find(region);
+                if (it == samplers.end()) {
+                    if (samplers.size() == 16) samplers.clear();
+                    auto input = terrain(region);
+                    // The samplers are local to this build of the hydrology.
+                    input.hydrology = std::shared_ptr<const GeneratedHydrology>(
+                        std::shared_ptr<void>{}, this);
+                    it = samplers.try_emplace(region, std::move(input)).first;
+                }
+                return it->second.sampler;
+            };
+            std::unordered_map<uint64_t, Column> columns;
+            const auto sample = [&](Vec2i tile) -> Column {
+                const auto key = bucketKey(tile.x, tile.y);
+                if (const auto it = columns.find(key); it != columns.end())
+                    return it->second;
+                const auto& terrain = terrainAt(tile);
+                const int floor = terrain.floorSurface(tile.x, tile.y);
+                const Column column{floor,
+                                    terrain.water(tile.x, tile.y, floor)};
+                if (contained) columns.emplace(key, column);
+                return column;
+            };
+            // Bound the grade on the rasterized width. A centerline with
+            // one-block drops can still have several blocks of difference
+            // between adjacent cells where spans overlap at a tight bend.
+            std::unordered_map<uint64_t, int> grade;
+            const auto scanChannel = [&](auto visit) {
+                std::map<int, std::vector<std::pair<int, int>>> rows;
+                for (const auto* span : byReach[reach.id]) {
+                    if (cancelled && cancelled()) return false;
+                    const auto a = span->from(), b = span->to();
+                    const float radius =
+                        std::max(span->radius0(), span->radius1());
+                    const int pad = int(std::ceil(radius));
+                    for (int z = std::min(a.y, b.y) - pad;
+                         z <= std::max(a.y, b.y) + pad; ++z)
+                        rows[z].emplace_back(std::min(a.x, b.x) - pad,
+                                             std::max(a.x, b.x) + pad);
+                }
+                std::unordered_set<uint64_t> checked;
+                for (auto& [z, intervals] : rows) {
+                    if (cancelled && cancelled()) return false;
+                    std::sort(intervals.begin(), intervals.end());
+                    int visited = std::numeric_limits<int>::min();
+                    for (const auto [left, right] : intervals) {
+                        for (int x = std::max(left, visited + 1); x <= right;
+                             ++x) {
+                            const auto tile = canonical({x, z});
+                            const auto key = bucketKey(tile.x, tile.y);
+                            if (checked.insert(key).second && !visit(tile, key))
+                                return true;
+                        }
+                        visited = std::max(visited, right);
+                    }
+                }
+                return true;
+            };
+            if (fitting) {
+                if (!scanChannel([&](Vec2i tile, uint64_t key) {
+                        const auto column = sample(tile);
+                        if (column.water.reach == reach.id)
+                            grade.emplace(key, column.water.surfaceY);
+                        return true;
+                    }))
+                    return false;
+                using Entry = std::pair<int, uint64_t>;
+                std::priority_queue<Entry, std::vector<Entry>, std::greater<>>
+                    pending;
+                std::unordered_map<uint64_t, int> bankSills;
+                const auto neighborKey = [&](uint64_t key, Vec2i side) {
+                    const auto tile =
+                        canonical({int(uint32_t(key)) + side.x,
+                                   int(uint32_t(key >> 32)) + side.y});
+                    return bucketKey(tile.x, tile.y);
+                };
+                for (auto& [key, level] : grade) {
+                    for (const auto side : sides) {
+                        const auto next = neighborKey(key, side);
+                        if (grade.contains(next)) continue;
+                        const auto bank = sample(
+                            {int(uint32_t(next)), int(uint32_t(next >> 32))});
+                        const int sill =
+                            std::max(bank.ground + 1, bank.water.surfaceY);
+                        level = std::max(2, std::min(level, sill));
+                        if (!bank.water.wet()) {
+                            const auto [entry, inserted] =
+                                bankSills.try_emplace(key, sill);
+                            if (!inserted)
+                                entry->second = std::min(entry->second, sill);
+                        }
+                    }
+                    pending.emplace(level, key);
+                }
+                size_t visited = 0;
+                while (!pending.empty()) {
+                    if (++visited % 4096 == 0 && cancelled && cancelled())
+                        return false;
+                    const auto [level, key] = pending.top();
+                    pending.pop();
+                    if (level != grade.at(key)) continue;
+                    for (const auto side : sides) {
+                        const auto next = neighborKey(key, side);
+                        const auto target = grade.find(next);
+                        // Banks also contain the falling entry above this
+                        // column's resting surface.
+                        const auto bank = bankSills.find(key);
+                        const int allowed =
+                            bank == bankSills.end()
+                                ? level + 1
+                                : std::max(2,
+                                           std::min(level + 1, bank->second));
+                        if (target == grade.end() || target->second <= allowed)
+                            continue;
+                        target->second = allowed;
+                        pending.emplace(allowed, next);
+                    }
+                }
+                for (const auto [key, level] : grade) {
+                    const auto original =
+                        riverAt(int(uint32_t(key)), int(uint32_t(key >> 32)));
+                    if (original && level < original->water.surfaceY)
+                        riverGrade.emplace(key, uint16_t(level));
+                }
+                samplers.clear();
+                return true;
             }
             std::unordered_set<uint64_t> corridor;
             for (const auto* span : byReach[reach.id]) {
@@ -2123,21 +2306,6 @@ bool GeneratedHydrology::certifyReaches(
                         }
                 }
             }
-            const auto sample = [&](Vec2i tile) -> Column {
-                const int region = regionAt(tile.x, tile.y);
-                auto it = samplers.find(region);
-                if (it == samplers.end()) {
-                    if (samplers.size() == 16) samplers.clear();
-                    auto input = terrain(region);
-                    // The samplers are local to this build of the hydrology.
-                    input.hydrology = std::shared_ptr<const GeneratedHydrology>(
-                        std::shared_ptr<void>{}, this);
-                    it = samplers.try_emplace(region, std::move(input)).first;
-                }
-                const auto& terrain = it->second.sampler;
-                const int floor = terrain.floorSurface(tile.x, tile.y);
-                return {floor, terrain.water(tile.x, tile.y, floor)};
-            };
             const auto source = canonical(
                 reach.lakeSource ? reach.lakeSource->tile : reach.spring.tile);
             const auto belongs = [&](const Column& column) {
@@ -2148,6 +2316,8 @@ bool GeneratedHydrology::certifyReaches(
             };
             std::vector<std::pair<Vec2i, Column>> queue;
             const auto first = sample(source);
+            if (contained && !reach.lakeSource && first.water.reach == reach.id)
+                reach.spring.rockY = first.water.topTile() - 1;
             const bool grounded =
                 generatorVersion < WorldMeta::GroundedSpringVersion ||
                 reach.lakeSource ||
@@ -2189,12 +2359,59 @@ bool GeneratedHydrology::certifyReaches(
                     }
                 }
             }
+            if (connected && contained) {
+                if (!scanChannel([&](Vec2i tile, uint64_t) {
+                        const auto from = sample(tile);
+                        if (from.water.reach != reach.id) return true;
+                        for (const auto [dx, dz] : sides) {
+                            const auto next =
+                                canonical({tile.x + dx, tile.y + dz});
+                            const auto to = sample(next);
+                            const int top = from.water.topTile();
+                            if (to.ground > top ||
+                                (to.ground == top &&
+                                 !terrainAt(next)
+                                      .surfaceShape(next.x, next.y)
+                                      .code()) ||
+                                to.water.fills(top, to.ground))
+                                continue;
+                            if (to.water.fills(top - 1, to.ground)) {
+                                // Within a reach the joined ramp covers
+                                // this face, including across a bend.
+                                if ((to.water.reach == reach.id &&
+                                     from.water.height() - to.water.height() <=
+                                         1.01f) ||
+                                    from.water.fallsToward(to.water, dx, dz))
+                                    continue;
+                            }
+                            connected = false;
+                            ++uncontained;
+                            return false;
+                        }
+                        return true;
+                    }))
+                    return false;
+            }
             if (connected)
                 certified.insert(reach.id);
             else
                 ++dryRoutes;
+            return true;
+        };
+        if (contained)
+            for (auto& reach : reaches)
+                if (!inspect(reach, true)) return false;
+        for (auto& reach : reaches)
+            if (!inspect(reach, false)) return false;
+        if (certified.size() == reaches.size()) {
+            if (contained)
+                for (const auto& reach : reaches)
+                    if (!reach.lakeSource)
+                        springRock.insert_or_assign(
+                            bucketKey(reach.spring.tile.x, reach.spring.tile.y),
+                            reach.spring.rockY);
+            break;
         }
-        if (certified.size() == reaches.size()) break;
         const auto rejected = [&](const auto& element) {
             return !certified.contains(element.reach);
         };
@@ -2215,6 +2432,8 @@ bool GeneratedHydrology::certifyReaches(
         indexDeltas();
     }
     anym::measure::count("hydrology rejected dry river routes", dryRoutes);
+    anym::measure::count("hydrology rejected uncontained river routes",
+                         uncontained);
     anym::measure::count("hydrology rejected missing confluences",
                          missingReceivers);
     return true;
@@ -2426,6 +2645,16 @@ Bytes GeneratedHydrology::encodeRiverProfiles(int generatorVersion) const {
             }
         }
     }
+    if (generatorVersion >= WorldMeta::ContainedRiverVersion) {
+        std::vector<std::pair<uint64_t, uint16_t>> grade(riverGrade.begin(),
+                                                         riverGrade.end());
+        std::sort(grade.begin(), grade.end());
+        out.writeVarint(grade.size());
+        for (const auto [column, level] : grade) {
+            out.write(column);
+            out.write(level);
+        }
+    }
     return out.take();
 }
 
@@ -2618,12 +2847,26 @@ bool GeneratedHydrology::restoreRiverProfiles(ByteView bytes,
                 }
             }
         }
+        decltype(riverGrade) loadedGrade;
+        if (generatorVersion >= WorldMeta::ContainedRiverVersion) {
+            const auto size = count(10);
+            loadedGrade.reserve(size);
+            for (size_t i = 0; i < size; ++i) {
+                const auto column = in.read<uint64_t>();
+                const auto level = in.read<uint16_t>();
+                check(inWorld({int(uint32_t(column)),
+                               int(uint32_t(column >> 32))}) &&
+                      validLevel(level) &&
+                      loadedGrade.emplace(column, level).second);
+            }
+        }
         check(in.atEnd());
         reaches = std::move(loadedReaches);
         lakeInflows = std::move(loadedInflows);
         lakeInflowTiles = std::move(loadedTiles);
         deltas = std::move(loadedDeltas);
         spans = std::move(loadedSpans);
+        riverGrade = std::move(loadedGrade);
         spansCanonical_ = isSphere();
         for (uint32_t i = 0; i < spans.size(); ++i) indexSpan(i);
         for (const auto& reach : reaches)

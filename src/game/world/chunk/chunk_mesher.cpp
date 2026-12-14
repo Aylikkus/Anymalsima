@@ -898,6 +898,17 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                 };
                 std::array<float, 4> cornerHeight;
                 cornerHeight.fill(height);
+                const bool riverTop = river && water.gradedRiver &&
+                                      water.topTile() == wy && fluid &&
+                                      !tile.block_id && !iceCovered;
+                if (riverTop) {
+                    const auto riverCorners =
+                        water.riverCorners(wx, wz, [&](int px, int pz) {
+                            return waterColumn(px, pz).second;
+                        });
+                    for (int i = 0; i < 4; ++i)
+                        cornerHeight[i] = riverCorners[i] - wy;
+                }
                 if (localTop) {
                     for (int corner = 0; corner < 4; ++corner) {
                         const int dx = (corner & 1) ? 1 : -1;
@@ -927,7 +938,23 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                     const Vec2 flow = tile.waterOrigin == WaterOrigin::Local
                                           ? Vec2{}
                                           : water.flow;
-                    if (!tile.block_id) {
+                    if (riverTop) {
+                        const auto point = [&](int i) {
+                            return Vec3{float(x + (i & 1)), y + cornerHeight[i],
+                                        float(z + (i >> 1))};
+                        };
+                        for (const auto triangle :
+                             {std::array{0, 2, 3}, std::array{0, 3, 1}}) {
+                            const std::array points{point(triangle[0]),
+                                                    point(triangle[1]),
+                                                    point(triangle[2])};
+                            const auto n = cross(points[1] - points[0],
+                                                 points[2] - points[0]);
+                            emitWaterPolygon(points,
+                                             n * (1 / std::sqrt(dot(n, n))),
+                                             flow, true);
+                        }
+                    } else if (!tile.block_id) {
                         emitWater(x, top, z, 0, 0, 1, 1, 0, 0, Face::PosY, flow,
                                   river);
                     } else {
@@ -987,6 +1014,18 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                     const auto [dx, dz] = sides[i];
                     const auto [bank, lower] = adjacent[i];
                     const Tile* other = at(dx, y, dz);
+                    if (river && water.gradedRiver && lower.gradedRiver &&
+                        lower.reach == water.reach &&
+                        std::abs(lower.height() - water.height()) <= 1.01f) {
+                        if (other && other->liquid == LiquidType::Water)
+                            continue;
+                        if (lower.topTile() == wy - 1 &&
+                            (!other || other->isAir())) {
+                            const auto* below = at(dx, y - 1, dz);
+                            if (!below || below->liquid == LiquidType::Water)
+                                continue;
+                        }
+                    }
                     if (other && other->waterOrigin == WaterOrigin::Local &&
                         joinsLocal(lower))
                         continue;
@@ -1043,10 +1082,10 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                                   z + (dz > 0 || dx < 0) + dz * offset, 0,
                                   length, 0, -dz, 0, dx, faces[i], flow,
                                   river && !iceCovered);
-                        if (localTop) {
+                        if (localTop || riverTop) {
                             auto side = std::span(mesh.water.vertices).last(4);
-                            side[1].y = topAt(side[1]);
-                            side[2].y = topAt(side[2]);
+                            side[1].y = std::max(side[0].y, topAt(side[1]));
+                            side[2].y = std::max(side[3].y, topAt(side[2]));
                         }
                         continue;
                     }
@@ -1066,9 +1105,17 @@ ChunkMesh ChunkMesher::build(const Chunk& chunk, const ChunkCoord& coord,
                     };
                     const float low = y + sheetBottom;
                     const float high = y + height;
+                    const auto rim = [&](int corner) {
+                        if (!riverTop) return high;
+                        const auto p = cellCorner(corner, high);
+                        const int index = int(p.x > x) + 2 * int(p.z > z);
+                        return std::max(low, y + cornerHeight[index]);
+                    };
                     std::vector<std::vector<Vec3>> fragments{
-                        {cellCorner(cornerA, low), cellCorner(cornerA, high),
-                         cellCorner(cornerB, high), cellCorner(cornerB, low)}};
+                        {cellCorner(cornerA, low),
+                         cellCorner(cornerA, rim(cornerA)),
+                         cellCorner(cornerB, rim(cornerB)),
+                         cellCorner(cornerB, low)}};
                     const auto clipAgainst =
                         [&](const tile_geometry::CellGeometry& geometry,
                             Face side, int ox, int oy, int oz) {

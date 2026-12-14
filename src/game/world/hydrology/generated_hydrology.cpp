@@ -1609,6 +1609,7 @@ GeneratedHydrology::MemoryUsage GeneratedHydrology::memoryUsage() const {
     };
     usage.indexes =
         mapBytes(springRock.size(), sizeof(int)) +
+        mapBytes(riverGrade.size(), sizeof(uint16_t)) +
         mapBytes(riverCeilings.size(), sizeof(int)) +
         mapBytes(deltaIndex.size(), sizeof(std::vector<uint32_t>)) +
         mapBytes(riverIndex.size(), sizeof(std::vector<uint32_t>)) +

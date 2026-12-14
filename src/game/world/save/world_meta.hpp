@@ -206,8 +206,9 @@ struct WorldMeta : ISerializable {
     static constexpr int CertifiedDeltaVersion = 72;
     static constexpr int DeltaShoalVersion = 74;
     static constexpr int GroundedSpringVersion = 76;
-    static constexpr int TorusGeneratorVersion = GroundedSpringVersion;
-    static constexpr int GeneratorVersion = 77;
+    static constexpr int ContainedRiverVersion = 78;
+    static constexpr int TorusGeneratorVersion = ContainedRiverVersion;
+    static constexpr int GeneratorVersion = 79;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

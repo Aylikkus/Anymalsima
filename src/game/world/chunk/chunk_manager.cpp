@@ -4917,6 +4917,21 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
         if (!changed) continue;
         columns.insert(key);
         remesh.insert(coord);
+        if (terrainWorld.generatorVersion >= WorldMeta::ContainedRiverVersion &&
+            std::ranges::any_of(it->second.data->columns, [](const auto& c) {
+                return c.water.gradedRiver;
+            })) {
+            // River ramp corners sample the diagonal column across a chunk
+            // corner, including when the chart folds at a Sphere seam.
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx)
+                    if (dx || dz)
+                        remesh.insert(topology()
+                                          .canonicalChunk(int64_t(coord.x) + dx,
+                                                          coord.y,
+                                                          int64_t(coord.z) + dz)
+                                          .canonical);
+        }
         for (const auto& offset :
              std::array<std::array<int, 3>, 6>{{{-1, 0, 0},
                                                 {1, 0, 0},
