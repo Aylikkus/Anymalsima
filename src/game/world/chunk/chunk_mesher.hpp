@@ -1,6 +1,7 @@
 #pragma once
 #include <array>
 #include <functional>
+#include <unordered_map>
 #include <vector>
 
 #include "core/assets_api.hpp"
@@ -125,6 +126,12 @@ class ChunkMesher {
     using WaterHaloFn = std::function<const Tile*(int tx, int ty, int tz)>;
 
     using WaterColumnFn = std::function<std::pair<int, WaterSurface>(int, int)>;
+    using WaterDropFn = std::function<float(int x, int y, int z)>;
+    struct LiquidMotion {
+        LiquidType kind = LiquidType::None;
+        Vec2 incoming{}, outgoing{};
+    };
+    using LiquidMotions = std::unordered_map<uint16_t, LiquidMotion>;
 
     // Greedy solid quads grow by this much on all four sides. The
     // overlap closes sub-pixel cracks where greedy quads meet in T-junctions
@@ -147,7 +154,9 @@ class ChunkMesher {
                     const CoverClimate& climate = {},
                     const WaterHaloFn& generatedWaterHalo = {},
                     const WaterColumnFn& waterColumn = {},
-                    const ChunkEnvironment* environment = nullptr) const;
+                    const ChunkEnvironment* environment = nullptr,
+                    const LiquidMotions* motions = nullptr,
+                    const WaterDropFn& waterDrop = {}) const;
 
     ChunkGeometry buildLoose(std::span<const falling::Cell> cells) const;
 

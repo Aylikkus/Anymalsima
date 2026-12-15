@@ -177,6 +177,8 @@ class ChunkManager {
     void advanceWater(uint64_t targetStep,
                       std::chrono::steady_clock::duration workBudget =
                           std::chrono::milliseconds(3));
+    // Immutable render heights for falls in and around a slab.
+    ChunkMesher::WaterDropFn captureWaterDrops(ChunkCoord coord) const;
     // The aquifer saturation of the rock stratum at this tile, or 0 when the
     // tile is air, water, soil, or above the surface. Springs register an
     // outlet where an edit exposes such rock to open air.
@@ -712,6 +714,17 @@ class ChunkManager {
     std::deque<ChunkCoord> lavaProjection;
     std::unordered_set<ChunkCoord> queuedLavaProjection;
     uint64_t lavaStep = 0;
+    struct RecentLiquidMotion {
+        ChunkMesher::LiquidMotion motion;
+        std::chrono::steady_clock::time_point updated;
+        uint64_t step = 0;
+    };
+    std::unordered_map<ChunkCoord,
+                       std::unordered_map<uint16_t, RecentLiquidMotion>>
+        liquidMotion;
+    void recordLiquidMotion(
+        std::span<const ReservoirChange::Transfer> transfers, LiquidType kind);
+    void expireLiquidMotion();
 
     Reservoirs::CellAccess waterAccess(TilePos pos);
     // The standing body or reach owning a loaded reservoir water cell.
@@ -719,6 +732,17 @@ class ChunkManager {
     // Open fraction (0..255) of the face joining two cells, using the same
     // partial-solid geometry as local flow, meshing and collision.
     uint8_t waterOpeningAt(TilePos from, TilePos to, float sourceFill = 1.f);
+    // Rendered continuity from an active spill to its receiving pool.
+    struct WaterDrop {
+        int bottom, top;
+        float entryHeight;
+        TilePos donor;
+        uint64_t suppliedAt;
+    };
+    std::unordered_map<uint64_t, std::vector<WaterDrop>> waterDrops;
+    void setWaterDrop(TilePos mouth, std::optional<WaterDrop> drop = {});
+    void recordWaterDrop(TilePos donor, TilePos mouth, float donorFill = 0);
+    void expireWaterDrops(uint64_t step);
     // Certifies dug channels whose local water links a standing body to a
     // lower receiver. New mouths start a resumable survey; stepBasinSurveys
     // advances them within the update's numeric budget.

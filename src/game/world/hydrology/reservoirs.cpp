@@ -607,6 +607,8 @@ void Reservoirs::publish(std::shared_ptr<ReservoirSnapshot> next,
         if (emitted.local) batch.locals.push_back(*emitted.local);
         batch.locals.insert(batch.locals.end(), emitted.locals.begin(),
                             emitted.locals.end());
+        batch.transfers.insert(batch.transfers.end(), emitted.transfers.begin(),
+                               emitted.transfers.end());
         batch.phaseOwners.insert(batch.phaseOwners.end(),
                                  emitted.phaseOwners.begin(),
                                  emitted.phaseOwners.end());
@@ -961,7 +963,8 @@ WaterVolume fillCut(const ReservoirSnapshot& current,
 WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                                  const CellQuery& access, int periodX,
                                  uint8_t opening, size_t cellLimit,
-                                 size_t* cellsVisited, bool gameTime) {
+                                 size_t* cellsVisited, bool gameTime,
+                                 std::optional<uint8_t> fallingFill) {
     const auto* shape = curve(body);
     if (!shape || !elapsed || !opening || access(mouth) != CellAccess::Open)
         return 0;
@@ -977,9 +980,12 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
     if (!headMilli) return 0;
     auto& remainder = cutRemainders[mouth];
     const int64_t rate = int64_t(opening) * headMilli;
-    auto available = scaledUnits(
-        gameTime ? rate * CutUnitsPerSecond / WaterUnitsPerBlock : rate,
-        elapsed, remainder);
+    auto available = fallingFill
+                         ? WaterVolume(*fallingFill)
+                         : scaledUnits(gameTime ? rate * CutUnitsPerSecond /
+                                                      WaterUnitsPerBlock
+                                                : rate,
+                                       elapsed, remainder);
     const auto limit = before - shape->volumeAt(mouth.y);
     if (limit <= 0) return 0;
     if (available >= limit) {
@@ -3045,7 +3051,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 next->cells.set(source, 0);
             else
                 next->cells.set(source, uint8_t(from - amount));
-            allowance -= amount;
+            allowance = std::max(0, allowance - amount);
             change.locals.push_back(source);
         };
         const auto absorb = [&](TilePos dest, int amount) {
@@ -3054,6 +3060,8 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             if (!target) return false;
             remove(amount);
             receive(*target, amount, next, change);
+            if (gameTime && dest != source)
+                change.transfers.push_back({source, dest, uint8_t(amount)});
             return true;
         };
         if (absorb(source, std::min<int>(fillAt(source), allowance))) continue;
@@ -3098,7 +3106,7 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 }
                 offered = low;
             }
-            if (gameTime) {
+            if (gameTime && !downward) {
                 const auto area = profiles.area(source, dest, dx, dz, turn);
                 const int faceLimit =
                     std::max(1, int(LocalUnitsPerSecond * area));
@@ -3128,6 +3136,8 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 remove(amount);
                 next->cells.set(dest, uint8_t(to + amount));
                 change.locals.push_back(dest);
+                if (gameTime)
+                    change.transfers.push_back({source, dest, uint8_t(amount)});
                 remaining -= amount;
             }
         };
@@ -3793,7 +3803,12 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                 const auto it = byReach.find(id);
                 if (it == byReach.end()) return false;
                 bool blocked = false;
-                for (const auto* intake : it->second) {
+                const auto& candidates = it->second;
+                const size_t first =
+                    gameTime ? budgetStep % candidates.size() : 0;
+                for (size_t i = 0; i < candidates.size(); ++i) {
+                    const auto* intake =
+                        candidates[(first + i) % candidates.size()];
                     if (intake->belowDam != downstream || !intake->opening)
                         continue;
                     blocked |= intake->blocked;
@@ -3808,9 +3823,12 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                                                int dz, SurfaceTurn turn) {
                         return profiles.opening(a, b, dx, dz, turn).has_value();
                     };
-                    const auto offered =
-                        std::min(amount, scale(intake->opening, elapsed));
-                    if (access && offered &&
+                    const bool falling =
+                        gameTime && intake->fallingFill.has_value();
+                    const auto offered = std::min(
+                        amount, falling ? WaterVolume(*intake->fallingFill)
+                                        : scale(intake->opening, elapsed));
+                    if (!gameTime && access && offered &&
                         (elapsed > 1 || fill >= head(intake->cell, 0))) {
                         const auto distanceLimit =
                             elapsed == 1 ? uint64_t(MaxVolume) : elapsed;
@@ -3827,6 +3845,9 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
                         next = std::make_shared<ReservoirSnapshot>(*current);
                     next->cells.set(intake->cell, uint8_t(fill + accepted));
                     change.locals.push_back(intake->cell);
+                    if (gameTime && intake->source)
+                        change.transfers.push_back(
+                            {*intake->source, intake->cell, uint8_t(accepted)});
                     amount -= accepted;
                 }
                 return blocked;

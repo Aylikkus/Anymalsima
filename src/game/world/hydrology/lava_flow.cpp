@@ -211,6 +211,8 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
                 lastDelivery = std::max(lastDelivery, elapsed);
             }
             if (before == received) continue;
+            if (access.transferred && source.y == target.y)
+                access.transferred(source, target, uint8_t(received - before));
             yieldNextSecond |= mouthCounts.at(owner) > 2;
         }
         access.craterChanged(owner);
@@ -316,8 +318,11 @@ void LavaFlow::stepDeposit(PosKey k, uint64_t step, int seconds,
     const auto movedAt = step + lastDelivery;
     if (before != deposit.volume) {
         for (const auto& out : connected)
-            if (out.received)
+            if (out.received) {
                 receive(out.pos, out.received, step + out.lastDelivery, access);
+                if (access.transferred && pos.y == out.pos.y)
+                    access.transferred(pos, out.pos, uint8_t(out.received));
+            }
         access.changed(pos, false);
         if (mouths.contains(k)) schedule(k, true, movedAt + 1);
         for (const auto offset : Neighbors)

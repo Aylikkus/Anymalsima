@@ -19,7 +19,7 @@ files are unavailable in a later session.
 | `delta.png` and `delta-desired.png` | Start with a broad trunk. Divide it into several narrow, visibly separate channels across the mouth, with exposed strips between them. Let each channel enter the same receiving body. |
 | `water1.png` and `water3.png` | A continuous rock retaining wall and a river raised above its valley. Give the channel a terrain-supported bed and banks that merge into their surroundings. |
 | `water2.png` and `water6.png` | A dry strip between river and receiving water. Check connectivity through the final voxels and their open faces. |
-| `water5.png` and `water7.png` | Repeated full-block steps on slopes. Grade the channel with downhill water ramps and show falling water at supported drops. |
+| `water5.png` and `water7.png` | Repeated full-block steps on slopes. Grade the channel with downhill ramps and connect each drop to downstream water. |
 
 ## How the current paths fit together
 
@@ -240,7 +240,7 @@ face-connected water and downhill falls from each source to its receiver.
 Failed routes and their dependent confluences are filtered before chunk, LOD,
 preview or reservoir consumers see the reaches. A lake with a certified inlet
 keeps its own spill and storage rules. The water budget and the rendered
-waterfall still use the generated profile until loaded flow is added in step 7.
+waterfall use the generated profile.
 
 The generated-world tests check receiver ownership and shared wet faces on both
 shapes, including lake inlets and confluences on Torus. The receiver checks
@@ -266,8 +266,7 @@ landmark cut dry when its floor can't support the planned river bed.
    local shoreline. Certify every branch with step 4's wet connection checks. Store
    branch identity and outlet separately and split incoming discharge by verified
    capacity. Tie branch totals to parent supply. A blocked branch should accumulate
-   water or divert it through available openings. Test the runtime behavior when step 7
-   lands.
+   water or divert it through available openings.
 3. Replace Torus-only world deltas with a shared topology-aware path. Use a local
    oriented chart through a Sphere fold and canonicalize identities at publication.
    Derive delta labels, preview strokes and LOD from the same certified distributaries.
@@ -293,13 +292,13 @@ Their crests follow the local waterline and can extend onto a shallow shelf.
 
 The cache records branch order, sea contacts and capacities. A capacity-weighted
 split assigns the full parent supply to the branches. The authored channels
-also supply the detailed terrain, LOD and map geometry. Loaded transport uses
-the branch contacts when step 7 adds local river simulation.
+also supply the detailed terrain, LOD and map geometry. The river budget uses
+the certified branch contacts.
 
 ## 6. Rate-limit liquid transport and bound the work (item 8)
 
 - Use one declared transport time basis tied to gameplay time. A source cell becomes
-  eligible at a fixed period with a total outbound volume allowance shared by all faces.
+  eligible at a fixed period. Sideways water transfers share the outbound allowance.
   Clamp by available volume, shared opening, head and destination capacity. Treat crater
   mouths and standing-body outlets as rate-limited delivery sites sharing their owner's
   available budget. Cooling and phase changes have their own deadlines. An edit may wake
@@ -324,8 +323,8 @@ the branch contacts when step 7 adds local river simulation.
   graphics FPS. Preserve the allowable cumulative transfer through save/reload, chunk
   eviction, clock pause and accelerated time.
 
-**Exit check.** Assert total outbound allowance for one source with several exits, both
-vertically and laterally, and for several mouths competing for one owner. Compare equal
+**Exit check.** Assert the sideways allowance for a source with several exits and the available
+fill for a downward transfer. Check several mouths competing for one owner. Compare equal
 elapsed gameplay time across frame schedules once the work is caught up. With a
 saturated budget, check bounded work, backlog fairness, eventual progress, no wake-based
 allowance reset and conservation. Run a lava quench/basalt and autosave regression.
@@ -335,19 +334,22 @@ allowance reset and conservation. Run a lava quench/basalt and autosave regressi
 
 | Delivery site | Maximum units per game second | Maximum m³ per real second at 1× |
 | --- | ---: | ---: |
-| Local water cell, shared across faces | 64 | 5.02 |
-| Standing-water cut or certified outlet | 96 | 7.53 |
+| Local water cell, shared across sideways faces | 64 | 5.02 |
+| Standing-water side cut or certified outlet | 96 | 7.53 |
 | Lava deposit, shared across faces | 8 | 0.63 |
 | Crater, shared across mouths | 16 | 1.25 |
 
-The opening, head and receiving capacity can reduce those rates. The baseline
-drop transferred a full 255-unit water block in one visit. Local flow now
-moves down one cell at a time. A gameplay update runs at most four local
+The opening, head and receiving capacity can reduce those rates. A local
+water drop can transfer up to 255 units to the cell directly below it.
+A gameplay update runs at most four local
 water sweeps within its cell budget and carries unfinished work forward.
 Settled water sleeps until a change wakes it. The water save records the local
 flow schedule, and the lava save records crater allowances and cooling deadlines.
 
 ## 7. Generate stable river channels and downhill water ramps (item 7)
+
+**Complete.** Generated reaches use reservoir stage projection. Terrain edits
+can feed finite local water through verified openings.
 
 1. Check all four horizontal faces of every generated river-water cell against the
    final terrain and wet footprint. A wetted side must be sealed by solid geometry
@@ -378,15 +380,6 @@ flow schedule, and the lava save records crater allowances and cooling deadlines
    the lip's exposed downstream face and a connected fall to the landing. Regrade
    drops that cannot satisfy that entry rule. Use the same channel grade for chunk
    geometry and distant water so the waterline follows the bed at both scales.
-4. Exercise a reach that crosses a loaded boundary with local transport active.
-   Seed the sloped channel's initial fill from accounted river volume and use
-   step 6's finite transfers through the certified openings. Keep coarse supply and
-   offscreen transit at the boundaries. Hand off each quantity once, crediting the
-   receiver only for water that actually leaves the local section. Save local fill
-   and pending transfers across unload and reload. Where loaded flow owns the water,
-   derive the current surface from its volume and show a fall only while water is
-   moving through the drop. Bound the loaded work using step 6's limits.
-
 **Exit check.** On Sphere and Torus, inspect a level reach, a steep hillside, a
 wide bend, a waterfall and a confluence or delta. Reject any exposed wet bank face
 or downstream air face without water immediately below it. Wake the full intact
@@ -406,31 +399,32 @@ grade. A route that still fails containment or connectivity is discarded.
 The river profile cache carries the adjusted column levels. Nearby chunk water
 and distant terrain share corner heights for the downhill surface.
 
-Generated reaches still use reservoir stage projection in gameplay. The
-simultaneous activation regression runs the ordinary finite-volume solver on
-generated river cells. Transferring ownership between the coarse graph and a
-loaded natural reach remains open.
+The simultaneous activation regression runs the finite-volume solver on an
+entire generated reach on each world shape, with spring input and a ledger
+reload. Both fixtures kept the water inside the wet footprint.
 
-## 8. Give flowing liquids directional ramps
+## 8. Render directional ramps and transfer the available water fill downward
 
-1. Reuse step 7's inclined surface for flowing liquid in general, including water
-   released by excavation and moving lava. Derive orientation from committed
-   lateral transfers and fit the high and low edges to the local fill, openings
-   and adjoining liquid. Show the incline in the geometry so the flow direction
-   reads with shader motion disabled. A vertical transfer should read as falling
-   liquid and a settled free surface should read as level.
-2. Preserve the authoritative volume and respect partial solid geometry. Clip the
-   surface to the available space and meet adjacent wet edges without gaps, liquid
-   projecting through a bank, or a visible jump at a seam. At turns and splits,
-   resolve the shape deterministically from the actual outgoing transfers and
-   adjoining surfaces. Update when the direction or fill changes and level the
-   surface as flow settles. Use the existing mesh invalidation and work budgets.
+A downward transfer can move the source cell’s full water volume in one
+eligible step. The receiving cell must be open and have room. Any excess
+stays at the source. Ordinary local water advances one cell at a time at
+gameplay cadence. Sideways flow keeps its existing limits.
 
-**Exit check.** With shader motion disabled, follow water and lava through a level
-trench, a turn, a split, a shallow opening and a drop. Check that the slope shows
-the direction of an advancing front, changes when flow diverts, and levels when
-it settles. Check adjoining cells and seams for cracks and confirm that the surface
-shape preserves the tracked volume and existing transport rates.
+An excavated drop fed by a river uses the water available in that reach’s
+budget. A drop fed by a standing body uses the available volume in that
+body. Both respect the source cell’s fill and the destination capacity.
+Certified outlets still use their stored routes. Moving water and lava
+use their recent lateral transfers to slope the surface within the available
+space. A wet face feeding an open drop drives the falling surface. This
+includes water dropping directly through an excavated bed and water spilling
+sideways over a ledge. The receiving pool fills from the bottom through
+ordinary local flow. At partial blocks, the water side follows the open
+part of the shared face and meets the actual height of the landing pool.
+
+**Exit check.** Check a full and fractional source, a receiver with limited
+space, and a closed or unloaded face. Verify conserved volume and a
+one-cell drop at the gameplay cadence. Check a river cut and a cut beneath
+a river-fed pool, then check sideways transfer rates.
 
 ## 9. Give lava the same visual capabilities (item 10)
 

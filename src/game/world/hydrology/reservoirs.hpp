@@ -249,10 +249,15 @@ enum class ReservoirExchange : uint8_t {
 };
 
 struct ReservoirChange {
+    struct Transfer {
+        TilePos from, to;
+        uint8_t units;
+    };
     std::vector<uint32_t> bodies;
     std::vector<uint32_t> reaches;
     std::optional<TilePos> local;
     std::vector<TilePos> locals;
+    std::vector<Transfer> transfers;
     // Adopted generated water should reconcile and project, but not enter
     // the active flow set until an edit or melt actually needs it.
     bool wakeLocals = true;
@@ -573,6 +578,8 @@ class Reservoirs {
         WaterSurface head{WORLD_HEIGHT_Y};
         bool belowDam = false;
         uint8_t opening = 255;
+        std::optional<TilePos> source;
+        std::optional<uint8_t> fallingFill;
     };
     void advanceTo(uint64_t step, std::span<const RiverIntake> intakes = {},
                    const CellQuery& access = {}, int periodX = 0,
@@ -637,7 +644,8 @@ class Reservoirs {
     WaterVolume drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
                          const CellQuery& access, int periodX,
                          uint8_t opening = 255, size_t cellLimit = 4096,
-                         size_t* cellsVisited = nullptr, bool gameTime = false);
+                         size_t* cellsVisited = nullptr, bool gameTime = false,
+                         std::optional<uint8_t> fallingFill = {});
 
     struct ReachDelivery {
         unsigned percent = 100;

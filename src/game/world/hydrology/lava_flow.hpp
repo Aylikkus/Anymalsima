@@ -56,6 +56,7 @@ class LavaFlow {
         std::function<bool(TilePos, uint8_t)> solidify;
         std::function<void(TilePos, bool)> changed;
         std::function<void(uint64_t)> craterChanged;
+        std::function<void(TilePos, TilePos, uint8_t)> transferred;
     };
 
     const Crater* crater(uint64_t id) const;

@@ -283,6 +283,7 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
     std::vector<BlockChange> solidified;
     std::unordered_set<ChunkCoord> rockSlabs;
     std::set<TilePos, TilePosLess> inundated;
+    std::vector<ReservoirChange::Transfer> transfers;
     // Lava only needs each solid cell's face openings and flat floor. Cache
     // the geometry once per update: the ledger asks for the same crust cell
     // from both `capacity` and `opening`, and Profile::make sampled 65
@@ -408,12 +409,17 @@ void ChunkManager::advanceLava(uint64_t targetStep, WorldEditor& editor) {
                 queueLavaProjection(slabOf(p));
                 if (firstWet) inundated.insert(p);
             },
-        .craterChanged = [this](uint64_t owner) { dirtyCrater(owner); }};
+        .craterChanged = [this](uint64_t owner) { dirtyCrater(owner); },
+        .transferred =
+            [&](TilePos from, TilePos to, uint8_t units) {
+                transfers.push_back({from, to, units});
+            }};
     size_t processed = 0;
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Lava ledger");
         processed = lava.advance(targetStep, WorkPerUpdate, access);
     }
+    recordLiquidMotion(transfers, LiquidType::Lava);
     ANYM_PROFILE_PLOT("Chunks/Lava events", int64_t(processed));
     {
         ANYM_PROFILE_ZONE_NAMED("Chunks/Lava edits");

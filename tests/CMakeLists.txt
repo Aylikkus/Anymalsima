@@ -447,7 +447,11 @@ set(world_cases
     mesh_skips_hidden_chunks
     mesh_local_positions_overlap
     mesh_river_step_edges
+    mesh_water_side_joins_partial_blocks_across_chunk_edge
+    mesh_waterfall_covers_partial_cliff_face
+    mesh_excavated_river_drop_joins_across_slabs
     mesh_graded_river_joins_across_chunk_edge
+    mesh_liquid_ramps_follow_transfers_and_preserve_volume
     mesh_water_top_clips_to_rotated_ramp
     light_volume_encoding shaped_light_shared_face_and_volume
     light_volume_neighbor_borders
@@ -1274,6 +1278,9 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_natural_marsh_bank_does_not_drain
              hydrology_partial_lake_edge_generates_liquid
              hydrology_local_flow_falls_across_slab_and_wrap
+             hydrology_local_water_animates_over_excavated_ledge
+             hydrology_river_edits_feed_the_cut_before_falling
+             hydrology_river_pool_drains_through_removed_floor
              hydrology_local_flow_prefers_nearest_drop
              hydrology_local_flow_settles_saved_suspended_water
              hydrology_cavern_fills_up_from_submerged_tunnel

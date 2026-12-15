@@ -3155,6 +3155,7 @@ TEST(hydrology_editor_connects_generated_water) {
         f.load(cut);
         f.load(source);
         CHECK(f.tile(source).liquid == LiquidType::Water);
+        const int donorFill = f.tile(source).liquidLevel;
         CHECK(f.editor.removeBlock(cut) == EditStatus::Applied);
         uint64_t tick = 0;
         f.chunks.advanceWater(++tick);
@@ -3162,18 +3163,16 @@ TEST(hydrology_editor_connects_generated_water) {
         CHECK(f.tile(cut).liquidLevel > 0);
         const auto after = world.reservoirs->snapshot();
         if (kind == 0) {
-            EQUAL(int(after->cells.at(cut)), Reservoirs::CutUnitsPerSecond,
-                  "standing water feeds the opening at the cut rate");
+            EQUAL(int(after->cells.at(cut)), donorFill,
+                  "a vertical sea cut takes the donor's current fill");
             EQUAL(world.reservoirs->volume(baseline.body), before,
                   "the fixed sea does not drop");
             EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input),
-                  Reservoirs::CutUnitsPerSecond,
-                  "the sea is an explicit boundary input");
+                  donorFill, "the sea is an explicit boundary input");
         } else if (kind == 1) {
-            EQUAL(int(after->cells.at(cut)), Reservoirs::CutUnitsPerSecond,
-                  "standing water feeds the opening at the cut rate");
-            EQUAL(world.reservoirs->volume(baseline.body),
-                  before - Reservoirs::CutUnitsPerSecond,
+            EQUAL(int(after->cells.at(cut)), donorFill,
+                  "a vertical lake cut takes the donor's current fill");
+            EQUAL(world.reservoirs->volume(baseline.body), before - donorFill,
                   "the finite lake pays for the fill");
             EQUAL(world.reservoirs->exchanged(ReservoirExchange::Input), 0,
                   "excavation transfers existing water");
@@ -3182,6 +3181,218 @@ TEST(hydrology_editor_connects_generated_water) {
                   "river cuts spend reach delivery");
         }
     }
+}
+
+TEST(hydrology_river_edits_feed_the_cut_before_falling) {
+    auto world = riverLodScene(32);
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true);
+    const auto source = world.hydrology->riverReaches().front().spring.tile;
+    const auto& hydro = *world.hydrology;
+    const auto& reach = hydro.riverReaches().front();
+    Reservoirs delivery(world.hydrology);
+    constexpr uint8_t fill = 137;
+    const TilePos donor{source.x, reach.spring.rockY + 1, source.y};
+    const TilePos receiving{donor.x, donor.y - 1, donor.z};
+    const WaterSurface head{
+        .surfaceY = donor.y + 1, .reach = reach.id, .topFill = fill};
+    const std::array intake{Reservoirs::RiverIntake{.reach = reach.id,
+                                                    .cell = receiving,
+                                                    .head = head,
+                                                    .opening = 1,
+                                                    .source = donor,
+                                                    .fallingFill = fill}};
+    delivery.advanceTo(
+        32, intake, [](TilePos) { return Reservoirs::CellAccess::Open; },
+        hydro.periodX(), true);
+    EQUAL(delivery.snapshot()->cells.fill(receiving), fill,
+          "a river drop can use the donor's fill through a narrow open face");
+
+    for (const auto [dx, dy, dz] : std::array<TilePos, 6>{{{1, 0, 0},
+                                                           {-1, 0, 0},
+                                                           {0, 0, 1},
+                                                           {0, 0, -1},
+                                                           {0, -1, 0},
+                                                           {0, 1, 0}}}) {
+        std::optional<TilePos> donor;
+        for (int x = source.x - 45; x < source.x + 45 && !donor; ++x)
+            for (int z = source.y - 35; z < source.y + 35 && !donor; ++z) {
+                if (x == source.x && z == source.y) continue;
+                const auto [bed, wet] = hydro.sampleColumn(x, z);
+                if (!wet.reach || wet.topTile() <= bed) continue;
+                if (dy == 0 && wet.depth(bed) > 1) continue;
+                const auto [bank, bankWet] = hydro.sampleColumn(x + dx, z + dz);
+                if (dy == 0 && (bankWet.wet() || bank < wet.topTile()))
+                    continue;
+                donor =
+                    world.topology()
+                        .canonicalTile(x, z, dy < 0 ? bed + 1 : wet.topTile())
+                        .canonical;
+            }
+        CHECK(donor);
+        world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+        WaterEditFixture f(world);
+        const auto cut =
+            world.topology()
+                .canonicalTile(donor->x + dx, donor->z + dz, donor->y + dy)
+                .canonical;
+        const TilePos below{cut.x, cut.y - 1, cut.z};
+        f.load(*donor);
+        f.load(cut);
+        f.load(below);
+        CHECK(f.tile(*donor).liquid == LiquidType::Water);
+        if (dy > 0) {
+            if (f.tile(cut).isAir())
+                CHECK(f.editor.placeBlock(cut, 1) == EditStatus::Applied);
+            CHECK(f.editor.removeBlock(cut) == EditStatus::Applied);
+            for (uint64_t tick = 1; tick <= 8; ++tick)
+                f.chunks.advanceWater(tick);
+            CHECK(f.tile(cut).isAir());
+            CHECK(world.reservoirs->snapshot()->cells.empty());
+            continue;
+        }
+        CHECK(f.tile(cut).isSolid() && f.tile(below).isSolid());
+        CHECK(world.reservoirs->snapshot()->cells.empty());
+        const TilePos bottom{below.x, below.y - 1, below.z};
+        if (dy < 0) {
+            f.load(bottom);
+            CHECK(f.editor.removeBlock(bottom) == EditStatus::Applied);
+        }
+        std::vector<ReservoirChange::Transfer> moved;
+        const auto connection = world.reservoirs->changed.connect(
+            [&](const ReservoirChange& change) {
+                moved.insert(moved.end(), change.transfers.begin(),
+                             change.transfers.end());
+            });
+        CHECK(f.editor.removeBlock(below) == EditStatus::Applied);
+        CHECK(f.editor.removeBlock(cut) == EditStatus::Applied);
+        bool startedAtBottom = false;
+        bool sawDrop = false;
+        const ChunkCoord slab{unsigned(cut.x / Chunk::SIZE_X),
+                              unsigned(cut.y / Chunk::SIZE_Y),
+                              unsigned(cut.z / Chunk::SIZE_Z)};
+        for (uint64_t tick = 1; tick <= 8; ++tick) {
+            f.chunks.advanceWater(tick);
+            const auto drop = f.chunks.captureWaterDrops(slab);
+            sawDrop |= drop && drop(cut.x, cut.y, cut.z) > 0 &&
+                       drop(below.x, below.y, below.z) > 0;
+            if (dy < 0 && f.tile(bottom).liquid == LiquidType::Water &&
+                f.tile(below).isAir())
+                startedAtBottom = true;
+        }
+        world.reservoirs->changed.disconnect(connection);
+        const auto axis = std::to_string(dx) + "," + std::to_string(dy) + "," +
+                          std::to_string(dz);
+        EQUAL(sawDrop, true, "visible drop for river opening " + axis);
+        EQUAL(std::ranges::any_of(moved,
+                                  [&](const auto& move) {
+                                      return move.to == cut && move.units > 0;
+                                  }),
+              true, "water enters the cut on side " + axis);
+        EQUAL(std::ranges::any_of(moved,
+                                  [&](const auto& move) {
+                                      return move.from == cut &&
+                                             move.to == below && move.units > 0;
+                                  }),
+              true, "water falls from the cut on side " + axis);
+        if (dy < 0) {
+            CHECK(std::ranges::any_of(moved, [&](const auto& move) {
+                return move.from == below && move.to == bottom &&
+                       move.units > 0;
+            }));
+            CHECK(f.tile(bottom).waterOrigin == WaterOrigin::Local);
+            CHECK(f.tile(bottom).liquid == LiquidType::Water);
+            CHECK(startedAtBottom);
+        } else {
+            CHECK(f.tile(below).liquid == LiquidType::Water);
+        }
+        CHECK(f.editor.placeBlock(cut, 1) == EditStatus::Applied);
+        f.chunks.advanceWater(9);
+        CHECK(f.tile(cut).isSolid() && !f.tile(cut).isLiquid());
+    }
+}
+
+TEST(hydrology_local_water_animates_over_excavated_ledge) {
+    auto world = riverLodScene(32);
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    constexpr Vec2i site{2 * Side + Side / 2, Side / 2};
+    const auto [ground, standing] =
+        world.hydrology->sampleColumn(site.x, site.y);
+    CHECK(!standing.wet());
+    const TilePos lip{site.x, ground - 2, site.y};
+    const TilePos edge{lip.x + 1, lip.y, lip.z};
+    const TilePos shaft{edge.x, edge.y - 1, edge.z};
+    const TilePos landing{edge.x, edge.y - 2, edge.z};
+    const TilePos exposed{shaft.x, shaft.y, shaft.z + 1};
+    WaterEditFixture f(world);
+    for (const auto p : {lip, edge, shaft, landing, exposed}) {
+        f.load(p);
+        CHECK(f.editor.removeBlock(p) == EditStatus::Applied);
+    }
+    const TilePos floor{edge.x, landing.y - 1, edge.z};
+    f.load(floor);
+    CHECK(f.tile({lip.x, lip.y - 1, lip.z}).isSolid());
+    CHECK(f.tile(floor).isSolid());
+    EQUAL(world.reservoirs->creditLocal(lip, 255, ReservoirExchange::Input),
+          255, "fill the flooded ledge");
+    const ChunkCoord slab{unsigned(edge.x / Chunk::SIZE_X),
+                          unsigned(edge.y / Chunk::SIZE_Y),
+                          unsigned(edge.z / Chunk::SIZE_Z)};
+    f.chunks.advanceWater(1);
+    const auto drop = f.chunks.captureWaterDrops(slab);
+    CHECK(drop && drop(edge.x, edge.y, edge.z) > 0);
+    EQUAL(drop(shaft.x, shaft.y, shaft.z), 1.f, "fall through the air");
+    EQUAL(drop(landing.x, landing.y, landing.z), 1.f, "fall meets the bottom");
+    EQUAL(drop(floor.x, floor.y, floor.z), 0.f, "the floor stops the fall");
+    EQUAL(drop(lip.x, lip.y, lip.z), 0.f, "the ledge supports the source");
+    const ChunkCoord shaftSlab{slab.x, unsigned(shaft.y / Chunk::SIZE_Y),
+                               slab.z};
+    const auto mesh = ChunkMesher(f.assets).build(
+        *f.chunks.getChunk(shaftSlab), shaftSlab,
+        [&](int x, int y, int z) { return f.chunks.tileAt(x, y, z); }, {}, {},
+        {}, nullptr, nullptr, f.chunks.captureWaterDrops(shaftSlab));
+    CHECK(std::ranges::any_of(mesh.water.vertices, [&](const BlockVertex& v) {
+        return v.layer == -4.f && v.nz > .9f &&
+               v.z == exposed.z % Chunk::SIZE_Z &&
+               v.y == shaft.y % Chunk::SIZE_Y;
+    }));
+    CHECK(world.reservoirs->snapshot()->cells.fill(landing) == 0);
+    for (uint64_t tick = 2; tick <= 6; ++tick) f.chunks.advanceWater(tick);
+    CHECK(world.reservoirs->snapshot()->cells.fill(landing) > 0);
+    world.reservoirs->clearLocal(edge);
+    CHECK(f.editor.placeBlock(edge, 1) == EditStatus::Applied);
+    f.chunks.advanceWater(7);
+    const auto plugged = f.chunks.captureWaterDrops(slab);
+    CHECK(!plugged || plugged(edge.x, edge.y, edge.z) == 0.f);
+}
+
+TEST(hydrology_river_pool_drains_through_removed_floor) {
+    auto world = riverLodScene(32);
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    const auto reach = world.hydrology->riverReaches().front().id;
+    constexpr Vec2i site{2 * Side + Side / 2, Side / 2};
+    const auto [ground, natural] =
+        world.hydrology->sampleColumn(site.x, site.y);
+    CHECK(!natural.wet());
+    const TilePos floor{site.x, ground, site.y};
+    const TilePos poolCell{site.x, ground + 1, site.y};
+    auto& water = *world.reservoirs;
+    CHECK(water.openBreach(reach, poolCell,
+                           {ground + 2, {{site, ground + 1, ground + 1}}}));
+    const auto body = water.snapshot()->pools.begin()->first;
+    water.transfer(body, 200, ReservoirExchange::Input);
+    WaterEditFixture f(world);
+    f.load(floor);
+    f.load(poolCell);
+    CHECK(f.tile(floor).isSolid());
+    CHECK(f.tile(poolCell).liquid == LiquidType::Water);
+    CHECK(water.snapshot()->cells.empty());
+    CHECK(f.editor.removeBlock(floor) == EditStatus::Applied);
+    f.chunks.advanceWater(1);
+    CHECK(f.tile(floor).waterOrigin == WaterOrigin::Local);
+    CHECK(f.tile(floor).liquid == LiquidType::Water);
+    CHECK(water.volume(body) < 200);
 }
 
 TEST(hydrology_editor_water_crosses_ready_boundary) {

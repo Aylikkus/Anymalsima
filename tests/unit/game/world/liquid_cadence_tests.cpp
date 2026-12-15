@@ -28,8 +28,8 @@ TEST(liquid_water_cadence_survives_wake_and_reload) {
               "full source cell");
         water.advanceTo(1);
         water.flow(16, access, period, {}, true);
-        EQUAL(int(water.snapshot()->cells.fill(below)),
-              Reservoirs::LocalUnitsPerSecond, "one second of gravity");
+        EQUAL(int(water.snapshot()->cells.fill(below)), 255,
+              "one gravity step moves the full source fill");
         EQUAL(int(water.snapshot()->cells.fill(bottom)), 0,
               "the next cell cannot relay that water in the same second");
         EQUAL(int(water.snapshot()->cells.fill(neighbor)), 0,
@@ -40,13 +40,13 @@ TEST(liquid_water_cadence_survives_wake_and_reload) {
         loaded.restore(water.encode());
         loaded.wakeLocalBox(source, source, period);
         loaded.flow(16, access, period, {}, true);
-        EQUAL(int(loaded.snapshot()->cells.fill(source)),
-              255 - Reservoirs::LocalUnitsPerSecond,
+        EQUAL(int(loaded.snapshot()->cells.fill(source)), 0,
               "reload and edits do not grant a second allowance");
         EQUAL(int(loaded.snapshot()->cells.fill(bottom)), 0,
               "reloading does not relay a newly wet cell early");
 
         drop = false;
+        loaded.creditLocal(source, 255, ReservoirExchange::Input);
         loaded.advanceTo(2);
         loaded.flow(16, access, period, {}, true);
         const auto state = loaded.snapshot();
@@ -57,7 +57,7 @@ TEST(liquid_water_cadence_survives_wake_and_reload) {
               "lateral exits share the source allowance across the seam");
         EQUAL(left + right + int(state->cells.fill(source)) +
                   state->cells.fill(below),
-              255, "volume stays accounted for");
+              510, "volume stays accounted for");
     }
 }
 
@@ -78,6 +78,7 @@ TEST(liquid_water_cadence_limits_openings_across_frame_schedules) {
             Reservoirs water(nullptr);
             water.setTopology(topology);
             auto aperture = fluid::Profile::open();
+            aperture.capacity = 112 / 255.f;
             aperture.openingArea[size_t(uint8_t(Face::PosY))] = .25f;
             water.setProfileQuery([&](TilePos p) {
                 return p == below ? std::optional(aperture) : std::nullopt;
@@ -88,9 +89,9 @@ TEST(liquid_water_cadence_limits_openings_across_frame_schedules) {
                 while (water.flow(workPerFrame, access, period, {}, true)) {
                 }
                 if (step == 1)
-                    EQUAL(int(water.snapshot()->cells.fill(below)),
-                          Reservoirs::LocalUnitsPerSecond / 4,
-                          "a quarter face delivers a quarter of the allowance");
+                    EQUAL(int(water.snapshot()->cells.fill(below)), 112,
+                          "gravity fills the available receiving capacity "
+                          "through an open face");
             }
             return water.snapshot();
         };
@@ -98,6 +99,24 @@ TEST(liquid_water_cadence_limits_openings_across_frame_schedules) {
         for (const auto p : {source, below, east})
             EQUAL(sparse->cells.fill(p), batched->cells.fill(p),
                   "equal game time yields equal cell volume");
+
+        const TilePos west{source.x - 1, source.y, source.z};
+        Reservoirs lateral(nullptr);
+        lateral.setTopology(topology);
+        auto narrowSide = fluid::Profile::open();
+        narrowSide.openingArea[size_t(uint8_t(Face::PosX))] = .25f;
+        lateral.setProfileQuery([&](TilePos p) {
+            return p == west ? std::optional(narrowSide) : std::nullopt;
+        });
+        lateral.creditLocal(source, 255, ReservoirExchange::Input);
+        lateral.advanceTo(1);
+        lateral.flow(16, [&](TilePos p) {
+            return p == source || p == west ? Reservoirs::CellAccess::Open
+                                             : Reservoirs::CellAccess::Blocked;
+        }, period, {}, true);
+        EQUAL(int(lateral.snapshot()->cells.fill(west)),
+              Reservoirs::LocalUnitsPerSecond / 4,
+              "the narrow sideways face still limits the transfer");
     }
 }
 

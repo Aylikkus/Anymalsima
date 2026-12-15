@@ -1210,6 +1210,7 @@ void ChunkManager::unregister(const ChunkCoord& coord) {
             for (auto cell : chunk->rootTerrain->edited) {
                 const auto p = waterEditPosition(coord, cell);
                 waterEdits.erase(p);
+                setWaterDrop(p);
                 lastChannelSurvey.erase(p);
             }
         const auto rc = found->second.regionCoord;
@@ -1244,6 +1245,7 @@ void ChunkManager::unregister(const ChunkCoord& coord) {
     generationQueue.erase(coord);
     rebaseQueue.erase(coord);
     meshQueue.erase(coord);
+    liquidMotion.erase(coord);
     // Submitted jobs own all their inputs. Their identities prevent publication
     // into a replacement chunk, and unloading never waits for a worker.
     if (existed) removed.emit(coord);
@@ -1702,6 +1704,38 @@ bool ChunkManager::canMesh(ChunkCoord coord) const {
     return true;
 }
 
+ChunkMesher::WaterDropFn ChunkManager::captureWaterDrops(
+    ChunkCoord coord) const {
+    if (waterDrops.empty()) return {};
+    const auto chart = topology();
+    decltype(waterDrops) drops;
+    const int y0 = int(coord.y) * Chunk::SIZE_Y;
+    for (int z = -1; z <= Chunk::SIZE_Z; ++z)
+        for (int x = -1; x <= Chunk::SIZE_X; ++x) {
+            const auto p = chart
+                               .canonicalTile(int(coord.x) * Chunk::SIZE_X + x,
+                                              int(coord.z) * Chunk::SIZE_Z + z)
+                               .canonical;
+            const auto key = ReservoirSnapshot::columnKey(p.x, p.z);
+            if (const auto it = waterDrops.find(key); it != waterDrops.end())
+                for (const auto& drop : it->second)
+                    if (drop.top >= y0 - 1 && drop.bottom <= y0 + Chunk::SIZE_Y)
+                        drops[key].push_back(drop);
+        }
+    if (drops.empty()) return {};
+    return [chart, drops = std::move(drops)](int x, int y, int z) {
+        const auto p = chart.canonicalTile(x, z).canonical;
+        const auto it = drops.find(ReservoirSnapshot::columnKey(p.x, p.z));
+        if (it == drops.end()) return 0.f;
+        float height = 0;
+        for (const auto& drop : it->second)
+            if (y >= drop.bottom && y <= drop.top)
+                height =
+                    std::max(height, y == drop.top ? drop.entryHeight : 1.f);
+        return height;
+    };
+}
+
 void ChunkManager::submitMesh(ChunkCoord coord) {
     ANYM_PROFILE_ZONE_NAMED("Chunks/Capture mesh snapshot");
     auto& handle = chunks.at(coord);
@@ -1737,6 +1771,12 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
     auto terrain = column == columnInputs.end() ? nullptr : column->second.data;
     const auto water = reservoirs() ? reservoirs()->snapshot() : nullptr;
     if (water) terrain = projectedColumns(terrain, coord.x, coord.z, *water);
+    ChunkMesher::LiquidMotions motions;
+    if (const auto recent = liquidMotion.find(coord);
+        recent != liquidMotion.end())
+        for (const auto& [index, event] : recent->second)
+            motions.emplace(index, event.motion);
+    auto dropHeight = captureWaterDrops(coord);
     const auto structures =
         column == columnInputs.end() ? nullptr : column->second.structures;
     CoverClimate climate;
@@ -1754,7 +1794,8 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
         [coord, data, neighbors = std::move(neighbors), builder = *mesher,
          identity, revision, topology = this->topology(),
          depth = terrainWorld.height * 128, climate, terrain, structures, water,
-         hydrology = terrainWorld.hydrology]() {
+         hydrology = terrainWorld.hydrology, motions = std::move(motions),
+         dropHeight = std::move(dropHeight)]() {
             ANYM_PROFILE_ZONE_NAMED("Worker/Chunk mesh");
             ANYM_PROFILE_ZONE_TEXT_FMT("chunk %u,%u,%u", coord.x, coord.y,
                                        coord.z);
@@ -1843,7 +1884,8 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                     return {ground, water->project(hydrology.get(), x, z,
                                                    ground, baseline)};
                 },
-                data.environment.get());
+                data.environment.get(), motions.empty() ? nullptr : &motions,
+                dropHeight);
             return FinishedMesh{coord, std::move(mesh), identity, revision};
         },
         priority);
@@ -3071,6 +3113,11 @@ bool shapedWaterFloor(const ColumnGenerationInput& column) {
            column.groundShape.code() != 0;
 }
 
+bool shallowWater(const Tile* tile) {
+    return tile && tile->liquid == LiquidType::Water &&
+           WaterSurface::cellHeight(*tile) < 1.f;
+}
+
 int firstWaterTile(const ColumnGenerationInput& column, bool partialCells) {
     return column.waterBedY() +
            (partialCells && shapedWaterFloor(column) ? 0 : 1);
@@ -3376,9 +3423,10 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
     if (waterAccess(p) != Reservoirs::CellAccess::Open) return false;
     const auto* hydrology = terrainWorld.hydrology.get();
     if (!hydrology) return false;
-    for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x - 1, p.y, p.z},
-                   TilePos{p.x + 1, p.y, p.z}, TilePos{p.x, p.y, p.z - 1},
-                   TilePos{p.x, p.y, p.z + 1}}) {
+    const auto state = reservoirs()->snapshot();
+    for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z},
+                   TilePos{p.x - 1, p.y, p.z}, TilePos{p.x + 1, p.y, p.z},
+                   TilePos{p.x, p.y, p.z - 1}, TilePos{p.x, p.y, p.z + 1}}) {
         if (terrainWorld.isSphere()) {
             q = topology().canonicalTile(q.x, q.z, q.y).canonical;
         } else {
@@ -3386,11 +3434,19 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
             q.z = canonicalTileZ(q.z);
         }
         if (!hydrology->containsColumn(q.x, q.z)) continue;
+        if (q.y > p.y && !state->pools.empty()) {
+            const auto projected = waterSourceAt(q);
+            const auto pool = state->pools.find(projected.body);
+            if (pool != state->pools.end() && !pool->second.parent &&
+                projected.height() > p.y)
+                return true;
+        }
         // Plain wetland tile water is adopted by adoptWetlandWater instead of
         // entering the channel survey; it has no body or reach to drain.
         if (const auto* source = waterColumnAt(q)) {
             if (!source->bedFast() &&
                 (source->water.body || source->water.reach) &&
+                source->water.height() > p.y &&
                 (source->water.fills(q.y, source->waterBedY()) ||
                  (reservoirs()->partialCellWater() &&
                   q.y == source->waterBedY() && shapedWaterFloor(*source) &&
@@ -3399,7 +3455,7 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
         } else if (q.y < hydrology->waterCeilingAt(q.x, q.z) &&
                    ice_grave::weightAt(terrainWorld, q.x, q.z) < 1.f) {
             const auto [ground, water] = hydrology->sampleColumn(q.x, q.z);
-            if ((water.body || water.reach) &&
+            if ((water.body || water.reach) && water.height() > p.y &&
                 (water.fills(q.y, ground) ||
                  (reservoirs()->partialCellWater() && q.y == ground &&
                   water.height() > q.y)))
@@ -3502,8 +3558,10 @@ void ChunkManager::waterBlockEdited(TilePos p) {
         chunk->rootEdited(Chunk::cell(p.x % Chunk::SIZE_X, p.y % Chunk::SIZE_Y,
                                       p.z % Chunk::SIZE_Z)))
         waterEdits.insert(p);
-    else if (waterEdits.erase(p))
+    else if (waterEdits.erase(p)) {
+        setWaterDrop(p);
         reservoirs()->clearChannelMouth(p);
+    }
 }
 
 void ChunkManager::commitWaterEdits() {
@@ -3823,6 +3881,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                     if (auto dam = riverDamAt(p))
                         installDam(reach, p, std::move(dam->second));
                 waterEdits.erase(p);
+                setWaterDrop(p);
             } else if (baseline && !baseline->bedFast() &&
                        baseline->water.body &&
                        baseline->water.fills(p.y, baseline->waterBedY())) {
@@ -3855,6 +3914,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             water.clearChannelMouth(p);
             // Restoring the generated cross-section is not a new diversion.
             waterEdits.erase(p);
+            setWaterDrop(p);
             ReservoirChange change;
             change.local = p;
             reservoirChanged(change);
@@ -3862,6 +3922,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
         }
         if (water.hasBreach(p)) {
             waterEdits.erase(p);
+            setWaterDrop(p);
             continue;
         }
         if (!baseline) continue;
@@ -3935,8 +3996,12 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                 basinSurveys[p] = std::move(pending);
                 break;
             }
-            std::vector<TilePos> route;
-            Reservoirs::ValleyOutlet outlet;
+            // An open shaft under this bank cut needs a local falling inlet.
+            // Its lip is not a floor for a projected impoundment.
+            const TilePos below{p.x, p.y - 1, p.z};
+            if (waterAccess(below) == Reservoirs::CellAccess::Open &&
+                waterOpeningAt(p, below))
+                break;
             const auto survey = Reservoirs::surveyBreach(
                 {p.x, p.z}, head, wrap().tiles,
                 [&](Vec2i v) -> std::optional<int> {
@@ -3950,6 +4015,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
                 nullptr, nullptr, {}, topology());
             if (survey && water.openBreach(source.second.reach, p, *survey)) {
                 waterEdits.erase(p);
+                setWaterDrop(p);
                 break;
             }
         }
@@ -4506,6 +4572,8 @@ void ChunkManager::advanceWater(
     ANYM_PROFILE_ZONE_NAMED("Chunks/Advance water");
     auto* water = reservoirs();
     if (!water) return;
+    expireLiquidMotion();
+    expireWaterDrops(water->step());
     ANYM_PROFILE_PLOT("Water/Tracked edits", int64_t(waterEdits.size()));
     ANYM_PROFILE_PLOT(
         "Water/Clock backlog (s)",
@@ -4577,6 +4645,120 @@ void ChunkManager::advanceWater(
                       int64_t(waterWorkStats_.drainCells));
 }
 
+void ChunkManager::setWaterDrop(TilePos mouth, std::optional<WaterDrop> drop) {
+    const auto key = ReservoirSnapshot::columnKey(mouth.x, mouth.z);
+    auto column = waterDrops.find(key);
+    int dirtyBottom = drop ? drop->bottom : mouth.y;
+    if (column != waterDrops.end()) {
+        auto& drops = column->second;
+        const auto old = std::ranges::find(drops, mouth.y, &WaterDrop::top);
+        if (old != drops.end()) {
+            if (drop && old->bottom == drop->bottom &&
+                old->entryHeight == drop->entryHeight) {
+                *old = *drop;
+                return;
+            }
+            dirtyBottom = std::min(dirtyBottom, old->bottom);
+            drops.erase(old);
+        } else if (!drop) {
+            return;
+        }
+        if (drop) drops.push_back(*drop);
+        if (drops.empty()) waterDrops.erase(column);
+    } else {
+        if (!drop) return;
+        waterDrops.emplace(key, std::vector{*drop});
+    }
+    const int cx = mouth.x / Chunk::SIZE_X;
+    const int cz = mouth.z / Chunk::SIZE_Z;
+    const int lx = mouth.x % Chunk::SIZE_X;
+    const int lz = mouth.z % Chunk::SIZE_Z;
+    const int bottomSlab = std::max(0, dirtyBottom - 1) / Chunk::SIZE_Y;
+    const int topSlab = (mouth.y + 1) / Chunk::SIZE_Y;
+    const auto chart = topology();
+    for (int y = bottomSlab; y <= topSlab && y < Y_CHUNKS; ++y) {
+        markDirty({unsigned(cx), unsigned(y), unsigned(cz)}, true, true);
+        if (lx == 0 || lx == Chunk::SIZE_X - 1)
+            markDirty(
+                chart.canonicalChunk(cx + (lx == 0 ? -1 : 1), y, cz).canonical,
+                true, true);
+        if (lz == 0 || lz == Chunk::SIZE_Z - 1)
+            markDirty(
+                chart.canonicalChunk(cx, y, cz + (lz == 0 ? -1 : 1)).canonical,
+                true, true);
+    }
+}
+
+void ChunkManager::recordWaterDrop(TilePos donor, TilePos mouth,
+                                   float donorFill) {
+    const int fall = donor.y - mouth.y;
+    if (fall < 0 || fall > 1) return;
+    const auto* tile = tileAt(donor.x, donor.y, donor.z);
+    const auto* cell = tileAt(mouth.x, mouth.y, mouth.z);
+    if (donorFill <= 0 && tile && tile->liquid == LiquidType::Water)
+        donorFill = WaterSurface::cellHeight(*tile);
+    if (donorFill <= 0 || !cell) return;
+    const bool openMouth = waterAccess(mouth) == Reservoirs::CellAccess::Open;
+    if (!openMouth &&
+        (!fall || !shallowWater(cell) || !waterOpeningAt(donor, mouth)))
+        return;
+    const auto step = reservoirs()->step();
+    if (fall) {
+        // Transfers inside a drop advance parcels through one visual span.
+        // The inlet renews that span independently of its moving parcels.
+        const auto key = ReservoirSnapshot::columnKey(mouth.x, mouth.z);
+        if (const auto it = waterDrops.find(key);
+            it != waterDrops.end() &&
+            std::ranges::any_of(it->second, [&](const auto& drop) {
+                return drop.top >= donor.y && drop.bottom <= mouth.y;
+            }))
+            return;
+    }
+    TilePos landing = mouth;
+    while (openMouth && landing.y > 0) {
+        const TilePos below{mouth.x, landing.y - 1, mouth.z};
+        const auto* next = tileAt(below.x, below.y, below.z);
+        if (waterAccess(below) != Reservoirs::CellAccess::Open) {
+            if (shallowWater(next) && waterOpeningAt(landing, below))
+                landing = below;
+            break;
+        }
+        if (!next ||
+            (next->liquid == LiquidType::Water &&
+             WaterSurface::cellHeight(*next) >= 1.f) ||
+            ((cell->isSolid() || next->isSolid()) &&
+             !waterOpeningAt(landing, below)))
+            break;
+        landing = below;
+        cell = next;
+    }
+    // A horizontal transfer needs a drop only when it flows over a ledge.
+    if (!fall && landing == mouth) return;
+    const float height = fall ? 1.f : std::min(donorFill, 1.f);
+    setWaterDrop(mouth, WaterDrop{landing.y, mouth.y, height, donor, step});
+}
+
+void ChunkManager::expireWaterDrops(uint64_t step) {
+    constexpr uint64_t HoldSteps = 6;
+    std::vector<TilePos> expired;
+    for (const auto& [key, drops] : waterDrops)
+        for (const auto& drop : drops) {
+            const TilePos mouth{int(key >> 32), drop.top, int(uint32_t(key))};
+            const auto* donor =
+                tileAt(drop.donor.x, drop.donor.y, drop.donor.z);
+            const bool openMouth =
+                waterAccess(mouth) == Reservoirs::CellAccess::Open ||
+                (drop.donor.y > mouth.y &&
+                 shallowWater(tileAt(mouth.x, mouth.y, mouth.z)) &&
+                 waterOpeningAt(drop.donor, mouth));
+            if (step - drop.suppliedAt > HoldSteps || !donor ||
+                (donor->isSolid() && donor->liquid != LiquidType::Water) ||
+                !openMouth)
+                expired.push_back(mouth);
+        }
+    for (const auto mouth : expired) setWaterDrop(mouth);
+}
+
 void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
                              size_t& drainCellBudget) {
     const auto elapsed = step - water.step();
@@ -4588,49 +4770,94 @@ void ChunkManager::tickWater(Reservoirs& water, uint64_t step,
         if (it == waterEdits.end()) it = waterEdits.begin();
         const auto p = *it++;
         waterEditCursor = p;
-        if (water.hasBreach(p) || water.feedsPool(p)) continue;
         using Access = Reservoirs::CellAccess;
-        const auto access = waterAccess(p);
-        if (access != Access::Open) continue;
+        if (water.hasBreach(p) || water.feedsPool(p) ||
+            waterAccess(p) != Access::Open) {
+            continue;
+        }
         if (const auto* baseline = waterColumnAt(p);
             baseline && baseline->water.reach &&
             baseline->water.fills(p.y, baseline->waterBedY()) &&
-            waterSourceAt(p).wet())
+            waterSourceAt(p).wet()) {
             continue;
+        }
         // A wet face above or beside a cut is evidence of a connection.
         WaterSurface source;
+        std::optional<TilePos> sourceCell;
         uint8_t opening = 0;
         bool belowDam = false;
         const auto state = water.snapshot();
-        for (auto q : {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x - 1, p.y, p.z},
-                       TilePos{p.x + 1, p.y, p.z}, TilePos{p.x, p.y, p.z - 1},
-                       TilePos{p.x, p.y, p.z + 1}}) {
+        for (auto q :
+             {TilePos{p.x, p.y + 1, p.z}, TilePos{p.x, p.y - 1, p.z},
+              TilePos{p.x - 1, p.y, p.z}, TilePos{p.x + 1, p.y, p.z},
+              TilePos{p.x, p.y, p.z - 1}, TilePos{p.x, p.y, p.z + 1}}) {
             auto face = waterSourceAt(q);
             if (!face.body && !face.reach) continue;
-            if (face.height() <= source.height()) continue;
+            if (face.height() <= std::max(source.height(), float(p.y)))
+                continue;
             const auto area = waterOpeningAt(q, p, face.height() - q.y);
             if (!area) continue;
             opening = area;
             source = face;
-            q.x = int(wrap().wrapTile(q.x));
-            q.z = canonicalTileZ(q.z);
+            q = topology().canonicalTile(q.x, q.z, q.y).canonical;
+            sourceCell = q;
             const auto stage = state->riverStages.find(face.reach);
             const auto* column = waterColumnAt(q);
             belowDam = column && stage != state->riverStages.end() &&
                        stage->second.damAge &&
                        stage->second.belowCut(q.x, q.z, column->water.surfaceY);
         }
-        if (source.reach)
-            intakes.push_back(
-                {source.reach, p, false, source, belowDam, opening});
-        else if (source.body && drainCellBudget > 0) {
+        std::optional<uint8_t> fallingFill;
+        if (sourceCell && sourceCell->y > p.y) {
+            const auto* donor =
+                tileAt(sourceCell->x, sourceCell->y, sourceCell->z);
+            if (donor && donor->liquid == LiquidType::Water) {
+                const float level = WaterSurface::cellHeight(*donor);
+                const auto profile = fluidProfileAt(*sourceCell);
+                fallingFill = uint8_t(std::lround(
+                    255 * (profile ? profile->volumeAt(level) : level)));
+            }
+        }
+        if (source.reach) {
+            intakes.push_back({source.reach, p, false, source, belowDam,
+                               opening, sourceCell, fallingFill});
+            continue;
+        }
+        if (const auto pool = state->pools.find(source.body);
+            pool != state->pools.end() && !pool->second.parent && sourceCell &&
+            sourceCell->y > p.y && !water.hasChannelMouth(p)) {
+            // A cut beneath an existing pool receives its water through
+            // the opening. The pool is debited only for the accepted fill.
+            const float head = std::clamp(source.height() - p.y, 0.f, 1.f);
+            const auto profile = fluidProfileAt(p);
+            const auto headFill = int(
+                std::floor(255 * (profile ? profile->volumeAt(head) : head)));
+            const int available =
+                std::max(0, headFill - int(state->cells.fill(p)));
+            if (water.divert(source.body, p,
+                             std::min(int(fallingFill.value_or(0)), available)))
+                recordWaterDrop(*sourceCell, p,
+                                source.height() - sourceCell->y);
+        } else if (source.body && drainCellBudget > 0) {
             const auto limit =
                 std::min<size_t>(drainCellBudget, elapsed == 1 ? 512 : 4096);
             size_t visited = 0;
             const auto moved = water.drainCut(
                 source.body, p, water.hasChannelMouth(p) ? 1 : elapsed,
                 [&](TilePos cell) { return waterAccess(cell); }, wrap().tiles,
-                opening, limit, &visited, true);
+                opening, limit, &visited, true,
+                water.hasChannelMouth(p) || state->pools.contains(source.body)
+                    ? std::nullopt
+                    : fallingFill);
+            if (moved && sourceCell)
+                recordWaterDrop(*sourceCell, p,
+                                source.height() - sourceCell->y);
+            if (moved && sourceCell && sourceCell->y == p.y) {
+                const std::array transfers{ReservoirChange::Transfer{
+                    *sourceCell, p,
+                    uint8_t(std::min<WaterVolume>(moved, 255))}};
+                recordLiquidMotion(transfers, LiquidType::Water);
+            }
             drainCellBudget -= std::min(drainCellBudget, visited);
             waterWorkStats_.drainCells += visited;
         }
@@ -4864,6 +5091,9 @@ void ChunkManager::indexWater(ChunkCoord coord,
 
 void ChunkManager::reservoirChanged(const ReservoirChange& change) {
     ANYM_PROFILE_ZONE_NAMED("Chunks/Water chunk reconciliation");
+    for (const auto& transfer : change.transfers)
+        recordWaterDrop(transfer.from, transfer.to);
+    recordLiquidMotion(change.transfers, LiquidType::Water);
     std::unordered_set<ChunkCoord> affected;
     for (const auto body : change.bodies)
         if (const auto it = waterChunks.find(body); it != waterChunks.end())
@@ -4959,4 +5189,63 @@ void ChunkManager::reservoirChanged(const ReservoirChange& change) {
     ANYM_PROFILE_PLOT("Water/Light updates per publication", lightUpdates);
     for (const auto coord : remesh) markDirty(coord, true, true);
     for (const auto key : columns) columnWaterChanged.emit(key);
+}
+
+void ChunkManager::recordLiquidMotion(
+    std::span<const ReservoirChange::Transfer> transfers, LiquidType kind) {
+    if (transfers.empty()) return;
+    const auto now = std::chrono::steady_clock::now();
+    const auto step =
+        kind == LiquidType::Lava ? lavaStep : reservoirs()->step();
+    const auto chart = topology();
+    std::unordered_set<ChunkCoord> dirty;
+    const auto record = [&](TilePos at, TilePos other, int units,
+                            bool incoming) {
+        at = chart.canonicalTile(at.x, at.z, at.y).canonical;
+        if (at.x < 0 || at.y < 0 || at.z < 0) return;
+        const ChunkCoord slab{unsigned(at.x / Chunk::SIZE_X),
+                              unsigned(at.y / Chunk::SIZE_Y),
+                              unsigned(at.z / Chunk::SIZE_Z)};
+        if (!isReady(slab)) return;
+        const auto near = chart.nearestTileImage(other, at.x, at.z).unwrapped;
+        const int dx = near.x - at.x, dz = near.z - at.z;
+        if (std::abs(dx) + std::abs(dz) != 1) return;
+        auto& event = liquidMotion[slab][Chunk::cell(
+            at.x % Chunk::SIZE_X, at.y % Chunk::SIZE_Y, at.z % Chunk::SIZE_Z)];
+        auto& motion = event.motion;
+        if (motion.kind != kind || event.step != step) motion = {};
+        motion.kind = kind;
+        auto& flow = incoming ? motion.incoming : motion.outgoing;
+        const float signedUnits = incoming ? -units : units;
+        flow.x = std::clamp(flow.x + dx * signedUnits, -255.f, 255.f);
+        flow.y = std::clamp(flow.y + dz * signedUnits, -255.f, 255.f);
+        event.updated = now;
+        event.step = step;
+        dirty.insert(slab);
+    };
+    for (const auto& [from, to, units] : transfers) {
+        if (from.y != to.y) continue;
+        record(from, to, units, false);
+        record(to, from, units, true);
+    }
+    for (const auto slab : dirty) markDirty(slab, false, true);
+}
+
+void ChunkManager::expireLiquidMotion() {
+    const auto cutoff =
+        std::chrono::steady_clock::now() - std::chrono::milliseconds(250);
+    for (auto it = liquidMotion.begin(); it != liquidMotion.end();) {
+        if (!isReady(it->first)) {
+            it = liquidMotion.erase(it);
+            continue;
+        }
+        if (std::erase_if(it->second, [&](const auto& event) {
+                return event.second.updated < cutoff;
+            }))
+            markDirty(it->first, false, true);
+        if (it->second.empty())
+            it = liquidMotion.erase(it);
+        else
+            ++it;
+    }
 }

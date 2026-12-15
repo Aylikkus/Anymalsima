@@ -29,7 +29,7 @@ float triangleArea(const BlockVertex& a, const BlockVertex& b,
 }
 
 template <typename Include>
-float area(const ChunkMesh& result, Include include) {
+float area(const ChunkGeometry& result, Include include) {
     float sum = 0;
     for (size_t i = 0; i < result.indices.size(); i += 3) {
         const auto& a = result.vertices.at(result.indices[i]);
@@ -91,13 +91,182 @@ TEST(mesh_river_step_edges) {
     chunk.setCell(side, bank, TileShape::make(TileShapeProfile::Wall10));
     const auto partial = ChunkMesher(assets).build(
         chunk, {}, [&](int, int, int) { return &air; }, {}, {}, column);
-    CHECK(partial.water.indices == cube.water.indices);
-    CHECK(partial.water.vertices.size() == cube.water.vertices.size());
-    for (size_t i = 0; i < cube.water.vertices.size(); ++i) {
-        const auto& a = cube.water.vertices[i];
-        const auto& b = partial.water.vertices[i];
-        CHECK(a.x == b.x && a.y == b.y && a.z == b.z && a.nx == b.nx &&
-              a.ny == b.ny && a.nz == b.nz);
+    const auto sideFace = [](const BlockVertex& v) {
+        return v.x == 9 && v.nx > .99f && v.z >= 8 && v.z <= 9;
+    };
+    EQUAL(area(cube.water, sideFace), 0.f, "the cube closes the water face");
+    CHECK(std::abs(area(partial.water, sideFace) - .9f * (low - 5)) < 1e-5f);
+}
+
+TEST(mesh_water_side_joins_partial_blocks_across_chunk_edge) {
+    const test::Assets assets;
+    const ChunkMesher mesher(assets);
+    constexpr int Y = 5, Z = 8;
+    constexpr uint8_t Level = 192;
+    constexpr float Head = Level / 255.f;
+    const Tile air;
+    const Tile rock{.block_id = 1, .lightLevel = {}};
+    Chunk left, right;
+    right.setCell(Chunk::cell(0, Y, Z), rock,
+                  TileShape::make(TileShapeProfile::Ramp));
+    const auto neighbor = [&](int x, int y, int z) -> ChunkMesher::Neighbour {
+        if (x == Chunk::SIZE_X && y == Y && z == Z) return {right, 0, y, z};
+        return &air;
+    };
+    const auto column = [](int, int) -> std::pair<int, WaterSurface> {
+        return {-1, {}};
+    };
+    const auto sideFace = [](const BlockVertex& v) {
+        return v.x == Chunk::SIZE_X && v.nx > .99f;
+    };
+    for (bool slab : {false, true}) {
+        const Tile water{.block_id = uint8_t(slab),
+                         .liquid = LiquidType::Water,
+                         .waterOrigin = WaterOrigin::Local,
+                         .liquidLevel = Level,
+                         .lightLevel = {}};
+        left.setCell(
+            Chunk::cell(Chunk::SIZE_X - 1, Y, Z), water,
+            slab ? TileShape::make(TileShapeProfile::Slab) : TileShape{});
+        const auto result = mesher.build(left, {}, neighbor, {}, {}, column);
+        // The adjacent ramp rises along the side. A submerged source slab
+        // covers an additional triangle under the exposed water face.
+        const float expected = .5f * (Head * Head - (slab ? .25f : 0.f));
+        CHECK(std::abs(area(result.water, sideFace) - expected) < 1e-5f);
+    }
+    constexpr uint8_t Tailwater = 153;
+    Tile upper = left.tiles[Z][Y][Chunk::SIZE_X - 1];
+    upper.waterOrigin = WaterOrigin::Reservoir;
+    left.setCell(Chunk::cell(Chunk::SIZE_X - 1, Y, Z), upper,
+                 TileShape::make(TileShapeProfile::Slab));
+    auto lower = upper;
+    lower.block_id = 0;
+    lower.liquidLevel = Tailwater;
+    right.setCell(Chunk::cell(0, Y, Z), lower);
+    const auto graded = [](int x, int z) -> std::pair<int, WaterSurface> {
+        if (z == Z && (x == Chunk::SIZE_X - 1 || x == Chunk::SIZE_X))
+            return {Y - 1,
+                    {.surfaceY = Y + 1,
+                     .reach = 1,
+                     .flow = {1, 0},
+                     .topFill = x == Chunk::SIZE_X - 1 ? Level : Tailwater,
+                     .gradedRiver = true}};
+        return {-1, {}};
+    };
+    const auto result = mesher.build(left, {}, neighbor, {}, {}, graded);
+    CHECK(std::abs(area(result.water, sideFace) - (Level - Tailwater) / 255.f) <
+          1e-5f);
+}
+
+TEST(mesh_waterfall_covers_partial_cliff_face) {
+    const test::Assets assets;
+    const Tile air;
+    const Tile rock{.block_id = 1, .lightLevel = {}};
+    const Tile water{.liquid = LiquidType::Water,
+                     .waterOrigin = WaterOrigin::Reservoir,
+                     .liquidLevel = 255,
+                     .lightLevel = {}};
+    Chunk chunk;
+    chunk.setCell(Chunk::cell(8, 4, 8), rock,
+                  TileShape::make(TileShapeProfile::Ramp));
+    chunk.setCell(Chunk::cell(8, 5, 8), water);
+    chunk.setCell(Chunk::cell(9, 3, 8), water);
+    bool wetSlab = false;
+    const auto column = [&](int x, int z) -> std::pair<int, WaterSurface> {
+        if (z == 8 && x == 8)
+            return {4, {.surfaceY = 6, .reach = 1, .flow = {1, 0}}};
+        if (z == 8 && x == 9 && wetSlab)
+            return {4, {.surfaceY = 5, .reach = 1, .topFill = 192}};
+        if (z == 8 && x == 9)
+            return {2, {.surfaceY = 4, .reach = 1, .flow = {1, 0}}};
+        return {-1, {}};
+    };
+    const auto fallFace = [](const BlockVertex& v) {
+        return v.nx > .99f && v.x >= 9 &&
+               v.x <= 9 + 2 * ChunkMesher::SeamOverlap && v.y >= 4 &&
+               v.y <= 5 && v.z >= 8 && v.z <= 9;
+    };
+    const auto build = [&] {
+        return ChunkMesher(assets).build(
+            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, column);
+    };
+    CHECK(std::abs(area(build().water, fallFace) - 1.f) < 1e-5f);
+    chunk.setCell(Chunk::cell(9, 4, 8), rock,
+                  TileShape::make(TileShapeProfile::Slab));
+    CHECK(std::abs(area(build().water, fallFace) - .5f) < 1e-5f);
+    wetSlab = true;
+    auto shallow = water;
+    shallow.block_id = rock.block_id;
+    shallow.liquidLevel = 192;
+    chunk.setCell(Chunk::cell(9, 4, 8), shallow,
+                  TileShape::make(TileShapeProfile::Slab));
+    CHECK(std::abs(area(build().water, fallFace) - (1 - 192 / 255.f)) < 1e-5f);
+}
+
+TEST(mesh_excavated_river_drop_joins_across_slabs) {
+    const test::Assets assets;
+    const ChunkMesher mesher(assets);
+    const Tile air;
+    const Tile solid{.block_id = 1, .lightLevel = {}};
+    const Tile river{.liquid = LiquidType::Water,
+                     .waterOrigin = WaterOrigin::Reservoir,
+                     .liquidLevel = 255,
+                     .lightLevel = {}};
+    const Tile pool{.liquid = LiquidType::Water,
+                    .waterOrigin = WaterOrigin::Local,
+                    .liquidLevel = 64,
+                    .lightLevel = {}};
+    constexpr int X = 8, Z = 8, Bottom = Chunk::SIZE_Y - 2;
+    constexpr int Lip = Chunk::SIZE_Y + 1;
+    const auto tile = [&](int x, int y, int z) -> const Tile& {
+        if (z == Z && x == X && y == Lip) return river;
+        if (z == Z && x >= X && x <= X + 1) {
+            if (y == Bottom) return pool;
+            if (y < Bottom) return solid;
+        }
+        return air;
+    };
+    const auto column = [&](int x, int z) -> std::pair<int, WaterSurface> {
+        if (x == X && z == Z)
+            return {Lip - 1, {.surfaceY = Lip + 1, .reach = 1, .flow = {1, 0}}};
+        return {-1, {}};
+    };
+    for (unsigned slab : {0u, 1u}) {
+        Chunk chunk;
+        const int y0 = slab * Chunk::SIZE_Y;
+        for (int y = 0; y < Chunk::SIZE_Y; ++y)
+            for (int x : {X, X + 1}) chunk.tiles[Z][y][x] = tile(x, y + y0, Z);
+        const auto neighbor = [&](int x, int y, int z) {
+            return &tile(x, y, z);
+        };
+        const auto connected = mesher.build(
+            chunk, {0, slab, 0}, neighbor, {}, {}, column, nullptr, nullptr,
+            [&](int x, int y, int z) {
+                return x == X && z == Z && y >= Bottom && y < Lip ? 1.f : 0.f;
+            });
+        const auto dry =
+            mesher.build(chunk, {0, slab, 0}, neighbor, {}, {}, column);
+        float lowest = 100, highest = -100, poolHeight = -1;
+        for (const auto& v : connected.water.vertices) {
+            const float y = y0 + v.y;
+            if (v.nx > .99f && v.x == X + 1 && v.layer == -3) {
+                lowest = std::min(lowest, y);
+                highest = std::max(highest, y);
+            }
+            if (v.ny > .99f && v.x == X + 2) poolHeight = y;
+        }
+        if (slab == 0) {
+            CHECK(std::abs(lowest - (Bottom + 64.f / 255)) < 1e-4f);
+            EQUAL(highest, float(Chunk::SIZE_Y), "drop reaches the slab above");
+            CHECK(std::abs(poolHeight - lowest) < 1e-4f);
+        } else {
+            EQUAL(lowest, float(Chunk::SIZE_Y), "drop meets the slab below");
+            EQUAL(highest, float(Lip + 1), "drop joins the river");
+        }
+        CHECK(std::ranges::none_of(dry.water.vertices, [&](const auto& v) {
+            const float y = y0 + v.y;
+            return v.layer == -3 && y < Lip && y > Bottom + 1;
+        }));
     }
 }
 
@@ -170,6 +339,83 @@ TEST(mesh_graded_river_joins_across_chunk_edge) {
         }
         CHECK(slopedEdge > 0);
         EQUAL(internalSides, 0u, "a shared ramp edge has no vertical riser");
+    }
+}
+
+TEST(mesh_liquid_ramps_follow_transfers_and_preserve_volume) {
+    const test::Assets assets;
+    const ChunkMesher mesher(assets);
+    const Tile air;
+    for (const auto kind : {LiquidType::Water, LiquidType::Lava}) {
+        Chunk chunk;
+        constexpr int y = 5;
+        constexpr float head = 128 / 255.f;
+        auto& liquid = chunk.tiles[8][y][8];
+        liquid.liquid = kind;
+        liquid.liquidLevel = 128;
+        liquid.waterOrigin = WaterOrigin::Local;
+        ChunkMesher::LiquidMotions motions;
+        auto& motion = motions[Chunk::cell(8, y, 8)];
+        motion.kind = kind;
+        for (float direction : {1.f, -1.f, 0.f}) {
+            motion.outgoing = {direction, 0};
+            const auto result = mesher.build(
+                chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {},
+                nullptr, &motions);
+            float volume = 0, left = 0, right = 0;
+            for (size_t i = 0; i < result.water.indices.size(); i += 3) {
+                const auto& a = result.water.vertices[result.water.indices[i]];
+                const auto& b =
+                    result.water.vertices[result.water.indices[i + 1]];
+                const auto& c =
+                    result.water.vertices[result.water.indices[i + 2]];
+                CHECK(a.y <= y + 1);
+                if (a.ny <= 0) continue;
+                const float area = std::abs((b.x - a.x) * (c.z - a.z) -
+                                            (b.z - a.z) * (c.x - a.x)) *
+                                   .5f;
+                volume += area * ((a.y + b.y + c.y) / 3 - y);
+                for (const auto& v : {a, b, c}) {
+                    if (v.x == 8) left = v.y;
+                    if (v.x == 9) right = v.y;
+                }
+            }
+            CHECK(std::abs(volume - head) < .0001f);
+            if (direction)
+                CHECK((left - right) * direction > .1f);
+            else
+                CHECK(left == right);
+        }
+        chunk.tiles[8][y][9] = liquid;
+        motion.incoming = {1, 0};
+        motion.outgoing = {0, 1};
+        const auto turn = mesher.build(
+            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {},
+            nullptr, &motions);
+        bool sloped = false;
+        for (const auto& v : turn.water.vertices) {
+            if (v.ny <= 0) continue;
+            if (v.x == 9) CHECK(std::abs(v.y - (y + head)) < .0001f);
+            if (v.x < 9 && v.nz > .01f) sloped = true;
+        }
+        CHECK(sloped);
+
+        chunk.tiles[8][y][9] = {};
+        auto overSlab = liquid;
+        overSlab.block_id = 1;
+        overSlab.liquidLevel = 192;
+        chunk.setCell(Chunk::cell(8, y, 8), overSlab,
+                      TileShape::make(TileShapeProfile::Slab));
+        const auto shallow = mesher.build(
+            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {},
+            nullptr, &motions);
+        sloped = false;
+        for (const auto& v : shallow.water.vertices) {
+            if (v.ny <= 0) continue;
+            CHECK(v.y > y + .5f && v.y <= y + 1);
+            sloped |= v.nz > .01f;
+        }
+        CHECK(sloped);
     }
 }
 
