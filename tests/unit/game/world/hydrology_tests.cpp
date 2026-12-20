@@ -1338,6 +1338,12 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
         using Access = Reservoirs::CellAccess;
         Reservoirs activated(world.hydrology);
         WaterVolume initial = 0;
+        int banks = 0, sediment = 0;
+        struct Section {
+            int top = 0, bottom = WORLD_HEIGHT_Y, width = 0;
+            int low = WORLD_HEIGHT_Y, high = -1;
+        };
+        std::map<std::pair<int, int>, Section> sections;
         std::set<std::pair<int, int>> columns;
         for (const auto& span : spans) {
             if (span.reach != activeReach) continue;
@@ -1351,6 +1357,37 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
                     if (!columns.emplace(p.x, p.z).second) continue;
                     const auto wet = sampler.waterAt(p.x, p.z);
                     if (wet.reach != activeReach) continue;
+                    Vec2i station{};
+                    CHECK(world.hydrology->riverAt(p.x, p.z, &station));
+                    const auto center =
+                        topology.canonicalTile(station.x, station.y).canonical;
+                    auto& section = sections[{center.x, center.z}];
+                    section.top = std::max(section.top, wet.surfaceY);
+                    section.bottom = std::min(section.bottom, wet.surfaceY);
+                    ++section.width;
+                    for (const auto [dx, dz] : sides) {
+                        const auto bank =
+                            topology.canonicalTile(p.x + dx, p.z + dz)
+                                .canonical;
+                        if (sampler.waterAt(bank.x, bank.z).wet()) continue;
+                        const auto input = TerrainNeighborhood::capture(
+                            world,
+                            {unsigned(bank.x / Side), unsigned(bank.z / Side)},
+                            assets);
+                        const TerrainSampler terrain(input);
+                        const auto rim = sampler.column(bank.x, bank.z);
+                        CHECK(rim.surfaceY >= wet.topTile());
+                        const int soil =
+                            terrain.uncarvedSurface(bank.x, bank.z);
+                        CHECK(rim.surfaceY <= soil);
+                        section.low = std::min(section.low, soil);
+                        section.high = std::max(section.high, soil);
+                        ++banks;
+                        if (rim.soil.depth_m) {
+                            CHECK(rim.soil.riverSediment);
+                            ++sediment;
+                        }
+                    }
                     const int bed = sampler.groundBed(p.x, p.z);
                     for (int y = bed + 1; y <= wet.topTile(); ++y)
                         initial += activated.creditLocal(
@@ -1358,6 +1395,19 @@ TEST(hydrology_revised_outlets_share_water_faces_on_both_worlds) {
                             ReservoirExchange::Input);
                 }
         }
+        CHECK(banks > 0);
+        CHECK(sediment > 0);
+        int flat = 0;
+        for (const auto& [point, section] : sections) {
+            // Even where a ramp begins on the inside of a bend, the
+            // highest water anywhere across it must fit the lower bank.
+            CHECK(section.top <= section.low + 1);
+            if (section.width > 1 && section.high > section.low &&
+                section.high - section.low <= 3 &&
+                section.top == section.bottom)
+                ++flat;
+        }
+        CHECK(flat > 0);
         const auto access = [&](TilePos p) {
             const int bed = sampler.groundBed(p.x, p.z);
             if (p.y > bed) return Access::Open;

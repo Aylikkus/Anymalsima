@@ -655,7 +655,11 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
                              ? data.hydrology->carve(int(std::floor(x)),
                                                      int(std::floor(z)), shaped)
                              : shaped;
-        return {y, y, y};
+        // Soil retention needs the slope before the channel was cut.
+        return {y,
+                data.generatorVersion >= WorldMeta::IncisedRiverVersion ? shaped
+                                                                        : y,
+                y};
     }
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     // X wraps around the world. Z wraps for wrapped worlds; older saves
@@ -1657,10 +1661,30 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                     std::max(wetlandCut, neighborWater.surfaceY - ground - 1);
         }
     }
+    // Use the actual channel footprint. The cut can flatten a bank as
+    // well as steepen it, so a slope increase alone misses some shores.
+    const bool incised =
+        data.generatorVersion >= WorldMeta::IncisedRiverVersion;
+    const bool riverBank = incised && !submerged && data.hydrology &&
+                           data.hydrology->riverAt(int(x), int(z));
+    int bankDepth = 0;
+    if (riverBank) {
+        for (const auto [dx, dz] :
+             std::array<Vec2i, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+            const auto neighbor =
+                data.hydrology->riverAt(int(x + dx), int(z + dz));
+            if (neighbor && neighbor->distance <= neighbor->radius)
+                bankDepth =
+                    std::max(bankDepth, terrain.surface_y - neighbor->bedY);
+        }
+    }
+    // A deep gorge can still expose bedrock below its soil mantle.
+    bankDepth = std::min(bankDepth, 4);
     const bool riverSediment =
         data.hydrology && data.hydrology->usesRiverSediment() &&
         (surfaceWater.reach ||
-         (!submerged && terrain.slope > terrain.originalSlope));
+         (incised ? riverBank
+                  : !submerged && terrain.slope > terrain.originalSlope));
     double total = 0;
     int count = 0;
     if (roof) {
@@ -1787,10 +1811,10 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         data.generatorVersion >= WorldMeta::VegetationFlagsVersion &&
         vegetation::ashAt(flags, double(x), double(z), data.worldSeed,
                           data.periodX(), data.wrapsZ() ? data.periodZ() : 0);
-    auto cover =
-        SoilGenerator::sample(profile, source, x, z, data.periodX(),
-                              data.wrapsZ() ? data.periodZ() : 0,
-                              wetlandEdge || ash, ash ? 1 : wetlandCut);
+    auto cover = SoilGenerator::sample(
+        profile, source, x, z, data.periodX(),
+        data.wrapsZ() ? data.periodZ() : 0, wetlandEdge || ash,
+        std::max(ash ? 1 : wetlandCut, bankDepth));
     // River cuts can create abrupt one-block steps on otherwise gentle land.
     double slope = riverSediment
                        ? std::min(terrain.slope, terrain.originalSlope)
@@ -1833,7 +1857,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // A wetland pool and its one-tile rim are carved ledges, not eroded
     // hillsides. Their local soil is what keeps the marsh green instead of a
     // ring of exposed rock.
-    if (wetlandEdge) retention = 1.0;
+    if (wetlandEdge || bankDepth > 0) retention = 1.0;
     const int depth = int(std::floor(cover.depth_m * retention));
     SoilColumn result;
     result.depth_m = depth;

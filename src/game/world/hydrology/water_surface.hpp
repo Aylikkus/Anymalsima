@@ -56,7 +56,11 @@ struct WaterSurface {
                 ++count;
             }
             // Two one-block steps can meet diagonally at a bend.
-            if (high - low <= 2.01f) corners[i] = sum / count;
+            // Keep terraces exactly level. Only a corner shared by
+            // different stages belongs to a ramp. At a dry edge the
+            // midpoint keeps a third high tile from lifting the shore.
+            if (high != low && high - low <= 2.01f)
+                corners[i] = count < 4 ? (low + high) * .5f : sum / count;
         }
         return corners;
     }

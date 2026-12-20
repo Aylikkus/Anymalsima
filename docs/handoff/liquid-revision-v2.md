@@ -399,6 +399,25 @@ grade. A route that still fails containment or connectivity is discarded.
 The river profile cache carries the adjusted column levels. Nearby chunk water
 and distant terrain share corner heights for the downhill surface.
 
+Torus generator 80 and Sphere generator 81 lower the channel to fit the
+original ground across its width and at dry banks. The river no longer
+builds up low banks to hold its provisional water level. Soil-bearing
+banks extend local soil down the exposed face by up to four blocks.
+The spring outlet stays rock.
+
+Torus generator 82 and Sphere generator 83 fit flat stretches across the
+channel. The lower bank limits the entire width. The survey also looks
+up to three tiles out from the channel so that a narrow ridge cannot hold
+the water high above a nearby slope. This extra check can lower a section
+by up to three blocks. The generator carries the lower level downstream,
+then fits ramps where neighboring levels differ by more than one block.
+On a sharp bend the ramp can start earlier on the inside bank. This keeps
+the river from cutting a deep trench upstream of the turn.
+
+Chunk and distant meshes keep level stretches flat. Only corners shared
+by different water levels form ramps. The mesh does not change the stored
+water volume. Existing worlds retain their saved terrain and river grades.
+
 The simultaneous activation regression runs the finite-volume solver on an
 entire generated reach on each world shape, with spring input and a ledger
 reload. Both fixtures kept the water inside the wet footprint.

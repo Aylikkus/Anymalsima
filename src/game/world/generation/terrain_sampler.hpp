@@ -481,6 +481,9 @@ class TerrainSampler {
     double baseHeight(double x, double z) const;
     // Ordinary ground under a cliff roof, or the surface itself elsewhere.
     int floorSurface(int64_t x, int64_t z) const;
+    int uncarvedSurface(int64_t x, int64_t z) const {
+        return int(std::floor(shapeHeights(x, z).original));
+    }
     // Attached cliff overhang at a column, using memoized shape heights.
     CliffSample cliff(int64_t x, int64_t z) const;
     // Conservative footprint test for a square within one landmark cell.

@@ -206,7 +206,9 @@ class GeneratedHydrology {
         if (wrapX) x = int(WorldWrap::mod(x, periodX()));
         return x >= 0 && x < periodX() && z >= 0 && z < height * Side;
     }
-    std::optional<Channel> riverAt(int x, int z) const;
+    // Optional nearest centerline station for cross-section surveys.
+    std::optional<Channel> riverAt(int x, int z,
+                                   Vec2i* station = nullptr) const;
     const LakeInflow* lakeInflowAt(int x, int z) const;
     double carve(int x, int z, double originalY) const;
     std::pair<int, WaterSurface> sampleColumn(int x, int z) const;

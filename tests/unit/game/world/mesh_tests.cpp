@@ -313,6 +313,22 @@ TEST(mesh_graded_river_joins_across_chunk_edge) {
                  .topFill = 128,
                  .gradedRiver = true}};
     };
+    const auto sample = [&](int x, int z) { return column(x, z).second; };
+    const auto high = sample(15, 8), low = sample(16, 8);
+    const auto left = high.riverCorners(15, 8, sample);
+    const auto right = low.riverCorners(16, 8, sample);
+    EQUAL(left[0], high.height(), "the upstream terrace stays level");
+    EQUAL(right[1], low.height(), "the downstream terrace stays level");
+    EQUAL(left[1], right[0], "the descent shares its boundary");
+    CHECK(left[0] > left[1] && right[0] > right[1]);
+    const auto detached = [&](int x, int z) {
+        auto water = sample(x, z);
+        if (x >= 16) water.reach = 2;
+        return water;
+    };
+    const auto flat = high.riverCorners(15, 8, detached);
+    for (float y : flat) CHECK(std::abs(y - high.height()) < .0001f);
+
     for (unsigned cx : {0u, 1u}) {
         Chunk chunk;
         for (int x = cx ? 16 : 14; x < (cx ? 18 : 16); ++x)

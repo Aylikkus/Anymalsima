@@ -209,7 +209,7 @@ GeneratedHydrology::previewRiverSegments() const {
 }
 
 std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
-    int x, int z) const {
+    int x, int z, Vec2i* station) const {
     if (isSphere() && spansCanonical_) {
         const auto canonical = canonicalTile({x, z});
         x = canonical.x;
@@ -241,6 +241,13 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
                 : p.distance + (wideRivers ? MaxRiverWidth : 32);
         if (priority >= best) continue;
         best = priority;
+        if (station) {
+            const int steps = std::max(std::abs(int(span.deltaX)),
+                                       std::abs(int(span.deltaZ)));
+            const double u = std::round(p.t * steps) / steps;
+            *station = {from.x + int(std::lround(u * span.deltaX)),
+                        from.y + int(std::lround(u * span.deltaZ))};
+        }
         const bool fall = span.level0 - span.level1 >= MinFallDrop;
         const float t = fall ? (p.t < .5f ? 0.f : 1.f) : p.t;
         int level = int(std::round(std::lerp(span.level0, span.level1, t)));
@@ -359,28 +366,35 @@ double GeneratedHydrology::carve(int x, int z, double originalY) const {
     const auto river = riverAt(x, z);
     const bool graded = generatorVersion >= WorldMeta::RiverOutletVersion;
     double bed = originalY;
-    bool core = false;
+    const bool core = river && river->distance <= river->radius;
+    const int rim =
+        river && !core && generatorVersion >= WorldMeta::ContainedRiverVersion
+            ? bankTop(x, z)
+            : -1;
     if (river) {
-        core = river->distance <= river->radius;
         bed = river->bedY;
         if (!core) {
             const double t = (river->distance - river->radius) / BankWidth;
             const bool blendBelowSurface =
                 graded && generatorVersion < WorldMeta::GroundedSpringVersion;
-            const double edge =
-                river->water.topTile() - (blendBelowSurface ? 1 : 0);
+            // Follow the fitted waterline instead of leaving a wall at
+            // the provisional span height. Retain one block of clearance
+            // for water arriving from the next higher step.
+            double edge = river->water.topTile() - (blendBelowSurface ? 1 : 0);
+            if (generatorVersion >= WorldMeta::LevelRiverVersion && rim >= 0)
+                edge = std::min(edge, double(rim + 1));
             bed = std::lerp(edge, std::max(originalY, edge),
                             graded ? t * t * (3 - 2 * t) : t);
         }
         bed = std::clamp(bed, std::max(0., originalY - MaxRiverCut), originalY);
     }
-    if (river && !core &&
-        generatorVersion >= WorldMeta::ContainedRiverVersion) {
-        const int required = bankTop(x, z);
-        // Close shallow depressions at the rim. Larger relief belongs in
-        // the channel grade and cannot be filled by a high retaining wall.
-        if (required <= std::floor(originalY) + RiverFillAllowance)
-            bed = std::max(bed, double(required));
+    if (rim >= 0) {
+        // Never let a provisional waterline raise its own sill during
+        // fitting. Older worlds allow a small amount of bank fill.
+        if (generatorVersion >= WorldMeta::IncisedRiverVersion)
+            bed = std::max(bed, std::min(originalY, double(rim)));
+        else if (rim <= std::floor(originalY) + RiverFillAllowance)
+            bed = std::max(bed, double(rim));
     }
     if (boundedBanks && !graded) {
         if (core) {
@@ -2220,10 +2234,36 @@ bool GeneratedHydrology::certifyReaches(
                 return true;
             };
             if (fitting) {
+                const bool levelSections =
+                    generatorVersion >= WorldMeta::LevelRiverVersion;
+                struct Section {
+                    int stage = WORLD_HEIGHT_Y;
+                    std::vector<uint64_t> tiles;
+                };
+                std::unordered_map<uint64_t, Section> sections;
+                const auto stationKey = [&](Vec2i point) {
+                    const auto p = canonical(point);
+                    return bucketKey(p.x, p.y);
+                };
                 if (!scanChannel([&](Vec2i tile, uint64_t key) {
                         const auto column = sample(tile);
-                        if (column.water.reach == reach.id)
-                            grade.emplace(key, column.water.surfaceY);
+                        if (column.water.reach != reach.id) return true;
+                        int level = column.water.surfaceY;
+                        if (generatorVersion >=
+                            WorldMeta::IncisedRiverVersion) {
+                            const int ground =
+                                terrainAt(tile).uncarvedSurface(tile.x, tile.y);
+                            level = std::min(level, std::max(2, ground + 1));
+                        }
+                        grade.emplace(key, level);
+                        if (levelSections) {
+                            Vec2i station{};
+                            const auto channel =
+                                riverAt(tile.x, tile.y, &station);
+                            if (!channel || channel->water.reach != reach.id)
+                                return true;
+                            sections[stationKey(station)].tiles.push_back(key);
+                        }
                         return true;
                     }))
                     return false;
@@ -2247,37 +2287,107 @@ bool GeneratedHydrology::certifyReaches(
                             std::max(bank.ground + 1, bank.water.surfaceY);
                         level = std::max(2, std::min(level, sill));
                         if (!bank.water.wet()) {
+                            // Look past a narrow lip on the low side of a
+                            // hillside. Follow nearby soil for up to three
+                            // blocks of relief, without chasing a cliff or
+                            // sampling along the downstream slope.
+                            const auto flow = columns.at(key).water.flow;
+                            if (levelSections &&
+                                std::abs(flow.x * side.x + flow.y * side.y) <
+                                    .8f) {
+                                auto shoulder = next;
+                                for (int d = 2; d <= BankWidth; ++d) {
+                                    shoulder = neighborKey(shoulder, side);
+                                    if (grade.contains(shoulder)) break;
+                                    const Vec2i pos{
+                                        int(uint32_t(shoulder)),
+                                        int(uint32_t(shoulder >> 32))};
+                                    if (sample(pos).water.wet()) break;
+                                    const int soil =
+                                        terrainAt(pos).uncarvedSurface(pos.x,
+                                                                       pos.y);
+                                    level = std::min(
+                                        level,
+                                        std::max({2, sill - 3, soil + 1}));
+                                }
+                            }
                             const auto [entry, inserted] =
                                 bankSills.try_emplace(key, sill);
                             if (!inserted)
                                 entry->second = std::min(entry->second, sill);
                         }
                     }
-                    pending.emplace(level, key);
                 }
-                size_t visited = 0;
-                while (!pending.empty()) {
-                    if (++visited % 4096 == 0 && cancelled && cancelled())
-                        return false;
-                    const auto [level, key] = pending.top();
-                    pending.pop();
-                    if (level != grade.at(key)) continue;
-                    for (const auto side : sides) {
-                        const auto next = neighborKey(key, side);
-                        const auto target = grade.find(next);
-                        // Banks also contain the falling entry above this
-                        // column's resting surface.
-                        const auto bank = bankSills.find(key);
-                        const int allowed =
-                            bank == bankSills.end()
-                                ? level + 1
-                                : std::max(2,
-                                           std::min(level + 1, bank->second));
-                        if (target == grade.end() || target->second <= allowed)
-                            continue;
-                        target->second = allowed;
-                        pending.emplace(allowed, next);
+                // First bound the drop between touching cells. At bends the
+                // inner bank can have a much shorter path downhill.
+                const auto stitch = [&]() {
+                    size_t visited = 0;
+                    while (!pending.empty()) {
+                        if (++visited % 4096 == 0 && cancelled && cancelled())
+                            return false;
+                        const auto [level, key] = pending.top();
+                        pending.pop();
+                        if (level != grade.at(key)) continue;
+                        for (const auto side : sides) {
+                            const auto next = neighborKey(key, side);
+                            const auto target = grade.find(next);
+                            // Banks also contain the falling entry above this
+                            // column's resting surface.
+                            const auto bank = bankSills.find(key);
+                            const int allowed =
+                                bank == bankSills.end()
+                                    ? level + 1
+                                    : std::max(
+                                          2, std::min(level + 1, bank->second));
+                            if (target == grade.end() ||
+                                target->second <= allowed)
+                                continue;
+                            target->second = allowed;
+                            pending.emplace(allowed, next);
+                        }
                     }
+                    return true;
+                };
+                for (const auto [key, level] : grade)
+                    pending.emplace(level, key);
+                if (!stitch()) return false;
+                if (levelSections) {
+                    // Fit terraces to the lower side of the bounded grade.
+                    // Reapplying the section minimum after every ramp
+                    // adjustment would let the inside of a bend cut far
+                    // upstream through the outside of the next bend.
+                    for (auto& [id, section] : sections)
+                        for (const auto key : section.tiles)
+                            section.stage =
+                                std::min(section.stage, grade.at(key));
+                    // Spans run downstream. Branches start from their own
+                    // fork, so one delta arm cannot lower its siblings.
+                    for (const auto* span : byReach[reach.id]) {
+                        const int steps = std::max(std::abs(int(span->deltaX)),
+                                                   std::abs(int(span->deltaZ)));
+                        int ceiling = WORLD_HEIGHT_Y;
+                        for (int i = 0; i <= steps; ++i) {
+                            const double t = double(i) / steps;
+                            const Vec2i point{
+                                span->fromX +
+                                    int(std::lround(t * span->deltaX)),
+                                span->fromZ +
+                                    int(std::lround(t * span->deltaZ))};
+                            const auto found = sections.find(stationKey(point));
+                            if (found == sections.end()) continue;
+                            auto& stage = found->second.stage;
+                            ceiling = stage = std::min(ceiling, stage);
+                        }
+                    }
+                    for (const auto& [id, section] : sections)
+                        for (const auto key : section.tiles)
+                            if (auto& level = grade.at(key);
+                                level > section.stage) {
+                                level = section.stage;
+                                pending.emplace(level, key);
+                            }
+                    // Only the approaches to a drop need adjusting again.
+                    if (!stitch()) return false;
                 }
                 for (const auto [key, level] : grade) {
                     const auto original =
