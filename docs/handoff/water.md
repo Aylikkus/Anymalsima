@@ -595,7 +595,11 @@ The versioned `RSVR` section in `water.dat` is the authoritative record of
 body storage, the budget step, reach holds, and local credits. The atomic
 file replacement commits both sides of a diversion together. Chunk v5
 records reservoir eligibility and omits projected water from the saved tile
-palette. Chunk v1–v4 liquids and deliberately dry gaps retain their saved
+palette. Older saves sometimes stored the first pool height as independent
+water on excavated land. In chunks that support projection, the current
+pool waterline replaces those stale values inside the pool's wet volume
+when the chunk loads. Water outside that volume keeps its ownership.
+Chunk v1–v4 liquids and deliberately dry gaps retain their saved
 state as their original ownership is ambiguous. Version 3 terrain edit
 summaries carry the cap where a solid or deliberately dry voxel truncates a
 projected column. A chunk published after a worker finishes uses the latest
@@ -645,8 +649,25 @@ grounded walls, without requesting chunks. An unknown frontier, another
 water body, or an exhausted survey budget falls back to local flow.
 While the new lake is filling, the breach takes about half of the reach's
 incoming flow and the original channel becomes shallower downstream.
-A full terminal valley stops taking net flow, and plugging the breach
-leaves the collected water in place.
+On a graded river the inlet waterline is halfway up the top tile. The
+inlet terrace keeps that level while the loss of depth builds gradually
+downstream. Where the river meets a lake, the lake supports the mouth up
+to the river's natural grade. A full terminal valley stops taking net
+flow, and plugging the breach leaves the collected water in place.
+
+Water in a dug cell can also enter the valley through an open side face.
+The same per-second flow and opening limits apply as between local cells.
+Water spreads across the valley's connected area, and the transfer stops
+when the surfaces meet. Pools covering up to one chunk's worth of columns
+show the same height increments as individual water cells.
+
+A second channel can return water from the valley to the same river.
+Only the net diversion lowers the downstream river. The return rate
+depends on the opening and the water depth above its sill, including
+any water already standing in the return mouth. A lower, open return can
+therefore keep the valley below the inlet level even after downstream
+flow recovers. Drainage uses the stored volume within the current layer.
+Rounding the visible surface for meshing does not increase the pressure.
 
 A short dam is certified when a bounded search of the generated channel
 finds wet approaches on both sides but the edited voxels block every

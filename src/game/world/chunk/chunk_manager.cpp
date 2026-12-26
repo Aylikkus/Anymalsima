@@ -4976,13 +4976,17 @@ bool ChunkManager::reconcileWater(
                     tile.liquidLevel == 255 && !chunk.rootEdited(index);
                 if (tile.liquid == LiquidType::Lava) continue;
                 const auto local = snapshot->cells.fill({wx, y0 + y, wz});
-                // Independent tile water stays independent unless it was
-                // adopted into the ledger (a broken swamp/marsh puddle).
+                // Older saves baked the first projected pool level into
+                // dry-land chunks as independent water. Reclaim only water
+                // inside the pool's current certified vertical span.
+                const bool poolWater =
+                    pool.body && pool.fills(y0 + y, poolGround);
                 if (!partial &&
                     (tile.isSolid() ||
                      (tile.isLiquid() &&
                       tile.waterOrigin == WaterOrigin::Independent &&
-                      !oldProjectedRiver && !local)))
+                      !oldProjectedRiver && !local &&
+                      !(poolWater && tile.liquid == LiquidType::Water))))
                     continue;
                 float level = 0;
                 if (y0 + y == c.surface_y && c.groundShape.code() &&
@@ -5051,7 +5055,7 @@ bool ChunkManager::reconcileWater(
                 const auto fill = uint8_t(
                     std::clamp<int>(int(std::lround(level * 255)), 0, 255));
                 const auto origin = local ? WaterOrigin::Local
-                                    : hasReservoir && fill
+                                    : (hasReservoir || poolWater) && fill
                                         ? WaterOrigin::Reservoir
                                         : WaterOrigin::Independent;
                 if (origin == tile.waterOrigin && fill == tile.liquidLevel)

@@ -51,6 +51,8 @@ class StorageCurve {
     WaterVolume capacity() const { return storage.back(); }
     WaterVolume volumeAt(int level) const { return storage.at(level); }
     int levelAt(WaterVolume volume) const;
+    // Fractional waterline for transfers, before mesh quantization.
+    double hydraulicHead(WaterVolume volume) const;
     uint8_t fillAtSurface(WaterVolume volume) const;
 
    private:
@@ -182,6 +184,7 @@ struct ReservoirSnapshot {
             bool operator==(const Backwater&) const = default;
         };
         std::vector<Backwater> banks;
+        std::optional<Backwater> lakeMouth;
         int backwaterAt(int x, int z, int bottom, int full,
                         uint32_t* source = nullptr,
                         Vec2* direction = nullptr) const;
@@ -695,6 +698,8 @@ class Reservoirs {
     bool seaBoundary_ = true;
     // Sub-unit remainder for a local cut's opening-limited delivery.
     std::map<TilePos, unsigned, TilePosLess> cutRemainders;
+    int64_t channelRate(const Channel& channel, const ReservoirSnapshot& state,
+                        double head, bool gameTime, double& sill) const;
     using ChannelKey = std::tuple<uint32_t, uint32_t, uint32_t>;
     std::map<ChannelKey, Channel> channels;
     std::set<TilePos, TilePosLess> flowingMouths;
@@ -779,7 +784,10 @@ class Reservoirs {
         uint32_t parent = 0;
         uint64_t closedAt = 0;
         unsigned gapRemainder = 0;
+        // Derived from the generated river on opening and restore.
+        bool gradedInlet = false;
     };
+    bool gradedInletAt(TilePos opening, const Breach& breach) const;
     bool openConnection(uint32_t reach, TilePos opening, BreachSurvey survey,
                         bool dam);
     WaterVolume breachLimit(const Breach& breach) const;

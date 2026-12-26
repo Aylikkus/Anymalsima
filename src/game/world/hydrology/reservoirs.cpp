@@ -65,6 +65,13 @@ int StorageCurve::levelAt(WaterVolume volume) const {
                storage.begin());
 }
 
+double StorageCurve::hydraulicHead(WaterVolume volume) const {
+    if (volume <= 0) return levelAt(1) - 1;
+    const int top = levelAt(volume);
+    const auto lower = storage[top - 1];
+    return top - 1 + double(volume - lower) / (storage[top] - lower);
+}
+
 uint8_t StorageCurve::fillAtSurface(WaterVolume volume) const {
     const int top = levelAt(volume);
     if (top <= 0) return 255;
@@ -326,7 +333,30 @@ WaterSurface ReservoirSnapshot::projectStanding(
             percent
                 ? full - (depthAtCenter - depthAtCenter * int(percent) / 100)
                 : bottom;
+        // A side cut cannot create a vertical wall across a graded
+        // terrace. Keep the inlet level across its width and introduce
+        // at most a quarter metre of drawdown per metre of fall.
+        if (baseline.gradedRiver &&
+            (stage.downstream.x || stage.downstream.y) && !stage.damAge &&
+            !stage.receding && !stage.recovering &&
+            stage.lakeSupplyPercent == 100) {
+            const int fall = std::max(0, stage.head - baseline.surfaceY);
+            head = std::max(head, full - fall * 255 / 4);
+        }
         if (includeBackwater && (!stage.damUpstream || belowCut)) {
+            // The receiving lake supports the mouth up to its natural
+            // grade. Fade the support upstream without creating a second
+            // river source or changing the delivery ledger.
+            if (const auto& lake = stage.lakeMouth) {
+                const auto dx =
+                    std::abs(WorldWrap::delta(x, lake->tile.x, stage.periodX));
+                const auto dz =
+                    std::abs(WorldWrap::delta(z, lake->tile.y, stage.periodZ));
+                const int distance = int(std::max(dx, dz));
+                const int support = std::min(full, lake->head);
+                if (support > head && distance < 32)
+                    head += (support - head) * std::min(16, 32 - distance) / 16;
+            }
             Vec2 direction = baseline.flow;
             const int backwater =
                 stage.backwaterAt(x, z, bottom, full, nullptr, &direction);
@@ -538,21 +568,39 @@ WaterVolume Reservoirs::exchanged(ReservoirExchange reason) const {
     return totals.at(size_t(reason));
 }
 
+namespace {
+// Small pools can share an edge with individual cells. Give them the
+// same 255 height increments. Keep coarse remesh bands for larger areas.
+uint8_t poolFill(const PoolState& pool, const StorageCurve& shape, int level,
+                 WaterVolume volume) {
+    if (level <= 0) return 255;
+    const auto lower = shape.volumeAt(level - 1);
+    const auto band = shape.volumeAt(level) - lower;
+    // A half tile rounds to 128 units, even in a one-column pool.
+    // Keep that midpoint on the same display band for large pools.
+    if (volume - lower == band / 2 + band % 2 && band > 1) return 128;
+    if (pool.footprint->columns.size() > Chunk::SIZE_X * Chunk::SIZE_Z)
+        return shape.fillAtSurface(volume);
+    return uint8_t(std::ceil(255.0 * (volume - lower) / band));
+}
+}  // namespace
+
 void Reservoirs::updateLevel(ReservoirSnapshot& next, const StorageCurve& shape,
                              uint32_t body, ReservoirChange& change) {
     const int baseline = shape.levelAt(shape.capacity());
     const auto volume = stores.at(body);
     const int level = shape.levelAt(volume);
-    const auto fill = shape.fillAtSurface(volume);
     // Runtime pools publish their level through the pool entry, which also
     // certifies the footprint; generated bodies use the levels map.
     if (const auto pool = next.pools.find(body); pool != next.pools.end()) {
+        const auto fill = poolFill(pool->second, shape, level, volume);
         if (pool->second.level == level && pool->second.fill == fill) return;
         pool->second.level = level;
         pool->second.fill = fill;
         change.bodies.push_back(body);
         return;
     }
+    const auto fill = shape.fillAtSurface(volume);
     const auto oldFill = next.surfaceFills.find(body);
     if (next.level(body, baseline) == level &&
         (oldFill == next.surfaceFills.end() ? 255 : oldFill->second) == fill)
@@ -685,7 +733,8 @@ WaterVolume Reservoirs::transfer(uint32_t body, WaterVolume amount,
     stores[body] = before + accepted;
     totals[size_t(reason)] = add(totals[size_t(reason)], accepted);
     ++serial;
-    if (shape->levelAt(before) != shape->levelAt(stores.at(body)) ||
+    if (snapshot()->pools.contains(body) ||
+        shape->levelAt(before) != shape->levelAt(stores.at(body)) ||
         shape->fillAtSurface(before) != shape->fillAtSurface(stores.at(body))) {
         auto next = std::make_shared<ReservoirSnapshot>(*snapshot());
         ReservoirChange change;
@@ -971,12 +1020,8 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
     const auto before = volume(body);
     const int level = shape->levelAt(before);
     if (level <= 0) return 0;
-    const auto topFill = shape->fillAtSurface(before);
-    const int64_t surfaceUnits = int64_t(level - 1) * 255 + topFill;
-    const int64_t headUnits =
-        std::max<int64_t>(0, surfaceUnits - int64_t(mouth.y) * 255);
-    const int64_t headMilli =
-        std::clamp<int64_t>(headUnits * 1000 / 255, 0, 1000);
+    const auto headMilli = std::lround(
+        1000 * std::clamp(shape->hydraulicHead(before) - mouth.y, 0., 1.));
     if (!headMilli) return 0;
     auto& remainder = cutRemainders[mouth];
     const int64_t rate = int64_t(opening) * headMilli;
@@ -993,6 +1038,7 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
         remainder = 0;
     }
     if (available <= 0) return 0;
+    const bool poolSource = snapshot()->pools.contains(body);
     const int restingLayer =
         generated && (body == GeneratedHydrology::Sea || generated->basin(body))
             ? shape->levelAt(shape->capacity()) - 1
@@ -1005,6 +1051,11 @@ WaterVolume Reservoirs::drainCut(uint32_t body, TilePos mouth, uint64_t elapsed,
         if (y < mouth.y) return profiles.capacity(p);
         const auto left = before - moved;
         if (left <= shape->volumeAt(y)) return 0;
+        // The return flow across this face uses the same physical head.
+        // A rounded-up display band would repeatedly refill the local cell.
+        if (poolSource)
+            return profiles.unitsAt(
+                p, float(std::clamp(shape->hydraulicHead(left) - y, 0., 1.)));
         const int fill =
             left >= shape->volumeAt(y + 1) ? 255 : shape->fillAtSurface(left);
         const auto level =
@@ -2075,11 +2126,29 @@ StorageCurve Reservoirs::breachCurve(const BreachSurvey& survey) {
     return StorageCurve(std::move(storage));
 }
 
-// A flowing spillway needs only a shallow sheet above its sill.
+bool Reservoirs::gradedInletAt(TilePos opening, const Breach& breach) const {
+    if (!breach.reach || breach.dam) return false;
+    for (auto d : std::array<Vec2i, 4>{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
+        const auto cell =
+            canonicalCell({opening.x + d.x, opening.y, opening.z + d.y});
+        const auto channel = generated->riverAt(cell.x, cell.z);
+        if (channel && channel->water.reach == breach.reach &&
+            channel->water.surfaceY == breach.survey.head &&
+            channel->water.gradedRiver)
+            return true;
+    }
+    return false;
+}
+
 WaterVolume Reservoirs::breachLimit(const Breach& breach) const {
     const auto& shape = curves.at(breach.pool);
-    if (!breach.dam) return shape.capacity();
     const auto atSill = shape.volumeAt(breach.survey.head - 1);
+    // Graded rivers run halfway up their top tile. The integer survey
+    // boundary is the ceiling of that tile, above the actual inlet.
+    if (!breach.dam)
+        return breach.gradedInlet ? atSill + (shape.capacity() - atSill + 1) / 2
+                                  : shape.capacity();
+    // A flowing spillway needs only a shallow sheet above its sill.
     return atSill + (shape.capacity() - atSill + 15) / 16;
 }
 
@@ -2452,6 +2521,8 @@ bool Reservoirs::openConnection(uint32_t reach, TilePos p, BreachSurvey survey,
         updateLevel(*next, shape, body, change);
         breaches.insert_or_assign(p, Breach{reach, body, std::move(survey),
                                             true, false, dam, 0, closedAt});
+        auto& opened = breaches.at(p);
+        opened.gradedInlet = gradedInletAt(p, opened);
     }
     ++serial;
     if (dam) beginRiverTransit(reach, p, breaches.at(p).survey);
@@ -2557,7 +2628,23 @@ void Reservoirs::updateRiverStage(uint32_t reach,
                 stage.head = hasBreachStage
                                  ? std::max(stage.head, breach.survey.head)
                                  : breach.survey.head;
-                stage.percent /= 2;
+                // A bypass returning to this reach only removes its net
+                // diversion. Use the continuous return rate so whole-unit
+                // rounding cannot flicker the river between stages.
+                const unsigned diverted = stage.percent - stage.percent / 2;
+                stage.percent -= diverted;
+                const auto normal = naturalReachRates.at(reach);
+                if (const auto back = channels.find({breach.pool, 0, reach});
+                    normal && back != channels.end()) {
+                    const auto head = curves.at(breach.pool)
+                                          .hydraulicHead(volume(breach.pool));
+                    double sill = -1;
+                    const auto state = next ? next : snapshot();
+                    const auto rate =
+                        channelRate(back->second, *state, head, true, sill);
+                    stage.percent += std::min<int64_t>(
+                        diverted, (rate + normal * 5) / (normal * 10));
+                }
                 if (!hasBreachStage) {
                     const int period = generated->periodX();
                     for (const auto d : std::array<Vec2i, 4>{
@@ -2657,6 +2744,22 @@ void Reservoirs::updateRiverStage(uint32_t reach,
     const bool natural = stage.percent == 100 && !stage.receding &&
                          !stage.recovering && stage.lakeSupplyPercent == 100 &&
                          !stage.outletLake && !stage.damAge;
+    if (!natural && hasBreachStage &&
+        route.end == GeneratedHydrology::RiverEnd::Lake) {
+        const auto body = route.receiver;
+        const int top = generated->lake(body).surfaceY;
+        const int level = std::min(top, current->level(body, top));
+        const auto fill = current->surfaceFills.find(body);
+        const int fraction =
+            fill == current->surfaceFills.end() ? 255 : fill->second;
+        const int head =
+            (level - 1) * 255 +
+            (level == top ? fraction * WaterSurface::RestingFill / 255
+                          : fraction);
+        stage.lakeMouth =
+            ReservoirSnapshot::RiverStage::Backwater{route.outlet, head, reach};
+        stage.periodX = generated->periodX();
+    }
     if (natural ? it == current->riverStages.end()
                 : it != current->riverStages.end() && it->second == stage)
         return;
@@ -3032,6 +3135,30 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
         }
         return p;
     };
+    // A wet pool voxel blocks ordinary local storage, but its open faces
+    // can still accept flow. Also recognize a dry, loaded part of the
+    // surveyed basin before the first water band becomes visible.
+    const auto riverPool = [&](TilePos dest) -> const Breach* {
+        if (current->pools.empty() || fillAt(dest)) return nullptr;
+        const auto key = ReservoirSnapshot::columnKey(dest.x, dest.z);
+        for (const auto& [gate, breach] : breaches) {
+            if (!breach.reach || breach.dam || dest.y >= breach.survey.head)
+                continue;
+            const auto& columns =
+                current->pools.at(breach.pool).footprint->columns;
+            const auto column = columns.find(key);
+            if (column == columns.end() || dest.y < column->second.second)
+                continue;
+            const auto status = access(dest);
+            if (status == CellAccess::Open) return &breach;
+            if (status == CellAccess::Blocked && sink) {
+                const auto target = sink(dest);
+                if (target && target->body == breach.pool) return &breach;
+            }
+            return nullptr;
+        }
+        return nullptr;
+    };
     for (size_t i = 0; i < visited; ++i) {
         if (cursor == activeCells.end()) cursor = activeCells.begin();
         const TilePos source = *cursor;
@@ -3073,8 +3200,28 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
             const int from = fillAt(source);
             const auto shared = profiles.opening(source, dest, dx, dz, turn);
             if (!shared) return;
+            const auto* pool = downward ? nullptr : riverPool(dest);
             int offered = 0;
-            if (downward) {
+            if (pool) {
+                const auto& shape = curves.at(pool->pool);
+                const auto before = volume(pool->pool);
+                const auto room = breachLimit(*pool) - before;
+                if (room <= 0) return;
+                // Match the lateral cell rate, but spread the credit across
+                // the entire pool. Stop before the heads cross or the
+                // donor falls below the opening in a partial solid.
+                int high = int(std::min<WaterVolume>({from, 32, room}));
+                while (offered < high) {
+                    const int mid = (offered + high + 1) / 2;
+                    const double receiver =
+                        shape.hydraulicHead(before + mid) - dest.y;
+                    if (profiles.levelOf(source, from - mid) + 1e-5 >=
+                        std::max(double(*shared), receiver))
+                        offered = mid;
+                    else
+                        high = mid - 1;
+                }
+            } else if (downward) {
                 offered = from;
             } else {
                 const float sourceLevel = profiles.levelOf(source, from);
@@ -3113,6 +3260,15 @@ size_t Reservoirs::flow(size_t budget, const CellQuery& access, int periodX,
                 offered = std::min({offered, allowance, faceLimit});
             }
             if (offered <= 0) return;
+            if (pool) {
+                remove(offered);
+                receive({pool->pool, 0, pool->survey.head}, offered, next,
+                        change);
+                if (gameTime)
+                    change.transfers.push_back(
+                        {source, dest, uint8_t(offered)});
+                return;
+            }
             if ((downward && absorb(dest, offered)) || !open(dest) ||
                 fillAt(dest) >= profiles.capacity(dest))
                 return;
@@ -3358,6 +3514,38 @@ bool Reservoirs::clearChannelMouth(TilePos mouth) {
     return removed;
 }
 
+// Thousandths of a water unit per second. The same opening and pressure
+// determine both the stored transfer and its effect on downstream supply.
+int64_t Reservoirs::channelRate(const Channel& channel,
+                                const ReservoirSnapshot& state, double head,
+                                bool gameTime, double& sill) const {
+    int64_t rate = 0;
+    const int runoff = channel.to.body || channel.to.reach ? 1 : 8;
+    for (const auto& [mouth, cert] : channel.mouths) {
+        double threshold = cert.threshold;
+        // A second river cut can keep water standing in the return
+        // mouth. Only the difference between the two surfaces drives
+        // outflow. The local cell keeps its own volume.
+        if (channel.to.reach && state.pools.contains(channel.from) &&
+            mouth.y == cert.threshold) {
+            if (const auto fill = state.cells.fill(mouth)) {
+                const auto profile =
+                    profileQuery ? profileQuery(mouth) : std::nullopt;
+                threshold +=
+                    profile ? profile->levelForUnits(fill) : double(fill) / 255;
+            }
+        }
+        const double depth = std::clamp(head - threshold, 0., 1.);
+        if (!cert.opening || depth <= 0) continue;
+        const auto face = 1000 * depth * cert.opening;
+        rate += std::llround(gameTime
+                                 ? face * CutUnitsPerSecond / WaterUnitsPerBlock
+                                 : face * runoff);
+        sill = std::max(sill, threshold);
+    }
+    return rate;
+}
+
 void Reservoirs::drainChannels(uint64_t elapsed,
                                std::shared_ptr<ReservoirSnapshot>& next,
                                ReservoirChange& change, bool gameTime) {
@@ -3373,52 +3561,37 @@ void Reservoirs::drainChannels(uint64_t elapsed,
         auto current = before;
         const int initialLevel = shape->levelAt(before);
         if (initialLevel <= 0) continue;
-        const auto initialFill = shape->fillAtSurface(before);
-        // The fixed sea keeps its own surface while a finite source falls.
-        const int64_t surfaceUnits =
-            int64_t(initialLevel - 1) * 255 + initialFill;
-        const int runoffFactor = channel.to.body || channel.to.reach ? 1 : 8;
+        const auto sourceLevel = shape->hydraulicHead(before);
         uint64_t remaining = elapsed;
         while (remaining && current > 0) {
-            const int level =
-                seaSource ? initialLevel : shape->levelAt(current);
-            if (level <= 0) break;
-            const auto fill =
-                seaSource ? initialFill : shape->fillAtSurface(current);
-            const int64_t bandSurface = int64_t(level - 1) * 255 + fill;
-            int64_t rateQ = 0;  // water units * 1000 per game second
-            int ceiling = -1;
-            for (const auto& [mouth, cert] : channel.mouths) {
-                (void)mouth;
-                if (cert.threshold >= level || !cert.opening) continue;
-                const int64_t headUnits = std::max<int64_t>(
-                    0, bandSurface - int64_t(cert.threshold) * 255);
-                const int64_t headMilli =
-                    std::clamp<int64_t>(headUnits * 1000 / 255, 0, 1000);
-                if (!headMilli) continue;
-                // Delivery is limited by the actual opening and the head
-                // above its sill. A full face and a full block of head
-                // deliver one block per second.
-                const auto faceRate = int64_t(cert.opening) * headMilli;
-                rateQ += gameTime
-                             ? faceRate * CutUnitsPerSecond / WaterUnitsPerBlock
-                             : faceRate * runoffFactor;
-                ceiling = std::max(ceiling, cert.threshold);
-            }
-            if (!rateQ || ceiling < 0) break;
+            const double head =
+                seaSource ? sourceLevel : shape->hydraulicHead(current);
+            double sill = -1;
+            const auto rateQ =
+                channelRate(channel, *previous, head, gameTime, sill);
+            if (!rateQ || sill < 0) break;
             // Drain to the highest active sill first so a shallow notch
             // goes dry before a deeper cut keeps releasing water.
-            const auto limit = current - shape->volumeAt(ceiling);
+            const int floor = int(sill);
+            const auto lower = shape->volumeAt(floor);
+            const auto band = shape->volumeAt(floor + 1) - lower;
+            const auto limit =
+                current - lower - std::llround((sill - floor) * band);
             if (limit <= 0) break;
-            auto proposed = scaledUnits(rateQ, remaining, channel.remainder);
+            // Re-evaluate the falling head each second for ordinary
+            // updates. Bound long skips to 64 slices plus sill crossings.
+            const auto interval = std::min(remaining, 1 + (elapsed - 1) / 64);
+            auto proposed = scaledUnits(rateQ, interval, channel.remainder);
             const bool spent = proposed < limit;
             if (!spent) {
                 proposed = limit;
                 channel.remainder = 0;
             }
-            if (proposed <= 0) break;
             current -= proposed;
-            if (spent) break;
+            if (spent) {
+                remaining -= interval;
+                continue;
+            }
             // Approximate the time this band needed; a real-time step uses
             // the same rates, and a bulk skip only advances to the next
             // known sill. Integer division avoids overflowing a wide map's
@@ -3426,8 +3599,7 @@ void Reservoirs::drainChannels(uint64_t elapsed,
             const auto perSecond = std::max<int64_t>(1, rateQ / 1000);
             const auto used =
                 std::max<uint64_t>(1, uint64_t(limit / perSecond));
-            if (used >= remaining) break;
-            remaining -= used;
+            remaining -= std::min(used, interval);
         }
         if (current == before) continue;
         // A depleted receiving body may rise above the surveyed tailwater
@@ -3445,18 +3617,14 @@ void Reservoirs::drainChannels(uint64_t elapsed,
                 WaterVolume high = std::min<WaterVolume>(
                     before - current,
                     std::max<WaterVolume>(0, dest.capacity() - stored));
-                const auto head = [](const StorageCurve& shape, WaterVolume v) {
-                    if (!v) return (shape.levelAt(1) - 1) * 255;
-                    return (shape.levelAt(v) - 1) * 255 +
-                           shape.fillAtSurface(v);
-                };
                 while (low < high) {
                     const auto mid = low + (high - low) / 2 + 1;
                     const auto arrival =
                         std::min(add(stored, mid), dest.capacity());
                     const auto sourceHead =
-                        seaSource ? surfaceUnits : head(*shape, before - mid);
-                    if (sourceHead >= head(dest, arrival))
+                        seaSource ? sourceLevel
+                                  : shape->hydraulicHead(before - mid);
+                    if (sourceHead >= dest.hydraulicHead(arrival))
                         low = mid;
                     else
                         high = mid - 1;
@@ -4064,6 +4232,12 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
             }
         }
     }
+    // A returning side channel can reach steady flow while its pool
+    // remains below capacity, or be plugged again after that point.
+    std::set<uint32_t> affected;
+    for (const auto& [opening, breach] : breaches)
+        if (breach.open && !breach.dam && breach.reach)
+            affected.insert(breach.reach);
     // Downstream stages are needed first when projecting junction backwater.
     for (auto it = order.rbegin(); it != order.rend(); ++it) {
         if (!(it->node & ReachFlag)) continue;
@@ -4075,7 +4249,8 @@ void Reservoirs::advanceTo(uint64_t step, std::span<const RiverIntake> intakes,
             springReopenedAt.erase(reopened);
             springClosedAt.erase(id);
         }
-        if (sealedSprings.contains(id) || recovering || reach.lakeSource ||
+        if (affected.contains(id) || sealedSprings.contains(id) || recovering ||
+            reach.lakeSource ||
             (previousStages->riverStages.contains(id) &&
              previousStages->riverStages.at(id).damAge))
             updateRiverStage(id, next, change);
@@ -4434,7 +4609,7 @@ void Reservoirs::restore(ByteView bytes) {
         const auto volume =
             savedStores.contains(id) ? savedStores.at(id) : shape.capacity();
         pool.level = shape.levelAt(volume);
-        pool.fill = shape.fillAtSurface(volume);
+        pool.fill = poolFill(pool, shape, pool.level, volume);
     }
     const auto cells = in.read<uint32_t>();
     for (uint32_t i = 0; i < cells; ++i) {
@@ -4791,6 +4966,8 @@ void Reservoirs::restore(ByteView bytes) {
     poolFootprints.merge(savedFootprints);
     publishedFootprints.reset();
     breaches = std::move(savedBreaches);
+    for (auto& [opening, breach] : breaches)
+        breach.gradedInlet = gradedInletAt(opening, breach);
     sealedSprings = std::move(savedSealed);
     springClosedAt = std::move(savedClosedAt);
     springReopenedAt = std::move(savedReopenedAt);

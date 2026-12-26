@@ -1282,6 +1282,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_local_flow_falls_across_slab_and_wrap
              hydrology_local_water_animates_over_excavated_ledge
              hydrology_river_edits_feed_the_cut_before_falling
+             hydrology_reload_stale_river_pool_tiles
              hydrology_river_pool_drains_through_removed_floor
              hydrology_local_flow_prefers_nearest_drop
              hydrology_local_flow_settles_saved_suspended_water
@@ -1290,6 +1291,8 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_editor_drains_removed_partial_shore
              hydrology_lod_snow_reaches_dry_shore
              hydrology_editor_water_crosses_ready_boundary
+             hydrology_local_water_levels_with_river_pool
+             hydrology_breach_return_restores_downstream_flow
              hydrology_broken_bank_fills_unloaded_valley
              hydrology_editor_seals_spring_and_restores_river
              hydrology_junction_refills_a_cut_after_spring_closes

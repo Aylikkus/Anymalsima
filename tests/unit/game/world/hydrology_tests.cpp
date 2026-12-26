@@ -360,9 +360,10 @@ TEST(hydrology_opening_and_head_limit_channel_delivery) {
     for (uint64_t step = 1; step <= 5; ++step) stepped.advanceTo(step);
     EQUAL(bulk.volume(lake), stepped.volume(lake),
           "one long step matches five one-second steps");
-    // 128 opening * 0.5 head = 64 units per second.
-    EQUAL(shallowBefore - bulk.volume(lake), 64 * 5,
-          "difference in water levels scales the rate");
+    // The first second delivers 128 * 0.5 = 64 units. Pressure then
+    // falls as those units leave the 100-column source.
+    EQUAL(shallowBefore - bulk.volume(lake), 316,
+          "the falling waterline reduces delivery within a display band");
 }
 
 TEST(hydrology_competing_outlets_share_one_supply) {
@@ -1685,6 +1686,25 @@ TEST(hydrology_river_continues_from_lake) {
                    reach.receiver == body && reach.spring.unitsPerStep > 0;
         });
     CHECK(inlet != reaches.end());
+    {
+        Reservoirs water(world->hydrology);
+        const auto mouth = inlet->outlet;
+        // The path endpoint can itself be a lake tile. Project a
+        // half-filled river terrace at that junction.
+        const int top = lake.surfaceY, bed = top - 6;
+        const WaterSurface river{top,   0,   inlet->id, {0, -1},
+                                 false, 128, 5,         true};
+        CHECK(water.openBreach(inlet->id, {10, top, 10},
+                               {top + 1, {{{10, 10}, top, top}}}));
+        const auto state = water.snapshot();
+        const auto reduced =
+            state->projectStanding(&hydro, mouth.x, mouth.y, bed, river, false);
+        const auto supported =
+            state->projectStanding(&hydro, mouth.x, mouth.y, bed, river);
+        CHECK(supported.height() > reduced.height());
+        CHECK(supported.height() <= river.height());
+        CHECK(supported.reach == inlet->id);
+    }
     CHECK(std::none_of(legacy->hydrology->riverReaches().begin(),
                        legacy->hydrology->riverReaches().end(),
                        [](const auto& reach) { return reach.lakeSource; }));
@@ -3416,6 +3436,47 @@ TEST(hydrology_local_water_animates_over_excavated_ledge) {
     CHECK(!plugged || plugged(edge.x, edge.y, edge.z) == 0.f);
 }
 
+TEST(hydrology_reload_stale_river_pool_tiles) {
+    auto world = riverLodScene(32);
+    world.hydrology = GeneratedHydrology::build(world, {}, true, true, true);
+    world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
+    auto& water = *world.reservoirs;
+    const auto reach = world.hydrology->riverReaches().front().id;
+    const TilePos gate{2 * Side + Side / 2, 409, Side / 2};
+    const TilePos adjacent{gate.x + 1, gate.y, gate.z};
+    CHECK(water.openBreach(reach, gate, {410, {{{gate.x, gate.z}, 409, 409}}}));
+    const auto body = water.snapshot()->pools.begin()->first;
+    water.transfer(body, 128, ReservoirExchange::Input);
+    Chunk saved{};
+    saved.projectsWater = true;
+    for (const auto p : {gate, adjacent}) {
+        auto& tile = saved.tiles[p.z % 16][p.y % 16][p.x % 16];
+        tile.liquid = LiquidType::Water;
+        tile.liquidLevel = 16;
+        tile.waterOrigin = WaterOrigin::Independent;
+    }
+    WaterEditFixture f(world);
+    f.load(gate, std::make_shared<const Bytes>(chunk_codec::encode(saved)));
+    CHECK(f.tile(gate).waterOrigin == WaterOrigin::Reservoir);
+    EQUAL(int(f.tile(gate).liquidLevel), 128,
+          "pool replaces stale saved height");
+    CHECK(f.tile(adjacent).waterOrigin == WaterOrigin::Independent);
+    EQUAL(int(f.tile(adjacent).liquidLevel), 16,
+          "unrelated water stays intact");
+    water.transfer(body, -64, ReservoirExchange::Disposal);
+    EQUAL(int(f.tile(gate).liquidLevel), 64, "loaded tile tracks falling pool");
+    water.transfer(body, -64, ReservoirExchange::Disposal);
+    CHECK(!f.tile(gate).isLiquid());
+    water.transfer(body, 96, ReservoirExchange::Input);
+    EQUAL(int(f.tile(gate).liquidLevel), 96, "dry tile refills");
+    CHECK(f.tile(gate).waterOrigin == WaterOrigin::Reservoir);
+    const ChunkCoord slab{unsigned(gate.x / 16), unsigned(gate.y / 16),
+                          unsigned(gate.z / 16)};
+    Chunk decoded{};
+    chunk_codec::decode(chunk_codec::encode(*f.chunks.getChunk(slab)), decoded);
+    CHECK(!decoded.tiles[gate.z % 16][gate.y % 16][gate.x % 16].isLiquid());
+}
+
 TEST(hydrology_river_pool_drains_through_removed_floor) {
     auto world = riverLodScene(32);
     world.hydrology = GeneratedHydrology::build(world, {}, true, true, true);
@@ -3882,6 +3943,143 @@ TEST(hydrology_headwater_dam_responds_to_crest_and_floor_edits) {
     CHECK(f.editor.removeBlock(spring) == EditStatus::Applied);
     f.chunks.commitWaterEdits();
     CHECK(water.damAt(reach.id));
+}
+
+TEST(hydrology_local_water_levels_with_river_pool) {
+    auto world = riverLodScene(32);
+    auto hydro = GeneratedHydrology::build(world, {}, true, true, true);
+    const auto reach = hydro->riverReaches().front().id;
+    Reservoirs water(hydro);
+    const TilePos gate{40, 409, 40}, edge{40, 409, 41}, local{39, 409, 41};
+    CHECK(water.openBreach(
+        reach, gate, {410, {{{40, 40}, 409, 409}, {{40, 41}, 409, 409}}}));
+    // Isolate the three connected columns from further river deliveries.
+    CHECK(water.closeBreach(gate));
+    const auto id = water.snapshot()->pools.begin()->first;
+    water.transfer(id, 12, ReservoirExchange::Input);
+    water.adoptLocal(local, 120);
+    using Access = Reservoirs::CellAccess;
+    auto status = Access::Unknown;
+    const auto access = [&](TilePos p) {
+        if (p == local) return Access::Open;
+        return p == edge ? status : Access::Blocked;
+    };
+    const auto sink = [&](TilePos p) -> std::optional<Reservoirs::Sink> {
+        if (p == edge) return Reservoirs::Sink{id, 0, 410};
+        return {};
+    };
+    water.flow(8, access, 0, sink, true);
+    EQUAL(water.volume(id), 12, "unknown neighbor stays isolated");
+    status = Access::Blocked;  // wet reservoir tiles reject local storage
+    water.wakeLocalBox(local, local, 0);
+    water.advanceTo(1);
+    water.flow(8, access, 0, {}, true);
+    EQUAL(water.volume(id), 12, "a wall has no receiving face");
+    auto narrow = fluid::Profile::open();
+    narrow.openingArea[size_t(Face::PosX)] = .25f;
+    water.setProfileQuery([&](TilePos p) {
+        return p == local ? std::optional(narrow) : std::nullopt;
+    });
+    water.wakeLocalBox(local, local, 0);
+    for (int step = 2; step <= 8; ++step) {
+        water.advanceTo(step);
+        water.flow(8, access, 0, sink, true);
+        const auto state = water.snapshot();
+        EQUAL(water.volume(id) + state->cells.fill(local), 132,
+              "one shared volume across the edge");
+        EQUAL(state->cells.fill(edge), 0,
+              "pool cells are never credited twice");
+        if (step == 2)
+            EQUAL(water.volume(id), 28, "quarter face limits lateral transfer");
+    }
+    EQUAL(water.volume(id), 88, "two pool columns level with the local cell");
+    EQUAL(water.snapshot()->cells.fill(local), 44, "equal pressure stops flow");
+    EQUAL(water.snapshot()->pools.at(id).fill, 44,
+          "the visible pool matches the local waterline");
+    CHECK(!water.hasActiveLocalWater());
+    Reservoirs restored(hydro);
+    restored.restore(water.encode());
+    EQUAL(restored.snapshot()->pools.at(id).fill, 44,
+          "the shared waterline survives a reload");
+}
+
+TEST(hydrology_breach_return_restores_downstream_flow) {
+    auto world = riverLodScene(32);
+    world.rivers.resize(1);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    auto hydro = GeneratedHydrology::build(world, {}, true, true, true);
+    const auto& river = hydro->riverReaches().front();
+    const auto reach = river.id;
+    EQUAL(river.spring.unitsPerStep, 8u, "four units diverted per second");
+    {
+        // The graded inlet supplies half a tile even after reloading.
+        const auto source = river.spring.tile;
+        const auto channel = hydro->riverAt(source.x, source.y);
+        CHECK(channel && channel->water.gradedRiver);
+        const auto top = channel->water.surfaceY;
+        const TilePos bank{source.x, top - 1, source.y + 1};
+        Reservoirs cut(hydro);
+        CHECK(cut.openBreach(reach, bank,
+                             {top, {{{bank.x, bank.z}, bank.y, bank.y}}}));
+        const WaterSurface terrace{top - 1, 0,   reach, {-1, 0},
+                                   false,   128, 5,     true};
+        const auto lower = cut.snapshot()->projectStanding(
+            hydro.get(), bank.x - 1, bank.z, top - 7, terrace);
+        CHECK(channel->water.height() - lower.height() <= 1.25f);
+        Reservoirs loaded(hydro);
+        loaded.restore(cut.encode());
+        loaded.advanceTo(120);
+        const auto state = loaded.snapshot();
+        EQUAL(state->pools.begin()->second.fill, channel->water.topFill,
+              "the pool stops at the graded inlet waterline");
+        CHECK(!state->riverStages.contains(reach));
+    }
+    Reservoirs water(hydro);
+    // Three deeper cells below a thirteen-column top band. A shallow
+    // cut through the side returns to the same reach one terrace down.
+    const TilePos gate{40, 409, 40}, mouth{39, 409, 40};
+    Reservoirs::BreachSurvey pool{410, {}};
+    for (int i = 0; i < 13; ++i) {
+        const int floor = i > 0 && i <= 3 ? 408 : 409;
+        pool.columns.push_back({{40, 40 + i}, floor, floor});
+    }
+    CHECK(water.openBreach(reach, gate, pool));
+    const auto id = water.snapshot()->pools.begin()->first;
+    CHECK(water.setChannelMouth(id, {0, reach, 409}, mouth, 409,
+                                {{38, 409, 40}, mouth, gate}));
+    constexpr int base = 3 * WaterUnitsPerBlock;
+    {
+        Reservoirs backedUp(hydro);
+        backedUp.restore(water.encode());
+        backedUp.adoptLocal(mouth, 128);
+        backedUp.transfer(id, base + 4, ReservoirExchange::Input);
+        backedUp.advanceTo(400, {}, {}, 0, true);
+        EQUAL(backedUp.volume(id), base + 4 + 400 * 4,
+              "a submerged return cannot drain a lower pool");
+        EQUAL(backedUp.snapshot()->cells.fill(mouth), 128,
+              "the local mouth keeps its own water");
+    }
+    water.transfer(id, base + 4, ReservoirExchange::Input);
+    water.advanceTo(1, {}, {}, 0, true);
+    EQUAL(water.volume(id), base + 8, "a thin film drains less than one unit");
+    CHECK(water.snapshot()->riverStages.contains(reach));
+    Reservoirs restored(hydro);
+    restored.restore(water.encode());
+    for (int i = 2; i <= 600; ++i) restored.advanceTo(i, {}, {}, 0, true);
+    // At equilibrium 4/96 of a metre over the sill supplies the return.
+    const auto excess = restored.volume(id) - base;
+    CHECK(excess >= 137 && excess <= 140);
+    CHECK(!restored.snapshot()->riverStages.contains(reach));
+    Reservoirs steady(hydro);
+    steady.restore(restored.encode());
+    CHECK(!steady.snapshot()->riverStages.contains(reach));
+    CHECK(steady.clearChannelMouth(mouth));
+    steady.advanceTo(601, {}, {}, 0, true);
+    CHECK(steady.snapshot()->riverStages.contains(reach));
+    steady.advanceTo(1600, {}, {}, 0, true);
+    EQUAL(steady.volume(id), base + 13 * WaterUnitsPerBlock,
+          "closing the return lets the basin fill");
+    CHECK(!steady.snapshot()->riverStages.contains(reach));
 }
 
 TEST(hydrology_broken_bank_fills_unloaded_valley) {
