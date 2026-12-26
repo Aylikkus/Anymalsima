@@ -2,9 +2,8 @@
 
 Status: **steps 1 to 4 implemented** (see Progress).
 Agreed with the maintainer on 2026-11-19.
-This replaces the way sky light reaches the ground today: a top-down sweep
-through every generated chunk slab. Instead, a saved sky heightmap that
-includes structures is the source of truth. Related: `structures.md` (light
+A saved sky heightmap including structures replaces the need to generate
+every slab above the ground for a top-down sweep. Related: `structures.md` (light
 hand-over, sky occlusion at distance), `light-query.md` (gameplay queries),
 `trees.md`.
 
@@ -14,7 +13,7 @@ hand-over, sky occlusion at distance), `light-query.md` (gameplay queries),
    terrain, structures (generated and built) and edits. Every other form of
    sky light is derived from it at some resolution: voxel light in loaded
    chunks, the distant occlusion map, gameplay queries for unloaded places.
-2. **Sky light comes from straight overhead.** It answers "does this tile
+2. **Direct sky light comes from straight overhead.** It answers "does this tile
    see the sky, and how much": plant growth and anything else that needs to
    know whether a tile has direct sunlight. With day and night, the time of
    day only scales its brightness.
@@ -23,6 +22,20 @@ hand-over, sky occlusion at distance), `light-query.md` (gameplay queries),
    never changes the sky light field or gameplay. A tile can be in the sun's
    shadow on screen in the evening and still count as sky-lit for plants.
    This is intended.
+
+## Planned outdoor shade
+
+[Diffuse skylight](diffuse-skylight.md) adds a separate CPU estimate of
+how much sky is visible from the sides and above. It can brighten an open
+overhang even beyond the 14-tile spread limit. The heightmap supplies
+coarse information. Local geometry matters because the highest opaque
+tile hides any gaps beneath it.
+
+Keep direct exposure and block sunlight values unchanged. The algorithms
+and saved map format may change. Old saves need no compatibility path.
+The indirect spread described below remains part of the existing voxel
+field. The new estimate supplements it for rendering and future NPC
+perception only. Neither kind of indirect light qualifies a crop for growth.
 
 ## Why (measured 2026-11-19)
 
@@ -166,7 +179,7 @@ sky light is 0. Code must not assume one Y range starting at 0.
 | Chunks not lit yet | Estimate × occlusion map (`u_light_chunk.w = 2`) | Kept as a fallback only (see `structures.md`) |
 | Instanced foliage | `foliage_light`: published voxel light or heightmap estimate | Distant crowns and billboards can use the coarse map |
 | Plant growth (`flora_simulation`) | `directSky(x, y, z)`: attenuated overhead light | Germination and catch-up need at least 10. Cover regrowth needs 15. |
-| `LightQuery` sky part | Published voxel light or heightmap estimate, scaled by daylight | The sky API is available for the planned `LightQuery` |
+| Planned [LightQuery](light-query.md) | Direct overhead exposure and separate diffuse exposure, scaled by local daylight for perception | `skyAt` already includes lateral spread. Use `directSky` for direct exposure. |
 
 `SkyHeightMap` (`world/sky/sky_height_map.hpp`) owns the maps and exposes
 `top(x, z)`, `directSky(x, y, z)` and `skyAt(x, y, z)`. Gameplay reads
@@ -179,8 +192,8 @@ sky light through this service.
 3. **Spread without waiting (done).** See Progress.
 4. **Far and gameplay (done).**
    - Build `SkyOcclusionMap` from the heightmap.
-   - Move plant growth, `foliage_light` and the `LightQuery` sky part onto
-     the service.
+   - Move plant growth and `foliage_light` onto the service and expose
+     sky sampling for the future `LightQuery`.
    - Unloaded plants then grow by the same rule as loaded ones.
 5. **Optional: light out of `Tile` (deferred after profiling).** Sky light is derived data and is never
    saved. A lighting-owned buffer per chunk would publish by pointer swap
@@ -361,8 +374,8 @@ everywhere.
   light where available. Elsewhere it estimates lateral light from direct
   light in known columns within 14 tiles, using 4-neighbour distance. Request
   adjacent columns when sampling near their edges. Unloaded cavity walls
-  can change the true voxel spread. The planned `LightQuery` can scale this
-  sky component once daylight is implemented.
+  can change the true voxel spread. This 14-tile estimate covers
+  the existing voxel field only. Diffuse visibility may need a wider area.
 - Plant germination and long-unloaded population catch-up use the same
   direct light threshold of 10. Ground cover needs 15. These checks can run
   before the voxel light arrives and across a missing upper slab. Plant

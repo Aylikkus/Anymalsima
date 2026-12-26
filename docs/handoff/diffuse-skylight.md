@@ -1,0 +1,147 @@
+# Handoff: diffuse skylight
+
+Status: **Approved design, implementation not started.** Related handoffs cover
+[sky light](sky-light.md) and [gameplay light queries](light-query.md).
+
+## Goal
+
+A person standing under a high cliff or an elder tree branch should be able
+to distinguish grass, soil and stone even where no sunlight reaches the
+ground from overhead. A crop in the same spot still receives zero direct
+sunlight. A deep cave should remain as dark as it is today.
+
+The current voxel sky field loses at least one of its 15 levels per step
+away from direct light. Beyond 14 steps, even a wide opening to the sky can
+contribute nothing. In `shaders/world_surface.sh`, `surfaceSunLight`
+multiplies the whole daylight response by exposure. Increasing the spread
+distance would also carry light farther down tunnels. Raising the minimum
+brightness would brighten sealed rooms and nights.
+
+## Keep three quantities distinct
+
+| Quantity | Meaning and use |
+| --- | --- |
+| Direct sky exposure | Existing attenuated overhead light from `SkyHeightMap::directSky` (0–15). Plants and farming keep their existing thresholds. |
+| Diffuse sky exposure | New, time-independent estimate of daylight reaching a place from the surrounding sky and nearby lit surfaces. Rendering and future NPC perception share it. |
+| Artificial light | Existing emitters, colour, attenuation and occlusion. Keep their contribution independent of sky visibility. |
+
+Keep block sunlight values and plant growth checks unchanged. The published
+voxel field (`Tile::lightLevel.sun_exposure`)
+already includes lateral spread. It cannot tell a caller whether a tile has
+direct overhead light. Keep the new field separate and derived on the CPU.
+No NPC behaviour or full `LightQuery` implementation is part of this work.
+
+## Compatibility
+
+Legacy lighting behaviour and old save compatibility are out of scope.
+The implementation may replace internal algorithms, caches and storage
+formats. If the format changes, old saves may be rejected without migration
+or a legacy loading path. No format change is required for its own sake.
+
+## Estimate how much sky is visible
+
+1. **Sample the surrounding sky.** Start with a coarse grid about four tiles
+   apart, 8–16 horizontal directions, several upward angles and increasing
+   sample distances. Include shallow angles so a high branch can block the
+   zenith while leaving much of the sky visible. Use the sky heightmap and
+   available terrain and structure geometry to estimate the visible fraction.
+   Tune spacing, angles and reach against the scenes below and measured cost.
+2. **Check local enclosure.** Refine with nearby voxels, including shaped and
+   compound tiles. Reject paths through solid walls, ceilings and floors.
+   Refine near openings and only interpolate between samples that can share
+   light. Two points at the same horizontal coordinates may be outdoors and
+   in a cave below it. Neither absolute height nor distance below the highest
+   block establishes enclosure.
+3. **Allow a little bounce.** Spread a limited amount of daylight from exposed
+   surfaces over short, unobstructed paths. Attenuate quickly with distance
+   and around corners. A cave mouth can pick up light while a passage beyond
+   a bend stays dark. Artificial emitters must never seed this spread.
+
+A key prototype question is how to represent gaps below opaque structures.
+The heightmap records the highest opaque tile and spans **above** it.
+A column top alone cannot distinguish a suspended branch from a solid
+pillar. Test both at the same top height. Use actual geometry where loaded,
+and evaluate what additional structure or terrain data the coarse estimate
+needs elsewhere. Keep uncertain unloaded estimates conservative. Document
+their limits before relying on them for distant NPC decisions.
+
+## Compute once, share across views and queries
+
+- Build and cache visibility asynchronously. Refresh affected samples,
+  including neighbouring regions within sampling reach, after terrain edits,
+  construction, tree growth or cutting, and sky or structure revisions.
+  Discard stale worker results. Match samples across chunk and world seams.
+- Keep exposure independent of the camera and clock. Apply local daylight
+  when shading or querying. Sunset and sunrise should change illumination
+  without rebuilding visibility. Keep sunless layers dark.
+- Use the refined field near the player and the coarse estimate for distant
+  terrain, joins, structure slabs and unloaded queries. Blend consistently
+  during streaming and changes in level of detail. Missing data should
+  neither flash full daylight nor suddenly black out an elder's shadow.
+- Give the future [LightQuery](light-query.md) access to the same CPU samples
+  without GPU readback or a loaded camera view. NPC vision and stealth can
+  use total illumination. Plant checks continue to read direct sky only.
+
+## Render outdoor shade
+
+In `shaders/world_surface.sh`, separate soft sky illumination from the
+directional sun response. If local spread contributes to shade,
+combine it with the new estimate using a maximum or bounded blend to avoid
+counting the same light twice. Diffuse fill must never activate direct
+sun highlights. Keep the existing brightness of open ground and preserve
+artificial lighting, water attenuation and the minimum light level.
+
+Use slightly warm sunlight and subtly cooler shade that retains material
+colour. Keep the three broad directional bands, softening their contrast
+and transitions in outdoor daylight. Preserve contact shadows and darker
+undersides. Fade the added fill with local daylight so lamps remain
+important at night.
+
+Initial visual targets compare the same material at midday with open,
+sunlit ground. These ratios guide screenshot review, not stored light levels.
+
+| Surface | Relative brightness |
+| --- | ---: |
+| Sunlit ground | 100% |
+| Sunlit vertical face | 75–90% |
+| Ordinary outdoor shade | 65–80% |
+| Under a large elder branch | 45–70% |
+| Under an open cliff | 35–60% |
+| Deep under a low overhang | 15–35% |
+| Cave entrance | 5–25% |
+| Deep underground | Existing darkness |
+
+### Second pass on blocks and partial tiles
+
+After broad shade looks right, reduce the contrast between exposed tops
+and sides. Review the snow and shallow surface handling in
+`shaders/block/block.frag`. For steps, slabs, slopes and compound shapes,
+sample the air beside the exposed portion of the face. Blend across exposed
+edges where appropriate, without borrowing light through a solid cap.
+Small steps should read as continuous terrain while tall walls retain form.
+Scale this softening by available outdoor daylight. Keep enclosed corners
+and underground geometry distinct.
+
+## Delivery and validation
+
+1. **Diagnostics.** Capture fixed views with repeatable seeds, camera and
+   local time. Compare existing voxel sky, diffuse visibility and final
+   daylight separately.
+2. **CPU prototype.** Compare an open cliff, high elder branch, low roof,
+   narrow shaft, bent tunnel and sealed room. Check that closing an opening
+   removes the fill and reopening it restores it. Verify unchanged direct
+   values, tile light values and growth eligibility with headless tests.
+3. **Shader integration.** Compare midday, sunset and night in the same
+   scenes. Check that shaded grass keeps its colour, cave interiors stay
+   dark and a lamp still illuminates a sealed room.
+4. **Surface refinement.** Review grassy stairs, slopes, partial tiles and
+   full walls above and below ground. Check thin floors for light leaks.
+5. **Distance consistency.** Walk from distant terrain into an elder forest.
+   Check terrain, wood, crowns, ordinary foliage, ground plants and world
+   items across chunk boundaries, initial lighting and detail transitions.
+   Future characters should use the same local illumination.
+6. **Query preparation and profiling.** Compare loaded and unloaded samples
+   with the camera elsewhere. Verify a shaded position can have zero direct
+   exposure and positive perceived daylight. Measure worker time, cache
+   memory, upload cost and frame times during elder approaches and repeated
+   edits before settling sampling resolution and GPU storage.
