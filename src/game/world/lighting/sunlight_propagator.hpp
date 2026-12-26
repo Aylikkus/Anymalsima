@@ -65,7 +65,12 @@ class SunLightPropagator {
         return directJobs.size() + indirectJobs.size();
     }
 
+    // Main-thread notification for derived sky fields, including changes
+    // which leave the published 4-bit light unchanged.
+    Signal<uint64_t> opacityChanged;
+
    private:
+    friend class DiffuseVolumes;
     static constexpr int X = Chunk::SIZE_X;
     static constexpr int Y = Chunk::SIZE_Y;
     static constexpr int Z = Chunk::SIZE_Z;

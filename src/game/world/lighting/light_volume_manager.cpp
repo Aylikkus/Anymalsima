@@ -5,7 +5,7 @@
 #include <iostream>
 #include <stdexcept>
 
-#include "world/lighting/sunlight_propagator.hpp"
+#include "world/lighting/diffuse_volumes.hpp"
 
 namespace {
 // Generous idle windows: re-acquiring a slot rebuilds it synchronously, so
@@ -41,7 +41,7 @@ void forNeighborhood(const SurfaceTopology& topology, const ChunkCoord& coord,
 LightVolumeManager::LightVolumeManager(ChunkManager& chunks,
                                        const DataStorage<Block>& blocks,
                                        const BlockLightPropagator* blockLight,
-                                       const SunLightPropagator* sunLight)
+                                       SunLightPropagator* sunLight)
     : chunks(chunks),
       blocks(blocks),
       blockLight(blockLight),
@@ -54,8 +54,7 @@ LightVolumeManager::LightVolumeManager(ChunkManager& chunks,
     };
     if (!supports(format))
         throw std::runtime_error("Light volumes require RGBA8 3D textures");
-    if (!supports(bgfx::TextureFormat::R8))
-        throw std::runtime_error("Ground cover volumes require R8 3D textures");
+    if (sunLight) diffuse = std::make_unique<DiffuseVolumes>(*sunLight);
     readyConnection = chunks.becameReady.connect(
         [this](const ChunkCoord& coord) { changed(coord); });
     lightConnection = chunks.lightChanged.connect(
@@ -94,6 +93,7 @@ void LightVolumeManager::changed(const ChunkCoord& coord) {
 void LightVolumeManager::forget(const ChunkCoord& coord) {
     release(coord);
     cache.erase(coord);
+    if (diffuse) diffuse->forget(coord);
     dirty.erase(coord);
     deferredSince.erase(coord);
     // Neighbors fall back to clamping their own edge cells.
@@ -137,7 +137,7 @@ bool LightVolumeManager::addPage() {
     }
     page->sampler.initTexture("u_light_volume", VolumeStage, page->texture);
     page->coverTexture = bgfx::createTexture3D(
-        PageX, PageY, PageZ, false, bgfx::TextureFormat::R8,
+        PageX, PageY, PageZ, false, format,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_W_CLAMP);
     if (!bgfx::isValid(page->coverTexture)) {
         std::cerr << "Ground cover volume page unavailable; using existing "
@@ -197,6 +197,8 @@ void LightVolumeManager::release(const ChunkCoord& coord) {
 void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
     std::array<const LightVolume::Cells*, 27> neighborhood{};
     std::array<const LightVolume::CoverCells*, 27> coverNeighborhood{};
+    std::array<const LightVolume::Cells*, 27> sky{};
+    static constexpr LightVolume::Cells missing{};
     std::array<bool, 27> rotated{};
     forNeighborhood(
         chunks.topology(), coord,
@@ -205,11 +207,19 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
             const int i = LightVolume::neighbor(dx, dy, dz);
             neighborhood[i] = entry ? &entry->cells : nullptr;
             coverNeighborhood[i] = entry ? &entry->cover : nullptr;
+            if (entry && diffuse) {
+                diffuse->request(n);
+                sky[i] = diffuse->cells(n);
+            }
+            if (!sky[i]) sky[i] = &missing;
             rotated[size_t(i)] = turn == SurfaceTurn::Rotate180;
         });
     if (!neighborhood[LightVolume::neighbor(0, 0, 0)]) return;
     LightVolume::build(neighborhood, scratch, rotated);
     LightVolume::buildCover(coverNeighborhood, coverScratch, rotated);
+    LightVolume::build(sky, surfaceScratch, rotated);
+    for (size_t i = 0; i < coverScratch.size(); ++i)
+        surfaceScratch[4 * i] = coverScratch[i];
 
     const int sx = slot.index % SlotsX;
     const int sy = (slot.index / SlotsX) % SlotsY;
@@ -227,7 +237,7 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
         page.coverTexture, 0, uint16_t(sx * LightVolume::SizeX),
         uint16_t(sy * LightVolume::SizeY), uint16_t(sz * LightVolume::SizeZ),
         LightVolume::SizeX, LightVolume::SizeY, LightVolume::SizeZ,
-        bgfx::copy(coverScratch.data(), uint32_t(coverScratch.size())));
+        bgfx::copy(surfaceScratch.data(), uint32_t(surfaceScratch.size())));
     // The vertex shader turns world positions into slot-local texel
     // coordinates: texel = world - origin + 1 (the border is texel 0).
     auto& binding = page.bindings[slot.index];
@@ -239,7 +249,17 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
                           float(sz * LightVolume::SizeZ), 0.f});
 }
 
+bool LightVolumeManager::diffuseIdle() const {
+    return !diffuse || (diffuse->idle() && dirty.empty());
+}
+
 void LightVolumeManager::update(Vec3 focus) {
+    if (diffuse)
+        for (auto coord : diffuse->update(focus))
+            forNeighborhood(chunks.topology(), coord,
+                            [&](ChunkCoord n, int, int, int, SurfaceTurn) {
+                                if (slots.contains(n)) dirty.insert(n);
+                            });
     ++frame;
     dirty.setTopology(chunks.topology());
     dirty.setPeriodX(chunks.wrap().tiles);
@@ -279,9 +299,22 @@ void LightVolumeManager::update(Vec3 focus) {
         }
     }
     for (auto it = cache.begin(); it != cache.end();) {
-        if (it->second.lastUsed + CacheIdleFrames < frame)
+        if (it->second.lastUsed + CacheIdleFrames < frame) {
+            // A stationary view may draw for minutes without any uploads.
+            // Keep watching edits in every slab used by a live slot.
+            bool inUse = false;
+            forNeighborhood(chunks.topology(), it->first,
+                            [&](ChunkCoord n, int, int, int, SurfaceTurn) {
+                                if (slots.contains(n)) inUse = true;
+                            });
+            if (inUse) {
+                it->second.lastUsed = frame;
+                ++it;
+                continue;
+            }
+            if (diffuse) diffuse->forget(it->first);
             it = cache.erase(it);
-        else
+        } else
             ++it;
     }
 }

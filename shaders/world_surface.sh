@@ -398,14 +398,26 @@ vec3 surfaceLightTint(vec2 chroma)
 // Use the underlying shape so texture detail and its mipmaps do not break
 // up the broad shadow bands. Sky exposure stays continuous in caves, under
 // canopies and in water, with the warm bands strongest under open sky.
-vec3 surfaceSunLight(vec3 geometric, float exposure, vec3 sun)
+// sky.x is overhead exposure, sky.y is diffuse visibility including bounce.
+// Only overhead light can select the directional bands. Local spread and
+// diffuse visibility describe overlapping paths, so take the stronger fill.
+vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
 {
+    float day = surfaceDaylight(sun);
+    float outdoor = smoothstep(0.16, 1.0, day);
     float facing = dot(geometric, sun);
-    float direct = surfaceDirectSun(sun) * smoothstep(0.55, 0.95, exposure);
-    vec3 shade = vec3(0.49, 0.53, 0.63);
-    vec3 ramp = mix(shade, vec3(0.76, 0.77, 0.80), surfaceBand(facing, 0.14));
-    ramp = mix(ramp, vec3(1.0, 0.97, 0.91), surfaceBand(facing, 0.60));
-    return mix(shade, ramp, direct) * (exposure * surfaceDaylight(sun));
+    float direct = surfaceDirectSun(sun) * smoothstep(0.55, 0.95, sky.x);
+    float width = clamp(fwidth(facing), 0.06, 0.12);
+    float mid = smoothstep(0.14 - width, 0.14 + width, facing);
+    float high = smoothstep(0.60 - width, 0.60 + width, facing);
+    vec3 night = vec3(0.49, 0.53, 0.63);
+    float up = smoothstep(-1.0, 0.2, geometric.y);
+    vec3 shade = mix(night, vec3(0.71, 0.76, 0.84), outdoor * up);
+    vec3 ramp = mix(shade, vec3(0.83, 0.84, 0.87), mid);
+    ramp = mix(ramp, vec3(1.0, 0.97, 0.91), high);
+    vec3 voxel = mix(shade, ramp, direct) * exposure;
+    vec3 fill = shade * (sqrt(sky.y) * outdoor);
+    return max(voxel, fill) * day;
 }
 
 // light.x = sky exposure, light.y = block (artificial) light, both 0..1.
@@ -416,14 +428,14 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec3 sun)
 // channel, like the voxel field, so near and far light hand over smoothly.
 vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
-                  vec3 far, float softSides, vec3 sun)
+                  vec3 far, float softSides, vec3 sun, vec2 skyExposure)
 {
-    vec3 sky = surfaceSunLight(geometric, light.x, sun);
+    vec3 sky = surfaceSunLight(geometric, light.x, skyExposure, sun);
     if (softSides > 0.0 && abs(geometric.y) < 0.5) {
         // Wrapped sky for near-vertical faces. It takes the brightness of
         // the face's own top-facing sky, so it brightens thin steps by day
         // and stays dark at night instead of becoming self-lit.
-        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x, sun);
+        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x, skyExposure, sun);
         sky = mix(sky, max(sky, top), softSides);
     }
     float toward = mix(1.0, max(dot(normal, blockDir), 0.0), blockDirStrength);
@@ -433,6 +445,15 @@ vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
     vec3 lit = max(sky, min(block, vec3_splat(1.0)));
     return albedo * max(lit, vec3_splat(SURFACE_MIN_LIGHT));
 }
+// Non-volume draws have only their existing exposure estimate.
+vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
+                  vec3 blockTint, vec3 blockDir, float blockDirStrength,
+                  vec3 far, float softSides, vec3 sun)
+{
+    return surfaceLight(geometric, normal, albedo, light, blockTint, blockDir,
+                        blockDirStrength, far, softSides, sun, vec2(light.x, 0.0));
+}
+
 float surfaceWaterSky(float y, float waterHeight)
 {
     // Water opacity is 8: full sky at the surface, about 7/15 one tile

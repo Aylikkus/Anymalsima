@@ -60,6 +60,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/light_volume.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/voxel_light.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/diffuse_skylight.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/lighting/diffuse_volumes.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/world_editor.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/terrain_edits.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/terrain_edit_tracker.cpp
@@ -824,7 +825,7 @@ add_test(NAME game.world.structure_chunk_stamping
 set_tests_properties(game.world.structure_chunk_stamping PROPERTIES
     LABELS "integration;gameplay;world;structures" TIMEOUT 10)
 # Sky heightmap (docs/handoff/sky-light.md).
-foreach(case diffuse_scenes diffuse_opening diffuse_geometry)
+foreach(case diffuse_scenes diffuse_opening diffuse_geometry diffuse_volume_publication)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "integration;gameplay;world;lighting" TIMEOUT 60)

@@ -17,6 +17,7 @@
 #include <thread>
 #include <unordered_map>
 
+#include "diffuse_scene.hpp"
 #include "game.hpp"
 #include "gettext_wrapper.hpp"
 #include "lod_capture_renderer.hpp"
@@ -326,6 +327,8 @@ int main(int argc, char** argv) {
     // Day view, then debug lamps at night (block light, far light and
     // glare), then the same lamps from 350 tiles away and high above (far
     // light on distant terrain and glare).
+    const bool diffuse = scenario == "diffuse";
+    DiffuseScene diffuseScene;
     const bool lights = scenario == "lights";
     const bool shapeLighting = scenario == "shape_lighting";
     const bool shapes = scenario == "shapes" || shapeLighting;
@@ -339,10 +342,10 @@ int main(int argc, char** argv) {
     const bool occlusion = forestLighting && !std::getenv("SMOKE_NO_OCCLUSION");
     const bool handover = (molten && !moltenFar) || scenario == "handover" ||
                           walking || structure || seams || wrapScene ||
-                          lights || riverScene || savedScene || shapes ||
-                          natural || weather;
-    const bool useVolumes =
-        forestLighting || molten || riverScene || shapes || natural || weather;
+                          lights || diffuse || riverScene || savedScene ||
+                          shapes || natural || weather;
+    const bool useVolumes = forestLighting || molten || riverScene || shapes ||
+                            natural || weather || diffuse;
     const bool travel = scenario == "travel" || walking;
     {
         ResourceManager assets;
@@ -695,6 +698,15 @@ int main(int argc, char** argv) {
         if (savedCamera)
             camera = {savedCamera->position, savedCamera->yaw,
                       savedCamera->pitch, savedCamera->distance};
+        if (diffuse) {
+            shapeY = SEA_LEVEL_Y;
+            for (int x = -16; x <= 16; ++x)
+                for (int z = -16; z <= 16; ++z)
+                    shapeY = std::max(shapeY,
+                                      surface.height(ShapeX + x, ShapeZ + z));
+            shapeY += 4;
+            camera = {{ShapeX + .5f, shapeY + 2.7f, ShapeZ + .5f}, 0, -.31f, 0};
+        }
         if (shapes) {
             for (int dz = -2; dz <= 2; ++dz)
                 for (int dx = -4; dx <= 3; ++dx)
@@ -1116,6 +1128,15 @@ int main(int argc, char** argv) {
                                 weatherSave->meta.worldDays))
                             result = 1;
                     }
+                    if (diffuse) {
+                        constexpr double times[] = {.5, .75, 0};
+                        skyState =
+                            skyAtTime(times[phase % 3], world.genSettings.seed,
+                                      world.shape);
+                        lightRenderer.setSky(skyState);
+                        diffuseScene.place(phase / 3, {ShapeX, shapeY, ShapeZ},
+                                           chunks, editor, assets, registry);
+                    }
                     if (shapes && !shapesPlaced &&
                         chunks.tileAt(ShapeX - 4, shapeY, ShapeZ) &&
                         chunks.tileAt(ShapeX + 3, shapeY, ShapeZ)) {
@@ -1202,7 +1223,7 @@ int main(int argc, char** argv) {
                 const double now = std::chrono::duration<double>(
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
-                if (lights || shapeLighting)
+                if (lights || shapeLighting || diffuse)
                     lightRenderer.update(registry, camera, world.topology(),
                                          now);
                 const auto lodStageStart = SmokeClock::now();
@@ -1258,7 +1279,7 @@ int main(int argc, char** argv) {
                                    lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
                 else if (freezeAnimation)
                     water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
-                if (lights || shapeLighting) {
+                if (lights || shapeLighting || diffuse) {
                     static uint64_t lodVersion = 0;
                     if (lod.drawnVersion() != lodVersion) {
                         lodVersion = lod.drawnVersion();
@@ -1588,6 +1609,9 @@ int main(int argc, char** argv) {
                       !chunks.meshInFlight() && !chunks.hasStructureWork() &&
                       pool.get_tasks_total() == 0)) &&
                     !riverFlight && lod.backlog() == 0 && lod.jobCount() == 0 &&
+                    (!diffuse || (diffuseScene.placed == phase / 3 &&
+                                  volumes.diffuseIdle() &&
+                                  !chunks.meshInFlight() && skyMap.isIdle())) &&
                     (!shapeLighting ||
                      (shapesPlaced &&
                       lightRenderer.shadows().slot(beaconId) >= 0)) &&
@@ -1663,8 +1687,9 @@ int main(int argc, char** argv) {
                     std::ofstream image(
                         output +
                             (travel || structure || seams || wrapScene ||
-                                     lights || molten || riverScene ||
-                                     shapeLighting || weather || weatherDistance
+                                     lights || diffuse || molten ||
+                                     riverScene || shapeLighting || weather ||
+                                     weatherDistance
                                  ? "_" + std::to_string(phase)
                                  : "") +
                             (beforeMotion ? "_before"
@@ -2494,6 +2519,11 @@ int main(int argc, char** argv) {
                     camera.pitch = .1f;
                     camera.distance = .5f;
                 }
+                if (settled >= 10 && diffuse) {
+                    if (phase == DiffuseScene::LastPhase) break;
+                    ++phase;
+                    settled = 0;
+                }
                 if (settled >= 10 && shapeLighting) {
                     if (phase == 3) break;
                     ++phase;
@@ -2933,6 +2963,8 @@ int main(int argc, char** argv) {
                 result = 1;
             if (riverScene &&
                 (phase < 3 || settled < 10 || !capturedTransition))
+                result = 1;
+            if (diffuse && (phase < DiffuseScene::LastPhase || settled < 10))
                 result = 1;
             if (lights && (phase < 8 || settled < 10)) result = 1;
             if (shapes && (!shapesPlaced || settled < 10)) result = 1;

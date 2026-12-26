@@ -11,6 +11,7 @@
 #include "world/editing/terrain_edit_tracker.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/lighting/diffuse_volumes.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
 #include "world/preview/preview_trees.hpp"
@@ -3228,6 +3229,61 @@ void lightAll(TreeStream& f, SunLightPropagator& sun,
              (map && !map->isIdle()));
 }
 }  // namespace
+
+TEST(diffuse_volume_publication) {
+    TreeStream f;
+    TerrainEdits edits;
+    const auto& blocks = f.assets.getStorage<Block>();
+    SkyHeightMap map(*f.chunks, edits, blocks, f.pool);
+    SunLightPropagator sun(*f.chunks, blocks, f.pool, &map);
+    constexpr ChunkCoord c{18, 50, 18};
+    for (unsigned x = 15; x <= 21; ++x)
+        for (unsigned z = 15; z <= 21; ++z) {
+            loadSlabs(f, x, z, c.y, c.y + 1);
+            map.request(x, z);
+        }
+    lightAll(f, sun, &map);
+    DiffuseVolumes volumes(sun);
+    WorldEditor editor(*f.chunks, &sun, blocks);
+    constexpr TilePos p{18 * 16 + 8, 50 * 16 + 1, 18 * 16 + 8};
+    const auto stone = blocks.get("blocks.loam_topsoil").id;
+    CHECK(editor.setBlock({p.x, p.y - 1, p.z}, stone) == EditStatus::Applied);
+    const auto roof = [&](uint8_t id) {
+        CHECK(editor.setBlock({p.x, p.y + 10, p.z}, id) == EditStatus::Applied);
+        lightAll(f, sun, &map);
+    };
+    roof(stone);
+    const Vec3 focus{float(p.x), float(p.y), float(p.z)};
+    volumes.request(c);
+    CHECK(volumes.update(focus).empty());
+    CHECK(f.pool.wait_for(std::chrono::seconds(5)));
+    // Invalidate after completion but before the main thread collects.
+    roof(0);
+    CHECK(volumes.update(focus).empty());
+    CHECK(!volumes.cells(c));
+    auto settleVolume = [&] {
+        CHECK(f.pool.wait_for(std::chrono::seconds(5)));
+        CHECK(volumes.update(focus) == std::vector<ChunkCoord>{c});
+        CHECK(volumes.idle());
+        CHECK(volumes.cells(c));
+    };
+    settleVolume();
+    constexpr int i = LightVolume::cellIndex(8, 1, 8);
+    CHECK((*volumes.cells(c))[i + 2] == 255);
+    roof(stone);
+    CHECK(volumes.update(focus).empty());
+    settleVolume();
+    const auto& data = *volumes.cells(c);
+    CHECK(data[i + 1] > 0);
+    CHECK(data[i + 2] == 0);
+    CHECK(data[i + 3] == 255);
+    CHECK(data[LightVolume::cellIndex(8, 0, 8) + 1] == 0);
+    volumes.forget(c);
+    CHECK(!volumes.cells(c));
+    volumes.request(c);
+    CHECK(volumes.update(focus).empty());
+    // Teardown with an outstanding snapshot.
+}
 
 // Step 2 of docs/handoff/sky-light.md: seeded from the heightmap, slabs
 // light as if every slab up to the sky were loaded, without loading them.

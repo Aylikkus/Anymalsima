@@ -158,6 +158,14 @@ cmake --build build --target lod_render_smoke
 build/tests/lod_render_smoke /tmp/capture 900 lights
 ```
 
+The [diffuse skylight comparison](../docs/handoff/diffuse-skylight.md#reproduce-the-vulkan-comparison)
+captures eight fixed views at noon, sunset and midnight, including a sealed
+room before and after a lamp is added.
+
+```bash
+SMOKE_RADIUS=4 SMOKE_FREEZE_ANIM=1 build/tests/lod_render_smoke build/diffuse-stage3 4000 diffuse
+```
+
 The wrap scenes look across each boundary from both sides and count background
 pixels below the horizon. `wrap` uses an older X-wrapped world and `wrap_z`
 enables Z wrapping.

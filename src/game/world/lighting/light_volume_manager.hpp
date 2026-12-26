@@ -5,12 +5,13 @@
 #include <unordered_map>
 #include <vector>
 
-#include "world/lighting/block_light_propagator.hpp"
 #include "world/chunk/camera_work_queue.hpp"
 #include "world/chunk/chunk_manager.hpp"
+#include "world/lighting/block_light_propagator.hpp"
 #include "world/lighting/light_volume.hpp"
 
 class SunLightPropagator;
+class DiffuseVolumes;
 
 // Main-thread owner of the GPU light volumes sampled by the block shader.
 //
@@ -20,8 +21,8 @@ class SunLightPropagator;
 // sides of a chunk face. Light changes only re-upload slots; they never
 // remesh. Pages avoid one texture per chunk (bgfx caps textures at 4096).
 //
-// Each page has a second R8 texture with the same slot layout holding
-// ground-cover density (LightVolume::buildCover), sampled as
+// Each page has a second RGBA8 texture with the same slot layout holding
+// ground-cover density, diffuse and direct sky, and validity, sampled as
 // u_cover_volume through the same u_light_slot/u_light_chunk uniforms.
 class LightVolumeManager {
    public:
@@ -44,7 +45,7 @@ class LightVolumeManager {
     // in block.frag). Both must outlive the manager.
     LightVolumeManager(ChunkManager& chunks, const DataStorage<Block>& blocks,
                        const BlockLightPropagator* blockLight = nullptr,
-                       const SunLightPropagator* sunLight = nullptr);
+                       SunLightPropagator* sunLight = nullptr);
     ~LightVolumeManager();
     LightVolumeManager(const LightVolumeManager&) = delete;
     LightVolumeManager& operator=(const LightVolumeManager&) = delete;
@@ -59,6 +60,7 @@ class LightVolumeManager {
     // available; the chunk must then be skipped this frame.
     bool prepare(const ChunkCoord& coord);
     bool bind(const ChunkCoord& coord, std::vector<ShaderProperty*>& uniforms);
+    bool diffuseIdle() const;
     size_t pageCount() const { return pages.size(); }
     size_t slotCount() const { return slots.size(); }
 
@@ -117,4 +119,6 @@ class LightVolumeManager {
     uint64_t frame = 1;
     LightVolume::Volume scratch;
     LightVolume::CoverVolume coverScratch;
+    LightVolume::Volume surfaceScratch;
+    std::unique_ptr<DiffuseVolumes> diffuse;
 };

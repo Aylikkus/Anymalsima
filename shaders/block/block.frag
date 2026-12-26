@@ -16,7 +16,7 @@ uniform vec4 u_light_slot;   // xyz = slot base texel inside the page
 // LightShadows atlas and LodLightMap (LightRenderer).
 SAMPLER2D(u_shadow_atlas, 3);
 SAMPLER2D(u_lod_light_map, 4);
-// Ground-cover density in the light volume's slot layout (R, 0-1).
+// Same slots. R cover, G diffuse sky, B overhead sky, A ready.
 SAMPLER3D(u_cover_volume, 5);
 // Sky light under structures (SkyOcclusionMap, LightRenderer), for draws
 // without a light volume.
@@ -186,10 +186,20 @@ void main()
     if (soft > 0.0 && u_light_chunk.w > 0.5 && abs(geometric.y) < 0.5)
         light.x = max(light.x,
                       sampleLightVolume(v_light + vec3(0.0, 1.0, 0.0)).r);
+    vec2 skyExposure = vec2(light.x, 0.0);
+    if (u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5 && v_layer >= -1.5) {
+        vec3 texel = clamp(v_light, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
+        vec4 skyCell = texture3D(u_cover_volume,
+                                 (texel + u_light_slot.xyz) * LIGHT_PAGE_INV);
+        // Pending neighbours carry zeroes. Keep the voxel estimate for
+        // their share of the trilinear footprint.
+        skyExposure.x = min(light.x, skyCell.b + light.x * (1.0 - skyCell.a));
+        skyExposure.y = skyCell.g;
+    }
     vec3 sun = surfaceSunDirection();
     vec3 unlit = color;
     color = surfaceLight(geometric, normal, color, light, tint, blockDir,
-                         blockDirStrength, far, soft, sun);
+                         blockDirStrength, far, soft, sun, skyExposure);
     if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

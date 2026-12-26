@@ -57,8 +57,7 @@ struct Scene : test::SunlightFixture {
     }
 
     // Optional PPM strips. Each pixel represents a horizontal white surface
-    // under a vertical noon sun. The preview uses the existing two endpoint
-    // colours and reserves the warm highlight for direct light.
+    // under a vertical noon sun, before and after stage 3.
     void draw(std::ostream& out, sky::DiffuseSkylight& field) {
         for (int z = 0; z < Side; ++z)
             for (int panel = 0; panel < 5; ++panel)
@@ -70,20 +69,23 @@ struct Scene : test::SunlightFixture {
                     const auto diffuse = field.sample({x, Base + 1, z});
                     const float levels[] = {direct, voxel, diffuse.visibility};
                     const float warm[] = {1, .97f, .91f},
-                                cool[] = {.49f, .53f, .63f};
+                                baseline[] = {.49f, .53f, .63f},
+                                cool[] = {.71f, .76f, .84f};
                     for (int c = 0; c < 3; ++c) {
                         const float daylight =
                             direct
                                 ? warm[c]
-                                : cool[c] * std::max(voxel, diffuse.exposure());
-                        // Current surfaceSunLight at noon on a flat top.
+                                : cool[c] *
+                                      std::max(voxel,
+                                               std::sqrt(diffuse.exposure()));
+                        // Original voxel-only ramp on a flat top.
                         const float tSun =
                             std::clamp((voxel - .55f) / .4f, 0.f, 1.f);
-                        const float current =
-                            voxel * std::lerp(cool[c], warm[c],
+                        const float original =
+                            voxel * std::lerp(baseline[c], warm[c],
                                               tSun * tSun * (3 - 2 * tSun));
                         const float v = panel < 3    ? levels[panel]
-                                        : panel == 3 ? current
+                                        : panel == 3 ? original
                                                      : daylight;
                         out.put(char(t.isSolid() ? 24 : std::lround(v * 255)));
                     }

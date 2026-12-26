@@ -1,6 +1,6 @@
 # Handoff: diffuse skylight
 
-Status: **Stages 1 and 2 implemented as a headless CPU prototype.** Related handoffs cover
+Status: **Stages 1–3 implemented for detailed blocks.** Related handoffs cover
 [sky light](sky-light.md) and [gameplay light queries](light-query.md).
 
 ## Goal
@@ -10,10 +10,10 @@ to distinguish grass, soil and stone even where no sunlight reaches the
 ground from overhead. A crop in the same spot still receives zero direct
 sunlight. A deep cave should remain as dark as it is today.
 
-The current voxel sky field loses at least one of its 15 levels per step
+The voxel sky field loses at least one of its 15 levels per step
 away from direct light. Beyond 14 steps, even a wide opening to the sky can
-contribute nothing. In `shaders/world_surface.sh`, `surfaceSunLight`
-multiplies the whole daylight response by exposure. Increasing the spread
+contribute nothing. Before stage 3, `surfaceSunLight` in `shaders/world_surface.sh`
+multiplied the whole daylight response by exposure. Increasing the spread
 distance would also carry light farther down tunnels. Raising the minimum
 brightness would brighten sealed rooms and nights.
 
@@ -139,13 +139,12 @@ tiles with fixed geometry and assumes a vertical sun at local noon. Solid
 cross sections appear in dark grey.
 
 Read left to right across each row for direct sky, published voxel sky,
-visible sky fraction, current daylight and proposed daylight. The last two
-panels are CPU references for a flat white top using the colours in
-`surfaceSunLight`. The preview uses the stronger of voxel exposure and
-diffuse exposure including bounce in shade. Only overhead sun gives a
-highlight. These panels omit artificial light, minimum brightness, materials
-and postprocessing. Shader and in-game screenshot comparisons start in
-stage 3.
+visible sky fraction, original voxel-only daylight and stage 3 daylight.
+The last two panels approximate a flat white top. The new response uses
+the stronger of voxel exposure and the square root of diffuse exposure
+including bounce in shade. Only overhead sun gives a highlight. These
+panels omit artificial light, minimum brightness, materials and
+postprocessing.
 
 | Row, top to bottom | Direct / 15 | Voxel / 15 | Sky visible at centre |
 | --- | ---: | ---: | ---: |
@@ -179,9 +178,58 @@ space below an opaque top as solid. This loses the gap beneath an unloaded
 branch. Missing columns cannot establish an open sky path. Distant use
 will need more geometry or explicit gap information.
 
-No live streaming jobs, automatic invalidation, GPU uploads or save data
-are attached to the prototype. Future scheduling must account for the
-extra four tiles of bounce reach and discard stale revisions.
+## Stage 3 rendering
+
+For detailed blocks, `DiffuseVolumes` schedules up to four builds on the
+world pool. Each build shares the sunlight sweep's immutable opacity slabs
+and sky tiles and copies direct exposure. It traces shaded air next to
+geometry. The sampling radius includes the extra four tiles of bounce.
+Column changes invalidate nearby jobs even when the published voxel light
+stays the same. The main thread rejects stale results and refreshes the
+affected volume borders. No derived light is saved.
+
+The block shader reads the existing cover atlas at sampler 5, now RGBA8.
+Red holds cover density, green diffuse exposure, blue direct exposure and
+alpha readiness. A pending sample uses the voxel estimate. Rebuilds keep
+the last complete volume until replacement. The shared surface shader
+uses local daylight to fade the added fill to zero at night. The artificial
+light volume, water attenuation and minimum light are independent. Moving
+the sun does not invalidate samples.
+
+Partial-face sampling and distant terrain, foliage and item consistency
+remain for stages 4 and 5. These other draw paths use the shared colour
+ramp with their existing exposure estimates. Dense shaded geometry can
+take longer to converge. Profile this and the larger atlas in stage 6.
+
+### Reproduce the Vulkan comparison
+
+With a display and Vulkan device, run from the repository root.
+
+```sh
+cmake --build build --target lod_render_smoke --parallel 6
+SMOKE_RADIUS=4 SMOKE_FREEZE_ANIM=1 build/tests/lod_render_smoke build/diffuse-stage3 4000 diffuse
+```
+
+The harness writes `build/diffuse-stage3_0.ppm` through `_23.ppm` in
+groups of three (noon, sunset, midnight). The fixed landscape uses height
+seed 1234 and feature seed 5678. The camera faces along +Z at the same
+grass, soil and limestone strips for every view.
+
+| Frames | Scene | Midday grass brightness relative to open ground |
+| --- | --- | ---: |
+| 0–2 | Open ground | 100% |
+| 3–5 | High wood canopy | 67% |
+| 6–8 | Open cliff | 46% |
+| 9–11 | Low roof | 33% |
+| 12–14 | Narrow shaft | Wall in view |
+| 15–17 | Bent tunnel | Enclosed |
+| 18–20 | Sealed room | Lamp off |
+| 21–23 | Same room | Lamp on |
+
+The ratios compare mean screenshot luma in a 160 × 100 grass patch at
+(260, 535) on the 1280 × 720 captures, using RGB weights 0.2126, 0.7152
+and 0.0722. They are visual checks for this fixture. The sealed room
+had the same mean brightness at all three times for each lamp state.
 
 ## Delivery and validation
 

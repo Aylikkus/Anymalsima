@@ -17,6 +17,7 @@ SunLightPropagator::SunLightPropagator(ChunkManager& chunks,
     // Heightmap changes can affect both direct seeds and unloaded halos.
     if (sky)
         skyConnection = sky->changed.connect([this](uint64_t column) {
+            opacityChanged.emit(column);
             if (const auto it = columnChunks.find(column);
                 it != columnChunks.end() && !it->second.empty()) {
                 columnRevisions[column] = ++nextRevision;
@@ -105,6 +106,7 @@ void SunLightPropagator::ready(const ChunkCoord& coord) {
     states[coord] = State{};
     const auto column = columnKey(coord.x, coord.z);
     columnChunks[column].insert(coord);
+    opacityChanged.emit(column);
     columnRevisions[column] = ++nextRevision;
     pendingDirect.insert(column);
     invalidateAround(coord);
@@ -123,6 +125,7 @@ void SunLightPropagator::removed(const ChunkCoord& coord) {
     // remaining slab and its neighbours (quadratic, tens of milliseconds
     // per region border), and an emptied column needs nothing at all.
     columnRevisions[column] = ++nextRevision;
+    opacityChanged.emit(column);
     removedColumns.insert(column);
 }
 
@@ -131,6 +134,7 @@ void SunLightPropagator::markEnvironmentChanged(const ChunkCoord& coord) {
     if (it == states.end()) return;
     it->second.opacityStale = true;
     const auto key = columnKey(coord.x, coord.z);
+    opacityChanged.emit(key);
     columnRevisions[key] = ++nextRevision;
     pendingDirect.insert(key);
     invalidateAround(coord);
@@ -138,6 +142,7 @@ void SunLightPropagator::markEnvironmentChanged(const ChunkCoord& coord) {
 
 void SunLightPropagator::markColumnDirty(unsigned cx, unsigned cz) {
     const auto key = columnKey(cx, cz);
+    opacityChanged.emit(key);
     columnRevisions[key] = ++nextRevision;
     pendingDirect.insert(key);
     const auto& members = columnChunks[key];
