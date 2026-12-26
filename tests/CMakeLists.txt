@@ -59,6 +59,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/sky/sky_height_map.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/light_volume.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/voxel_light.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/lighting/diffuse_skylight.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/world_editor.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/terrain_edits.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/editing/terrain_edit_tracker.cpp
@@ -193,6 +194,7 @@ add_executable(world_logic_tests
     unit/game/world/support_loss_tests.cpp
     unit/game/items/block_tests.cpp
     integration/world_lighting_tests.cpp
+    integration/diffuse_skylight_tests.cpp
     integration/sunlight_boundary_tests.cpp
     integration/lighting_priority_tests.cpp
     integration/region_persistence_tests.cpp
@@ -822,6 +824,11 @@ add_test(NAME game.world.structure_chunk_stamping
 set_tests_properties(game.world.structure_chunk_stamping PROPERTIES
     LABELS "integration;gameplay;world;structures" TIMEOUT 10)
 # Sky heightmap (docs/handoff/sky-light.md).
+foreach(case diffuse_scenes diffuse_opening diffuse_geometry)
+    add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
+    set_tests_properties(game.world.${case} PROPERTIES
+        LABELS "integration;gameplay;world;lighting" TIMEOUT 60)
+endforeach()
 foreach(case sky_column_scan_and_direct sky_tile_build_sources
              sky_cliff_roof_blocks_direct_below
              sky_tile_overrides sky_codec_roundtrip sky_shape_transmission_and_overrides tree_wood_tops_match_raster

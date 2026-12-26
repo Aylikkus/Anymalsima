@@ -7,6 +7,7 @@
 #include "world/flora/flora_generator.hpp"
 #include "world/flora/flora_mesh_builder.hpp"
 #include "world/flora/flora_simulation.hpp"
+#include "world/lighting/diffuse_skylight.hpp"
 #include "world/save/flora_codec.hpp"
 #include "world/save/region_file.hpp"
 #include "world/save/world_meta.hpp"
@@ -721,7 +722,30 @@ TEST(flora_catchup_uses_direct_sky) {
     sky::Overrides overrides;
     const auto key = SkyHeightMap::columnKey(coord.x, coord.z);
     for (int i = 0; i < sky::Tile::Size; ++i) overrides[key][i].opaque = Roof;
+    const auto& plant = original->instances.front();
+    const TilePos probe{int(coord.x) * Chunk::SIZE_X + plant.tileX(),
+                        int(coord.y) * Chunk::SIZE_Y + plant.y + 1,
+                        int(coord.z) * Chunk::SIZE_Z + plant.tileZ()};
     f.skyMap->setOverrides(std::move(overrides));
+    const auto roof = f.skyMap->column(probe.x, probe.z);
+    CHECK(roof && roof->opaque == Roof);
+    // Model a known air gap under the suspended roof, open on all sides.
+    // A positive diffuse reading must not rescue these plants.
+    sky::Column clear;
+    sky::DiffuseSkylight field(
+        {f.chunks->topology(),
+         [&](int x, int z) {
+             return x / Chunk::SIZE_X == int(coord.x) &&
+                            z / Chunk::SIZE_Z == int(coord.z)
+                        ? &*roof
+                        : &clear;
+         },
+         [](TilePos p) -> std::optional<voxel_light::Cell> {
+             if (p.y < Roof) return voxel_light::Cell{};
+             return std::nullopt;
+         }});
+    CHECK(field.sample(probe).exposure() > 0);
+    CHECK(f.skyMap->directSky(probe.x, probe.y, probe.z) == 0);
     f.chunks->setFlora(coord, original);
     // The slow sweep reaches the chunk again, using the same elapsed days.
     sim.update(today);

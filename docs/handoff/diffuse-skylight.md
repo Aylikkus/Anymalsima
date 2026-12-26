@@ -1,6 +1,6 @@
 # Handoff: diffuse skylight
 
-Status: **Approved design, implementation not started.** Related handoffs cover
+Status: **Stages 1 and 2 implemented as a headless CPU prototype.** Related handoffs cover
 [sky light](sky-light.md) and [gameplay light queries](light-query.md).
 
 ## Goal
@@ -121,6 +121,67 @@ edges where appropriate, without borrowing light through a solid cap.
 Small steps should read as continuous terrain while tall walls retain form.
 Scale this softening by available outdoor daylight. Keep enclosed corners
 and underground geometry distinct.
+
+## Reproduce the CPU comparison
+
+Run from the repository root with a configured test build.
+
+```sh
+cmake --build build --target world_logic_tests --parallel 6
+ctest --test-dir build -R 'diffuse_|flora_catchup_uses_direct_sky' --output-on-failure
+ANYM_DIFFUSE_PPM="$PWD/build/diffuse.ppm" build/tests/world_logic_tests diffuse_scenes
+```
+
+The optional PPM is a top-down orthographic cut through the first air
+layer above sea level, with +X right and +Z down. Each panel covers 48 by
+48 tiles, one pixel per tile. The fixture uses seed 426, replaces generated
+tiles with fixed geometry and assumes a vertical sun at local noon. Solid
+cross sections appear in dark grey.
+
+Read left to right across each row for direct sky, published voxel sky,
+visible sky fraction, current daylight and proposed daylight. The last two
+panels are CPU references for a flat white top using the colours in
+`surfaceSunLight`. The preview uses the stronger of voxel exposure and
+diffuse exposure including bounce in shade. Only overhead sun gives a
+highlight. These panels omit artificial light, minimum brightness, materials
+and postprocessing. Shader and in-game screenshot comparisons start in
+stage 3.
+
+| Row, top to bottom | Direct / 15 | Voxel / 15 | Sky visible at centre |
+| --- | ---: | ---: | ---: |
+| High branch | 0 | 0 | 73% |
+| Open cliff | 0 | 4 | 35% |
+| Low roof | 0 | 0 | 16% |
+| Narrow shaft | 15 | 15 | 2% |
+| Bent tunnel | 0 | 0 | 0% |
+| Sealed room with lamp | 0 | 0 | 0% |
+
+These percentages measure visibility, independent of material brightness.
+The branch and roof have identical footprints. The shaft retains a direct
+view of the sun even though very little sky is visible.
+
+### Prototype boundaries
+
+`sky::DiffuseSkylight` takes read-only column and voxel lookups for one
+geometry revision. Keep their backing snapshots alive and unchanged.
+Use one sampler per worker and rebuild it after edits. Its horizontal
+chunk slices sample every four tiles. Exact probes share the same cache
+and can resolve individual doorways without interpolating through walls.
+The diagnostics use exact probes for every pixel.
+
+Each probe traces twelve azimuths at four elevations plus the zenith,
+checking each crossed cell out to 48 tiles. Remaining light is reduced by
+overhead attenuation at the endpoint. Obstacles beyond that range can be
+missed. A single bounce from a brighter floor travels at most four clear
+tiles horizontally. Loaded profiles and compound pieces use the same ray
+opacity as block lighting. In missing slabs, the heightmap treats the
+space below an opaque top as solid. This loses the gap beneath an unloaded
+branch. Missing columns cannot establish an open sky path. Distant use
+will need more geometry or explicit gap information.
+
+No live streaming jobs, automatic invalidation, GPU uploads or save data
+are attached to the prototype. Future scheduling must account for the
+extra four tiles of bounce reach and discard stale revisions.
 
 ## Delivery and validation
 

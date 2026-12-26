@@ -69,6 +69,7 @@ add_library(game
     world/sky/sky_height_map.cpp
     world/lighting/light_volume.cpp
     world/lighting/voxel_light.cpp
+    world/lighting/diffuse_skylight.cpp
     world/lighting/light_volume_manager.cpp
     world/editing/world_editor.cpp
     world/editing/terrain_edits.cpp
