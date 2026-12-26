@@ -1031,6 +1031,7 @@ bool selectMissingCrater(World& world,
 }
 
 void VolcanoField::build(const TerrainNeighborhood& data) {
+    fillBowl = data.generatorVersion >= WorldMeta::CraterPoolVersion;
     count_ = 0;
     topology_ = data.topology;
     periodX_ = data.periodX();
@@ -1132,7 +1133,10 @@ VolcanoSample VolcanoField::at(double x, double z) const {
         rise = (owner->peakY - owner->baseY) * std::pow(t, 2.2);
         result.floorY = int(std::lround(owner->baseY + rise));
     }
-    if (result.vent && owner->lavaY > result.floorY) {
+    // Tile surfaces floor the continuous height. Rounded preview heights
+    // would leave a dry stair where the rim is just below the molten top.
+    if ((result.vent || (fillBowl && result.crater)) &&
+        owner->lavaY > owner->baseY + rise) {
         result.lavaTopY = owner->lavaY;
         // Half a tile around the rounded centre selects exactly one column.
         // The topology image may be the rotated copy across a seam, so use

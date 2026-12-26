@@ -9,6 +9,12 @@
 #include "world/consts.hpp"
 #include "world/tile.hpp"
 
+// BlockVertex::layer for the shared opaque liquid pass. Keep these in sync
+// with world_surface.sh and the river displacement in both vertex shaders.
+namespace LiquidLayer {
+constexpr float Still = -2, River = -3, Current = -4, Lava = -5, LavaFlow = -6;
+}
+
 // Integer boundary above the last occupied tile. Body IDs identify generated
 // water and are absent for legacy water and local edit summaries.
 struct WaterSurface {
@@ -23,13 +29,23 @@ struct WaterSurface {
     uint8_t riverDepth = 0;  // centerline depth for reach-wide drawdown
     bool gradedRiver = false;
 
+    // A real drop keeps its side. A small stage difference at a mouth
+    // belongs to the river ramp, with the standing side held level.
+    bool joinsPool(const WaterSurface& pool) const {
+        return reach && pool.wet() && !pool.reach &&
+               std::abs(height() - pool.height()) <= 1.01f;
+    }
+
     // A lattice corner has the same four contributors in every incident
     // tile, including when the mesh samples it across a chunk boundary.
     template <class Sample>
-    std::array<float, 4> riverCorners(int x, int z, Sample sample) const {
+    std::array<float, 4> riverCorners(
+        int x, int z, Sample sample,
+        std::array<Vec2, 4>* currents = nullptr) const {
         std::array<float, 4> corners;
         corners.fill(height());
-        if (!gradedRiver) return corners;
+        if (currents) currents->fill(flow);
+        if (!reach) return corners;
         std::array<WaterSurface, 9> nearby;
         for (int dz = -1; dz <= 1; ++dz)
             for (int dx = -1; dx <= 1; ++dx)
@@ -43,8 +59,26 @@ struct WaterSurface {
                 return nearby[3 * ((i >> 1) + (j >> 1)) + (i & 1) + (j & 1)];
             };
             const auto joins = [&](int j) {
-                return tile(j).gradedRiver && tile(j).reach == reach;
+                return tile(j).reach == reach &&
+                       tile(j).gradedRiver == gradedRiver;
             };
+            Vec2 current{};
+            float poolSum = 0;
+            int pools = 0;
+            for (int j = 0; j < 4; ++j) {
+                const auto& s = tile(j);
+                if (joinsPool(s) && ((j ^ center) != 3 || joins(center ^ 1) ||
+                                     joins(center ^ 2))) {
+                    poolSum += s.height();
+                    ++pools;
+                }
+            }
+            if (pools) {
+                corners[i] = poolSum / pools;
+                if (currents) (*currents)[i] = {};
+                continue;
+            }
+
             for (int j = 0; j < 4; ++j) {
                 if (!joins(j) || ((j ^ center) == 3 && !joins(center ^ 1) &&
                                   !joins(center ^ 2)))
@@ -52,14 +86,18 @@ struct WaterSurface {
                 const float level = tile(j).height();
                 low = std::min(low, level);
                 high = std::max(high, level);
+                current.x += tile(j).flow.x;
+                current.y += tile(j).flow.y;
                 sum += level;
                 ++count;
             }
+            if (currents)
+                (*currents)[i] = {current.x / count, current.y / count};
             // Two one-block steps can meet diagonally at a bend.
             // Keep terraces exactly level. Only a corner shared by
             // different stages belongs to a ramp. At a dry edge the
             // midpoint keeps a third high tile from lifting the shore.
-            if (high != low && high - low <= 2.01f)
+            if (gradedRiver && high != low && high - low <= 2.01f)
                 corners[i] = count < 4 ? (low + high) * .5f : sum / count;
         }
         return corners;

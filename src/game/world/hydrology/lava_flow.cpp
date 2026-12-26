@@ -125,6 +125,20 @@ bool LavaFlow::excludeCrater(uint64_t id, TilePos pos) {
     return true;
 }
 
+LavaFlow::Surface LavaFlow::surface() const {
+    Surface result{revision_, craters, {}};
+    for (const auto& [pos, deposit] : deposits) {
+        const auto [x, y, z] = pos;
+        auto& top = result.tops[{x, z}];
+        // The position map visits each column in ascending height order.
+        if (!top.volume || top.y + 1 != y) top.bottom = y;
+        top.y = y;
+        top.volume = deposit.volume;
+        top.feeder = deposit.feeder;
+    }
+    return result;
+}
+
 void LavaFlow::connect(uint64_t id, TilePos source, TilePos target,
                        uint64_t now) {
     if (!craters.contains(id)) return;
@@ -163,6 +177,7 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
     const int floor = Full - *capacity;
     const int fill = local(target);
     int received = 0;
+    TilePos feeder{};
     int lastDelivery = 0;
     const auto [first, last] = mouths.equal_range(k);
     if (first != last && std::next(first) != last) seconds = 1;
@@ -211,7 +226,8 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
                 lastDelivery = std::max(lastDelivery, elapsed);
             }
             if (before == received) continue;
-            if (access.transferred && source.y == target.y)
+            feeder = source;
+            if (access.transferred)
                 access.transferred(source, target, uint8_t(received - before));
             yieldNextSecond |= mouthCounts.at(owner) > 2;
         }
@@ -221,6 +237,7 @@ void LavaFlow::stepMouth(PosKey k, uint64_t step, int seconds,
     if (received) {
         const auto deliveredAt = step + lastDelivery;
         receive(target, received, deliveredAt, access);
+        deposits.at(k).feeder = feeder;
         schedule(k, true, deliveredAt + (yieldNextSecond ? 2 : 1));
     } else if (deferred) {
         schedule(k, true, step + 1);
@@ -235,6 +252,10 @@ void LavaFlow::stepDeposit(PosKey k, uint64_t step, int seconds,
     auto& deposit = it->second;
     const auto capacity = access.capacity(pos);
     if (!capacity) return;
+    if (deposit.feeder) {
+        deposit.feeder.reset();
+        ++revision_;
+    }
     if (!*capacity) {
         buried += deposit.volume;
         eraseDeposit(k);
@@ -320,7 +341,8 @@ void LavaFlow::stepDeposit(PosKey k, uint64_t step, int seconds,
         for (const auto& out : connected)
             if (out.received) {
                 receive(out.pos, out.received, step + out.lastDelivery, access);
-                if (access.transferred && pos.y == out.pos.y)
+                deposits.at(key(out.pos)).feeder = pos;
+                if (access.transferred)
                     access.transferred(pos, out.pos, uint8_t(out.received));
             }
         access.changed(pos, false);

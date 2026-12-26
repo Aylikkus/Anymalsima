@@ -16,11 +16,18 @@ void main()
     v_position = mul(u_model[0], vec4(a_position, 1.0)).xyz;
     v_patch = a_position.xz;
     if (a_texcoord1 < -2.5 && a_texcoord1 > -3.5)
-        vertex.y += riverRise(v_position.xz + u_world_eye.xz);
+        vertex.y += min(1.0, length(a_texcoord0)) * riverRise(v_position.xz + u_world_eye.xz);
     gl_Position = mul(u_modelViewProj, vec4(vertex, 1.0));
     v_normal = a_normal;
+    // Shade a liquid top as one surface across triangulated ramps.
+    if (a_texcoord1 < -1.5 && a_normal.y > 0.01)
+        v_normal = vec3(0.0, 1.0, 0.0);
     v_layer = a_texcoord1;
     v_color0 = a_color0;
+    // Vertical water reuses tangent XY for distances below the lip
+    // and above the receiving pool, measured in tiles.
+    if (a_texcoord1 < -1.5 && a_texcoord1 > -4.5 && abs(a_normal.y) < 0.01)
+        v_color0.gb = a_tangent.xy;
     // x: column top above a stepped wall (ground-cover fringe), else -1;
     // y: ordinary face (0), smooth skirt (1), stepped boundary wall (2).
     // Flowing water uses these two components for its horizontal direction.

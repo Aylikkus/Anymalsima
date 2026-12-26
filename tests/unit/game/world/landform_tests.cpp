@@ -589,6 +589,69 @@ TEST(volcano_lava_pool_and_vent_column) {
     CHECK(basalt != 0);
 }
 
+TEST(volcano_molten_lod_tracks_volume_and_cooling) {
+    test::Assets assets;
+    const std::atomic_bool running{false};
+    for (bool sphere : {false, true}) {
+        auto world = volcanoWorld(true);
+        if (sphere) {
+            world.setShape(WorldShape::SphereOctahedral);
+            world.genSettings.setShape(WorldShape::SphereOctahedral);
+        } else
+            world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+        SurfaceSampler surface(world, assets);
+        const auto vent = surface.moltenAt(320, 320);
+        CHECK(vent.top > vent.bottom);
+        CHECK(!surface.waterAt(320, 320).wet());
+        int shore = 0;
+        for (int z = 309; z <= 331; ++z)
+            for (int x = 309; x <= 331; ++x) {
+                const auto pool = surface.moltenAt(x, z);
+                if (!pool.top) continue;
+                for (auto d :
+                     std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
+                    if (surface.moltenAt(x + d.x, z + d.y).top) continue;
+                    CHECK(surface.exteriorHeight(x + d.x, z + d.y) >= pool.top);
+                    ++shore;
+                }
+            }
+        CHECK(shore > 0);
+        const auto generated =
+            TerrainLod::build({256, 256, 4}, surface, running, 8);
+        CHECK(generated.lakeSurface.mixed);
+        CHECK(std::ranges::any_of(generated.water.vertices, [&](const auto& v) {
+            return v.layer == LiquidLayer::Lava && v.ny > 0 && v.y == vent.top;
+        }));
+        const auto view = std::make_shared<LavaFlow::Surface>();
+        auto& crater = view->craters[(uint64_t(2) << 32) | 2];
+        const int bed = int(vent.bottom);
+        crater.area[bed] = 1;
+        crater.remaining = 73;
+        const int y = surface.height(298, 299) + 1;
+        view->tops[{298, 299}] = {y, y, 17, TilePos{297, y, 299}};
+        surface.setLava(view);
+        CHECK(std::abs(surface.moltenAt(320, 320).top - (bed + 73 / 255.f)) <
+              .0001f);
+        const auto coarse =
+            TerrainLod::build({256, 256, 4}, surface, running, 8);
+        CHECK(std::ranges::any_of(coarse.water.vertices, [&](const auto& v) {
+            return v.layer == LiquidLayer::LavaFlow && v.u == 1 && v.ny > 0 &&
+                   std::abs(v.y - (y + 17 / 255.f)) < .0001f;
+        }));
+        const auto bands = TerrainLod::sampleBands(298 / 16, 299 / 16, surface);
+        CHECK(bands.water && bands.water->maxY >= y / 16);
+        CHECK(!surface.waterAt(298, 299).wet());
+        auto cooled = std::make_shared<LavaFlow::Surface>(*view);
+        cooled->tops.clear();
+        cooled->craters.begin()->second.remaining = 0;
+        surface.setLava(cooled);
+        const auto dry = TerrainLod::build({256, 256, 4}, surface, running, 8);
+        CHECK(std::ranges::none_of(dry.water.vertices, [](const auto& v) {
+            return v.layer <= LiquidLayer::Lava;
+        }));
+    }
+}
+
 TEST(volcano_lava_mesh_exposes_top_and_sides) {
     test::Assets assets;
     ChunkMesher mesher(assets);
@@ -1149,8 +1212,7 @@ TEST(landform_wetland_pools_yield_to_the_river) {
             const auto channel = world.hydrology->riverAt(x, z);
             if (!channel ||
                 channel->distance >
-                    channel->radius +
-                        GeneratedHydrology::RiverBankWidth)
+                    channel->radius + GeneratedHydrology::RiverBankWidth)
                 continue;
             ++riverCells;
             const auto sample = field.at(x, z);

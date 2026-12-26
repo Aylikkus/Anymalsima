@@ -129,6 +129,29 @@ void shadeQuad(Geometry& mesh, std::array<Point, 4> p,
         mesh.indices.insert(mesh.indices.end(), {base, base + 1, base + 2});
     }
 }
+void moltenTile(Mesh& patch, SurfaceSampler& sampler, int x, int z) {
+    const auto lava = sampler.moltenAt(x, z);
+    if (!lava.top) return;
+    patch.lakeSurface.mixed = true;
+    const double a = x, b = x + 1, c = z, d = z + 1;
+    const float y = lava.top;
+    const auto layer =
+        lava.flow.x || lava.flow.y ? LiquidLayer::LavaFlow : LiquidLayer::Lava;
+    quad(patch.water, {a, y, c}, {a, y, d}, {b, y, d}, {b, y, c}, layer,
+         lava.flow.x, lava.flow.y);
+    for (const auto [dx, dz] :
+         std::array<Vec2i, 4>{{{1, 0}, {-1, 0}, {0, 1}, {0, -1}}}) {
+        const auto neighbor = sampler.moltenAt(x + dx, z + dz);
+        const float low = std::max(lava.bottom, neighbor.top);
+        if (low >= y) continue;
+        const double sx = a + (dx > 0 || dz > 0), sz = c + (dz > 0 || dx < 0);
+        quad(patch.water, {sx, low, sz}, {sx, y, sz}, {sx - dz, y, sz + dx},
+             {sx - dz, low, sz + dx},
+             lava.falling ? LiquidLayer::LavaFlow : layer, lava.flow.x,
+             lava.flow.y);
+    }
+}
+
 void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
                WaterSurface water, bool wrapX, bool wrapZ, bool top = true) {
     if (!water.wet()) return;
@@ -136,8 +159,11 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
     auto& mesh = patch.water;
     const double a = x, b = x + 1, c = z, d = z + 1;
     const float y = water.height();
+    const size_t start = mesh.vertices.size();
+    std::array<Vec2, 4> currents;
     const auto corners = water.riverCorners(
-        x, z, [&](int px, int pz) { return sampler.waterAt(px, pz); });
+        x, z, [&](int px, int pz) { return sampler.waterAt(px, pz); },
+        &currents);
     if (top) {
         const bool flowing = water.flow.x || water.flow.y;
         const float layer = flowing ? (water.reach ? -3 : -4) : -2;
@@ -169,6 +195,7 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
             }
         }
     }
+    const auto topEnd = mesh.vertices.size();
     // Sides wherever the neighbor stands lower: river steps, edits and two
     // standing bodies at different levels. A natural shore is higher ground.
     for (const auto& [dx, dz] :
@@ -177,6 +204,16 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
             (!wrapX && (x + dx < 0 || x + dx >= sampler.width())))
             continue;
         const auto other = sampler.waterAt(x + dx, z + dz);
+        // Fade impact foam across the same landing edge as the detail mesh.
+        if (other.height() >= y + 1 &&
+            other.flow.x * dx + other.flow.y * dz < 0) {
+            for (auto& v :
+                 std::span(mesh.vertices).subspan(start, topEnd - start))
+                if ((dx && (v.x + mesh.origin.x > x) == (dx > 0)) ||
+                    (dz && (v.z + mesh.origin.y > z) == (dz > 0)))
+                    v.tint &= 0xffffff00u;
+        }
+        if (water.joinsPool(other) || other.joinsPool(water)) continue;
         if (water.gradedRiver && other.gradedRiver &&
             water.reach == other.reach && std::abs(y - other.height()) <= 1.01f)
             continue;
@@ -191,10 +228,26 @@ void waterTile(Mesh& patch, SurfaceSampler& sampler, int x, int z,
         const float sz = c + (dz > 0 || dx < 0);
         const int first = int(sx > a) + 2 * int(sz > c);
         const int last = int(sx - dz > a) + 2 * int(sz + dx > c);
+        const auto firstSide = mesh.vertices.size();
         quad(mesh, {sx, bottom, sz}, {sx, std::max(bottom, corners[first]), sz},
              {sx - dz, std::max(bottom, corners[last]), sz + dx},
-             {sx - dz, bottom, sz + dx}, water.reach ? -3 : -4, flow.x, flow.y);
+             {sx - dz, bottom, sz + dx},
+             water.reach ? LiquidLayer::River : LiquidLayer::Current, flow.x,
+             flow.y, WaterSurface::depthTint(y - sampler.groundBed(x, z) - 1));
+        for (auto& v : std::span(mesh.vertices).subspan(firstSide)) {
+            v.tx = y - v.y;
+            v.ty = other.wet() ? v.y - other.height() : 1000.f;
+        }
     }
+    if (water.reach)
+        for (auto& v : std::span(mesh.vertices).subspan(start)) {
+            const auto current =
+                currents[int(v.x + mesh.origin.x > x + .5f) +
+                         2 * int(v.z + mesh.origin.y > z + .5f)];
+            v.u = current.x;
+            v.v = current.y;
+            v.layer = LiquidLayer::River;
+        }
 }
 
 void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
@@ -209,8 +262,8 @@ void channelWater(Mesh& patch, SurfaceSampler& sampler, int x, int z, int x1,
             auto& sample = at(xx, zz);
             sample = sampler.waterAt(xx, zz);
             waterTile(patch, sampler, xx, zz, sample, wrapX, wrapZ,
-                      sample.gradedRiver);
-            if (sample.gradedRiver) sample = {};
+                      sample.reach != 0);
+            if (sample.reach) sample = {};
         }
     const auto same = [](WaterSurface a, WaterSurface b) {
         return a.height() == b.height() && a.reach == b.reach &&
@@ -246,13 +299,15 @@ struct TerrainCells {
         bool channel;
         bool cliff = false;
     };
+    bool molten = false;
     std::vector<Cell> leaves;
     std::unordered_map<int, std::vector<int>> xs, zs;
 
     void add(SurfaceSampler& sampler, int x, int z, int x1, int z1, int step,
              bool rivers, bool ice, bool cliffs = false) {
         const bool cliff = cliffs && sampler.hasCliffGeometry(x, z, x1, z1);
-        const int spacing = cliff ? CliffSpacing : step;
+        const bool pool = molten && !cliff && sampler.hasMolten(x, z, x1, z1);
+        const int spacing = pool ? 1 : cliff ? CliffSpacing : step;
         const bool channel =
             rivers && sampler.hasChannel(x - 1, z - 1, x1 + 1, z1 + 1);
         if (x1 - x > spacing || z1 - z > spacing) {
@@ -264,7 +319,7 @@ struct TerrainCells {
                 for (int sx : {x, mx, x1})
                     for (int sz : {z, mz, z1})
                         iceEdge |= (sampler.iceTop(sx, sz) > 0) != frozen;
-            if (channel || iceEdge || cliff) {
+            if (pool || channel || iceEdge || cliff) {
                 add(sampler, x, z, mx, mz, step, rivers, ice, cliff);
                 if (mx < x1)
                     add(sampler, mx, z, x1, mz, step, rivers, ice, cliff);
@@ -878,6 +933,11 @@ ColumnBands sampleBands(int cx, int cz, SurfaceSampler& sampler) {
             highGround = std::max(
                 highGround, int(std::ceil(sampler.exteriorHeight(tx, tz))) - 1);
             if (x < 0 || x >= side || z < 0 || z >= side) continue;
+            const auto lava = sampler.moltenAt(tx, tz);
+            if (lava.top) {
+                lowWater = std::min(lowWater, int(lava.bottom));
+                highWater = std::max(highWater, int(std::ceil(lava.top)) - 1);
+            }
             const auto water = sampler.waterAt(tx, tz);
             if (water.wet()) {
                 lowWater = std::min(lowWater, water.topTile());
@@ -1140,10 +1200,22 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
     const bool icePatch = !stepped && sampler.weatherAffectsWater(
                                           p.x - step, p.z - step, endX + step,
                                           endZ + step, false);
-    bool adaptive = riverPatch || icePatch;
+    const bool moltenPatch = sampler.hasMolten(p.x, p.z, endX, endZ);
+    bool adaptive = riverPatch || icePatch || (!stepped && moltenPatch);
     const bool regularAdaptive = adaptive;
     std::unordered_map<uint64_t, float> corrected;
     const auto point = [&](float x, float z) {
+        if (moltenPatch &&
+            sampler.hasMolten(int(x) - 1, int(z) - 1, int(x) + 1, int(z) + 1)) {
+            auto pos = terrainPoint(p, sampler, x, z);
+            for (int dx : {-1, 0})
+                for (int dz : {-1, 0}) {
+                    const auto lava =
+                        sampler.moltenAt(int(x) + dx, int(z) + dz);
+                    if (lava.top) pos.y = std::min(pos.y, lava.bottom);
+                }
+            return pos;
+        }
         if (!riverPatch) return terrainPoint(p, sampler, x, z);
         const uint64_t key = (uint64_t(unsigned(x)) << 32) | unsigned(z);
         const auto [it, inserted] = corrected.try_emplace(key);
@@ -1151,6 +1223,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         return Point{x, it->second, z};
     };
     TerrainCells cells;
+    cells.molten = moltenPatch;
     for (int z = p.z; z < endZ; z += p.spacing) {
         if (cancelled.load(std::memory_order_relaxed)) return {};
         for (int x = p.x; x < endX; x += p.spacing) {
@@ -1183,6 +1256,10 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         if (cancelled.load(std::memory_order_relaxed)) return {};
         const auto [x, z, endCellX, endCellZ, channel, cliff] = cell;
         const float x1 = endCellX, z1 = endCellZ;
+        if (moltenPatch && sampler.hasMolten(x, z, endCellX, endCellZ))
+            for (int az = z; az < endCellZ; ++az)
+                for (int ax = x; ax < endCellX; ++ax)
+                    moltenTile(mesh, sampler, ax, az);
         if (stepped || (cliff && !waterOnly)) {
             if (waterOnly) {
                 waterTile(mesh, sampler, x, z, sampler.waterAt(x, z), wrapX,

@@ -187,6 +187,24 @@ for preset in 0 1 2; do
 done
 ```
 
+Set `SMOKE_LIQUID_PAIR=1` to capture the same view at shader times 0 and
+0.4 seconds. Compare each `_before.ppm` with the corresponding numbered
+PPM. River phase 2 faces the falling sheet. The lava scenes isolate a
+volcano at (6208, 6208) in a 96 by 96 region world. Phases 0 and 1 show
+day and night. Near scenes also excavate a chamber beneath the pool and
+advance the lava ledger for phase 2. Use High for this edit because the
+grouped terrain replacement can exceed the Low upload budget.
+
+```bash
+for scene in river lava_far lava_sphere_far; do
+  SMOKE_LIQUID_PAIR=1 build/tests/lod_render_smoke "/tmp/$scene" 3000 "$scene"
+done
+for scene in lava lava_sphere; do
+  SMOKE_TERRAIN=2 SMOKE_RADIUS=4 SMOKE_LIQUID_PAIR=1 \
+    build/tests/lod_render_smoke "/tmp/$scene" 3000 "$scene"
+done
+```
+
 The headless benchmark reports the build time and mesh size for the two
 fallback patches that meet at the same seam.
 

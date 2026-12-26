@@ -3343,8 +3343,8 @@ TEST(hydrology_river_edits_feed_the_cut_before_falling) {
         for (uint64_t tick = 1; tick <= 8; ++tick) {
             f.chunks.advanceWater(tick);
             const auto drop = f.chunks.captureWaterDrops(slab);
-            sawDrop |= drop && drop(cut.x, cut.y, cut.z) > 0 &&
-                       drop(below.x, below.y, below.z) > 0;
+            sawDrop |= drop && drop(cut.x, cut.y, cut.z).height > 0 &&
+                       drop(below.x, below.y, below.z).height > 0;
             if (dy < 0 && f.tile(bottom).liquid == LiquidType::Water &&
                 f.tile(below).isAir())
                 startedAtBottom = true;
@@ -3410,13 +3410,19 @@ TEST(hydrology_local_water_animates_over_excavated_ledge) {
                           unsigned(edge.z / Chunk::SIZE_Z)};
     f.chunks.advanceWater(1);
     const auto drop = f.chunks.captureWaterDrops(slab);
-    CHECK(drop && drop(edge.x, edge.y, edge.z) > 0);
-    EQUAL(drop(shaft.x, shaft.y, shaft.z), 1.f, "fall through the air");
-    EQUAL(drop(landing.x, landing.y, landing.z), 1.f, "fall meets the bottom");
-    EQUAL(drop(floor.x, floor.y, floor.z), 0.f, "the floor stops the fall");
-    EQUAL(drop(lip.x, lip.y, lip.z), 0.f, "the ledge supports the source");
+    CHECK(drop && drop(edge.x, edge.y, edge.z).height > 0);
+    EQUAL(drop(shaft.x, shaft.y, shaft.z).height, 1.f, "fall through the air");
+    EQUAL(drop(landing.x, landing.y, landing.z).height, 1.f,
+          "fall meets the bottom");
+    EQUAL(drop(floor.x, floor.y, floor.z).height, 0.f,
+          "the floor stops the fall");
+    EQUAL(drop(lip.x, lip.y, lip.z).height, 0.f,
+          "the ledge supports the source");
     const ChunkCoord shaftSlab{slab.x, unsigned(shaft.y / Chunk::SIZE_Y),
                                slab.z};
+    const auto span = drop(shaft.x, shaft.y, shaft.z);
+    EQUAL(span.bottom, float(landing.y), "shared landing height");
+    CHECK(span.lip > edge.y);
     const auto mesh = ChunkMesher(f.assets).build(
         *f.chunks.getChunk(shaftSlab), shaftSlab,
         [&](int x, int y, int z) { return f.chunks.tileAt(x, y, z); }, {}, {},
@@ -3424,7 +3430,9 @@ TEST(hydrology_local_water_animates_over_excavated_ledge) {
     CHECK(std::ranges::any_of(mesh.water.vertices, [&](const BlockVertex& v) {
         return v.layer == -4.f && v.nz > .9f &&
                v.z == exposed.z % Chunk::SIZE_Z &&
-               v.y == shaft.y % Chunk::SIZE_Y;
+               v.y == shaft.y % Chunk::SIZE_Y &&
+               std::abs(v.tx - (span.lip - shaft.y)) < 1e-4f &&
+               v.ty == shaft.y - landing.y;
     }));
     CHECK(world.reservoirs->snapshot()->cells.fill(landing) == 0);
     for (uint64_t tick = 2; tick <= 6; ++tick) f.chunks.advanceWater(tick);
@@ -3433,7 +3441,7 @@ TEST(hydrology_local_water_animates_over_excavated_ledge) {
     CHECK(f.editor.placeBlock(edge, 1) == EditStatus::Applied);
     f.chunks.advanceWater(7);
     const auto plugged = f.chunks.captureWaterDrops(slab);
-    CHECK(!plugged || plugged(edge.x, edge.y, edge.z) == 0.f);
+    CHECK(!plugged || plugged(edge.x, edge.y, edge.z).height == 0.f);
 }
 
 TEST(hydrology_reload_stale_river_pool_tiles) {

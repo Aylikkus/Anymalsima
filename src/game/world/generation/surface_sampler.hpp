@@ -180,6 +180,16 @@ class SurfaceSampler {
     // Surface profile after edits, at the column's ground tile.
     TileShape groundShape(int x, int z);
     WaterSurface waterAt(int x, int z);
+    struct MoltenColumn {
+        float bottom = 0, top = 0;
+        bool falling = false;
+        Vec2 flow{};
+    };
+    void setLava(std::shared_ptr<const LavaFlow::Surface> value) {
+        lava = std::move(value);
+    }
+    MoltenColumn moltenAt(int x, int z);
+    bool hasMolten(int x0, int z0, int x1, int z1) const;
     // The render thread can use published water while exact chunks stream in.
     bool submerged(int x, int z, float y, bool preview = false);
     int channelFloorLevel(int x, int z, int radius) const;
@@ -244,6 +254,7 @@ class SurfaceSampler {
     SurfaceColumn generatedColumn(int x, int z);
     CoverTexel generatedCover(int x, int z, const SoilColumn& soil) const;
     uint16_t frozenMaterial(int x, int z, float top);
+    std::shared_ptr<const LavaFlow::Surface> lava;
     const World& world;
     const IAssets& assets;
     LayersGenerator layers;

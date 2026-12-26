@@ -571,7 +571,7 @@ void TerrainLodManager::request() {
         auto future = pool.submit_task(
             [source = &world, definitions = &assets, shared = inputs, cancel, p,
              map = quality.materialMap, wrapX = periodX > 0, provisional,
-             waterOnly, wrapZ = periodZ > 0,
+             waterOnly, lava = lavaSnapshot, wrapZ = periodZ > 0,
              changes = edits ? edits->snapshot() : nullptr, snow = snowSurface,
              reservoirs =
                  world.reservoirs ? world.reservoirs->snapshot() : nullptr] {
@@ -583,6 +583,7 @@ void TerrainLodManager::request() {
                                        : SurfaceSampler::WaterDetail::Exact;
                 SurfaceSampler sampler(*source, *definitions, shared, changes,
                                        water, reservoirs);
+                sampler.setLava(lava);
                 sampler.setSnow(snow);
                 return TerrainLod::build(p, sampler, *cancel, map, wrapX,
                                          waterOnly, wrapZ, true);
@@ -669,6 +670,44 @@ void TerrainLodManager::update(const Camera& camera, Vec2 viewport,
                                std::span<const TileBox> casterDetail) {
     ANYM_PROFILE_ZONE_NAMED("LOD/Update");
     collect();
+    if (world.reservoirs) {
+        const auto& lava = world.reservoirs->lava;
+        if (lava.revision() != (lavaSnapshot ? lavaSnapshot->revision : 0)) {
+            auto next =
+                std::make_shared<const LavaFlow::Surface>(lava.surface());
+            snow::ChunkColumns dirty;
+            // Include vanished deposits so cooling removes the old surface.
+            const auto changed = [&](const LavaFlow::Surface& a,
+                                     const LavaFlow::Surface* b) {
+                for (const auto& [pos, top] : a.tops) {
+                    if (b && b->tops.contains(pos) && b->tops.at(pos) == top)
+                        continue;
+                    dirty.emplace(pos.first / Chunk::SIZE_X,
+                                  pos.second / Chunk::SIZE_Z);
+                }
+                for (const auto& [id, body] : a.craters) {
+                    if (b && b->craters.contains(id)) {
+                        const auto& other = b->craters.at(id);
+                        if (other.head() == body.head() &&
+                            other.excluded == body.excluded)
+                            continue;
+                    }
+                    const unsigned x =
+                        (id >> 32) * TerrainTuning::RegionX / Chunk::SIZE_X + 4;
+                    const unsigned z =
+                        unsigned(id) * TerrainTuning::RegionZ / Chunk::SIZE_Z +
+                        4;
+                    for (auto cx : {x - 1, x})
+                        for (auto cz : {z - 1, z}) dirty.emplace(cx, cz);
+                }
+            };
+            changed(*next, lavaSnapshot.get());
+            if (lavaSnapshot) changed(*lavaSnapshot, next.get());
+            lavaSnapshot = std::move(next);
+            detailSampler.setLava(lavaSnapshot);
+            surfaceChanged(dirty);
+        }
+    }
     detailFocus = camera.position;
     const auto direction = camera.direction();
     viewForward = {direction.x, 0, direction.z};
@@ -1267,10 +1306,11 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         auto water = world.reservoirs ? world.reservoirs->snapshot() : nullptr;
         auto future = pool.submit_task(
             [source = &world, definitions = &assets, shared = inputs, changes,
-             water, x, z, snow = snowSurface] {
+             water, x, z, lava = lavaSnapshot, snow = snowSurface] {
                 SurfaceSampler sampler(*source, *definitions, shared, changes,
                                        SurfaceSampler::WaterDetail::Exact,
                                        water);
+                sampler.setLava(lava);
                 sampler.setSnow(snow);
                 return TerrainLod::sampleBands(x, z, sampler);
             },

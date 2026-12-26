@@ -39,7 +39,25 @@ class LavaFlow {
     struct Deposit {
         uint8_t volume = 0;
         uint64_t coolAt = 0;
+        // Rendering hint only. Restored deposits start still.
+        std::optional<TilePos> feeder{};
     };
+
+    struct Spill {
+        int bottom = 0, y = 0;
+        uint8_t volume = 0;
+        std::optional<TilePos> feeder{};
+        bool operator==(const Spill&) const = default;
+    };
+
+    // Immutable input for surface workers. Omit simulation queues, clocks
+    // and buried deposits under a higher deposit in the same column.
+    struct Surface {
+        uint64_t revision = 0;
+        std::map<uint64_t, Crater> craters;
+        std::map<std::pair<int, int>, Spill> tops;
+    };
+    Surface surface() const;
 
     struct Passage {
         int sill = 0;  // local height, in units above the source cell floor

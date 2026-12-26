@@ -360,6 +360,7 @@ set(world_cases
     volcano_wrapped_columns_match
     volcano_version_gate_keeps_legacy_surface
     volcano_lava_pool_and_vent_column
+    volcano_molten_lod_tracks_volume_and_cooling
     volcano_lava_mesh_exposes_top_and_sides
              volcano_release_through_world_edit_and_reload
              volcano_finite_lava_sill_cooling_and_water_contact
@@ -451,6 +452,7 @@ set(world_cases
     mesh_waterfall_covers_partial_cliff_face
     mesh_excavated_river_drop_joins_across_slabs
     mesh_graded_river_joins_across_chunk_edge
+    mesh_liquid_shared_motion_and_pool_edges
     mesh_liquid_ramps_follow_transfers_and_preserve_volume
     mesh_water_top_clips_to_rotated_ramp
     light_volume_encoding shaped_light_shared_face_and_volume

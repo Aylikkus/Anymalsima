@@ -119,9 +119,14 @@ void main()
     vec3 color;
     vec3 surface = normal;
     float layer = floor(v_layer + 0.5);
-    if (v_layer < -1.5) {
-        color = surfaceWaterColor(material, v_position, materialNormal, v_cover,
-                                  v_layer < -2.5, v_color0.a, 1.0 - v_color0.r);
+    // The mesh stores canonical flow and normals. Image translations are
+    // whole 128-tile periods, so omit K to preserve sub-tile precision.
+    vec3 liquid = surfaceTurnNormal(phase);
+    if (v_layer < -4.5) {
+        color = surfaceLavaColor(liquid, normal, v_cover, v_layer < -5.5);
+    } else if (v_layer < -1.5) {
+        color = surfaceWaterColor(liquid, v_position, normal, v_cover,
+                                  v_layer < -2.5, v_color0);
     } else {
         if (v_layer < -0.5) {
             vec2 patchSize = u_lod_patch.xy;
@@ -166,11 +171,13 @@ void main()
               * surfaceStructureSky(v_position, normal);
     vec3 far = surfaceFarLight(v_position, surface, normal, 0.0)
              + surfaceLodLight(v_position);
-    float soft = 0.0;
+    float soft = v_layer < -1.5 ? 0.78 : 0.0;
     if (u_material_soft.x >= 0.0 && v_layer >= -1.5 &&
         abs(layer - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
+    vec3 unlit = color;
     color = surfaceLight(normal, surface, color, vec2(sky, 0.0),
                          vec3_splat(1.0), normal, 0.0, far, soft, sun);
+    if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

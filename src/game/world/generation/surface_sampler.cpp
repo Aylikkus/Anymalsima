@@ -565,10 +565,9 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
     sample.lava = volcano.lavaTopY > surfaceY;
     if (water.wet() && water.surfaceY > bed) {
         sample.waterDepth = std::max(.01f, water.height() - sample.height);
-        const bool sea = sphere
-                             ? !water.reach &&
-                                   water.body <= GeneratedHydrology::Sea
-                             : water.body == GeneratedHydrology::Sea;
+        const bool sea =
+            sphere ? !water.reach && water.body <= GeneratedHydrology::Sea
+                   : water.body == GeneratedHydrology::Sea;
         const int feature = terrain.featureIceDepth(x, z, sea);
         sample.ice = feature > 0 || ice_grave::weightAt(world, x, z) > 0.f ||
                      surface_ice::regionalThickness(
@@ -705,8 +704,82 @@ bool SurfaceSampler::uniformWater(int x0, int z0, int x1, int z1,
     return true;
 }
 
+// Patches are canonical. The pool lies within the central 24 tiles of
+// its region, even with summit jitter. Check deposits independently so a
+// one-cell breach survives even the coarsest terrain sampling interval.
+bool SurfaceSampler::hasMolten(int x0, int z0, int x1, int z1) const {
+    if (lava) {
+        for (auto it = lava->tops.lower_bound({x0, 0});
+             it != lava->tops.end() && it->first.first < x1; ++it)
+            if (it->first.second >= z0 && it->first.second < z1) return true;
+    }
+    constexpr int side = TerrainTuning::RegionX;
+    for (int rz = std::max(0, z0 / side); rz < world.height && rz * side < z1;
+         ++rz)
+        for (int rx = std::max(0, x0 / side);
+             rx < world.width && rx * side < x1; ++rx) {
+            int x = rx * side + side / 2, z = rz * side + side / 2;
+            if (x + 12 >= x0 && x - 12 < x1 && z + 12 >= z0 && z - 12 < z1 &&
+                world.regions[rz * world.width + rx].hasFeature(
+                    FeatureMask::VOLCANO))
+                return true;
+        }
+    return false;
+}
+
+SurfaceSampler::MoltenColumn SurfaceSampler::moltenAt(int x, int z) {
+    canonicalColumn(x, z);
+    if (!hasMolten(x, z, x + 1, z + 1)) return {};
+    MoltenColumn result;
+    const auto vent = samplerFor(x, z).volcanoAt(x, z);
+    if (vent.lavaTopY >= 0) {
+        // Digging below the original vent does not create new crater volume.
+        const int bed =
+            std::max(height(x, z), samplerFor(x, z).tileSurface(x, z));
+        const LavaFlow::Crater* body = nullptr;
+        if (lava) {
+            auto it = lava->craters.find(vent.owner);
+            if (it != lava->craters.end()) body = &it->second;
+        }
+        for (int y = vent.lavaTopY; y > bed; --y) {
+            const int fill = body ? body->fill({x, y, z}) : 255;
+            if (!fill) continue;
+            result = {float(bed + 1), y + fill / 255.f, false};
+            break;
+        }
+    }
+    if (lava) {
+        const auto it = lava->tops.find({x, z});
+        if (it != lava->tops.end()) {
+            const auto [base, y, volume, feeder] = it->second;
+            float bottom = float(y);
+            if (y == height(x, z)) {
+                tile_geometry::CellGeometry ground;
+                ground.tryAdd({1, 1, groundShape(x, z)});
+                bottom += ground.supportHeight({0, 0}, {1, 1}).value_or(1);
+            }
+            const float top = std::min(float(y + 1), bottom + volume / 255.f);
+            if (y >= height(x, z) && top > bottom && top > result.top) {
+                result = {base < y ? float(base) : bottom, top,
+                          base < y || (feeder && feeder->y > y)};
+                if (feeder && feeder->y == y) {
+                    const auto from = world.topology()
+                                          .nearestTileImage(*feeder, x, z)
+                                          .unwrapped;
+                    result.flow = {float(x - from.x), float(z - from.z)};
+                }
+            }
+        }
+    }
+    return result;
+}
+
 WaterSurface SurfaceSampler::waterAt(int x, int z) {
-    return sampleWater(x, z, false);
+    auto water = sampleWater(x, z, false);
+    if (water.reach && world.isSphere() &&
+        world.topology().canonicalTile(x, z).turn == SurfaceTurn::Rotate180)
+        water.flow = {-water.flow.x, -water.flow.y};
+    return water;
 }
 
 WaterSurface SurfaceSampler::sampleWater(int x, int z, bool preview) {

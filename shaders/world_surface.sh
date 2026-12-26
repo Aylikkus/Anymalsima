@@ -34,7 +34,12 @@ vec3 surfaceTurnNormal(vec3 normal)
 // Periodic value noise keeps the same moving highlights across the X wrap.
 float waterHash(vec2 cell)
 {
-    vec3 p = fract(vec3(mod(cell, 16.0).xyx) * vec3(0.1031, 0.1030, 0.0973));
+    // Opposite lattice points are identified by a Sphere fold. Hash
+    // the pair once so noise(p) == noise(-p) even at a moving crease.
+    cell = mod(cell, 16.0);
+    if (cell.x > 8.0 || ((cell.x == 0.0 || cell.x == 8.0) && cell.y > 8.0))
+        cell = mod(-cell, 16.0);
+    vec3 p = fract(vec3(cell.xyx) * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yzx + 33.33);
     return fract((p.x + p.y) * p.z);
 }
@@ -56,27 +61,56 @@ float surfaceBand(float value, float edge)
     return smoothstep(edge - width, edge + width, value);
 }
 
+// Scroll two fixed world fields continuously. Interpolate their weights
+// at bends, never their time offsets: even after hours of play the flow
+// cannot stretch, reverse or reset at a tile boundary.
+float liquidNoise(vec2 p, vec2 flow, vec2 scale, float travel)
+{
+    vec2 strength = abs(flow);
+    float major = max(strength.x, strength.y);
+    float minor = min(strength.x, strength.y);
+    vec2 diagonal = sign(flow);
+    vec2 axis = strength.x > strength.y ? vec2(diagonal.x, 0.0)
+                                         : vec2(0.0, diagonal.y);
+    vec2 offset = mod(vec2(travel, travel * 0.70710678), 128.0);
+    float along = waterNoise((p - axis * offset.x) * scale);
+    float across = waterNoise((p - diagonal * offset.y) * scale);
+    float moving = mix(along, across, minor / max(0.0001, major));
+    return mix(waterNoise(p * scale), moving, smoothstep(0.0, 0.65, major));
+}
+
+vec2 fallingPhase(vec3 position, vec3 normal, float speed)
+{
+    float across = abs(normal.x) > abs(normal.z)
+        ? -sign(normal.x) * position.z : sign(normal.z) * position.x;
+    float down = -position.y - speed * u_world_water.x;
+    return vec2(across * 2.0 + 0.4 * waterNoise(vec2(across, down * 0.5)),
+                down * 0.25);
+}
+
 vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
-                       vec2 flow, bool flowing,
-                       float depth, float impact)
+                       vec2 flow, bool flowing, vec4 sheet)
 {
     float t = u_world_water.x;
-    vec3 color = mix(vec3(0.16, 0.47, 0.47), vec3(0.08, 0.30, 0.42), depth);
-    if (abs(normal.y) < 0.5 && flowing) {
-        // Use long ribbons on falls and break them up as they descend.
-        float across = abs(normal.x) > abs(normal.z)
-            ? -sign(normal.x) * position.z : sign(normal.z) * position.x;
-        float down = -position.y - 4.0 * t;
-        vec2 p = vec2(across * 2.0, down * 0.25);
-        p.x += 0.4 * waterNoise(vec2(across, down * 0.5));
-        float ribbon = waterNoise(p);
-        color = mix(color, vec3(0.36, 0.63, 0.68), surfaceBand(ribbon, 0.48));
-        return mix(color, vec3(0.74, 0.88, 0.86), surfaceBand(ribbon, 0.79));
+    float impact = 1.0 - sheet.r;
+    bool falling = abs(normal.y) < 0.01 && flowing;
+    float drop = max(0.0, sheet.g);
+    float cascade = falling ? smoothstep(0.0, 1.4, drop) : 0.0;
+    vec3 color = mix(vec3(0.16, 0.47, 0.47), vec3(0.08, 0.30, 0.42),
+                     mix(sheet.a, 0.78, cascade));
+    if (falling) {
+        // Unroll the surface over the lip so the same moving contour
+        // continues down the face. Shorter detail breaks up long falls.
+        position.xz += normal.xz * drop;
+        impact = (1.0 - smoothstep(0.0, 0.95, sheet.b))
+               * smoothstep(0.35, 1.2, drop);
     }
 
-    // The broad tint survives at a distance. Fade the finer crests as their
-    // screen footprint shrinks so ocean and river LODs do not sparkle.
-    vec2 p = position.xz - (flowing ? flow * t * 2.5 : vec2(t * 0.12, 0.0));
+    // Drift and bend turn with the chart, just like the velocity.
+    vec2 axis = sin(position.zx * 0.3926990817);
+    vec2 p = position.xz + axis * (0.36 * sin(0.42 * t));
+    vec2 current = flowing ? flow : vec2_splat(0.0);
+    float speed = min(length(current), 1.0);
     float footprint = max(length(dFdx(p)), length(dFdy(p)));
     float broad = waterNoise(p * 0.125);
     float grazing = 1.0 - abs(normalize(-relative).y);
@@ -84,37 +118,64 @@ vec3 surfaceWaterColor(vec3 position, vec3 relative, vec3 normal,
     color += vec3(0.018, 0.034, 0.043) * surfaceBand(broad, 0.53)
            * (1.0 - smoothstep(1.0, 6.0, footprint));
 
-    // Fixed frequencies keep the curved contours periodic across the wrap
-    // (one region is 128 tiles), even when the current is diagonal.
-    vec2 bend = vec2_splat(broad * 0.65);
-    float wave = flowing
-        ? mix(waterNoise(p * vec2(0.875, 0.25) + bend),
-              waterNoise(p * vec2(0.25, 0.875) + bend), flow.x * flow.x)
-        : waterNoise(p * vec2(0.25, 0.5) + bend);
+    vec2 bent = p + axis * (broad * 0.52);
+    float wave = liquidNoise(bent, current, vec2(0.5, 0.5), t * 2.1);
     float detail = 1.0 - smoothstep(0.25, 1.1, footprint);
     float ridge = 1.0 - abs(wave - 0.63) * 2.0;
-    float crest = surfaceBand(ridge, 0.90) * surfaceBand(broad, 0.48);
-    color += vec3(0.11, 0.18, 0.18) * crest * detail * (flowing ? 1.0 : 0.40);
-    float foam = surfaceBand(wave, 0.70) * impact;
-    return mix(color, vec3(0.70, 0.87, 0.84), foam * detail);
+    float crest = surfaceBand(ridge, 0.89) * mix(surfaceBand(broad, 0.48), 1.0, speed);
+    color += vec3(0.11, 0.18, 0.18) * crest * detail
+           * mix(0.4, 1.0, speed) * (1.0 - cascade);
+    if (falling) {
+        vec2 uv = fallingPhase(position, normal, 3.4);
+        float wash = waterNoise(uv * vec2(0.625, 3.5));
+        float spray = waterNoise(uv * vec2(1.375, 7.0));
+        float bubbles = surfaceBand(wash * 0.65 + spray * 0.35, 0.72);
+        color += cascade * vec3(0.045, 0.085, 0.095)
+               * (0.30 + surfaceBand(wash, 0.51));
+        color = mix(color, vec3(0.59, 0.83, 0.84),
+                    bubbles * cascade * detail * 0.65);
+        wave = wash;
+    }
+    float foam = smoothstep(0.0, 1.0, impact)
+               * (0.28 + 0.64 * surfaceBand(wave + impact * 0.15, 0.54));
+    return mix(color, vec3(0.69, 0.88, 0.87), foam * detail);
 }
 
-// Molten rock shares the liquid geometry with water but keeps its own crust
-// pattern and bright colour. Layer -5 selects this branch (block.frag).
-vec3 surfaceLavaColor(vec3 position, vec3 normal)
+// LiquidLayer: -2 still water, -3 river, -4 local flow, -5 molten,
+// -6 moving molten. The liquid pass writes opaque depth for both materials.
+vec3 surfaceLavaColor(vec3 position, vec3 normal, vec2 flow, bool moving)
 {
     float t = u_world_water.x;
-    vec2 p = position.xz * 0.375 + vec2(t * 0.05, -t * 0.03);
-    float broad = waterNoise(p);
-    float fine = waterNoise(position.xz * 0.875 + vec2(t * 0.135 + 3.1, 7.7 - t * 0.081));
-    vec3 crust = vec3(0.20, 0.035, 0.015);
-    vec3 hot = vec3(1.00, 0.42, 0.07);
+    bool side = abs(normal.y) < 0.01;
+    float broad;
+    float fine;
+    if (side) {
+        vec2 fall = fallingPhase(position, normal, moving ? 1.35 : 0.0);
+        broad = waterNoise(fall * vec2(0.5, 2.75));
+        fine = waterNoise(fall * vec2(1.0, 5.5));
+    } else {
+        // Slow convection carries crust across a still vent. A fed pool
+        // follows the transfer direction instead. Both fields turn at folds.
+        vec2 p = position.xz;
+        vec2 convection = sin(p.yx * 0.19634954) * vec2(1.0, -1.0);
+        vec2 current = moving ? flow : convection;
+        float travel = t * (moving ? 0.78 : 0.19);
+        broad = liquidNoise(p, current, vec2_splat(0.375), travel);
+        fine = liquidNoise(p, current, vec2_splat(0.875), travel * 1.18);
+    }
+    vec3 crust = vec3(0.29, 0.038, 0.012);
+    vec3 hot = vec3(1.00, 0.36, 0.045);
     vec3 core = vec3(1.00, 0.86, 0.35);
-    vec3 color = mix(crust, hot, smoothstep(0.28, 0.78, broad));
-    color = mix(color, core, surfaceBand(fine, 0.82) * 0.55);
-    // Side faces cool faster than the exposed top.
-    if (abs(normal.y) < 0.5) color *= 0.74;
-    return color * 1.45;
+    vec3 color = mix(crust, hot, smoothstep(0.25, 0.72, broad));
+    color = mix(color, core, surfaceBand(fine, 0.78) * 0.76);
+    return color * (side ? 1.05 : 1.23);
+}
+
+// Retain diffuse shading on the crust while the hot interior emits its own
+// light. Apply this before fog, including when sky exposure is zero.
+vec3 moltenLight(vec3 molten, vec3 lit)
+{
+    return mix(lit, molten, mix(0.56, 0.94, smoothstep(0.3, 1.0, molten.r)));
 }
 
 // Artificial light response: ambient + diffuse * N.L, both scaled by the

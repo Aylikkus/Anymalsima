@@ -105,12 +105,14 @@ void main()
     vec3 materialNormal = surfaceTurnNormal(geometric);
     vec3 color;
     vec3 normal = geometric;
+    // The mesh stores canonical flow and normals. Image translations are
+    // whole 128-tile periods, so omit K to preserve sub-tile precision.
+    vec3 liquid = surfaceTurnNormal(phase);
     if (v_layer < -4.5) {
-        color = surfaceLavaColor(phaseMaterial, materialNormal);
+        color = surfaceLavaColor(liquid, geometric, v_cover, v_layer < -5.5);
     } else if (v_layer < -1.5) {
-        color = surfaceWaterColor(phaseMaterial, v_position, materialNormal,
-                                  v_cover, v_layer < -2.5, v_color0.a,
-                                  1.0 - v_color0.r);
+        color = surfaceWaterColor(liquid, v_position, geometric, v_cover,
+                                  v_layer < -2.5, v_color0);
     } else {
         const vec3 material = surfaceMaterialPosition(
             u_image_frame.w > 0.5 ? phase : v_tex_position);
@@ -163,13 +165,19 @@ void main()
         light.x = surfaceWaterSky(phase.y, v_layer < -1.5 ? phase.y : -2.0 - v_cover.x)
                 * surfaceStructureSky(v_position, geometric);
     }
-    // Molten rock stays readable in the shadow of its own rim.
-    if (v_layer < -4.5) light.x = max(light.x, 0.85);
+    // A slope can cover the light probe beside a shallow sheet. Borrow
+    // exposure immediately above it, preserving darkness in enclosed caves.
+    if (v_layer < -1.5 && u_light_chunk.w > 0.5) {
+        float above = sampleLight(v_light + vec3(0.0, 1.0, 0.0)).x;
+        if (u_light_chunk.w > 1.5)
+            above *= surfaceStructureSky(v_position, geometric);
+        light.x = max(light.x, above * 0.88);
+    }
     vec3 far = surfaceFarLight(v_position, normal, geometric, u_light_chunk.w);
     // Without a volume (distant joins and structures) small lights come
     // from the coarse distant glow map.
     if (u_light_chunk.w < 0.5) far += surfaceLodLight(v_position);
-    float soft = 0.0;
+    float soft = v_layer < -1.5 ? 0.78 : 0.0;
     if (u_material_soft.x >= 0.0 && v_layer >= -0.5 &&
         abs(floor(v_layer + 0.5) - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
@@ -179,7 +187,9 @@ void main()
         light.x = max(light.x,
                       sampleLightVolume(v_light + vec3(0.0, 1.0, 0.0)).r);
     vec3 sun = surfaceSunDirection();
+    vec3 unlit = color;
     color = surfaceLight(geometric, normal, color, light, tint, blockDir,
                          blockDirStrength, far, soft, sun);
+    if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

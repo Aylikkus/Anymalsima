@@ -72,11 +72,10 @@ files are unavailable in a later session.
   schedules deadlines, uses a local deposit cap of 8 of 16 volume units per game second
   across its outgoing faces, and advances at most 32 events per update in
   [ChunkManager](../../src/game/world/chunk/chunk_lava.cpp). Multiple mouths can draw
-  from the same crater. The lava mesh already emits variable-height tops and sides into
-  the chunk liquid mesh, using layer `-5`. [block.frag](../../shaders/block/block.frag)
-  selects a dedicated molten-color function from
-  [world_surface.sh](../../shaders/world_surface.sh). Terrain LOD has a water shading
-  path. Its preview lava flag is separate from a distant molten mesh.
+  from the same crater. The detail and terrain meshes both draw
+  molten surfaces from the crater and deposit data using the shared liquid shaders.
+  See [step 9](#9-give-lava-the-same-visual-capabilities-item-10) for the material
+  contract and distant representation.
 
 ## 0. Pin the fixtures and save boundary
 
@@ -463,6 +462,34 @@ a river-fed pool, then check sideways transfer rates.
    binaries and rebuild copied assets. Check slopes, waterfalls, still pools, low fill,
    daylight, darkness, fog, seams and LOD overlap. Keep material-driven motion and
    emissive appearance consistent when the camera rebases.
+
+**Implementation.** New worlds use generator 84 on Torus and 85 on Sphere.
+The molten footprint follows the carved bowl up to its walls. Existing saves
+retain their original generator and crater capacity. World format 5 and the
+liquid codecs are unchanged. The recent feed direction is transient and the
+simulation keeps its existing transfer rates and cooling deadlines.
+
+Both draw paths use [LiquidLayer](../../src/game/world/hydrology/water_surface.hpp)
+and [world_surface.sh](../../shaders/world_surface.sh). Layers −2, −3 and −4
+identify still water, displaced river water and local currents. Layers −5 and
+−6 identify molten pools and moving lava. Both materials write opaque depth.
+Lava retains an emissive component before fog. The shaders scroll periodic
+patterns in the canonical chart and blend directions at bends. River corners
+share heights and velocity, with displacement pinned at pool joins.
+
+For water sides, tangent X and Y carry distances below the lip and above
+the landing in tiles. The vertex programs pass those distances through green
+and blue. Red marks the impact edge on the receiving surface. Excavated and
+local spills capture both ends of the complete drop across slab boundaries.
+The ripples turn over the lip and fade into shorter downward streaks. Lava
+uses slower convection and falling bands on active spills.
+
+Distant patches sample generated vents, remaining crater fill and a snapshot
+of the highest contiguous deposit in each column. The snapshot represents
+the exposed surface only. Detailed chunks resolve internal cavities and
+clipped faces. Cooling invalidates old spill columns. Molten coverage
+participates in terrain handoff and excludes the mesh from lake height
+correction. It adds no water to the reservoir or underwater tests.
 
 **Exit check.** Compare a still pool, shallow advancing front, vertical drop and cooling
 edge at detail and distance in both shapes. Lava has the same readable liquid geometry

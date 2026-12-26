@@ -242,7 +242,9 @@ TEST(mesh_excavated_river_drop_joins_across_slabs) {
         const auto connected = mesher.build(
             chunk, {0, slab, 0}, neighbor, {}, {}, column, nullptr, nullptr,
             [&](int x, int y, int z) {
-                return x == X && z == Z && y >= Bottom && y < Lip ? 1.f : 0.f;
+                if (x == X && z == Z && y >= Bottom && y < Lip)
+                    return ChunkMesher::DropSample{1.f, Lip, Bottom};
+                return ChunkMesher::DropSample{};
             });
         const auto dry =
             mesher.build(chunk, {0, slab, 0}, neighbor, {}, {}, column);
@@ -250,6 +252,7 @@ TEST(mesh_excavated_river_drop_joins_across_slabs) {
         for (const auto& v : connected.water.vertices) {
             const float y = y0 + v.y;
             if (v.nx > .99f && v.x == X + 1 && v.layer == -3) {
+                CHECK(std::abs(v.tx - (Lip + 1 - y)) < 1e-4f);
                 lowest = std::min(lowest, y);
                 highest = std::max(highest, y);
             }
@@ -406,8 +409,8 @@ TEST(mesh_liquid_ramps_follow_transfers_and_preserve_volume) {
         motion.incoming = {1, 0};
         motion.outgoing = {0, 1};
         const auto turn = mesher.build(
-            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {},
-            nullptr, &motions);
+            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {}, nullptr,
+            &motions);
         bool sloped = false;
         for (const auto& v : turn.water.vertices) {
             if (v.ny <= 0) continue;
@@ -423,8 +426,8 @@ TEST(mesh_liquid_ramps_follow_transfers_and_preserve_volume) {
         chunk.setCell(Chunk::cell(8, y, 8), overSlab,
                       TileShape::make(TileShapeProfile::Slab));
         const auto shallow = mesher.build(
-            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {},
-            nullptr, &motions);
+            chunk, {}, [&](int, int, int) { return &air; }, {}, {}, {}, nullptr,
+            &motions);
         sloped = false;
         for (const auto& v : shallow.water.vertices) {
             if (v.ny <= 0) continue;
@@ -433,6 +436,109 @@ TEST(mesh_liquid_ramps_follow_transfers_and_preserve_volume) {
         }
         CHECK(sloped);
     }
+}
+
+TEST(mesh_liquid_shared_motion_and_pool_edges) {
+    const test::Assets assets;
+    const ChunkMesher mesher(assets);
+    const Tile air;
+    const auto halo = [&](int, int, int) { return &air; };
+    Chunk chunk;
+    Tile water{.liquid = LiquidType::Water,
+               .waterOrigin = WaterOrigin::Local,
+               .liquidLevel = 128,
+               .lightLevel = {}};
+    for (int x = 6; x <= 8; ++x)
+        for (int z = 6; z <= 8; ++z) chunk.tiles[z][4][x] = water;
+    ChunkMesher::LiquidMotions motions;
+    motions[Chunk::cell(7, 4, 7)] = {LiquidType::Water, {}, {1, 0}};
+    const auto film =
+        mesher.build(chunk, {}, halo, {}, {}, {}, nullptr, &motions);
+    for (const auto& v : film.water.vertices) {
+        CHECK(v.x == std::floor(v.x) && v.z == std::floor(v.z));
+        CHECK(std::abs(v.y - (4 + 128 / 255.f)) < 1e-5f);
+    }
+    for (bool local : {true, false}) {
+        Chunk mouth;
+        water.waterOrigin = WaterOrigin::Reservoir;
+        mouth.tiles[5][4][5] = water;
+        auto& receiver = mouth.tiles[5][4][6];
+        receiver = water;
+        receiver.waterOrigin =
+            local ? WaterOrigin::Local : WaterOrigin::Reservoir;
+        receiver.liquidLevel = 223;
+        const auto column = [&](int x, int z) -> std::pair<int, WaterSurface> {
+            if (z == 5 && x == 5)
+                return {3,
+                        {.surfaceY = 5,
+                         .reach = 1,
+                         .flow = {1, 0},
+                         .topFill = 128,
+                         .gradedRiver = true}};
+            if (z == 5 && x == 6)
+                return {3,
+                        {.surfaceY = 5,
+                         .body = local ? 0u : 3u,
+                         .edited = local,
+                         .topFill = 223}};
+            return {-1, {}};
+        };
+        const auto result = mesher.build(mouth, {}, halo, {}, {}, column);
+        int shared = 0;
+        for (const auto& v : result.water.vertices) {
+            if (v.x != 6) continue;
+            CHECK(v.nx == 0 || v.ny > 0);
+            if (v.ny <= 0) continue;
+            CHECK(std::abs(v.y - (4 + 223 / 255.f)) < 1e-5f);
+            if (v.layer == LiquidLayer::River) CHECK(v.u == 0 && v.v == 0);
+            ++shared;
+        }
+        CHECK(shared >= 4);
+    }
+
+    // A full local inlet carries its current over the lip even without
+    // a river column. Foam belongs only to the edge touching the drop.
+    Chunk spill;
+    water.waterOrigin = WaterOrigin::Local;
+    spill.tiles[7][4][8] = water;
+    motions[Chunk::cell(7, 6, 7)] = {LiquidType::Water, {1, 0}, {}};
+    const auto sheet =
+        mesher.build(spill, {}, halo, {}, {}, {}, nullptr, &motions,
+                     [](int x, int y, int z) {
+                         if (x == 7 && z == 7 && y >= 4 && y <= 6)
+                             return ChunkMesher::DropSample{1, 7, 4};
+                         return ChunkMesher::DropSample{};
+                     });
+    bool inlet = false, foam = false;
+    for (const auto& v : sheet.water.vertices) {
+        if (v.ny <= 0) continue;
+        if (v.y == 7) {
+            CHECK(v.layer == LiquidLayer::Current && v.u == 1);
+            inlet = true;
+        } else {
+            CHECK(((v.tint & 255) == 0) == (v.x == 8));
+            foam |= v.x == 8;
+        }
+    }
+    CHECK(inlet && foam);
+
+    Chunk fall;
+    auto& lower = fall.tiles[5][4][5];
+    lower.liquid = LiquidType::Lava;
+    lower.liquidLevel = 16;
+    fall.tiles[5][5][5] = lower;
+    motions[Chunk::cell(5, 4, 5)] = {LiquidType::Lava, {}, {}, true};
+    motions[Chunk::cell(5, 5, 5)] = {LiquidType::Lava, {}, {-3, 0}};
+    const auto moving =
+        mesher.build(fall, {}, halo, {}, {}, {}, nullptr, &motions);
+    bool bridge = false, ramp = false;
+    for (const auto& v : moving.water.vertices) {
+        if (v.layer != LiquidLayer::LavaFlow) continue;
+        bridge |= v.ny == 0 && v.y == 5 && v.u == 0;
+        ramp |= v.ny > 0 && v.u == -1;
+    }
+    CHECK(bridge && ramp);
+    CHECK(moving.waterTops.empty() && moving.lakeSurface.mixed);
 }
 
 TEST(mesh_greedy_prism) {

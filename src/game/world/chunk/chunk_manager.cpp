@@ -1726,13 +1726,17 @@ ChunkMesher::WaterDropFn ChunkManager::captureWaterDrops(
     return [chart, drops = std::move(drops)](int x, int y, int z) {
         const auto p = chart.canonicalTile(x, z).canonical;
         const auto it = drops.find(ReservoirSnapshot::columnKey(p.x, p.z));
-        if (it == drops.end()) return 0.f;
-        float height = 0;
-        for (const auto& drop : it->second)
-            if (y >= drop.bottom && y <= drop.top)
-                height =
-                    std::max(height, y == drop.top ? drop.entryHeight : 1.f);
-        return height;
+        ChunkMesher::DropSample sample;
+        if (it == drops.end()) return sample;
+        for (const auto& drop : it->second) {
+            if (y < drop.bottom || y > drop.top) continue;
+            const float fill = y == drop.top ? drop.entryHeight : 1.f;
+            const float lip = drop.top + drop.entryHeight;
+            if (fill > sample.height ||
+                (fill == sample.height && lip > sample.lip))
+                sample = {fill, lip, float(drop.bottom)};
+        }
+        return sample;
     };
 }
 
@@ -1864,6 +1868,11 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                     const TileImage image = topology.canonicalTile(x, z);
                     x = image.canonical.x;
                     z = image.canonical.z;
+                    const auto oriented = [&](WaterSurface surface) {
+                        if (image.turn == SurfaceTurn::Rotate180)
+                            surface.flow = {-surface.flow.x, -surface.flow.y};
+                        return surface;
+                    };
                     if (!water ||
                         (water->localTop(x, z) < 0 &&
                          std::none_of(
@@ -1877,12 +1886,25 @@ void ChunkManager::submitMesh(ChunkCoord coord) {
                         if (water)
                             surface = water->project(hydrology.get(), x, z,
                                                      ground, surface);
-                        return {ground, surface};
+                        if (ground < 0 && terrain &&
+                            terrain
+                                ->columns[std::clamp(lz, 0, Chunk::SIZE_Z - 1) *
+                                              Chunk::SIZE_X +
+                                          std::clamp(lx, 0, Chunk::SIZE_X - 1)]
+                                .water.reach) {
+                            std::tie(ground, surface) =
+                                hydrology->sampleColumn(x, z);
+                            if (water)
+                                surface = water->project(hydrology.get(), x, z,
+                                                         ground, surface);
+                        }
+                        return {ground, oriented(surface)};
                     }
                     const auto [ground, baseline] =
                         hydrology->sampleColumn(x, z);
-                    return {ground, water->project(hydrology.get(), x, z,
-                                                   ground, baseline)};
+                    return {ground,
+                            oriented(water->project(hydrology.get(), x, z,
+                                                    ground, baseline))};
                 },
                 data.environment.get(), motions.empty() ? nullptr : &motions,
                 dropHeight);
@@ -5213,12 +5235,14 @@ void ChunkManager::recordLiquidMotion(
         if (!isReady(slab)) return;
         const auto near = chart.nearestTileImage(other, at.x, at.z).unwrapped;
         const int dx = near.x - at.x, dz = near.z - at.z;
-        if (std::abs(dx) + std::abs(dz) != 1) return;
+        const bool falling = kind == LiquidType::Lava && other.y == at.y + 1;
+        if (!falling && std::abs(dx) + std::abs(dz) != 1) return;
         auto& event = liquidMotion[slab][Chunk::cell(
             at.x % Chunk::SIZE_X, at.y % Chunk::SIZE_Y, at.z % Chunk::SIZE_Z)];
         auto& motion = event.motion;
         if (motion.kind != kind || event.step != step) motion = {};
         motion.kind = kind;
+        motion.falling |= falling;
         auto& flow = incoming ? motion.incoming : motion.outgoing;
         const float signedUnits = incoming ? -units : units;
         flow.x = std::clamp(flow.x + dx * signedUnits, -255.f, 255.f);
@@ -5228,7 +5252,11 @@ void ChunkManager::recordLiquidMotion(
         dirty.insert(slab);
     };
     for (const auto& [from, to, units] : transfers) {
-        if (from.y != to.y) continue;
+        if (from.y != to.y) {
+            if (kind == LiquidType::Lava && from.y == to.y + 1)
+                record(to, from, units, true);
+            continue;
+        }
         record(from, to, units, false);
         record(to, from, units, true);
     }
@@ -5236,15 +5264,20 @@ void ChunkManager::recordLiquidMotion(
 }
 
 void ChunkManager::expireLiquidMotion() {
-    const auto cutoff =
-        std::chrono::steady_clock::now() - std::chrono::milliseconds(250);
+    const auto now = std::chrono::steady_clock::now();
     for (auto it = liquidMotion.begin(); it != liquidMotion.end();) {
         if (!isReady(it->first)) {
             it = liquidMotion.erase(it);
             continue;
         }
         if (std::erase_if(it->second, [&](const auto& event) {
-                return event.second.updated < cutoff;
+                // The lava ledger advances in whole seconds. Keep its
+                // sheet between consecutive deliveries at normal speed.
+                const auto lifetime =
+                    event.second.motion.kind == LiquidType::Lava
+                        ? std::chrono::milliseconds(1250)
+                        : std::chrono::milliseconds(250);
+                return now - event.second.updated > lifetime;
             }))
             markDirty(it->first, false, true);
         if (it->second.empty())

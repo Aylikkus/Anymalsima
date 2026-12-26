@@ -99,6 +99,7 @@ class VolcanoField {
    private:
     static constexpr int MaxOwners = 9;
     const VolcanoOwner* nearest(double x, double z, double* distance) const;
+    bool fillBowl = false;
     std::array<VolcanoOwner, MaxOwners> owners_{};
     int count_ = 0;
     int periodX_ = 0;

@@ -126,10 +126,15 @@ class ChunkMesher {
     using WaterHaloFn = std::function<const Tile*(int tx, int ty, int tz)>;
 
     using WaterColumnFn = std::function<std::pair<int, WaterSurface>(int, int)>;
-    using WaterDropFn = std::function<float(int x, int y, int z)>;
+    struct DropSample {
+        float height = 0;           // fill in this cell
+        float lip = 0, bottom = 0;  // world heights of the complete span
+    };
+    using WaterDropFn = std::function<DropSample(int x, int y, int z)>;
     struct LiquidMotion {
         LiquidType kind = LiquidType::None;
         Vec2 incoming{}, outgoing{};
+        bool falling = false;
     };
     using LiquidMotions = std::unordered_map<uint16_t, LiquidMotion>;
 

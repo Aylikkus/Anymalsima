@@ -810,7 +810,8 @@ ChunkMesh ChunkMesher::build(
         if (flow.x || flow.y)
             for (size_t i = base; i < mesh.water.vertices.size(); ++i) {
                 auto& vertex = mesh.water.vertices[i];
-                vertex.layer = movingRiver ? -3 : -4;
+                vertex.layer =
+                    movingRiver ? LiquidLayer::River : LiquidLayer::Current;
                 vertex.u = flow.x;
                 vertex.v = flow.y;
             }
@@ -824,7 +825,10 @@ ChunkMesh ChunkMesher::build(
         const size_t base = mesh.water.vertices.size();
         emitPolygon(mesh.water, polygon, normal, false, {}, TileShape{},
                     {nullptr, UINT16_MAX, NeutralTint}, climate);
-        const float layer = (flow.x || flow.y) ? (movingRiver ? -3 : -4) : -2;
+        const float layer =
+            (flow.x || flow.y)
+                ? (movingRiver ? LiquidLayer::River : LiquidLayer::Current)
+                : LiquidLayer::Still;
         for (size_t i = base; i < mesh.water.vertices.size(); ++i) {
             auto& vertex = mesh.water.vertices[i];
             vertex.layer = layer;
@@ -847,7 +851,6 @@ ChunkMesh ChunkMesher::build(
     struct Ramp {
         std::array<float, 4> rim;
         float center;
-        Vec2 inset{};
     };
     const auto liquidRamp = [&](int x, int y, int z, LiquidType kind,
                                 float height, const std::array<float, 4>& rim,
@@ -860,8 +863,8 @@ ChunkMesh ChunkMesher::build(
             const auto neighbor = getNeighbour(x + dx, y, z + dz);
             return (neighbor.tile && neighbor.tile->liquid == kind) ||
                    (kind == LiquidType::Water && waterDrop &&
-                    waterDrop(originX + x + dx, originY + y, originZ + z + dz) >
-                        0);
+                    waterDrop(originX + x + dx, originY + y, originZ + z + dz)
+                            .height > 0);
         };
         std::array<float, 4> delta{};
         float middle = 0;
@@ -883,12 +886,6 @@ ChunkMesh ChunkMesher::build(
             scale > 0) {
             for (int i = 0; i < 4; ++i) ramp.rim[i] += delta[i] * scale;
             ramp.center += middle * scale;
-        } else {
-            // The inset slopes while the shared wet edges stay in place.
-            const float limit = std::min(height - floor, 1 - height);
-            const float factor = std::min(
-                1.f, 4 * limit / (std::abs(slope.x) + std::abs(slope.y)));
-            ramp.inset = {slope.x * factor, slope.y * factor};
         }
         return ramp;
     };
@@ -900,25 +897,15 @@ ChunkMesh ChunkMesher::build(
             emit(points, n * (1 / std::sqrt(dot(n, n))));
         };
         constexpr std::array order{0, 2, 3, 1};
-        std::array<Vec3, 4> outer, inner;
+        std::array<Vec3, 4> outer;
         for (int i = 0; i < 4; ++i) {
             const int cx = i & 1, cz = i >> 1;
             outer[i] = {float(x + cx), y + ramp.rim[i], float(z + cz)};
-            inner[i] = {x + .25f + cx * .5f,
-                        y + ramp.center + (cx - .5f) * .5f * ramp.inset.x +
-                            (cz - .5f) * .5f * ramp.inset.y,
-                        z + .25f + cz * .5f};
         }
         const Vec3 center{x + .5f, y + ramp.center, z + .5f};
         for (int i = 0; i < 4; ++i) {
             const int a = order[i], b = order[(i + 1) % 4];
-            if (ramp.inset.x || ramp.inset.y) {
-                triangle(outer[a], outer[b], inner[b]);
-                triangle(outer[a], inner[b], inner[a]);
-                triangle(inner[a], inner[b], center);
-            } else {
-                triangle(outer[a], outer[b], center);
-            }
+            triangle(outer[a], outer[b], center);
         }
     };
     for (int z = 0; z < Chunk::SIZE_Z; ++z)
@@ -944,12 +931,12 @@ ChunkMesh ChunkMesher::build(
             for (int y = 0; y < Chunk::SIZE_Y; ++y) {
                 const auto& tile = chunk.tiles[z][y][x];
                 const bool storedWater = tile.liquid == LiquidType::Water;
-                float dropHeight = 0;
+                DropSample span;
                 if (waterDrop && tile.liquid != LiquidType::Lava &&
                     (!tile.block_id || localShape(x, y, z).code() ||
                      chunk.hasCompoundAt(Chunk::cell(x, y, z))))
-                    dropHeight = waterDrop(wx, originY + y, wz);
-                const bool inDrop = dropHeight > 0;
+                    span = waterDrop(wx, originY + y, wz);
+                const bool inDrop = span.height > 0;
                 const bool fluid = storedWater || inDrop;
                 const bool sourcePartial = fluid && tile.block_id != 0;
                 const bool iceCovered = bool(environmentAt(y));
@@ -975,12 +962,12 @@ ChunkMesh ChunkMesher::build(
                 }
                 const float fill =
                     storedWater ? WaterSurface::cellHeight(tile) : 0.f;
-                const float height = fluid ? std::max(fill, dropHeight) : 1.f;
+                const float height = fluid ? std::max(fill, span.height) : 1.f;
                 const Tile* above = at(0, y + 1, 0);
                 if (!above && generatedWaterHalo)
                     above = generatedWaterHalo(wx, originY + y + 1, wz);
                 const bool dropAbove =
-                    inDrop && waterDrop(wx, originY + y + 1, wz) > 0;
+                    inDrop && waterDrop(wx, originY + y + 1, wz).height > 0;
                 // Adjacent free surfaces share corner heights. A thin local
                 // film would otherwise draw a grid of vertical faces between
                 // cells differing by just one unit.
@@ -995,14 +982,16 @@ ChunkMesh ChunkMesher::build(
                 };
                 std::array<float, 4> cornerHeight;
                 cornerHeight.fill(height);
-                const bool riverTop = river && water.gradedRiver &&
-                                      water.topTile() == wy && fluid &&
+                std::array<Vec2, 4> currents;
+                const bool riverTop = river && water.topTile() == wy && fluid &&
                                       !tile.block_id && !iceCovered;
                 if (riverTop) {
-                    const auto riverCorners =
-                        water.riverCorners(wx, wz, [&](int px, int pz) {
+                    const auto riverCorners = water.riverCorners(
+                        wx, wz,
+                        [&](int px, int pz) {
                             return waterColumn(px, pz).second;
-                        });
+                        },
+                        &currents);
                     for (int i = 0; i < 4; ++i)
                         cornerHeight[i] = riverCorners[i] - wy;
                 }
@@ -1040,7 +1029,8 @@ ChunkMesh ChunkMesher::build(
                     movingTop ? liquidRamp(x, y, z, LiquidType::Water, height,
                                            cornerHeight, floor, motion)
                               : Ramp{cornerHeight, height};
-                if (movingTop) cornerHeight = ramp.rim;
+                const bool sloped = movingTop && ramp.rim != cornerHeight;
+                if (sloped) cornerHeight = ramp.rim;
                 const auto topAt = [&](const BlockVertex& v) {
                     return y + cornerHeight[int(v.x > x + .5f) +
                                             2 * int(v.z > z + .5f)];
@@ -1050,19 +1040,24 @@ ChunkMesh ChunkMesher::build(
                     !iceCovered) {
                     const float top = y + height;
                     const auto firstVertex = mesh.water.vertices.size();
-                    const Vec2 flow = tile.waterOrigin == WaterOrigin::Local
-                                          ? Vec2{}
-                                          : water.flow;
-                    if (movingTop) {
-                        const float length = std::hypot(motion.x, motion.y);
+                    Vec2 flow = tile.waterOrigin == WaterOrigin::Local
+                                    ? Vec2{}
+                                    : water.flow;
+                    // Carry the last lateral transfer over a ledge even
+                    // when the inlet fills a whole cell and has no ramp.
+                    if (sloped || (inDrop && lateral && !water.reach)) {
+                        const float speed = std::hypot(motion.x, motion.y);
+                        flow = {motion.x / speed, motion.y / speed};
+                    }
+                    if (sloped) {
                         rampSurface(
                             x, y, z, ramp, [&](auto points, Vec3 normal) {
-                                emitWaterPolygon(
-                                    points, normal,
-                                    {motion.x / length, motion.y / length},
-                                    false);
+                                emitWaterPolygon(points, normal, flow, false);
                             });
-                    } else if (riverTop) {
+                    } else if (riverTop &&
+                               !std::ranges::all_of(cornerHeight, [&](float h) {
+                                   return h == cornerHeight.front();
+                               })) {
                         const auto point = [&](int i) {
                             return Vec3{float(x + (i & 1)), y + cornerHeight[i],
                                         float(z + (i >> 1))};
@@ -1076,7 +1071,7 @@ ChunkMesh ChunkMesher::build(
                                                  points[2] - points[0]);
                             emitWaterPolygon(points,
                                              n * (1 / std::sqrt(dot(n, n))),
-                                             flow, true);
+                                             flow, riverTop);
                         }
                     } else if (!tile.block_id) {
                         emitWater(x, top, z, 0, 0, 1, 1, 0, 0, Face::PosY, flow,
@@ -1112,21 +1107,37 @@ ChunkMesh ChunkMesher::build(
                     if (tile.waterOrigin == WaterOrigin::Reservoir &&
                         water.wet())
                         depth = water.height() - ground - 1;
+                    std::array<bool, 4> impact{};
+                    for (size_t i = 0; i < sides.size(); ++i) {
+                        const auto [dx, dz] = sides[i];
+                        const auto& upstream = adjacent[i].second;
+                        impact[i] =
+                            sampled && upstream.height() >= wy + height + 1 &&
+                            upstream.flow.x * dx + upstream.flow.y * dz < 0;
+                        if (waterDrop && !inDrop) {
+                            const auto nearby =
+                                waterDrop(wx + dx, wy + 1, wz + dz);
+                            impact[i] |= nearby.lip >= wy + height + 1 &&
+                                         nearby.bottom <= wy + 1;
+                        }
+                    }
                     for (auto& vertex :
                          std::span(mesh.water.vertices).subspan(firstVertex)) {
-                        if (localTop && !movingTop) vertex.y = topAt(vertex);
+                        if ((localTop || riverTop) && !sloped)
+                            vertex.y = topAt(vertex);
+                        if (riverTop) {
+                            const auto current =
+                                currents[int(vertex.x > x + .5f) +
+                                         2 * int(vertex.z > z + .5f)];
+                            vertex.u = current.x;
+                            vertex.v = current.y;
+                            vertex.layer = LiquidLayer::River;
+                        }
                         vertex.tint = WaterSurface::depthTint(depth);
-                        if (!sampled) continue;
-                        // Red encodes distance from the edge hit by a fall.
-                        // Interpolation fades the churn across the landing
-                        // tile.
+                        // Red fades the churn across the landing tile.
                         for (size_t i = 0; i < sides.size(); ++i) {
-                            const auto& upstream = adjacent[i].second;
+                            if (!impact[i]) continue;
                             const auto [dx, dz] = sides[i];
-                            if (upstream.height() < wy + height + 1 ||
-                                upstream.flow.x * dx + upstream.flow.y * dz >=
-                                    0)
-                                continue;
                             if ((dx && (vertex.x > x) == (dx > 0)) ||
                                 (dz && (vertex.z > z) == (dz > 0)))
                                 vertex.tint &= 0xffffff00u;
@@ -1134,6 +1145,26 @@ ChunkMesh ChunkMesher::build(
                     }
                 }
 
+                // A full liquid footprint can overhang the inclined face
+                // below it. Close only the opening above the slope.
+                if (fluid && !sourcePartial) {
+                    const auto support = getNeighbour(x, y - 1, z);
+                    if (support.hasSolid() &&
+                        (support.shape.code() || support.isCompound())) {
+                        if (auto solid = support.solidCell()) {
+                            for (auto opening :
+                                 solid->geometry().boundaryOpenings(
+                                     Face::PosY)) {
+                                std::reverse(opening.begin(), opening.end());
+                                for (auto& v : opening)
+                                    v = v +
+                                        Vec3{float(x), float(y - 1), float(z)};
+                                emitWaterPolygon(opening, {0, -1, 0}, {},
+                                                 false);
+                            }
+                        }
+                    }
+                }
                 if (!sampled && !inDrop) continue;
                 for (size_t i = 0; i < sides.size(); ++i) {
                     const auto [dx, dz] = sides[i];
@@ -1144,7 +1175,12 @@ ChunkMesh ChunkMesher::build(
                         other && other->block_id && nbr.tile &&
                         (nbr.isCompound() || nbr.shape.code());
                     const float otherDrop =
-                        waterDrop ? waterDrop(wx + dx, wy, wz + dz) : 0.f;
+                        waterDrop ? waterDrop(wx + dx, wy, wz + dz).height
+                                  : 0.f;
+                    if (!sourcePartial && !neighborPartial && !inDrop &&
+                        !otherDrop && wy == water.topTile() &&
+                        (water.joinsPool(lower) || lower.joinsPool(water)))
+                        continue;
                     if (!sourcePartial && !neighborPartial && river &&
                         water.gradedRiver && lower.gradedRiver &&
                         lower.reach == water.reach &&
@@ -1192,6 +1228,7 @@ ChunkMesh ChunkMesher::build(
                                  otherDrop);
                     if (bottom >= height) continue;
                     float sheetBottom = bottom;
+                    float poolLevel = -1.f;
                     if (storedWater && !inDrop && otherDrop == 0 &&
                         tile.waterOrigin == WaterOrigin::Local &&
                         tile.liquidLevel >= 20 && other && other->isAir() &&
@@ -1207,6 +1244,8 @@ ChunkMesh ChunkMesher::build(
                                 if (falling->isLiquid()) {
                                     sheetBottom +=
                                         WaterSurface::cellHeight(*falling);
+                                    if (falling->liquid == LiquidType::Water)
+                                        poolLevel = wy + sheetBottom;
                                     break;
                                 }
                             }
@@ -1224,6 +1263,29 @@ ChunkMesh ChunkMesher::build(
                     const float offset = cliff && drop ? 2 * SeamOverlap : 0.f;
                     const bool joinsLip =
                         cliff && above && above->liquid == LiquidType::Water;
+                    // Interpolate distance from the lip and from tailwater
+                    // across every slab of the sheet. Tangents are unused by
+                    // liquids. Keep clipped and unclipped sides in one frame.
+                    const size_t firstSide = mesh.water.vertices.size();
+                    const auto shadeSheet = [&] {
+                        const float lip = water.reach ? water.height()
+                                          : inDrop    ? span.lip
+                                                      : wy + height;
+                        float tail = inDrop ? span.bottom : poolLevel;
+                        if (lower.wet()) tail = std::max(tail, lower.height());
+                        if (other && other->liquid == LiquidType::Water)
+                            tail = std::max(tail, wy + bottom);
+                        for (auto& v : std::span(mesh.water.vertices)
+                                           .subspan(firstSide)) {
+                            const float level = originY + v.y;
+                            v.tx = lip - level;
+                            v.ty = tail >= 0 ? level - tail : 1000.f;
+                            v.tz = 0;
+                            const float depth =
+                                water.reach ? lip - ground - 1 : height;
+                            v.tint = WaterSurface::depthTint(depth);
+                        }
+                    };
                     // At a certified fall the cliff is behind the sheet.
                     // Only a solid sharing the source water clips its face.
                     if (!sourcePartial && !neighborPartial && !joinsLip) {
@@ -1234,9 +1296,18 @@ ChunkMesh ChunkMesher::build(
                                   (river || inDrop) && wave);
                         if (localTop || riverTop || movingTop) {
                             auto side = std::span(mesh.water.vertices).last(4);
+                            if (riverTop)
+                                for (auto& v : side) {
+                                    auto current =
+                                        currents[int(v.x > x + .5f) +
+                                                 2 * int(v.z > z + .5f)];
+                                    v.u = current.x;
+                                    v.v = current.y;
+                                }
                             side[1].y = std::max(side[0].y, topAt(side[1]));
                             side[2].y = std::max(side[3].y, topAt(side[2]));
                         }
+                        shadeSheet();
                         continue;
                     }
                     // Clip the exposed sheet against both cells' actual open
@@ -1320,19 +1391,20 @@ ChunkMesh ChunkMesher::build(
                         emitWaterPolygon(fragment, normal, flow,
                                          (river || inDrop) && wave);
                     }
+                    shadeSheet();
                 }
             }
         }
 
-    // The shader uses the existing molten layer. Lava has no water surface
-    // ownership, so it does not participate in lake strips or water sampling.
-    const auto emitLava = [&](std::span<const Vec3> polygon, Vec3 normal) {
+    const auto moltenPolygon = [&](std::span<const Vec3> polygon, Vec3 normal,
+                                   Vec2 flow, bool falling) {
         // Lake-only height correction moves the whole liquid mesh.
         mesh.lakeSurface.mixed = true;
         const size_t first = mesh.water.vertices.size();
-        emitWaterPolygon(polygon, normal, {}, false);
+        emitWaterPolygon(polygon, normal, flow, false);
         for (auto& vertex : std::span(mesh.water.vertices).subspan(first)) {
-            vertex.layer = -5.f;
+            vertex.layer = falling || flow.x || flow.y ? LiquidLayer::LavaFlow
+                                                       : LiquidLayer::Lava;
             vertex.tint = NeutralTint;
         }
     };
@@ -1351,6 +1423,20 @@ ChunkMesh ChunkMesher::build(
                                               .value_or(1)
                                         : 0;
                 const auto motion = motionAt(x, y, z, LiquidType::Lava);
+                const float speed = std::hypot(motion.x, motion.y);
+                const Vec2 flow = speed > 0
+                                      ? Vec2{motion.x / speed, motion.y / speed}
+                                      : Vec2{};
+                const auto event = motions ? motions->find(Chunk::cell(x, y, z))
+                                           : LiquidMotions::const_iterator{};
+                const bool falling = motions && event != motions->end() &&
+                                     event->second.kind == LiquidType::Lava &&
+                                     event->second.falling;
+                const auto emitLava = [&](std::span<const Vec3> points,
+                                          Vec3 normal) {
+                    moltenPolygon(points, normal, flow,
+                                  falling && normal.y == 0);
+                };
                 const bool moving =
                     height > floor && height < 1 && (motion.x || motion.y);
                 const std::array original{height, height, height, height};
@@ -1363,7 +1449,7 @@ ChunkMesh ChunkMesher::build(
                     height >= 1 &&
                     (above.hasSolid() ||
                      (above.tile && above.tile->liquid == LiquidType::Lava));
-                if (!covered && moving) {
+                if (!covered && moving && ramp.rim != original) {
                     rampSurface(x, y, z, ramp, emitLava);
                 } else if (!covered) {
                     const float top = y + height;
@@ -1390,6 +1476,13 @@ ChunkMesh ChunkMesher::build(
                                              float(fd.corners[j][2])};
                     };
                     const auto rim = [&](int j) {
+                        // A vertical delivery bridges the open interval
+                        // down to the real fractional pool, without raising
+                        // the top or changing the amount stored there.
+                        if (falling && above.tile && !above.hasSolid() &&
+                            (above.tile->isAir() ||
+                             above.tile->liquid == LiquidType::Lava))
+                            return 1.f;
                         return ramp.rim[int(fd.corners[j][0]) +
                                         2 * int(fd.corners[j][2])];
                     };

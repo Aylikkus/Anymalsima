@@ -300,7 +300,14 @@ int main(int argc, char** argv) {
     const bool naturalWeather =
         weatherDistance && std::getenv("SMOKE_WEATHER_NATURAL");
     const bool dryComparison = std::getenv("SMOKE_WEATHER_DRY");
+    const bool moltenFar =
+        scenario == "lava_far" || scenario == "lava_sphere_far";
+    const bool moltenSphere =
+        scenario == "lava_sphere" || scenario == "lava_sphere_far";
+    const bool molten = scenario == "lava" || moltenSphere || moltenFar;
     const bool riverScene = scenario == "river";
+    const bool motionPair =
+        (molten || riverScene) && std::getenv("SMOKE_LIQUID_PAIR");
     const char* savedScene = std::getenv("SMOKE_SAVE");
     const bool savedWalk = savedScene && (scenario == "saved_walk" ||
                                           scenario == "saved_walk_full");
@@ -330,11 +337,12 @@ int main(int argc, char** argv) {
     const bool forestLighting =
         savedScene || lights || weather || std::getenv("SMOKE_FOREST");
     const bool occlusion = forestLighting && !std::getenv("SMOKE_NO_OCCLUSION");
-    const bool handover = scenario == "handover" || walking || structure ||
-                          seams || wrapScene || lights || riverScene ||
-                          savedScene || shapes || natural || weather;
+    const bool handover = (molten && !moltenFar) || scenario == "handover" ||
+                          walking || structure || seams || wrapScene ||
+                          lights || riverScene || savedScene || shapes ||
+                          natural || weather;
     const bool useVolumes =
-        forestLighting || riverScene || shapes || natural || weather;
+        forestLighting || molten || riverScene || shapes || natural || weather;
     const bool travel = scenario == "travel" || walking;
     {
         ResourceManager assets;
@@ -354,6 +362,20 @@ int main(int argc, char** argv) {
                                      : lodScene(wrapScene ? 128
                                                 : seams   ? 480
                                                           : 96);
+        constexpr int summit = 48 * 128 + 64;
+        if (molten) {
+            if (moltenSphere) world.setShape(WorldShape::SphereOctahedral);
+            world.generatorVersion = moltenSphere
+                                         ? WorldMeta::GeneratorVersion
+                                         : WorldMeta::TorusGeneratorVersion;
+            // Keep this fixture focused on a single summit.
+            for (auto& r : world.regions) r.features = FeatureMask::None;
+            auto& anchor = world.regions[48 * world.width + 48];
+            anchor.land = LandType::HILLS;
+            anchor.addFeature(FeatureMask::VOLCANO);
+            world.reservoirs = std::make_shared<Reservoirs>(nullptr);
+            world.reservoirs->setTopology(world.topology());
+        }
         if (wrapZ) world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
         std::optional<WorldMeta::CameraState> savedCamera;
         if (savedScene) {
@@ -488,6 +510,7 @@ int main(int argc, char** argv) {
                            : 0,
                        0, TerrainLod::QualityCount - 1);
         auto terrainSettings = TerrainLod::Qualities[terrainQuality];
+        if (molten) terrainSettings.viewDistance = 1024;
         if (weatherDistance)
             terrainSettings.viewDistance =
                 float(terrainSettings.chunkRadius * 256 + 512);
@@ -659,6 +682,16 @@ int main(int argc, char** argv) {
             camera.position.y, double(surface.height(int(camera.position.x),
                                                      int(camera.position.z)) +
                                       20));
+        if (molten) {
+            const auto pool = surface.moltenAt(summit, summit);
+            if (!pool.top) return 1;
+            camera = {{summit, pool.top, summit},
+                      .32f,
+                      -1.34f,
+                      moltenFar ? 150.f : 32.f};
+            std::cout << "lava_y=" << pool.top << " sphere=" << moltenSphere
+                      << " far=" << moltenFar << '\n';
+        }
         if (savedCamera)
             camera = {savedCamera->position, savedCamera->yaw,
                       savedCamera->pitch, savedCamera->distance};
@@ -1220,7 +1253,10 @@ int main(int argc, char** argv) {
                 const bool compareLamp = lights && phase >= 4;
                 const bool freezeAnimation =
                     compareLamp || std::getenv("SMOKE_FREEZE_ANIM");
-                if (freezeAnimation)
+                if (motionPair)
+                    water.setVec4({settled >= 9 ? .4f : 0.f,
+                                   lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
+                else if (freezeAnimation)
                     water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
                 if (lights || shapeLighting) {
                     static uint64_t lodVersion = 0;
@@ -1611,7 +1647,9 @@ int main(int argc, char** argv) {
                         chunks.setFlora(c, std::make_shared<FloraLayer>(layer));
                     }
                 }
-                if (settled == 10 || frame + 1 == maxFrames || transition) {
+                const bool beforeMotion = motionPair && settled == 9;
+                if (beforeMotion || settled == 10 || frame + 1 == maxFrames ||
+                    transition) {
                     if (transition) capturedTransition = true;
                     std::vector<uint8_t> pixels(1280 * 720 * 4);
                     // Finish this frame first: the blit then runs alone and
@@ -1625,11 +1663,14 @@ int main(int argc, char** argv) {
                     std::ofstream image(
                         output +
                             (travel || structure || seams || wrapScene ||
-                                     lights || riverScene || shapeLighting ||
-                                     weather || weatherDistance
+                                     lights || molten || riverScene ||
+                                     shapeLighting || weather || weatherDistance
                                  ? "_" + std::to_string(phase)
                                  : "") +
-                            (transition ? "_transition" : "") + ".ppm",
+                            (beforeMotion ? "_before"
+                             : transition ? "_transition"
+                                          : "") +
+                            ".ppm",
                         std::ios::binary);
                     if (seams && phase >= 1) {
                         size_t gaps = 0;
@@ -2706,6 +2747,44 @@ int main(int argc, char** argv) {
                         addBeacon();
                     }
                 }
+                if (settled >= 10 && molten) {
+                    if (lod.eyeUnderwater()) result = 1;
+                    if (phase == (moltenFar ? 1 : 2)) break;
+                    ++phase;
+                    settled = 0;
+                    if (phase == 2) {
+                        // Excavate a chamber below the pool and open its
+                        // ceiling last. Use real ledger deliveries for the
+                        // fall.
+                        const int bed =
+                            int(surface.moltenAt(summit, summit).bottom) - 1;
+                        std::vector<EditRequest> shaft;
+                        for (int x = summit - 4; x <= summit + 4; ++x)
+                            for (int z = summit - 7; z <= summit + 2; ++z)
+                                for (int y = bed - 6; y < bed; ++y)
+                                    shaft.push_back(
+                                        {{x, y, z}, EditMode::Remove});
+                        shaft.push_back(
+                            {{summit, bed, summit}, EditMode::Remove});
+                        if (editor.apply(shaft).back() != EditStatus::Applied)
+                            result = 1;
+                        for (int step = 1; step <= 10; ++step)
+                            chunks.advanceLava(step, editor);
+                        const auto spill = world.reservoirs->lava.surface();
+                        if (spill.tops.empty()) result = 1;
+                        std::cout << "spill_columns=" << spill.tops.size()
+                                  << '\n';
+                        camera = {{summit + .5, bed - 3.0, summit + .5},
+                                  .14f,
+                                  -.05f,
+                                  5.5f};
+                        continue;
+                    }
+                    skyState =
+                        skyAtTime(0.0, world.genSettings.seed, world.shape);
+                    lightRenderer.setSky(skyState);
+                    continue;
+                }
                 if (settled >= 10 && river) {
                     std::cout << "river_phase=" << phase
                               << " underwater=" << lod.eyeUnderwater() << '\n';
@@ -2849,6 +2928,8 @@ int main(int argc, char** argv) {
                 result = 1;
             if (weatherDistance &&
                 (naturalWeather ? phase != 1 : phase != 2 || settled < 10))
+                result = 1;
+            if (molten && (phase != (moltenFar ? 1 : 2) || settled < 10))
                 result = 1;
             if (riverScene &&
                 (phase < 3 || settled < 10 || !capturedTransition))

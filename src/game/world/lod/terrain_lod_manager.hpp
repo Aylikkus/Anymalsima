@@ -231,6 +231,7 @@ class TerrainLodManager {
     SurfaceSampler detailSampler;
     std::shared_ptr<const snow::polar::SurfaceSnapshot> snowSurface;
     uint64_t surfaceRevision = 0;
+    std::shared_ptr<const LavaFlow::Surface> lavaSnapshot;
     std::shared_ptr<const ReservoirSnapshot> waterSnapshot;
     // Built structures at distance; present when edits are tracked.
     std::unique_ptr<StructureLod> structures;
