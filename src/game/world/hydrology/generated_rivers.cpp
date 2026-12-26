@@ -1,5 +1,6 @@
 #include <BS_thread_pool.hpp>
 #include <algorithm>
+#include <atomic>
 #include <cmath>
 #include <limits>
 #include <map>
@@ -7,6 +8,7 @@
 #include <numeric>
 #include <queue>
 #include <unordered_set>
+#include <utility>
 
 #include "core/measurement.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -507,18 +509,23 @@ std::pair<int, WaterSurface> GeneratedHydrology::sampleRiverColumn(
     return sampleColumn(x, z);
 }
 
-std::pair<int, WaterSurface> GeneratedHydrology::sampleColumn(int x,
-                                                              int z) const {
+int GeneratedHydrology::sampleGround(int x, int z) const {
     if (isSphere() && generatorVersion >= WorldMeta::SphereWetlandVersion) {
         const auto tile = canonicalTile({x, z});
         x = tile.x;
         z = tile.y;
     }
     const int region = regionAt(x, z);
-    if (region < 0) return {-1, {}};
+    if (region < 0) return -1;
     const auto data = terrain(region);
     const double original = TerrainSampler(data).surface(x, z);
-    const int groundY = int(std::floor(carve(x, z, original)));
+    return int(std::floor(carve(x, z, original)));
+}
+
+std::pair<int, WaterSurface> GeneratedHydrology::sampleColumn(int x,
+                                                              int z) const {
+    const int groundY = sampleGround(x, z);
+    if (groundY < 0) return {-1, {}};
     return {groundY, waterAt(x, z, groundY)};
 }
 
@@ -2162,17 +2169,24 @@ bool GeneratedHydrology::certifyReaches(
     // Recheck the reduced snapshot until the ownership and graph are stable.
     for (;;) {
         riverGrade.clear();
+        if (reaches.empty()) break;
         std::unordered_map<uint32_t, std::vector<const Span*>> byReach;
+        for (const auto& reach : reaches) byReach.try_emplace(reach.id);
         for (const auto& span : spans) byReach[span.reach].push_back(&span);
         std::unordered_set<uint32_t> certified;
-        std::unordered_map<int, RegionSampler> samplers;
-        const auto inspect = [&](Reach& reach, bool fitting) -> bool {
+        struct Inspection {
+            std::vector<std::pair<uint64_t, uint16_t>> grades;
+            bool connected = false;
+            bool escaped = false;
+        };
+        std::vector<Inspection> results(reaches.size());
+        const auto inspect = [&](size_t index, bool fitting) -> bool {
             if (cancelled && cancelled()) return false;
+            auto& reach = reaches[index];
+            auto& result = results[index];
+            const auto& route = std::as_const(byReach).at(reach.id);
             const bool confluence = reach.end == RiverEnd::Confluence;
-            if (!fitting && confluence && !certified.contains(reach.receiver)) {
-                ++missingReceivers;
-                return true;
-            }
+            std::unordered_map<int, RegionSampler> samplers;
             const auto terrainAt = [&](Vec2i tile) -> const TerrainSampler& {
                 const int region = regionAt(tile.x, tile.y);
                 auto it = samplers.find(region);
@@ -2204,7 +2218,7 @@ bool GeneratedHydrology::certifyReaches(
             std::unordered_map<uint64_t, int> grade;
             const auto scanChannel = [&](auto visit) {
                 std::map<int, std::vector<std::pair<int, int>>> rows;
-                for (const auto* span : byReach[reach.id]) {
+                for (const auto* span : route) {
                     if (cancelled && cancelled()) return false;
                     const auto a = span->from(), b = span->to();
                     const float radius =
@@ -2362,7 +2376,7 @@ bool GeneratedHydrology::certifyReaches(
                                 std::min(section.stage, grade.at(key));
                     // Spans run downstream. Branches start from their own
                     // fork, so one delta arm cannot lower its siblings.
-                    for (const auto* span : byReach[reach.id]) {
+                    for (const auto* span : route) {
                         const int steps = std::max(std::abs(int(span->deltaX)),
                                                    std::abs(int(span->deltaZ)));
                         int ceiling = WORLD_HEIGHT_Y;
@@ -2393,13 +2407,12 @@ bool GeneratedHydrology::certifyReaches(
                     const auto original =
                         riverAt(int(uint32_t(key)), int(uint32_t(key >> 32)));
                     if (original && level < original->water.surfaceY)
-                        riverGrade.emplace(key, uint16_t(level));
+                        result.grades.emplace_back(key, uint16_t(level));
                 }
-                samplers.clear();
                 return true;
             }
             std::unordered_set<uint64_t> corridor;
-            for (const auto* span : byReach[reach.id]) {
+            for (const auto* span : route) {
                 if (cancelled && cancelled()) return false;
                 const auto from = span->from();
                 const auto to = span->to();
@@ -2495,24 +2508,104 @@ bool GeneratedHydrology::certifyReaches(
                                     continue;
                             }
                             connected = false;
-                            ++uncontained;
+                            result.escaped = true;
                             return false;
                         }
                         return true;
                     }))
                     return false;
             }
-            if (connected)
+            result.connected = connected;
+            return true;
+        };
+
+        // Grading reads neighbouring banks, including grades fitted earlier
+        // in saved order. Only fit disjoint areas together. Expand each span
+        // beyond the three-tile shoulder and its adjacent terrain probes,
+        // then fold the touched regions across seams before grouping.
+        std::vector<std::vector<size_t>> waves;
+        std::unordered_map<int, size_t> nextWave;
+        for (size_t i = 0; contained && i < reaches.size(); ++i) {
+            if (cancelled && cancelled()) return false;
+            if (surveyWorkers == 1) {
+                waves.push_back({i});
+                continue;
+            }
+            std::unordered_set<int> touched;
+            size_t wave = 0;
+            for (const auto* span : byReach[reaches[i].id]) {
+                const auto a = span->from(), b = span->to();
+                const int pad =
+                    int(std::ceil(std::max(span->radius0(), span->radius1()))) +
+                    16;
+                const auto region = [](int v) {
+                    return int(std::floor(double(v) / Side));
+                };
+                for (int z = region(std::min(a.y, b.y) - pad);
+                     z <= region(std::max(a.y, b.y) + pad); ++z)
+                    for (int x = region(std::min(a.x, b.x) - pad);
+                         x <= region(std::max(a.x, b.x) + pad); ++x) {
+                        const auto image = topology.canonicalRegion(x, z);
+                        const int key =
+                            image.canonicalZ * width + image.canonicalX;
+                        if (touched.insert(key).second)
+                            wave = std::max(wave, nextWave[key]);
+                    }
+            }
+            for (int key : touched) nextWave[key] = wave + 1;
+            if (waves.size() <= wave) waves.resize(wave + 1);
+            waves[wave].push_back(i);
+        }
+
+        // The workers own their terrain caches and write distinct results.
+        // Publish grades only after the readers of the previous map finish.
+        BS::thread_pool workers(
+            std::min<size_t>(surveyWorkers, reaches.size()));
+        const auto run = [&](const std::vector<size_t>& indices, bool fitting) {
+            if (indices.size() == 1) return inspect(indices.front(), fitting);
+            std::atomic<bool> stopped = false;
+            try {
+                auto jobs = workers.submit_loop(
+                    size_t{0}, indices.size(),
+                    [&](size_t j) {
+                        if (!stopped.load() && !inspect(indices[j], fitting))
+                            stopped.store(true);
+                    },
+                    indices.size());
+                jobs.wait();
+                jobs.get();
+            } catch (...) {
+                workers.wait();
+                throw;
+            }
+            return !stopped.load();
+        };
+        for (const auto& wave : waves) {
+            if (!run(wave, true)) return false;
+            for (size_t i : wave) {
+                riverGrade.insert(results[i].grades.begin(),
+                                  results[i].grades.end());
+                results[i].grades.clear();
+            }
+        }
+        // With grades fixed, connectivity can be checked independently.
+        // Accept confluences in receiver-first order as before.
+        std::vector<size_t> indices(reaches.size());
+        std::iota(indices.begin(), indices.end(), 0);
+        if (!run(indices, false)) return false;
+        for (size_t i : indices) {
+            const auto& reach = reaches[i];
+            if (reach.end == RiverEnd::Confluence &&
+                !certified.contains(reach.receiver)) {
+                ++missingReceivers;
+                continue;
+            }
+            if (results[i].escaped) ++uncontained;
+            if (results[i].connected)
                 certified.insert(reach.id);
             else
                 ++dryRoutes;
-            return true;
-        };
-        if (contained)
-            for (auto& reach : reaches)
-                if (!inspect(reach, true)) return false;
-        for (auto& reach : reaches)
-            if (!inspect(reach, false)) return false;
+        }
         if (certified.size() == reaches.size()) {
             if (contained)
                 for (const auto& reach : reaches)

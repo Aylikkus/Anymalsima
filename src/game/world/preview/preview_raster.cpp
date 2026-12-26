@@ -1,5 +1,6 @@
 #include "world/preview/preview_raster.hpp"
 
+#include <BS_thread_pool.hpp>
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -193,12 +194,16 @@ TileSample atlasTileSample(const World& world, int x, int z) {
         return sample;
     }
     if (world.isSphere() && world.hydrology->needsLocalGround(x, z)) {
-        const auto [ground, water] = world.hydrology->sampleColumn(x, z);
-        return {water.wet(), ground, water.surfaceY};
+        // A full water query can populate a survey midway through painting
+        // other rows. Only sample the bed and use the same published masks
+        // as every other atlas pixel.
+        sample.groundY = world.hydrology->sampleGround(x, z);
+    } else {
+        const int rx = x / WorldWrap::RegionSize;
+        const int rz = z / WorldWrap::RegionSize;
+        sample.groundY =
+            world.regions[size_t(rz) * world.width + rx].land_height_m;
     }
-    const int rx = x / WorldWrap::RegionSize;
-    const int rz = z / WorldWrap::RegionSize;
-    sample.groundY = world.regions[size_t(rz) * world.width + rx].land_height_m;
     const auto water = world.hydrology->previewWaterAt(x, z, sample.groundY,
                                                        false, &sample.resolved);
     sample.wet = water.wet();
@@ -2922,8 +2927,7 @@ Image rasterize(const Request& request) {
         anym::measure::ScopedPhase probePhase(
             "Preview raster/shoreline probes",
             size_t(image.width) * size_t(image.height));
-        for (int py = 0; py < image.height; ++py) {
-            if (frameCancelled(request)) return Image{};
+        const auto probeRow = [&](int py, int& refinedPixels) {
             for (int px = 0; px < image.width; ++px) {
                 const size_t index = size_t(py) * image.width + px;
                 Accum& target = accum[index];
@@ -2992,14 +2996,6 @@ Image rasterize(const Request& request) {
                         int64_t tileX = int64_t(
                             std::floor(tileX0 + fx * (tileX1 - tileX0)));
                         tileX = canonicalTileX(tileX);
-                        const int64_t sampleRegionX =
-                            canonicalRegionX(tileX / WorldWrap::RegionSize);
-                        const PreviewCell sampleCell =
-                            sampleRegionX >= 0 && sampleRegionZ >= 0
-                                ? request.cellAt(int(sampleRegionX),
-                                                 int(sampleRegionZ))
-                                : centerCell;
-
                         const TileSample sample = request.tileAt(tileX, tileZ);
                         if (!sample.resolved) {
                             ++unresolved;
@@ -3015,6 +3011,13 @@ Image rasterize(const Request& request) {
                             color = waterColor(std::max(
                                 0, sample.waterSurfaceY - sample.groundY));
                         } else {
+                            const int64_t sampleRegionX =
+                                canonicalRegionX(tileX / WorldWrap::RegionSize);
+                            const PreviewCell sampleCell =
+                                sampleRegionX >= 0 && sampleRegionZ >= 0
+                                    ? request.cellAt(int(sampleRegionX),
+                                                     int(sampleRegionZ))
+                                    : centerCell;
                             color = applySnow(
                                 surfaceColor(classifySurface(sampleCell), 0.0f),
                                 sampleCell);
@@ -3050,6 +3053,29 @@ Image rasterize(const Request& request) {
                 target.weight = float(sampleCount);
                 target.wet = float(wetSamples);
                 ++refinedPixels;
+            }
+        };
+        // A partial budget must keep scan order. Full smooth atlases have
+        // independent pixel outputs and immutable region paint by now.
+        if (request.parallelShoreline && smoothSurface && canRefine &&
+            size_t(request.maxRefinedPixels) >= count && count >= 65536) {
+            std::vector<int> refined(image.height);
+            BS::thread_pool workers(
+                std::clamp(std::thread::hardware_concurrency(), 1u, 6u));
+            auto jobs = workers.submit_loop(
+                0, image.height,
+                [&](int y) {
+                    if (!frameCancelled(request)) probeRow(y, refined[y]);
+                },
+                workers.get_thread_count() * 8);
+            jobs.wait();
+            jobs.get();
+            if (frameCancelled(request)) return Image{};
+            for (int n : refined) refinedPixels += n;
+        } else {
+            for (int py = 0; py < image.height; ++py) {
+                if (frameCancelled(request)) return Image{};
+                probeRow(py, refinedPixels);
             }
         }
         anym::measure::count("preview refined pixels", refinedPixels);

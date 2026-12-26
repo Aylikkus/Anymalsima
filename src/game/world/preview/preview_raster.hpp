@@ -124,6 +124,9 @@ struct Request {
     // Canonical terrain tile lookups. Optional; called only for the pixels
     // selected above.
     std::function<TileSample(int64_t, int64_t)> tileAt;
+    // Only opt in when tileAt, cellAt and cancellation can be called
+    // concurrently after the smooth terrain grid has been populated.
+    bool parallelShoreline = false;
     // Cooperative cancellation for worker-owned frames. Returning true stops
     // within a row and returns the partially produced image, which the owner
     // drops. Null keeps the synchronous paths unchanged.

@@ -361,6 +361,28 @@ TEST(preview_raster_keeps_published_water_when_exact_mask_is_missing) {
     for (uint8_t wet : image.wet) EQUAL(wet, uint8_t(1), "published water");
 }
 
+TEST(preview_parallel_shoreline_matches_serial_pixels) {
+    auto request = makeRequest(4, 4, 0, 0, 4, 4, 256, 256, [](int x, int) {
+        return x < 2 ? waterCell() : landCell();
+    });
+    request.smoothSurface = true;
+    request.refineBoundaries = true;
+    request.maxRefinedPixels = 256 * 256;
+    request.tileAt = [](int64_t x, int64_t z) {
+        TileSample tile;
+        tile.wet = x < 220 + z % 64;
+        tile.resolved = z % 7 != 0;
+        return tile;
+    };
+    const auto serial = preview_raster::rasterize(request);
+    CHECK(!serial.empty());
+    request.parallelShoreline = true;
+    const auto parallel = preview_raster::rasterize(request);
+    CHECK(parallel.rgba == serial.rgba);
+    CHECK(parallel.wet == serial.wet);
+    CHECK(parallel.families == serial.families);
+}
+
 TEST(preview_raster_generated_shores_match_exact_columns) {
     test::Assets assets;
     auto settings = WorldGenSettings::fromSeed(90);

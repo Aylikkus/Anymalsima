@@ -2131,6 +2131,57 @@ Desert dunes retain their bare-sand rule.
 Generated water below a −15 °C annual mean can carry a permanent ice sheet
 even between flagged regions. Chunks and distant terrain use the same
 spherical climate and signed atlas neighbours for ice. The finished sphere
-atlas samples the starting surface at regional scale. Regional and site
+atlas uses starting-day snow supply with slope estimated from the four
+neighbouring regional elevations. It uses the published wet mask, coastal
+shelves and seasonal ice targets. This avoids building terrain and surveying
+water at one detailed column per cold region. A shore, ramp or steep slope
+can therefore have different cover when zoomed in. Regional and site
 previews use finer terrain samples and the same snow retention rules as
 gameplay, so below-freezing air alone does not paint a slope white.
+
+### Timing the handoff to the globe
+
+The last atlas from the current generation remains visible until the globe
+can draw. To measure the CPU work from generation through the finished globe
+textures, build the Release target `preview_pan_baseline` and run both shapes
+with matching seeds and dimensions.
+
+```sh
+cmake --build build --parallel 6 --target preview_pan_baseline
+ANYM_MEASURE=1 build/tests/preview_pan_baseline 90 128 128 atlas sphere
+ANYM_MEASURE=1 build/tests/preview_pan_baseline 90 128 128 atlas torus
+```
+
+The replay loads game content and uses a 1536-pixel long edge. It excludes
+intermediate UI frames, river clips, GPU upload and input dispatch. In the
+game, compare the trace marks `generate pressed` and `atlas interaction enabled`.
+The overview cover cache uses one entry per region. Shoreline refinement
+samples at most nine columns per output pixel for worlds up to 512 regions
+wide. River certification depends on channel lengths, widths and how many
+times rejected routes force a new pass. It fits independent reaches together,
+publishes grades between groups and accepts tributaries in receiver order.
+
+Seed 90 on a Ryzen 7 3700X, Release, one run per size, with up to 12
+generation workers and six shoreline workers. All times are seconds.
+River checks and lake surveys are part of generation.
+
+| Sphere size | River checks | Lake surveys | Generation | Final atlas | Total |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| 128 × 128 | 2.86 | 2.03 | 5.97 | 4.77 | 10.74 |
+| 256 × 256 | 24.52 | 5.06 | 31.27 | 5.06 | 36.33 |
+| 512 × 512 | 41.79 | 12.21 | 55.97 | 5.17 | 61.14 |
+
+Before the change, the 128 × 128 sphere took 33.91 seconds, including
+15.75 seconds for the final atlas. The equivalent torus took 32.34 seconds
+before and 12.85 seconds after. The larger torus comparison runs were still
+generating when stopped after 42 seconds at 256 × 256 and 70 seconds at
+512 × 512. These are lower bounds. The serial and parallel shoreline passes
+produced the same final 128 × 128 sphere atlas hash, `09d74319a32dd4e9`.
+
+For a side length of N regions and a texture with P pixels, the cover and
+base raster passes take O(N² + P) work. The sphere drainage priority queue
+adds O(N² log N) worst-case work. Those bounds exclude lake surveys, river
+geometry and symbols. Here the number of published river spans grew from
+29,408 through 61,826 to 100,291. The number of rejected dry routes grew
+from zero through two to ten. Timing a single seed cannot establish a
+growth law for the full pipeline.

@@ -1,5 +1,5 @@
 // CPU replay of the creation menu's atlas, regional and site builders.
-// preview_pan_baseline [seed] [widthRegions] [heightRegions]
+// preview_pan_baseline [seed] [width] [height] [atlas [sphere|torus]]
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -50,6 +50,17 @@ int main(int argc, char** argv) {
     WorldGenSettings settings = WorldGenSettings::fromSeed(seed);
     settings.width = argc > 2 ? std::stoi(argv[2]) : 128;
     settings.height = argc > 3 ? std::stoi(argv[3]) : settings.width;
+    const bool planet = argc > 5 && std::string_view(argv[4]) == "atlas";
+    if (planet && std::string_view(argv[5]) != "sphere" &&
+        std::string_view(argv[5]) != "torus") {
+        std::fprintf(stderr, "Expected sphere or torus\n");
+        return 1;
+    }
+    if (planet) std::printf("Planet %s, 1536 px long edge\n", argv[5]);
+    if (planet)
+        settings.setShape(std::string_view(argv[5]) == "sphere"
+                              ? WorldShape::SphereOctahedral
+                              : WorldShape::Torus);
     const auto running = [] { return false; };
     std::printf("seed %llu dimensions %dx%d regions\n",
                 static_cast<unsigned long long>(seed), settings.width,
@@ -67,12 +78,16 @@ int main(int argc, char** argv) {
     atlasInput.assets = &assets;
     atlasInput.featureSeed = settings.feature_seed;
     preview_atlas::Input atlasRequest;
+    atlasInput.planet = planet;
+    const int pixels = planet ? 1536 : 800;
     const int longSide = std::max(world.width, world.height);
-    atlasRequest.pixelWidth = 800 * world.width / longSide;
-    atlasRequest.pixelHeight = 800 * world.height / longSide;
+    atlasRequest.pixelWidth = pixels * world.width / longSide;
+    atlasRequest.pixelHeight = pixels * world.height / longSide;
     const auto atlasStart = Clock::now();
     const auto atlas =
         preview_build::buildAtlasFrame(atlasInput, atlasRequest, running);
+    std::printf("Generation + atlas %.3f ms\n",
+                ms(Clock::now() - generationStart));
     if (!atlas.success || !atlas.symbols) return 1;
     std::printf(
         "Final atlas %.3f ms, RGBA %016llx, %zu ordinary / %zu landmark "

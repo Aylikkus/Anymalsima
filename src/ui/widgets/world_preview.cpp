@@ -275,8 +275,10 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
         const bool waterOnly = stage && stage->isWaterFrame();
         ensureRaster(context);
         if (!waterOnly && drawRiverClip(target)) return;
-        if (usesPlanet()) {
-            if (drawPlanet(target)) drawHoverPoint(target, context.scale());
+        // Publishing the world starts the globe build. Keep the last atlas
+        // from this generation until we can submit the globe itself.
+        if (usesPlanet() && drawPlanet(target)) {
+            drawHoverPoint(target, context.scale());
             return;
         }
         const bool currentAtlas =

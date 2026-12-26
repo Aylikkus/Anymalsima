@@ -2008,6 +2008,17 @@ TEST(sphere_daylight_helper_matches_sun_dot) {
     CHECK(lowSun > 0.f && lowSun < 1.f);
 }
 
+TEST(sphere_parallel_river_grades_match_serial_generation) {
+    const World world = generateSphere(4242, 32);
+    CHECK(world.hydrology);
+    CHECK(world.hydrology->riverReaches().size() > 1);
+    const auto serial = GeneratedHydrology::build(
+        world, {}, true, true, true, true, true, true, true, nullptr, {}, 1);
+    CHECK(serial);
+    CHECK(serial->encodeRiverProfiles(world.generatorVersion) ==
+          world.hydrology->encodeRiverProfiles(world.generatorVersion));
+}
+
 TEST(sphere_hydrology_carves_reaches_and_publishes_preview_paths) {
     const World world = generateSphere(4242, 32);
     CHECK(world.hydrology != nullptr);

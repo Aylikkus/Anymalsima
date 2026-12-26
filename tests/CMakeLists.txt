@@ -572,6 +572,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_raster_matches_tiled_assembly
              preview_raster_refines_feature_areas
              preview_raster_keeps_dry_depressions_dry
+             preview_parallel_shoreline_matches_serial_pixels
              preview_raster_keeps_published_water_when_exact_mask_is_missing
              preview_raster_outlines_water_land_boundary
              preview_atlas_detail_policy_switches_at_512
@@ -1160,6 +1161,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_terrain_sampling_is_seam_consistent
              sphere_surface_field_delegates_and_is_continuous
              sphere_daylight_helper_matches_sun_dot
+             sphere_parallel_river_grades_match_serial_generation
              sphere_hydrology_carves_reaches_and_publishes_preview_paths
              sphere_chunk_terrain_carves_generated_rivers
              sphere_preview_river_symbols_stay_in_the_canonical_atlas

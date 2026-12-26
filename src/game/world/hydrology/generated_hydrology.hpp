@@ -211,6 +211,8 @@ class GeneratedHydrology {
                                    Vec2i* station = nullptr) const;
     const LakeInflow* lakeInflowAt(int x, int z) const;
     double carve(int x, int z, double originalY) const;
+    // Carved bed without creating any standing-water surveys.
+    int sampleGround(int x, int z) const;
     std::pair<int, WaterSurface> sampleColumn(int x, int z) const;
     std::pair<int, WaterSurface> sampleRiverColumn(int x, int z) const;
     bool springRockAt(int x, int y, int z) const;
