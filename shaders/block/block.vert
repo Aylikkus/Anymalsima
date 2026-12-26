@@ -47,13 +47,15 @@ void main()
         vec3 owner = vec3(x, y, z) + 1.5;
         v_owner = vec4(owner, a_tangent.y);
 
-        // Upward inset faces see the cell above. The owning cell can be
-        // opaque to the sky sweep even when a thin snow or ice top leaves
-        // almost the entire space above the face exposed.
+        // Flat faces sample the air cell across the face, including the
+        // upper or lower cell of a thin floor/slab. Inset sloped and vertical
+        // faces see the open air of their own cell beside the exposed part,
+        // never borrowing light through a solid cap above or below.
         vec3 axis = sign(a_normal);
-        v_light = a_tangent.z > 0.5
-            ? owner + vec3(0.0, a_normal.y > 0.01 ? 1.0 : 0.0, 0.0)
-            : mix(a_position + 1.0, owner + axis, abs(axis));
+        bool flat = abs(a_normal.y) > 0.9;
+        v_light = a_tangent.z > 0.5 && !flat
+            ? owner
+            : owner + axis;
     }
     // Ground cover (ChunkMesher::build): x = overlay layer or -1, y = side
     // fringe range; a_color0 is then the cover tint.

@@ -226,3 +226,30 @@ TEST(diffuse_geometry) {
     inputs.column = [](int, int) -> const sky::Column* { return nullptr; };
     CHECK(read() == 0);
 }
+
+TEST(diffuse_partial_geometry) {
+    using namespace tile_geometry;
+    sky::Column sky;
+    voxel_light::Cell roof;
+    sky::DiffuseInputs inputs{
+        SurfaceTopology::forTorus({128, 128}), [&](int, int) { return &sky; },
+        [&](TilePos p) { return p.y == 2 ? roof : voxel_light::Cell{}; }};
+    auto read = [&](TilePos p, Vec3 local) {
+        return sky::DiffuseSkylight(inputs).sampleAt(p, local).visibility;
+    };
+    CHECK(read({0, 1, 0}, {.5f, .5f, .5f}) == 1);
+    roof = {15, TileShape::make(TileShapeProfile::Slab)};
+    // A slab roof blocks the cell below, while the air above the slab inside
+    // the roof cell still has an open sky path.
+    CHECK(read({0, 1, 0}, {.5f, .75f, .5f}) == 0);
+    CHECK(read({0, 2, 0}, {.5f, .75f, .5f}) == 1);
+    CHECK(read({0, 2, 0}, {.5f, .25f, .5f}) == 0);
+
+    // A compound thin floor does not leak to the cell below, and probes
+    // above or inside it distinguish air from solid.
+    const std::array pieces{TilePiece::layer(1, 15, LayerThickness::Cm5)};
+    roof = voxel_light::Cell(voxel_light::coverPieces(pieces));
+    CHECK(read({0, 1, 0}, {.5f, .9f, .5f}) == 0);
+    CHECK(read({0, 2, 0}, {.5f, .5f, .5f}) == 1);
+    CHECK(read({0, 2, 0}, {.5f, .02f, .5f}) == 0);
+}

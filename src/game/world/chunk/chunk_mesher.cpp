@@ -311,15 +311,25 @@ void ChunkMesher::emitPolygon(ChunkGeometry& mesh,
         vertex.tx = float(BlockVertex::ExplicitCellTag +
                           Chunk::cell(int(cell.x), int(cell.y), int(cell.z)));
         vertex.tz = inset ? 1.f : 0.f;
-        if (cover) {
-            vertex.u = cover->layer;
-            if (normal.y == 0) {
+        if (normal.y == 0) {
+            float depth = 10.f;
+            if (shape.code()) {
                 const auto top = tile_geometry::supportHeight(
                     shape, std::clamp(point.x, 0.f, 1.f),
                     std::clamp(point.z, 0.f, 1.f));
-                vertex.ty = std::max(0.f, top.value_or(1.f) - point.y);
+                depth = std::max(0.f, top.value_or(1.f) - point.y);
+            }
+            if (cover) {
+                const auto top = tile_geometry::supportHeight(
+                    shape, std::clamp(point.x, 0.f, 1.f),
+                    std::clamp(point.z, 0.f, 1.f));
+                depth = std::max(0.f, top.value_or(1.f) - point.y);
                 vertex.v = cover->fringe;
             }
+            vertex.ty = depth;
+        }
+        if (cover) {
+            vertex.u = cover->layer;
             const auto [humidity, temperature] =
                 climate.at(pos.x / Chunk::SIZE_X, pos.z / Chunk::SIZE_Z);
             vertex.tint = cover->tint.at(humidity, temperature).packed();

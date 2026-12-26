@@ -3285,6 +3285,60 @@ TEST(diffuse_volume_publication) {
     // Teardown with an outstanding snapshot.
 }
 
+TEST(diffuse_partial_volumes) {
+    TreeStream f;
+    TerrainEdits edits;
+    const auto& blocks = f.assets.getStorage<Block>();
+    SkyHeightMap map(*f.chunks, edits, blocks, f.pool);
+    SunLightPropagator sun(*f.chunks, blocks, f.pool, &map);
+    constexpr ChunkCoord c{18, 50, 18};
+    for (unsigned x = 15; x <= 21; ++x)
+        for (unsigned z = 15; z <= 21; ++z) {
+            loadSlabs(f, x, z, c.y, c.y + 1);
+            map.request(x, z);
+        }
+    lightAll(f, sun, &map);
+    DiffuseVolumes volumes(sun);
+    WorldEditor editor(*f.chunks, &sun, blocks);
+    constexpr TilePos p{18 * 16 + 8, 50 * 16 + 1, 18 * 16 + 8};
+    const auto stone = blocks.get("blocks.loam_topsoil").id;
+    CHECK(editor.setBlock({p.x, p.y - 1, p.z}, stone) == EditStatus::Applied);
+    CHECK(editor.setBlock({p.x, p.y, p.z}, stone,
+                          TileShape::make(TileShapeProfile::Slab)) ==
+          EditStatus::Applied);
+    CHECK(editor.setBlock({p.x, p.y + 10, p.z}, stone) == EditStatus::Applied);
+    const TilePos compoundPos{p.x, p.y + 2, p.z};
+    const auto compoundCell = f.chunks->solidCellAt(compoundPos);
+    CHECK(compoundCell);
+    CHECK(
+        editor.placePiece(compoundPos, compoundCell->revision,
+                          tile_geometry::TilePiece::layer(
+                              1, stone, tile_geometry::LayerThickness::Cm25)) ==
+        CellPieceEdit::Applied);
+    lightAll(f, sun, &map);
+    const Vec3 focus{float(p.x), float(p.y), float(p.z)};
+    volumes.request(c);
+    CHECK(volumes.update(focus).empty());
+    CHECK(f.pool.wait_for(std::chrono::seconds(5)));
+    CHECK(volumes.update(focus) == std::vector<ChunkCoord>{c});
+    CHECK(volumes.cells(c));
+    const auto& data = *volumes.cells(c);
+    constexpr int shaped = LightVolume::cellIndex(8, 1, 8);
+    constexpr int openAir = LightVolume::cellIndex(8, 2, 8);
+    constexpr int compound = LightVolume::cellIndex(8, 3, 8);
+    // The slab cell holds air beside its exposed steps; its diffuse byte is
+    // traced from that air instead of being skipped with the cell's opacity.
+    CHECK(data[shaped + 1] > 0);
+    CHECK(data[shaped + 3] == 255);
+    // The air cell above the slab also gets fill, not borrowed through it.
+    CHECK(data[openAir + 1] > 0);
+    // A thin compound layer keeps its own air probe above the piece.
+    CHECK(data[compound + 1] > 0);
+    CHECK(data[LightVolume::cellIndex(8, 0, 8) + 1] == 0);
+    volumes.forget(c);
+    CHECK(!volumes.cells(c));
+}
+
 // Step 2 of docs/handoff/sky-light.md: seeded from the heightmap, slabs
 // light as if every slab up to the sky were loaded, without loading them.
 TEST(sky_sunlight_without_upper_slabs) {

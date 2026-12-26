@@ -61,6 +61,8 @@ The generation script does not check compiler return codes or print stderr. Conf
 `u_material_soft` (block and `terrain_lod` programs) carries the snow albedo
 layer in x and a side strength in y. Its owner sets it once per frame; every
 draw using `world_surface.sh` must receive the property. `surfaceLight` uses
-it only for near-vertical snow faces: it mixes the sky term toward the
-top-facing sky and applies a small light floor so centimetre snow steps do
-not turn into dark contour lines. Foliage passes zero.
+it for near-vertical snow faces: it mixes the sky term toward the top-facing
+sky using the air above the face's rim, scaled by local outdoor daylight so
+night sides stay dark. `block.frag` also uses the same softened side path for
+partial faces near their exposed rim (`v_owner.w` rim depth); multi-piece
+compound cells without a legacy profile leave it deep. Foliage passes zero.

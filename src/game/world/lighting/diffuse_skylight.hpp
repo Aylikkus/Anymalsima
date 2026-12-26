@@ -34,6 +34,10 @@ class DiffuseSkylight {
     explicit DiffuseSkylight(DiffuseInputs inputs)
         : inputs(std::move(inputs)) {}
     DiffuseSample sample(TilePos position);
+    // Sample air at a local point in [0, 1]^3 inside a tile. Shaped and
+    // compound cells use this to trace from their open portion instead of
+    // the cell centre, which may lie inside the solid.
+    DiffuseSample sampleAt(TilePos tile, Vec3 local);
     static constexpr int Spacing = 4;
     static constexpr int Reach = 48;
     // A horizontal chunk slice, anchored at its first tile, X fastest.
@@ -45,7 +49,7 @@ class DiffuseSkylight {
     DiffuseInputs inputs;
     std::unordered_map<TilePos, float> visible;
     voxel_light::Cell cell(TilePos p, const Column* column) const;
-    float trace(TilePos p, Vec3 direction) const;
+    float trace(TilePos p, Vec3 local, Vec3 direction) const;
     float visibility(TilePos p);
 };
 

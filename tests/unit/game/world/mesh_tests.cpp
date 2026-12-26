@@ -665,6 +665,23 @@ TEST(mesh_shape_surfaces) {
     }
 }
 
+TEST(mesh_partial_rim_depth) {
+    Chunk chunk;
+    const Tile solid{.block_id = 1, .lightLevel = {}};
+    chunk.setCell(Chunk::cell(8, 8, 8), solid,
+                  TileShape::make(TileShapeProfile::Slab));
+    const auto result = mesh(chunk);
+    float top = 10, bottom = -1;
+    for (const auto& v : result.vertices) {
+        if (v.ny != 0) continue;
+        CHECK(v.tz == 0 || v.tz == 1);
+        top = std::min(top, v.ty);
+        bottom = std::max(bottom, v.ty);
+    }
+    CHECK(top == 0);
+    CHECK(bottom == .5f);
+}
+
 TEST(mesh_shape_chunk_interfaces) {
     test::Assets assets;
     ChunkMesher mesher(assets);

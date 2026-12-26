@@ -407,14 +407,20 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
     float outdoor = smoothstep(0.16, 1.0, day);
     float facing = dot(geometric, sun);
     float direct = surfaceDirectSun(sun) * smoothstep(0.55, 0.95, sky.x);
-    float width = clamp(fwidth(facing), 0.06, 0.12);
+    // Soften the broad bands in outdoor daylight: sides stay a little below
+    // exposed tops, and the transitions widen without removing the bands.
+    float width = clamp(fwidth(facing), mix(0.06, 0.10, outdoor),
+                        mix(0.12, 0.20, outdoor));
     float mid = smoothstep(0.14 - width, 0.14 + width, facing);
     float high = smoothstep(0.60 - width, 0.60 + width, facing);
     vec3 night = vec3(0.49, 0.53, 0.63);
     float up = smoothstep(-1.0, 0.2, geometric.y);
     vec3 shade = mix(night, vec3(0.71, 0.76, 0.84), outdoor * up);
     vec3 ramp = mix(shade, vec3(0.83, 0.84, 0.87), mid);
-    ramp = mix(ramp, vec3(1.0, 0.97, 0.91), high);
+    // A vertical face catches less direct sun than an exposed top.
+    vec3 warm = mix(vec3(0.90, 0.89, 0.86), vec3(1.0, 0.97, 0.91),
+                    smoothstep(0.15, 0.85, geometric.y));
+    ramp = mix(ramp, warm, high);
     vec3 voxel = mix(shade, ramp, direct) * exposure;
     vec3 fill = shade * (sqrt(sky.y) * outdoor);
     return max(voxel, fill) * day;
@@ -428,15 +434,21 @@ vec3 surfaceSunLight(vec3 geometric, float exposure, vec2 sky, vec3 sun)
 // channel, like the voxel field, so near and far light hand over smoothly.
 vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
-                  vec3 far, float softSides, vec3 sun, vec2 skyExposure)
+                  vec3 far, float softSides, vec3 sun, vec2 skyExposure,
+                  vec2 topSkyExposure)
 {
     vec3 sky = surfaceSunLight(geometric, light.x, skyExposure, sun);
-    if (softSides > 0.0 && abs(geometric.y) < 0.5) {
-        // Wrapped sky for near-vertical faces. It takes the brightness of
-        // the face's own top-facing sky, so it brightens thin steps by day
-        // and stays dark at night instead of becoming self-lit.
-        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x, skyExposure, sun);
-        sky = mix(sky, max(sky, top), softSides);
+    // Exposed edges soften only while there is outdoor daylight. Enclosed
+    // corners and underground geometry stay distinct, and night keeps its
+    // dark sides instead of becoming self-lit.
+    float soften = softSides * smoothstep(0.16, 0.85, surfaceDaylight(sun));
+    if (soften > 0.0 && abs(geometric.y) < 0.5) {
+        // Wrapped sky for near-vertical faces. They take the brightness of
+        // the air above their own rim, so thin steps read continuously by day
+        // without borrowing light through a solid cap.
+        vec3 top = surfaceSunLight(vec3(0.0, 1.0, 0.0), light.x,
+                                   topSkyExposure, sun);
+        sky = mix(sky, max(sky, top), soften);
     }
     float toward = mix(1.0, max(dot(normal, blockDir), 0.0), blockDirStrength);
     vec3 block = blockTint * (light.y
@@ -445,13 +457,22 @@ vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
     vec3 lit = max(sky, min(block, vec3_splat(1.0)));
     return albedo * max(lit, vec3_splat(SURFACE_MIN_LIGHT));
 }
+vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
+                  vec3 blockTint, vec3 blockDir, float blockDirStrength,
+                  vec3 far, float softSides, vec3 sun, vec2 skyExposure)
+{
+    return surfaceLight(geometric, normal, albedo, light, blockTint, blockDir,
+                        blockDirStrength, far, softSides, sun, skyExposure,
+                        skyExposure);
+}
 // Non-volume draws have only their existing exposure estimate.
 vec3 surfaceLight(vec3 geometric, vec3 normal, vec3 albedo, vec2 light,
                   vec3 blockTint, vec3 blockDir, float blockDirStrength,
                   vec3 far, float softSides, vec3 sun)
 {
     return surfaceLight(geometric, normal, albedo, light, blockTint, blockDir,
-                        blockDirStrength, far, softSides, sun, vec2(light.x, 0.0));
+                        blockDirStrength, far, softSides, sun,
+                        vec2(light.x, 0.0), vec2(light.x, 0.0));
 }
 
 float surfaceWaterSky(float y, float waterHeight)

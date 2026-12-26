@@ -9,6 +9,45 @@ constexpr int Size = Chunk::SIZE_X;
 static_assert(Size == Chunk::SIZE_Y && Size == Chunk::SIZE_Z);
 constexpr int Radius = (sky::DiffuseSkylight::Reach + 4 + Size - 1) / Size;
 constexpr int MaxJobs = 4;
+
+// A free point inside the cell's air portion. Shaped and compound solids do
+// not occupy the whole cell; tracing from its centre can start inside them.
+std::optional<Vec3> airProbe(const voxel_light::Cell& material) {
+    constexpr Vec2 Candidates[] = {{.5f, .5f},   {.25f, .5f},  {.75f, .5f},
+                                   {.5f, .25f},  {.5f, .75f},  {.25f, .25f},
+                                   {.75f, .25f}, {.25f, .75f}, {.75f, .75f}};
+    if (material.compound) {
+        tile_geometry::CellGeometry geometry;
+        for (const auto& piece : material.compound->pieces)
+            geometry.tryAdd(piece);
+        if (material.compound->environment)
+            geometry.append(*material.compound->environment);
+        for (auto at : Candidates) {
+            float bestLength = 0;
+            tile_geometry::VerticalInterval best{};
+            for (const auto& gap : geometry.freeIntervals(at)) {
+                const float length = gap.high - gap.low;
+                if (length > bestLength + 1e-5f ||
+                    (std::abs(length - bestLength) <= 1e-5f &&
+                     gap.high > best.high)) {
+                    bestLength = length;
+                    best = gap;
+                }
+            }
+            if (bestLength > .02f)
+                return Vec3{at.x, .5f * (best.low + best.high), at.y};
+        }
+        return std::nullopt;
+    }
+    if (!material.shape.code()) return std::nullopt;
+    for (auto at : Candidates) {
+        const auto height =
+            tile_geometry::supportHeight(material.shape, at.x, at.y);
+        if (!height) return Vec3{at.x, .5f, at.y};
+        if (*height < 1 - 1e-3f) return Vec3{at.x, .5f * (*height + 1), at.y};
+    }
+    return std::nullopt;
+}
 }  // namespace
 
 struct DiffuseVolumes::Input {
@@ -52,23 +91,36 @@ struct DiffuseVolumes::Input {
             (*out)[4 * i + 3] = 255;
             if (material.solidOpaque()) continue;
             (*out)[4 * i + 2] = direct[i] * 17;
-            // Only shaded air beside a surface needs additional fill.
-            // Leave liquids to the existing attenuated voxel response.
-            if (direct[i] == 15 || material.opacity) continue;
+            const bool partial = material.compound || material.shape.code();
+            // Only shaded air beside a surface needs additional fill. Leave
+            // full translucent cubes (liquids, leaves) to the voxel response,
+            // but shaped cells hold open air beside their own geometry.
+            if (direct[i] == 15 || (material.opacity && !partial)) continue;
             const TilePos p{int(coord.x) * Size + i % Size,
                             int(coord.y) * Size + (i / Size) % Size,
                             int(coord.z) * Size + i / (Size * Size)};
-            for (const auto& step : voxel_light::Steps) {
-                const auto q = topology
-                                   .canonicalTile(p.x + step[0], p.z + step[2],
-                                                  p.y + step[1])
-                                   .canonical;
-                const auto neighbor = loaded(q);
-                if (!neighbor || !neighbor->opacity) continue;
-                (*out)[4 * i + 1] =
-                    uint8_t(std::lround(255 * field.sample(p).exposure()));
-                break;
+            const auto probe = partial ? airProbe(material) : std::nullopt;
+            if (partial && !probe) continue;
+            bool adjacent = bool(probe);
+            if (!adjacent) {
+                for (const auto& step : voxel_light::Steps) {
+                    const auto q =
+                        topology
+                            .canonicalTile(p.x + step[0], p.z + step[2],
+                                           p.y + step[1])
+                            .canonical;
+                    const auto neighbor = loaded(q);
+                    if (neighbor && neighbor->opacity) {
+                        adjacent = true;
+                        break;
+                    }
+                }
             }
+            if (!adjacent) continue;
+            const auto sample =
+                probe ? field.sampleAt(p, *probe) : field.sample(p);
+            (*out)[4 * i + 1] = uint8_t(
+                std::lround(255 * std::clamp(sample.exposure(), 0.f, 1.f)));
         }
         return out;
     }

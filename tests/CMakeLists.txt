@@ -447,6 +447,7 @@ set(world_cases
     mesh_merges_across_light
     mesh_winding
     mesh_shape_surfaces
+    mesh_partial_rim_depth
     mesh_shape_chunk_interfaces
     mesh_skips_hidden_chunks
     mesh_local_positions_overlap
@@ -825,7 +826,9 @@ add_test(NAME game.world.structure_chunk_stamping
 set_tests_properties(game.world.structure_chunk_stamping PROPERTIES
     LABELS "integration;gameplay;world;structures" TIMEOUT 10)
 # Sky heightmap (docs/handoff/sky-light.md).
-foreach(case diffuse_scenes diffuse_opening diffuse_geometry diffuse_volume_publication)
+foreach(case diffuse_scenes diffuse_opening diffuse_geometry
+             diffuse_partial_geometry diffuse_volume_publication
+             diffuse_partial_volumes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "integration;gameplay;world;lighting" TIMEOUT 60)

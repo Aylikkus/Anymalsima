@@ -181,11 +181,24 @@ void main()
     if (u_material_soft.x >= 0.0 && v_layer >= -0.5 &&
         abs(floor(v_layer + 0.5) - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
-    // A snow side face is lit by the air above its thin step, not by the
-    // ground cell behind it. Use that exposure so the side matches the top.
-    if (soft > 0.0 && u_light_chunk.w > 0.5 && abs(geometric.y) < 0.5)
-        light.x = max(light.x,
-                      sampleLightVolume(v_light + vec3(0.0, 1.0, 0.0)).r);
+    // Partial side faces soften toward their exposed top rim. Deep sides and
+    // multi-piece cells without a profile keep their form (v_owner.w = 10).
+    if (v_layer >= -1.5 && abs(geometric.y) < 0.5 &&
+        v_owner.w >= 0.0 && v_owner.w < 9.5) {
+        float rim = 1.0 - smoothstep(0.03, 0.55, v_owner.w);
+        soft = max(soft, rim * 0.55);
+    }
+    // Side faces borrow the air above their own rim, not the ground cell
+    // behind them. An opaque cap has zero volume values, so it cannot feed
+    // light through a solid top.
+    vec3 topLight = v_light + vec3(0.0, 1.0, 0.0);
+    if (v_owner.w >= 0.0 && v_owner.w < 9.5)
+        topLight = v_owner.xyz + vec3(0.0, 1.0, 0.0);
+    vec4 topCell = vec4_splat(0.0);
+    if (soft > 0.0 && u_light_chunk.w > 0.5 && abs(geometric.y) < 0.5) {
+        topCell = sampleLightVolume(topLight);
+        light.x = max(light.x, topCell.r);
+    }
     vec2 skyExposure = vec2(light.x, 0.0);
     if (u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5 && v_layer >= -1.5) {
         vec3 texel = clamp(v_light, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
@@ -196,10 +209,22 @@ void main()
         skyExposure.x = min(light.x, skyCell.b + light.x * (1.0 - skyCell.a));
         skyExposure.y = skyCell.g;
     }
+    vec2 topSkyExposure = skyExposure;
+    if (soft > 0.0 && u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5 &&
+        v_layer >= -1.5 && abs(geometric.y) < 0.5) {
+        vec3 topTexel =
+            clamp(topLight, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
+        vec4 topSkyCell = texture3D(
+            u_cover_volume, (topTexel + u_light_slot.xyz) * LIGHT_PAGE_INV);
+        topSkyExposure.x =
+            min(topCell.r, topSkyCell.b + topCell.r * (1.0 - topSkyCell.a));
+        topSkyExposure.y = topSkyCell.g;
+    }
     vec3 sun = surfaceSunDirection();
     vec3 unlit = color;
     color = surfaceLight(geometric, normal, color, light, tint, blockDir,
-                         blockDirStrength, far, soft, sun, skyExposure);
+                         blockDirStrength, far, soft, sun, skyExposure,
+                         topSkyExposure);
     if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

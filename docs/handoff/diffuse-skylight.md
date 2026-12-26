@@ -1,6 +1,6 @@
 # Handoff: diffuse skylight
 
-Status: **Stages 1–3 implemented for detailed blocks.** Related handoffs cover
+Status: **Stages 1–4 implemented for detailed blocks.** Related handoffs cover
 [sky light](sky-light.md) and [gameplay light queries](light-query.md).
 
 ## Goal
@@ -196,10 +196,34 @@ uses local daylight to fade the added fill to zero at night. The artificial
 light volume, water attenuation and minimum light are independent. Moving
 the sun does not invalidate samples.
 
-Partial-face sampling and distant terrain, foliage and item consistency
-remain for stages 4 and 5. These other draw paths use the shared colour
-ramp with their existing exposure estimates. Dense shaded geometry can
+Partial-face sampling is refined in stage 4. Distant terrain, foliage and
+item consistency remain for stage 5. These other draw paths use the shared
+colour ramp with their existing exposure estimates. Dense shaded geometry can
 take longer to converge. Profile this and the larger atlas in stage 6.
+
+## Stage 4 surface refinement
+
+Shaped and compound cells now supply a diffuse sample for their open air.
+`DiffuseVolumes` finds a free point inside each shaded partial cell (above its
+profile or inside its largest free interval), samples from that point instead
+of the possibly solid cell centre, and keeps its green channel. Exact probes
+still share the sky caches; bounce paths check the cell's own geometry before
+leaving it.
+
+`block.vert` samples the air cell beside the exposed face: flat faces read the
+cell across the face (above a slab, below a thin floor), while inset sloped and
+vertical faces read their own cell's free air rather than borrowing through a
+cap. `ChunkMesher` stores each shaped side face's depth below its top rim in
+the existing owner attribute; compound cells without a legacy profile leave it
+deep. `block.frag` softens side faces toward their own top-facing sky near
+that rim, scaled by local outdoor daylight. Opaque caps have zero volume values
+and cannot feed this fill. Snow side faces use the same air sample above their
+rim. The shared colour ramp keeps its three directional bands but caps direct
+sun on vertical faces and widens its daylight transitions.
+
+Distant terrain, foliage and item paths still use the shared ramp with their
+existing exposure estimates; they receive the daylight ramp softening but no
+partial-face volumes.
 
 ### Reproduce the Vulkan comparison
 
