@@ -4,6 +4,7 @@
 
 #include "test.hpp"
 #include "world/save/chunk_codec.hpp"
+#include "world/sky/sky_diffuse_map.hpp"
 #include "world/sky/sky_height_map.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
 #include "world/structures/structure_voxels.hpp"
@@ -486,4 +487,72 @@ TEST(sky_occlusion_wraps) {
     CHECK(map.sky(2040, 50, 64) < 0.5f);
     CHECK(map.sky(2050, 50, 64) < 0.5f);  // x = 2 past the seam
     EQUAL(map.sky(1900, 50, 64), 1.f, "open beyond it");
+}
+
+TEST(sky_diffuse_map_geometry) {
+    constexpr int N = SkyDiffuseMap::FineSize;
+    constexpr int Words = SkyDiffuseMap::FineWords;
+    constexpr int BranchY = 28;  // tiles 112..116
+    std::vector<float> ground(size_t(N) * N, 100.f);
+    std::vector<float> top(size_t(N) * N, 100.f);
+    std::vector<uint64_t> solid(size_t(N) * N * Words, 0);
+    const double eye = 1000;
+    const double origin =
+        std::floor(eye / SkyDiffuseMap::Snap) * SkyDiffuseMap::Snap +
+        SkyDiffuseMap::Snap / 2.0 - SkyDiffuseMap::Extent / 2.0;
+    const double centre = origin + SkyDiffuseMap::Extent / 2.0;
+    const int fine0 = int(SkyDiffuseMap::FineSize / 2 - 8);
+    const int fine1 = int(SkyDiffuseMap::FineSize / 2 + 8);
+    auto bit = [&](int fx, int fz, int cy) {
+        solid[(size_t(fz) * N + fx) * Words + (cy >> 6)] |= uint64_t{1}
+                                                            << (cy & 63);
+    };
+    SkyDiffuseMap map;
+    map.build(eye, eye, ground, top, solid);
+    CHECK(map.valid());
+    CHECK(map.exposure(centre, 100, centre) > .95f);
+    CHECK(map.exposure(-1e6, 100, -1e6) == 0.f);
+    CHECK(SkyDiffuseMap{}.exposure(centre, 100, centre) == 0.f);
+
+    for (int fz = fine0; fz < fine1; ++fz)
+        for (int fx = fine0; fx < fine1; ++fx) {
+            top[size_t(fz) * N + fx] = 116;
+            bit(fx, fz, BranchY);
+        }
+    map.build(eye, eye, ground, top, solid);
+    const float branch = map.exposure(centre, 100, centre);
+    CHECK(branch > .1f && branch < .95f);
+    // Above the branch reference height the fill approaches open sky.
+    CHECK(map.exposure(centre, 140, centre) > branch);
+
+    // A high, broad suspended limb: steep rays end underneath it.
+    // Extending every ring 48 tiles horizontally would let all escape.
+    std::fill(solid.begin(), solid.end(), 0);
+    for (int z = fine0; z < fine1; ++z)
+        for (int x = fine0; x < fine1; ++x) {
+            top[size_t(z) * N + x] = 184;
+            bit(x, z, 45);
+        }
+    map.build(eye, eye, ground, top, solid);
+    const auto high = map.exposure(centre, 100, centre);
+    CHECK(high > branch && high < .85f);
+    for (int z = fine0; z < fine1; ++z)
+        for (int x = fine0; x < fine1; ++x) top[size_t(z) * N + x] = 116;
+
+    // The same footprint as a solid pillar to the same top height is dark.
+    std::fill(solid.begin(), solid.end(), 0);
+    for (int cy = 25; cy <= BranchY; ++cy)
+        for (int fz = fine0; fz < fine1; ++fz)
+            for (int fx = fine0; fx < fine1; ++fx) bit(fx, fz, cy);
+    map.build(eye, eye, ground, top, solid);
+    const float pillar = map.exposure(centre, 100, centre);
+    CHECK(pillar < branch * .5f);
+
+    // A wide suspended roof also blocks the horizontal horizon path.
+    std::fill(solid.begin(), solid.end(), 0);
+    std::fill(top.begin(), top.end(), 116.f);
+    for (int fz = 0; fz < N; ++fz)
+        for (int fx = 0; fx < N; ++fx) bit(fx, fz, BranchY);
+    map.build(eye, eye, ground, top, solid);
+    CHECK(map.exposure(centre, 100, centre) < .05f);
 }

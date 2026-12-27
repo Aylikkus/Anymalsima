@@ -1413,6 +1413,17 @@ TEST(lod_detail_survives_refresh) {
     current = true;
     coverage.update({8, 28, 7}, lowered, latest, uploaded, 0, true);
     CHECK(coverage.columns().at({7, 7}) == lowered.front());
+
+    // A cliff extends beyond the mesh radius. Only the ready floor slabs
+    // replace the proxy, leaving the canopy of rock above them intact.
+    const TerrainLod::SurfaceBand cliff{7, 7, 26, 46};
+    const auto floor = cliff.clipToSlabs(25, 31);
+    CHECK(floor.partial && floor.containsSlab(26) && !floor.containsSlab(32));
+    CHECK(cliff.clipToSlabs(40, 47).containsSlab(46));
+    CHECK(cliff.clipToSlabs(25, 47) == cliff);
+    TerrainLod::DetailCoverage near(4);
+    near.update({7, 28, 7}, std::array{floor}, latest, uploaded);
+    CHECK(near.columns().at({7, 7}) == floor);
 }
 TEST(lod_detail_waits_for_streamed_snow) {
     TerrainLod::DetailCoverage detail(4);

@@ -23,6 +23,8 @@ StructureLod::StructureLod(const World& world, IAssets& assets,
       viewDistance(viewDistance) {}
 
 StructureLod::~StructureLod() {
+    for (auto& job : previews)
+        if (job.future.valid()) job.future.wait();
     for (auto& job : jobs) {
         try {
             job.future.get();
@@ -207,7 +209,33 @@ void StructureLod::requestStructures() {
 
 void StructureLod::collectStructures() {
     using namespace std::chrono_literals;
+    if (staged) {
+        size_t running = 0;
+        for (auto& job : previews) {
+            if (!job.future.valid()) {
+                if (running >= MaxJobs) return;
+                job.future = buildMesh(job.slab, staged);
+                job.revision = revision;
+            }
+            if (job.future.wait_for(0s) != std::future_status::ready) ++running;
+        }
+        if (running) return;
+        voxels = std::move(staged);
+        markStale(stagedChanges);
+        stagedChanges.clear();
+        for (auto& job : previews) {
+            if (job.revision + 1 != revision) continue;
+            auto& slot = proxies[job.slab];
+            if (!slot) slot = std::make_unique<Proxy>();
+            slot->voxels = true;
+            job.revision = revision;
+            jobs.push_back(std::move(job));
+        }
+        previews.clear();
+        return;
+    }
     std::vector<ChunkCoord> changed;
+    std::unordered_set<ChunkCoord> uncovered;
     const auto touched = [&](const std::shared_ptr<const VoxelSlabs>& slabs) {
         if (slabs)
             for (const auto& [coord, slab] : *slabs) changed.push_back(coord);
@@ -266,6 +294,27 @@ void StructureLod::collectStructures() {
                     for (const auto& [coord, slab] : *next)
                         if (before.at(coord) != slab.enclosed)
                             changed.push_back(coord);
+                    if (structure.built == job.source && structure.wanted &&
+                        job.old) {
+                        for (const auto& [c, slab] : *next) {
+                            if (slab.enclosed || levelOf(c) == MaxLevel ||
+                                structure.covered.contains(c))
+                                continue;
+                            // Even an occupied parent may be enclosed or
+                            // still waiting for its own mesh during travel.
+                            bool refining = false, fallback = false;
+                            forEachOverlap(c, [&](ChunkCoord parent) {
+                                if (levelOf(parent) <= levelOf(c)) return;
+                                refining |= structure.covered.contains(parent);
+                                const auto proxy = proxies.find(parent);
+                                fallback |= retired.contains(parent) ||
+                                            (proxy != proxies.end() &&
+                                             proxy->second->drawable &&
+                                             proxy->second->hasMesh);
+                            });
+                            if (refining && !fallback) uncovered.insert(c);
+                        }
+                    }
                     structure.slabs = std::move(next);
                     structure.built = std::move(job.source);
                     structure.covered = *job.plan;
@@ -280,10 +329,26 @@ void StructureLod::collectStructures() {
         }
         ++it;
     }
-    if (!changed.empty()) mergeVoxels(changed);
+    if (changed.empty()) return;
+    auto previous = voxels;
+    mergeVoxels();
+    if (previous && voxels) {
+        for (auto c : uncovered) {
+            if (proxies.contains(c) || retired.contains(c) ||
+                !voxels->contains(c) || voxels->at(c).enclosed)
+                continue;
+            previews.push_back({c, revision, {}});
+        }
+    }
+    if (previews.empty()) {
+        markStale(changed);
+    } else {
+        staged = std::exchange(voxels, std::move(previous));
+        stagedChanges = std::move(changed);
+    }
 }
 
-void StructureLod::mergeVoxels(const std::vector<ChunkCoord>& changed) {
+void StructureLod::mergeVoxels() {
     // One structure in view (the usual case): share its slabs as they are.
     std::vector<const Structure*> holding;
     for (const auto& [key, structure] : structures)
@@ -308,6 +373,9 @@ void StructureLod::mergeVoxels(const std::vector<ChunkCoord>& changed) {
         if (hasShapes) structure_voxels::markEnclosed(*merged, world.wrap());
         voxels = merged->empty() ? nullptr : std::move(merged);
     }
+}
+
+void StructureLod::markStale(const std::vector<ChunkCoord>& changed) {
     // Border faces look into the neighbours: they change too.
     std::unordered_set<ChunkCoord> stale;
     for (const auto& c : changed)
@@ -464,6 +532,13 @@ void StructureLod::choose(Vec3d eye) {
         retiredBytes -= it->second->bytes;
         it = retired.erase(it);
     }
+    // Submit uncovered surfaces before refreshes and replacements
+    // which can still draw a retired parent.
+    std::stable_partition(wanted.begin(), wanted.end(), [&](ChunkCoord c) {
+        const auto it = proxies.find(c);
+        return (it == proxies.end() || !it->second->drawable) &&
+               !shadowedByRetired(c);
+    });
 }
 
 bool StructureLod::coveredByChunks(const ChunkCoord& c) const {
@@ -530,139 +605,143 @@ void StructureLod::request() {
         if (!proxy.drawable && coveredByChunks(coord)) continue;
         // New proxies only while the budget has room; rebuilds always.
         if (!proxy.drawable && residentOf(proxy) >= budgetOf(proxy)) continue;
-        auto future = pool.submit_task(
-            [coord, level = levelOf(coord), edits = snapshot, merged = voxels,
-             mesher = mesher, source = &world, definitions = &assets,
-             shared = inputs] {
-                ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD chunk");
-                SurfaceSampler ground(*source, *definitions, shared, edits);
-                std::unordered_map<ChunkCoord, std::unique_ptr<Chunk>> decoded;
-                std::unordered_map<ChunkCoord, ChunkEnvironment> snow;
-                const int s = 1 << level;
-                const auto structureChunk = [&](ChunkCoord c) -> const Chunk* {
-                    auto [it, inserted] = decoded.try_emplace(c);
-                    if (inserted) {
-                        const ChunkBlob* blob = nullptr;
-                        if (edits && level == 0)
-                            if (const auto edit =
-                                    edits->find(editKey(c.x, c.z));
-                                edit != edits->end())
-                                blob = edit->second->slab(uint16_t(c.y));
-                        if (blob) {
-                            it->second = std::make_unique<Chunk>();
-                            chunk_codec::decode(**blob, *it->second);
-                        }
-                        // Structure voxels fill the air of the slab.
-                        const VoxelSlab* w = nullptr;
-                        if (merged)
-                            if (const auto found = merged->find(c);
-                                found != merged->end())
-                                w = &found->second;
-                        if (w) {
-                            if (!it->second)
-                                it->second = std::make_unique<Chunk>();
-                            structure_voxels::stamp(*it->second, *w);
-                            for (const auto& [cell, layer] : w->snow) {
-                                const int x = int(c.x) * Chunk::SIZE_X +
-                                              cell % Chunk::SIZE_X;
-                                const int y =
-                                    int(baseOf(c).y) * Chunk::SIZE_Y +
-                                    cell / Chunk::SIZE_X % Chunk::SIZE_Y;
-                                const int z =
-                                    int(c.z) * Chunk::SIZE_Z +
-                                    cell / (Chunk::SIZE_X * Chunk::SIZE_Y);
-                                auto solid =
-                                    it->second->solidCellAt(cell).geometry();
-                                if (solid.empty() &&
-                                    y * s + s / 2 <=
-                                        ground.height(x * s + s / 2,
-                                                      z * s + s / 2)) {
-                                    if (level != 0 || y < ground.height(x, z))
-                                        continue;
-                                    const auto shape = ground.groundShape(x, z);
-                                    if (!shape.code()) continue;
-                                    solid.tryAdd({1, 1, shape});
-                                }
-                                auto fill = solid.freeSpaceBetween(
-                                    layer.low, layer.high, layer.block,
-                                    uint32_t{0x40000000});
-                                if (!fill.empty())
-                                    snow[c].emplace(
-                                        cell,
-                                        std::make_shared<
-                                            const tile_geometry::CellGeometry>(
-                                            std::move(fill)));
+        jobs.push_back({coord, revision, buildMesh(coord, voxels)});
+    }
+}
+
+std::future<ChunkMesh> StructureLod::buildMesh(
+    ChunkCoord coord, std::shared_ptr<const VoxelSlabs> merged) {
+    return pool.submit_task(
+        [coord, level = levelOf(coord), edits = snapshot,
+         merged = std::move(merged), mesher = mesher, source = &world,
+         definitions = &assets, shared = inputs] {
+            ANYM_PROFILE_ZONE_NAMED("Worker/Structure LOD chunk");
+            SurfaceSampler ground(*source, *definitions, shared, edits);
+            std::unordered_map<ChunkCoord, std::unique_ptr<Chunk>> decoded;
+            std::unordered_map<ChunkCoord, ChunkEnvironment> snow;
+            const int s = 1 << level;
+            const auto structureChunk = [&](ChunkCoord c) -> const Chunk* {
+                auto [it, inserted] = decoded.try_emplace(c);
+                if (inserted) {
+                    const ChunkBlob* blob = nullptr;
+                    if (edits && level == 0)
+                        if (const auto edit = edits->find(editKey(c.x, c.z));
+                            edit != edits->end())
+                            blob = edit->second->slab(uint16_t(c.y));
+                    if (blob) {
+                        it->second = std::make_unique<Chunk>();
+                        chunk_codec::decode(**blob, *it->second);
+                    }
+                    // Structure voxels fill the air of the slab.
+                    const VoxelSlab* w = nullptr;
+                    if (merged)
+                        if (const auto found = merged->find(c);
+                            found != merged->end())
+                            w = &found->second;
+                    if (w) {
+                        if (!it->second) it->second = std::make_unique<Chunk>();
+                        structure_voxels::stamp(*it->second, *w);
+                        for (const auto& [cell, layer] : w->snow) {
+                            const int x =
+                                int(c.x) * Chunk::SIZE_X + cell % Chunk::SIZE_X;
+                            const int y = int(baseOf(c).y) * Chunk::SIZE_Y +
+                                          cell / Chunk::SIZE_X % Chunk::SIZE_Y;
+                            const int z =
+                                int(c.z) * Chunk::SIZE_Z +
+                                cell / (Chunk::SIZE_X * Chunk::SIZE_Y);
+                            auto solid =
+                                it->second->solidCellAt(cell).geometry();
+                            if (solid.empty() &&
+                                y * s + s / 2 <= ground.height(x * s + s / 2,
+                                                               z * s + s / 2)) {
+                                if (level != 0 || y < ground.height(x, z))
+                                    continue;
+                                const auto shape = ground.groundShape(x, z);
+                                if (!shape.code()) continue;
+                                solid.tryAdd({1, 1, shape});
                             }
+                            auto fill = solid.freeSpaceBetween(
+                                layer.low, layer.high, layer.block,
+                                uint32_t{0x40000000});
+                            if (!fill.empty())
+                                snow[c].emplace(
+                                    cell,
+                                    std::make_shared<
+                                        const tile_geometry::CellGeometry>(
+                                        std::move(fill)));
                         }
                     }
-                    return it->second.get();
-                };
-                static const Tile air{};
-                static const Tile solid = [] {
-                    Tile tile;
-                    tile.block_id = 1;
-                    return tile;
-                }();
-                // Coarse levels: everything below is in cells of s tiles.
-                const int width = ground.width() / s,
-                          depth = (ground.depth() + s - 1) / s,
-                          height = (WORLD_HEIGHT_Y + s - 1) / s;
-                const auto* self = structureChunk(coord);
-                if (!self) return ChunkMesh{};
-                auto mesh = mesher.build(
-                    *self, baseOf(coord),
-                    [&](int x, int y, int z) -> ChunkMesher::Neighbour {
-                        if (width > 0) x = int(WorldWrap::mod(x, width));
-                        if (x < 0 || z < 0 || y < 0 || z >= depth ||
-                            y >= height)
-                            return &air;
-                        const ChunkCoord c =
-                            withLevel({unsigned(x / Chunk::SIZE_X),
-                                       unsigned(y / Chunk::SIZE_Y),
-                                       unsigned(z / Chunk::SIZE_Z)},
-                                      level);
-                        if (const auto* chunk = structureChunk(c)) {
-                            const int lx = x % Chunk::SIZE_X,
-                                      ly = y % Chunk::SIZE_Y,
-                                      lz = z % Chunk::SIZE_Z;
-                            const auto& tile = chunk->tiles[lz][ly][lx];
-                            if (const auto layer = snow.find(c);
-                                layer != snow.end()) {
-                                const auto fill =
-                                    layer->second.find(Chunk::cell(lx, ly, lz));
-                                if (fill != layer->second.end())
-                                    return {*chunk, lx, ly, lz, fill->second};
-                            }
-                            if (tile.isSolid()) return {*chunk, lx, ly, lz};
-                        }
-                        // Faces resting on the (possibly edited) ground hide
-                        // (a cell by the ground at its centre). Carry the
-                        // ground profile too: a thin wall over a partially
-                        // occupied substrate cell exposes only the remainder.
-                        const int groundX = x * s + s / 2;
-                        const int groundZ = z * s + s / 2;
-                        if (y * s + s / 2 <= ground.height(groundX, groundZ))
-                            return {&solid,
-                                    ground.groundShape(groundX, groundZ)};
-                        return &air;
-                    },
-                    {}, {}, {},
-                    snow.contains(coord) ? &snow.at(coord) : nullptr);
-                const auto base = baseOf(coord);
-                for (auto& v : mesh.vertices) {
-                    // Probe just outside the face, in the rendered X image.
-                    const int x = int(std::floor(
-                        (base.x * Chunk::SIZE_X + v.x + .01f * v.nx) * s));
-                    const int z = int(std::floor(
-                        (base.z * Chunk::SIZE_Z + v.z + .01f * v.nz) * s));
-                    const auto water = ground.waterAt(x, z);
-                    v.u = -2.f - water.surfaceY;
                 }
-                return mesh;
-            },
-            BS::pr::low);
-        jobs.push_back({coord, revision, std::move(future)});
-    }
+                return it->second.get();
+            };
+            static const Tile air{};
+            static const Tile solid = [] {
+                Tile tile;
+                tile.block_id = 1;
+                return tile;
+            }();
+            // Coarse levels: everything below is in cells of s tiles.
+            const int width = ground.width() / s,
+                      depth = (ground.depth() + s - 1) / s,
+                      height = (WORLD_HEIGHT_Y + s - 1) / s;
+            const auto* self = structureChunk(coord);
+            if (!self) return ChunkMesh{};
+            auto mesh = mesher.build(
+                *self, baseOf(coord),
+                [&](int x, int y, int z) -> ChunkMesher::Neighbour {
+                    if (width > 0) x = int(WorldWrap::mod(x, width));
+                    if (x < 0 || z < 0 || y < 0 || z >= depth || y >= height)
+                        return &air;
+                    const ChunkCoord c =
+                        withLevel({unsigned(x / Chunk::SIZE_X),
+                                   unsigned(y / Chunk::SIZE_Y),
+                                   unsigned(z / Chunk::SIZE_Z)},
+                                  level);
+                    if (const auto* chunk = structureChunk(c)) {
+                        const int lx = x % Chunk::SIZE_X,
+                                  ly = y % Chunk::SIZE_Y,
+                                  lz = z % Chunk::SIZE_Z;
+                        const auto& tile = chunk->tiles[lz][ly][lx];
+                        if (const auto layer = snow.find(c);
+                            layer != snow.end()) {
+                            const auto fill =
+                                layer->second.find(Chunk::cell(lx, ly, lz));
+                            if (fill != layer->second.end())
+                                return {*chunk, lx, ly, lz, fill->second};
+                        }
+                        if (tile.isSolid()) return {*chunk, lx, ly, lz};
+                    }
+                    // Faces resting on the (possibly edited) ground hide
+                    // (a cell by the ground at its centre). Carry the
+                    // ground profile too: a thin wall over a partially
+                    // occupied substrate cell exposes only the remainder.
+                    const int groundX = x * s + s / 2;
+                    const int groundZ = z * s + s / 2;
+                    const int tileY = y * s + s / 2;
+                    if (tileY <= ground.height(groundX, groundZ)) {
+                        if (ground.hasCliffRoof(groundX, groundZ)) {
+                            const auto col = ground.column(groundX, groundZ);
+                            if (tileY > col.floorY && tileY < col.roofUnderY)
+                                return &air;
+                        }
+                        return {&solid, ground.groundShape(groundX, groundZ)};
+                    }
+                    return &air;
+                },
+                {}, {}, {}, snow.contains(coord) ? &snow.at(coord) : nullptr);
+            const auto base = baseOf(coord);
+            for (auto& v : mesh.vertices) {
+                // Probe just outside the face, in the rendered X image.
+                const int x = int(std::floor(
+                    (base.x * Chunk::SIZE_X + v.x + .01f * v.nx) * s));
+                const int z = int(std::floor(
+                    (base.z * Chunk::SIZE_Z + v.z + .01f * v.nz) * s));
+                const auto water = ground.waterAt(x, z);
+                v.u = -2.f - water.surfaceY;
+            }
+            return mesh;
+        },
+        BS::pr::low);
 }
 
 size_t StructureLod::upload(IRenderer& renderer, size_t limit,
@@ -835,7 +914,7 @@ size_t StructureLod::backlog() const {
             return s.wanted && (s.job || !s.pendingPlan.empty() || !s.built ||
                                 s.built->revision != s.wanted->revision);
         });
-    return pendingStructures +
+    return previews.size() + pendingStructures +
            std::count_if(wanted.begin(), wanted.end(), [&](const auto& c) {
                const auto it = proxies.find(c);
                if (it == proxies.end() || !it->second->drawable)

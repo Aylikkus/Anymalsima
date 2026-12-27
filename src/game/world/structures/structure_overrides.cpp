@@ -59,6 +59,35 @@ class OverrideSource final : public Source {
         return occupiedSlabs;
     }
 
+    void coarseSkyCells(
+        const TileBox& region,
+        const std::function<void(int, int, int)>& emit) const override {
+        if (original) original->coarseSkyCells(region, emit);
+        if (patches.empty()) return;
+        constexpr uint64_t Mask = (uint64_t{1} << 21) - 1;
+        const auto floorDiv = [](int v) {
+            return v >= 0 ? v / 4 : -((-v + 3) / 4);
+        };
+        for (const auto& [slab, voxels] : patches) {
+            const int sx = int((slab >> 42) & Mask) - (1 << 20);
+            const int sy = int((slab >> 21) & Mask) - (1 << 20);
+            const int sz = int(slab & Mask) - (1 << 20);
+            for (const auto& [cell, voxel] : voxels) {
+                if (!voxel.block && voxel.pieces.empty()) continue;
+                const int x = sx * 16 + int(cell % 16);
+                const int y = sy * 16 + int((cell / 16) % 16);
+                const int z = sz * 16 + int(cell / 256);
+                const int cx = floorDiv(x), cy = floorDiv(y), cz = floorDiv(z);
+                const int bx = cx * 4, by = cy * 4, bz = cz * 4;
+                if (bx >= region.x1 || bx + 4 <= region.x0 || by >= region.y1 ||
+                    by + 4 <= region.y0 || bz >= region.z1 ||
+                    bz + 4 <= region.z0)
+                    continue;
+                emit(cx, cy, cz);
+            }
+        }
+    }
+
     std::optional<Slab> rasterize(int level, int sx, int sy,
                                   int sz) const override {
         if (level == 0) return exact(sx, sy, sz);

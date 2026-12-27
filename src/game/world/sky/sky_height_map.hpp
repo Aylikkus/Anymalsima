@@ -13,6 +13,7 @@
 #include "world/chunk/chunk_manager.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/sky/sky_column.hpp"
+#include "world/sky/sky_diffuse_map.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
 #include "world/structures/structure_voxels.hpp"
 #include "world/weather/polar_snow.hpp"
@@ -86,6 +87,14 @@ class SkyHeightMap {
     // Published voxel light, or an estimate from the heightmap.
     std::optional<uint8_t> skyAt(int64_t x, int y, int64_t z) const;
 
+    struct Exposure {
+        uint8_t direct;
+        float diffuse;
+    };
+    // Main-thread point probe. Request the neighbourhood before polling.
+    void requestExposure(TilePos p);
+    std::optional<Exposure> exposureAt(TilePos p) const;
+
     // Capture immutable inputs and refresh the renderer map on the pool.
     // World and assets must remain alive and immutable during builds.
     void updateOcclusion(Vec3d eye,
@@ -94,6 +103,10 @@ class SkyHeightMap {
     std::shared_ptr<const SkyOcclusionMap> skyOcclusion() const {
         return occlusion;
     }
+    std::shared_ptr<const SkyDiffuseMap> skyDiffuse() const { return diffuse; }
+    // Increments whenever the camera-centred occlusion/diffuse maps publish.
+    double diffuseWorkerMs() const { return diffuseMs; }
+    uint64_t occlusionVersion() const { return occlusionVersionValue; }
 
     // Loaded overrides (before any column is built), and the current ones
     // for saving.
@@ -172,6 +185,8 @@ class SkyHeightMap {
     uint64_t occlusionEditRevision = 0;
     std::chrono::steady_clock::time_point nextOcclusionBuild{};
     std::shared_ptr<const SkyOcclusionMap> occlusion;
+    std::shared_ptr<const SkyDiffuseMap> diffuse;
+    uint64_t occlusionVersionValue = 0;
     struct Projection {
         structure_voxels::SourcePtr source;
         TileBox box;
@@ -183,12 +198,17 @@ class SkyHeightMap {
     std::shared_ptr<const snow::polar::SurfaceSnapshot> snowSurface;
     void applySnow(uint64_t key, Entry& entry);
 
+    double diffuseMs = 0;
     struct TerrainRaster {
         int x0, z0;
         bool initialPacks;
         std::optional<TilePos> fixture;
         std::vector<float> heights;
         std::vector<float> raw;
+        struct Roof {
+            int16_t floor, under;
+        };
+        std::unordered_map<size_t, Roof> roofs;
     };
     struct OcclusionInputs {
         Vec3d eye;
@@ -206,6 +226,8 @@ class SkyHeightMap {
         std::shared_ptr<const SkyOcclusionMap> map;
         Projections projections;
         std::shared_ptr<const TerrainRaster> terrain;
+        std::shared_ptr<const SkyDiffuseMap> diffuse;
+        double traceMs;
     };
     static std::shared_ptr<const TerrainRaster> sampleTerrain(
         int x0, int z0, const World& world, const IAssets& assets,

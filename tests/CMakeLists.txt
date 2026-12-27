@@ -55,6 +55,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/climate/room_air.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/lod_light_map.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/sky/sky_occlusion_map.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/sky/sky_diffuse_map.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/sky/sky_column.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/sky/sky_height_map.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/lighting/light_volume.cpp
@@ -816,10 +817,10 @@ foreach(case structure_voxels_plan_levels structure_voxels_plan_hysteresis
              structure_voxels_slab_merge structure_stamp_only_fills_air
              structure_footprint_tops structure_footprint_incremental
              sky_occlusion_matches_sunlight sky_occlusion_by_height
-             sky_occlusion_wraps)
+             sky_occlusion_wraps sky_diffuse_map_geometry)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
-        LABELS "unit;gameplay;world;structures" TIMEOUT 10)
+        LABELS "unit;gameplay;world;structures" TIMEOUT 30)
 endforeach()
 add_test(NAME game.world.structure_chunk_stamping
     COMMAND world_logic_tests structure_chunk_stamping)
@@ -869,7 +870,8 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
              tree_top_notch_does_not_fall
              tree_reload_catches_up tree_reload_same_day_cut
              tree_planted_indoors tree_billboards
-             tree_wood_lod_slabs tree_wood_lod_occupancy
+             tree_wood_lod_slabs tree_wood_lod_occupancy tree_wood_lod_bark_edges
+             tree_wood_lod_coarse_cells
              tree_wood_lod_cut_is_local tree_settle_closes_gap tree_settle_in_world
              tree_waiting_chunk_does_not_stall_streaming
              tree_dies_without_ground tree_dies_without_base_wood
@@ -887,7 +889,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;flora;trees" TIMEOUT 30)
 endforeach()
-foreach(case cover_generation_surface_only cover_wraps_seam cover_mesh_faces
+foreach(case cover_generation_surface_only cover_cliff_lip cover_cliff_floor cover_wraps_seam cover_mesh_faces
              cover_shape_surfaces
              cover_volume_dilation cover_cleared_by_edits
              cover_lod_matches_detail cover_tint_packing)

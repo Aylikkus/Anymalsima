@@ -5,12 +5,22 @@ $output v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info, v_surface_s
 #include "../sky_colors.sh"
 #include "../sphere_sun.sh"
 
-uniform vec4 u_item_probes[18];
+uniform vec4 u_item_probes[20];
 // Signed eye position: XZ reconstructs the item's signed world point for the
 // local sun (not reduced to the block-material repeat phase).
 uniform vec4 u_world_eye;
 // x = atlas tiles per side, y = 1 on a sphere (LightRenderer).
 uniform vec4 u_sphere_sun;
+
+float probeDiffuse(int index)
+{
+    vec4 v = index < 4 ? u_item_probes[18] : u_item_probes[19];
+    int i = index - (index < 4 ? 0 : 4);
+    if (i == 0) return v.x;
+    if (i == 1) return v.y;
+    if (i == 2) return v.z;
+    return v.w;
+}
 
 void main()
 {
@@ -34,22 +44,26 @@ void main()
                                       u_sphere_sun.x);
     v_surface_sun = sun;
     v_probe = u_item_probes[0];
-    v_item_info = vec2(u_item_probes[8].w, u_item_probes[10].w);
+    v_item_info = vec3(u_item_probes[8].w, u_item_probes[10].w,
+                       probeDiffuse(0));
     float mode = u_item_probes[9].w;
     if (mode > 1.5) {
         vec4 light = vec4_splat(0.0);
         float total = 0.0;
         float coverage = 0.0;
+        float diffuse = 0.0;
         for (int i = 0; i < 8; ++i) {
             if (float(i + 2) > mode) break;
             vec3 offset = a_position - u_item_probes[10 + i].xyz;
             float weight = 1.0 / max(dot(offset, offset), 0.0025);
             light += u_item_probes[i] * weight;
             coverage += u_item_probes[10 + i].w * weight;
+            diffuse += probeDiffuse(i) * weight;
             total += weight;
         }
         v_probe = light / total;
         v_item_info.y = coverage / total;
+        v_item_info.z = diffuse / total;
     } else if (mode > 0.5) {
         vec3 f = clamp((a_position - u_item_probes[8].xyz) *
                        u_item_probes[9].xyz, 0.0, 1.0);
@@ -63,5 +77,10 @@ void main()
         float cb = mix(mix(u_item_probes[14].w, u_item_probes[15].w, f.x),
                        mix(u_item_probes[16].w, u_item_probes[17].w, f.x), f.y);
         v_item_info.y = mix(ca, cb, f.z);
+        float da = mix(mix(probeDiffuse(0), probeDiffuse(1), f.x),
+                       mix(probeDiffuse(2), probeDiffuse(3), f.x), f.y);
+        float db = mix(mix(probeDiffuse(4), probeDiffuse(5), f.x),
+                       mix(probeDiffuse(6), probeDiffuse(7), f.x), f.y);
+        v_item_info.z = mix(da, db, f.z);
     }
 }

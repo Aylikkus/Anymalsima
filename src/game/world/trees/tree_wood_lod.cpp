@@ -78,6 +78,66 @@ class TreeVoxels final : public structure_voxels::Source {
         return result;
     }
 
+    // Samples the skeleton into 4-tile solid cells. Its vertical gaps stay
+    // open, so a suspended limb is not a pillar down to the ground.
+    void coarseSkyCells(
+        const TileBox& region,
+        const std::function<void(int, int, int)>& emit) const override {
+        const auto& tree = *wood.tree;
+        if (!tree.skeleton || wood.age <= 0 || tree.wood.empty() ||
+            !tree.skeleton->formsWood())
+            return;
+        const auto area = tree.wood.intersect(region);
+        if (area.empty()) return;
+        const auto& k = *tree.skeleton;
+        const auto a = tree.anchor;
+        constexpr int Cell = structure_voxels::Footprint::Cell;
+        const auto floorDiv = [](float v) { return int(std::floor(v / Cell)); };
+        for (const auto& s : k.segments) {
+            if (!s.live()) continue;
+            const float visible = k.visible(s, wood.age);
+            if (visible < 0) continue;
+            const float flare = s.order == 0 ? 1 + k.flare.amount : 1;
+            const float rMax = std::max(s.r0, s.r1) * flare;
+            if (rMax < TreeVoxelRadius) continue;
+            const TreeVec axis = s.b - s.a;
+            const float length = std::sqrt(axis.dot(axis));
+            const float spacing = std::clamp(rMax * 0.5f, 1.f, 8.f);
+            const int samples = std::max(1, int(std::ceil(length / spacing)));
+            const float dt = 1.f / float(samples);
+            for (int i = 0; float(i) * dt <= visible; ++i) {
+                const float t = float(i) * dt;
+                const TreeVec p = lerp(s.a, s.b, t);
+                const float r = k.radius(s, t, wood.age, 0.f);
+                if (r < TreeVoxelRadius) continue;
+                const float wx = float(a.x) + 0.5f + p.x;
+                const float wy = float(a.y) + 1.f + p.y;
+                const float wz = float(a.z) + 0.5f + p.z;
+                const int x0 = std::max(floorDiv(area.x0), floorDiv(wx - r)),
+                          x1 = std::min(floorDiv(area.x1 - 1) + 1,
+                                        floorDiv(wx + r) + 1),
+                          y0 = std::max(floorDiv(area.y0), floorDiv(wy - r)),
+                          y1 = std::min(floorDiv(area.y1 - 1) + 1,
+                                        floorDiv(wy + r) + 1),
+                          z0 = std::max(floorDiv(area.z0), floorDiv(wz - r)),
+                          z1 = std::min(floorDiv(area.z1 - 1) + 1,
+                                        floorDiv(wz + r) + 1);
+                for (int cz = z0; cz < z1; ++cz)
+                    for (int cy = std::max(0, y0); cy < y1; ++cy)
+                        for (int cx = x0; cx < x1; ++cx) {
+                            const float bx0 = cx * Cell, bx1 = bx0 + Cell;
+                            const float by0 = cy * Cell, by1 = by0 + Cell;
+                            const float bz0 = cz * Cell, bz1 = bz0 + Cell;
+                            const float dx = wx - std::clamp(wx, bx0, bx1);
+                            const float dy = wy - std::clamp(wy, by0, by1);
+                            const float dz = wz - std::clamp(wz, bz0, bz1);
+                            if (dx * dx + dy * dy + dz * dz <= r * r)
+                                emit(cx, cy, cz);
+                        }
+            }
+        }
+    }
+
     // Projects the skeleton (treeWoodTops) instead of rasterizing slabs.
     void skyTops(const TileBox& columns,
                  std::vector<int>& tops) const override {

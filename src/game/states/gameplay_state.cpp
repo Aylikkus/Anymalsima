@@ -3847,6 +3847,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         lightRenderer->setSky(camera.sky);
         lightRenderer->update(*lightSources, camera, world->topology(), now);
         lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());
+        lightRenderer->setSkyDiffuse(skyMap->skyDiffuse());
     }
     {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Terrain LOD draw");

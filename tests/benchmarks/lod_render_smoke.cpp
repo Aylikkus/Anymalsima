@@ -328,6 +328,7 @@ int main(int argc, char** argv) {
     // glare), then the same lamps from 350 tiles away and high above (far
     // light on distant terrain and glare).
     const bool diffuse = scenario == "diffuse";
+    const bool cliff = scenario == "cliff";
     DiffuseScene diffuseScene;
     const bool lights = scenario == "lights";
     const bool shapeLighting = scenario == "shape_lighting";
@@ -338,12 +339,12 @@ int main(int argc, char** argv) {
     // Allow forest captures (including handover) to exercise sky shading
     // independently of the lamp and shadow phases of the lights scenario.
     const bool forestLighting =
-        savedScene || lights || weather || std::getenv("SMOKE_FOREST");
+        cliff || savedScene || lights || weather || std::getenv("SMOKE_FOREST");
     const bool occlusion = forestLighting && !std::getenv("SMOKE_NO_OCCLUSION");
     const bool handover = (molten && !moltenFar) || scenario == "handover" ||
                           walking || structure || seams || wrapScene ||
-                          lights || diffuse || riverScene || savedScene ||
-                          shapes || natural || weather;
+                          lights || diffuse || cliff || riverScene ||
+                          savedScene || shapes || natural || weather;
     const bool useVolumes = forestLighting || molten || riverScene || shapes ||
                             natural || weather || diffuse;
     const bool travel = scenario == "travel" || walking;
@@ -389,6 +390,15 @@ int main(int argc, char** argv) {
             world = std::move(*save_catalog::readWorldMap(slot));
         }
         const GeneratedHydrology::Reach* river = nullptr;
+        if (cliff) {
+            world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+            for (auto& region : world.regions) {
+                region.land_height_m = SEA_LEVEL_Y + 32;
+                region.land = LandType::PLAINS;
+                region.features = FeatureMask::None;
+            }
+            world.regions[49 * world.width + 49].addFeature(FeatureMask::CLIFF);
+        }
         if (natural) world.generatorVersion = WorldMeta::GeneratorVersion;
         if (riverScene) {
             world.hydrology = GeneratedHydrology::build(world);
@@ -835,6 +845,28 @@ int main(int argc, char** argv) {
                       << " score=" << best << " first_corner=" << naturalCornerX
                       << ' ' << naturalCornerZ << '\n';
         }
+        // Look west at an open lip with grass on the lower ground.
+        TilePos lip{};
+        if (cliff) {
+            for (int z = 48 * 128; z < 51 * 128; z += 4)
+                for (int x = 51 * 128 - 1; x >= 48 * 128; --x) {
+                    if (!surface.hasCliffRoof(x, z)) continue;
+                    const auto c = surface.column(x, z);
+                    CoverTexel cover;
+                    surface.materialAt(x, c.floorY, z, &cover);
+                    if (cover.layer && c.roofUnderY - c.floorY > 18 &&
+                        x > lip.x && surface.height(x + 8, z) < c.floorY + 5)
+                        lip = {x, c.floorY, z};
+                    break;
+                }
+            if (!lip.x) return 1;
+            std::cout << "cliff_lip=" << lip.x << ' ' << lip.y << ' ' << lip.z
+                      << '\n';
+            camera = {{lip.x + 144., lip.y + 42., lip.z + .5},
+                      -bx::kPiHalf,
+                      -.27f,
+                      0};
+        }
         // SMOKE_CAMERA="x z yaw pitch distance above": look at (x, z) from
         // `above` tiles over its surface (close-ups of plants and cover).
         if (const char* override = std::getenv("SMOKE_CAMERA")) {
@@ -1016,6 +1048,9 @@ int main(int argc, char** argv) {
                 lod.update(camera, {1280, 720});
                 std::cout << "cancel_pending_jobs=" << lod.jobCount() << '\n';
             }
+            std::vector<double> profileFrames;
+            double mapUploadMs = 0;
+            size_t peakDiffuseBytes = 0;
             for (; frame < maxFrames && scenario != "cancel"; ++frame) {
                 const auto frameStart = std::chrono::steady_clock::now();
                 using SmokeClock = std::chrono::steady_clock;
@@ -1223,7 +1258,7 @@ int main(int argc, char** argv) {
                 const double now = std::chrono::duration<double>(
                                        std::chrono::steady_clock::now() - begin)
                                        .count();
-                if (lights || shapeLighting || diffuse)
+                if (occlusion || lights || shapeLighting || diffuse)
                     lightRenderer.update(registry, camera, world.topology(),
                                          now);
                 const auto lodStageStart = SmokeClock::now();
@@ -1249,6 +1284,9 @@ int main(int argc, char** argv) {
                 const auto skyUpdateEnd = SmokeClock::now();
                 if (occlusion) {
                     lightRenderer.setSkyOcclusion(skyMap.skyOcclusion());
+                    const auto upload = SmokeClock::now();
+                    lightRenderer.setSkyDiffuse(skyMap.skyDiffuse());
+                    mapUploadMs += since(upload);
                 }
                 const auto skySetEnd = SmokeClock::now();
                 const double lmMs = since(lmEnd);
@@ -1609,6 +1647,8 @@ int main(int argc, char** argv) {
                       !chunks.meshInFlight() && !chunks.hasStructureWork() &&
                       pool.get_tasks_total() == 0)) &&
                     !riverFlight && lod.backlog() == 0 && lod.jobCount() == 0 &&
+                    (!cliff || (skyMap.skyDiffuse() && volumes.diffuseIdle() &&
+                                !chunks.meshInFlight() && skyMap.isIdle())) &&
                     (!diffuse || (diffuseScene.placed == phase / 3 &&
                                   volumes.diffuseIdle() &&
                                   !chunks.meshInFlight() && skyMap.isIdle())) &&
@@ -1687,7 +1727,7 @@ int main(int argc, char** argv) {
                     std::ofstream image(
                         output +
                             (travel || structure || seams || wrapScene ||
-                                     lights || diffuse || molten ||
+                                     lights || diffuse || cliff || molten ||
                                      riverScene || shapeLighting || weather ||
                                      weatherDistance
                                  ? "_" + std::to_string(phase)
@@ -1922,7 +1962,13 @@ int main(int argc, char** argv) {
                 renderer.flush();
                 sections[5] = since(mark);
                 sections[4] = since(frameStart);
-                recentFrameMs.push_back(sections[4] + sections[5]);
+                if (useVolumes) {
+                    peakDiffuseBytes = std::max(
+                        peakDiffuseBytes, volumes.diffuseStats().cachedBytes);
+                    if (!approaching || approach.state != 0)
+                        profileFrames.push_back(sections[4]);
+                }
+                recentFrameMs.push_back(sections[4]);
                 if (recentFrameMs.size() > 120) recentFrameMs.pop_front();
                 if (const auto* stats = bgfx::getStats();
                     stats && stats->gpuTimerFreq > 0 &&
@@ -2519,6 +2565,13 @@ int main(int argc, char** argv) {
                     camera.pitch = .1f;
                     camera.distance = .5f;
                 }
+                if (settled >= 10 && cliff) {
+                    if (phase == 2) break;
+                    ++phase;
+                    settled = 0;
+                    camera.position.x = lip.x + (phase == 1 ? 65. : 8.);
+                    camera.position.y = lip.y + (phase == 1 ? 20. : 6.);
+                }
                 if (settled >= 10 && diffuse) {
                     if (phase == DiffuseScene::LastPhase) break;
                     ++phase;
@@ -2933,6 +2986,28 @@ int main(int argc, char** argv) {
                 }
                 std::this_thread::sleep_for(std::chrono::milliseconds(5));
             }
+            if (!profileFrames.empty()) {
+                std::sort(profileFrames.begin(), profileFrames.end());
+                const auto stats = volumes.diffuseStats();
+                std::cout << "diffuse_profile frames=" << profileFrames.size()
+                          << " p50_ms="
+                          << profileFrames[profileFrames.size() / 2]
+                          << " p95_ms="
+                          << profileFrames[profileFrames.size() * 95 / 100]
+                          << " jobs=" << stats.completed
+                          << " discarded=" << stats.discarded
+                          << " worker_ms=" << stats.workerMs
+                          << " longest_ms=" << stats.longestMs
+                          << " peak_cache_bytes=" << peakDiffuseBytes
+                          << " pages=" << volumes.pageCount()
+                          << " surface_bytes="
+                          << volumes.surfaceUploads() *
+                                 sizeof(LightVolume::Volume)
+                          << " surface_submit_ms=" << volumes.surfaceUploadMs()
+                          << " maps=" << skyMap.occlusionVersion()
+                          << " trace_ms=" << skyMap.diffuseWorkerMs()
+                          << " map_submit_ms=" << mapUploadMs << '\n';
+            }
             if (savedScene)
                 std::cout << "perf_frames=" << cpuFrames.size()
                           << " peak_queue=" << peakBacklog
@@ -2964,6 +3039,7 @@ int main(int argc, char** argv) {
             if (riverScene &&
                 (phase < 3 || settled < 10 || !capturedTransition))
                 result = 1;
+            if (cliff && (phase < 2 || settled < 10)) result = 1;
             if (diffuse && (phase < DiffuseScene::LastPhase || settled < 10))
                 result = 1;
             if (lights && (phase < 8 || settled < 10)) result = 1;

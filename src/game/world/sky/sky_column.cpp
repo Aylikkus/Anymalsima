@@ -85,9 +85,10 @@ int Tile::highest() const {
 }
 
 bool Tile::operator==(const Tile& other) const {
-    if (opaque != other.opaque || opaqueShapes != other.opaqueShapes ||
-        spanBegin != other.spanBegin || spanCount != other.spanCount ||
-        flags != other.flags || spans != other.spans ||
+    if (gaps != other.gaps || opaque != other.opaque ||
+        opaqueShapes != other.opaqueShapes || spanBegin != other.spanBegin ||
+        spanCount != other.spanCount || flags != other.flags ||
+        spans != other.spans ||
         opaqueCompounds.size() != other.opaqueCompounds.size())
         return false;
     for (const auto& [i, piece] : opaqueCompounds) {
@@ -103,7 +104,10 @@ void Tile::set(int i, const Column& column) {
     std::array<Column, Size> all;
     for (int j = 0; j < Size; ++j)
         all[size_t(j)] = j == i ? column : this->column(j);
+    auto previous = std::move(gaps);
     *this = Tile(all);
+    gaps = std::move(previous);
+    if (!gaps.empty()) gaps[i] = {};
 }
 
 namespace {
@@ -199,7 +203,21 @@ Tile build(const TileInputs& in) {
             return {};
         });
     }
-    return Tile(columns);
+    Tile result(columns);
+    if (in.edit) {
+        for (int i = 0; i < Tile::Size; ++i) {
+            const auto& built = edits.tiles[i];
+            if (built.empty() || in.structureTop[i] != INT_MIN) continue;
+            const int bottom =
+                1 + std::max(int(in.edit->groundY[i]),
+                             in.edit->waterAt(i, in.water[i]).topTile());
+            const int end = built.back().first;
+            if (end <= bottom) continue;
+            if (result.gaps.empty()) result.gaps.resize(Tile::Size);
+            result.gaps[i] = {int16_t(bottom), int16_t(end)};
+        }
+    }
+    return result;
 }
 
 }  // namespace sky

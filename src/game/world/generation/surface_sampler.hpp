@@ -164,6 +164,7 @@ class SurfaceSampler {
     // Generated strata at height y. Edits keep the original layers, so a dug
     // pit shows them on its walls.
     uint16_t materialAt(int x, int y, int z);
+    uint16_t materialAt(int x, int y, int z, CoverTexel* floorCover);
     // Raw ground height after edits, also used by hydrology and structure
     // support. Terrain meshes use the exterior height below.
     float seasonalTop(int x, int z);

@@ -56,6 +56,37 @@ Verify `SHADERC_PATH` in `generate_assets.py` matches the built executable. The 
 The generation script does not check compiler return codes or print stderr. Confirm both binaries were freshly generated; rerun failed shaderc invocations directly to inspect diagnostics. Launch the affected scene and check geometry, textures, transparency, zoom, and boundaries as relevant. Include screenshots for visual changes and review generated asset-definition changes before committing.
 
 
+## Cliff floor cover
+
+For solid terrain LOD faces, negative `v_cover.y` marks a cliff floor.
+`cliffHorizontal` packs its CoverTexel into normalized COLOR0 in the same
+byte order as the patch texture. The texture at that X/Z belongs to the cap.
+
+## Wood and terrain handoff
+
+In the block program, solid generated wood quads use negative `v_cover.x`
+and `v_cover.y`. COLOR0 carries four distances in cell units to contacting
+edges, with 255 for an open edge. The vertex order accounts for reversed
+winding. Preserve these fields when merging structure meshes.
+
+`u_light_slot.w` holds a mask of sides facing a proxy. Bits 0 to 3 are
+-X, +X, -Z, +Z. For structure slabs, bits 4 and 5 add -Y and +Y and
+bit 6 restricts the blend to wood. In the terrain and shadow programs
+the detail texture uses R for ground, G for water and BA for an optional
+half-open slab range. A zero A covers the full height of detailed ground.
+
+## Coarse diffuse sky map
+
+`surfaceDiffuseSky` in `world_surface.sh` is available when a program defines
+`SURFACE_DIFFUSE_MAP` before including it and declares `u_diffuse_map`
+(`block.frag` stage 7, `terrain_lod.frag` stage 9). It shares
+`u_sky_occlusion_origin` with `surfaceStructureSky`, manually bilinearly
+samples the 8-tile `SkyDiffuseMap` texels and interpolates between its ground
+and reference heights. Missing or out-of-window data returns zero fill.
+`foliage.frag` and `world_item.frag` receive the CPU-sampled diffuse value
+through their per-instance/per-probe data, so they only declare the bound
+sampler for `LightRenderer::appendUniforms`.
+
 ## Snow side faces
 
 `u_material_soft` (block and `terrain_lod` programs) carries the snow albedo

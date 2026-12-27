@@ -8,8 +8,8 @@
 
 #include "world/chunk/chunk.hpp"
 #include "world/editing/terrain_edits.hpp"
-#include "world/lighting/voxel_light.hpp"
 #include "world/hydrology/water_surface.hpp"
+#include "world/lighting/voxel_light.hpp"
 
 // Sky heightmap data (docs/handoff/sky-light.md): how each tile column looks
 // from straight above. Sky light is overhead only, so a column's direct
@@ -116,6 +116,15 @@ class Tile {
         return localZ * Chunk::SIZE_X + localX;
     }
 
+    // Known air above terrain/water and below the lowest obstruction.
+    struct Gap {
+        int16_t bottom, end;
+        bool operator==(const Gap&) const = default;
+    };
+    std::vector<Gap> gaps;
+    bool clearAir(int i, int y) const {
+        return !gaps.empty() && gaps[i].bottom <= y && y < gaps[i].end;
+    }
     Tile();
     explicit Tile(const std::array<Column, Size>& columns);
 

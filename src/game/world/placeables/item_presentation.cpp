@@ -163,10 +163,10 @@ bgfx::TextureHandle upload(const ModelImage& image) {
         bgfx::copy(rgba.data(), uint32_t(rgba.size())));
 }
 
-using Probe = std::array<float, 4>;  // sky, block level, Co, Cg
+using Probe = std::array<float, 5>;  // sky, block level, Co, Cg, diffuse
 struct ProbeSample {
-    Probe light;
-    float voxelCoverage;
+    Probe light{};
+    float voxelCoverage = 0;
 };
 
 }  // namespace
@@ -186,6 +186,7 @@ struct ItemPresentation::Impl {
     std::vector<ShaderProperty*> worldUniforms;
     ItemPresentationStats stats;
     double seconds = 0;
+    uint64_t skyVersion = 0;
 
     Impl(IRenderer& renderer, ChunkManager& chunks,
          const BlockLightPropagator& blockLight, const SkyHeightMap& sky)
@@ -278,7 +279,7 @@ struct ItemPresentation::Impl {
         const auto wrap = chunks.wrap();
         x = int(wrap.wrapTile(x));
         z = int(wrap.wrapTileZ(z));
-        if (x < 0 || y < 0 || z < 0) return {{1, 0, .502f, .502f}, 0};
+        if (x < 0 || y < 0 || z < 0) return {{1, 0, .502f, .502f, 0}, 0};
         const ChunkCoord coord{unsigned(x / Chunk::SIZE_X),
                                unsigned(y / Chunk::SIZE_Y),
                                unsigned(z / Chunk::SIZE_Z)};
@@ -290,15 +291,15 @@ struct ItemPresentation::Impl {
             if (found != cached->second.end()) return {found->second, 1};
         }
         const auto* tile = chunks.tileAt(x, y, z);
+        const auto skySample = foliage_light::sampleSky(chunks, &sky, x, y, z);
         if (!tile)
-            return {
-                {foliage_light::sky(chunks, &sky, x, y, z), 0, .502f, .502f},
-                0};
+            return {{skySample.direct, 0, .502f, .502f, skySample.diffuse}, 0};
         auto& cells = voxelProbes[coord];
         const auto chroma = foliage_light::at(chunks, &blockLight, x, y, z);
         const Probe light{tile->lightLevel.sun_exposure / 15.f,
                           tile->lightLevel.artificial_light / 15.f,
-                          chroma[0] / 255.f, chroma[1] / 255.f};
+                          chroma[0] / 255.f, chroma[1] / 255.f,
+                          skySample.diffuse};
         cells.emplace(index, light);
         return {light, 1};
     }
@@ -329,22 +330,26 @@ struct ItemPresentation::Impl {
                              float ghost, Vec3 scale,
                              std::span<const Vec3d> authored) {
         if (uniformCursor == drawUniforms.size())
-            drawUniforms.emplace_back().initVec4Array("u_item_probes", 18);
+            drawUniforms.emplace_back().initVec4Array("u_item_probes", 20);
         auto& property = drawUniforms[uniformCursor++];
-        std::array<float, 18 * 4> data{};
-        const auto write = [&](size_t index, const Probe& value) {
+        std::array<float, 20 * 4> data{};
+        const auto writeRaw = [&](size_t index, std::array<float, 4> value) {
             std::copy(value.begin(), value.end(), data.begin() + 4 * index);
+        };
+        const auto writeProbe = [&](size_t index, const Probe& value) {
+            for (size_t c = 0; c < 4; ++c) data[index * 4 + c] = value[c];
+            data[(18 + index / 4) * 4 + index % 4] = value[4];
         };
         const auto& b = model.render_bounds;
         const double span = std::max({b.extentX(), b.extentY(), b.extentZ()});
         const size_t custom = std::min<size_t>(authored.size(), 8);
         const bool corners = custom == 0 && span > 1;
         const size_t count = custom ? custom : (corners ? 8 : 1);
-        write(8, {float(b.min.x), float(b.min.y), float(b.min.z), ghost});
-        write(9, {float(1 / std::max(.001, b.extentX())),
-                  float(1 / std::max(.001, b.extentY())),
-                  float(1 / std::max(.001, b.extentZ())),
-                  custom ? float(custom + 1) : (corners ? 1.f : 0.f)});
+        writeRaw(8, {float(b.min.x), float(b.min.y), float(b.min.z), ghost});
+        writeRaw(9, {float(1 / std::max(.001, b.extentX())),
+                     float(1 / std::max(.001, b.extentY())),
+                     float(1 / std::max(.001, b.extentZ())),
+                     custom ? float(custom + 1) : (corners ? 1.f : 0.f)});
         if (ghost == 0) {
             for (size_t i = 0; i < count; ++i) {
                 Vec3d local = b.center();
@@ -360,9 +365,9 @@ struct ItemPresentation::Impl {
                            rotatePoint(pose.rotation,
                                        {local.x * scale.x, local.y * scale.y,
                                         local.z * scale.z}));
-                write(i, probe.light);
-                write(10 + i, {float(local.x), float(local.y), float(local.z),
-                               probe.voxelCoverage});
+                writeProbe(i, probe.light);
+                writeRaw(10 + i, {float(local.x), float(local.y),
+                                  float(local.z), probe.voxelCoverage});
             }
         }
         property.setVec4Array(data.data(), data.size() / 4);
@@ -433,6 +438,10 @@ void ItemPresentation::begin(double seconds, ShaderProperty& eye,
                              ShaderProperty& water, LightRenderer& lights) {
     impl->seconds = seconds;
     impl->uniformCursor = 0;
+    if (impl->sky.occlusionVersion() != impl->skyVersion) {
+        impl->skyVersion = impl->sky.occlusionVersion();
+        impl->voxelProbes.clear();
+    }
     impl->stats.draws = impl->stats.shadowDraws = 0;
     impl->stats.submissionMs = 0;
     impl->worldUniforms = {&eye, &water};

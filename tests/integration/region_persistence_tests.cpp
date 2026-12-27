@@ -300,15 +300,24 @@ TEST(region_load_defers_while_unloading) {
     ThreadPool pool{2};
     ChunkManager chunks(generator, pool, nullptr, world, &assets);
     LocationManager locations(chunks, world);
-    size_t peakUnloading = 0;
-    for (unsigned x = 0; x < 48; x += 6) {
-        locations.onPlayerRegionChanged({x, 0});
-        peakUnloading = std::max(peakUnloading, locations.unloadingCount());
-        CHECK(locations.unloadingCount() <= LocationManager::MaxUnloading + 9);
+    // Queue four disjoint rings together. Loading each ring calls update(),
+    // so alternating loads and unloads would race the wall-clock budget.
+    for (unsigned x : {4u, 10u, 16u, 22u}) locations.loadRegion({x, 1}, 1);
+    locations.unloadDistant({32, 1}, 2, true);
+    const auto backlog = locations.unloadingCount();
+    CHECK(backlog > LocationManager::MaxUnloading);
+    CHECK(backlog <= LocationManager::MaxUnloading + 9);
+    const auto registered = locations.registrationVersion();
+    for (unsigned x : {32u, 38u, 44u}) {
+        locations.onPlayerRegionChanged({x, 1});
+        CHECK(locations.unloadingCount() == backlog);
+        CHECK(locations.registrationVersion() == registered);
     }
-    CHECK(peakUnloading > LocationManager::MaxUnloading);
     locations.finishUnloading();
     locations.update();
+    CHECK(locations.isLoaded({44, 1}));
+    CHECK(!locations.isLoaded({32, 1}));
+    CHECK(locations.registrationVersion() == registered + 9);
 }
 
 TEST(region_reload_while_writing) {

@@ -1538,12 +1538,9 @@ SoilColumn TerrainSampler::floorSoil(int64_t x, int64_t z,
         terrain.slope =
             std::max(terrain.slope, std::abs(neighbor.floor - center.floor));
     }
-    auto soil = soilColumn(x, z, terrain, water, true);
-    // The recess keeps its local substrate. Directly under the roof, the
-    // floor has no ground cover or plant candidates.
-    soil.cover = 0;
-    soil.coverDensity = 0;
-    return soil;
+    // The lower ground has its own slope, waterline and topsoil. Cover
+    // is a surface overlay and does not create plant candidates.
+    return soilColumn(x, z, terrain, water, true);
 }
 
 SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
@@ -1816,6 +1813,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         data.wrapsZ() ? data.periodZ() : 0, wetlandEdge || ash,
         std::max(ash ? 1 : wetlandCut, bankDepth));
     // River cuts can create abrupt one-block steps on otherwise gentle land.
+    double coverSlope = terrain.slope;
     double slope = riverSediment
                        ? std::min(terrain.slope, terrain.originalSlope)
                        : terrain.slope;
@@ -1837,7 +1835,10 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             groundSlope =
                 std::max(groundSlope, std::abs(ground - center.ground));
         }
-        if (belowRoof) slope = std::min(slope, groundSlope);
+        if (belowRoof) {
+            slope = std::min(slope, groundSlope);
+            coverSlope = std::min(coverSlope, groundSlope);
+        }
     }
     double retention =
         1 -
@@ -1904,9 +1905,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         const float grave = data.iceGraveWeight(double(x), double(z));
         if (grave < 1.f) {
             result.cover = selected->cover.cover_id;
-            const double coverSlope = volcano.present && !volcano.crater
-                                          ? std::min(terrain.slope, 1.0)
-                                          : terrain.slope;
+            if (volcano.present && !volcano.crater)
+                coverSlope = std::min(coverSlope, 1.0);
             const int quality =
                 data.usesSoilQuality() ? data.soilQuality(x, z) : 50;
             const float density =

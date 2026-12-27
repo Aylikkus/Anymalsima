@@ -52,6 +52,34 @@ class MaskedStructure final : public Source {
         return out->bits.any() ? std::move(out) : std::nullopt;
     }
 
+    void coarseSkyCells(
+        const TileBox& region,
+        const std::function<void(int, int, int)>& emit) const override {
+        source->coarseSkyCells(region, [&](int cx, int cy, int cz) {
+            if (masks.empty()) {
+                emit(cx, cy, cz);
+                return;
+            }
+            constexpr int Cell = Footprint::Cell;
+            for (int dz = 0; dz < Cell; ++dz)
+                for (int dx = 0; dx < Cell; ++dx) {
+                    const int x = cx * Cell + dx, z = cz * Cell + dz;
+                    const auto* edit = editAt(x, z);
+                    if (!edit) {
+                        emit(cx, cy, cz);
+                        return;
+                    }
+                    const int lx = int(WorldWrap::mod(x, Side));
+                    const int lz = int(WorldWrap::mod(z, Side));
+                    for (int dy = 0; dy < Cell; ++dy)
+                        if (!edit->suppresses(lx, cy * Cell + dy, lz)) {
+                            emit(cx, cy, cz);
+                            return;
+                        }
+                }
+        });
+    }
+
     void skyTops(const TileBox& columns,
                  std::vector<int>& tops) const override {
         source->skyTops(columns, tops);

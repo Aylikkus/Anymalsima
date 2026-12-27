@@ -1140,12 +1140,18 @@ void cliffSide(const SurfaceColumn& column, const SurfaceColumn& neighbor,
 }
 
 void cliffHorizontal(Mesh& mesh, int x, int z, float x1, float z1,
-                     const SurfaceColumn& column, float floorLayer) {
+                     const SurfaceColumn& column, float floorLayer,
+                     CoverTexel cover) {
     if (column.roofUnderY < 0) return;
     const float floor = float(column.floorY + 1);
     const float under = float(column.roofUnderY);
+    // The patch texture holds the upper surface. Mark the lower face
+    // with negative edge kind and carry its own CoverTexel in COLOR0.
+    const uint32_t packed = uint32_t(cover.layer) |
+                            (uint32_t(cover.density) << 8) |
+                            (uint32_t(cover.tint) << 16);
     quad(mesh, {float(x), floor, float(z)}, {float(x), floor, z1},
-         {x1, floor, z1}, {x1, floor, float(z)}, floorLayer);
+         {x1, floor, z1}, {x1, floor, float(z)}, floorLayer, -1, -1, packed);
     quad(mesh, {float(x), under, float(z)}, {x1, under, float(z)},
          {x1, under, z1}, {float(x), under, z1}, column.rockMaterial);
 }
@@ -1276,9 +1282,12 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             const float y = columnTop(column);
             quad(mesh, {float(x), y, float(z)}, {float(x), y, z1}, {x1, y, z1},
                  {x1, y, float(z)}, column.material);
-            if (column.roofUnderY >= 0)
-                cliffHorizontal(mesh, x, z, x1, z1, column,
-                                sampler.materialAt(mx, column.floorY, mz));
+            if (column.roofUnderY >= 0) {
+                CoverTexel cover;
+                const auto layer =
+                    sampler.materialAt(mx, column.floorY, mz, &cover);
+                cliffHorizontal(mesh, x, z, x1, z1, column, layer, cover);
+            }
             const int dx[4] = {-1, 1, 0, 0}, dz[4] = {0, 0, -1, 1};
             for (int edge = 0; edge < 4; ++edge) {
                 const bool boundary = edge == 0   ? x == p.x

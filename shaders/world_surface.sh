@@ -337,6 +337,39 @@ float surfaceStructureSky(vec3 position, vec3 normal)
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 
+#ifdef SURFACE_DIFFUSE_MAP
+// Coarse diffuse sky visibility (SkyDiffuseMap), sharing the occlusion
+// window origin/scale. Each texel stores ground and upper diffuse exposure
+// plus the two heights, 8 tiles per texel. Missing data returns no fill.
+#define SURFACE_DIFFUSE_CELL 8.0
+vec4 surfaceDiffuseTexel(vec2 texel)
+{
+    vec2 uv = (texel + 0.5) * (SURFACE_DIFFUSE_CELL * u_sky_occlusion_origin.z);
+    return texture2DLod(u_diffuse_map, uv, 0.0);
+}
+
+float surfaceDiffuseSky(vec3 position, vec3 normal)
+{
+    if (u_sky_occlusion_origin.w < 0.5) return 0.0;
+    vec3 p = position + normal;
+    vec2 uv = (p.xz - u_sky_occlusion_origin.xy) * u_sky_occlusion_origin.z;
+    if (any(lessThan(uv, vec2_splat(0.0))) ||
+        any(greaterThan(uv, vec2_splat(1.0))))
+        return 0.0;
+    vec2 at = (p.xz - u_sky_occlusion_origin.xy) / SURFACE_DIFFUSE_CELL - 0.5;
+    vec2 base = floor(at);
+    vec2 f = at - base;
+    vec4 a = surfaceDiffuseTexel(base);
+    vec4 b = surfaceDiffuseTexel(base + vec2(1.0, 0.0));
+    vec4 c = surfaceDiffuseTexel(base + vec2(0.0, 1.0));
+    vec4 d = surfaceDiffuseTexel(base + vec2(1.0, 1.0));
+    vec4 t = mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
+    float height = p.y + u_world_eye.y;
+    float span = max(t.a - t.b, 1.0);
+    return mix(t.r, t.g, clamp((height - t.b) / span, 0.0, 1.0));
+}
+#endif
+
 // nearField: 1 where the voxel light volume covers the first
 // SURFACE_NEAR_RANGE blocks (detailed chunks), so the far term fades in
 // beyond it; 0 on surfaces without voxel light (distant terrain, joins,

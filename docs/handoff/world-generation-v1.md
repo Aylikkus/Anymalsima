@@ -698,6 +698,12 @@ spans and use the updated distant mesh.
   substrate beneath the lip. From generator 47, ground next to a suspended
   roof uses the slope of the ground beneath it for soil retention, so a
   roof edge does not strip a border of soil from the surrounding terrain.
+- Generators 86 (torus) and 87 (sphere) retain the grass overlay on eligible
+  dry topsoil under the lip. Both meshes sample the floor's soil, slope and
+  waterline independently of the cap. At the edge of the overhang, grass
+  density follows the neighbouring floor. Regenerated terrain gets the
+  correction in existing worlds too. Saved tiles keep their recorded cover.
+  The underside stays bare rock. This does not change plant growth rules.
 - Ordinary trees stay off the cantilevered cap: their roots need solid
   substrate and would otherwise hang through the thin roof. Trees still grow
   on the solid first half and the neighbouring ground.

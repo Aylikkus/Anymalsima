@@ -69,6 +69,12 @@ BuildPriority buildPriority(const Patch& patch, Vec3d focus, float exactRadius,
                             int depth, int periodX, int periodZ);
 struct SurfaceBand {
     int x, z, minY, maxY;
+    // A tall exact patch can retain the part outside the loaded slabs.
+    bool partial = false;
+    SurfaceBand clipToSlabs(int low, int high) const {
+        return {x, z, std::max(minY, low), std::min(maxY, high),
+                minY < low || maxY > high};
+    }
     bool containsSlab(int y) const { return y >= minY && y <= maxY; }
     bool operator==(const SurfaceBand&) const = default;
 };

@@ -419,6 +419,14 @@ bool TerrainLodManager::releaseHiddenFallbacks() {
 std::optional<std::vector<TerrainLodManager::Entries::iterator>>
 TerrainLodManager::roomFor(size_t bytes, const TerrainLod::Patch* incoming) {
     using TerrainLod::Patch;
+    // An elder can need more than the structure allowance, particularly
+    // while a retired parent is still drawn. Borrow from hidden terrain
+    // patches before giving up any visible geometry.
+    if (structures) {
+        const size_t trees = structures->residentBytes();
+        const size_t allowance = quality.gpuBudget / 8;
+        if (trees > allowance) bytes += trees - allowance;
+    }
     if (resident + bytes <= budget()) return std::vector<Entries::iterator>{};
     const auto inside = [](const Patch& inner, const Patch& outer) {
         return inner.spacing < outer.spacing && inner.x >= outer.x &&
@@ -1179,7 +1187,12 @@ bool TerrainLodManager::drawsChunk(const ChunkCoord& c) const {
                    quality.chunkRadius) {
         return false;
     }
-    if (detailCoverage.contains(int(c.x), int(c.z))) return true;
+    const auto& visible = detailCoverage.columns();
+    const auto drawnBand = visible.find({int(c.x), int(c.z)});
+    if (drawnBand != visible.end() &&
+        (!drawnBand->second.partial ||
+         drawnBand->second.containsSlab(int(c.y))))
+        return true;
     // The handoff only owns the exterior surface band. Underground edits
     // and structures above the band are visible independently of it.
     const auto band = surfaceBands.find({int(c.x), int(c.z)});
@@ -1321,7 +1334,15 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
     TerrainLod::DetailCoverage::Columns waterBands;
     for (const auto& [key, cached] : surfaceBands) {
         if (cached.stale) continue;
-        candidates.push_back(cached.bands.ground);
+        auto ground = cached.bands.ground;
+        // At one tile per cell the two surfaces meet exactly at a slab
+        // plane. Keep the high roof while handing off the floor (and vice
+        // versa). A smooth proxy cannot be cut at an arbitrary height.
+        if ((ground.minY < cy - keep || ground.maxY > cy + keep) &&
+            ground.minY <= cy + keep && ground.maxY >= cy - keep &&
+            drawnSpacingAt(ground.x * 16, ground.z * 16) == 1)
+            ground = ground.clipToSlabs(cy - keep, cy + keep);
+        candidates.push_back(ground);
         if (cached.bands.water) waterBands.emplace(key, *cached.bands.water);
     }
     // A canal can contain water below the proxy's surface band, or where the
@@ -1376,6 +1397,58 @@ void TerrainLodManager::updateCoverage(ChunkManager& chunks,
         wrap.chunks(), true, pendingSnow, wrap.chunksZ(),
         world.isSphere() ? &topology : nullptr);
 
+    // Fade refined diffuse light only where a neighbouring column still
+    // draws the proxy. The mask follows the actual handoff, including
+    // delayed uploads and signed images at sphere folds.
+    if (lightVolumes) {
+        const auto& visible = detailCoverage.columns();
+        const auto surface = chunks.topology();
+        for (const auto& [key, band] : visible) {
+            uint8_t mask = 0;
+            constexpr int dx[] = {-1, 1, 0, 0}, dz[] = {0, 0, -1, 1};
+            for (int side = 0; side < 4; ++side) {
+                const auto n =
+                    surface
+                        .canonicalChunk(band.x + dx[side], 0, band.z + dz[side])
+                        .canonical;
+                if (!visible.contains({int(n.x), int(n.z)})) mask |= 1 << side;
+            }
+            if (mask)
+                for (int y = band.minY; y <= band.maxY; ++y)
+                    lightVolumes->setLodEdges(
+                        {unsigned(band.x), unsigned(y), unsigned(band.z)},
+                        mask);
+        }
+    }
+    // Above the ground band, an elder hands off slab by slab, including
+    // vertically. Only mark faces where the next slab still uses a proxy.
+    if (lightVolumes && structures && structures->voxelSlabCount()) {
+        const auto surface = chunks.topology();
+        chunks.forEachMeshed([&](ChunkCoord c) {
+            if (int(c.y) * Chunk::SIZE_Y > chunks.getStructureTopY(c.x, c.z) ||
+                !chunks.getMesh(c) || !drawsChunk(c))
+                return;
+            const auto& visible = detailCoverage.columns();
+            if (const auto it = visible.find({int(c.x), int(c.z)});
+                it != visible.end() && it->second.containsSlab(int(c.y)))
+                return;
+            uint8_t mask = 0;
+            constexpr int dx[] = {-1, 1, 0, 0, 0, 0},
+                          dz[] = {0, 0, -1, 1, 0, 0},
+                          dy[] = {0, 0, 0, 0, -1, 1};
+            for (int side = 0; side < 6; ++side) {
+                const int y = int(c.y) + dy[side];
+                if (y < 0 || y >= Y_CHUNKS) continue;
+                const auto n = surface
+                                   .canonicalChunk(int(c.x) + dx[side], y,
+                                                   int(c.z) + dz[side])
+                                   .canonical;
+                if (!chunks.hasUploadedMesh(n) || !drawsChunk(n))
+                    mask |= 1 << side;
+            }
+            if (mask) lightVolumes->setLodEdges(c, mask | 64);
+        });
+    }
     const auto waterDrawable = [&](ChunkCoord coord) {
         return chunks.hasUploadedMesh(coord) && lit(coord);
     };
@@ -1401,6 +1474,14 @@ void TerrainLodManager::uploadCoverage() {
     uploadedDetailX = detailX;
     uploadedDetailZ = detailZ;
     coverage.fill(0);
+    // R ground, G water, BA optional half-open range of detailed slabs.
+    const auto markGround = [&](int key, const TerrainLod::SurfaceBand& band) {
+        coverage[key] = 255;
+        if (band.partial) {
+            coverage[key + 2] = uint8_t(band.minY);
+            coverage[key + 3] = uint8_t(band.maxY + 1);
+        }
+    };
     const int cx = detailX + DetailSize / 2, cz = detailZ + DetailSize / 2;
     if (world.isSphere()) {
         // A detailed column can require two signed images at a side midpoint.
@@ -1414,9 +1495,11 @@ void TerrainLodManager::uploadCoverage() {
             if (ix < 0 || iz < 0 || ix >= DetailSize || iz >= DetailSize)
                 continue;
             const int key = (iz * DetailSize + ix) * 4;
-            if (detailCoverage.contains(int(image.canonical.x),
-                                        int(image.canonical.z)))
-                coverage[key] = 255;
+            const auto& visible = detailCoverage.columns();
+            if (const auto it = visible.find(
+                    {int(image.canonical.x), int(image.canonical.z)});
+                it != visible.end())
+                markGround(key, it->second);
             if (waterCoverage.contains(int(image.canonical.x),
                                        int(image.canonical.z)))
                 coverage[key + 1] = 255;
@@ -1428,7 +1511,7 @@ void TerrainLodManager::uploadCoverage() {
             const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
                       iz = cz + int(wrap.deltaChunkZ(band.z, cz)) - detailZ;
             if (ix >= 0 && iz >= 0 && ix < DetailSize && iz < DetailSize)
-                coverage[(iz * DetailSize + ix) * 4] = 255;
+                markGround((iz * DetailSize + ix) * 4, band);
         }
         for (const auto& [key, band] : waterCoverage.columns()) {
             const int ix = cx + int(wrap.deltaChunk(band.x, cx)) - detailX,
@@ -1595,7 +1678,11 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                 return drawsChunk(c) && chunks.hasUploadedMesh(c);
             });
         uploaded += bytes;
-        if (bytes) ++drawnRevision;
+        if (bytes) {
+            ++drawnRevision;
+            // The tree can grow its mesh cache after terrain has settled.
+            if (!makeRoom(0)) pressure();
+        }
     }
     uploadJoins(renderer);
     uploadCoverage();
@@ -1776,7 +1863,7 @@ void TerrainLodManager::submitShadowCasters(RenderTarget& target,
     const auto [detailRelX, detailRelZ] =
         wrap.relativeWindow(detailX * 16, detailZ * 16, extent, l[0], l[2]);
     auto& origin = shadowOrigins.at(face.view - RenderViews::ShadowBase);
-    origin.setVec4({float(detailRelX), float(detailRelZ), extent, 0});
+    origin.setVec4({float(detailRelX), float(detailRelZ), extent, float(l[1])});
     lodUniforms.push_back(&origin);
     const auto drawCaster = [&](const TerrainLod::Patch& p, double patchX,
                                 double patchZ, bool rotate) {

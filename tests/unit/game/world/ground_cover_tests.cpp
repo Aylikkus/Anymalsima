@@ -2,12 +2,12 @@
 
 #include "flora_assets.hpp"
 #include "serialization/binary_stream.hpp"
-#include "world/generation/ground_cover_climate.hpp"
-#include "world/lighting/light_volume.hpp"
-#include "world/save/chunk_codec.hpp"
-#include "world/lod/terrain_lod.hpp"
-#include "world/generation/terrain_sampler.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/generation/ground_cover_climate.hpp"
+#include "world/generation/terrain_sampler.hpp"
+#include "world/lighting/light_volume.hpp"
+#include "world/lod/terrain_lod.hpp"
+#include "world/save/chunk_codec.hpp"
 #include "world_fixture.hpp"
 
 // Ground cover (docs/handoff/flora.md, step 2): per-tile overlay data that
@@ -34,6 +34,15 @@ World plainsWorld(int width = 5, int height = 5) {
         }
     return world;
 }
+void loadTestRock(test::FloraAssets& assets) {
+    assets.load<Rock>(Json::array(
+        {{{"name", "rocks.test"},
+          {"block_name", "blocks.loam"},
+          {"category", "Igneous Intrusive"},
+          {"body_size_m", {128, 128}},
+          {"properties", {{"porosity", .1}, {"permeability", .1}}}}}));
+}
+
 const std::vector<RegionLayer> Rocks = {
     {RegionLayerType::Rock, 1, 1000, 0, 0.f, 1}};
 
@@ -205,6 +214,86 @@ TEST(cover_generation_surface_only) {
     for (auto& r : ocean.regions) r.land_height_m = SEA_LEVEL_Y - 20;
     for (const auto& c : generate(ocean, assets, 16, 16).inputs.columns)
         CHECK(c.surface_y >= SEA_LEVEL_Y || c.soil.cover == 0);
+}
+
+TEST(cover_cliff_lip) {
+    test::FloraAssets assets;
+    test::loadMeadow(assets);
+    loadTestRock(assets);
+    auto world = plainsWorld(6, 6);
+    world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+    world.regions[7].addFeature(FeatureMask::CLIFF);
+    const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    SurfaceSampler lod(world, assets);
+    for (int z = 0; z < 384; z += 4)
+        for (int x = 1; x < 384; ++x) {
+            const auto roof = sampler.cliff(x - 1, z);
+            if (!roof.present || sampler.cliff(x, z).present) continue;
+            const auto inputs = sampler.columns(x / 16, z / 16);
+            const auto& c = inputs.columns[(z % 16) * 16 + x % 16];
+            if (c.surface_y + 8 >= roof.roofUnderY || !c.soil.count ||
+                !c.soil.layers[0].topsoil)
+                continue;
+            const auto continuous = sampler.floorSoil(x, z, c.water);
+            if (!continuous.cover) continue;
+            CHECK(c.soil.cover == continuous.cover);
+            CHECK(c.soil.coverDensity == continuous.coverDensity);
+            CHECK(lod.cover(x, z).density == continuous.coverDensity * 17);
+            return;
+        }
+    CHECK(false && "expected exposed meadow beside a suspended roof");
+}
+
+TEST(cover_cliff_floor) {
+    test::FloraAssets assets;
+    test::loadMeadow(assets);
+    loadTestRock(assets);
+    auto world = plainsWorld(6, 6);
+    world.generatorVersion = WorldMeta::TorusGeneratorVersion;
+    world.regions[7].addFeature(FeatureMask::CLIFF);
+    const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    for (int z = 0; z < 384; z += 4)
+        for (int x = 0; x < 384; x += 4) {
+            if (!sampler.cliff(x, z).present) continue;
+            const auto inputs = sampler.columns(x / 16, z / 16);
+            const auto& c = inputs.columns[(z % 16) * 16 + x % 16];
+            if (!c.overhang() || !c.floorSoil.cover) continue;
+            const auto at = [&](int y) {
+                Chunk slab{};
+                LocationGenerator generator;
+                generator.generateChunk(
+                    slab,
+                    {unsigned(x / 16), unsigned(y / 16), unsigned(z / 16)}, {},
+                    world.regions[(z / 128) * 6 + x / 128], Rocks, {}, &inputs);
+                return slab.tiles[z % 16][y % 16][x % 16];
+            };
+            SurfaceSampler lod(world, assets);
+            CoverTexel cover;
+            lod.materialAt(x, c.floor_y, z, &cover);
+            CHECK(cover.layer &&
+                  cover.density == c.floorSoil.coverDensity * 17);
+            const TerrainLod::Patch patch{x / 32 * 32, z / 32 * 32, 1};
+            const auto mesh =
+                TerrainLod::build(patch, lod, std::atomic_bool{false});
+            const auto expected = uint32_t(cover.layer) |
+                                  (uint32_t(cover.density) << 8) |
+                                  (uint32_t(cover.tint) << 16);
+            CHECK(std::any_of(
+                mesh.vertices.begin(), mesh.vertices.end(), [&](const auto& v) {
+                    return v.x == x && v.z == z && v.y == c.floor_y + 1 &&
+                           v.ny > .9f && v.v == -1 && v.tint == expected;
+                }));
+            const auto floor = at(c.floor_y);
+            CHECK(floor.cover == c.floorSoil.cover);
+            CHECK(floor.coverDensity() == c.floorSoil.coverDensity);
+            CHECK(!at(c.floor_y - 1).cover);
+            CHECK(!at(c.roofUnderY).cover);
+            CHECK(at(c.surface_y).cover == c.soil.cover);
+            return;
+        }
+    CHECK(false && "expected a grassy cliff recess");
 }
 
 TEST(cover_wraps_seam) {
@@ -433,12 +522,7 @@ TEST(cover_cleared_by_edits) {
 TEST(cover_lod_matches_detail) {
     test::FloraAssets assets;
     test::loadMeadow(assets);
-    assets.load<Rock>(Json::array(
-        {{{"name", "rocks.test"},
-          {"block_name", "blocks.loam"},
-          {"category", "Igneous Intrusive"},
-          {"body_size_m", {128, 128}},
-          {"properties", {{"porosity", .1}, {"permeability", .1}}}}}));
+    loadTestRock(assets);
     const auto world = plainsWorld();
     SurfaceSampler sampler(world, assets);
     const auto& cover = assets.getStorage<GroundCover>().get(1);

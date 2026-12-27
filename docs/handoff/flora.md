@@ -457,6 +457,11 @@ Each step builds, runs and is testable on its own.
   texels per side. Stepped patches get one texel per tile (the same values
   as the voxels, so the hand-over matches); smooth patches use the material
   map's grid.
+- A projecting cliff can have two grassy surfaces at the same X/Z. The
+  map describes the cap. Lower floor faces carry their own cover in the
+  vertex colour, including a zero layer for bare or submerged ground.
+  Grass density at the lip follows the grade of the adjoining floor.
+  The height of a suspended roof no longer strips the last row of grass.
 - `SurfaceSampler::cover` gives the column's generated cover, dropped where
   an edit moved the ground. Climate for the tint comes from
   `ground_cover_climate::at`, shared with `ChunkManager`.

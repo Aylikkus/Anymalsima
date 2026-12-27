@@ -21,6 +21,7 @@
 #include "world/save/sky_codec.hpp"
 #include "world/save/terrain_edits_codec.hpp"
 #include "world/save/trees_codec.hpp"
+#include "world/sky/day_night.hpp"
 #include "world/sky/sky_height_map.hpp"
 #include "world/structures/structure_voxels.hpp"
 #include "world/trees/tree_foliage_builder.hpp"
@@ -2682,6 +2683,58 @@ TEST(tree_wood_lod_occupancy) {
             CHECK(kept.contains(p.key));
 }
 
+TEST(tree_wood_lod_coarse_cells) {
+    auto instance = std::make_shared<TreeInstance>();
+    instance->skeleton = build("trees.elder");
+    instance->anchor = {300, 300, 700};
+    finishTreeInstance(*instance);
+    const auto source =
+        tree_wood_lod::voxels({instance, instance->skeleton->matureAge(), 9});
+    const auto& b = source->bounds;
+    std::map<std::pair<int, int>, std::pair<int, int>> spans;
+    source->coarseSkyCells(
+        {b.x0, 0, b.z0, b.x1, WORLD_HEIGHT_Y, b.z1},
+        [&](int cx, int cy, int cz) {
+            auto [it, inserted] =
+                spans.try_emplace({cx, cz}, std::pair{cy, cy});
+            if (!inserted) {
+                it->second.first = std::min(it->second.first, cy);
+                it->second.second = std::max(it->second.second, cy);
+            }
+        });
+    CHECK(!spans.empty());
+    // Some columns hold only high limbs: the gap below stays open.
+    CHECK(std::ranges::any_of(spans, [&](const auto& entry) {
+        return entry.second.first * 4 > instance->anchor.y + 8;
+    }));
+}
+
+TEST(tree_wood_lod_bark_edges) {
+    const auto& assets = content();
+    ChunkMesher mesher(assets);
+    const auto wood = assets.getStorage<Block>().get("blocks.elder_wood").id;
+    const Tile air{};
+    // A three-tile face with a single step on its lower edge. The two
+    // windings must agree on which end meets the step.
+    for (int normal : {-1, 1}) {
+        Chunk slab{};
+        for (int y = 5; y < 8; ++y) slab.tiles[6][y][8].block_id = wood;
+        slab.tiles[6][4][8 + normal].block_id = wood;
+        const auto mesh =
+            mesher.build(slab, {}, [&](int, int, int) { return &air; });
+        int vertices = 0;
+        for (const auto& v : mesh.vertices) {
+            if (v.nx != normal || std::abs(v.x - (normal > 0 ? 9 : 8)) > .01f)
+                continue;
+            CHECK(v.u < 0 && v.v == -1);
+            EQUAL(v.tint & 255u, v.y < 6 ? 0u : 3u, "lower contact distance");
+            EQUAL(v.tint >> 8, 0xffffffu, "open edges");
+            ++vertices;
+        }
+        EQUAL(vertices, 4, "one merged wood face");
+    }
+}
+
 TEST(tree_wood_lod_slabs) {
     // A big trunk standing on the X seam: its slabs wrap to canonical keys.
     constexpr int Period = 16 * 128;
@@ -3135,18 +3188,26 @@ TEST(sky_queries_and_far_shade_without_chunks) {
     for (int z = 0; z < 4; ++z)
         for (int x = 0; x < 4; ++x)
             overrides[key][sky::Tile::index(x, z)].opaque = 400;
-    map.setOverrides(std::move(overrides));
-    const Vec3 eye{X, 500, Z};
-    map.updateOcclusion(eye, {}, f.world, f.assets);
-    CHECK(f.pool.wait_for(std::chrono::seconds(15)));
-    map.updateOcclusion(eye, {}, f.world, f.assets);
-    const auto far = map.skyOcclusion();
-    CHECK(far);
-    EQUAL(far->at(X + 10, Z + 10)[0], float(Roof + 1), "unloaded roof");
-    EQUAL(far->at(X + 2, Z + 2)[0], 401.f, "unloaded override");
+    {
+        SkyHeightMap nearby(*f.chunks, edits, f.assets.getStorage<Block>(),
+                            f.pool);
+        nearby.setOverrides(overrides);
+        const Vec3 eye{X, 500, Z};
+        nearby.updateOcclusion(eye, {}, f.world, f.assets);
+        CHECK(f.pool.wait_for(std::chrono::seconds(15)));
+        nearby.updateOcclusion(eye, {}, f.world, f.assets);
+        const auto far = nearby.skyOcclusion();
+        CHECK(far);
+        const auto diffuse = nearby.skyDiffuse();
+        CHECK(diffuse && diffuse->valid());
+        CHECK(diffuse->exposure(X + 10, 400, Z + 10) < .5f);
+        EQUAL(far->at(X + 10, Z + 10)[0], float(Roof + 1), "unloaded roof");
+        EQUAL(far->at(X + 2, Z + 2)[0], 401.f, "unloaded override");
 
-    EQUAL(far->at(X + 6, Z + 2)[0], 401.f,
-          "thin walls leave the ground as the opaque cutoff");
+        EQUAL(far->at(X + 6, Z + 2)[0], 401.f,
+              "thin walls leave the ground as the opaque cutoff");
+    }
+    map.setOverrides(std::move(overrides));
     CHECK(!map.directSky(X + 10, Roof - 1, Z + 10));
     map.requestUnloaded(X + 10 - f.world.wrap().tiles, Z + 10);
     settle(f, map);
@@ -3167,6 +3228,29 @@ TEST(sky_queries_and_far_shade_without_chunks) {
     EQUAL(int(*map.skyAt(X + 4, Roof - 1, Z + 4)), 13,
           "unloaded lateral falloff");
     EQUAL(int(*map.skyAt(X + 10, Roof + 1, Z + 10)), 15, "open sky above roof");
+
+    // The renderer has no coverage here. Probe a real gap using only
+    // requested sky columns, then revisit it with a swept slab.
+    const TilePos probe{X + 10, Roof - 12, Z + 10};
+    map.setFocus({9000, 500, 9000});
+    map.updateOcclusion({9000, 500, 9000}, {}, f.world, f.assets);
+    CHECK(f.pool.wait_for(std::chrono::seconds(15)));
+    map.updateOcclusion({9000, 500, 9000}, {}, f.world, f.assets);
+    CHECK(map.skyDiffuse());
+    CHECK(map.skyDiffuse()->exposure(probe.x, probe.y, probe.z) == 0);
+    CHECK(!map.exposureAt(probe));
+    map.requestExposure(probe);
+    settle(f, map);
+    const auto remote = map.exposureAt(probe);
+    CHECK(remote && remote->direct == 0 && remote->diffuse > .25f);
+    const auto perceived = [&](float elevation) {
+        return std::sqrt(remote->diffuse) *
+               daylightFactor(std::array<float, 4>{0, elevation, 0, 0}, 0, 1,
+                              0);
+    };
+    CHECK(perceived(1) > .5f);
+    CHECK(perceived(-1) == 0.f);
+    CHECK(!f.chunks->isRegistered({17, 0, 18}));
 
     // Load the slab below the roof and compare its estimate to the sweep.
     // The roof remains unloaded, so the shaped sky column seeds the slab.
@@ -3197,6 +3281,9 @@ TEST(sky_queries_and_far_shade_without_chunks) {
     } while (!sun.isIdle() || !map.isIdle());
     CHECK(sun.isComplete(underRoof));
     CHECK(!sun.isEstimated(underRoof));
+    const auto local = map.exposureAt(probe);
+    CHECK(local && local->direct == remote->direct);
+    CHECK(std::abs(local->diffuse - remote->diffuse) < .001f);
     CHECK(!f.chunks->isReady({17, Roof / Chunk::SIZE_Y, 18}));
     EQUAL(int(*map.skyAt(X + 6, Roof - 1, Z + 2)), int(*estimated),
           "first sweep matches the under-wall estimate");
@@ -3272,13 +3359,32 @@ TEST(diffuse_volume_publication) {
     CHECK((*volumes.cells(c))[i + 2] == 255);
     roof(stone);
     CHECK(volumes.update(focus).empty());
+    // A ray reaches the adjacent column. Reject the completed result
+    // if that column changed before collection, retaining the old data.
+    CHECK(f.pool.wait_for(std::chrono::seconds(5)));
+    sun.opacityChanged.emit(SkyHeightMap::columnKey(c.x + 1, c.z));
+    CHECK(volumes.update(focus).empty());
+    CHECK((*volumes.cells(c))[i + 2] == 255);
+    // The replacement is unaffected by a distant corner changing.
+    sun.opacityChanged.emit(SkyHeightMap::columnKey(c.x + 4, c.z + 4));
     settleVolume();
     const auto& data = *volumes.cells(c);
     CHECK(data[i + 1] > 0);
     CHECK(data[i + 2] == 0);
     CHECK(data[i + 3] == 255);
     CHECK(data[LightVolume::cellIndex(8, 0, 8) + 1] == 0);
+    const auto probe = map.exposureAt(p);
+    CHECK(probe && std::abs(probe->diffuse - data[i + 1] / 255.f) <= .5f / 255);
+    CHECK(volumes.stats().cachedBytes == sizeof(LightVolume::Cells));
+    CHECK(volumes.stats().discarded == 2);
+    // A diagonal corner of the snapshot is beyond every ray, including
+    // bounce. Its arrival must neither evict the result nor queue work.
+    sun.opacityChanged.emit(SkyHeightMap::columnKey(c.x + 4, c.z + 4));
+    CHECK(volumes.update(focus).empty());
+    CHECK(volumes.idle());
+    CHECK(volumes.cells(c) == &data);
     volumes.forget(c);
+    CHECK(!volumes.stats().cachedBytes);
     CHECK(!volumes.cells(c));
     volumes.request(c);
     CHECK(volumes.update(focus).empty());

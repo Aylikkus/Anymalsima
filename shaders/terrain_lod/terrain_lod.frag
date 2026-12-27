@@ -14,6 +14,9 @@ SAMPLER2D(u_cover_map, 6);
 // Sky light under structures (SkyOcclusionMap, LightRenderer).
 SAMPLER2D(u_sky_occlusion, 7);
 SAMPLER2D(u_patch_water, 8);
+// Coarse diffuse sky visibility (SkyDiffuseMap, LightRenderer).
+SAMPLER2D(u_diffuse_map, 9);
+#define SURFACE_DIFFUSE_MAP 1
 uniform vec4 u_lod_patch; // xy: width and depth, w: vertex spacing
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
@@ -32,11 +35,8 @@ struct CoverSample {
     vec3 tint;
 };
 
-CoverSample coverTexel(vec2 texel, float size)
+CoverSample decodeCover(vec4 t)
 {
-    vec4 t = texture2D(u_cover_map,
-                       (clamp(texel, vec2_splat(0.0), vec2_splat(size - 1.0))
-                        + 0.5) / size);
     vec4 b = floor(t * 255.0 + 0.5);
     float rgb = b.b + b.a * 256.0;
     CoverSample s;
@@ -46,6 +46,14 @@ CoverSample coverTexel(vec2 texel, float size)
                   mod(floor(rgb / 32.0), 64.0) / 63.0,
                   mod(rgb, 32.0) / 31.0);
     return s;
+}
+
+CoverSample coverTexel(vec2 texel, float size)
+{
+    vec4 t = texture2D(u_cover_map,
+                       (clamp(texel, vec2_splat(0.0), vec2_splat(size - 1.0))
+                        + 0.5) / size);
+    return decodeCover(t);
 }
 
 // The cover at owner: layer from the nearest texel; density and tint
@@ -93,8 +101,14 @@ void main()
                   / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
         && all(lessThan(detailUv, vec2(1.0)))) {
-        vec2 coverage = texture2D(u_detail_map, detailUv).rg;
-        if ((v_layer < -1.5 ? coverage.g : coverage.r) > 0.5) discard;
+        vec4 coverage = texture2D(u_detail_map, detailUv);
+        // BA store the first and one-past-last detailed slab for a tall
+        // column. Bias horizontal faces into the solid owning the face.
+        float y = v_position.y + u_world_eye.y - v_normal.y * 0.01;
+        vec2 band = floor(coverage.ba * 255.0 + 0.5) * 16.0;
+        bool ground = coverage.r > 0.5 && (band.y == 0.0 ||
+                      (y >= band.x && y < band.y));
+        if (v_layer < -1.5 ? coverage.g > 0.5 : ground) discard;
     }
     vec3 phase = v_position + u_world_eye.xyz;
     vec3 material = surfaceMaterialPosition(phase);
@@ -143,7 +157,11 @@ void main()
         bool top = normal.y > 0.65;
         bool wall = abs(normal.y) < 0.01 && v_cover.x > -0.5;
         if (top || wall) {
-            CoverSample cover = sampleCover(owner);
+            CoverSample cover;
+            if (v_cover.y < -0.5)
+                cover = decodeCover(v_color0);
+            else
+                cover = sampleCover(owner);
             if (cover.layer >= 0.0) {
                 vec4 overlay = surfaceTexture(material, materialNormal,
                                               cover.layer);
@@ -167,8 +185,9 @@ void main()
     vec2 waterUv = owner / u_lod_patch.xy;
     vec2 encoded = floor(texture2D(u_patch_water, waterUv).rg * 255.0 + 0.5);
     float level = v_layer < -1.5 ? phase.y : encoded.x + 256.0 * encoded.y;
-    float sky = surfaceWaterSky(phase.y, level)
-              * surfaceStructureSky(v_position, normal);
+    float water = surfaceWaterSky(phase.y, level);
+    float direct = water * surfaceStructureSky(v_position, normal);
+    float diffuse = water * surfaceDiffuseSky(v_position, normal);
     vec3 far = surfaceFarLight(v_position, surface, normal, 0.0)
              + surfaceLodLight(v_position);
     float soft = v_layer < -1.5 ? 0.78 : 0.0;
@@ -176,8 +195,9 @@ void main()
         abs(layer - u_material_soft.x) < 0.5)
         soft = u_material_soft.y;
     vec3 unlit = color;
-    color = surfaceLight(normal, surface, color, vec2(sky, 0.0),
-                         vec3_splat(1.0), normal, 0.0, far, soft, sun);
+    color = surfaceLight(normal, surface, color, vec2(direct, 0.0),
+                         vec3_splat(1.0), normal, 0.0, far, soft, sun,
+                         vec2(direct, diffuse));
     if (v_layer < -4.5) color = moltenLight(unlit, color);
     gl_FragColor = vec4(surfaceFog(v_position, color, sun), 1.0);
 }

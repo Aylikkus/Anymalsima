@@ -10,6 +10,7 @@
 #include "world/lighting/light_shadows.hpp"
 #include "world/lighting/light_sources.hpp"
 #include "world/lighting/lod_light_map.hpp"
+#include "world/sky/sky_diffuse_map.hpp"
 #include "world/sky/sky_occlusion_map.hpp"
 #include "world/topology/surface_topology.hpp"
 #include "world/world_wrap.hpp"
@@ -55,6 +56,9 @@ class LightRenderer {
     LightShadows& shadows() { return *shadowMaps; }
     // The coarse heightmap from SkyHeightMap, uploaded when it changes.
     void setSkyOcclusion(std::shared_ptr<const SkyOcclusionMap> map);
+    // Coarse diffuse sky visibility from SkyHeightMap, sharing the occlusion
+    // window origin/scale.
+    void setSkyDiffuse(std::shared_ptr<const SkyDiffuseMap> map);
     // Appends the light uniforms for a program including world_surface.sh.
     void appendUniforms(std::vector<ShaderProperty*>& uniforms,
                         Program program);
@@ -95,6 +99,10 @@ class LightRenderer {
     ShaderProperty occlusionOrigin;  // u_sky_occlusion_origin
     ShaderProperty occlusionBlock;   // u_sky_occlusion at the block stage
     ShaderProperty occlusionLod;     // ... at the terrain_lod stage
+    std::shared_ptr<const SkyDiffuseMap> diffuse;
+    bgfx::TextureHandle diffuseTexture = BGFX_INVALID_HANDLE;
+    ShaderProperty diffuseBlock;  // u_diffuse_map at the block stage
+    ShaderProperty diffuseLod;    // ... at the terrain_lod stage
     MeshHandle quad;
     bgfx::InstanceDataBuffer instances{};
     std::string shader = "light_glare";

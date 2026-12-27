@@ -466,9 +466,17 @@ class StructureLod {
     void requestStructures();
     // Rebuilds the merged voxel map and marks the proxies of `changed`
     // slabs (and their neighbours, whose border faces they hide) stale.
-    void mergeVoxels(const std::vector<ChunkCoord>& changed);
+    void mergeVoxels();
     void choose(Vec3d eye);
     void request();
+    std::future<ChunkMesh> buildMesh(ChunkCoord coord,
+                                     std::shared_ptr<const VoxelSlabs> merged);
+    // Thin branches can appear in children of an empty coarse slab.
+    // Prepare these before publishing the finer plan.
+    std::shared_ptr<const VoxelSlabs> staged;
+    std::vector<Job> previews;
+    std::vector<ChunkCoord> stagedChanges;
+    void markStale(const std::vector<ChunkCoord>& changed);
 
     const World& world;
     IAssets& assets;

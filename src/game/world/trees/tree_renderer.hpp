@@ -47,7 +47,7 @@ class TreeRenderer {
     static constexpr float BillboardEnd = 2048;
     // Within this distance (plus half the crown) the near mesh is drawn.
     static constexpr float NearDistance = 40;
-    static constexpr int InstanceStride = 64;  // foliage.vert
+    static constexpr int InstanceStride = 80;  // foliage.vert
 
     // pool: crown meshes are built on it (a massive crown takes tens of
     // milliseconds); the previous mesh of a tree is drawn meanwhile.
@@ -134,6 +134,7 @@ class TreeRenderer {
     struct TreeDraw {
         TreeInstancePtr tree;
         float sun = 1;
+        float diffuse = 0;
         // Block (lamp) light by the trunk near the ground and in the crown:
         // the shader blends them by height, so a lamp at a tree's foot
         // lights its lower part, not the whole tree.
@@ -196,7 +197,7 @@ class TreeRenderer {
     std::string shader = "foliage";
     int gatheredX = INT_MIN, gatheredZ = INT_MIN;
     uint64_t frame = 0, gatheredFrame = 0, gatheredRevision = ~0ULL,
-             gatheredSets = ~0ULL;
+             gatheredSets = ~0ULL, gatheredSkyVersion = ~0ULL;
     // True until every chunk of a detailed tree's wood is drawn (see
     // setChunkDrawn): its crown is drawn whole (distant mesh with bark
     // prisms) meanwhile, so leaves never hang over missing wood.

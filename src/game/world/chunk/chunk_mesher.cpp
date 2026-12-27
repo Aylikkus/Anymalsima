@@ -792,6 +792,41 @@ ChunkMesh ChunkMesher::build(
                                  qDu[0], qDu[1], qDu[2], qDv[0], qDv[1], qDv[2],
                                  faceEnum, startKey, climate);
 
+                        if (!startKey.cover &&
+                            startKey.block->properties.natural_growth) {
+                            // On bark the proxy has no filtered air volume.
+                            // Store distances to the four edges where wood
+                            // steps out in front of the receiving face. The
+                            // midpoint represents a whole greedy edge.
+                            const auto blocked = [&](int a, int b) {
+                                int p[3];
+                                worldPos(s + (posDir ? 1 : -1), a, b, p);
+                                const auto n = getNeighbour(p[0], p[1], p[2]);
+                                return n.tile && n.tile->isSolid() &&
+                                       !n.shape.code();
+                            };
+                            const bool left = blocked(ui - 1, vi + h / 2);
+                            const bool right = blocked(ui + w, vi + h / 2);
+                            const bool bottom = blocked(ui + w / 2, vi - 1);
+                            const bool top = blocked(ui + w / 2, vi + h);
+                            for (int corner = 0; corner < 4; ++corner) {
+                                auto& vertex =
+                                    mesh.vertices[mesh.vertices.size() - 4 +
+                                                  corner];
+                                const int a =
+                                    ((corner == 1 || corner == 2) == posDir)
+                                        ? w
+                                        : 0;
+                                const int b = corner >= 2 ? h : 0;
+                                vertex.v = -1;
+                                vertex.tint =
+                                    uint32_t(left ? a : 255) |
+                                    (uint32_t(right ? w - a : 255) << 8) |
+                                    (uint32_t(bottom ? b : 255) << 16) |
+                                    (uint32_t(top ? h - b : 255) << 24);
+                            }
+                        }
+
                         // Mark merged cells as consumed
                         for (int dv = 0; dv < h; ++dv)
                             for (int du = 0; du < w; ++du)

@@ -1,4 +1,4 @@
-$input v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_ground, v_fade, v_tint
+$input v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_ground, v_fade, v_tint, v_sky_exposure
 
 #include <bgfx_shader.sh>
 // Foliage cards (FoliageMaterial albedo/normal, layer = material id - 1).
@@ -7,9 +7,10 @@ SAMPLER2DARRAY(u_normal_array, 1);
 // LightShadows atlas and LodLightMap (LightRenderer, block stages).
 SAMPLER2D(u_shadow_atlas, 3);
 SAMPLER2D(u_lod_light_map, 4);
-// Sky occlusion under structures (unused: foliage sky light comes from the
-// CPU, foliage_light).
+// Sky occlusion under structures and coarse diffuse (unused: foliage sky
+// light comes from the CPU, foliage_light).
 SAMPLER2D(u_sky_occlusion, 6);
+SAMPLER2D(u_diffuse_map, 7);
 #include "../world_surface.sh"
 uniform vec4 u_foliage;  // x = time, y = wind, z = 1: tree crowns
 
@@ -81,7 +82,7 @@ void main()
     // Per-instance local sun (foliage.vert packs it into two unused slots).
     vec3 sun = normalize(vec3(v_fade.z, v_tint.w, v_fade.w));
     vec3 lit = surfaceLight(normal, normal, color, light, tint, normal, 0.0,
-                            far, 0.0, sun);
+                            far, 0.0, sun, v_sky_exposure);
     // Translucency: sunlight through leaves seen against the sun.
     float back = max(dot(-toEye, sun), 0.0);
     lit += color * v_params.x * light.x * surfaceDaylight(sun)

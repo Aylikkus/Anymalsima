@@ -158,8 +158,8 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
             if (buried(plant.y + .002f) && buried(plantTop)) continue;
         }
         // Light of the air tile the plant stands in.
-        const float sun =
-            foliage_light::sky(chunks, skyMap, tx, anchorY + 1, tz);
+        const auto sky =
+            foliage_light::sampleSky(chunks, skyMap, tx, anchorY + 1, tz);
         float block = foliage_light::pack(0, 0, foliage_light::White);
         if (const Tile* above = chunks.tileAt(tx, anchorY + 1, tz)) {
             const int level = above->lightLevel.artificial_light;
@@ -188,11 +188,12 @@ void FloraRenderer::rebuild(const ChunkCoord& coord, ChunkPlants& cache,
         const float seed = float(p.seed) / 65536.f;
         const float wither =
             state.stage == FloraStage::Withering ? state.progress : 0.f;
-        const float data[12] = {p.yaw(),  scale,    scale * stretch,
-                                scale,    seed,     ground.r,
-                                ground.g, ground.b, wither,
-                                sun,      block,    speciesFade[p.species - 1]};
+        const float data[12] = {
+            p.yaw(), scale,      scale * stretch, scale,
+            seed,    ground.r,   ground.g,        ground.b,
+            wither,  sky.direct, block,           speciesFade[p.species - 1]};
         std::copy(std::begin(data), std::end(data), plant.data);
+        plant.diffuse = sky.diffuse;
         plant.fade = data[11];
         cache.plants.push_back(plant);
     }
@@ -207,8 +208,10 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
     instances.clear();
     // Stages are evaluated per whole day; a new day refreshes every chunk.
     today = std::floor(today);
-    if (today != lastToday) {
+    const uint64_t skyVersion = skyMap ? skyMap->occlusionVersion() : 0;
+    if (today != lastToday || skyVersion != skyOcclusionVersion) {
         lastToday = today;
+        skyOcclusionVersion = skyVersion;
         for (auto& [coord, cache] : caches) cache.valid = false;
     }
     if (withPlants.empty() || !bgfx::isValid(assets.getFoliageAlbedoArray())) {
@@ -347,6 +350,8 @@ void FloraRenderer::render(RenderTarget& target, const Camera& camera,
             // A rotated image turns instanced yaw (data[0] lands at v[3]).
             if (in.rotate) v[3] += 3.14159265358979323846f;
             v[15] = 0;
+            v[16] = in.plant->diffuse;
+            v[17] = v[18] = v[19] = 0;
         }
         target.drawInstanced(entry->gpu.get(), &shader, std::vector(base), true,
                              relativeTransform(camera, ex, ey, ez),

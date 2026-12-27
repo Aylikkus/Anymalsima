@@ -71,6 +71,7 @@ class SunLightPropagator {
 
    private:
     friend class DiffuseVolumes;
+    friend class SkyHeightMap;
     static constexpr int X = Chunk::SIZE_X;
     static constexpr int Y = Chunk::SIZE_Y;
     static constexpr int Z = Chunk::SIZE_Z;

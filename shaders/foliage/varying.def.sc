@@ -8,6 +8,7 @@ vec4 i_data0 : TEXCOORD7;
 vec4 i_data1 : TEXCOORD6;
 vec4 i_data2 : TEXCOORD5;
 vec4 i_data3 : TEXCOORD4;
+vec4 i_data4 : TEXCOORD3;
 
 vec3 v_position : TEXCOORD0;
 vec3 v_normal : TEXCOORD1;
@@ -19,3 +20,4 @@ vec4 v_light : TEXCOORD4;
 vec4 v_ground : TEXCOORD5;
 vec4 v_fade : TEXCOORD6;
 vec4 v_tint : TEXCOORD7;
+vec2 v_sky_exposure : TEXCOORD8;

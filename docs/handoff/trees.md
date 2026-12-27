@@ -716,6 +716,14 @@ outside the loaded chunks are no longer missing.
   bits of the key's y. Full slabs surrounded by full slabs are marked
   `enclosed` and get no proxy. Test: `tree_wood_lod_slabs` (level 0 equals
   the rasterizer, coarse cells meet the threshold, keys wrap on X).
+- On a distant trunk, the sky probe at ground height can fall inside
+  the wood. Vertical faces also sample the sky on the outward side of
+  the trunk. To preserve the shadow along a step, the mesher checks the
+  midpoint of each edge of a merged wood face for a protruding neighbour.
+  The estimate can miss steps that cover only part of a long edge.
+  `tree_wood_lod_bark_edges` checks both windings of a stepped face.
+  At the limit of the loaded volume, the last eight tiles of exposed
+  wood blend into the proxy lighting on horizontal and vertical seams.
 - `StructureLod::setStructures` takes the landmarks in view as structure
   voxel sources (`TreeRenderer::landmarkVoxels`, whose age is quantized to
   the crown growth buckets, so a tree is re-rasterized a few dozen times over
@@ -904,7 +912,11 @@ What cost the time, and the fixes:
   bytes do not count against the budget (they would block their own
   replacements). Level 0 slabs whose chunk is drawn at least
   `DrawnMargin` (2) chunks inside the detail box get no proxy mesh, and
-  four mesh jobs run instead of two.
+  four mesh jobs run instead of two. A finer slab can expose a branch
+  whose parent was empty, enclosed or still waiting for a mesh. The old
+  plan stays visible while workers prepare those uncovered children in
+  batches of up to four. Upload gives uncovered slabs priority over
+  refreshes that still have a drawable fallback.
 - **Tree readiness per queued chunk.** With a landmark in the world a
   chunk reads tree sets up to `landmarkRadius` (about 9) regions away; the
   starvation guard checked 361 regions for each of thousands of queued

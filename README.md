@@ -215,10 +215,15 @@ and a display environment. From the repository root, capture the tile-shape
 lighting scene to check the shadow depth with a fixed light.
 
 ```bash
-cmake --build build --target lod_render_smoke
+cmake --build build --target lod_render_smoke --parallel 6
 build/tests/lod_render_smoke /tmp/shape-lighting 1600 shape_lighting
 build/tests/lod_render_smoke /tmp/natural 900 natural
+SMOKE_RADIUS=4 SMOKE_FREEZE_ANIM=1 build/tests/lod_render_smoke /tmp/cliff 3500 cliff
 ```
+
+The cliff run captures the same grassy overhang at three distances. See the
+[diffuse skylight handoff](docs/handoff/diffuse-skylight.md#reproduce-the-measurements)
+for the elder approach, repeated edits and the `diffuse_profile` counters.
 
 # Controls
 

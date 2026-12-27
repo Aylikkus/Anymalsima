@@ -34,19 +34,75 @@ inline float coarseSky(const SkyOcclusionMap& map,
     return map.sky(image.x, y, image.z);
 }
 
-// Use the voxel-resolution service when available, then its coarse map for
+struct SkySample {
+    float direct = 1;
+    float diffuse = 0;
+};
+
+inline float coarseDiffuse(const SkyDiffuseMap& map, WorldWrap wrap, double x,
+                           double y, double z) {
+    constexpr double half = SkyOcclusionMap::Extent * 0.5;
+    return map.exposure(wrap.imageX(x, map.originX() + half), y,
+                        wrap.imageZ(z, map.originZ() + half));
+}
+
+inline float coarseDiffuse(const SkyDiffuseMap& map,
+                           const SurfaceTopology& topology, double x, double y,
+                           double z) {
+    constexpr double half = SkyOcclusionMap::Extent * 0.5;
+    const auto image = topology.nearestPointImage(x, z, map.originX() + half,
+                                                  map.originZ() + half);
+    return map.exposure(image.x, y, image.z);
+}
+
+// Coarse diffuse sky visibility at a world point, or zero without a map.
+inline float diffuseAt(const ChunkManager& chunks, const SkyHeightMap* map,
+                       double x, double y, double z) {
+    if (!map) return 0;
+    const auto diffuse = map->skyDiffuse();
+    if (!diffuse) return 0;
+    const auto& topology = chunks.topology();
+    if (topology.isSphere()) return coarseDiffuse(*diffuse, topology, x, y, z);
+    return coarseDiffuse(*diffuse, chunks.wrap(), x, y, z);
+}
+
+// Use the voxel-resolution service when available, then its coarse maps for
 // render-only samples outside the built columns (distant tree crowns).
-inline float sky(const ChunkManager& chunks, const SkyHeightMap* map, int x,
-                 int y, int z) {
-    if (!map) return 1.f;
-    if (const auto level = map->skyAt(x, y, z)) return *level / 15.f;
+inline SkySample sampleSky(const ChunkManager& chunks, const SkyHeightMap* map,
+                           int x, int y, int z) {
+    if (!map) return {1, 0};
+    float direct = 1;
+    if (const auto level = map->skyAt(x, y, z)) {
+        direct = *level / 15.f;
+    } else if (const auto coarse = map->skyOcclusion()) {
+        const auto& topology = chunks.topology();
+        if (topology.isSphere())
+            direct = coarseSky(*coarse, topology, x + 0.5, y + 0.5, z + 0.5);
+        else
+            direct =
+                coarseSky(*coarse, chunks.wrap(), x + 0.5, y + 0.5, z + 0.5);
+    }
+    return {direct, diffuseAt(chunks, map, x + 0.5, y + 0.5, z + 0.5)};
+}
+
+inline SkySample coarseSample(const ChunkManager& chunks,
+                              const SkyHeightMap* map, double x, double y,
+                              double z) {
+    if (!map) return {1, 0};
+    float direct = 1;
     if (const auto coarse = map->skyOcclusion()) {
         const auto& topology = chunks.topology();
         if (topology.isSphere())
-            return coarseSky(*coarse, topology, x + 0.5, y + 0.5, z + 0.5);
-        return coarseSky(*coarse, chunks.wrap(), x + 0.5, y + 0.5, z + 0.5);
+            direct = coarseSky(*coarse, topology, x, y, z);
+        else
+            direct = coarseSky(*coarse, chunks.wrap(), x, y, z);
     }
-    return 1.f;
+    return {direct, diffuseAt(chunks, map, x, y, z)};
+}
+
+inline float sky(const ChunkManager& chunks, const SkyHeightMap* map, int x,
+                 int y, int z) {
+    return sampleSky(chunks, map, x, y, z).direct;
 }
 
 using Chroma = std::array<uint8_t, 2>;

@@ -7,6 +7,7 @@
 #include "core/profiling.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/surface_sampler.hpp"
+#include "world/lighting/diffuse_skylight.hpp"
 #include "world/lighting/light_volume.hpp"
 #include "world/lighting/sunlight_propagator.hpp"
 #include "world/placeables/full_cell_overlay.hpp"
@@ -39,6 +40,29 @@ sky::Tile buildTile(const BuildInputs& in) {
     tile.structureTop =
         in.edit ? in.structures->skyTops(*in.edit) : in.structures->skyTops();
     sky::Tile result = sky::build(tile);
+    // A height projection alone turns suspended wood and cliff roofs
+    // into pillars. Only certify air up to the first possible wood slab.
+    if (!in.edit) {
+        int ceiling = WORLD_HEIGHT_Y;
+        if (!in.structures->empty())
+            for (int cy = 0; cy < Y_CHUNKS; ++cy)
+                if (in.structures->mayContain(cy)) {
+                    ceiling = cy * Chunk::SIZE_Y;
+                    break;
+                }
+        for (int i = 0; i < sky::Tile::Size; ++i) {
+            const auto& terrain = in.terrain->columns[i];
+            const int bottom =
+                1 + std::max(terrain.waterBedY(), terrain.water.topTile());
+            if (result.opaqueTop(i) <= bottom) continue;
+            int end = terrain.overhang() ? terrain.roofUnderY : WORLD_HEIGHT_Y;
+            if (tile.structureTop[i] >= bottom) end = std::min(end, ceiling);
+            end = std::min(end, result.opaqueTop(i));
+            if (end <= bottom) continue;
+            if (result.gaps.empty()) result.gaps.resize(sky::Tile::Size);
+            result.gaps[i] = {int16_t(bottom), int16_t(end)};
+        }
+    }
     if (in.fullCells && !in.fullCells->empty())
         result = anym::placeables::applyFullCells(result, *in.fullCells,
                                                   in.chunkX, in.chunkZ);
@@ -627,6 +651,73 @@ std::optional<uint8_t> SkyHeightMap::directSky(int64_t x, int y,
         sky::Tile::index(int(x % Chunk::SIZE_X), int(z % Chunk::SIZE_Z)), y);
 }
 
+void SkyHeightMap::requestExposure(TilePos p) {
+    constexpr int radius = sky::DiffuseSkylight::Reach + 4;
+    constexpr int side = Chunk::SIZE_X;
+    // At most 8 x 8 columns, fitting the unloaded query cache.
+    for (int z = p.z - radius; z <= p.z + radius + side - 1; z += side)
+        for (int x = p.x - radius; x <= p.x + radius + side - 1; x += side)
+            requestUnloaded(std::min(x, p.x + radius),
+                            std::min(z, p.z + radius));
+}
+
+std::optional<SkyHeightMap::Exposure> SkyHeightMap::exposureAt(
+    TilePos p) const {
+    const auto direct = directSky(p.x, p.y, p.z);
+    if (!direct) return std::nullopt;
+    constexpr int side = Chunk::SIZE_X;
+    bool pending = false;
+    std::unordered_map<TilePos, sky::Column> cache;
+    const auto lookup = [&](int x, int z) -> const sky::Column* {
+        if (x < 0 || z < 0 ||
+            (!chunks.topology().wrapsZ() &&
+             z >= chunks.worldHeightRegions() * TerrainTuning::RegionZ))
+            return nullptr;
+        const TilePos key{x, 0, z};
+        if (auto it = cache.find(key); it != cache.end()) return &it->second;
+        const auto cx = unsigned(x / side), cz = unsigned(z / side);
+        const auto column = columnKey(cx, cz);
+        const auto t = tile(cx, cz);
+        // Rendering may keep the previous revision while it is rebuilt.
+        // A gameplay query must wait for the new geometry.
+        if (!t || observations.contains(column) ||
+            queue.contains({cx, 0, cz}) ||
+            std::any_of(jobs.begin(), jobs.end(),
+                        [&](const Job& job) { return job.key == column; })) {
+            pending = true;
+            return nullptr;
+        }
+        return &cache
+                    .emplace(key,
+                             t->column(sky::Tile::index(x % side, z % side)))
+                    .first->second;
+    };
+    const auto geometry = [&](TilePos q) -> std::optional<voxel_light::Cell> {
+        if (q.x < 0 || q.z < 0 || q.y < 0) return std::nullopt;
+        const ChunkCoord c{unsigned(q.x / side), unsigned(q.y / side),
+                           unsigned(q.z / side)};
+        if (voxelLight) {
+            const auto it = voxelLight->states.find(c);
+            if (it != voxelLight->states.end()) {
+                const auto& state = it->second;
+                if (state.opacityStale || !state.opacity)
+                    pending = true;
+                else
+                    return state.opacity->at(
+                        Chunk::cell(q.x % side, q.y % side, q.z % side));
+            }
+        }
+        const auto t = tile(c.x, c.z);
+        if (t && t->clearAir(sky::Tile::index(q.x % side, q.z % side), q.y))
+            return voxel_light::Cell{};
+        return std::nullopt;
+    };
+    sky::DiffuseSkylight field({chunks.topology(), lookup, geometry});
+    const auto sample = field.sample(p);
+    if (pending) return std::nullopt;
+    return Exposure{*direct, sample.exposure()};
+}
+
 std::optional<uint8_t> SkyHeightMap::skyAt(int64_t x, int y, int64_t z) const {
     const TileImage image = chunks.topology().canonicalTile(x, z);
     x = image.canonical.x;
@@ -706,10 +797,13 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
         terrain.reset();
     if (terrain && terrain->x0 == x0 && terrain->z0 == z0) return terrain;
     auto raster = std::make_shared<TerrainRaster>(TerrainRaster{
-        x0, z0, bool(snow && snow->initialPacks),
+        x0,
+        z0,
+        bool(snow && snow->initialPacks),
         snow ? snow->fixture : std::nullopt,
         std::vector<float>(size_t(Size) * Size, SkyOcclusionMap::Open),
-        std::vector<float>(size_t(Size) * Size, SkyOcclusionMap::Open)});
+        std::vector<float>(size_t(Size) * Size, SkyOcclusionMap::Open),
+        {}});
     // Sample generated terrain at texel centres. Reuse
     // the overlap when the camera moves to the next snap.
     std::optional<SurfaceSampler> sampler;
@@ -760,8 +854,16 @@ std::shared_ptr<const SkyHeightMap::TerrainRaster> SkyHeightMap::sampleTerrain(
                     const auto prior = size_t(oldZ / Cell) * Size + oldX / Cell;
                     raster->heights[i] = terrain->heights[prior];
                     raster->raw[i] = terrain->raw[prior];
+                    if (auto it = terrain->roofs.find(prior);
+                        it != terrain->roofs.end())
+                        raster->roofs.emplace(i, it->second);
                 } else {
                     raster->raw[i] = float(sampler->height(wx, wz) + 1);
+                    if (sampler->hasCliffRoof(wx, wz)) {
+                        const auto column = sampler->column(wx, wz);
+                        raster->roofs[i] = {int16_t(column.floorY + 1),
+                                            int16_t(column.roofUnderY)};
+                    }
                     raster->heights[i] =
                         std::ceil(sampler->exteriorHeight(wx, wz));
                 }
@@ -779,8 +881,11 @@ void SkyHeightMap::updateOcclusion(
         try {
             auto result = occlusionJob->get();
             occlusion = std::move(result.map);
+            diffuse = std::move(result.diffuse);
             projections = std::move(result.projections);
             occlusionTerrain = std::move(result.terrain);
+            diffuseMs += result.traceMs;
+            ++occlusionVersionValue;
         } catch (const std::exception& error) {
             std::cerr << "Sky occlusion failed: " << error.what() << '\n';
             occlusionSources.clear();
@@ -853,6 +958,39 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
                                 projection->tops);
         next.push_back(std::move(projection));
     }
+    constexpr int FineSize = SkyDiffuseMap::FineSize;
+    constexpr int FineWords = SkyDiffuseMap::FineWords;
+    constexpr int FineCell = SkyDiffuseMap::FineTilesPerTexel;
+    const double centreX =
+        std::floor(eye.x / SkyOcclusionMap::Snap) * SkyOcclusionMap::Snap +
+        SkyOcclusionMap::Snap / 2.0;
+    const double centreZ =
+        std::floor(eye.z / SkyOcclusionMap::Snap) * SkyOcclusionMap::Snap +
+        SkyOcclusionMap::Snap / 2.0;
+    const int diffuseX0 =
+        int(centreX - SkyOcclusionMap::Extent / 2.0) / FineCell;
+    const int diffuseZ0 =
+        int(centreZ - SkyOcclusionMap::Extent / 2.0) / FineCell;
+    std::vector<uint64_t> diffuseSolid(size_t(FineSize) * FineSize * FineWords,
+                                       0);
+    const TileBox diffuseRegion{
+        diffuseX0 * FineCell, 0,
+        diffuseZ0 * FineCell, (diffuseX0 + FineSize) * FineCell,
+        WORLD_HEIGHT_Y,       (diffuseZ0 + FineSize) * FineCell};
+    for (const auto& source : structures) {
+        if (!source) continue;
+        source->coarseSkyCells(diffuseRegion, [&](int cx, int cy, int cz) {
+            const int fx = cx - diffuseX0;
+            const int fz = cz - diffuseZ0;
+            if (fx < 0 || fz < 0 || fx >= FineSize || fz >= FineSize ||
+                cy < 0 || cy >= SkyDiffuseMap::FineCellsY)
+                return;
+            const size_t i =
+                (size_t(fz) * FineSize + fx) * FineWords + size_t(cy >> 6);
+            diffuseSolid[i] |= uint64_t{1} << (cy & 63);
+        });
+    }
+    std::vector<float> diffuseGround, diffuseTop;
     auto map = std::make_shared<SkyOcclusionMap>();
     map->build(eye.x, eye.z, [&](int x0, int z0, std::vector<float>& heights) {
         constexpr int Size = SkyOcclusionMap::Size;
@@ -861,6 +999,7 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
         terrain = sampleTerrain(x0, z0, world, assets, wrap, std::move(terrain),
                                 snow.get());
         heights = terrain->heights;
+        diffuseGround = heights;
         // Rasterize every image that falls in this window, including
         // repeats when the world is smaller than the texture.
         const auto eachImage = [&](int x, int z, auto&& write) {
@@ -876,6 +1015,22 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
         const auto index = [](int x, int z) {
             return size_t(z / Cell) * Size + x / Cell;
         };
+        for (const auto& [key, edit] : *edits) {
+            const int cx = int(key >> 32) * Chunk::SIZE_X;
+            const int cz = int(uint32_t(key)) * Chunk::SIZE_Z;
+            for (int i = 0; i < ColumnEdit::Tiles; ++i) {
+                if (edit->groundY[i] < 0) continue;
+                eachImage(cx + i % Chunk::SIZE_X, cz + i / Chunk::SIZE_X,
+                          [&](int lx, int lz) {
+                              if (lx % FineCell != FineCell / 2 ||
+                                  lz % FineCell != FineCell / 2)
+                                  return;
+                              const auto j = size_t(lz / FineCell) * FineSize +
+                                             size_t(lx / FineCell);
+                              diffuseGround[j] = float(edit->groundY[i] + 1);
+                          });
+            }
+        }
         if (snow)
             for (const auto& [key, tops] : snow->edits)
                 for (const auto& [point, top] : *tops)
@@ -944,9 +1099,12 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
                                 : terrain->heights[i] > terrain->raw[i]
                                     ? terrain->heights[i]
                                     : 0.f;
-                            if (top > 0)
+                            if (top > 0) {
                                 heights[i] =
                                     std::max(heights[i], std::ceil(top));
+                                diffuseGround[i] =
+                                    std::max(diffuseGround[i], std::ceil(top));
+                            }
                         });
                     }
             }
@@ -1000,8 +1158,45 @@ SkyHeightMap::OcclusionResult SkyHeightMap::buildOcclusion(
                 }
             }
         }
+        diffuseTop = heights;
     });
-    return OcclusionResult{std::move(map), std::move(next), std::move(terrain)};
+    // Preserve the walkable recess. Direct occlusion still uses the
+    // highest roof. An edit that replaced the roof wins over generation.
+    for (const auto& [i, roof] : terrain->roofs) {
+        if (diffuseGround[i] != terrain->heights[i] ||
+            diffuseTop[i] < terrain->raw[i])
+            continue;
+        diffuseGround[i] = float(roof.floor);
+        for (int y = roof.under / FineCell;
+             y * FineCell < terrain->heights[i] &&
+             y < SkyDiffuseMap::FineCellsY;
+             ++y)
+            diffuseSolid[i * FineWords + y / 64] |= uint64_t{1} << (y % 64);
+    }
+    // Unknown structures (edits or loaded tiles without a coarse source)
+    // stay conservative: a solid column up to the recorded top.
+    for (size_t i = 0; i < diffuseGround.size(); ++i) {
+        const float ground = diffuseGround[i], top = diffuseTop[i];
+        if (ground <= SkyOcclusionMap::Open + 1 || top <= ground + 0.5f)
+            continue;
+        uint64_t* words = &diffuseSolid[i * FineWords];
+        bool any = false;
+        for (int w = 0; w < FineWords; ++w) any |= words[w] != 0;
+        if (any) continue;
+        const int y0 = std::max(0, int(std::floor(ground / float(FineCell))));
+        const int y1 = std::min(SkyDiffuseMap::FineCellsY - 1,
+                                int(std::ceil(top / float(FineCell))) - 1);
+        for (int cy = y0; cy <= y1; ++cy)
+            words[cy >> 6] |= uint64_t{1} << (cy & 63);
+    }
+    auto diffuse = std::make_shared<SkyDiffuseMap>();
+    const auto start = std::chrono::steady_clock::now();
+    diffuse->build(eye.x, eye.z, diffuseGround, diffuseTop, diffuseSolid);
+    return OcclusionResult{std::move(map), std::move(next), std::move(terrain),
+                           std::move(diffuse),
+                           std::chrono::duration<double, std::milli>(
+                               std::chrono::steady_clock::now() - start)
+                               .count()};
 }
 
 bool SkyHeightMap::isIdle() const {

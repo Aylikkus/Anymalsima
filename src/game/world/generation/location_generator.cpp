@@ -88,9 +88,8 @@ void LocationGenerator::generateColumn(
                 tile.block_id = ventBlockId;
             tile.liquid = LiquidType::None;
             tile.liquidLevel = 0;
-            // Only the surface tile carries cover (soil.cover is set only
-            // when that tile is topsoil on dry land).
-            if (top && soil.cover) tile.setCover(soil.cover, soil.coverDensity);
+            if (tileY == profileTop && profile.cover)
+                tile.setCover(profile.cover, profile.coverDensity);
             if (top && shape.code()) {
                 // A ramped surface shares its cell with water. The partial
                 // solid supplies the free volume; the liquid head follows

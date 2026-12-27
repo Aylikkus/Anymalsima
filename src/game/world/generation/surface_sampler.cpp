@@ -972,12 +972,20 @@ WaterSurface SurfaceSampler::generatedWaterUncached(int x, int z,
 }
 
 uint16_t SurfaceSampler::materialAt(int x, int y, int z) {
+    return materialAt(x, y, z, nullptr);
+}
+
+uint16_t SurfaceSampler::materialAt(int x, int y, int z,
+                                    CoverTexel* floorCover) {
+    if (floorCover) *floorCover = {};
     auto value = generatedColumn(x, z);
     if (value.roofUnderY >= 0) {
         if (y <= value.floorY) {
             canonicalColumn(x, z);
             value.soil = samplerFor(x, z).floorSoil(x, z, value.water);
             value.surfaceY = value.floorY;
+            if (floorCover && y == value.floorY)
+                *floorCover = generatedCover(x, z, value.soil);
         } else if (y < value.surfaceY) {
             value.soil = {};
         }

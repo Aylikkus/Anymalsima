@@ -8,6 +8,7 @@ SAMPLER2D(u_item_emissive, 2);
 SAMPLER2D(u_shadow_atlas, 3);
 SAMPLER2D(u_lod_light_map, 4);
 SAMPLER2D(u_sky_occlusion, 6);
+SAMPLER2D(u_diffuse_map, 7);
 #define SURFACE_NO_MATERIAL_ARRAYS
 #include "../world_surface.sh"
 
@@ -49,7 +50,7 @@ void main()
     vec3 sun = normalize(v_surface_sun);
     vec3 lit = surfaceLight(geometric, normal, base.rgb, vec2(sky, v_probe.y),
                             surfaceLightTint(v_probe.zw), normal, 0.0, far, 0.0,
-                            sun);
+                            sun, vec2(sky, v_item_info.z));
     lit += texture2D(u_item_emissive, v_uv).rgb * u_item_glow.rgb;
     gl_FragColor = vec4(surfaceFog(v_position, lit, sun),
                         u_item_material.x > 1.5 ? base.a : 1.0);

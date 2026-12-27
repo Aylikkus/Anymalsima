@@ -5,6 +5,7 @@
 #include <bitset>
 #include <climits>
 #include <cstdint>
+#include <functional>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -15,10 +16,10 @@
 #include <unordered_set>
 #include <vector>
 
+#include "core/geometry.hpp"
 #include "world/chunk/chunk.hpp"
 #include "world/chunk/chunk_coord.hpp"
 #include "world/consts.hpp"
-#include "core/geometry.hpp"
 #include "world/voxels/tile_box.hpp"
 #include "world/world_wrap.hpp"
 
@@ -172,6 +173,17 @@ class Source {
     // structures retain their inexpensive opaque height projection.
     virtual TileBox exactSkyBounds() const { return {}; }
     virtual void skyTops(const TileBox& columns, std::vector<int>& tops) const;
+    // Coarse solid cells for diffuse sky visibility (SkyDiffuseMap), at
+    // Footprint::Cell (4 tiles) resolution aligned to world cell bounds:
+    // emit(cellX, cellY, cellZ) for every occupied cell whose tile box
+    // intersects `region` (unwrapped tiles). Default: none; callers fall
+    // back to conservative height columns. Thread-safe like rasterize.
+    virtual void coarseSkyCells(
+        const TileBox& region,
+        const std::function<void(int, int, int)>& emit) const {
+        (void)region;
+        (void)emit;
+    }
 };
 using SourcePtr = std::shared_ptr<const Source>;
 

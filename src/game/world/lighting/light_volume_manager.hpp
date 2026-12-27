@@ -8,10 +8,10 @@
 #include "world/chunk/camera_work_queue.hpp"
 #include "world/chunk/chunk_manager.hpp"
 #include "world/lighting/block_light_propagator.hpp"
+#include "world/lighting/diffuse_volumes.hpp"
 #include "world/lighting/light_volume.hpp"
 
 class SunLightPropagator;
-class DiffuseVolumes;
 
 // Main-thread owner of the GPU light volumes sampled by the block shader.
 //
@@ -59,12 +59,21 @@ class LightVolumeManager {
     // volume immediately when it has none. Returns false when no slot is
     // available; the chunk must then be skipped this frame.
     bool prepare(const ChunkCoord& coord);
+    // Faces meeting distant terrain this frame, bits -X, +X, -Z, +Z.
+    void setLodEdges(ChunkCoord coord, uint8_t mask);
     bool bind(const ChunkCoord& coord, std::vector<ShaderProperty*>& uniforms);
+    DiffuseVolumes::Stats diffuseStats() const {
+        return diffuse ? diffuse->stats() : DiffuseVolumes::Stats{};
+    }
+    size_t surfaceUploads() const { return uploads; }
+    double surfaceUploadMs() const { return uploadMs; }
     bool diffuseIdle() const;
     size_t pageCount() const { return pages.size(); }
     size_t slotCount() const { return slots.size(); }
 
    private:
+    size_t uploads = 0;
+    double uploadMs = 0;
     struct Binding {
         ShaderProperty
             chunk;            // u_light_chunk: XZ phase, slab y - 1, light mode
@@ -84,6 +93,7 @@ class LightVolumeManager {
         uint16_t page = 0;
         uint16_t index = 0;
         uint64_t lastUsed = 0;
+        uint8_t lodEdges = 0;
     };
     struct CachedCells {
         LightVolume::Cells cells;

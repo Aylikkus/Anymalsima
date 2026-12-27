@@ -233,20 +233,16 @@ void LightVolumeManager::rebuild(const ChunkCoord& coord, const Slot& slot) {
                           uint16_t(sy * LightVolume::SizeY),
                           uint16_t(sz * LightVolume::SizeZ), LightVolume::SizeX,
                           LightVolume::SizeY, LightVolume::SizeZ, memory);
+    const auto start = std::chrono::steady_clock::now();
     bgfx::updateTexture3D(
         page.coverTexture, 0, uint16_t(sx * LightVolume::SizeX),
         uint16_t(sy * LightVolume::SizeY), uint16_t(sz * LightVolume::SizeZ),
         LightVolume::SizeX, LightVolume::SizeY, LightVolume::SizeZ,
         bgfx::copy(surfaceScratch.data(), uint32_t(surfaceScratch.size())));
-    // The vertex shader turns world positions into slot-local texel
-    // coordinates: texel = world - origin + 1 (the border is texel 0).
-    auto& binding = page.bindings[slot.index];
-    binding.chunk.setVec4({float(coord.x) * Chunk::SIZE_X - 1.f,
-                           float(coord.y) * Chunk::SIZE_Y - 1.f,
-                           float(coord.z) * Chunk::SIZE_Z - 1.f, 1.f});
-    binding.slot.setVec4({float(sx * LightVolume::SizeX),
-                          float(sy * LightVolume::SizeY),
-                          float(sz * LightVolume::SizeZ), 0.f});
+    ++uploads;
+    uploadMs += std::chrono::duration<double, std::milli>(
+                    std::chrono::steady_clock::now() - start)
+                    .count();
 }
 
 bool LightVolumeManager::diffuseIdle() const {
@@ -289,6 +285,7 @@ void LightVolumeManager::update(Vec3 focus) {
         ++rebuilt;
     }
     for (auto it = slots.begin(); it != slots.end();) {
+        it->second.lodEdges = 0;
         if (it->second.lastUsed + SlotIdleFrames < frame) {
             pages[it->second.page]->free.push_back(it->second.index);
             dirty.erase(it->first);
@@ -332,6 +329,11 @@ bool LightVolumeManager::prepare(const ChunkCoord& coord) {
     return true;
 }
 
+void LightVolumeManager::setLodEdges(ChunkCoord coord, uint8_t mask) {
+    if (auto it = slots.find(coord); it != slots.end())
+        it->second.lodEdges = mask;
+}
+
 bool LightVolumeManager::bind(const ChunkCoord& coord,
                               std::vector<ShaderProperty*>& uniforms) {
     if (!prepare(coord)) return false;
@@ -348,6 +350,11 @@ bool LightVolumeManager::bind(const ChunkCoord& coord,
                            float(coord.y) * Chunk::SIZE_Y - 1.f,
                            float((coord.z % CHUNKS_PER_REGION) * Chunk::SIZE_Z),
                            estimated});
+    const int index = it->second.index;
+    binding.slot.setVec4({float(index % SlotsX * LightVolume::SizeX),
+                          float(index / SlotsX % SlotsY * LightVolume::SizeY),
+                          float(index / (SlotsX * SlotsY) * LightVolume::SizeZ),
+                          float(it->second.lodEdges)});
     uniforms.push_back(&binding.chunk);
     uniforms.push_back(&binding.slot);
     uniforms.push_back(&page.sampler);

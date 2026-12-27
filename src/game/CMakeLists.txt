@@ -65,6 +65,7 @@ add_library(game
     world/lighting/light_shadows.cpp
     world/lighting/lod_light_map.cpp
     world/sky/sky_occlusion_map.cpp
+    world/sky/sky_diffuse_map.cpp
     world/sky/sky_column.cpp
     world/sky/sky_height_map.cpp
     world/lighting/light_volume.cpp

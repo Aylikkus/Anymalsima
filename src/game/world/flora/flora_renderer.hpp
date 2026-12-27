@@ -7,12 +7,12 @@
 #include <unordered_set>
 #include <vector>
 
-#include "world/lighting/block_light_propagator.hpp"
-#include "world/chunk/chunk_manager.hpp"
-#include "world/flora/flora_mesh_builder.hpp"
-#include "world/lighting/light_renderer.hpp"
 #include "render/frustrum.hpp"
 #include "render/render_target.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/flora/flora_mesh_builder.hpp"
+#include "world/lighting/block_light_propagator.hpp"
+#include "world/lighting/light_renderer.hpp"
 
 class SkyHeightMap;
 
@@ -36,7 +36,7 @@ class FloraRenderer {
     static float fadeDistance(float height) {
         return std::clamp(35.f + 35.f * height, 45.f, FadeEnd);
     }
-    static constexpr int InstanceStride = 64;  // four vec4, foliage.vert
+    static constexpr int InstanceStride = 80;  // five vec4, foliage.vert
 
     FloraRenderer(ChunkManager& chunks, const IAssets& assets,
                   const World& world, IRenderer& renderer);
@@ -74,9 +74,10 @@ class FloraRenderer {
     struct Plant {
         uint32_t mesh;
         double x, y, z;  // base, world (canonical X)
-        // i_data0.w .. i_data3 except the position; data[10] is the packed
-        // block light (foliage_light::pack).
+        // i_data0.w .. i_data3.z except the position; data[10] is the packed
+        // block light (foliage_light::pack). diffuse is i_data4.x.
         float data[12];
+        float diffuse;
         float fade;  // fade distance (also data[11])
     };
     struct ChunkPlants {
@@ -109,6 +110,7 @@ class FloraRenderer {
     double lastToday = 0;
     SkyHeightMap* skyMap = nullptr;
     Signal<uint64_t>::Connection skyConnection;
+    uint64_t skyOcclusionVersion = 0;
     const BlockLightPropagator* blockLight = nullptr;
     size_t drawn = 0, calls = 0;
     double cpuMs = 0;

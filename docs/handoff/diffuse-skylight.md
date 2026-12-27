@@ -1,6 +1,6 @@
 # Handoff: diffuse skylight
 
-Status: **Stages 1–4 implemented for detailed blocks.** Related handoffs cover
+Status: **Stages 1–6 implemented.** Related handoffs cover
 [sky light](sky-light.md) and [gameplay light queries](light-query.md).
 
 ## Goal
@@ -173,20 +173,22 @@ checking each crossed cell out to 48 tiles. Remaining light is reduced by
 overhead attenuation at the endpoint. Obstacles beyond that range can be
 missed. A single bounce from a brighter floor travels at most four clear
 tiles horizontally. Loaded profiles and compound pieces use the same ray
-opacity as block lighting. In missing slabs, the heightmap treats the
-space below an opaque top as solid. This loses the gap beneath an unloaded
-branch. Missing columns cannot establish an open sky path. Distant use
-will need more geometry or explicit gap information.
+opacity as block lighting. Missing slabs use the known air gaps described in stage 6.
+Otherwise space below the opaque top stays solid. Missing columns cannot
+establish an open sky path.
 
 ## Stage 3 rendering
 
-For detailed blocks, `DiffuseVolumes` schedules up to four builds on the
+For detailed blocks, `DiffuseVolumes` schedules up to two builds on the
 world pool. Each build shares the sunlight sweep's immutable opacity slabs
 and sky tiles and copies direct exposure. It traces shaded air next to
 geometry. The sampling radius includes the extra four tiles of bounce.
-Column changes invalidate nearby jobs even when the published voxel light
-stays the same. The main thread rejects stale results and refreshes the
-affected volume borders. No derived light is saved.
+Each build records the chunk columns read by adjacency checks and rays,
+including missing columns. Changes in the slab's own column cancel it.
+For other changes the main thread checks the actual dependencies at
+publication and on later updates. A burst of changes can delay a rebuild
+until three quiet frames have passed, with a twelve-frame cap on that
+delay. The main thread refreshes the affected volume borders. No derived light is saved.
 
 The block shader reads the existing cover atlas at sampler 5, now RGBA8.
 Red holds cover density, green diffuse exposure, blue direct exposure and
@@ -196,10 +198,8 @@ uses local daylight to fade the added fill to zero at night. The artificial
 light volume, water attenuation and minimum light are independent. Moving
 the sun does not invalidate samples.
 
-Partial-face sampling is refined in stage 4. Distant terrain, foliage and
-item consistency remain for stage 5. These other draw paths use the shared
-colour ramp with their existing exposure estimates. Dense shaded geometry can
-take longer to converge. Profile this and the larger atlas in stage 6.
+Partial-face sampling is refined in stage 4 and distant consistency in
+stage 5. See stage 6 for timing and atlas costs.
 
 ## Stage 4 surface refinement
 
@@ -221,9 +221,46 @@ and cannot feed this fill. Snow side faces use the same air sample above their
 rim. The shared colour ramp keeps its three directional bands but caps direct
 sun on vertical faces and widens its daylight transitions.
 
-Distant terrain, foliage and item paths still use the shared ramp with their
-existing exposure estimates; they receive the daylight ramp softening but no
+Distant terrain, foliage and item paths use the shared ramp with the coarse
+stage 5 estimate below; they receive the daylight ramp softening but no
 partial-face volumes.
+
+## Stage 5 distance consistency
+
+`SkyHeightMap::updateOcclusion` now builds a `SkyDiffuseMap` beside the direct
+occlusion map in the same pool job. Its 512×512 texels cover the same
+camera-centred 4096-tile window (8 tiles per texel). Each texel stores ground
+diffuse exposure, exposure at a reference height above the local ground, the
+ground height and the reference height. The worker traces 8 azimuths × 4
+elevation rings and the zenith over the 4-tile terrain grid and coarse
+structure cells, including one short bounce from a brighter floor. Rays at
+the horizon consult the endpoint's overhead top, so a wide roof does not leak
+through the 48-tile reach.
+
+Structure sources expose `coarseSkyCells(region, emit)`: massive trees sample
+their skeleton into 4-tile solid cells, preserving the open gap below a
+suspended limb, while loose snow and structure overrides forward their own
+cells. Several sources without coarse cells keep conservative solid columns
+up to their recorded top. Unloaded gaps in sources that do not implement the
+method remain over-dark, and the map still covers only 2 km around the
+camera; distant use remains conservative there.
+
+Terrain LOD, joins and structure slabs sample the diffuse map in `block.frag`
+and `terrain_lod.frag` beside the occluder map; the water attenuation, direct
+sun gate and artificial light remain separate. `foliage_light::sampleSky`
+combines direct sky with the coarse diffuse map for plants, tree crowns and
+world items. Foliage instances carry diffuse exposure in a fifth instance
+vector; item probes pack it into two extra probe slots. `SkyHeightMap`
+publishes an `occlusionVersion` so foliage caches, tree descriptors and item
+probes refresh when the coarse map changes. Missing or out-of-window diffuse
+data returns no fill instead of flashing daylight.
+
+Headless checks: `sky_diffuse_map_geometry` compares open ground, a suspended
+branch and a solid pillar at the same top height, plus a wide low roof;
+`tree_wood_lod_coarse_cells` verifies tree coarse cells leave gaps below high
+limbs; `sky_queries_and_far_shade_without_chunks` verifies the diffuse map is
+published and dark under an unloaded roof. Stage 6 exercises an elder approach.
+The harness does not check individual crown or item transitions.
 
 ### Reproduce the Vulkan comparison
 
@@ -272,9 +309,130 @@ had the same mean brightness at all three times for each lamp state.
 5. **Distance consistency.** Walk from distant terrain into an elder forest.
    Check terrain, wood, crowns, ordinary foliage, ground plants and world
    items across chunk boundaries, initial lighting and detail transitions.
-   Future characters should use the same local illumination.
+   Future characters should use the same local illumination. See the elder
+   approach measurements below.
 6. **Query preparation and profiling.** Compare loaded and unloaded samples
    with the camera elsewhere. Verify a shaded position can have zero direct
    exposure and positive perceived daylight. Measure worker time, cache
    memory, upload cost and frame times during elder approaches and repeated
    edits before settling sampling resolution and GPU storage.
+
+## Stage 6 queries and profiling
+
+On the main thread, call `SkyHeightMap::requestExposure(p)` for an air tile,
+let the normal sky and sunlight updates run, then poll `exposureAt(p)`.
+Missing or rebuilding inputs yield `std::nullopt`. The result contains
+overhead light on the existing 0–15 scale and diffuse exposure including
+bounce on a 0–1 scale. Use local daylight for perception. Neither the
+camera texture nor the clock is an input. This is a synchronous point
+trace once the data is available. Budget it for occasional probes.
+The 52-tile neighbourhood fits the 64-column unloaded cache for one point.
+Widely separated requests can evict one another.
+
+The probe and volume worker prefer loaded opacity. Otherwise sky tiles
+record a clear interval from above the bed and water up to a generated
+cliff underside, the first possible wood slab or a known edited roof.
+An override clears the affected interval. Mixed structures, unknown
+cavities and the lower part of a partially occupied wood slab can remain
+too dark. This is unsuitable for deciding visibility through a distant cave.
+`sky_queries_and_far_shade_without_chunks` checks the same point under a
+roof outside the camera map before and after loading. Direct exposure
+is zero, midday fill is positive and midnight fill is zero.
+`diffuse_volume_publication` checks agreement with the uploaded byte to
+within half a quantization step.
+
+The distant raster keeps the lower floor and occupied roof cells separately.
+The four elevation rings now use staggered directions and stop 48 tiles
+along the ray, with the crossed intervals precomputed. Bounce reads the
+original samples so it cannot cascade in scan order. Water uses the same
+air-side fill as other surfaces. At a partially ready volume border, the
+filtered green byte already includes the ready fraction. Only the missing
+fraction receives coarse fill. Obsolete workers stop between cells.
+
+When a cliff spans more than the loaded height, a one-tile proxy can
+hand over only the ready slabs. The last two channels of the detail
+texture store the first slab and the exclusive upper limit. A zero upper
+limit means the whole column. Terrain and shadow passes use the same
+range. Along edges facing a proxy, exposed surfaces blend their diffuse
+fill over eight tiles. The blend leaves direct light, artificial light
+and fully enclosed samples alone. The smoke harness now updates the
+camera-relative sky map origin for the cliff and forest runs too.
+
+### Reproduce the measurements
+
+Release build, Vulkan, 1280 × 720, four world workers. Run from the root.
+
+```sh
+cmake --build build --target lod_render_smoke --parallel 6
+export SMOKE_FREEZE_ANIM=1
+SMOKE_RADIUS=4 build/tests/lod_render_smoke build/sky-edits 4000 diffuse
+SMOKE_RADIUS=4 build/tests/lod_render_smoke build/sky-cliff 3500 cliff
+SMOKE_TERRAIN=2 SMOKE_FOREST=elder SMOKE_ELDER_SPACING=3000 SMOKE_RADIUS=6 \
+  SMOKE_APPROACH="600 1 40" build/tests/lod_render_smoke build/sky-elder 4000 handover
+```
+
+The cliff captures show the same grassy lip from 144, 65 and 8 tiles east.
+The edit run cycles the enclosures above, with the coarse map disabled to
+isolate the volumes. Grass luma was 67%, 46% and 33% of open ground for the
+branch, cliff and low roof. The lamp-off and lamp-on room means were 7.64
+and 54.09 respectively at each time.
+
+| Run | CPU frame p50 / p95 (ms) | Detailed worker total / longest (ms) | Peak cached cells (MiB) | Surface atlas submission (MiB / ms) | Pages |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Repeated edits | 4.53 / 9.52 | 3869 / 150 | 3.33 | 70.1 / 5.69 | 2 |
+| Cliff | 5.28 / 11.18 | 608 / 131 | 5.16 | 30.4 / 4.09 | 2 |
+| Elder | 18.25 / 28.43 | 9523 / 123 | 11.97 | 286.1 / 28.49 | 3 |
+
+`diffuse_profile` reports CPU frame time through flush, including any screenshot
+readback during that frame and excluding the harness sleep. Elder frame percentiles exclude initial settling. Worker
+and submission totals include warm-up. Worker time sums elapsed build
+times of collected jobs, including discarded results. Upload time covers
+CPU copies and bgfx submission, excluding GPU execution. Cached cells
+count published payloads only, excluding container overhead and snapshots.
+
+Keep the 8-tile coarse grid with 4-tile geometry and the RGBA16F map.
+Each map uses 4 MiB of CPU floats, 2 MiB of packed data and 2 MiB on the
+GPU. The temporary solid bit grid costs 32 MiB per build. The elder run
+published 53 maps, with 16.0 s of tracing and packing (302 ms per map,
+down from 521 ms in the first run) and 42.4 ms of CPU upload time.
+Keep the RGBA8 cover atlas at one sample per voxel for shaped faces.
+Each 144 × 144 × 72 page uses 5.70 MiB, including the cover channel.
+
+The initial elder run found zero black ground frames, zero structure gaps within
+128 tiles and zero sunlight mismatches across 16,510,976 cells. Farther
+out, 81 frames had up to two missing slabs within 512 tiles. Streaming
+invalidated 1,767 of 3,134 collected volume jobs.
+
+### Streaming and elder bark follow-up
+
+The follow-up tracks the columns actually sampled and stages uncovered
+branches before publishing a finer plan. Two 652-frame approaches after
+the scheduling change recorded zero gap frames at both radii, zero
+black frames and zero sunlight mismatches. The runs discarded 52 of
+1,664 and 73 of 1,649 builds. The first used 7.53 s of worker time.
+The second shared the machine with tests, so compare counts rather than
+frame times. The first run submitted 364 MiB to the atlas, more than the
+initial run. Reducing unnecessary tracing does not reduce all uploads.
+
+For the bark comparison, keep the camera fixed and change the radius
+to put the same trunk in the proxy or the loaded volume. The elder in
+this fixture is at X 4283, Z 8097. Look for the dark band on the left
+and shadows near individual steps. The proxy uses a few outward samples,
+so small differences from the full local sky field remain.
+
+```sh
+for r in 2 6; do
+  SMOKE_TERRAIN=2 SMOKE_FOREST=elder SMOKE_ELDER_SPACING=3000 \
+    SMOKE_CAMERA="4210 8097 1.5708 0.12 0 35" SMOKE_FREEZE_ANIM=1 \
+    SMOKE_RADIUS=$r build/tests/lod_render_smoke build/elder-$r 4500 handover
+done
+```
+
+With the bark changes, the 648-frame approach recorded zero structure
+gaps at both distances, zero black frames and zero mismatches across
+16,613,376 sunlight cells. It discarded 51 of 1,660 builds and used
+7.62 s of detailed worker time. CPU frame p50 / p95 was 17.86 / 28.13 ms.
+The atlas received 359 MiB. The fixed-camera comparison at 1280 × 720
+gave mean grey levels of 37.8 and 39.1 out of 255 for the same shaded
+120 × 180 crop at (360, 220), for radii two and six respectively.
+This measures one part of the trunk. Individual step shadows still differ.

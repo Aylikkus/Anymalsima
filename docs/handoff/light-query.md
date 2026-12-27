@@ -32,8 +32,13 @@ position?" for any place on the map, loaded or not. Examples:
   frame-delayed: gameplay must not depend on them.
 - Only loaded chunks publish voxel light. For unloaded positions the
   [sky heightmap](sky-light.md) can supply overhead exposure and estimate
-  local spread. The separate [diffuse skylight](diffuse-skylight.md)
-  estimate is planned.
+  local spread. The [diffuse skylight](diffuse-skylight.md) coarse
+  `SkyDiffuseMap` already supplies ground/upper diffuse exposure for distant
+  terrain and foliage. For a camera-independent point sample, call
+  `SkyHeightMap::requestExposure`, run the normal updates and poll
+  `exposureAt`. A pending result is unknown. The returned direct level
+  (0–15) and diffuse fraction (0–1) are time independent. Apply local
+  daylight when computing perception.
 - `LightSourceRegistry` (`src/game/world/lighting/light_sources.hpp`) indexes **every**
   emissive tile, small and far, in 128-tile buckets: position, block id,
   `LightEmission` (radius, falloff, intensity, color, cone), direction and
@@ -47,7 +52,7 @@ the CPU, with the same formula the shaders use.
 ## Proposed API
 
 A main-thread service, e.g. `src/game/world/light_query.{hpp,cpp}`, built on
-the registry, sky heightmap, planned CPU diffuse field, loaded voxels
+the registry, sky heightmap, CPU diffuse field, loaded voxels
 (`ChunkManager`) and the
 distant-terrain data (`TerrainEdits`, surface heights):
 

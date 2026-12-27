@@ -17,6 +17,8 @@ constexpr uint8_t BlockAtlasStage = 3, BlockGlowStage = 4;
 constexpr uint8_t LodAtlasStage = 4, LodGlowStage = 5;
 // Sky occlusion under structures; also foliage.frag (block uniforms).
 constexpr uint8_t BlockOcclusionStage = 6, LodOcclusionStage = 7;
+// Coarse diffuse sky visibility (SkyDiffuseMap).
+constexpr uint8_t BlockDiffuseStage = 7, LodDiffuseStage = 9;
 constexpr uint8_t GlareAtlasStage = 0;
 // Glare fades in from here so it does not cover the lamp block up close.
 constexpr double GlareNear = 24;
@@ -57,6 +59,14 @@ LightRenderer::LightRenderer(IRenderer& renderer, int quality)
                                occlusionTexture);
     occlusionLod.initTexture("u_sky_occlusion", LodOcclusionStage,
                              occlusionTexture);
+    diffuseTexture = bgfx::createTexture2D(
+        SkyDiffuseMap::Size, SkyDiffuseMap::Size, false, 1,
+        bgfx::TextureFormat::RGBA16F,
+        BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP | BGFX_SAMPLER_MIN_POINT |
+            BGFX_SAMPLER_MAG_POINT);
+    diffuseBlock.initTexture("u_diffuse_map", BlockDiffuseStage,
+                             diffuseTexture);
+    diffuseLod.initTexture("u_diffuse_map", LodDiffuseStage, diffuseTexture);
     // createStaticMesh references (does not copy) the data: keep it static.
     static const PosUvColorVertex vertices[4] = {{-1, -1, 0, 0, 0, 0xffffffff},
                                                  {1, -1, 0, 1, 0, 0xffffffff},
@@ -71,6 +81,7 @@ LightRenderer::~LightRenderer() {
     // bgfx defers destruction until frames referencing it finish.
     if (bgfx::isValid(glowTexture)) bgfx::destroy(glowTexture);
     if (bgfx::isValid(occlusionTexture)) bgfx::destroy(occlusionTexture);
+    if (bgfx::isValid(diffuseTexture)) bgfx::destroy(diffuseTexture);
 }
 
 void LightRenderer::setSkyOcclusion(
@@ -90,6 +101,24 @@ void LightRenderer::setSkyOcclusion(
     bgfx::updateTexture2D(occlusionTexture, 0, 0, 0, 0, SkyOcclusionMap::Size,
                           SkyOcclusionMap::Size, memory);
     bindOcclusionOrigin();
+}
+
+void LightRenderer::setSkyDiffuse(std::shared_ptr<const SkyDiffuseMap> map) {
+    if (map == diffuse) return;
+    diffuse = std::move(map);
+    const bool valid = diffuse && diffuse->valid();
+    const size_t floats = size_t(SkyDiffuseMap::Size) * SkyDiffuseMap::Size * 4;
+    const bgfx::Memory* memory =
+        bgfx::alloc(uint32_t(floats * sizeof(uint16_t)));
+    if (valid) {
+        const auto& halves = diffuse->texelHalves();
+        std::memcpy(memory->data, halves.data(),
+                    halves.size() * sizeof(uint16_t));
+    } else {
+        std::memset(memory->data, 0, memory->size);
+    }
+    bgfx::updateTexture2D(diffuseTexture, 0, 0, 0, 0, SkyDiffuseMap::Size,
+                          SkyDiffuseMap::Size, memory);
 }
 
 void LightRenderer::bindOcclusionOrigin() {
@@ -242,6 +271,7 @@ void LightRenderer::appendUniforms(std::vector<ShaderProperty*>& uniforms,
     uniforms.push_back(block ? &glowBlock : &glowLod);
     uniforms.push_back(&occlusionOrigin);
     uniforms.push_back(block ? &occlusionBlock : &occlusionLod);
+    uniforms.push_back(block ? &diffuseBlock : &diffuseLod);
 }
 
 void LightRenderer::drawGlare(RenderTarget& target, const Camera& camera,

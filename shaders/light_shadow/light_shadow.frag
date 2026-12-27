@@ -44,7 +44,12 @@ void main()
         vec2 uv = (v_rel.xz - u_detail_origin.xy) / u_detail_origin.z;
         if (all(greaterThanEqual(uv, vec2_splat(0.0)))
             && all(lessThan(uv, vec2_splat(1.0)))) {
-            if (texture2D(u_detail_map, uv).r > 0.5) discard;
+            vec4 coverage = texture2D(u_detail_map, uv);
+            // Match the visible terrain pass. Origin W is the light height.
+            float y = v_rel.y + u_detail_origin.w - v_caster.y * 0.01;
+            vec2 band = floor(coverage.ba * 255.0 + 0.5) * 16.0;
+            if (coverage.r > 0.5 && (band.y == 0.0 ||
+                (y >= band.x && y < band.y))) discard;
         }
     }
     gl_FragColor = vec4(length(v_rel) * u_shadow_caster.x, 0.0, 0.0, 1.0);

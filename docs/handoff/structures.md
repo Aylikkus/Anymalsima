@@ -135,7 +135,7 @@ Voxel sunlight (`SunLightPropagator`) falls straight down at 15 until something 
 
 Known limits:
 
-- Foliage takes its sky light from the CPU (`foliage_light`). Sky light step 4 added heightmap and coarse sky estimates for crowns and billboards beyond the loaded slabs.
+- Foliage takes its sky light from the CPU (`foliage_light`). Sky light step 4 added heightmap and coarse sky estimates for crowns and billboards beyond the loaded slabs; diffuse skylight stage 5 adds the camera-centred `SkyDiffuseMap` and `Source::coarseSkyCells` occupancy for suspended structure gaps.
 - The map covers 2 km around the camera; beyond it structures cast nothing (view distance is up to 8 km on High).
 - Footprint cost: a source could compute its footprint directly (trees: project segments top-down) instead of through `rasterize`, if 3 s per elder per revision shows up in play. `Source::skyTops` (sky heightmap, `sky-light.md`) now does exactly that at full resolution in about 0.1 s per elder; step 4 there now builds the occlusion map from it. A tree's growth step (a new revision without `changedSince`) recomputes the whole footprint.
 - The upload could be limited to the changed rectangle.

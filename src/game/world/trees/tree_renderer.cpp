@@ -114,7 +114,7 @@ TreeRenderer::TreeRenderer(ChunkManager& chunks, const IAssets& assets,
 }
 
 TreeRenderer::TreeDraw TreeRenderer::describe(const TreeInstancePtr& tree) {
-    TreeDraw draw{tree, 1, 0, 0, BareGround};
+    TreeDraw draw{tree, 1, 0, 0, 0, BareGround};
     const auto& k = *tree->skeleton;
     const auto& a = tree->anchor;
     // Sky light from the crown and above it. Sample lamp light separately
@@ -124,7 +124,7 @@ TreeRenderer::TreeDraw TreeRenderer::describe(const TreeInstancePtr& tree) {
     const int crownHigh = a.y + 1 + height;
     const int ring = int(k.crownRadius * 0.6f + k.trunkRadius) + 1;
     const int near = int(k.trunkRadius) + 1;
-    float sun = 0, blockBase = 0, blockCrown = 0;
+    float sun = 0, diffuse = 0, blockBase = 0, blockCrown = 0;
     bool sampledSky = false;
     // Colour of the brightest block light sampled (one per tree).
     int brightest = 0;
@@ -137,8 +137,10 @@ TreeRenderer::TreeDraw TreeRenderer::describe(const TreeInstancePtr& tree) {
             const Tile* t = chunks.tileAt(a.x + dx, y, a.z + dz);
             if (t && !t->isAir()) continue;
             if (sky) {
-                sun = std::max(sun, foliage_light::sky(chunks, skyMap, a.x + dx,
-                                                       y, a.z + dz));
+                const auto sample = foliage_light::sampleSky(
+                    chunks, skyMap, a.x + dx, y, a.z + dz);
+                sun = std::max(sun, sample.direct);
+                diffuse = std::max(diffuse, sample.diffuse);
                 sampledSky = true;
             }
             if (!t) continue;
@@ -154,7 +156,10 @@ TreeRenderer::TreeDraw TreeRenderer::describe(const TreeInstancePtr& tree) {
     for (const int y : {crownLow, (crownLow + crownHigh) / 2, crownHigh})
         sample(y, ring, blockCrown, true);
     sample(crownHigh + 1, ring, blockCrown, true);
-    if (sampledSky) draw.sun = sun;
+    if (sampledSky) {
+        draw.sun = sun;
+        draw.diffuse = diffuse;
+    }
     draw.blockBase = blockBase;
     draw.blockCrown = blockCrown;
     if (brightest > 0)
@@ -200,16 +205,19 @@ void TreeRenderer::gather(double eyeX, double eyeZ, double viewDistance) {
         const auto* rule = chunks.treeSpecies().find(tree->species);
         const double reach = range + (rule ? rule->species.extent() : 0);
         if (dx * dx + dz * dz > reach * reach) return;
-        auto draw = TreeDraw{tree, 1, 0, 0, BareGround};
+        auto draw = TreeDraw{tree, 1, 0, 0, 0, BareGround};
         // Near trees also sample local lamps and ground colour.
-        if (dx * dx + dz * dz < double(FadeEnd + 48) * (FadeEnd + 48))
+        if (dx * dx + dz * dz < double(FadeEnd + 48) * (FadeEnd + 48)) {
             draw = describe(tree);
-        else
-            draw.sun = foliage_light::sky(
+        } else {
+            const auto sample = foliage_light::sampleSky(
                 chunks, skyMap,
                 tree->anchor.x + int(tree->skeleton->trunkRadius) + 1,
                 tree->anchor.y + 1 + int(tree->skeleton->height * 0.75f),
                 tree->anchor.z);
+            draw.sun = sample.direct;
+            draw.diffuse = sample.diffuse;
+        }
         next.insert_or_assign(tree->key, draw);
     };
     chunks.forEachTree([&](const TreeInstancePtr& t) { add(t, DistantEnd); });
@@ -352,6 +360,7 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
     const double tiles = TerrainTuning::RegionX;
     std::unordered_map<uint8_t, std::vector<float>> groups;
     const auto coarseSky = skyMap ? skyMap->skyOcclusion() : nullptr;
+    const auto coarseDiffuseMap = skyMap ? skyMap->skyDiffuse() : nullptr;
     for (const auto& r : billboardRegions) {
         double x0 = ex + wrap.deltaX(r.region.x * tiles, ex);
         double z0 =
@@ -408,7 +417,15 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
                            : foliage_light::coarseSky(*coarseSky, wrap, b.x,
                                                       b.y + h * .75f, b.z))
                     : 1.f;
-            const float data[16] = {
+            const float diffuse =
+                coarseDiffuseMap ? (sphere ? foliage_light::coarseDiffuse(
+                                                 *coarseDiffuseMap, topology,
+                                                 b.x, b.y + h * .75f, b.z)
+                                           : foliage_light::coarseDiffuse(
+                                                 *coarseDiffuseMap, wrap, b.x,
+                                                 b.y + h * .75f, b.z))
+                                 : 0.f;
+            const float data[20] = {
                 float(sign * b.x + shift - ex),
                 float(b.y - ey),
                 float(sign * b.z + shiftZ - ez),
@@ -425,25 +442,29 @@ void TreeRenderer::drawBillboards(RenderTarget& target, const Camera& camera,
                 sun,
                 foliage_light::pack(0, 0, foliage_light::White),
                 float(end),
-                r.fallback ? 0.f : DistantEnd};
+                r.fallback ? 0.f : DistantEnd,
+                diffuse,
+                0,
+                0,
+                0};
             out.insert(out.end(), std::begin(data), std::end(data));
         }
     }
     for (const auto& [species, data] : groups)
-        billboardCandidatesCount += data.size() / 16;
+        billboardCandidatesCount += data.size() / 20;
     billboardPackMs = std::chrono::duration<double, std::milli>(
                           std::chrono::steady_clock::now() - packStart)
                           .count();
     for (const auto& [species, data] : groups) {
         const auto* entry = billboardMesh(species);
         if (!entry) continue;
-        const uint32_t wanted = uint32_t(data.size() / 16);
+        const uint32_t wanted = uint32_t(data.size() / 20);
         const auto count =
             bgfx::getAvailInstanceDataBuffer(wanted, InstanceStride);
         if (!count) break;
         auto& buffer = instances.emplace_back();
         bgfx::allocInstanceDataBuffer(&buffer, count, InstanceStride);
-        std::copy(data.begin(), data.begin() + size_t(count) * 16,
+        std::copy(data.begin(), data.begin() + size_t(count) * 20,
                   reinterpret_cast<float*>(buffer.data));
         target.drawInstanced(entry->gpu.get(), &shader, std::vector(base), true,
                              relativeTransform(camera, ex, ey, ez),
@@ -539,13 +560,16 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
         int64_t(std::floor(ex / Chunk::SIZE_X)), 0,
         int64_t(std::floor(ez / Chunk::SIZE_Z)));
     const int ecx = int(eyeChunk.canonical.x), ecz = int(eyeChunk.canonical.z);
+    const uint64_t skyVersion = skyMap ? skyMap->occlusionVersion() : 0;
     if (ecx != gatheredX || ecz != gatheredZ ||
         frame - gatheredFrame >= GatherInterval ||
         chunks.treeRevision() != gatheredRevision ||
+        skyVersion != gatheredSkyVersion ||
         (chunks.treeSetsRevision() != gatheredSets &&
          frame - gatheredFrame >= 10)) {
         gatheredRevision = chunks.treeRevision();
         gatheredSets = chunks.treeSetsRevision();
+        gatheredSkyVersion = skyVersion;
         gather(ex, ez, camera.viewDistance);
         billboardsGathered = 0;  // with the trees, below
         gatheredX = ecx;
@@ -727,7 +751,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
             auto* v = reinterpret_cast<float*>(buffer.data +
                                                size_t(i) * InstanceStride);
             const float seed = float(in.draw->tree->seed & 0xFFFF) / 65536.f;
-            const float data[16] = {
+            const float data[20] = {
                 float(in.x - ex), float(in.y - ey), float(in.z - ez), in.yaw, 1,
                 1, 1, seed, in.draw->ground.r, in.draw->ground.g,
                 in.draw->ground.b, in.wither, in.draw->sun,
@@ -736,7 +760,7 @@ void TreeRenderer::render(RenderTarget& target, const Camera& camera,
                 foliage_light::pack(int(in.draw->blockBase * 15 + .5f),
                                     int(in.draw->blockCrown * 15 + .5f),
                                     in.draw->blockChroma),
-                in.fade, 0};
+                in.fade, 0, in.draw->diffuse, 0, 0, 0};
             std::copy(std::begin(data), std::end(data), v);
         }
         // Every part of the crown shares the instances.
@@ -877,7 +901,7 @@ void TreeRenderer::renderFalling(
         auto& buffer = instances.emplace_back();
         bgfx::allocInstanceDataBuffer(&buffer, 1, InstanceStride);
         // Negative seed selects the model transform and disables crown sway.
-        const float instance[16] = {0,
+        const float instance[20] = {0,
                                     0,
                                     0,
                                     0,
@@ -892,6 +916,10 @@ void TreeRenderer::renderFalling(
                                     1,
                                     foliage_light::pack(0, 0, {128, 128}),
                                     camera.viewDistance,
+                                    0,
+                                    0,
+                                    0,
+                                    0,
                                     0};
         std::memcpy(buffer.data, instance, sizeof(instance));
         for (const auto& part : mesh.crown)

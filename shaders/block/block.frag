@@ -12,7 +12,7 @@ SAMPLER3D(u_light_volume, 2);
 uniform vec4 u_light_chunk;
 // x = snow albedo layer (-1 disables), y = side-face sky softening.
 uniform vec4 u_material_soft;
-uniform vec4 u_light_slot;   // xyz = slot base texel inside the page
+uniform vec4 u_light_slot;   // xyz = slot base texel, w = LOD edges
 // LightShadows atlas and LodLightMap (LightRenderer).
 SAMPLER2D(u_shadow_atlas, 3);
 SAMPLER2D(u_lod_light_map, 4);
@@ -21,6 +21,9 @@ SAMPLER3D(u_cover_volume, 5);
 // Sky light under structures (SkyOcclusionMap, LightRenderer), for draws
 // without a light volume.
 SAMPLER2D(u_sky_occlusion, 6);
+// Coarse diffuse sky visibility (SkyDiffuseMap, LightRenderer).
+SAMPLER2D(u_diffuse_map, 7);
+#define SURFACE_DIFFUSE_MAP 1
 #include "../world_surface.sh"
 
 // 1 / (144, 144, 72): LightVolumeManager::PageX/PageY/PageZ.
@@ -97,6 +100,12 @@ void main()
         return;
     }
     vec3 geometric = normalize(v_normal);
+    // Generated wood uses negative V and packs distances to contacting
+    // edges into RGBA. Other blocks keep the normal cover/tint layout.
+    bool bark = v_layer >= -0.5 && v_cover.x < -0.5 && v_cover.y < -0.5;
+    float edge = 255.0 * min(min(v_color0.r, v_color0.g),
+                             min(v_color0.b, v_color0.a));
+    float contact = mix(0.64, 1.0, smoothstep(0.0, 0.5, edge));
     vec3 phase = v_position + u_world_eye.xyz;
     // Material sampling stays canonical across a Rotate180 image (step 6).
     // Identity draws keep their unwrapped/loose source, so Torus output and
@@ -129,7 +138,7 @@ void main()
                        materialNormal, materialColor, materialNormalOut);
             color = materialColor;
             normal = surfaceTurnNormal(materialNormalOut);
-        } else {
+        } else if (!bark) {
             color *= v_color0.rgb;
         }
     }
@@ -137,6 +146,7 @@ void main()
     vec3 tint = vec3_splat(1.0);
     vec3 blockDir = geometric;
     float blockDirStrength = 0.0;
+    float waterSky = 1.0;
     if (u_light_chunk.w > 0.5) {
         vec4 cell = sampleLightVolume(v_light);
         light = cell.rg;
@@ -162,8 +172,9 @@ void main()
     } else {
         // Distant joins and structure slabs: the ocean's attenuation and
         // the shade of structures above.
-        light.x = surfaceWaterSky(phase.y, v_layer < -1.5 ? phase.y : -2.0 - v_cover.x)
-                * surfaceStructureSky(v_position, geometric);
+        waterSky = surfaceWaterSky(
+            phase.y, v_layer < -1.5 ? phase.y : -2.0 - v_cover.x);
+        light.x = waterSky * surfaceStructureSky(v_position, geometric);
     }
     // A slope can cover the light probe beside a shallow sheet. Borrow
     // exposure immediately above it, preserving darkness in enclosed caves.
@@ -200,14 +211,78 @@ void main()
         light.x = max(light.x, topCell.r);
     }
     vec2 skyExposure = vec2(light.x, 0.0);
-    if (u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5 && v_layer >= -1.5) {
-        vec3 texel = clamp(v_light, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
-        vec4 skyCell = texture3D(u_cover_volume,
-                                 (texel + u_light_slot.xyz) * LIGHT_PAGE_INV);
-        // Pending neighbours carry zeroes. Keep the voxel estimate for
-        // their share of the trilinear footprint.
-        skyExposure.x = min(light.x, skyCell.b + light.x * (1.0 - skyCell.a));
-        skyExposure.y = skyCell.g;
+    // Water receives the same sky as the air above it on both sides of
+    // the LOD boundary. The refined field is zero inside solid caps.
+    if (v_layer >= -4.5) {
+        float coarse = waterSky * surfaceDiffuseSky(v_position, geometric);
+        // The coarse ground sample can be inside the trunk. Estimate the
+        // outward half of the sky at three points beyond the bark, within
+        // the 48-tile reach of the detailed rays. Only diffuse fill can
+        // come from a side opening.
+        bool woodEdge = bark && u_light_slot.w >= 64.0;
+        if (bark && (u_light_chunk.w < 0.5 || woodEdge)) {
+            if (abs(geometric.y) < 0.5 && u_sky_occlusion_origin.w > 0.5) {
+                vec3 outside = v_position + geometric * 24.0;
+                vec3 tangent = vec3(geometric.z, 0.0, -geometric.x) * 24.0;
+                float side = surfaceStructureSky(outside, geometric)
+                           + surfaceStructureSky(outside + tangent, geometric)
+                           + surfaceStructureSky(outside - tangent, geometric);
+                coarse = max(coarse, waterSky * side * 0.13);
+            } else if (geometric.y > 0.5 && u_sky_occlusion_origin.w > 0.5) {
+                // A horizontal bark step can face an overhanging limb.
+                vec3 dx = vec3(24.0, 0.0, 0.0);
+                vec3 dz = vec3(0.0, 0.0, 24.0);
+                float side = surfaceStructureSky(v_position + dx, geometric)
+                           + surfaceStructureSky(v_position - dx, geometric)
+                           + surfaceStructureSky(v_position + dz, geometric)
+                           + surfaceStructureSky(v_position - dz, geometric);
+                coarse = max(coarse, waterSky * side * 0.15);
+            }
+            coarse *= contact;
+            if (u_light_chunk.w < 0.5) {
+                light.x *= contact;
+                skyExposure.x = light.x;
+            }
+        }
+        if (u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5) {
+            vec3 texel = clamp(v_light, vec3_splat(LIGHT_MIN), vec3_splat(LIGHT_MAX));
+            vec4 skyCell = texture3D(u_cover_volume,
+                                     (texel + u_light_slot.xyz) * LIGHT_PAGE_INV);
+            // Trilinear filtering already weights G and B by readiness.
+            // Only the missing fraction needs a fallback.
+            skyExposure.x = min(light.x, skyCell.b + light.x * (1.0 - skyCell.a));
+            skyExposure.y = skyCell.g + coarse * (1.0 - skyCell.a);
+            // Meet the proxy over the last eight tiles. Only exposed wood
+            // also transitions its overhead estimate. Keep sealed interiors
+            // dark and leave artificial light independent.
+            if (u_light_slot.w > 0.5 && u_sky_occlusion_origin.w > 0.5 &&
+                (u_light_slot.w < 64.0 || woodEdge) &&
+                (skyCell.g > 0.0 || (woodEdge && light.x > 0.0))) {
+                vec4 edges = mod(floor(vec4_splat(u_light_slot.w) /
+                                       vec4(1.0, 2.0, 4.0, 8.0)), 2.0);
+                vec2 p = v_light.xz - 1.0;
+                vec4 d = vec4(p.x, 16.0 - p.x, p.y, 16.0 - p.y);
+                d += (vec4_splat(1.0) - edges) * 16.0;
+                float rim = min(min(d.x, d.y), min(d.z, d.w));
+                if (woodEdge) {
+                    if (mod(floor(u_light_slot.w / 16.0), 2.0) > 0.5)
+                        rim = min(rim, v_light.y - 1.0);
+                    if (mod(floor(u_light_slot.w / 32.0), 2.0) > 0.5)
+                        rim = min(rim, 17.0 - v_light.y);
+                }
+                float blend = (1.0 - smoothstep(0.0, 8.0, rim))
+                            * smoothstep(0.0, 0.08, woodEdge
+                                         ? max(light.x, skyCell.g) : skyCell.g);
+                skyExposure.y = mix(skyExposure.y, coarse, blend);
+                if (woodEdge) {
+                    float proxy = surfaceStructureSky(v_position, geometric) * contact;
+                    light.x = mix(light.x, proxy, blend);
+                    skyExposure.x = mix(skyExposure.x, proxy, blend);
+                }
+            }
+        } else {
+            skyExposure.y = coarse;
+        }
     }
     vec2 topSkyExposure = skyExposure;
     if (soft > 0.0 && u_light_chunk.w > 0.5 && u_light_chunk.w < 1.5 &&

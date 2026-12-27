@@ -352,6 +352,30 @@ class LooseSnowSource final : public structure_voxels::Source {
         return slab;
     }
 
+    void coarseSkyCells(
+        const TileBox& region,
+        const std::function<void(int, int, int)>& emit) const override {
+        using namespace structure_voxels;
+        if (region.intersect(bounds).empty()) return;
+        constexpr int Cell = Footprint::Cell;
+        for (const auto& [point, run] : intervals) {
+            const auto [x, z, support] = point;
+            (void)support;
+            if (x < region.x0 || x >= region.x1 || z < region.z0 ||
+                z >= region.z1)
+                continue;
+            const int bottom = int(run.bottom / UnitsPerCubicMetre);
+            const int top = int((run.top - 1) / UnitsPerCubicMetre);
+            if (top < region.y0 || bottom >= region.y1) continue;
+            const int cx = int(std::floor(double(x) / Cell));
+            const int cz = int(std::floor(double(z) / Cell));
+            const int y0 = std::max(region.y0, bottom);
+            const int y1 = std::min(region.y1 - 1, top);
+            for (int y = y0 / Cell; y <= y1 / Cell; ++y)
+                if (y >= 0 && y < WORLD_HEIGHT_Y / Cell) emit(cx, y, cz);
+        }
+    }
+
     void skyTops(const TileBox& columns,
                  std::vector<int>& tops) const override {
         tops.assign(size_t(columns.sizeX()) * columns.sizeZ(), INT_MIN);

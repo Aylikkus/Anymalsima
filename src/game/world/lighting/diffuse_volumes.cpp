@@ -8,7 +8,8 @@ namespace {
 constexpr int Size = Chunk::SIZE_X;
 static_assert(Size == Chunk::SIZE_Y && Size == Chunk::SIZE_Z);
 constexpr int Radius = (sky::DiffuseSkylight::Reach + 4 + Size - 1) / Size;
-constexpr int MaxJobs = 4;
+// Leave workers available for incoming geometry and direct light.
+constexpr int MaxJobs = 2;
 
 // A free point inside the cell's air portion. Shaped and compound solids do
 // not occupy the whole cell; tracing from its centre can start inside them.
@@ -59,7 +60,8 @@ struct DiffuseVolumes::Input {
                        std::shared_ptr<const SunLightPropagator::Opacity>>
         slabs;
 
-    std::unique_ptr<LightVolume::Cells> build() const {
+    std::unique_ptr<LightVolume::Cells> build(std::stop_token stop,
+                                              Columns& dependencies) const {
         // Unpack each visited column once. A ray often spends several
         // steps in the same column and neighbouring probes share paths.
         std::unordered_map<TilePos, sky::Column> columns;
@@ -68,7 +70,10 @@ struct DiffuseVolumes::Input {
             const TilePos key{x, 0, z};
             if (auto it = columns.find(key); it != columns.end())
                 return &it->second;
-            auto map = maps.find(SkyHeightMap::columnKey(x / Size, z / Size));
+            // Missing columns matter too. Their arrival can unblock a ray.
+            auto id = SkyHeightMap::columnKey(x / Size, z / Size);
+            dependencies.insert(id);
+            auto map = maps.find(id);
             if (map == maps.end()) return nullptr;
             return &columns
                         .emplace(key, map->second->column(
@@ -79,7 +84,15 @@ struct DiffuseVolumes::Input {
             if (p.x < 0 || p.y < 0 || p.z < 0) return std::nullopt;
             auto it = slabs.find({unsigned(p.x / Size), unsigned(p.y / Size),
                                   unsigned(p.z / Size)});
-            if (it == slabs.end()) return std::nullopt;
+            if (it == slabs.end()) {
+                const auto map =
+                    maps.find(SkyHeightMap::columnKey(p.x / Size, p.z / Size));
+                if (map != maps.end() &&
+                    map->second->clearAir(
+                        sky::Tile::index(p.x % Size, p.z % Size), p.y))
+                    return voxel_light::Cell{};
+                return std::nullopt;
+            }
             return it->second->at(
                 Chunk::cell(p.x % Size, p.y % Size, p.z % Size));
         };
@@ -87,6 +100,7 @@ struct DiffuseVolumes::Input {
         auto out = std::make_unique<LightVolume::Cells>();
         const auto& own = *slabs.at(coord);
         for (int i = 0; i < Chunk::CellCount; ++i) {
+            if (stop.stop_requested()) return {};
             const auto material = own.at(i);
             (*out)[4 * i + 3] = 255;
             if (material.solidOpaque()) continue;
@@ -96,6 +110,7 @@ struct DiffuseVolumes::Input {
             // full translucent cubes (liquids, leaves) to the voxel response,
             // but shaped cells hold open air beside their own geometry.
             if (direct[i] == 15 || (material.opacity && !partial)) continue;
+
             const TilePos p{int(coord.x) * Size + i % Size,
                             int(coord.y) * Size + (i / Size) % Size,
                             int(coord.z) * Size + i / (Size * Size)};
@@ -109,6 +124,10 @@ struct DiffuseVolumes::Input {
                             .canonicalTile(p.x + step[0], p.z + step[2],
                                            p.y + step[1])
                             .canonical;
+                    // Adjacency is the only lookup outside the ray field.
+                    if (q.x >= 0 && q.z >= 0)
+                        dependencies.insert(
+                            SkyHeightMap::columnKey(q.x / Size, q.z / Size));
                     const auto neighbor = loaded(q);
                     if (neighbor && neighbor->opacity) {
                         adjacent = true;
@@ -135,15 +154,17 @@ DiffuseVolumes::DiffuseVolumes(SunLightPropagator& sun) : sun(sun) {
 DiffuseVolumes::~DiffuseVolumes() {
     sun.opacityChanged.disconnect(connection);
     // Workers own all their snapshots, including the shape coverage.
+    for (auto& job : jobs) job.cancel.request_stop();
     for (auto& job : jobs) job.future.wait();
 }
 
 void DiffuseVolumes::request(ChunkCoord coord) {
     if (!sun.sky || entries.contains(coord)) return;
-    entries.emplace(coord, Entry{++revision, {}});
+    entries.emplace(coord, Entry{++revision, {}, {}});
     pending.insert(coord);
 }
 void DiffuseVolumes::forget(ChunkCoord coord) {
+    if (cells(coord)) totals.cachedBytes -= sizeof(LightVolume::Cells);
     entries.erase(coord);
     pending.erase(coord);
 }
@@ -154,23 +175,28 @@ const LightVolume::Cells* DiffuseVolumes::cells(ChunkCoord coord) const {
 
 void DiffuseVolumes::invalidate() {
     if (changes.empty()) return;
-    std::unordered_set<uint64_t> affected;
-    for (auto key : changes) {
-        ChunkCoord origin{unsigned(key >> 32), 0, unsigned(key)};
-        for (int z = -Radius; z <= Radius; ++z)
-            for (int x = -Radius; x <= Radius; ++x) {
-                ChunkCoord n;
-                if (sun.offset(origin, x, 0, z, n))
-                    affected.insert(SkyHeightMap::columnKey(n.x, n.z));
-            }
-    }
-    changes.clear();
+    // The result knows which columns its rays actually read. Keep
+    // concurrent changes until collection instead of cancelling a whole
+    // neighbourhood for every arriving slab.
+    for (auto& job : jobs) job.changed.insert(changes.begin(), changes.end());
     for (auto& [coord, entry] : entries) {
-        if (!affected.contains(SkyHeightMap::columnKey(coord.x, coord.z)))
+        const auto key = SkyHeightMap::columnKey(coord.x, coord.z);
+        const bool own = changes.contains(key);
+        if (!own && !std::ranges::any_of(entry.dependencies, [&](auto id) {
+                return changes.contains(id);
+            }))
             continue;
-        entry.revision = ++revision;
+        // Coalesce bursts of streamed columns before capturing a new
+        // neighbourhood. A single edit stays immediate. Bound the wait
+        // even when the camera moves every frame.
+        if (changes.size() > 1 || entry.deadline) {
+            if (!entry.deadline) entry.deadline = frame + 12;
+            entry.readyFrame = std::min(frame + 3, entry.deadline);
+        }
+        if (own) entry.revision = ++revision;
         pending.insert(coord);
     }
+    changes.clear();
 }
 
 bool DiffuseVolumes::capture(ChunkCoord coord, Input& input) const {
@@ -199,9 +225,14 @@ bool DiffuseVolumes::capture(ChunkCoord coord, Input& input) const {
 
 std::vector<ChunkCoord> DiffuseVolumes::update(Vec3 focus) {
     using namespace std::chrono_literals;
+    ++frame;
     invalidate();
     std::vector<ChunkCoord> published;
     for (size_t i = 0; i < jobs.size();) {
+        const auto entry = entries.find(jobs[i].coord);
+        if (entry == entries.end() ||
+            entry->second.revision != jobs[i].revision)
+            jobs[i].cancel.request_stop();
         if (jobs[i].future.wait_for(0s) != std::future_status::ready) {
             ++i;
             continue;
@@ -209,11 +240,26 @@ std::vector<ChunkCoord> DiffuseVolumes::update(Vec3 focus) {
         auto job = std::move(jobs[i]);
         jobs.erase(jobs.begin() + i);
         auto it = entries.find(job.coord);
-        const bool current =
+        bool current =
             it != entries.end() && job.revision == it->second.revision;
         try {
-            auto result = job.future.get();
+            auto [result, dependencies, ms] = job.future.get();
+            if (current) {
+                current = !std::ranges::any_of(dependencies, [&](auto id) {
+                    return job.changed.contains(id);
+                });
+                it->second.dependencies = std::move(dependencies);
+                if (current)
+                    pending.erase(job.coord);
+                else
+                    pending.insert(job.coord);
+            }
+            ++totals.completed;
+            totals.discarded += !current;
+            totals.workerMs += ms;
+            totals.longestMs = std::max(totals.longestMs, ms);
             if (current && (!it->second.data || *it->second.data != *result)) {
+                if (!it->second.data) totals.cachedBytes += sizeof(*result);
                 it->second.data = std::move(result);
                 published.push_back(job.coord);
             }
@@ -229,15 +275,31 @@ std::vector<ChunkCoord> DiffuseVolumes::update(Vec3 focus) {
         if (jobs.size() >= MaxJobs ||
             std::chrono::steady_clock::now() - start > 750us)
             break;
+        auto& entry = entries.at(coord);
+        if (frame < entry.readyFrame) continue;
         if (std::any_of(jobs.begin(), jobs.end(),
                         [&](auto& job) { return job.coord == coord; }))
             continue;
         Input input;
         if (!capture(coord, input)) continue;
-        jobs.push_back({coord, entries.at(coord).revision,
-                        sun.pool.submit_task([snapshot = std::move(input)] {
-                            return snapshot.build();
-                        })});
+        std::stop_source cancel;
+        entry.deadline = 0;
+        jobs.push_back(
+            {coord,
+             entry.revision,
+             cancel,
+             sun.pool.submit_task([snapshot = std::move(input),
+                                   stop = cancel.get_token()] {
+                 using namespace std::chrono;
+                 const auto start = steady_clock::now();
+                 Columns dependencies;
+                 auto data = snapshot.build(stop, dependencies);
+                 return Result{
+                     std::move(data), std::move(dependencies),
+                     duration<double, std::milli>(steady_clock::now() - start)
+                         .count()};
+             }),
+             {}});
         pending.erase(coord);
     }
     return published;
