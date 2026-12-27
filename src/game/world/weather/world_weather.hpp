@@ -73,8 +73,8 @@ struct Sample {
     float snowFraction = 0;
     Condition condition = Condition::Clear;
     // Local CPU daylight from the shared sun/surface dot. A sphere pass uses
-    // the surface direction; a torus uses its local up. Presentation can use
-    // this instead of recomputing a chart-global sun.
+    // the surface direction; a torus uses its local major-angle sky. Weather
+    // presentation uses this instead of a chart-global sun.
     float daylight = 0;
 };
 
@@ -409,8 +409,10 @@ inline Sample at(const World& world, double x, double z, double worldDays,
             sample.condition =
                 sample.snowFraction >= .5f ? Condition::Snow : Condition::Rain;
     }
+    const double localDays =
+        world_time::localDays(world.topology(), worldDays, x, z);
     const SkyState sky =
-        skyAtTime(worldDays, world.genSettings.seed, world.shape);
+        skyAtTime(localDays, world.genSettings.seed, world.shape);
     sample.daylight = daylightFactor(sky, 0, 1, 0);
     return sample;
 }

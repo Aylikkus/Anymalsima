@@ -16,9 +16,11 @@
 // same spin model as polar day and night. Longitude is meaningless at the
 // poles, so the offset fades to zero above the polar cap.
 //
-// Torus: stub. The future mapping follows the 3D preview's major orbit phase;
-// the whole tube (inner rim, outer rim and everything between) shares one
-// zone, so the offset is independent of the tube angle / Z.
+// Torus: major angle around the axis, matching the 3D preview's major orbit
+// phase. X runs once around the major circle and X=0 is the reference
+// meridian, so the whole tube (inner rim, outer rim and everything between)
+// shares one zone and the offset is independent of the tube angle / Z. The
+// offset is -X/W turns, wrapped to [-12, 12) hours like a sphere's longitude.
 namespace world_time {
 
 struct LocalSolarTime {
@@ -31,10 +33,20 @@ struct LocalSolarTime {
 
 inline double longitudeRadians(const SurfaceTopology& topology, double x,
                                double z) {
-    if (!topology.isSphere()) return 0;
-    const auto direction = topology.directionAt(x, z);
-    if (!(std::hypot(direction.x, direction.z) > 1e-12)) return 0;
-    return std::atan2(direction.x, direction.z);
+    if (topology.isSphere()) {
+        const auto direction = topology.directionAt(x, z);
+        if (!(std::hypot(direction.x, direction.z) > 1e-12)) return 0;
+        return std::atan2(direction.x, direction.z);
+    }
+    if (topology.isTorus()) {
+        const double period = double(topology.tilesX());
+        if (!(period > 0)) return 0;
+        double u = std::fmod(x, period);
+        if (u < 0) u += period;
+        constexpr double tau = 6.28318530717958647692;
+        return std::remainder(tau * u / period, tau);
+    }
+    return 0;
 }
 
 // Longitude is meaningless at a pole, and a tiny step beside it swings the
@@ -52,7 +64,7 @@ inline double polarFade(const SurfaceTopology& topology, double x, double z) {
 // Local minus global, in hours. `topology` must be the live topology of the
 // world being sampled.
 inline double offsetHours(const SurfaceTopology& topology, double x, double z) {
-    if (!topology.isSphere()) return 0;
+    if (!topology.isSphere() && !topology.isTorus()) return 0;
     constexpr double tau = 6.28318530717958647692;
     const double hours = -longitudeRadians(topology, x, z) / tau * 24.0;
     return std::remainder(hours * polarFade(topology, x, z), 24.0);

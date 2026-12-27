@@ -153,8 +153,12 @@ void LightRenderer::update(const LightSourceRegistry& sources,
     this->topology = topology;
     eye = camera.eyeD();
     const bool sphere = topology.isSphere() && topology.tilesX() > 0;
-    sphereSun.setVec4({sphere ? float(topology.tilesX()) : 0.f,
-                       sphere ? 1.f : 0.f, 0.f, 0.f});
+    const bool torus = topology.isTorus() && topology.tilesX() > 0;
+    // x = world width in tiles, y = 1 sphere / 2 torus / 0 unbound. Programs
+    // that evaluate the local sun per vertex use this to map a signed point
+    // to its local daylight.
+    sphereSun.setVec4({topology.tilesX() > 0 ? float(topology.tilesX()) : 0.f,
+                       sphere ? 1.f : (torus ? 2.f : 0.f), 0.f, 0.f});
     visible = visibleFarLights(sources, {eye.x, eye.y, eye.z},
                                camera.viewDistance, topology);
     shadowMaps->assign(visible);

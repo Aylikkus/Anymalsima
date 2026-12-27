@@ -5,9 +5,11 @@ $output v_position, v_normal, v_layer, v_color0, v_cover, v_patch, v_surface_sun
 #include "../river_wave.sh"
 #include "../sky_colors.sh"
 #include "../sphere_sun.sh"
+#include "../torus_sun.sh"
 
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
-// xy = canonical patch origin, z = atlas tiles per side, w = spherical world.
+// xy = canonical patch origin, z = world width in tiles,
+// w = 0 legacy global / 1 sphere / 2 torus.
 uniform vec4 u_lod_sun_frame;
 
 void main()
@@ -32,12 +34,19 @@ void main()
     // y: ordinary face (0), smooth skirt (1), stepped boundary wall (2).
     // Flowing water uses these two components for its horizontal direction.
     v_cover = a_texcoord0;
-    // Spherical daylight is local to the atlas point: a root LOD patch spans
-    // up to 2048 tiles, so one direction sampled at its centre would split
-    // neighbours into day and night along a seam. Evaluate it per vertex.
-    v_surface_sun = u_lod_sun_frame.w > 0.5
-        ? sphereSunInAtlasFrame(skyGlobalSunDirection(),
-                                u_lod_sun_frame.xy + a_position.xz,
-                                u_lod_sun_frame.z)
-        : skyGlobalSunDirection();
+    // Position-dependent daylight: a root LOD patch spans up to 2048 tiles,
+    // so one direction sampled at its centre would split neighbours into day
+    // and night. Evaluate it per vertex for both shapes.
+    vec3 globalSun = skyGlobalSunDirection();
+    if (u_lod_sun_frame.w > 1.5) {
+        v_surface_sun = torusSunLocal(globalSun,
+                                      u_lod_sun_frame.x + a_position.x,
+                                      u_lod_sun_frame.z);
+    } else if (u_lod_sun_frame.w > 0.5) {
+        v_surface_sun = sphereSunInAtlasFrame(
+            globalSun, u_lod_sun_frame.xy + a_position.xz,
+            u_lod_sun_frame.z);
+    } else {
+        v_surface_sun = globalSun;
+    }
 }

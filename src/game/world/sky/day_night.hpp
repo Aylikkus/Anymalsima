@@ -12,8 +12,8 @@
 //
 // A sphere uses the shared spin-axis path: day 0 is northern midwinter and the
 // seasonal declination produces local time zones and polar day/night. A torus
-// keeps the original tilted global great-circle path; its own time-zone model
-// (major angle from the 3D preview) is future work.
+// uses its tilted reference path at X = 0; callers sample its local sky at the
+// position's local days (major-angle time zones, independent of Z).
 inline SkyState skyAtTime(double worldDays, uint64_t worldSeed = 0,
                           WorldShape shape = WorldShape::Torus) {
     SkyState sky;
@@ -28,18 +28,12 @@ inline SkyState skyAtTime(double worldDays, uint64_t worldSeed = 0,
         sky.sun = {float(direction.x), float(direction.y), float(direction.z),
                    std::lerp(0.16f, 1.f, daylight)};
     } else {
-        // Torus keeps one global elevation; position does not create a time
-        // zone yet.
-        const double timeOfDay = worldDays - std::floor(worldDays);
-        const double angle = (timeOfDay - 0.25) * world_solar::Tau;
-        const double height = std::sin(angle);
-        const double tilt = world_solar::AxialTiltRadians;
-        const auto elevation = float(height * std::cos(tilt));
+        const auto direction = world_solar::torusDirection(worldDays);
+        const auto elevation = float(direction.y);
         const float t = std::clamp((elevation + 0.18f) / 0.40f, 0.f, 1.f);
         const float daylight = t * t * (3.f - 2.f * t);
-        sky.sun = {float(std::cos(angle)), elevation,
-                   float(height * std::sin(tilt)),
-                   std::lerp(0.16f, 1.f, daylight)};
+        sky.sun = {float(direction.x), elevation, float(direction.z),
+                   std::lerp(.16f, 1.f, daylight)};
     }
     // SplitMix64 samples preserve variation from every bit of the world seed.
     for (float& value : sky.seed) {

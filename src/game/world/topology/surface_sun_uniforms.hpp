@@ -8,17 +8,19 @@
 #include <unordered_map>
 
 #include "render/renderer_api.hpp"
+#include "world/climate/solar.hpp"
 #include "world/topology/surface_topology.hpp"
 
-// Per-draw `u_surface_sun` uniforms for spherical worlds (step 6).
+// Per-draw `u_surface_sun` uniforms for position-dependent sun paths.
 //
-// The atlas is a flat chart of a sphere: the sun direction used by
-// normal-map shading must be the spherical sun expressed in the local atlas
-// tangent frame, not one global chart direction. The caller passes the
-// canonical position of the draw; this helper computes the frame through
-// `SurfaceTopology::sunInAtlasFrame` and caches a stable ShaderProperty per
-// quantized direction. Quantizing to 1/31 keeps the handle count bounded while
-// the direction varies invisibly.
+// The sphere atlas is a flat chart: the sun direction used by normal-map
+// shading must be the spherical sun expressed in the local atlas tangent
+// frame, not one global chart direction. The caller passes the canonical
+// position of the draw; this helper computes the frame through
+// `SurfaceTopology::sunInAtlasFrame`. A torus uses the major-angle time zone:
+// its local direction is the tilted reference sun shifted by canonical X/W.
+// Both cache a stable ShaderProperty per quantized direction. Quantizing to
+// 1/31 keeps the handle count bounded while the direction varies invisibly.
 //
 // The direction is canonical-frame: block and terrain shaders keep the
 // geometric normal in canonical coordinates (the model turn is not applied to
@@ -26,8 +28,8 @@
 // `surfaceTurnNormal`. A Rotate180 image must therefore not rotate the sun a
 // second time.
 //
-// A torus, an unbound sky, or a zero-strength sky returns null: the shaders
-// then fall back to `u_sky_sun`.
+// An unbound/disabled topology, an unbound sky, or a zero-strength sky returns
+// null: the shaders then fall back to `u_sky_sun`.
 class SurfaceSunUniforms {
    public:
     // Queued draw commands keep pointers; reset once per pass.
@@ -39,11 +41,16 @@ class SurfaceSunUniforms {
     ShaderProperty* get(const SurfaceTopology& topology,
                         const std::array<float, 4>& skySun, double canonicalX,
                         double canonicalZ) {
-        if (!topology.isSphere() || topology.tilesX() <= 0 ||
-            !(skySun[3] > 0.f))
+        if ((!topology.isSphere() && !topology.isTorus()) ||
+            topology.tilesX() <= 0 || !(skySun[3] > 0.f))
             return nullptr;
-        const auto direction = topology.sunInAtlasFrame(
-            {skySun[0], skySun[1], skySun[2]}, canonicalX, canonicalZ);
+        const auto direction =
+            topology.isSphere()
+                ? topology.sunInAtlasFrame({skySun[0], skySun[1], skySun[2]},
+                                           canonicalX, canonicalZ)
+                : world_solar::torusLocalDirection(
+                      {skySun[0], skySun[1], skySun[2]}, canonicalX,
+                      topology.tilesX());
         const double x = direction.x;
         const double y = direction.y;
         const double z = direction.z;

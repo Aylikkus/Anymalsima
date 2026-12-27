@@ -641,9 +641,9 @@ TEST(flora_world_clock) {
     CHECK(!loaded.extra.contains("worldDays"));
 }
 
-TEST(flora_world_clock_torus_keeps_global_elevation) {
-    // The torus still uses one global sun elevation until its preview-derived
-    // time zones are implemented.
+TEST(flora_world_clock_torus_reference_sky) {
+    // skyAtTime's torus value is the reference meridian (X = 0); local torus
+    // sky is sampled at the position's local days by world_time.
     CHECK(skyAtTime(0.0).sun[1] < -0.9f);
     CHECK(skyAtTime(0.5).sun[1] > 0.9f);
 }

@@ -4,12 +4,13 @@ $output v_uv, v_position, v_normal, v_tangent, v_probe, v_item_info, v_surface_s
 #include <bgfx_shader.sh>
 #include "../sky_colors.sh"
 #include "../sphere_sun.sh"
+#include "../torus_sun.sh"
 
 uniform vec4 u_item_probes[20];
 // Signed eye position: XZ reconstructs the item's signed world point for the
 // local sun (not reduced to the block-material repeat phase).
 uniform vec4 u_world_eye;
-// x = atlas tiles per side, y = 1 on a sphere (LightRenderer).
+// x = world width in tiles, y = 1 sphere / 2 torus (LightRenderer).
 uniform vec4 u_sphere_sun;
 
 float probeDiffuse(int index)
@@ -35,11 +36,13 @@ void main()
                sz * (a_normal.z / max(dot(sz, sz), 0.000001));
     v_tangent = mul(u_model[0], vec4(a_tangent, 0.0)).xyz;
     v_uv = a_texcoord0;
-    // Local sphere sunlight at the item, in the drawn image frame. The model
-    // rotation turns the geometry and normals with the image, so the sun is
-    // turned by the same amount instead of using the camera-centred value.
+    // Local sunlight at the item. A sphere turns the sun with the drawn
+    // image; a torus shifts the reference sun by the item's major angle.
     vec3 sun = skyGlobalSunDirection();
-    if (u_sphere_sun.y > 0.5)
+    if (u_sphere_sun.y > 1.5)
+        sun = torusSunLocal(sun, (v_position + u_world_eye.xyz).x,
+                            u_sphere_sun.x);
+    else if (u_sphere_sun.y > 0.5)
         sun = sphereSunForSignedPoint(sun, (v_position + u_world_eye.xyz).xz,
                                       u_sphere_sun.x);
     v_surface_sun = sun;

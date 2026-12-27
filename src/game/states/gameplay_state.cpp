@@ -2884,7 +2884,7 @@ bool GameplayState::rebaseCameraToCanonical() {
 }
 
 void GameplayState::updateSkySun(float dt) {
-    if (!world || !world->isSphere()) {
+    if (!world || (world->shape != WorldShape::Torus && !world->isSphere())) {
         skySun.clear();
         return;
     }
@@ -2895,10 +2895,17 @@ void GameplayState::updateSkySun(float dt) {
     }
     const SkyState sky =
         skyAtTime(clock.days(), world->genSettings.seed, world->shape);
-    const auto point =
-        topology.canonicalPoint(camera.position.x, camera.position.z);
-    const auto target = topology.sunInAtlasFrame(
-        {sky.sun[0], sky.sun[1], sky.sun[2]}, point.x, point.z);
+    sphere_octahedral::SphereDirection target;
+    if (world->isSphere()) {
+        const auto point =
+            topology.canonicalPoint(camera.position.x, camera.position.z);
+        target = topology.sunInAtlasFrame({sky.sun[0], sky.sun[1], sky.sun[2]},
+                                          point.x, point.z);
+    } else {
+        target = world_solar::torusLocalDirection(
+            {sky.sun[0], sky.sun[1], sky.sun[2]}, camera.position.x,
+            topology.tilesX());
+    }
     skySun.update(target, dt);
 }
 
@@ -3836,9 +3843,9 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         ANYM_PROFILE_ZONE_NAMED("Gameplay/Render lighting setup");
         camera.sky =
             skyAtTime(clock.days(), world->genSettings.seed, world->shape);
-        // Seed the local sun if this is the first rendered frame of a sphere
-        // world, so it never shows the global direction for one frame.
-        if (world->isSphere() && !skySun.valid()) updateSkySun(0.f);
+        // Seed the local sun if this is the first rendered frame of a
+        // time-zone world, so it never shows the reference direction.
+        if (!skySun.valid()) updateSkySun(0.f);
         camera.sky.localSun = skySun.value();
         camera.sky.weather = {
             weather.cloudCover, weather.visualDensity, weather.snowFraction,

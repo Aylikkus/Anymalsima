@@ -189,10 +189,11 @@ vec3 moltenLight(vec3 molten, vec3 lit)
 
 #include "sky_colors.sh"
 
-// Spherical per-draw sun in the atlas tangent frame (SurfaceSunUniforms).
-// xyz = direction, w = 1 when bound. Unbound (torus, sky, item programs)
-// falls back to the single global u_sky_sun direction. Programs that evaluate
-// the direction per vertex (terrain_lod) pass it to surfaceLight explicitly.
+// Per-draw local sun (SurfaceSunUniforms): spherical tangent frame or torus
+// major-angle shifted direction. xyz = direction, w = 1 when bound. Unbound
+// sky programs fall back to the camera-centred local/global sun direction.
+// Programs that evaluate the direction per vertex (terrain_lod) pass it to
+// surfaceLight explicitly.
 uniform vec4 u_surface_sun;
 vec3 surfaceSunDirection()
 {

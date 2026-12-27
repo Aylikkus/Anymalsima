@@ -167,7 +167,7 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                  bool applyIceGrave = true) {
     Sample sample;
     // The daily curve peaks at local afternoon, not at one global meridian.
-    // The torus stub returns the global days unchanged.
+    // The torus shifts by major angle (X only), matching its local solar time.
     const double localDays =
         world_time::localDays(world.topology(), worldDays, x, z);
     if (world.regions.empty() || world.width <= 0 || world.height <= 0) {

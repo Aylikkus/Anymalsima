@@ -900,7 +900,7 @@ endforeach()
 foreach(case flora_growth_stages flora_generation_borders
              flora_generation_wraps_seam flora_edits flora_shaped_support
              flora_meshes
-             flora_world_clock flora_world_clock_torus_keeps_global_elevation
+             flora_world_clock flora_world_clock_torus_reference_sky
              flora_life_cycle
              flora_catchup_uses_direct_sky flora_simulation_spread_harvest_regrow
              flora_rare_species
@@ -1232,7 +1232,10 @@ foreach(case sphere_projection_cardinal_points
              sphere_timezone_offset_is_continuous_across_seam
              sphere_polar_day_and_night_follow_declination
              sphere_local_climate_afternoon_uses_timezone
-             torus_timezone_offset_is_zero_stub
+             torus_timezone_offsets_follow_major_angle
+             torus_timezone_offset_is_continuous_across_seam
+             torus_local_sun_matches_local_time
+             torus_local_climate_and_weather_use_timezone
              torus_baseline_region_and_chunk_hashes)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES

@@ -1,7 +1,7 @@
 // xyz is the global sun direction, w is the strength of sky light on surfaces.
 uniform vec4 u_sky_sun;
-// xyz is the local sun direction at the camera; w = 1 when bound. A sphere
-// binds it so time zones and polar day/night follow the local surface.
+// xyz is the local sun direction at the camera; w = 1 when bound. Time-zone
+// worlds bind it so sky and fog follow the local surface.
 uniform vec4 u_sky_local_sun;
 
 vec3 skyGlobalSunDirection()

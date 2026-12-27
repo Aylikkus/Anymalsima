@@ -2022,10 +2022,14 @@ drawn keeps its Near/Far detail while its wood chunk remeshes; a cut or a
 seam-driven stream-in no longer swaps it to the distant whole-tree crown for
 a few frames.
 
-The torus stub returns a 0-hour offset. Future torus work should follow the
-3D preview's major orbit phase: the whole tube (inner rim, outer rim and
-everything between) shares one time zone, so the offset is independent of the
-tube angle/Z.
+The torus now uses the same model's major-angle component: X runs once around
+the major circle with X=0/W as the reference meridian, the whole tube (inner
+rim, outer rim and everything between) shares one time zone, and the offset is
+independent of the tube angle/Z. Its local sun is the tilted reference path
+shifted by `-X/W` turns, wired through `world_solar::torusLocalDirection`,
+`world_time::offsetHours`, climate, weather daylight, the camera sky and the
+per-draw/per-vertex shader suns. `skyAtTime` torus values remain the X=0
+reference sky; local callers sample the position's local days.
 
 Tests in `tests/unit/game/world/sphere_scope_tests.cpp` cover longitude
 offsets, seam continuity, calendar declination with polar day/night, local

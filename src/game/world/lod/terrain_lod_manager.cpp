@@ -821,11 +821,11 @@ bool TerrainLodManager::createGpu(Entry& entry, const TerrainLod::Patch& p,
     entry.patchUniform.initVec4(
         "u_lod_patch",
         {float(p.size()), float(p.zExtent()), 0, float(p.spacing)});
-    entry.sunFrame.initVec4(
-        "u_lod_sun_frame",
-        {float(p.x), float(p.z),
-         world.isSphere() ? float(world.topology().tilesX()) : 0.f,
-         world.isSphere() ? 1.f : 0.f});
+    const bool sphere = world.isSphere();
+    const int sunTiles = world.topology().tilesX();
+    entry.sunFrame.initVec4("u_lod_sun_frame",
+                            {float(p.x), float(p.z), float(sunTiles),
+                             sphere ? 1.f : (sunTiles > 0 ? 2.f : 0.f)});
     return true;
 }
 
@@ -1818,8 +1818,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
         // to a fraction of a chunk, far finer than a 2048-tile LOD patch.
         const auto joinCentre = topology.canonicalPoint(
             eye.x + x + extent * 0.5, eye.z + z + extent * 0.5);
-        if (auto* sun = surfaceSuns.get(topology, camera.sky.sun, joinCentre.x,
-                                        joinCentre.z))
+        if (auto* sun = surfaceSuns.get(world.topology(), camera.sky.sun,
+                                        joinCentre.x, joinCentre.z))
             uniforms.push_back(sun);
         uniforms.insert(uniforms.end(), extraBlockUniforms.begin(),
                         extraBlockUniforms.end());

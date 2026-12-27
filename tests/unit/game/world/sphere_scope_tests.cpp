@@ -50,6 +50,27 @@ bool near(double a, double b, double tolerance) {
     return std::abs(a - b) <= tolerance;
 }
 
+World torusWorld(uint64_t seed = 20241210) {
+    World world;
+    world.width = Regions;
+    world.height = Regions;
+    world.generatorVersion = 64;
+    world.setShape(WorldShape::Torus);
+    world.genSettings.seed = seed;
+    world.genSettings.fromSeed(seed);
+    world.min_temp_c = -40.f;
+    world.max_temp_c = 45.f;
+    world.regions.resize(size_t(Regions) * Regions);
+    for (int z = 0; z < Regions; ++z)
+        for (int x = 0; x < Regions; ++x) {
+            auto& region = world.regions[size_t(z) * Regions + x];
+            region.coord = {unsigned(x), unsigned(z)};
+            region.temperature_c = 10.f;
+            region.land_height_m = 64.f;
+        }
+    return world;
+}
+
 // A flat, fully open local water world. The floor at y = 64 is solid while
 // every cell above it is open.
 struct FlatTerrain {
@@ -286,13 +307,92 @@ TEST(sphere_local_climate_afternoon_uses_timezone) {
     CHECK(near(reference.dailyC, west.dailyC, 1e-4));
 }
 
-TEST(torus_timezone_offset_is_zero_stub) {
+TEST(torus_timezone_offsets_follow_major_angle) {
     const SurfaceTopology topology =
         SurfaceTopology::forTorus(WorldWrap::fromRegions(4, 4));
-    CHECK(world_time::offsetHours(topology, 123, 456) == 0);
-    const auto local = world_time::at(topology, 12.25, 123, 456);
-    CHECK(near(local.days, 12.25, 1e-12));
-    CHECK(near(local.timeOfDay, .25, 1e-12));
+    const double W = double(4 * WorldWrap::RegionSize);
+    // X = 0 is the reference meridian. +X is east (-6 h per quarter turn)
+    // and -X is west (+6 h). The whole tube at one X shares the same zone.
+    const auto reference = world_time::at(topology, .5, 0, 456);
+    CHECK(near(reference.offsetHours, 0, 1e-6));
+    CHECK(near(reference.timeOfDay, .5, 1e-6));
+    const auto east = world_time::at(topology, .5, W * .25, 123);
+    CHECK(near(east.offsetHours, -6, 1e-6));
+    CHECK(near(east.timeOfDay, .25, 1e-6));
+    const auto west = world_time::at(topology, .5, W * .75, 789);
+    CHECK(near(west.offsetHours, 6, 1e-6));
+    CHECK(near(west.timeOfDay, .75, 1e-6));
+    const auto opposite = world_time::at(topology, .5, W * .5, 0);
+    CHECK(near(std::abs(opposite.offsetHours), 12, 1e-6));
+    CHECK(std::min(opposite.timeOfDay, 1 - opposite.timeOfDay) < 1e-6);
+    // Z / tube angle never changes the zone.
+    const auto otherZ = world_time::at(topology, .5, W * .25, 999);
+    CHECK(near(otherZ.offsetHours, east.offsetHours, 1e-12));
+    CHECK(near(otherZ.days, east.days, 1e-12));
+}
+
+TEST(torus_timezone_offset_is_continuous_across_seam) {
+    const SurfaceTopology topology =
+        SurfaceTopology::forTorus(WorldWrap::fromRegions(4, 4));
+    const double W = double(4 * WorldWrap::RegionSize);
+    const double before = world_time::offsetHours(topology, -1e-3, 200);
+    const double after = world_time::offsetHours(topology, W - 1e-3, 200);
+    CHECK(near(before, after, 1e-3));
+    CHECK(near(before, 0, 1e-3));
+    // The antimeridian is the only jump, and local clock time still agrees.
+    const auto west = world_time::at(topology, .25, W * .5 - 1e-3, 0);
+    const auto east = world_time::at(topology, .25, W * .5 + 1e-3, 0);
+    CHECK(near(std::remainder(west.offsetHours - east.offsetHours, 24.0), 0,
+               1e-2));
+    CHECK(near(west.timeOfDay, east.timeOfDay, 1e-5));
+}
+
+TEST(torus_local_sun_matches_local_time) {
+    const SurfaceTopology topology =
+        SurfaceTopology::forTorus(WorldWrap::fromRegions(4, 4));
+    const double W = double(4 * WorldWrap::RegionSize);
+    for (const double fraction : {0.0, .17, .25, .5, .75, .93}) {
+        const double x = W * fraction;
+        const double worldDays = 12.5;
+        const auto local = world_time::at(topology, worldDays, x, 321);
+        const auto localSky = skyAtTime(local.days, 9, WorldShape::Torus).sun;
+        const auto referenceSky =
+            skyAtTime(worldDays, 9, WorldShape::Torus).sun;
+        const auto shifted = world_solar::torusLocalDirection(
+            {referenceSky[0], referenceSky[1], referenceSky[2]}, x, W);
+        CHECK(near(shifted.x, localSky[0], 1e-5));
+        CHECK(near(shifted.y, localSky[1], 1e-5));
+        CHECK(near(shifted.z, localSky[2], 1e-5));
+    }
+    // At global noon the reference meridian is lit and the opposite one is
+    // at local midnight.
+    const auto noon = skyAtTime(.5, 0, WorldShape::Torus);
+    CHECK(daylightFactor(noon, 0, 1, 0) > .9f);
+    const auto localDark = world_time::at(topology, .5, W * .5, 0);
+    const auto darkSky = skyAtTime(localDark.days, 0, WorldShape::Torus);
+    CHECK(daylightFactor(darkSky, 0, 1, 0) < .1f);
+}
+
+TEST(torus_local_climate_and_weather_use_timezone) {
+    const World world = torusWorld();
+    const double W = double(Regions * WorldWrap::RegionSize);
+    const auto noonClimate = world_climate::at(world, 0, 200, .5);
+    const auto dawnClimate = world_climate::at(world, W * .25, 200, .5);
+    const auto nightClimate = world_climate::at(world, W * .5, 200, .5);
+    CHECK(noonClimate.dailyC > dawnClimate.dailyC);
+    CHECK(noonClimate.dailyC > nightClimate.dailyC);
+    CHECK(near(noonClimate.dailyC, -nightClimate.dailyC, 1e-4));
+
+    const auto noon = world_weather::at(world, 0, 200, .5, 70.0);
+    const auto night = world_weather::at(world, W * .5, 200, .5, 70.0);
+    CHECK(noon.daylight > .9f);
+    CHECK(night.daylight < .1f);
+    const auto localDays =
+        world_time::localDays(world.topology(), .5, W * .25, 200);
+    const auto expected = daylightFactor(
+        skyAtTime(localDays, world.genSettings.seed, world.shape), 0, 1, 0);
+    const auto dawn = world_weather::at(world, W * .25, 200, .5, 70.0);
+    CHECK(near(dawn.daylight, expected, 1e-6));
 }
 
 TEST(sphere_snow_deposition_uses_joint_canonical_columns) {

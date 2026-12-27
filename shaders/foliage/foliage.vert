@@ -4,6 +4,7 @@ $output v_position, v_normal, v_uv, v_params, v_color0, v_color1, v_light, v_gro
 #include <bgfx_shader.sh>
 #include "../sky_colors.sh"
 #include "../sphere_sun.sh"
+#include "../torus_sun.sh"
 
 // Instanced plants (FloraRenderer, FloraMeshBuilder; FoliageVertex in
 // engine/render/vertex.hpp). The world view is camera-relative, so each
@@ -27,7 +28,7 @@ uniform vec4 u_world_eye;
 // a_texcoord0.w is then the wind weight (0 trunk .. 1 outer crown) and
 // positions span the whole tree, so sway does not grow with height.
 uniform vec4 u_foliage;
-// x = atlas tiles per side, y = 1 on a sphere (LightRenderer).
+// x = world width in tiles, y = 1 sphere / 2 torus (LightRenderer).
 uniform vec4 u_sphere_sun;
 
 vec3 yawRotate(vec3 v, float c, float s)
@@ -49,7 +50,7 @@ void main()
     // lattice repeats every 128 tiles, so reduce to that period to keep the
     // phase precise at large world coordinates.
     vec2 windPosition = world.xz;
-    if (u_sphere_sun.y > 0.5)
+    if (u_sphere_sun.y > 0.5 && u_sphere_sun.y < 1.5)
         windPosition = sphereCanonicalAtlas(world.xz, u_sphere_sun.x).xy;
     windPosition = mod(windPosition, vec2_splat(128.0));
     const float cycle = 6.2831853 / 128.0;
@@ -71,12 +72,13 @@ void main()
     v_position = rel;
     v_normal = yawRotate(a_normal / max(i_data1.xyz, vec3_splat(0.01)), c, s);
     if (falling) v_normal = mul(u_model[0], vec4(a_normal, 0.0)).xyz;
-    // Local sphere sunlight at the instance, in the drawn image frame. The
-    // camera-centred local sun lags a seam rebase and made crowns shade
-    // differently after crossing; every instance uses its own canonical
-    // atlas point instead, like the chunk it stands on.
+    // Local sunlight at the instance. A sphere uses its canonical atlas
+    // point; a torus shifts the reference sun by the instance's major angle.
+    // The camera-centred value would lag or disagree with the ground.
     vec3 sun = skyGlobalSunDirection();
-    if (u_sphere_sun.y > 0.5)
+    if (u_sphere_sun.y > 1.5)
+        sun = torusSunLocal(sun, (rel + u_world_eye.xyz).x, u_sphere_sun.x);
+    else if (u_sphere_sun.y > 0.5)
         sun = sphereSunForSignedPoint(sun, (rel + u_world_eye.xyz).xz,
                                       u_sphere_sun.x);
     v_uv = a_texcoord0;
