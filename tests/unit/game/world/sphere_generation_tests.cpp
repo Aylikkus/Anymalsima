@@ -1030,17 +1030,43 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
     const uint32_t seed = 20261212;
     const World world = generateSphere(seed, 64);
     const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
+    // Compare with all relief owners independently of the generator's
+    // local search window.
+    std::vector<landforms::LandmarkFootprint> relief;
+    for (const auto& r : world.regions) {
+        if (!r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) continue;
+        const auto kind = r.hasFeature(FeatureMask::CRATER)
+                              ? landforms::LandmarkKind::Crater
+                              : landforms::LandmarkKind::Plateau;
+        relief.push_back(landforms::landmarkFootprint(
+            kind, r.coord.x, r.coord.y, featureSeed, world.generatorVersion));
+    }
+    const auto topology = world.topology();
     int selected = 0;
     for (int z = 0; z < world.height; ++z)
         for (int x = 0; x < world.width; ++x) {
             const Region& region =
                 world.regions[size_t(z) * world.width + size_t(x)];
-            const bool expected =
+            const bool candidate =
                 landforms::siteEligible(region) &&
                 landforms::volcanoSiteSelected(x, z, featureSeed);
-            EQUAL(region.hasFeature(FeatureMask::VOLCANO), expected,
+            if (!candidate) {
+                CHECK(!region.hasFeature(FeatureMask::VOLCANO));
+                continue;
+            }
+            landforms::VolcanoOwner owner;
+            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
+                                                 featureSeed, owner));
+            const bool overlaps = std::any_of(
+                relief.begin(), relief.end(), [&](const auto& site) {
+                    const double gap = landforms::seam::ownerDistance(
+                        topology, site.centerX, site.centerZ, owner.centerX,
+                        owner.centerZ);
+                    return gap < owner.outerRadius + site.radius;
+                });
+            EQUAL(region.hasFeature(FeatureMask::VOLCANO), !overlaps,
                   "sphere volcano selection");
-            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            if (overlaps) continue;
             ++selected;
             CHECK(region.river.flow == RiverFlowDirection::NO);
             CHECK(region.land != LandType::DEEP_WATER);
@@ -1051,9 +1077,6 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
                 FeatureMask::DESERT_DUNES | FeatureMask::SALT_FLATS |
                 FeatureMask::BADLANDS | FeatureMask::RAVINE |
                 FeatureMask::CLIFF));
-            landforms::VolcanoOwner owner;
-            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
-                                                 featureSeed, owner));
             EQUAL(int(owner.region.x), x, "canonical volcano owner X");
             EQUAL(int(owner.region.y), z, "canonical volcano owner Z");
         }
@@ -2006,6 +2029,32 @@ TEST(sphere_daylight_helper_matches_sun_dot) {
     low.sun = {1.f, 0.f, 0.f, 1.f};
     const float lowSun = daylightFactor(low, 0, 1, 0);
     CHECK(lowSun > 0.f && lowSun < 1.f);
+}
+
+TEST(sphere_river_rechecks_stay_local_on_large_atlas) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto settings = WorldGenSettings::fromSeed(5565953055363094502ULL);
+    settings.width = settings.height = 512;
+    settings.setShape(WorldShape::SphereOctahedral);
+    const auto world =
+        WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    CHECK(world.hydrology);
+    const auto& hydro = *world.hydrology;
+    const auto& reaches = hydro.riverReaches();
+    CHECK(!reaches.empty());
+    CHECK(!hydro.deltaFans().empty());
+    // This seed rejects several channels and adds distant delta fans.
+    // At least one full pass worth of work should be avoided overall.
+    const auto stats = hydro.footprintStats();
+    CHECK(stats.riverChecks > reaches.size());
+    CHECK(stats.reusedRiverChecks >= reaches.size());
+    for (const auto& fan : hydro.deltaFans()) {
+        CHECK(std::any_of(reaches.begin(), reaches.end(), [&](const auto& r) {
+            return r.id == fan.reach &&
+                   r.end == GeneratedHydrology::RiverEnd::Sea;
+        }));
+    }
 }
 
 TEST(sphere_parallel_river_grades_match_serial_generation) {

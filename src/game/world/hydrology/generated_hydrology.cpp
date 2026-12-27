@@ -220,6 +220,9 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->reachLakeMaskBytes = 0;
     if (anym::measure::enabled()) {
         const auto stats = result->footprintStats();
+        anym::measure::count("hydrology river checks", stats.riverChecks);
+        anym::measure::count("hydrology reused river checks",
+                             stats.reusedRiverChecks);
         anym::measure::count("hydrology footprint hits", stats.hits);
         anym::measure::count("hydrology footprint shared", stats.shared);
         anym::measure::count("hydrology footprint produced", stats.produced);
@@ -1570,6 +1573,8 @@ void GeneratedHydrology::retainOutletLake(uint32_t body) {
 
 GeneratedHydrology::FootprintStats GeneratedHydrology::footprintStats() const {
     FootprintStats stats;
+    stats.riverChecks = riverChecks;
+    stats.reusedRiverChecks = reusedRiverChecks;
     stats.hits = statHits.load(std::memory_order_relaxed);
     stats.shared = statShared.load(std::memory_order_relaxed);
     stats.produced = statProduced.load(std::memory_order_relaxed);

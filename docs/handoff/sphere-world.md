@@ -2160,6 +2160,12 @@ samples at most nine columns per output pixel for worlds up to 512 regions
 wide. River certification depends on channel lengths, widths and how many
 times rejected routes force a new pass. It fits independent reaches together,
 publishes grades between groups and accepts tributaries in receiver order.
+After rejecting a channel or replacing a mouth with a delta, it rechecks
+the changed regions and every reach linked through overlapping bank and
+terrain samples. These regions follow the sphere seams. Distant reaches keep
+their grades and connectivity, but every tributary still needs an accepted
+receiver. With `ANYM_MEASURE=1`, compare `hydrology river checks` with
+`hydrology reused river checks` to see how much work a seed avoids.
 
 Seed 90 on a Ryzen 7 3700X, Release, one run per size, with up to 12
 generation workers and six shoreline workers. All times are seconds.

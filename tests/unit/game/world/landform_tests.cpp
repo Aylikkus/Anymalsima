@@ -251,6 +251,35 @@ double coreStep(const TerrainSampler& sampler,
 }
 }  // namespace
 
+TEST(volcano_avoids_wide_relief) {
+    // Seed 2682589187560919013 had a crater immediately west of a vent.
+    // Its rim lowered the bed by 116 tiles while lava stayed at summit level.
+    constexpr int side = 12;
+    for (const bool sphere : {false, true}) {
+        auto world = volcanoWorld(false, side, side, uint32_t(-587773772));
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        auto at = [&](int x, int z) -> Region& {
+            return world.regions[z * side + x];
+        };
+        at(4, 5).addFeature(FeatureMask::CRATER);
+        at(5, 5).addFeature(FeatureMask::VOLCANO);
+        at(8, 5).addFeature(FeatureMask::VOLCANO);
+
+        // The west edge wraps on a torus and reflects on a sphere.
+        at(0, 1).addFeature(FeatureMask::VOLCANO);
+        const auto across = world.topology().canonicalRegion(-1, 1);
+        auto& bench = at(across.canonicalX, across.canonicalZ);
+        bench.addFeature(FeatureMask::PLATEAU);
+
+        landforms::excludeVolcanoesOnRelief(world);
+        CHECK(at(4, 5).hasFeature(FeatureMask::CRATER));
+        CHECK(!at(5, 5).hasFeature(FeatureMask::VOLCANO));
+        CHECK(at(8, 5).hasFeature(FeatureMask::VOLCANO));
+        CHECK(bench.hasFeature(FeatureMask::PLATEAU));
+        CHECK(!at(0, 1).hasFeature(FeatureMask::VOLCANO));
+    }
+}
+
 TEST(volcano_shape_and_control) {
     test::Assets assets;
     const auto flagged = volcanoWorld(true, 5, 5, 5681);

@@ -302,8 +302,11 @@ both exist.
    footprint crossing a seam shapes both sides continuously.
 3. Preserve the summit form: crater floor, rim, dry summit, basalt substrate,
    one vent block, lava pool and thermal vent source.
-4. Keep the volcano conflict removal of crater, dunes, salt, badlands,
-   plateau, ravine and cliff.
+4. Reject a volcano if its cone overlaps a crater or plateau, including
+   across seams and after the small-world crater fallback. Otherwise the
+   later relief pass can lower the vent floor while lava stays at summit
+   height. Accepted volcanoes displace dunes, salt flats, badlands,
+   ravines and cliffs in their own region.
 5. Verify that hydrology refuses water in the summit and that lava is not
    treated as water in the generated reservoir ledger.
 

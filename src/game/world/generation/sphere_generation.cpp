@@ -758,23 +758,14 @@ void WorldGenerator::generateSphereLandmarks(
     parallelRows(0, h, shouldCancel, [&](int z) {
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
-            if (!landforms::siteEligible(region)) continue;
+            if (!landforms::siteEligible(region) ||
+                region.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU))
+                continue;
             if (!landforms::volcanoSiteSelected(x, z, seed)) continue;
             region.addFeature(FeatureMask::VOLCANO);
         }
     });
     if (shouldCancel()) return;
-
-    // A volcano owns its summit and rim: no competing crater, basin, dune or
-    // bench cut may reshape the vent block. Keep the same conflict mask as the
-    // Torus feature pass.
-    for (auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
-        region.removeFeature(FeatureMask::CRATER | FeatureMask::DESERT_DUNES |
-                             FeatureMask::SALT_FLATS | FeatureMask::BADLANDS |
-                             FeatureMask::PLATEAU | FeatureMask::RAVINE |
-                             FeatureMask::CLIFF);
-    }
 
     selectSphereWetlands(settings, assets, shouldCancel);
     if (shouldCancel()) return;
@@ -785,6 +776,7 @@ void WorldGenerator::generateSphereLandmarks(
     // physical crater a Torus with the same rolls would take.
     landforms::selectMissingCrater(world, shouldCancel);
     if (shouldCancel()) return;
+    landforms::excludeVolcanoesOnRelief(world);
 
     // Bounded ravine lines run after every other surface family except cliffs,
     // exactly as on a Torus. Canonical six-region cells are clipped at the

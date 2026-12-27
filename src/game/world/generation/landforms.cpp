@@ -1030,6 +1030,51 @@ bool selectMissingCrater(World& world,
     return true;
 }
 
+void excludeVolcanoesOnRelief(World& world) {
+    // Relief reshapes terrain after the cone, but lava uses the original
+    // vent elevation. Keep the entire cone clear of both wide families.
+    const auto topology = world.topology();
+    const auto seed = uint32_t(world.genSettings.feature_seed);
+    const auto overlaps = [&](const VolcanoOwner& cone) {
+        // Each radius reaches up to 1.5 regions, with jittered centres.
+        for (int dz = -3; dz <= 3; ++dz) {
+            for (int dx = -3; dx <= 3; ++dx) {
+                const auto image = topology.canonicalRegion(
+                    int(cone.region.x) + dx, int(cone.region.y) + dz);
+                const auto& other =
+                    world.regions[size_t(image.canonicalZ) * world.width +
+                                  image.canonicalX];
+                if (!other.hasFeature(FeatureMask::CRATER |
+                                      FeatureMask::PLATEAU))
+                    continue;
+                const auto kind = other.hasFeature(FeatureMask::CRATER)
+                                      ? LandmarkKind::Crater
+                                      : LandmarkKind::Plateau;
+                const auto relief =
+                    landmarkFootprint(kind, image.canonicalX, image.canonicalZ,
+                                      seed, world.generatorVersion);
+                if (seam::ownerDistance(
+                        topology, relief.centerX, relief.centerZ, cone.centerX,
+                        cone.centerZ) < cone.outerRadius + relief.radius)
+                    return true;
+            }
+        }
+        return false;
+    };
+    for (auto& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+        VolcanoOwner cone;
+        if (!ownerAt(region, seed, cone) || overlaps(cone)) {
+            region.removeFeature(FeatureMask::VOLCANO);
+            continue;
+        }
+        // Only a surviving cone displaces other features at its summit.
+        region.removeFeature(FeatureMask::DESERT_DUNES |
+                             FeatureMask::SALT_FLATS | FeatureMask::BADLANDS |
+                             FeatureMask::RAVINE | FeatureMask::CLIFF);
+    }
+}
+
 void VolcanoField::build(const TerrainNeighborhood& data) {
     fillBowl = data.generatorVersion >= WorldMeta::CraterPoolVersion;
     count_ = 0;

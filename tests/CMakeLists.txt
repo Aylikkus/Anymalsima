@@ -359,6 +359,7 @@ set(world_cases
     layers_cover_depth
     layers_depth_limit
     layers_missing_rock
+    volcano_avoids_wide_relief
     volcano_shape_and_control
     volcano_natural_seed_sites
     volcano_wrapped_columns_match
@@ -1176,6 +1177,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_terrain_sampling_is_seam_consistent
              sphere_surface_field_delegates_and_is_continuous
              sphere_daylight_helper_matches_sun_dot
+             sphere_river_rechecks_stay_local_on_large_atlas
              sphere_parallel_river_grades_match_serial_generation
              sphere_hydrology_carves_reaches_and_publishes_preview_paths
              sphere_chunk_terrain_carves_generated_rivers
@@ -1237,6 +1239,8 @@ foreach(case sphere_projection_cardinal_points
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;sphere" TIMEOUT 15)
 endforeach()
+set_tests_properties(game.world.sphere_river_rechecks_stay_local_on_large_atlas
+    PROPERTIES TIMEOUT 180)
 set_tests_properties(
     game.world.torus_baseline_region_and_chunk_hashes
     game.world.sphere_generation_produces_dunes_and_dry_lowlands

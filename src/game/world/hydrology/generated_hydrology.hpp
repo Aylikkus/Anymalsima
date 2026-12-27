@@ -267,6 +267,8 @@ class GeneratedHydrology {
         uint64_t lakeSurveys = 0, lakeNanos = 0;
         uint64_t oceanSurveys = 0, oceanNanos = 0;
         uint64_t connectedSurveys = 0, connectedNanos = 0;
+        // Reach inspections during construction, including repeat passes.
+        uint64_t riverChecks = 0, reusedRiverChecks = 0;
     };
     FootprintStats footprintStats() const;
 
@@ -435,7 +437,8 @@ class GeneratedHydrology {
     static_assert(sizeof(Span) <= 24);
     int bankTop(int x, int z) const;
     void indexSpan(uint32_t index);
-    bool certifyReaches(const std::function<bool()>& cancelled);
+    bool certifyReaches(const std::function<bool()>& cancelled,
+                        std::span<const Span> trunks = {});
     bool buildCertifiedDeltas(const std::function<bool()>& cancelled);
     const std::vector<uint32_t>* spansAt(int x, int z) const;
     void indexDeltas();
@@ -526,6 +529,7 @@ class GeneratedHydrology {
     // here so old worlds keep their previous water and terrain baselines.
     landforms::LandmarkField landmarks;
     unsigned surveyWorkers = 1;
+    uint64_t riverChecks = 0, reusedRiverChecks = 0;
     int generatorVersion = 0;
     int width = 0, height = 0;
     bool wrapX = false, wrapZ = false;

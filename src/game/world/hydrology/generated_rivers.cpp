@@ -2117,7 +2117,8 @@ bool GeneratedHydrology::buildCertifiedDeltas(
         const bool contained =
             generatorVersion >= WorldMeta::ContainedRiverVersion;
         const auto trunks = contained ? reaches : std::vector<Reach>{};
-        if (!certifyReaches(cancelled)) return false;
+        if (contained) riverGrade = trunkGrade;
+        if (!certifyReaches(cancelled, plain)) return false;
         if (contained && trunks.size() != reaches.size()) {
             // A fan can expose a bank of its trunk or a neighboring reach.
             // Restore the previously certified mouths if the combined fan
@@ -2140,8 +2141,8 @@ bool GeneratedHydrology::buildCertifiedDeltas(
     return true;
 }
 
-bool GeneratedHydrology::certifyReaches(
-    const std::function<bool()>& cancelled) {
+bool GeneratedHydrology::certifyReaches(const std::function<bool()>& cancelled,
+                                        std::span<const Span> trunks) {
     anym::measure::ScopedPhase phase("Hydrology/certify reaches",
                                      reaches.size());
     constexpr std::array<Vec2i, 4> sides{{{1, 0}, {0, 1}, {-1, 0}, {0, -1}}};
@@ -2165,11 +2166,40 @@ bool GeneratedHydrology::certifyReaches(
     size_t dryRoutes = 0;
     size_t uncontained = 0;
     size_t missingReceivers = 0;
-    // Removing a competing channel can change which reach owns a column.
-    // Recheck the reduced snapshot until the ownership and graph are stable.
+    // Use the same padded region footprint for parallel fitting and for
+    // invalidation. It covers the banks, shoulders and terrain probes.
+    using Regions = std::unordered_set<int>;
+    const auto include = [&](Regions& touched, const Span& span) {
+        const auto a = span.from(), b = span.to();
+        const int pad =
+            int(std::ceil(std::max(span.radius0(), span.radius1()))) + 16;
+        const auto region = [](int v) {
+            return int(std::floor(double(v) / Side));
+        };
+        for (int z = region(std::min(a.y, b.y) - pad);
+             z <= region(std::max(a.y, b.y) + pad); ++z)
+            for (int x = region(std::min(a.x, b.x) - pad);
+                 x <= region(std::max(a.x, b.x) + pad); ++x) {
+                const auto image = topology.canonicalRegion(x, z);
+                touched.insert(image.canonicalZ * width + image.canonicalX);
+            }
+    };
+    Regions changed;
+    // A fan replaces the mouth. Both the old cut and the new branches
+    // can change ownership of neighbouring columns.
+    if (contained && !trunks.empty()) {
+        std::unordered_set<uint32_t> fans;
+        for (const auto& fan : deltas) fans.insert(fan.reach);
+        for (const auto& span : trunks)
+            if (fans.contains(span.reach)) include(changed, span);
+        for (const auto& span : spans)
+            if (fans.contains(span.reach)) include(changed, span);
+    }
     for (;;) {
-        riverGrade.clear();
-        if (reaches.empty()) break;
+        if (reaches.empty()) {
+            riverGrade.clear();
+            break;
+        }
         std::unordered_map<uint32_t, std::vector<const Span*>> byReach;
         for (const auto& reach : reaches) byReach.try_emplace(reach.id);
         for (const auto& span : spans) byReach[span.reach].push_back(&span);
@@ -2519,40 +2549,52 @@ bool GeneratedHydrology::certifyReaches(
             return true;
         };
 
-        // Grading reads neighbouring banks, including grades fitted earlier
-        // in saved order. Only fit disjoint areas together. Expand each span
-        // beyond the three-tile shoulder and its adjacent terrain probes,
-        // then fold the touched regions across seams before grouping.
-        std::vector<std::vector<size_t>> waves;
-        std::unordered_map<int, size_t> nextWave;
+        // A change can propagate along an entire graded channel and then
+        // into a neighbouring channel. Follow overlaps to closure before
+        // retaining grades or connectivity outside the affected regions.
+        const bool incremental = contained && !changed.empty();
+        std::vector<Regions> touched(reaches.size());
+        std::unordered_map<int, std::vector<size_t>> owners;
         for (size_t i = 0; contained && i < reaches.size(); ++i) {
             if (cancelled && cancelled()) return false;
-            if (surveyWorkers == 1) {
-                waves.push_back({i});
+            for (const auto* span : byReach.at(reaches[i].id))
+                include(touched[i], *span);
+            if (incremental)
+                for (int key : touched[i]) owners[key].push_back(i);
+        }
+        std::vector<bool> affected(reaches.size(), !incremental);
+        if (incremental) {
+            std::vector<int> pending(changed.begin(), changed.end());
+            for (size_t j = 0; j < pending.size(); ++j) {
+                for (size_t i : owners[pending[j]]) {
+                    if (affected[i]) continue;
+                    affected[i] = true;
+                    for (int key : touched[i])
+                        if (changed.insert(key).second) pending.push_back(key);
+                }
+            }
+            std::erase_if(riverGrade, [&](const auto& entry) {
+                return changed.contains(regionAt(int(uint32_t(entry.first)),
+                                                 int(entry.first >> 32)));
+            });
+            changed.clear();
+        } else {
+            riverGrade.clear();
+        }
+
+        std::vector<size_t> indices;
+        std::vector<std::vector<size_t>> waves;
+        std::unordered_map<int, size_t> nextWave;
+        for (size_t i = 0; i < reaches.size(); ++i) {
+            if (!affected[i]) {
+                results[i].connected = true;
                 continue;
             }
-            std::unordered_set<int> touched;
+            indices.push_back(i);
+            if (!contained) continue;
             size_t wave = 0;
-            for (const auto* span : byReach[reaches[i].id]) {
-                const auto a = span->from(), b = span->to();
-                const int pad =
-                    int(std::ceil(std::max(span->radius0(), span->radius1()))) +
-                    16;
-                const auto region = [](int v) {
-                    return int(std::floor(double(v) / Side));
-                };
-                for (int z = region(std::min(a.y, b.y) - pad);
-                     z <= region(std::max(a.y, b.y) + pad); ++z)
-                    for (int x = region(std::min(a.x, b.x) - pad);
-                         x <= region(std::max(a.x, b.x) + pad); ++x) {
-                        const auto image = topology.canonicalRegion(x, z);
-                        const int key =
-                            image.canonicalZ * width + image.canonicalX;
-                        if (touched.insert(key).second)
-                            wave = std::max(wave, nextWave[key]);
-                    }
-            }
-            for (int key : touched) nextWave[key] = wave + 1;
+            for (int key : touched[i]) wave = std::max(wave, nextWave[key]);
+            for (int key : touched[i]) nextWave[key] = wave + 1;
             if (waves.size() <= wave) waves.resize(wave + 1);
             waves[wave].push_back(i);
         }
@@ -2590,10 +2632,10 @@ bool GeneratedHydrology::certifyReaches(
         }
         // With grades fixed, connectivity can be checked independently.
         // Accept confluences in receiver-first order as before.
-        std::vector<size_t> indices(reaches.size());
-        std::iota(indices.begin(), indices.end(), 0);
-        if (!run(indices, false)) return false;
-        for (size_t i : indices) {
+        riverChecks += indices.size();
+        reusedRiverChecks += reaches.size() - indices.size();
+        if (!indices.empty() && !run(indices, false)) return false;
+        for (size_t i = 0; i < reaches.size(); ++i) {
             const auto& reach = reaches[i];
             if (reach.end == RiverEnd::Confluence &&
                 !certified.contains(reach.receiver)) {
@@ -2615,6 +2657,9 @@ bool GeneratedHydrology::certifyReaches(
                             reach.spring.rockY);
             break;
         }
+        for (size_t i = 0; contained && i < reaches.size(); ++i)
+            if (!certified.contains(reaches[i].id))
+                changed.insert(touched[i].begin(), touched[i].end());
         const auto rejected = [&](const auto& element) {
             return !certified.contains(element.reach);
         };

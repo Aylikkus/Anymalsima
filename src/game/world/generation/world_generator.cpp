@@ -1467,20 +1467,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             const bool clustered =
                 landforms::volcanoProvinceActive(x, y, settings.feature_seed);
             const double chance = clustered ? 0.88 : 0.9995;
-            if (volcano > chance && landforms::siteEligible(r)) {
+            if (volcano > chance && landforms::siteEligible(r) &&
+                !r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) {
                 r.addFeature(FeatureMask::VOLCANO);
             }
-            if (r.hasFeature(FeatureMask::VOLCANO)) {
-                // The cone owns its summit and rim: no competing crater,
-                // basin, dune or bench cut may reshape the vent block.
-                for (const auto conflict :
-                     {FeatureMask::CRATER, FeatureMask::DESERT_DUNES,
-                      FeatureMask::SALT_FLATS, FeatureMask::BADLANDS,
-                      FeatureMask::PLATEAU, FeatureMask::RAVINE,
-                      FeatureMask::CLIFF})
-                    r.removeFeature(conflict);
-            }
-
             // --- FOREST CLEARING ---
             if (r.vegetation == VegetationType::FOREST && n > 0.6f &&
                 n < 0.7f) {
@@ -1567,6 +1557,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // seam-crossing candidate through the atlas topology.
     landforms::selectMissingCrater(world, shouldCancel);
     if (shouldCancel()) return;
+    landforms::excludeVolcanoesOnRelief(world);
 
     const uint32_t vegetationSeed = settings.feature_seed;
     for (int z = 0; z < h; ++z) {

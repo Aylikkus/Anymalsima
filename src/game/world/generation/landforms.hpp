@@ -567,6 +567,9 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                             int64_t regionZ, const LandmarkFootprint& self,
                             bool checkSelected = false);
 
+// Run after all relief flags are final, including the fallback crater.
+void excludeVolcanoesOnRelief(World& world);
+
 // The raw crater roll a region uses for the shared relief selector. The
 // small-world fallback exposes it so both shapes can choose the same unused
 // candidate instead of duplicating the salt.
