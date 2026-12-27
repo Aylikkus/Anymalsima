@@ -226,6 +226,11 @@ Release build with GPU allocation reporting.
 
 ## 2. Constrain the creation sliders as a pair
 
+Superseded: world creation now uses one size slider that sets width and height
+1:1 (all new worlds are square for Torus and Sphere). The companion pair
+helpers and second slider were removed; existing rectangular saves and small
+generator fixtures still use their stored dimensions.
+
 Step 2 was implemented and measured at the original 2048-region cap. The
 pair rule uses the current `WorldGenSettings::MaxRegions` as its upper bound.
 

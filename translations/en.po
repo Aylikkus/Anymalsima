@@ -7,7 +7,7 @@ msgid ""
 msgstr ""
 "Project-Id-Version: PACKAGE VERSION\n"
 "Report-Msgid-Bugs-To: \n"
-"POT-Creation-Date: 2026-12-10 16:01+0300\n"
+"POT-Creation-Date: 2026-12-27 20:06+0300\n"
 "PO-Revision-Date: 2026-04-28 01:07+0300\n"
 "Last-Translator: Automatically generated\n"
 "Language-Team: none\n"
@@ -27,13 +27,13 @@ msgid "LOAD WORLD"
 msgstr "LOAD WORLD"
 
 #: src/game/states/create_or_load_state.cpp:49
-#: src/game/states/create_world_state.cpp:189
+#: src/game/states/create_world_state.cpp:166
 #: src/game/states/load_world_state.cpp:97
 msgid "RETURN"
 msgstr "RETURN"
 
 #: src/game/states/create_world_state.cpp:39
-#: src/game/states/create_world_state.cpp:271
+#: src/game/states/create_world_state.cpp:245
 msgid "Preparing the sea"
 msgstr "Preparing the sea"
 
@@ -61,124 +61,114 @@ msgstr "Carving rivers and lakes"
 msgid "Finalizing shores"
 msgstr "Finalizing shores"
 
-#: src/game/states/create_world_state.cpp:92
+#: src/game/states/create_world_state.cpp:91
 msgid "Torus (wrapped)"
 msgstr "Torus (wrapped)"
 
-#: src/game/states/create_world_state.cpp:93
+#: src/game/states/create_world_state.cpp:92
 msgid "Sphere (octahedral)"
 msgstr "Sphere (octahedral)"
 
-#: src/game/states/create_world_state.cpp:155
+#: src/game/states/create_world_state.cpp:132
 msgid "Seed"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:176
+#: src/game/states/create_world_state.cpp:153
 msgid "RANDOM"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:205
-#: src/game/states/create_world_state.cpp:401
-#: src/game/states/create_world_state.cpp:426
-#: src/game/states/create_world_state.cpp:444
+#: src/game/states/create_world_state.cpp:182
+#: src/game/states/create_world_state.cpp:375
+#: src/game/states/create_world_state.cpp:400
+#: src/game/states/create_world_state.cpp:418
 msgid "GENERATE"
 msgstr "GENERATE"
 
-#: src/game/states/create_world_state.cpp:214
-#: src/game/states/create_world_state.cpp:489
+#: src/game/states/create_world_state.cpp:191
+#: src/game/states/create_world_state.cpp:463
 #: src/game/states/load_world_state.cpp:127
 msgid "Loading..."
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:279
-#: src/game/states/create_world_state.cpp:619
+#: src/game/states/create_world_state.cpp:253
+#: src/game/states/create_world_state.cpp:553
 msgid "CHOOSE"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:288
+#: src/game/states/create_world_state.cpp:262
 msgid "BACK"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:312
+#: src/game/states/create_world_state.cpp:286
 msgid "Height"
 msgstr "Height"
 
-#: src/game/states/create_world_state.cpp:314
+#: src/game/states/create_world_state.cpp:288
 msgid "Temperature C"
 msgstr "Temperature C"
 
-#: src/game/states/create_world_state.cpp:316
+#: src/game/states/create_world_state.cpp:290
 msgid "Humidity"
 msgstr "Humidity"
 
-#: src/game/states/create_world_state.cpp:318
+#: src/game/states/create_world_state.cpp:292
 msgid "Biome"
 msgstr "Biome"
 
-#: src/game/states/create_world_state.cpp:322
+#: src/game/states/create_world_state.cpp:296
 msgid "Land"
 msgstr "Land"
 
-#: src/game/states/create_world_state.cpp:326
+#: src/game/states/create_world_state.cpp:300
 #: src/game/utils/items_enum_maps.hpp:26
 msgid "Vegetation"
 msgstr "Vegetation"
 
-#: src/game/states/create_world_state.cpp:332
+#: src/game/states/create_world_state.cpp:306
 msgid "River"
 msgstr "River"
 
-#: src/game/states/create_world_state.cpp:333
+#: src/game/states/create_world_state.cpp:307
 msgid "Direction"
 msgstr "Direction"
 
-#: src/game/states/create_world_state.cpp:338
+#: src/game/states/create_world_state.cpp:312
 msgid "Flow Strength"
 msgstr "Flow Strength"
 
-#: src/game/states/create_world_state.cpp:342
+#: src/game/states/create_world_state.cpp:316
 msgid "Features"
 msgstr "Features"
 
-#: src/game/states/create_world_state.cpp:356
-#: src/game/utils/region_enum_maps.hpp:147
-#: src/game/utils/region_enum_maps.hpp:177
+#: src/game/states/create_world_state.cpp:330
+#: src/game/utils/region_enum_maps.hpp:145
+#: src/game/utils/region_enum_maps.hpp:175
 msgid "None"
 msgstr "None"
 
-#: src/game/states/create_world_state.cpp:418
-#: src/game/states/create_world_state.cpp:427
-#: src/game/states/create_world_state.cpp:493
-#: src/game/states/create_world_state.cpp:620
+#: src/game/states/create_world_state.cpp:392
+#: src/game/states/create_world_state.cpp:401
+#: src/game/states/create_world_state.cpp:467
+#: src/game/states/create_world_state.cpp:554
 #: src/game/states/load_world_state.cpp:152
 msgid "This world could not be loaded"
 msgstr ""
 
-#: src/game/states/create_world_state.cpp:506
+#: src/game/states/create_world_state.cpp:481
 #, c++-format
-msgid "Width: {0} regions"
-msgstr ""
+msgid "Size: {0} regions"
+msgstr "Size: {0} regions"
 
-#: src/game/states/create_world_state.cpp:514
-#, c++-format
-msgid "Height: {0} regions (square)"
-msgstr "Height: {0} regions (square)"
-
-#: src/game/states/create_world_state.cpp:515
-#, c++-format
-msgid "Height: {0} regions"
-msgstr ""
-
-#: src/game/states/create_world_state.cpp:523
+#: src/game/states/create_world_state.cpp:488
 #, c++-format
 msgid "Projection: normalized octahedral v{0} (square atlas)"
 msgstr "Projection: normalized octahedral v{0} (square atlas)"
 
-#: src/game/states/create_world_state.cpp:527
+#: src/game/states/create_world_state.cpp:491
 msgid "Projection: wrapped rectangular atlas"
 msgstr "Projection: wrapped rectangular atlas"
 
-#: src/game/states/gameplay_state.cpp:3231
+#: src/game/states/gameplay_state.cpp:3253
 msgid "CLOSE"
 msgstr ""
 
@@ -419,127 +409,127 @@ msgstr "Swamp"
 msgid "Marsh"
 msgstr "Marsh"
 
-#: src/game/utils/region_enum_maps.hpp:61
+#: src/game/utils/region_enum_maps.hpp:59
 msgid "Dense Forest"
 msgstr "Dense Forest"
 
-#: src/game/utils/region_enum_maps.hpp:62
+#: src/game/utils/region_enum_maps.hpp:60
 msgid "Clearing"
 msgstr "Clearing"
 
-#: src/game/utils/region_enum_maps.hpp:63
+#: src/game/utils/region_enum_maps.hpp:61
 msgid "Dead Zone"
 msgstr "Dead Zone"
 
-#: src/game/utils/region_enum_maps.hpp:64
+#: src/game/utils/region_enum_maps.hpp:62
 msgid "Burned Area"
 msgstr "Burned Area"
 
-#: src/game/utils/region_enum_maps.hpp:65
+#: src/game/utils/region_enum_maps.hpp:63
 msgid "Desert Dunes"
 msgstr "Desert Dunes"
 
-#: src/game/utils/region_enum_maps.hpp:66
+#: src/game/utils/region_enum_maps.hpp:64
 msgid "Salt Flats"
 msgstr "Salt Flats"
 
-#: src/game/utils/region_enum_maps.hpp:67
+#: src/game/utils/region_enum_maps.hpp:65
 msgid "Badlands"
 msgstr "Badlands"
 
-#: src/game/utils/region_enum_maps.hpp:68
+#: src/game/utils/region_enum_maps.hpp:66
 msgid "Beach"
 msgstr "Beach"
 
-#: src/game/utils/region_enum_maps.hpp:69
+#: src/game/utils/region_enum_maps.hpp:67
 msgid "Coral Reef"
 msgstr "Coral Reef"
 
-#: src/game/utils/region_enum_maps.hpp:70
+#: src/game/utils/region_enum_maps.hpp:68
 msgid "Ice Grave"
 msgstr ""
 
-#: src/game/utils/region_enum_maps.hpp:94
+#: src/game/utils/region_enum_maps.hpp:92
 msgid "Continental"
 msgstr "Continental"
 
-#: src/game/utils/region_enum_maps.hpp:95
+#: src/game/utils/region_enum_maps.hpp:93
 msgid "Oceanic"
 msgstr "Oceanic"
 
-#: src/game/utils/region_enum_maps.hpp:96
+#: src/game/utils/region_enum_maps.hpp:94
 msgid "Transitional"
 msgstr "Transitional"
 
-#: src/game/utils/region_enum_maps.hpp:118
+#: src/game/utils/region_enum_maps.hpp:116
 msgid "Polar"
 msgstr "Polar"
 
-#: src/game/utils/region_enum_maps.hpp:119
+#: src/game/utils/region_enum_maps.hpp:117
 msgid "Scorching"
 msgstr "Scorching"
 
-#: src/game/utils/region_enum_maps.hpp:120
+#: src/game/utils/region_enum_maps.hpp:118
 msgid "Subtropical"
 msgstr "Subtropical"
 
-#: src/game/utils/region_enum_maps.hpp:121
+#: src/game/utils/region_enum_maps.hpp:119
 msgid "Temperate"
 msgstr "Temperate"
 
-#: src/game/utils/region_enum_maps.hpp:122
+#: src/game/utils/region_enum_maps.hpp:120
 msgid "Tropical"
 msgstr "Tropical"
 
-#: src/game/utils/region_enum_maps.hpp:123
+#: src/game/utils/region_enum_maps.hpp:121
 msgid "Tundra"
 msgstr "Tundra"
 
-#: src/game/utils/region_enum_maps.hpp:145
+#: src/game/utils/region_enum_maps.hpp:143
 msgid "Forest"
 msgstr "Forest"
 
-#: src/game/utils/region_enum_maps.hpp:146
+#: src/game/utils/region_enum_maps.hpp:144
 msgid "Grass"
 msgstr "Grass"
 
-#: src/game/utils/region_enum_maps.hpp:148
+#: src/game/utils/region_enum_maps.hpp:146
 msgid "Rainforest"
 msgstr "Rainforest"
 
-#: src/game/utils/region_enum_maps.hpp:149
+#: src/game/utils/region_enum_maps.hpp:147
 msgid "Shrub"
 msgstr "Shrub"
 
-#: src/game/utils/region_enum_maps.hpp:174
+#: src/game/utils/region_enum_maps.hpp:172
 msgid "East"
 msgstr "East"
 
-#: src/game/utils/region_enum_maps.hpp:175
+#: src/game/utils/region_enum_maps.hpp:173
 msgid "North"
 msgstr "North"
 
-#: src/game/utils/region_enum_maps.hpp:176
+#: src/game/utils/region_enum_maps.hpp:174
 msgid "North-East"
 msgstr "North-East"
 
-#: src/game/utils/region_enum_maps.hpp:178
+#: src/game/utils/region_enum_maps.hpp:176
 msgid "Nort-West"
 msgstr "Nort-West"
 
-#: src/game/utils/region_enum_maps.hpp:179
+#: src/game/utils/region_enum_maps.hpp:177
 msgid "South"
 msgstr "South"
 
-#: src/game/utils/region_enum_maps.hpp:180
+#: src/game/utils/region_enum_maps.hpp:178
 msgid "South-East"
 msgstr "South-East"
 
-#: src/game/utils/region_enum_maps.hpp:181
+#: src/game/utils/region_enum_maps.hpp:179
 msgid "South-West"
 msgstr "South-West"
 
-#: src/game/utils/region_enum_maps.hpp:182
+#: src/game/utils/region_enum_maps.hpp:180
 msgid "West"
 msgstr "West"
 

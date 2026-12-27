@@ -128,11 +128,12 @@ direction back through `sphere_octahedral::atlasFromDirection`. It reuses the
 canonical atlas raster but draws through `shaders/atlas_sphere/` with clamped,
 non-periodic sampler and mip edges; `preview_planet` remains the Torus path.
 `WorldPreview` branches on `World::isSphere()` for the mesh, orbit bodies and
-picking. The creation screen offers one shape dropdown beside the seed and
-size sliders: Torus is the default, and choosing Sphere labels the normalized
-octahedral projection and keeps both size sliders on one square side. The
-selected shape is written to `WorldGenSettings` for the next generation; the
-currently displayed world is unaffected until Generate runs.
+picking. The creation screen offers one shape dropdown beside the seed and a
+single size slider: Torus is the default, both shapes use a square world whose
+width and height follow that one slider 1:1, and choosing Sphere labels the
+normalized octahedral projection. The selected shape is written to
+`WorldGenSettings` for the next generation; the currently displayed world is
+unaffected until Generate runs.
 
 A sphere world map now carries the same `GeneratedHydrology` graph as a torus.
 `readWorldMap` builds it for generator 59 and later, and chunk terrain samples

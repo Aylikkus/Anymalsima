@@ -103,50 +103,29 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     projectionLabel->setGridPlacement({1, 1, 8, 1});
     updateProjectionLabel();
 
-    // The size sliders describe the next run, not the world currently on the
-    // map. Generate reads both values into WorldGenSettings at click time.
-    widthLabel =
+    // The single size slider controls both axes 1:1 for every shape; all
+    // worlds are square. It describes the next run, not the world currently
+    // on the map, and Generate reads it into WorldGenSettings at click time.
+    sizeLabel =
         ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
-    widthLabel->setFontSizeRole(FontSizeRole::Large);
-    widthLabel->setFontRole(FontRole::Bold);
-    widthLabel->setVerticalAlign(VerticalAlign::Middle);
-    widthLabel->setGridPlacement({1, 2, 7, 1});
+    sizeLabel->setFontSizeRole(FontSizeRole::Large);
+    sizeLabel->setFontRole(FontRole::Bold);
+    sizeLabel->setVerticalAlign(VerticalAlign::Middle);
+    sizeLabel->setGridPlacement({1, 2, 7, 1});
 
-    auto width_slider = ui_manager->createWidget(
+    auto size_slider = ui_manager->createWidget(
         std::make_unique<Slider>(context, "ui.white.track_horizontal",
                                  "ui.white.thumb_circle"),
         settings_panel);
-    widthSlider = width_slider;
-    widthSlider->setAxis(ScrollAxis::Horizontal);
-    widthSlider->setRange(WorldGenSettings::MinRegions,
-                          WorldGenSettings::MaxRegions);
-    widthSlider->setStep(WorldGenSettings::RegionStep);
-    widthSlider->setGridPlacement({1, 3, 7, 1});
-    widthSlider->onValueChanged.connect(
-        [this](float) { onDimensionEdited(true); });
+    sizeSlider = size_slider;
+    sizeSlider->setAxis(ScrollAxis::Horizontal);
+    sizeSlider->setRange(WorldGenSettings::MinRegions,
+                         WorldGenSettings::MaxRegions);
+    sizeSlider->setStep(WorldGenSettings::RegionStep);
+    sizeSlider->setGridPlacement({1, 3, 7, 1});
+    sizeSlider->onValueChanged.connect([this](float) { updateSizeLabel(); });
 
-    heightLabel =
-        ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
-    heightLabel->setFontSizeRole(FontSizeRole::Large);
-    heightLabel->setFontRole(FontRole::Bold);
-    heightLabel->setVerticalAlign(VerticalAlign::Middle);
-    heightLabel->setGridPlacement({1, 4, 7, 1});
-
-    auto height_slider = ui_manager->createWidget(
-        std::make_unique<Slider>(context, "ui.white.track_horizontal",
-                                 "ui.white.thumb_circle"),
-        settings_panel);
-    heightSlider = height_slider;
-    heightSlider->setAxis(ScrollAxis::Horizontal);
-    heightSlider->setRange(WorldGenSettings::MinRegions,
-                           WorldGenSettings::MaxRegions);
-    heightSlider->setStep(WorldGenSettings::RegionStep);
-    heightSlider->setGridPlacement({1, 5, 7, 1});
-    heightSlider->onValueChanged.connect(
-        [this](float) { onDimensionEdited(false); });
-
-    setDimensionValues(WorldGenSettings::DefaultWidth,
-                       WorldGenSettings::DefaultHeight);
+    setSizeValue(WorldGenSettings::DefaultWidth);
 
     auto seed_label =
         ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
@@ -154,17 +133,17 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     seed_label->setFontSizeRole(FontSizeRole::Large);
     seed_label->setFontRole(FontRole::Bold);
     seed_label->setVerticalAlign(VerticalAlign::Middle);
-    seed_label->setGridPlacement({1, 6, 7, 1});
+    seed_label->setGridPlacement({1, 4, 7, 1});
 
     auto seed_box = ui_manager->createWidget(
         std::make_unique<TextBox>(context, "ui.black.9slice_thin"),
         settings_panel);
     seedBox = seed_box;
-    seedBox->setGridPlacement({1, 7, 5, 1});
+    seedBox->setGridPlacement({1, 5, 5, 1});
     seedBox->setFontSize(FontSizeRole::Large);
     currentSeed =
         ui_manager->createWidget(std::make_unique<Text>(), settings_panel);
-    currentSeed->setGridPlacement({1, 8, 8, 1});
+    currentSeed->setGridPlacement({1, 6, 8, 1});
     currentSeed->setVerticalAlign(VerticalAlign::Middle);
 
     auto seed_btn = ui_manager->createWidget(
@@ -173,7 +152,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     seed_btn->setTextAlignment(TextAlign::Center, VerticalAlign::Middle);
     seed_btn->setText(_("RANDOM"));
     seed_btn->setFontRole(FontRole::Bold);
-    seed_btn->setGridPlacement({6, 7, 3, 1});
+    seed_btn->setGridPlacement({6, 5, 3, 1});
     seed_btn->onClick.connect([this]() {
         if (generating || entering.valid()) return;
         seedBox->setText("");
@@ -217,17 +196,14 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         worldPreview->setInteractive(false);
         refreshActions();
         auto settings = WorldGenSettings::fromSeed(seed);
-        // Re-resolve the pair from the axis the player last touched, then
-        // write it back so the generated world matches the visible labels.
-        const auto [width, height] = WorldGenSettings::resolveRegions(
-            int(std::lround(widthSlider->getValue())),
-            int(std::lround(heightSlider->getValue())), dimensionsWidthActive);
-        settings.width = width;
-        settings.height = height;
+        // One slider drives both axes 1:1 and every shape uses a square world.
+        const int size = WorldGenSettings::snapRegions(
+            int(std::lround(sizeSlider->getValue())));
+        settings.width = size;
+        settings.height = size;
         settings.shape = worldShape;
-        // A sphere atlas is square; this also records its projection version.
         settings.applyShape();
-        setDimensionValues(settings.width, settings.height);
+        setSizeValue(settings.width);
         runTrace = std::make_shared<anym::measure::Trace>(
             fmt::format("create world {}x{} seed {}", settings.width,
                         settings.height, seed));
@@ -499,18 +475,10 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     ui_manager->setRoot(std::move(root));
 }
 
-void CreateWorldState::updateDimensionLabels() {
-    if (widthLabel && widthSlider) {
-        widthLabel->setText(_F("Width: {0} regions",
-                               int(std::lround(widthSlider->getValue()))));
-    }
-    if (heightLabel && heightSlider) {
-        const int height = int(std::lround(heightSlider->getValue()));
-        // A sphere atlas is square: both sliders stay on one side length.
-        heightLabel->setText(worldShape == WorldShape::SphereOctahedral
-                                 ? _F("Height: {0} regions (square)", height)
-                                 : _F("Height: {0} regions", height));
-    }
+void CreateWorldState::updateSizeLabel() {
+    if (!sizeLabel || !sizeSlider) return;
+    const int size = int(std::lround(sizeSlider->getValue()));
+    sizeLabel->setText(_F("Size: {0} regions", size));
 }
 
 void CreateWorldState::updateProjectionLabel() {
@@ -527,44 +495,14 @@ void CreateWorldState::updateProjectionLabel() {
 void CreateWorldState::onShapeChanged(WorldShape shape) {
     if (worldShape == shape) return;
     worldShape = shape;
-    // Keep the visible dimensions on the next run's lattice immediately: a
-    // sphere forces one square side, and both sliders continue to drive it.
-    if (widthSlider && heightSlider) {
-        const int width = int(std::lround(widthSlider->getValue()));
-        const int height = shape == WorldShape::SphereOctahedral
-                               ? width
-                               : int(std::lround(heightSlider->getValue()));
-        setDimensionValues(width, height);
-    }
-    updateDimensionLabels();
     updateProjectionLabel();
     refreshActions();
 }
 
-void CreateWorldState::setDimensionValues(int width, int height) {
-    if (!widthSlider || !heightSlider) return;
-    const bool wasSyncing = syncingDimensions;
-    syncingDimensions = true;
-    widthSlider->setValue(float(width));
-    heightSlider->setValue(float(height));
-    updateDimensionLabels();
-    syncingDimensions = wasSyncing;
-}
-
-void CreateWorldState::onDimensionEdited(bool widthActive) {
-    if (syncingDimensions || !widthSlider || !heightSlider) return;
-    dimensionsWidthActive = widthActive;
-
-    // Both sliders stay on the same global 128-2048 track so their thumbs
-    // never rescale while the other axis moves. The pair rule only changes the
-    // companion's value, which lands exactly on that track.
-    auto [width, height] = WorldGenSettings::resolveRegions(
-        int(std::lround(widthSlider->getValue())),
-        int(std::lround(heightSlider->getValue())), widthActive);
-    // A sphere atlas has one square size, so the height follows the width.
-    // The shape selector keeps both visible sliders on that same side.
-    if (worldShape == WorldShape::SphereOctahedral) height = width;
-    setDimensionValues(width, height);
+void CreateWorldState::setSizeValue(int size) {
+    if (!sizeSlider) return;
+    sizeSlider->setValue(float(size));
+    updateSizeLabel();
 }
 
 void CreateWorldState::handleInput(Game &game, const InputEvent &e,

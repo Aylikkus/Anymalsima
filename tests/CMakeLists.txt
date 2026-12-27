@@ -626,9 +626,8 @@ foreach(case preview_transform_fit_roundtrip
              preview_atlas_coalesces_rapid_size_changes
              preview_atlas_failed_target_stays_terminal
              preview_atlas_cancels_slow_worker_and_drops_late_frames
-             dimension_settings_lattice_and_independent_axes
-             dimension_pair_rule_matches_creation_gestures
-             dimension_pair_rule_stays_legal_for_every_step
+             dimension_settings_lattice_and_square_defaults
+             dimension_single_size_slider_stays_square_on_lattice
              dimension_seed_field_parses_reproducible_values
              dimension_generation_keeps_both_axes_independent
              dimension_world_map_round_trips_rectangular)

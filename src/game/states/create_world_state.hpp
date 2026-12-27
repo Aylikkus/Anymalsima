@@ -41,12 +41,10 @@ class CreateWorldState : public IGameState {
     TextButton* chooseButton = nullptr;
     TextButton* backButton = nullptr;
     TextButton* generateButton = nullptr;
-    Slider* widthSlider = nullptr;
-    Slider* heightSlider = nullptr;
+    Slider* sizeSlider = nullptr;
     TextBox* seedBox = nullptr;
     Text* currentSeed = nullptr;
-    Text* widthLabel = nullptr;
-    Text* heightLabel = nullptr;
+    Text* sizeLabel = nullptr;
     Text* projectionLabel = nullptr;
     Dropdown<WorldShape>* shapeDropdown = nullptr;
     WorldPreview* worldPreview = nullptr;
@@ -60,11 +58,6 @@ class CreateWorldState : public IGameState {
     bool generating = false;
     std::shared_ptr<anym::measure::Trace> runTrace;
     bool firstReliefMarked = false;
-    // Width and height thumb values are coupled: the axis last touched is the
-    // one whose value drives the other. Programmatic slider updates must not
-    // re-enter the snapping handler.
-    bool syncingDimensions = false;
-    bool dimensionsWidthActive = true;
     // One settings model for both shapes. The selector at the top of the
     // panel changes this value for the next run.
     WorldShape worldShape = WorldShape::Torus;
@@ -72,10 +65,9 @@ class CreateWorldState : public IGameState {
     // Destroy the future before the preview world it borrows.
     std::future<PreparedWorld> entering;
 
-    void onDimensionEdited(bool widthActive);
     void onShapeChanged(WorldShape shape);
-    void setDimensionValues(int width, int height);
-    void updateDimensionLabels();
+    void setSizeValue(int size);
+    void updateSizeLabel();
     void updateProjectionLabel();
     void refreshActions();
 };

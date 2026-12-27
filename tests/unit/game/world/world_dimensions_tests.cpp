@@ -10,9 +10,8 @@
 #include "world/save/world_map_codec.hpp"
 #include "world/world.hpp"
 
-TEST(dimension_settings_lattice_and_independent_axes) {
-    // The two sliders share one legal lattice; the pair rule constrains their
-    // combination but each axis still has its own value.
+TEST(dimension_settings_lattice_and_square_defaults) {
+    // The single world-size slider uses one legal lattice for both axes.
     EQUAL(WorldGenSettings::MinRegions, 128, "minimum");
     EQUAL(WorldGenSettings::MaxRegions, 6128, "maximum");
     EQUAL(WorldGenSettings::RegionStep, 16, "step");
@@ -25,137 +24,48 @@ TEST(dimension_settings_lattice_and_independent_axes) {
     EQUAL(WorldGenSettings::snapRegions(6128), 6128, "last value");
     EQUAL(WorldGenSettings::snapRegions(9999), 6128, "clamp above");
 
-    // The companion interval is rounded up to the shared lattice.
-    const auto pocket = WorldGenSettings::companionRange(128);
-    EQUAL(pocket.first, 128, "pocket companion minimum");
-    EQUAL(pocket.second, 256, "pocket companion maximum");
-    const auto wide = WorldGenSettings::companionRange(1040);
-    EQUAL(wide.first, 528, "odd half step rounds up");
-    EQUAL(wide.second, 2080, "wide companion maximum");
-    const auto planet = WorldGenSettings::companionRange(6128);
-    EQUAL(planet.first, 3072, "planet companion minimum");
-    EQUAL(planet.second, 6128, "planet companion maximum");
-
     const auto defaults = WorldGenSettings::fromSeed(90);
     EQUAL(defaults.width, 512, "default width");
     EQUAL(defaults.height, 512, "default height");
+    EQUAL(defaults.width, defaults.height, "defaults are square");
     EQUAL(defaults.seed, uint64_t(90), "master seed");
     EQUAL(defaults.height_seed, int(-431370554), "derived height seed");
-
-    auto rectangular = defaults;
-    const auto resolved = WorldGenSettings::resolveRegions(
-        WorldGenSettings::snapRegions(144), WorldGenSettings::snapRegions(272),
-        true);
-    rectangular.width = resolved.first;
-    rectangular.height = resolved.second;
-    EQUAL(rectangular.width, 144, "width keeps its value");
-    EQUAL(rectangular.height, 272, "a legal rectangular companion survives");
-    EQUAL(rectangular.seed, defaults.seed, "seed is not an axis");
-    EQUAL(rectangular.height_seed, defaults.height_seed,
-          "dimensions do not replace derived seeds");
 }
 
-TEST(dimension_pair_rule_matches_creation_gestures) {
-    // 512 x 512 drag width to 1024 keeps height at 512.
-    auto pair = WorldGenSettings::resolveRegions(1024, 512, true);
-    EQUAL(pair.first, 1024, "width 1024");
-    EQUAL(pair.second, 512, "height 512 at 2:1");
+TEST(dimension_single_size_slider_stays_square_on_lattice) {
+    // Every slider step produces one square side length for both shapes.
+    for (int size = WorldGenSettings::MinRegions;
+         size <= WorldGenSettings::MaxRegions;
+         size += WorldGenSettings::RegionStep) {
+        const int snapped = WorldGenSettings::snapRegions(size);
+        const std::string step = std::to_string(size);
+        EQUAL(snapped, size, step + ": on the lattice");
+        EQUAL(WorldGenSettings::snapRegions(snapped), snapped,
+              step + ": snapping is idempotent");
 
-    // Continuing to 1040, then 1504, raises height to the rounded half.
-    pair = WorldGenSettings::resolveRegions(1040, pair.second, true);
-    EQUAL(pair.first, 1040, "width 1040");
-    EQUAL(pair.second, 528, "height 528");
-    pair = WorldGenSettings::resolveRegions(1504, pair.second, true);
-    EQUAL(pair.first, 1504, "width 1504");
-    EQUAL(pair.second, 752, "height 752");
-
-    // A pointer at about 1512 snaps to 1520 and raises height to 768.
-    EQUAL(WorldGenSettings::snapRegions(1512), 1520, "half-step rounding");
-    pair = WorldGenSettings::resolveRegions(1512, 752, true);
-    EQUAL(pair.first, 1520, "snapped width");
-    EQUAL(pair.second, 768, "rounded companion");
-
-    // 2048 x 1024 drag height down to 512 brings width to 1024.
-    pair = WorldGenSettings::resolveRegions(2048, 512, false);
-    EQUAL(pair.first, 1024, "width follows height down");
-    EQUAL(pair.second, 512, "height 512");
-
-    // 512 x 512 drag width down to 128 raises height to 256.
-    pair = WorldGenSettings::resolveRegions(128, 512, true);
-    EQUAL(pair.first, 128, "pocket width");
-    EQUAL(pair.second, 256, "pocket companion");
-
-    // The same rule applies with the axes reversed.
-    pair = WorldGenSettings::resolveRegions(512, 1024, false);
-    EQUAL(pair.first, 512, "reversed width");
-    EQUAL(pair.second, 1024, "reversed height");
-    pair = WorldGenSettings::resolveRegions(528, 1040, false);
-    EQUAL(pair.first, 528, "reversed height edit clamps width");
-    EQUAL(pair.second, 1040, "reversed height holds");
-    pair = WorldGenSettings::resolveRegions(768, 1520, false);
-    EQUAL(pair.first, 768, "reversed rounded width");
-    EQUAL(pair.second, 1520, "reversed rounded height");
-}
-
-TEST(dimension_pair_rule_stays_legal_for_every_step) {
-    const int companions[] = {128, 256, 512, 768, 1024, 1536, 2048, 3072, 6128};
-    // Every active-axis step against representative companion values, then
-    // the same sweep with the axes reversed.
-    for (int edited = WorldGenSettings::MinRegions;
-         edited <= WorldGenSettings::MaxRegions;
-         edited += WorldGenSettings::RegionStep) {
-        for (int previous : companions) {
-            for (bool widthEdited : {true, false}) {
-                const int width = widthEdited ? edited : previous;
-                const int height = widthEdited ? previous : edited;
-                const auto pair = WorldGenSettings::resolveRegions(
-                    width, height, widthEdited);
-                const int active = widthEdited ? pair.first : pair.second;
-                const int companion = widthEdited ? pair.second : pair.first;
-                const std::string step =
-                    std::to_string(edited) + " with " +
-                    std::to_string(previous) +
-                    (widthEdited ? " (width)" : " (height)");
-
-                EQUAL(active, edited, step + ": active axis keeps its value");
-                CHECK(companion >= WorldGenSettings::MinRegions);
-                CHECK(companion <= WorldGenSettings::MaxRegions);
-                EQUAL((companion - WorldGenSettings::MinRegions) %
-                          WorldGenSettings::RegionStep,
-                      0, step + ": companion is on the lattice");
-                CHECK(std::max(pair.first, pair.second) <=
-                      2 * std::min(pair.first, pair.second));
-                const auto range = WorldGenSettings::companionRange(edited);
-                CHECK(companion >= range.first && companion <= range.second);
-
-                // Re-resolving an already legal pair is idempotent, so a
-                // release or repeated Generate cannot drift the labels.
-                const auto again = WorldGenSettings::resolveRegions(
-                    pair.first, pair.second, widthEdited);
-                EQUAL(again.first, pair.first, step + ": stable width");
-                EQUAL(again.second, pair.second, step + ": stable height");
-
-                // Reversing the axis is symmetric for the same pair.
-                const auto reversed = WorldGenSettings::resolveRegions(
-                    pair.first, pair.second, !widthEdited);
-                EQUAL(reversed.first, pair.first,
-                      step + ": reversed width stays legal");
-                EQUAL(reversed.second, pair.second,
-                      step + ": reversed height stays legal");
-            }
+        for (WorldShape shape :
+             {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+            WorldGenSettings settings = WorldGenSettings::fromSeed(90);
+            settings.shape = shape;
+            settings.width = snapped;
+            settings.height = snapped;
+            settings.applyShape();
+            EQUAL(settings.width, snapped, step + ": width keeps size");
+            EQUAL(settings.height, settings.width, step + ": square height");
+            CHECK(validWorldDimensions(shape, settings.width, settings.height));
         }
     }
 
-    // Rapid reversal through the 2:1 boundary never lingers out of ratio.
-    int width = 512;
-    int height = 512;
-    for (int i = 0; i < 8; ++i) {
-        width = (i % 2 == 0) ? WorldGenSettings::MaxRegions : 128;
-        const auto pair = WorldGenSettings::resolveRegions(width, height, true);
-        width = pair.first;
-        height = pair.second;
-        CHECK(std::max(width, height) <= 2 * std::min(width, height));
-    }
+    // Non-lattice slider positions round to the nearest step.
+    EQUAL(WorldGenSettings::snapRegions(1512), 1520, "half-step rounding");
+
+    // A sphere still squares a rectangular legacy input when shape is applied.
+    WorldGenSettings sphere = WorldGenSettings::fromSeed(90);
+    sphere.width = 1024;
+    sphere.height = 512;
+    sphere.setShape(WorldShape::SphereOctahedral);
+    EQUAL(sphere.width, 1024, "sphere keeps width");
+    EQUAL(sphere.height, 1024, "sphere squares height");
 }
 
 TEST(dimension_seed_field_parses_reproducible_values) {

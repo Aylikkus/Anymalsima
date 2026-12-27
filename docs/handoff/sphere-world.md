@@ -1747,7 +1747,8 @@ Done:
   continues to drive the single side length, the height label reads
   `(square)`, and `WorldGenSettings::applyShape()` and the existing square
   validation remain the single settings authority. Torus size behavior is
-  unchanged.
+  unchanged. (Superseded: creation now has one size slider that sets width and
+  height 1:1, so every new world is square for Torus and Sphere.)
 - The DEV_BUILD-only `ANYM_SPHERE_WORLD` gate and the CHOOSE lockout were
   removed. A finished sphere map is selectable and enters the existing
   sphere-aware gameplay path; the mode is no longer hidden behind fixtures.
