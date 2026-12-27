@@ -517,9 +517,11 @@ float surfaceWaterSky(float y, float waterHeight)
         clamp(1.0 - (waterHeight - y) * (8.0 / 15.0), 0.0, 1.0);
 }
 
-// `sun` is the local sun the surface was shaded with. Fog must follow it
-// instead of the camera presentation value: a seam rebase turns/eases that
-// value, which made distant hills tint differently after crossing.
+// `sun` is the local sun the surface was shaded with. Fog colour follows the
+// camera sky instead: using the fragment's sun painted a bright daytime
+// horizon over a dark night sky when distant terrain crossed the terminator.
+// Suppress the remaining haze for lit terrain seen against a dark sky so the
+// terminator reads as crisp daylight rather than a white ribbon.
 vec3 surfaceFog(vec3 position, vec3 color, vec3 sun)
 {
     float distanceToEye = length(position);
@@ -528,7 +530,12 @@ vec3 surfaceFog(vec3 position, vec3 color, vec3 sun)
         return mix(color, WATER_FOG_COLOR, fog);
     }
     float fog = smoothstep(u_world_eye.w * 0.45, u_world_eye.w, distanceToEye);
-    return mix(color, skyHorizon(sun.y), fog);
+    float cameraSun = skySunDirection().y;
+    float surfaceDay = skyDayBlend(sun.y);
+    float cameraDay = skyDayBlend(cameraSun);
+    float nightToDay = surfaceDay * (1.0 - cameraDay);
+    fog *= 1.0 - 0.8 * nightToDay;
+    return mix(color, skyHorizon(cameraSun), fog);
 }
 #ifndef SURFACE_NO_MATERIAL_ARRAYS
 vec4 surfaceTexture(vec3 position, vec3 normal, float layer)
