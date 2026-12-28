@@ -11,6 +11,7 @@
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "world/generation/height_profile.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -587,9 +588,10 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
         }
     }
 
-    // 5) Ordinary latitude-driven biomes and features. There is deliberately
-    // no Torus Ice Grave band and no atlas-row polar feature; both poles use
-    // the same cold climate, sea ice, snow and buildable terrain.
+    // 5) Ordinary latitude-driven biomes, features and the sphere Ice Grave
+    // polar caps. The Torus band layout is replaced by caps around the atlas
+    // centre and four corners; eligibility uses each region's own baseline
+    // temperature, and the ordinary biome and features stay untouched.
     {
         anym::measure::ScopedPhase phase("World generation/sphere features",
                                          size_t(count));
@@ -600,6 +602,10 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                     (x + .5) * RegionTiles, (z + .5) * RegionTiles, int(atlas));
                 const double feature = field.sphereValue(
                     direction, 11.5, uint32_t(settings.feature_seed));
+                const bool iceGraveCandidate =
+                    ice_grave::candidateSphereRegion(x, z, w) &&
+                    ice_grave::eligible(r.temperature_c);
+                if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
                 const bool water = ocean[size_t(z) * w + x];
                 if (water) {
                     if (r.temperature_c < -5.f)
@@ -617,8 +623,8 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                     r.temperature_c > -5.f)
                     r.addFeature(FeatureMask::BEACH);
 
-                if (r.water_distance == 0 || r.temperature_c < -10.f ||
-                    r.humidity < .2f)
+                if (iceGraveCandidate || r.water_distance == 0 ||
+                    r.temperature_c < -10.f || r.humidity < .2f)
                     r.vegetation = VegetationType::NONE;
                 else if (r.humidity < .4f)
                     r.vegetation = VegetationType::GRASS;

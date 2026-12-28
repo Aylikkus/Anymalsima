@@ -88,10 +88,11 @@ a shader-only warp is not an acceptable implementation.
   change to old worlds.
 - Keep the Torus preview and Torus generation byte-for-byte behavior wherever
   practical. Add regression tests before branching shared code.
-- Do not carry the Torus-specific Ice Grave polar-band layout into sphere
-  mode. Sphere worlds use ordinary latitude-driven polar climate and snow.
-  Any sphere-specific lore for the Ice Grave is a separate maintainer
-  decision; this plan does not edit `IDEA.md`.
+- The Torus-specific Ice Grave polar-band layout is not carried into sphere
+  mode. Sphere worlds instead use a polar cap around the atlas centre and four
+  corners (generator 90, sized for area parity with the Torus bands); the
+  ordinary latitude-driven polar climate and snow remain underneath. This plan
+  does not edit `IDEA.md`.
 
 ## 2. Exact mathematical convention
 
@@ -534,8 +535,9 @@ make a partially supported sphere mode selectable in normal play.
 5. Add the shared CPU daylight helper `dot(sunDirection, surfaceDirection)`.
    Keep overhead sky exposure separate from rendering's sun direction. Shader
    presentation belongs to Steps 6 and 9, not this CPU generation step.
-6. Disable Torus Ice Grave band selection for sphere. Keep normal cold polar
-   regions, snow, sea ice, and buildable terrain at both poles.
+6. Do not carry Torus Ice Grave band selection into sphere. Keep normal cold
+   polar regions, snow, sea ice, and buildable terrain at both poles; generator
+   91 adds sphere-specific Ice Grave polar caps.
 7. Make global BFS/DFS, distance-to-water, feature footprints, and landmark
    queries work across oriented boundaries without clamping or losing a
    face-labelled path. Use finite `(canonical ID,SurfaceTurn)` path states,
@@ -1073,7 +1075,8 @@ Done:
     unwrapped chart anchored at its source;
   - ordinary latitude-driven biomes/features (beach, permafrost, glacier, sea
     ice, ice sheet, coral, dunes, vegetation, clearings) with no Torus Ice
-    Grave band and no atlas-row polar feature.
+    Grave band and no atlas-row polar feature; generator 90 adds sphere polar
+    Ice Grave caps around the atlas centre and corners.
 - `TerrainNeighborhood` now carries the shape's `SurfaceTopology` and
   `SurfaceField`. `assemble` captures the 5x5 signed sphere region halo with
   each image's turn and rotates `RiverInfo::flow` for a `Rotate180` image.
@@ -1084,8 +1087,10 @@ Done:
   cliffs, landforms and Ice Grave remain on the existing code path.
 - `world_climate` adds `seasonalAmplitudeSphere`/`seasonalOffsetSphere` and a
   sphere `at()` branch. Latitude comes from `direction.y`, so seasonal
-  amplitude vanishes at the equator and both poles are symmetric. Ice Grave is
-  disabled for a sphere in `ice_grave::weightAt` and in chunk sampling.
+  amplitude vanishes at the equator and both poles are symmetric. Step 3 kept
+  Ice Grave disabled for a sphere; generator 90 now selects sphere polar caps
+  and `ice_grave::weightAt` resolves their folded neighbors through the
+  topology.
 - Added the shared CPU daylight helper
   `daylightFactor(sunDirection, surfaceDirection)` in `world/sky/day_night.hpp`.
   It mirrors the sky's twilight band; overhead sky exposure stays separate.

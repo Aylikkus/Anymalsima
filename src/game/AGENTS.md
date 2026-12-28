@@ -322,18 +322,24 @@ map edges.
 
 ### Ice Grave
 
-Generator 31 selects `FeatureMask::ICE_GRAVE` on candidate rows `H/100` at
-each pole whose generated annual mean is below `ice_grave::ThresholdC`
-(−15 °C). The ordinary biome and features stay untouched. The flag raises a
-continuous `ice_grave::weightAt` column weight (full inside the flagged
-footprint, tapering over one region outside it, on both axes). The weight cools
-the final outdoor temperature toward `world.min_temp_c`, fades vegetation,
-flora and ground cover, freezes every occupied water cell down to the bed
-(`ColumnGenerationInput::iceDepth`, widened past the old 127 m cap) and gives
-the snow ledger the full 16 m stock. `snow::polar::Baselines` and
-`SurfaceSampler` share that calculation; generated chunks do not also write the
-single feature-snow cap for those columns. Worlds with no qualifying region
-have zero weight everywhere and generate ordinarily.
+Generator 31 selects `FeatureMask::ICE_GRAVE` on Torus candidate rows `H/100`
+at each pole whose generated annual mean is below `ice_grave::ThresholdC`
+(−15 °C). Generator 90 adds sphere worlds: candidate regions form a square cap
+around the atlas centre (north pole) and the four atlas corners (south pole),
+with a width of `ice_grave::sphereCoreRegions(side)` (39 at a 512-region world,
+matching the Torus polar-band area share, scaling with world size, rounded to
+an even region count because both poles sit on region-grid vertices). Only
+regions below the threshold are flagged.
+The ordinary biome and features stay untouched. The flag raises a continuous
+`ice_grave::weightAt` column weight (full inside the flagged footprint,
+tapering over one region outside it, using the shape's topology at seams). The
+weight cools the final outdoor temperature toward `world.min_temp_c` on both
+shapes, fades vegetation, flora and ground cover, freezes every occupied water
+cell down to the bed (`ColumnGenerationInput::iceDepth`, widened past the old
+127 m cap) and gives the snow ledger the full 16 m stock. `snow::polar::Baselines`
+and `SurfaceSampler` share that calculation; generated chunks do not also write
+the single feature-snow cap for those columns. Worlds with no qualifying
+region have zero weight everywhere and generate ordinarily.
 
 ### Terrain detail
 

@@ -14,6 +14,7 @@
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/generation/height_profile.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -33,6 +34,7 @@
 #include "world/topology/surface_field.hpp"
 #include "world/topology/surface_topology.hpp"
 #include "world/weather/polar_snow.hpp"
+#include "world/weather/world_weather.hpp"
 
 // Topology-aware sphere generation, climate and terrain sampling
 // (docs/handoff/world/sphere-world.md step 3). CPU-only.
@@ -350,15 +352,23 @@ TEST(sphere_generation_produces_a_map) {
     EQUAL(world.previewWater.size(), size_t(1024), "preview water");
 
     int water = 0;
-    for (const auto& region : world.regions) {
-        CHECK(!region.hasFeature(FeatureMask::ICE_GRAVE));
-        CHECK(std::isfinite(region.height));
-        CHECK(std::isfinite(region.temperature_c));
-        CHECK(std::isfinite(region.humidity));
-        CHECK(region.land_height_m >= 0);
-        CHECK(region.water_distance != INT_MAX);
-        water += region.land_height_m < SEA_LEVEL_Y;
-    }
+    int graves = 0;
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const auto& region = world.regions[size_t(z) * world.width + x];
+            if (region.hasFeature(FeatureMask::ICE_GRAVE)) {
+                ++graves;
+                CHECK(ice_grave::candidateSphereRegion(x, z, world.width));
+                CHECK(ice_grave::eligible(region.temperature_c));
+            }
+            CHECK(std::isfinite(region.height));
+            CHECK(std::isfinite(region.temperature_c));
+            CHECK(std::isfinite(region.humidity));
+            CHECK(region.land_height_m >= 0);
+            CHECK(region.water_distance != INT_MAX);
+            water += region.land_height_m < SEA_LEVEL_Y;
+        }
+    CHECK(graves > 0);
     CHECK(water > 0);
     CHECK(water < int(world.regions.size()));
     CHECK(!world.rivers.empty());
@@ -482,9 +492,10 @@ TEST(sphere_landmark_baseline) {
     // roll, so an 8-region atlas carries one even when no natural roll passed.
     // Existing sphere saves keep their stored region arrays and remain
     // loadable.
-    // Generator 71 records the ocean receiver in each coarse path.
+    // Generator 71 records the ocean receiver in each coarse path; generator
+    // 90 adds the sphere Ice Grave polar caps.
     const World world = generateSphere(20261212, 8);
-    EQUAL(sphereRegionFingerprint(world), 6453130932358645699ull,
+    EQUAL(sphereRegionFingerprint(world), 7410927430574889543ull,
           "recorded sphere region fingerprint including the crater fallback");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -502,8 +513,9 @@ TEST(sphere_landmark_relief_baseline) {
     // badlands cell; the previous value was 2330839022307863298.
     // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(20261212, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea.
-    EQUAL(sphereRegionFingerprint(world), 2782653960785082316ull,
+    // Generator 89 selects bounded glacier owners on land and at sea;
+    // generator 90 sizes the sphere polar caps for parity with the bands.
+    EQUAL(sphereRegionFingerprint(world), 9893390332647022210ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -515,8 +527,9 @@ TEST(sphere_landmark_cliff_baseline) {
     // value was 7033634635781964195.
     // Generator 76 excludes river channels from sharp landmark footprints.
     const World world = generateSphere(27, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea.
-    EQUAL(sphereRegionFingerprint(world), 5837725464762919385ull,
+    // Generator 89 selects bounded glacier owners on land and at sea;
+    // generator 90 sizes the sphere polar caps for parity with the bands.
+    EQUAL(sphereRegionFingerprint(world), 13288829316814670676ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1566,8 +1579,9 @@ TEST(sphere_landmark_ravine_baseline) {
     // previous value was 14644340753605240538.
     // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(90, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea.
-    EQUAL(sphereRegionFingerprint(world), 16407425842173883817ull,
+    // Generator 89 selects bounded glacier owners on land and at sea;
+    // generator 90 sizes the sphere polar caps for parity with the bands.
+    EQUAL(sphereRegionFingerprint(world), 8367407738387549307ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -2270,6 +2284,128 @@ TEST(sphere_landmark_relief_map_round_trip) {
     const TerrainSampler afterSampler(afterHalo);
     CHECK(nearly(beforeSampler.surface(sampleX, sampleZ),
                  afterSampler.surface(sampleX, sampleZ), 1e-9));
+}
+
+TEST(sphere_ice_grave_polar_candidates) {
+    CHECK(ice_grave::sphereCoreRegions(128) > 3);
+    CHECK(ice_grave::sphereCoreRegions(128) < 39);
+    EQUAL(ice_grave::sphereCoreRegions(512), 39, "512 atlas requests 39x39");
+    EQUAL(ice_grave::sphereCoreRegions(1024), 78,
+          "cap width scales with world size");
+    CHECK(ice_grave::sphereCoreRegions(2048) >
+          ice_grave::sphereCoreRegions(1024));
+
+    // At 512 the poles sit on region-grid vertices, so the 39x39 request
+    // becomes a symmetric 40x40 block: around the atlas centre and as 20x20
+    // in each of the four South corners (also a 40x40 physical block).
+    constexpr int side = 512;
+    int north = 0, south = 0;
+    for (int z = 0; z < side; ++z)
+        for (int x = 0; x < side; ++x) {
+            if (!ice_grave::candidateSphereRegion(x, z, side)) continue;
+            const int dx = std::abs(x - side / 2);
+            const int dz = std::abs(z - side / 2);
+            if (dx <= 20 && dz <= 20)
+                ++north;
+            else
+                ++south;
+        }
+    EQUAL(north, 1600, "north pole core");
+    EQUAL(south, 1600, "four south corner cores");
+    for (int z = 236; z <= 275; ++z)
+        for (int x = 236; x <= 275; ++x)
+            CHECK(ice_grave::candidateSphereRegion(x, z, side));
+    CHECK(!ice_grave::candidateSphereRegion(235, 236, side));
+    for (const auto [x, z] :
+         {std::pair{0, 0}, std::pair{19, 19}, std::pair{side - 1, 0},
+          std::pair{side - 1, side - 1}}) {
+        CHECK(ice_grave::candidateSphereRegion(x, z, side));
+        CHECK(
+            ice_grave::candidateSphereRegion(side - 1 - x, side - 1 - z, side));
+    }
+    CHECK(!ice_grave::candidateSphereRegion(20, 20, side));
+    CHECK(!ice_grave::candidateSphereRegion(side / 2, 0, side));
+    CHECK(!ice_grave::candidateSphereRegion(side / 4, side / 4, side));
+}
+
+TEST(sphere_ice_grave_regions_weights_and_climate) {
+    const World cold = generateSphere(20261212, 16);
+    int flagged = 0;
+    for (int z = 0; z < cold.height; ++z)
+        for (int x = 0; x < cold.width; ++x) {
+            const auto& region = cold.regions[size_t(z) * cold.width + x];
+            if (!region.hasFeature(FeatureMask::ICE_GRAVE)) continue;
+            ++flagged;
+            CHECK(ice_grave::candidateSphereRegion(x, z, cold.width));
+            CHECK(ice_grave::eligible(region.temperature_c));
+            CHECK(region.vegetation == VegetationType::NONE);
+        }
+    CHECK(flagged > 0);
+
+    auto warmSettings = WorldGenSettings::fromSeed(20261212);
+    warmSettings.width = warmSettings.height = 16;
+    warmSettings.min_temp_c = 10;
+    warmSettings.max_temp_c = 30;
+    warmSettings.setShape(WorldShape::SphereOctahedral);
+    const World warm =
+        WorldGenerator{}.generate(warmSettings, nullptr, [] { return false; });
+    for (const auto& region : warm.regions)
+        CHECK(!region.hasFeature(FeatureMask::ICE_GRAVE));
+    const int n = cold.width * WorldWrap::RegionSize;
+    const double mid = double(n) * .5;
+    EQUAL(ice_grave::weightAt(warm, mid, mid), 0.f, "warm poles ordinary");
+    EQUAL(ice_grave::weightAt(cold, mid, mid), 1.f, "north pole core");
+    // All four south-pole corner aliases are the same frozen point.
+    EQUAL(ice_grave::weightAt(cold, 0, 0), 1.f, "south corner 00");
+    EQUAL(ice_grave::weightAt(cold, n, 0), 1.f, "south corner N0");
+    EQUAL(ice_grave::weightAt(cold, 0, n), 1.f, "south corner 0N");
+    EQUAL(ice_grave::weightAt(cold, n, n), 1.f, "south corner NN");
+    // Every signed image of a point near a fold sees the same weight.
+    const SurfaceTopology topology = cold.topology();
+    for (const auto [x, z] :
+         {std::pair{48.5, 32.5}, std::pair{double(n / 2) - 24.5, 72.5}}) {
+        const float expected = ice_grave::weightAt(cold, x, z);
+        const auto images =
+            topology.pointImages(x, z, -2.0 * n, -2.0 * n, 2.0 * n, 2.0 * n);
+        CHECK(!images.empty());
+        for (const auto& image : images)
+            CHECK(nearly(ice_grave::weightAt(cold, image.x, image.z), expected,
+                         1e-4));
+    }
+    // The captured terrain halo computes the same margin from its signed
+    // neighbor images: core, taper and corner samples all agree with World.
+    const auto compareHalo = [&](int x, int z) {
+        const auto center = Vec2u{unsigned(x / WorldWrap::RegionSize),
+                                  unsigned(z / WorldWrap::RegionSize)};
+        const auto halo = TerrainNeighborhood::baseCapture(cold, center, true);
+        CHECK(nearly(halo.iceGraveWeight(x, z), ice_grave::weightAt(cold, x, z),
+                     1e-5));
+    };
+    compareHalo(int(mid) + 8, int(mid) + 8);
+    compareHalo(48, 32);
+    compareHalo(2 * WorldWrap::RegionSize + 64, 64);
+    // The core cools the sphere climate and weather toward the world minimum.
+    const double day = 100.0;
+    const auto core = world_climate::at(cold, mid, mid, day);
+    const auto ordinary =
+        world_climate::at(cold, mid, mid, day, std::nullopt, false);
+    CHECK(core.temperatureC < ordinary.temperatureC);
+    CHECK(std::abs(core.temperatureC - cold.min_temp_c) < .01f);
+    const auto coreWeather = world_weather::at(cold, mid, mid, day);
+    CHECK(std::abs(coreWeather.temperatureC - cold.min_temp_c) < .01f);
+
+    const auto centre =
+        std::clamp(int(mid / WorldWrap::RegionSize), 0, cold.width - 1);
+    const auto halo = TerrainNeighborhood::baseCapture(
+        cold, {unsigned(centre), unsigned(centre)}, true);
+    const TerrainSampler sampler(halo);
+    const auto columns = sampler.columns(unsigned(int(mid) / Chunk::SIZE_X),
+                                         unsigned(int(mid) / Chunk::SIZE_Z));
+    for (const auto& column : columns.columns)
+        EQUAL(int(column.snowDepth), ice_grave::SnowDepth, "core snow stock");
+    const snow::polar::Baselines baseline(cold);
+    EQUAL(baseline.stock(int(mid), int(mid), 0), double(ice_grave::SnowDepth),
+          "snow ledger core stock");
 }
 
 TEST(sphere_polar_snow_uses_direction_latitude) {

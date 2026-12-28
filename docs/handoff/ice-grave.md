@@ -2,6 +2,13 @@
 
 Crossing either pole in gameplay continues at the opposite pole, at the same X, Y and heading, exactly as crossing the X seam does today. The overworld map stays 512 × 300 regions. Leave the world preview widget, navigation and shaders alone.
 
+Sphere worlds use the same feature with generator 90: a square polar cap in
+atlas regions around the centre (north pole) and four corners (south pole),
+scaled by `ice_grave::sphereCoreRegions(side)` (39x39 requested at 512, for
+area parity with the Torus bands) and rounded to an even region count because
+both poles lie on region-grid vertices. The continuous weight uses the
+octahedral topology so its margin crosses every fold and seam.
+
 1. **Establish topology and save compatibility.** Start in `src/game/world/world_wrap.hpp` and `world.hpp`. Reuse the existing modulo, nearest-image and shortest-delta math with independent X and Z periods in regions, chunks, tiles and fractional positions. Canonicalize before unsigned conversion or storage. Preserve map-less fixture behavior. Introduce a generator version after 30 in `save/world_meta.hpp` and set it before generation starts. Under the proposed rollout, every new world wraps on both axes for every temperature range, including worlds with no Ice Grave. Existing saves retain their bounded Z, region map, hydrology IDs and generated baselines.
 
 2. **Generate a periodic world first.** In `world_generator.cpp`, `generated_hydrology.cpp` and `generated_rivers.cpp`, wrap region/tile neighbours, flow directions, moisture transport and distance searches. Remove the assumption that reaching a Z edge drains to sea. Check the periods of height, humidity, temperature and feature noise at their actual sampling scales. In `terrain_sampler.*`, `surface_sampler.*` and `soil_generator.hpp`, wrap captured neighbourhoods and make height, warp, soil and ice-margin fields periodic in Z. Apply the same rule to vegetation placement, `world_climate.hpp`, `world_weather.hpp`, weather history and ground-cover sampling. Blend the opposite seasonal phases across the join while preserving them inland. Even on a warm, bare shoreline, the last and first tiles must behave like adjacent samples of one world.

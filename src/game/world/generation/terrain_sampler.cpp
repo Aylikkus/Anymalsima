@@ -245,9 +245,6 @@ TerrainNeighborhood TerrainNeighborhood::baseCapture(const World& world,
 }
 
 float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
-    // The Ice Grave is a Torus polar-band layout. Sphere worlds use ordinary
-    // latitude-driven polar climate, snow and sea ice instead.
-    if (isSphere()) return 0;
     constexpr double size = TerrainTuning::RegionX;
     const double rx = x / size, rz = z / size;
     const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
@@ -256,6 +253,8 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
         for (int dx = -1; dx <= 1; ++dx) {
             const auto& region = at(cx + dx, cz + dz).region;
             if (!region.hasFeature(FeatureMask::ICE_GRAVE)) continue;
+            // `at` resolves a signed sphere neighbor through the captured
+            // halo image, so the local rectangle stays in one unwrapped frame.
             const double x0 = double(cx + dx), x1 = x0 + 1;
             const double z0 = double(cz + dz), z1 = z0 + 1;
             const double ddx = std::max({x0 - rx, 0.0, rx - x1});

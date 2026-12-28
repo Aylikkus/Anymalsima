@@ -212,8 +212,16 @@ struct WorldMeta : ISerializable {
     static constexpr int CraterPoolVersion = 84;
     // 86/87 retain local topsoil cover on dry cliff floors.
     static constexpr int GlacierLandformVersion = 88;
+    // 89 selects bounded glacier owners on land and at sea.
+    // 90 gives sphere worlds Ice Grave polar caps: candidate regions around
+    // the atlas centre and four corners, weighted by the same continuous
+    // column field as the Torus polar bands. The caps are 39x39 at 512
+    // regions so both poles cover roughly the same area share as the Torus
+    // bands. Older sphere saves keep their stored maps and generate
+    // ordinarily.
+    static constexpr int SphereIceGraveVersion = 90;
     static constexpr int TorusGeneratorVersion = 88;
-    static constexpr int GeneratorVersion = 89;
+    static constexpr int GeneratorVersion = 90;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

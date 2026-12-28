@@ -189,8 +189,10 @@ class Baselines {
                 world.topology().canonicalPoint(double(x), double(z));
             const auto direction = world.topology().directionAt(canopy);
             const SurfaceField field = SurfaceField::fromWorld(world);
-            const auto sample =
-                world_climate::at(world, canopy.x, canopy.z, double(day));
+            // Keep the ordinary baseline; ice_grave::weightAt blends the
+            // starting pack to the full frozen stock below.
+            const auto sample = world_climate::at(
+                world, canopy.x, canopy.z, double(day), std::nullopt, false);
             const double polar = smooth((std::abs(direction.y) - .55) / .36);
             const double supply = .35 + .65 * field.humidity(direction);
             const double amplitude =

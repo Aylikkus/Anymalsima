@@ -188,6 +188,12 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                 elevationOffsetC(*localY, field.surfaceY(direction));
         sample.temperatureC =
             sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
+        if (applyIceGrave) {
+            const float grave = ice_grave::weightAt(world, x, z);
+            if (grave > 0)
+                sample.temperatureC = ice_grave::blendTemperature(
+                    sample.temperatureC, world.min_temp_c, grave);
+        }
         return sample;
     }
     const WorldWrap wrap = world.wrap();

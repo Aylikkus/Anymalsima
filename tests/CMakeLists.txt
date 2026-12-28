@@ -1181,6 +1181,8 @@ foreach(case sphere_projection_cardinal_points
              sphere_world_save_catalog_shape_authority
              sphere_generation_produces_a_map
              sphere_generation_produces_dunes_and_dry_lowlands
+             sphere_ice_grave_polar_candidates
+             sphere_ice_grave_regions_weights_and_climate
              sphere_elevation_matches_the_torus_height_distribution
              sphere_generation_is_deterministic
              sphere_generation_climate_uses_spherical_latitude

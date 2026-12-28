@@ -323,6 +323,15 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         sample.windX = float(chart.x) * sample.windSpeed;
         sample.windZ = float(chart.z) * sample.windSpeed;
         sample = derive(sample);
+        const float grave = ice_grave::weightAt(world, x, z);
+        if (grave > 0) {
+            sample.temperatureC = ice_grave::blendTemperature(
+                sample.temperatureC, world.min_temp_c, grave);
+            sample.snowFraction = snowFractionAt(sample.temperatureC);
+            if (sample.precipitationRate >= DryPrecipitationRate)
+                sample.condition = sample.snowFraction >= .5f ? Condition::Snow
+                                                              : Condition::Rain;
+        }
         const SkyState sky = skyAtTime(worldDays, seed, world.shape);
         sample.daylight =
             daylightFactor(sky, direction.x, direction.y, direction.z);

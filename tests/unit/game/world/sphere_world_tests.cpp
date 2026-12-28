@@ -5,6 +5,7 @@
 
 #include "serialization/file_io.hpp"
 #include "test.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_meta.hpp"
@@ -307,8 +308,14 @@ TEST(sphere_world_generation_produces_a_map) {
     CHECK(world.topology().isSphere());
     CHECK(world.topology().valid());
     CHECK(world.previewWater.size() == world.regions.size());
-    for (const auto& region : world.regions)
-        CHECK(!region.hasFeature(FeatureMask::ICE_GRAVE));
+    for (int z = 0; z < world.height; ++z)
+        for (int x = 0; x < world.width; ++x) {
+            const auto& region = world.regions[size_t(z) * world.width + x];
+            if (region.hasFeature(FeatureMask::ICE_GRAVE)) {
+                CHECK(ice_grave::candidateSphereRegion(x, z, world.width));
+                CHECK(ice_grave::eligible(region.temperature_c));
+            }
+        }
 }
 
 TEST(sphere_world_save_catalog_shape_authority) {

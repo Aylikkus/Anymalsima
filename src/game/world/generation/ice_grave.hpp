@@ -7,11 +7,14 @@
 #include "world/consts.hpp"
 #include "world/enums.hpp"
 #include "world/generation/region.hpp"
+#include "world/topology/surface_topology.hpp"
 #include "world/world.hpp"
 #include "world/world_wrap.hpp"
 
 // The Ice Grave is the frozen regional feature of a wrapped world's poles.
-// A region qualifies from its own annual mean temperature, after
+// On a torus it is a band along each edge row; on a sphere it is a cap around
+// the atlas centre (north pole) and the four atlas corners (south pole). A
+// region qualifies from its own annual mean temperature, after
 // generateTemperature has mapped it into the player's configured range. The
 // flag never replaces the ordinary biome: it only raises a continuous column
 // weight that cools the outdoor sample and deepens snow and ice.
@@ -19,7 +22,7 @@ namespace ice_grave {
 
 // Same cutoff as the existing ice-sheet feature.
 inline constexpr float ThresholdC = -15.0f;
-// H / 100 regions at each pole are candidate core rows.
+// H / 100 regions at each pole are candidate core rows on a torus.
 inline constexpr int CoreRegionsPerHundredRows = 1;
 inline constexpr int SnowDepth = 16;
 
@@ -33,41 +36,79 @@ inline bool candidateRow(int regionZ, int height) {
     return regionZ < core || regionZ >= height - core;
 }
 
+// Requested square cap width in atlas regions. A 512-region sphere asks for a
+// 39x39 cap so both poles cover roughly the same share of the world as the
+// Torus polar bands; larger worlds scale proportionally with a minimum of 3.
+inline int sphereCoreRegions(int side) {
+    if (side <= 0) return 0;
+    return std::max(3, (side * 39 + 256) / 512);
+}
+
+// Candidate sphere regions around both poles. The north pole is the atlas
+// centre vertex and the south pole is the four atlas corners. Because both
+// poles sit on region-grid vertices, a symmetric core always contains an even
+// number of regions per axis: round the requested width up to an even count
+// and keep region centres inside that square around either pole. This keeps
+// the two poles the same physical size and preserves the fold symmetry across
+// all four atlas edges and corners.
+inline bool candidateSphereRegion(int regionX, int regionZ, int side) {
+    if (side <= 0 || regionX < 0 || regionZ < 0 || regionX >= side ||
+        regionZ >= side)
+        return false;
+    const int width = 2 * ((sphereCoreRegions(side) + 1) / 2);
+    // Distances from the atlas centre and nearest corner in half-regions.
+    const int dx = std::abs(2 * regionX + 1 - side);
+    const int dz = std::abs(2 * regionZ + 1 - side);
+    const int sx = side - dx;
+    const int sz = side - dz;
+    return (dx <= width && dz <= width) || (sx <= width && sz <= width);
+}
+
 inline bool flagged(const Region& region) {
     return region.hasFeature(FeatureMask::ICE_GRAVE);
 }
 
 namespace detail {
-// One region rectangle in the local (unwrapped) region grid.
-struct Rect {
-    double x0, z0, x1, z1;
-};
-
 inline float weightFrom(const World& world, double rx, double rz) {
+    const int width = world.width, height = world.height;
+    if (width <= 0 || height <= 0 || world.regions.empty()) return 0.f;
+    const SurfaceTopology topology = world.topology();
+    const bool sphere = topology.isSphere();
+    if (sphere && !topology.valid()) return 0.f;
+    const int cx = std::clamp(int(std::floor(rx)), 0, width - 1);
+    const int cz = std::clamp(int(std::floor(rz)), 0, height - 1);
+    if (flagged(world.regions[size_t(cz) * width + cx])) return 1.f;
     const WorldWrap wrap = world.wrap();
-    const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
-    if (flagged(world.regions[size_t(cz) * world.width + cx])) return 1.f;
     double best = 2.0;
     for (int dz = -1; dz <= 1; ++dz) {
-        int nz = cz + dz;
-        if (wrap.wrapsZ())
-            nz = int(wrap.wrapRegionZ(nz));
-        else if (nz < 0 || nz >= world.height)
-            continue;
         for (int dx = -1; dx <= 1; ++dx) {
-            int nx = cx + dx;
-            if (wrap.enabled())
-                nx = int(wrap.wrapRegion(nx));
-            else if (nx < 0 || nx >= world.width)
-                continue;
-            const auto& region =
-                world.regions[size_t(nz) * size_t(world.width) + size_t(nx)];
-            if (!flagged(region)) continue;
+            const int lx = cx + dx, lz = cz + dz;
+            const Region* region = nullptr;
+            if (sphere) {
+                const auto image = topology.canonicalRegion(lx, lz);
+                if (image.canonicalX >= 0 && image.canonicalZ >= 0 &&
+                    image.canonicalX < width && image.canonicalZ < height)
+                    region = &world.regions[size_t(image.canonicalZ) * width +
+                                            size_t(image.canonicalX)];
+            } else {
+                int nx = lx, nz = lz;
+                if (wrap.enabled())
+                    nx = int(wrap.wrapRegion(nx));
+                else if (nx < 0 || nx >= width)
+                    continue;
+                if (wrap.wrapsZ())
+                    nz = int(wrap.wrapRegionZ(nz));
+                else if (nz < 0 || nz >= height)
+                    continue;
+                region = &world.regions[size_t(nz) * width + size_t(nx)];
+            }
+            if (!region || !flagged(*region)) continue;
             // The rectangle in the local unwrapped frame: a flagged region
             // one step to the side touches this column at its own edge and
-            // tapers over the following region.
-            const double x0 = double(cx + dx), x1 = x0 + 1;
-            const double z0 = double(cz + dz), z1 = z0 + 1;
+            // tapers over the following region. On a sphere the topology
+            // resolves the folded neighbor image.
+            const double x0 = double(lx), x1 = x0 + 1;
+            const double z0 = double(lz), z1 = z0 + 1;
             const double ddx = std::max({x0 - rx, 0.0, rx - x1});
             const double ddz = std::max({z0 - rz, 0.0, rz - z1});
             best = std::min(best, std::hypot(ddx, ddz));
@@ -80,22 +121,28 @@ inline float weightFrom(const World& world, double rx, double rz) {
 // Continuous Ice Grave weight at a world tile. Full strength inside a flagged
 // region, tapering to zero over one region outside its footprint. Both axes
 // use their wrapped neighbours, so the margin is continuous across the X and
-// Z seams. A world with no flagged region returns zero everywhere.
+// Z seams on a torus and across the octahedral folds on a sphere. A world with
+// no flagged region returns zero everywhere.
 inline float weightAt(const World& world, double x, double z) {
-    if (world.isSphere()) return 0;
     if (world.width <= 0 || world.height <= 0 || world.regions.empty())
         return 0;
-    const WorldWrap wrap = world.wrap();
     constexpr double size = WorldWrap::RegionSize;
     double xx = x, zz = z;
-    if (wrap.enabled())
-        xx = WorldWrap::modf(x, wrap.tiles);
-    else
-        xx = std::clamp(x, 0.0, double(world.width) * size - 1e-9);
-    if (wrap.wrapsZ())
-        zz = WorldWrap::modf(z, wrap.depth);
-    else
-        zz = std::clamp(z, 0.0, double(world.height) * size - 1e-9);
+    if (world.isSphere()) {
+        const auto point = world.topology().canonicalPoint(x, z);
+        xx = point.x;
+        zz = point.z;
+    } else {
+        const WorldWrap wrap = world.wrap();
+        if (wrap.enabled())
+            xx = WorldWrap::modf(x, wrap.tiles);
+        else
+            xx = std::clamp(x, 0.0, double(world.width) * size - 1e-9);
+        if (wrap.wrapsZ())
+            zz = WorldWrap::modf(z, wrap.depth);
+        else
+            zz = std::clamp(z, 0.0, double(world.height) * size - 1e-9);
+    }
     return detail::weightFrom(world, xx / size, zz / size);
 }
 

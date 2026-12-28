@@ -26,11 +26,12 @@ Landmarks in this plan:
 - landmark trees (massive species), which are already partly sphere-aware;
 - deltas, tracked in [Liquid revision v2](liquid-revision-v2.md).
 
-Ice Grave is deliberately excluded. It is a Torus polar-band layout and the
-existing sphere design says sphere worlds use ordinary latitude-driven polar
-climate. Sphere natural-shape ramps are also not a prerequisite; a sphere can
-carry the same landmark logic on full cubes first. Visual parity for cliff
-overhangs and ravine walls may be improved later by that separate migration.
+Ice Grave is deliberately excluded from this landmark parity pass. Its
+Torus polar-band layout is not reused; a later sphere-specific polar cap
+generator (90) handles it separately. Sphere natural-shape ramps are also not
+a prerequisite; a sphere can carry the same landmark logic on full cubes
+first. Visual parity for cliff overhangs and ravine walls may be improved
+later by that separate migration.
 
 The target is not merely that the feature flags exist. A landmark must have the
 same behaviour in every consumer:
