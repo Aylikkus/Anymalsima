@@ -502,7 +502,8 @@ TEST(sphere_landmark_relief_baseline) {
     // badlands cell; the previous value was 2330839022307863298.
     // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(20261212, 64);
-    EQUAL(sphereRegionFingerprint(world), 12032550467003208086ull,
+    // Generator 89 selects bounded glacier owners on land and at sea.
+    EQUAL(sphereRegionFingerprint(world), 2782653960785082316ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -514,7 +515,8 @@ TEST(sphere_landmark_cliff_baseline) {
     // value was 7033634635781964195.
     // Generator 76 excludes river channels from sharp landmark footprints.
     const World world = generateSphere(27, 64);
-    EQUAL(sphereRegionFingerprint(world), 14968212085891600042ull,
+    // Generator 89 selects bounded glacier owners on land and at sea.
+    EQUAL(sphereRegionFingerprint(world), 5837725464762919385ull,
           "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1564,7 +1566,8 @@ TEST(sphere_landmark_ravine_baseline) {
     // previous value was 14644340753605240538.
     // Generator 71 records the ocean receiver in each coarse path.
     const World world = generateSphere(90, 64);
-    EQUAL(sphereRegionFingerprint(world), 11254416028471442261ull,
+    // Generator 89 selects bounded glacier owners on land and at sea.
+    EQUAL(sphereRegionFingerprint(world), 16407425842173883817ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -2807,8 +2810,7 @@ TEST(sphere_landmark_wetland_yields_to_seam_reach) {
             const auto channel = world.hydrology->riverAt(x, z);
             if (!channel ||
                 channel->distance >
-                    channel->radius +
-                        GeneratedHydrology::RiverBankWidth)
+                    channel->radius + GeneratedHydrology::RiverBankWidth)
                 continue;
             if (!world.hydrology->needsLocalGround(x, z)) continue;
             ++overlap;

@@ -613,9 +613,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                 }
                 if (r.temperature_c < -5.f && r.humidity < .6f)
                     r.addFeature(FeatureMask::PERMAFROST);
-                if (r.temperature_c < -5.f &&
-                    (r.land == LandType::MOUNTAINS || r.land == LandType::PEAK))
-                    r.addFeature(FeatureMask::GLACIER);
                 if (r.land == LandType::PLAINS && r.water_distance == 1 &&
                     r.temperature_c > -5.f)
                     r.addFeature(FeatureMask::BEACH);
@@ -839,6 +836,9 @@ void WorldGenerator::generateSphereLandmarks(
                          size_t(cell.centerX)]
                 .addFeature(FeatureMask::CLIFF);
         }
+
+    landforms::selectGlaciers(world, shouldCancel);
+    if (shouldCancel()) return;
 
     // One shared flat datum per salt province, from the lowest base ground in
     // the cell. The level is persisted on every member and also lowers fully

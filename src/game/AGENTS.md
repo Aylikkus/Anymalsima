@@ -534,7 +534,14 @@ legacy independent water one ledger owner before a phase change. `RSVR` v11
 persists phases, the removed-ice total, the exact cm³ conversion remainder and
 dated input cursors; older ledgers restore with no ice.
 
-Feature `ICE_SHEET`, `GLACIER` and `SEA_ICE` columns are written by
+Generators 88/89 use `GLACIER` for curved ice ridges and mounds on land and
+at sea. The central region owns the footprint. `TerrainSampler` raises the
+ground and supplies solid ice down to the original bed. Broad terraces
+hold up to one metre of seasonal snow and pointed crests shed it. Use the
+underlying ground for slope checks beside ice and stepped LOD faces for
+the walls.
+
+Feature `ICE_SHEET` and `SEA_ICE` columns are written by
 `LocationGenerator` as ordinary ice blocks with a snow cap. Generator 30
 uses the same curved margin as terrain LOD and extends thin sea ice across
 ocean water inside adjacent land regions. Stored chunks reconcile the

@@ -30,6 +30,7 @@ struct GeneratedSurfaceSample {
     uint8_t coverType = 0;
     bool ice = false;
     bool iceSheet = false;
+    bool glacier = false;
     bool lava = false;
 };
 
@@ -41,6 +42,7 @@ struct SurfaceColumn {
     uint16_t rockMaterial = 0;
     TileShape groundShape{};
     float snowTop = 0;
+    bool glacier = false;
     // Top tile of the lower ground and inclusive underside of the roof.
     int floorY = 0;
     int roofUnderY = -1;
@@ -205,8 +207,8 @@ class SurfaceSampler {
     // Whether the tile belongs to a flagged 3x3 cliff landmark cell.
     bool hasCliffCell(int x, int z) const;
     bool hasCliffRoof(int x, int z);
-    // Bounds the area that needs stepped floor/roof geometry.
-    bool hasCliffGeometry(int x0, int z0, int x1, int z1);
+    // Cliff roofs and glacier walls need explicit faces at coarse LODs.
+    bool needsSteppedGeometry(int x0, int z0, int x1, int z1);
     // Replaces the edits and drops the derived caches.
     void setReservoirs(std::shared_ptr<const ReservoirSnapshot> value);
     void setEdits(std::shared_ptr<const EditMap> value);
@@ -273,7 +275,7 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, int> heights;
     std::unordered_map<uint64_t, WaterSurface> waterSamples;
     std::unordered_map<uint64_t, SurfaceColumn> columns;
-    std::unordered_map<uint64_t, bool> cliffGeometry;
+    std::unordered_map<uint64_t, bool> steppedGeometry;
     std::unordered_map<uint64_t, RegionalIce> regionalIceTops;
     std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,

@@ -38,7 +38,7 @@ double featureRoll(int x, int z, uint32_t seed, uint32_t salt) {
 // about one in fifty carries one, so a desert usually has no water and its few
 // oases read as landmarks rather than scattered ponds.
 constexpr double OasisChance = .02;
-constexpr uint32_t OasisSalt = 0x4f415349u;       // "OASI"
+constexpr uint32_t OasisSalt = 0x4f415349u;  // "OASI"
 enum class AquiferWetland { None, Oasis, Swamp, Marsh };
 
 AquiferWetland surveyWetland(LayersGenerator &layers, const Region &region) {
@@ -1366,9 +1366,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             if (is_water(r) && r.temperature_c < -15)
                 r.addFeature(FeatureMask::ICE_SHEET);
 
-            if (r.land == LandType::MOUNTAINS && r.temperature_c < -5)
-                r.addFeature(FeatureMask::GLACIER);
-
             // --- PERMAFROST ---
             if (!is_water(r) && r.temperature_c < -5 && r.humidity < 0.6f) {
                 r.addFeature(FeatureMask::PERMAFROST);
@@ -1633,6 +1630,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     }
 
     removeWetLandmarks(world, {}, shouldCancel);
+    if (shouldCancel()) return;
+
+    landforms::selectGlaciers(world, shouldCancel);
     if (shouldCancel()) return;
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for

@@ -128,6 +128,7 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
                                source.land_height_m};
         }
     }
+    target.ice_block_id = namedBlock(assets, "blocks.ice");
     target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
     target.volcanic_vent_block_id =
         namedBlock(assets, landforms::VolcanicVentBlockName);
@@ -271,6 +272,13 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
     if (!baseOnly) {
         landmarks.build(data);
         ravines.build(data);
+        if (data.generatorVersion >= WorldMeta::GlacierLandformVersion)
+            for (const auto& entry : data.regions) {
+                const auto& r = entry.region;
+                if (r.hasFeature(FeatureMask::GLACIER))
+                    glaciers.push_back(landforms::glacierAt(
+                        r.coord.x, r.coord.y, data.feature_seed));
+            }
     }
     if (!repeatedCenterSamples) return;
     const int rx = int(data.center.x), rz = int(data.center.y);
@@ -860,7 +868,31 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
     double x, double z, std::optional<double> knownCoast,
     bool withoutLandforms) const {
     const Heights normal = normalHeightsAt(x, z, knownCoast, withoutLandforms);
-    if (withoutLandforms || !data.cliffOverhangs()) return normal;
+    if (withoutLandforms) return normal;
+    if (!glaciers.empty()) {
+        const auto point = data.topology.canonicalPoint(x, z);
+        for (const auto& glacier : glaciers) {
+            const int rise = glacier.heightAt(point.x, point.z);
+            if (!rise) continue;
+            // A grounded wall starts at the undisturbed bed, even offshore.
+            // Keep the original height for sampling the underlying strata.
+            const int bed = int(std::floor(normal.ground));
+            // Dry depressions can lie below sea level.
+            const int base =
+                bed < SEA_LEVEL_Y && !data.depressionAt(int64_t(std::floor(x)),
+                                                        int64_t(std::floor(z)))
+                    ? SEA_LEVEL_Y
+                    : bed;
+            const int top = std::min(WORLD_HEIGHT_Y - 1, base + rise);
+            Heights ice = normal;
+            ice.ground = ice.floor = top;
+            ice.glacierDepth = top - bed;
+            ice.glacier = glacier.pointed ? GlacierSurface::Pointed
+                                          : GlacierSurface::Shoulder;
+            return ice;
+        }
+    }
+    if (!data.cliffOverhangs()) return normal;
     if (data.cliffLandmarks()) return cliffLandmarkAt(x, z, normal);
     return cliffRoofAt(x, z, normal);
 }
@@ -1057,6 +1089,10 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
 bool TerrainSampler::fineSurfaceIntersects(int x, int z, int size) const {
     const double half = size * .5;
     const double radius = std::hypot(half, half);
+    for (const auto& glacier : glaciers)
+        if (std::abs(x + half - glacier.centerX) <= glacier.extent + half &&
+            std::abs(z + half - glacier.centerZ) <= glacier.extent + half)
+            return true;
     return (data.cliffLandmarks() && cliffIntersects(x, z, size)) ||
            ravines.intersects(x + half, z + half, radius) ||
            volcanoes.summitIntersects(x + half, z + half, radius);
@@ -1250,7 +1286,8 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
 }
 
 bool TerrainSampler::belowSea(int x, int z) const {
-    if (data.isSphere()) return shapeHeights(x, z).ground < SEA_LEVEL_Y;
+    if (data.isSphere() || !glaciers.empty())
+        return shapeHeights(x, z).ground < SEA_LEVEL_Y;
     const int rx = x / TerrainTuning::RegionX;
     const int rz = z / TerrainTuning::RegionZ;
     const double coast = coastDistance(rx, rz, x, z);
@@ -1266,11 +1303,11 @@ TerrainSample TerrainSampler::sample(int64_t x, int64_t z) const {
     // Compare against the center as well: central differences alone can hide
     // the slope at a narrow ridge or one-column cliff.
     TerrainSample result{int(std::floor(center.ground))};
+    result.glacier = center.glacier;
     for (const auto& [dx, dz] : std::array<std::pair<int, int>, 4>{
              {{-1, 0}, {1, 0}, {0, -1}, {0, 1}}}) {
         const auto neighbor = shapeHeights(x + dx, z + dz);
-        result.slope =
-            std::max(result.slope, std::abs(neighbor.ground - center.ground));
+        result.slope = std::max(result.slope, center.slopeTo(neighbor));
         result.originalSlope =
             std::max(result.originalSlope,
                      std::abs(neighbor.original - center.original));
@@ -1279,8 +1316,12 @@ TerrainSample TerrainSampler::sample(int64_t x, int64_t z) const {
 }
 
 double TerrainSampler::snowSlope(int64_t x, int64_t z) const {
-    return snowNeighbourhoodSlope(
-        [&](int dx, int dz) { return shapeHeights(x + dx, z + dz).ground; });
+    const auto ice = shapeHeights(x, z).glacier;
+    if (ice != GlacierSurface::None)
+        return ice == GlacierSurface::Pointed ? 1 : 0;
+    return snowNeighbourhoodSlope([&](int dx, int dz) {
+        return shapeHeights(x + dx, z + dz).substrate();
+    });
 }
 
 bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
@@ -1296,6 +1337,7 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         return found->second;
     const auto center = shapeHeights(x, z);
     const int ground = int(std::floor(center.ground));
+    if (center.glacierDepth) return false;
     // A generator-38 wetland pool is a full cube: a ramp in the pool would
     // put the water surface above the partial solid's visible top, leaving an
     // unbounded sheet that reads as if it should spill. The river bank keeps
@@ -1577,6 +1619,22 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         const auto tile = data.topology.canonicalTile(x, z).canonical;
         x = tile.x;
         z = tile.z;
+    }
+    if (!glaciers.empty()) {
+        const int depth = shapeHeights(x, z).glacierDepth;
+        if (depth > 0) {
+            SoilColumn ice;
+            const auto block =
+                data.at(x / TerrainTuning::RegionX, z / TerrainTuning::RegionZ)
+                    .ice_block_id;
+            if (block) {
+                ice.layers[0] = {RegionLayerType::Rock, block, depth, 0, 0, 0};
+                ice.depth_m = depth;
+                ice.count = 1;
+                ice.rockExposed = true;
+            }
+            return ice;
+        }
     }
     if (data.depressionAt(x, z)) {
         const auto& owner = data.at(
@@ -1989,8 +2047,8 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             TerrainSample terrain{int(std::floor(center.ground))};
             for (const int offset : {-1, 1, -pitch, pitch}) {
                 const auto neighbor = heights[index + offset];
-                terrain.slope = std::max(
-                    terrain.slope, std::abs(neighbor.ground - center.ground));
+                terrain.slope =
+                    std::max(terrain.slope, center.slopeTo(neighbor));
                 terrain.originalSlope =
                     std::max(terrain.originalSlope,
                              std::abs(neighbor.original - center.original));
@@ -2039,7 +2097,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 !surfaceWater.wet() && terrain.slope < 1 &&
                         data.generatorVersion >= WorldMeta::PolarPackVersion
                     ? snowNeighbourhoodSlope([&](int dx, int dz) {
-                          return heights[index + dx + dz * pitch].ground;
+                          return heights[index + dx + dz * pitch].substrate();
                       })
                     : terrain.slope,
                 legacyIceDepth,
@@ -2052,6 +2110,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 data.rockAt(originX + x, originZ + z)};
             auto& column = out.columns[z * Chunk::SIZE_X + x];
             column.floor_y = floorY;
+            column.glacier = center.glacier;
+            if (center.glacierDepth)
+                column.snowSlope =
+                    center.glacier == GlacierSurface::Pointed ? 1 : 0;
             if (column.lavaTopY >= 0) column.lavaOwner = volcano.owner;
             // In a bed-fast column, the saturated surface ramp is solid
             // too, including shallows that only occupy the ramp cell.

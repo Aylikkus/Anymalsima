@@ -554,6 +554,7 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                     : landforms::regionCeiling(terrainWorld, region->coord.x,
                                                region->coord.y, landmarks);
             if (!terrainWorld.regions.empty()) {
+                bool glacier = false;
                 // The macro ceiling still blends across adjacent regions;
                 // the volcano bound above already includes wide footprints
                 // reaching in from the surrounding ring.
@@ -570,6 +571,7 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                         const auto& neighbour =
                             terrainWorld
                                 .regions[size_t(z) * terrainWorld.width + x];
+                        glacier |= neighbour.hasFeature(FeatureMask::GLACIER);
                         const int neighbourCeiling =
                             TerrainTuning::surfaceCeiling(
                                 neighbour.land_height_m);
@@ -585,6 +587,11 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                                          neighbourCeiling +
                                              int(TerrainTuning::CliffMaxRise)));
                     }
+                if (glacier && terrainWorld.generatorVersion >=
+                                   WorldMeta::GlacierLandformVersion)
+                    ceiling = std::min(WORLD_HEIGHT_Y - 1,
+                                       std::max(ceiling, SEA_LEVEL_Y) +
+                                           landforms::GlacierMaxRise);
             }
             if (terrainWorld.hydrology)
                 ceiling =

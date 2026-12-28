@@ -138,8 +138,7 @@ const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
                                                        request.wrap.wrapsZ());
     const auto cell = request.cellAt(rx, rz);
     const bool dune = cell.hasFeature(FeatureMask::DESERT_DUNES);
-    const bool ice = cell.hasFeature(FeatureMask::GLACIER) ||
-                     cell.hasFeature(FeatureMask::ICE_SHEET) ||
+    const bool ice = cell.hasFeature(FeatureMask::ICE_SHEET) ||
                      cell.hasFeature(FeatureMask::ICE_GRAVE);
     RegionData data;
     data.sample = {float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
@@ -285,6 +284,7 @@ struct RegionalShape {
     float sheet = 0;
     float lava = 0;
     float depth = 0;
+    float glacier = 0;
 };
 
 struct Node {
@@ -292,7 +292,7 @@ struct Node {
     Paint color;
     Paint filtered;
     float dx = 0, dz = 0, curve = 0;
-    float regionalHeight = 0, regionalSnow = 0;
+    float regionalHeight = 0, regionalSnow = 0, glacierSnow = 0;
     bool slopeReady = false;
     bool fine = false;
     bool openOcean = false;
@@ -480,6 +480,21 @@ Node& Lattice::slopeNode(int x, int z) {
         n.dx = (east - west) / (2.f * step);
         n.dz = (south - north) / (2.f * step);
         if (palette) {
+            // Snow follows voxel terraces. Average it over the nearby ice
+            // so each step does not turn into a white line on the map.
+            if (n.sample.glacier) {
+                float total = 0, snowy = 0;
+                for (int dz = -2; dz <= 2; ++dz)
+                    for (int dx = -2; dx <= 2; ++dx) {
+                        const auto& sample = node(x + dx, z + dz).sample;
+                        if (!sample.glacier) continue;
+                        const float weight =
+                            (3 - std::abs(dx)) * (3 - std::abs(dz));
+                        total += weight;
+                        snowy += weight * fade(.025f, .5f, sample.snowDepth);
+                    }
+                n.glacierSnow = snowy / total;
+            }
             // Land color varies on the same broad grid as the relief. Coast
             // coverage is resolved separately at display resolution.
             if (!n.openOcean)
@@ -606,13 +621,14 @@ RegionalShape shapeAt(const Cell& cell) {
             cell.field([](const Node& n) { return float(n.sample.ice); }),
             cell.field([](const Node& n) { return float(n.sample.iceSheet); }),
             cell.field([](const Node& n) { return float(n.sample.lava); }),
-            cell.field([](const Node& n) { return n.sample.waterDepth; })};
+            cell.field([](const Node& n) { return n.sample.waterDepth; }),
+            cell.field([](const Node& n) { return float(n.sample.glacier); })};
 }
 
 RegionalShape blendShape(RegionalShape a, RegionalShape b, float w) {
-    return {std::lerp(a.wet, b.wet, w), std::lerp(a.ice, b.ice, w),
+    return {std::lerp(a.wet, b.wet, w),     std::lerp(a.ice, b.ice, w),
             std::lerp(a.sheet, b.sheet, w), std::lerp(a.lava, b.lava, w),
-            std::lerp(a.depth, b.depth, w)};
+            std::lerp(a.depth, b.depth, w), std::lerp(a.glacier, b.glacier, w)};
 }
 
 Paint regionalPixel(const preview_raster::Request& request, const Cell& coarse,
@@ -649,6 +665,21 @@ Paint regionalPixel(const preview_raster::Request& request, const Cell& coarse,
     auto land =
         blend({colorAt(&Paint::r), colorAt(&Paint::g), colorAt(&Paint::b)},
               {215, 99, 48}, fade(.05f, .95f, shape.lava));
+    if (shape.glacier > 0.f) {
+        // The glacier is dry ground. Shade its ice separately from both
+        // climate-coloured soil and the surrounding frozen water.
+        const float shade = coarse.field([](const Node& n) {
+            const float slope = std::hypot(n.dx, n.dz);
+            const float facing = (n.dx + n.dz) / (.12f + 1.414f * slope);
+            return fade(.01f, 1.25f, slope) * (.65f + .35f * facing);
+        });
+        const auto blue = blend({165, 222, 244}, {82, 160, 201}, shade);
+        const float snow =
+            coarse.field([](const Node& n) { return n.glacierSnow; });
+        const auto crest = blend(blue, {227, 245, 251}, snow);
+        land = blend(land, crest,
+                     std::min(1.f, shape.glacier / (1.f - shape.wet)));
+    }
     if (request.regionalContours) {
         const auto height =
             coarse.field([](const Node& n) { return n.regionalHeight; });
@@ -744,6 +775,7 @@ GeneratedSurfaceSample mixFold(const GeneratedSurfaceSample& base,
         out.coverType = mirror.coverType;
         out.ice = mirror.ice;
         out.iceSheet = mirror.iceSheet;
+        out.glacier = mirror.glacier;
         out.lava = mirror.lava;
     }
     return out;

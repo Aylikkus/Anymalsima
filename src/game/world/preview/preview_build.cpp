@@ -443,8 +443,7 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
             cell.snowDepth = cover.snowDepth;
             if (cell.wet()) {
                 cell.features &=
-                    ~uint32_t(FeatureMask::GLACIER | FeatureMask::ICE_SHEET |
-                              FeatureMask::SEA_ICE);
+                    ~uint32_t(FeatureMask::ICE_SHEET | FeatureMask::SEA_ICE);
                 cell.features |= uint32_t(cover.ice);
             }
             return cell;

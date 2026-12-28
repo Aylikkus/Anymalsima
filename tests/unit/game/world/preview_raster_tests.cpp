@@ -1112,7 +1112,8 @@ TEST(preview_planet_relief_keeps_water_and_ice_level) {
             if (x == 0) return waterCell();
             PreviewCell cell = landCell();
             cell.landHeightSeaM = x == 1 ? 25 : 400;
-            if (x == 5) cell.features = uint32_t(FeatureMask::GLACIER);
+            if (x == 5) cell.features = uint32_t(FeatureMask::ICE_SHEET);
+            if (x == 3) cell.features = uint32_t(FeatureMask::GLACIER);
             if (x == 6) cell.features = uint32_t(FeatureMask::ICE_GRAVE);
             return cell;
         });
@@ -1128,6 +1129,7 @@ TEST(preview_planet_relief_keeps_water_and_ice_level) {
         CHECK(pixel[0] == 128 && pixel[1] == 128);
         CHECK(pixel[2] == 0 && pixel[3] == 0);
     }
+    // A glacier owner no longer flattens its entire region to an ice sheet.
     const auto* peak = &relief[(80 * Pixels + 70) * 4];
     CHECK(peak[2] > 210 && peak[3] == 255);
     const auto* hillside = &relief[(80 * Pixels + 43) * 4];
@@ -1312,6 +1314,36 @@ TEST(preview_regional_uses_broad_shading_without_region_grid_ink) {
     CHECK(pixelColor(sea, 12, 12) == preview_surface::waterDepthColor(70.f));
     CHECK(pixelColor(sea, 36, 36) == preview_surface::waterDepthColor(4.f));
     CHECK(maxJump(sea) <= 12);
+}
+
+TEST(preview_regional_glacier_uses_blue_ice) {
+    // At the same elevation and climate the exposed glacier must differ
+    // from a sandy shore, even with no material textures in geometry mode.
+    preview_surface::Source source;
+    source.column = [](int x, int) {
+        GeneratedSurfaceSample sample;
+        sample.height = SEA_LEVEL_Y + 8;
+        sample.glacier = x >= 128 && x < 384;
+        if (x >= 256 && sample.glacier) sample.snowDepth = 1;
+        return sample;
+    };
+    auto request = makeRequest(4, 4, 0, 0, 4, 4, 96, 96, [](int, int) {
+        auto cell = landCell();
+        cell.landHeightM = SEA_LEVEL_Y + 8;
+        return cell;
+    });
+    request.surface = &source;
+    request.samplesPerRegion = 16;
+    request.regionalView = true;
+    const auto map = preview_raster::rasterize(request);
+    CHECK(!map.empty());
+    const auto shore = pixelColor(map, 12, 48);
+    const auto ice = pixelColor(map, 36, 48);
+    const auto snow = pixelColor(map, 60, 48);
+    CHECK(shore.r > shore.b);
+    CHECK(ice.b > ice.r + 50 && ice.g > ice.r);
+    CHECK(snow.r > ice.r + 35 && snow.b > snow.r);
+    CHECK(!map.wet[48 * 96 + 36]);
 }
 
 TEST(preview_regional_palette_uses_terrain_and_climate_over_column_swatches) {

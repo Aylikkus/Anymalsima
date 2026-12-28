@@ -274,9 +274,11 @@ float SurfaceSampler::seasonalTop(int x, int z) {
                     water.topTile() + 1, double(ice_grave::SnowDepth) * grave);
         } else {
             const auto shape = sampler.surfaceShape(x, z);
-            if (shape.code() || ground.slope < 1 || grave > 0.f) {
+            if (ground.glacier != GlacierSurface::None || shape.code() ||
+                ground.slope < 1 || grave > 0.f) {
                 ColumnGenerationInput stock;
                 stock.surface_y = ground.surface_y;
+                stock.glacier = ground.glacier;
                 stock.slope = ground.slope;
                 if (ground.slope < 1) stock.snowSlope = sampler.snowSlope(x, z);
                 stock.groundShape = shape;
@@ -380,6 +382,29 @@ bool landmarkCliffs(const World& world) {
         return world.generatorVersion >= WorldMeta::SphereLandmarksVersion;
     return world.generatorVersion >= WorldMeta::CliffLandmarkVersion;
 }
+
+// Smooth triangles spanning an ice wall sample soil beyond its footprint.
+// Include a four-tile collar so the wall and its neighbour share a grid.
+bool glacierIntersects(const World& world, int x, int z, int side) {
+    if (world.generatorVersion < WorldMeta::GlacierLandformVersion)
+        return false;
+    const int rx = x / WorldWrap::RegionSize, rz = z / WorldWrap::RegionSize;
+    for (int row = std::max(0, rz - 1);
+         row <= std::min(world.height - 1, rz + 1); ++row)
+        for (int col = std::max(0, rx - 1);
+             col <= std::min(world.width - 1, rx + 1); ++col) {
+            const auto& owner = world.regions[size_t(row) * world.width + col];
+            if (!owner.hasFeature(FeatureMask::GLACIER)) continue;
+            const auto ice =
+                landforms::glacierAt(col, row, world.genSettings.feature_seed);
+            const double dx = ice.centerX - std::clamp(ice.centerX, double(x),
+                                                       double(x + side));
+            const double dz = ice.centerZ - std::clamp(ice.centerZ, double(z),
+                                                       double(z + side));
+            if (std::hypot(dx, dz) <= ice.extent + 4) return true;
+        }
+    return false;
+}
 }  // namespace
 
 bool SurfaceSampler::hasCliffCell(int x, int z) const {
@@ -408,7 +433,7 @@ bool SurfaceSampler::hasCliffRoof(int x, int z) {
     return edit->groundY[i] == cliff.roofTopY;
 }
 
-bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
+bool SurfaceSampler::needsSteppedGeometry(int x0, int z0, int x1, int z1) {
     if (!landmarkCliffs(world)) return false;
     constexpr int side = 32;
     const int firstX = x0 - WorldWrap::mod(x0, side);
@@ -418,10 +443,12 @@ bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
             int wx = x, wz = z;
             canonicalColumn(wx, wz);
             const uint64_t key = (uint64_t(wx) << 32) | unsigned(wz);
-            const auto [it, inserted] = cliffGeometry.try_emplace(key);
-            if (inserted)
-                it->second = hasCliffCell(wx, wz) &&
-                             samplerFor(wx, wz).cliffIntersects(wx, wz, side);
+            const auto [it, inserted] = steppedGeometry.try_emplace(key);
+            if (inserted) {
+                it->second = glacierIntersects(world, wx, wz, side) ||
+                             (hasCliffCell(wx, wz) &&
+                              samplerFor(wx, wz).cliffIntersects(wx, wz, side));
+            }
             if (it->second) return true;
         }
     return false;
@@ -430,8 +457,9 @@ bool SurfaceSampler::hasCliffGeometry(int x0, int z0, int x1, int z1) {
 uint16_t SurfaceSampler::material(const RegionInput& data,
                                   const SurfaceColumn& column, int x, int y,
                                   int z) const {
-    const auto& region =
-        data.terrain.at(data.terrain.center.x, data.terrain.center.y).region;
+    const auto& center =
+        data.terrain.at(data.terrain.center.x, data.terrain.center.y);
+    const auto& region = center.region;
     const auto rock = data.terrain.rockAt(x, z);
     const int ceiling = rock.layers ? rock.ceiling : region.land_height_m;
     const auto* selected = LocationGenerator::layerAtDepth(
@@ -449,6 +477,7 @@ uint16_t SurfaceSampler::material(const RegionInput& data,
     // is the landmark substrate, not the deepest regional layer that happens
     // to fall at that height.
     if (column.soil.rockExposed && column.soil.count > 0 &&
+        column.soil.layers[0].block_id != center.ice_block_id &&
         y > region.land_height_m)
         selected = &column.soil.layers[0];
     return assets.getMaterialAlbedoLayer(
@@ -481,10 +510,10 @@ SurfaceColumn SurfaceSampler::column(int x, int z) {
     const float top = packTop(x, z);
     if (top > result.surfaceY + 1) result.snowTop = top;
     if (top > result.surfaceY + .005f) {
-        // Both material channels describe the exposed surface of the smooth
-        // patch. Stepped walls sample the actual substrate layers by height.
+        // Snow on a glacier caps its crest. Keep the exposed ice on walls.
         result.material = frozenMaterial(x, z, top);
-        if (result.roofUnderY < 0) result.rockMaterial = result.material;
+        if (result.roofUnderY < 0 && !result.glacier)
+            result.rockMaterial = result.material;
     }
     if (turn == SurfaceTurn::Rotate180)
         result.groundShape = result.groundShape.rotated(2);
@@ -500,10 +529,13 @@ uint16_t SurfaceSampler::frozenMaterial(int x, int z, float top) {
 }
 
 std::pair<uint16_t, uint16_t> SurfaceSampler::surfaceMaterials(int x, int z) {
-    // Both smooth-patch layers use the exposed pack. Skip substrate soil and
-    // shape sampling when those layers would be overwritten.
+    // Skip substrate sampling under snow except near glacier walls.
     const float top = packTop(x, z);
     if (top > height(x, z) + .005f) {
+        if (samplerFor(x, z).glacierAt(x, z)) {
+            const auto surface = column(x, z);
+            return {surface.material, surface.rockMaterial};
+        }
         const auto material = frozenMaterial(x, z, top);
         return {material, material};
     }
@@ -521,6 +553,7 @@ SurfaceColumn SurfaceSampler::generatedColumn(int x, int z) {
     const auto terrain = sampler.sample(x, z);
     SurfaceColumn result;
     result.surfaceY = terrain.surface_y;
+    result.glacier = terrain.glacier != GlacierSurface::None;
     const auto cliff = sampler.cliff(x, z);
     result.roofUnderY = cliff.present ? cliff.roofUnderY : -1;
     result.floorY = cliff.present ? cliff.floorY : result.surfaceY;
@@ -562,6 +595,7 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
     const auto volcano = terrain.volcanoAt(x, z);
     GeneratedSurfaceSample sample;
     sample.height = float(height);
+    sample.glacier = terrain.glacierAt(x, z);
     sample.lava = volcano.lavaTopY > surfaceY;
     if (water.wet() && water.surfaceY > bed) {
         sample.waterDepth = std::max(.01f, water.height() - sample.height);
@@ -579,7 +613,7 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
     }
 
     const bool paintSurface = detail != PreviewSurface::Geometry;
-    if (!paintSurface && !sphere) return sample;
+    if (!paintSurface && !sphere && !sample.glacier) return sample;
     const int day = snow::polar::seasonDay(snow::polar::StartingDay);
     const double stock =
         sample.lava || (sphere && water.wet()) || !snow::polar::supported(world)
@@ -600,7 +634,9 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
     }
     if (stock > 0) {
         ColumnGenerationInput support;
-        if (!sphere && detail == PreviewSurface::RiverClip && !water.wet()) {
+        support.glacier = ground.glacier;
+        if (!sphere && !sample.glacier && detail == PreviewSurface::RiverClip &&
+            !water.wet()) {
             // A close overhead clip resolves the gameplay ramp pattern into
             // bright dashes. Use continuous relief at the scale of the clip
             // to retain the snowline without sampling those individual ramps.

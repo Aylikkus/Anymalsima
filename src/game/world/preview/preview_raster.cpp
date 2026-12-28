@@ -43,8 +43,7 @@ bool cellHas(const PreviewCell& cell, FeatureMask feature) {
 
 bool landIce(const PreviewCell& cell) {
     return (cell.snowDepth < 0.f || cell.wet()) &&
-           (cellHas(cell, FeatureMask::ICE_SHEET) ||
-            cellHas(cell, FeatureMask::GLACIER));
+           cellHas(cell, FeatureMask::ICE_SHEET);
 }
 
 bool isIce(const PreviewCell& cell) {
@@ -259,16 +258,14 @@ Color illustratedLand(const PreviewCell& cell, float relief, bool depression) {
                                  smoothstep(.55f, .82f, cell.height));
     auto color = mix(earth, {119, 147, 88, 255}, grass);
 
-    // Snow is climate (temperature alone); the stored glacier and ice-sheet
-    // features add permanent cover. A region may carry both sea ice and a land
+    // Snow is climate (temperature alone); the ice-sheet flag adds
+    // permanent cover. A region may carry both sea ice and a land
     // ice sheet; the ice sheet still wins. Both land snow and ice read white,
     // and the relief tone is applied afterwards so ridges, rims and contour
     // lines stay visible through the cover instead of flattening into a blank
     // patch.
     float cover = snowCover(cell);
-    if (landIce(cell))
-        cover = std::max(cover,
-                         cell.hasFeature(FeatureMask::ICE_SHEET) ? .94f : .90f);
+    if (landIce(cell)) cover = std::max(cover, .94f);
     if (cover > .01f) color = mix(color, {232, 240, 245, 255}, cover);
     const Color lit = cover > .5f  ? Color{246, 248, 249, 255}
                       : depression ? Color{150, 124, 92, 255}
@@ -1032,7 +1029,6 @@ void drawRivers(Image& image, const Request& request,
             return false;
         const PreviewCell cell = request.cellAt(int(rx), int(rz));
         return cell.hasFeature(FeatureMask::ICE_SHEET) ||
-               cell.hasFeature(FeatureMask::GLACIER) ||
                (cell.wet() && cell.temperatureC < 0.0f);
     };
     const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
@@ -1642,7 +1638,6 @@ void drawLandmarkTrees(Image& image, const Request& request,
         // Screen-space water and tile edges only clip the projection.
         if (!shape &&
             (projectedRadius < 2.5 || cell.hasFeature(FeatureMask::ICE_SHEET) ||
-             cell.hasFeature(FeatureMask::GLACIER) ||
              (cell.wet() && cell.temperatureC < 0.0f)))
             return;
         if (shape && request.planetSymbols && !shape->crowns.empty() &&
@@ -1729,7 +1724,6 @@ void drawIndividualTrees(Image& image, const Request& request,
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
         // Never stamp a tree crown on a land ice sheet or frozen water.
         if (cell.hasFeature(FeatureMask::ICE_SHEET) ||
-            cell.hasFeature(FeatureMask::GLACIER) ||
             (cell.wet() && cell.temperatureC < 0.0f))
             return;
         if (mark.conifer) {
@@ -1797,7 +1791,6 @@ void drawBillboards(Image& image, const Request& request,
                 symbolCell(request, int64_t(std::floor(x / size)),
                            int64_t(std::floor(z / size)));
             if (anchor.hasFeature(FeatureMask::ICE_SHEET) ||
-                anchor.hasFeature(FeatureMask::GLACIER) ||
                 (anchor.wet() && anchor.temperatureC < 0.0f))
                 return;
         }
@@ -2536,10 +2529,7 @@ Image rasterize(const Request& request) {
                 PreviewCell dry = cell;
                 dry.flags &= uint8_t(~PreviewCell::Wet);
                 float cover = snowCover(dry);
-                if (landIce(dry))
-                    cover = std::max(
-                        cover,
-                        dry.hasFeature(FeatureMask::ICE_SHEET) ? .94f : .90f);
+                if (landIce(dry)) cover = std::max(cover, .94f);
                 target.cover = uint8_t(clampByte(cover * 255.f));
                 const bool sheet = landIce(cell);
                 const float frozenWater = frozenWaterCover(cell);

@@ -209,6 +209,12 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         world->projectionVersion != defaultProjectionVersion(world->shape))
         throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
+    // Before raised glaciers, the flag meant a 16 m water-ice target.
+    // Preserve the old shoreline and frozen volume when rebuilding a save.
+    if (world->generatorVersion < WorldMeta::GlacierLandformVersion)
+        for (auto& region : world->regions)
+            if (region.hasFeature(FeatureMask::GLACIER))
+                region.addFeature(FeatureMask::ICE_SHEET);
     const bool buildsHydrology =
         world->isSphere()
             ? slot.meta.generatorVersion >= WorldMeta::SphereHydrologyVersion

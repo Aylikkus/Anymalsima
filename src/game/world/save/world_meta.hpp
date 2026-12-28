@@ -211,8 +211,9 @@ struct WorldMeta : ISerializable {
     static constexpr int LevelRiverVersion = 82;
     static constexpr int CraterPoolVersion = 84;
     // 86/87 retain local topsoil cover on dry cliff floors.
-    static constexpr int TorusGeneratorVersion = 86;
-    static constexpr int GeneratorVersion = 87;
+    static constexpr int GlacierLandformVersion = 88;
+    static constexpr int TorusGeneratorVersion = 88;
+    static constexpr int GeneratorVersion = 89;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

@@ -224,7 +224,7 @@ Repeat step 01 with ordinary terrain, a compound village fixture, active snowfal
 **Playcheck J.** In a new world, travel from rain to a polar shelter, alter a shore and excavate under the pack. Spend a season away, return and reload. In the disposable pre-feature world, verify the stored date, original buildings, old dam and terrain edits before advancing through its first weather. Record final performance evidence, any accepted approximations, and the maintainer result.
 
 **Carry-over from step 19.** Seasonal ice outside the generated
-`ICE_SHEET`, `GLACIER` and `SEA_ICE` features still lacks the snow cap that
+`ICE_SHEET` and `SEA_ICE` features still lacks the snow cap that
 feature ice receives from generated columns. Step 21 must fix snow on that
 derived seasonal ice using the same partial-cell occupancy treatment that is
 planned for water in partially solid tiles, so the snow sits on the actual
@@ -2485,8 +2485,18 @@ The 60x stall came from running the per-column thermal refinement over a
 large visited area every half second. The broad ice field is now driven by
 the generated region features and a five-day seasonal target:
 
+- From generators 88 (torus) and 89 (sphere), `GLACIER` marks a solid
+  landform. Regions below −5 °C can host solid ice mounds or curved ridges
+  within a 3×3 region square. Cold coasts and rugged uplands are favoured.
+  Isolated glaciers are rare on open pack ice. The ice rises 5–30 m above
+  the ground or sea, with solid blocks down to the seabed offshore. Broad tops
+  retain up to a metre of seasonal snow across their terraces. Pointed tops
+  shed it. Ground beside the ice retains snow according to the slope of the
+  underlying terrain.
+  Water outside the footprint follows the usual freezing rules. Older maps
+  retain their original 16 m water-ice target on load.
 - `surface_ice::Regional` samples the region grid and produces a target ice
-  thickness in metres. `ICE_SHEET` and `GLACIER` regions target **16 m**;
+  thickness in metres. `ICE_SHEET` regions target **16 m**;
   `SEA_ICE` targets **1 m**; ordinary water uses the seasonal temperature
   and the existing 1 m cap. Targets are blended bilinearly across region
   centres, so an ice sheet hands over smoothly to one-metre sea ice instead
@@ -2495,7 +2505,7 @@ the generated region features and a five-day seasonal target:
   only at 1x. At 60x/7200x a five-day step would arrive every few frames
   and force a full LOD refresh, so target changes are deferred until the
   clock returns to 1x.
-- `ICE_SHEET`, `GLACIER` and `SEA_ICE` regions write ice and a snow block
+- `ICE_SHEET` and `SEA_ICE` regions write ice and a snow block
   directly into generated chunk columns. The ice is an ordinary solid block
   from the first frame, so there is no water flash. Old saved chunks are
   migrated on publish and marked dirty for saving. Ordinary seasonal lake

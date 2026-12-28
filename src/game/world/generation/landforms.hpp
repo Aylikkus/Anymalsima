@@ -19,10 +19,27 @@ class World;
 // owners from canonical region coordinates, the world feature seed and a
 // family salt. Owners are looked up in the captured halo, distances use the
 // nearest wrapped image, and overlaps resolve by stable owner key.
-//
-// Only the volcano family ships in this slice; the same owner-selection shape
-// is used by the generators added later.
 namespace landforms {
+
+// One owner in the middle of a 3x3 region square. All dimensions are
+// measured in tiles, relative to the owner's canonical centre.
+inline constexpr int GlacierMaxRise = 30;
+struct Glacier {
+    enum class Shape { Mound, Ridge };
+    Shape shape;
+    double centerX, centerZ;
+    double extent, halfWidth;
+    double dirX, dirZ, bend;
+    int rise;
+    bool pointed;
+    uint32_t seed;
+
+    int heightAt(double x, double z) const;
+};
+
+Glacier glacierAt(int rx, int rz, uint32_t featureSeed);
+void selectGlaciers(World& world,
+                    const std::function<bool()>& shouldCancel = {});
 
 inline constexpr const char* BasaltBlockName = "blocks.basalt";
 inline constexpr const char* VolcanicVentBlockName = "blocks.volcanic_vent";

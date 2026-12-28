@@ -30,7 +30,7 @@ namespace surface_ice {
 inline constexpr std::array<float, 7> StageThickness{0.f,  .05f, .10f, .25f,
                                                      .50f, .75f, 1.f};
 inline constexpr uint8_t ThroughStage = 7;
-// A feature-managed ice sheet or glacier is thicker than the ordinary 1 m
+// A feature-managed ice sheet is thicker than the ordinary 1 m
 // stage ladder. Its exact thickness is the regional target.
 inline constexpr uint8_t DeepStage = 8;
 // Flowing reaches form ice more slowly than still water.

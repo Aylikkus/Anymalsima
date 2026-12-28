@@ -936,8 +936,11 @@ brown tones. Snow now comes from annual temperature alone
 (`smoothstep(3 °C, −10 °C)`), so cold lowlands and dry country are covered
 rather than requiring the old elevation and humidity thresholds. Snow and land
 ice share a white cover, and the relief tone is mixed after the cover so
-ridges, rims and contours remain visible through it. Stored `GLACIER` and
-`ICE_SHEET` features add permanent white cover independent of the temperature.
+ridges, rims and contours remain visible through it. The `ICE_SHEET` flag
+adds permanent white cover independent of temperature. A `GLACIER` flag marks
+the region that owns a curved ridge or solid mound. The regional map shades
+the actual ice footprint blue, with darker sides and pale snow caps. The
+surrounding land and water keep their usual colours.
 
 A cold region may carry both `SEA_ICE` and `ICE_SHEET`. The region-level ice
 sheet wins, so the white cover is never suppressed by the sea-ice flag and the

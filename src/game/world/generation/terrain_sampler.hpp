@@ -95,10 +95,13 @@ inline int surfaceCeiling(int landHeight) {
 }
 }  // namespace TerrainTuning
 
+enum class GlacierSurface : uint8_t { None, Shoulder, Pointed };
+
 struct TerrainSample {
     int surface_y = 0;
     double slope = 0;
     double originalSlope = 0;
+    GlacierSurface glacier = GlacierSurface::None;
 };
 
 // Attached rock overhang at a cliff edge (generator 44). `floorY` is the
@@ -135,6 +138,7 @@ struct TerrainRegion {
     GroundCoverProfile cover;
     // Landmark substrates resolved once per region. Zero when the installed
     // asset set does not provide the optional definition.
+    uint8_t ice_block_id = 0;
     uint8_t basalt_block_id = 0;
     uint8_t volcanic_vent_block_id = 0;
     uint8_t salt_crust_block_id = 0;
@@ -325,9 +329,7 @@ struct TerrainNeighborhood {
 };
 
 inline int permanentIceDepth(const Region& region) {
-    if (region.hasFeature(FeatureMask::ICE_SHEET) ||
-        region.hasFeature(FeatureMask::GLACIER))
-        return 16;
+    if (region.hasFeature(FeatureMask::ICE_SHEET)) return 16;
     return region.hasFeature(FeatureMask::SEA_ICE) ? 1 : 0;
 }
 
@@ -444,6 +446,7 @@ struct ColumnGenerationInput {
     SoilColumn floorSoil;
     RockColumn rock{};
     uint64_t lavaOwner = 0;
+    GlacierSurface glacier = GlacierSurface::None;
 
     // Water occupies the space above the floor, not above a projecting roof.
     int waterBedY() const { return floor_y >= 0 ? floor_y : surface_y; }
@@ -499,6 +502,9 @@ class TerrainSampler {
     double continuousGround(int64_t x, int64_t z) const {
         return shapeHeights(x, z).ground;
     }
+    bool glacierAt(int64_t x, int64_t z) const {
+        return !glaciers.empty() && shapeHeights(x, z).glacierDepth > 0;
+    }
     TerrainSample sample(int64_t x, int64_t z) const;
     double snowSlope(int64_t x, int64_t z) const;
     // Generated surface profile of one tile, using the same deterministic
@@ -533,6 +539,14 @@ class TerrainSampler {
         bool cliffShaped = false;
         int ownerRegionX = -1;
         int ownerRegionZ = -1;
+        int glacierDepth = 0;
+        GlacierSurface glacier = GlacierSurface::None;
+        // Neighbouring soil and snow follow the bed beneath an ice wall.
+        double substrate() const { return glacierDepth ? original : ground; }
+        double slopeTo(const Heights& neighbor) const {
+            return std::abs(ground - (glacierDepth ? neighbor.ground
+                                                   : neighbor.substrate()));
+        }
     };
     Heights heightsAt(double x, double z, std::optional<double> coast = {},
                       bool withoutLandforms = false) const;
@@ -600,4 +614,5 @@ class TerrainSampler {
     landforms::VolcanoField volcanoes;
     landforms::LandmarkField landmarks;
     landforms::RavineField ravines;
+    std::vector<landforms::Glacier> glaciers;
 };

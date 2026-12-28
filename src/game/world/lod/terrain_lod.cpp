@@ -305,7 +305,7 @@ struct TerrainCells {
 
     void add(SurfaceSampler& sampler, int x, int z, int x1, int z1, int step,
              bool rivers, bool ice, bool cliffs = false) {
-        const bool cliff = cliffs && sampler.hasCliffGeometry(x, z, x1, z1);
+        const bool cliff = cliffs && sampler.needsSteppedGeometry(x, z, x1, z1);
         const bool pool = molten && !cliff && sampler.hasMolten(x, z, x1, z1);
         const int spacing = pool ? 1 : cliff ? CliffSpacing : step;
         const bool channel =
@@ -673,7 +673,7 @@ float meshHeight(const Patch& p, SurfaceSampler& sampler, float x, float z) {
     const int endZ = std::min(p.z + p.zExtent(), sampler.depth());
     const int tx = std::clamp(int(x), p.x, endX - 1);
     const int tz = std::clamp(int(z), p.z, endZ - 1);
-    if (sampler.hasCliffGeometry(tx, tz, tx + 1, tz + 1)) {
+    if (sampler.needsSteppedGeometry(tx, tz, tx + 1, tz + 1)) {
         return sampler.exteriorHeight(cliffSample(tx, CliffSpacing),
                                       cliffSample(tz, CliffSpacing));
     }
@@ -766,8 +766,8 @@ Mesh joinDetails(std::span<const Patch> layout,
                     const auto inside = sampler.column(ix, iz);
                     // Cliff proxies already have exposed interval walls. A
                     // height-field join here would cover the opening again.
-                    if (sampler.hasCliffGeometry(int(ox), int(oz), int(ox) + 1,
-                                                 int(oz) + 1) ||
+                    if (sampler.needsSteppedGeometry(
+                            int(ox), int(oz), int(ox) + 1, int(oz) + 1) ||
                         inside.roofUnderY >= 0)
                         continue;
                     // Detailed chunks and shaped stepped patches expose their
@@ -840,7 +840,7 @@ Mesh joinDetails(std::span<const Patch> layout,
                     const auto inside = sampler.column(cix, ciz);
                     const auto centre = topology->canonicalTile(
                         int(std::floor(ox)), int(std::floor(oz)));
-                    if (sampler.hasCliffGeometry(
+                    if (sampler.needsSteppedGeometry(
                             centre.canonical.x, centre.canonical.z,
                             centre.canonical.x + 1, centre.canonical.z + 1) ||
                         inside.roofUnderY >= 0)
@@ -1237,9 +1237,9 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
         if (cancelled.load(std::memory_order_relaxed)) return {};
         for (int x = p.x; x < endX; x += p.spacing) {
             const bool cliff =
-                !stepped &&
-                sampler.hasCliffGeometry(x, z, std::min(x + p.spacing, endX),
-                                         std::min(z + p.spacing, endZ));
+                !stepped && sampler.needsSteppedGeometry(
+                                x, z, std::min(x + p.spacing, endX),
+                                std::min(z + p.spacing, endZ));
             if (cliff && (x % CliffSpacing || z % CliffSpacing)) continue;
             const int spacing =
                 cliff ? std::max(p.spacing, CliffSpacing) : p.spacing;
@@ -1284,7 +1284,9 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
             }
             const float y = columnTop(column);
             quad(mesh, {float(x), y, float(z)}, {float(x), y, z1}, {x1, y, z1},
-                 {x1, y, float(z)}, column.material);
+                 {x1, y, float(z)}, column.material, -1,
+                 column.glacier ? -1.f : 0.f,
+                 column.glacier ? 0u : 0xffffffffu);
             if (column.roofUnderY >= 0) {
                 CoverTexel cover;
                 const auto layer =
@@ -1311,7 +1313,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                                 : edge == 2 ? Point{float(x), 0, float(z)}
                                             : Point{x1, 0, z1};
                 if (cliff && !outside &&
-                    !sampler.hasCliffGeometry(nx, nz, nx + 1, nz + 1)) {
+                    !sampler.needsSteppedGeometry(nx, nz, nx + 1, nz + 1)) {
                     const bool alongZ = edge < 2;
                     const auto& positions =
                         alongZ ? cells.xs.at(int(a.x)) : cells.zs.at(int(a.z));
@@ -1335,6 +1337,7 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                 }
                 const auto quadWall = [&](float low, float high, float rim,
                                           float layer, float kind) {
+                    if (column.glacier) rim = -1;
                     shadeQuad(mesh,
                               {{{a.x, low, a.z},
                                 {b.x, low, b.z},
@@ -1354,7 +1357,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                     // surface. Preserve the strata below it and on cliffs.
                     if (column.snowTop && tileY > column.surfaceY)
                         return column.material;
-                    return boundary && !outside && tileY >= int(y) - 2
+                    return !column.glacier && boundary && !outside &&
+                                   tileY >= int(y) - 2
                                ? column.material
                                : sampler.materialAt(mx, tileY, mz);
                 };
@@ -1542,7 +1546,8 @@ Mesh build(const Patch& p, SurfaceSampler& sampler,
                                         : int((x + xx) * .5f);
                 const int iz = edge < 2 ? int((z + zz) * .5f)
                                         : (edge == 2 ? p.z : endZ - 1);
-                if (sampler.hasCliffGeometry(ix, iz, ix + 1, iz + 1)) continue;
+                if (sampler.needsSteppedGeometry(ix, iz, ix + 1, iz + 1))
+                    continue;
                 const auto a = point(x, z), b = point(xx, zz);
                 const float bottom =
                     outer ? 0 : std::max(0.f, std::min(a.y, b.y) - skirt);

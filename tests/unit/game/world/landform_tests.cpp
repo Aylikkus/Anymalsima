@@ -251,6 +251,283 @@ double coreStep(const TerrainSampler& sampler,
 }
 }  // namespace
 
+TEST(glacier_layout_and_selection) {
+    using Shape = landforms::Glacier::Shape;
+    const auto small = landforms::glacierAt(1, 1, 20);
+    CHECK(small.heightAt(192, 192) >= 5);
+    CHECK(!small.heightAt(257, 192));
+
+    const auto mound = landforms::glacierAt(1, 1, 35);
+    CHECK(mound.shape == Shape::Mound);
+    // No hollow centre, even on the steep, broken variant.
+    for (int z = -24; z <= 24; ++z)
+        for (int x = -24; x <= 24; ++x)
+            CHECK(mound.heightAt(192 + x, 192 + z) >= 5);
+    const auto ridge = landforms::glacierAt(1, 1, 25);
+    CHECK(ridge.shape == Shape::Ridge);
+    CHECK(ridge.heightAt(192, 192) >= 5);
+    const auto sample = [&](double u, double v) {
+        return ridge.heightAt(
+            192 + ridge.extent * (u * ridge.dirX - v * ridge.dirZ),
+            192 + ridge.extent * (u * ridge.dirZ + v * ridge.dirX));
+    };
+    // At both ends the crest bends away from the central tangent.
+    for (double u : {-.68, .68}) {
+        CHECK(sample(u, ridge.bend * u * u) >= 5);
+        CHECK(!sample(u, 0));
+    }
+    for (const auto& shape : {mound, ridge}) {
+        CHECK(!shape.heightAt(384, 192));
+        CHECK(!shape.heightAt(192, 0));
+        CHECK(!shape.heightAt(384, 384));
+    }
+
+    for (bool sphere : {false, true}) {
+        auto world = volcanoWorld(false, 3, 3, 978);
+        if (sphere) world.setShape(WorldShape::SphereOctahedral);
+        auto& owner = world.regions[4];
+        landforms::selectGlaciers(world);
+        CHECK(!owner.hasFeature(FeatureMask::GLACIER));
+        owner.temperature_c = -10;
+        world.regions[0].addFeature(FeatureMask::CRATER);
+        landforms::selectGlaciers(world);
+        CHECK(!owner.hasFeature(FeatureMask::GLACIER));
+        world.regions[0].removeFeature(FeatureMask::CRATER);
+        landforms::selectGlaciers(world);
+        CHECK(owner.hasFeature(FeatureMask::GLACIER));
+        CHECK(!permanentIceDepth(owner));
+    }
+}
+
+TEST(glacier_spacing_and_coastal_preference) {
+    const auto sites = [](bool coast) {
+        auto world = volcanoWorld(false, 96, 96, 90);
+        for (auto& r : world.regions) {
+            r.temperature_c = -18;
+            if (!coast || r.coord.x % 4 < 2) {
+                r.land = LandType::DEEP_WATER;
+                r.land_height_m = SEA_LEVEL_Y - 96;
+                r.addFeature(FeatureMask::ICE_SHEET);
+            }
+        }
+        landforms::selectGlaciers(world);
+        int count = 0;
+        for (int z = 0; z < world.height; ++z)
+            for (int x = 0; x < world.width; ++x) {
+                if (!world.regions[z * world.width + x].hasFeature(
+                        FeatureMask::GLACIER))
+                    continue;
+                ++count;
+                for (int dz = -3; dz <= 3; ++dz)
+                    for (int dx = -3; dx <= 3; ++dx) {
+                        if ((!dx && !dz) || x + dx < 0 || z + dz < 0 ||
+                            x + dx >= world.width || z + dz >= world.height)
+                            continue;
+                        CHECK(!world.regions[(z + dz) * world.width + x + dx]
+                                   .hasFeature(FeatureMask::GLACIER));
+                    }
+            }
+        return count;
+    };
+    const int sea = sites(false);
+    const int coast = sites(true);
+    CHECK(sea > 0 && sea < 50);
+    CHECK(coast > 3 * sea && coast < 200);
+}
+
+TEST(glacier_natural_seed_sites) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    assets.loadContent<Block>("blocks/weather.json");
+    auto settings = WorldGenSettings::fromSeed(90);
+    settings.width = settings.height = 64;
+    const auto world =
+        WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    const auto& blocks = assets.getStorage<Block>();
+    const auto ice = blocks.items.at(blocks.indexByName.at("blocks.ice")).id;
+    int land = 0, sea = 0;
+    for (const auto& region : world.regions) {
+        if (!region.hasFeature(FeatureMask::GLACIER)) continue;
+        CHECK(region.temperature_c < -5);
+        const auto wall = landforms::glacierAt(region.coord.x, region.coord.y,
+                                               settings.feature_seed);
+        const int x = int(wall.centerX);
+        const int z = int(wall.centerZ);
+        const auto data = TerrainNeighborhood::capture(
+            world, {unsigned(x / 128), unsigned(z / 128)}, assets);
+        TerrainSampler sampler(data);
+        const auto sample = sampler.sample(x, z);
+        const auto soil = sampler.soil(x, z, sample);
+        CHECK(soil.count == 1 && soil.layers[0].block_id == ice);
+        const int bed = sample.surface_y - soil.depth_m;
+        const bool ocean = bed < SEA_LEVEL_Y && !data.depressionAt(x, z);
+        const int rise = sample.surface_y - (ocean ? SEA_LEVEL_Y : bed);
+        CHECK(rise >= 5 && rise <= 30);
+        if (ocean && !world.hydrology->regionHasOcean(
+                         int(data.center.y) * world.width + int(data.center.x)))
+            continue;
+        if ((ocean ? sea : land)++ == 0)
+            std::cout << (ocean ? "Sea" : "Land") << " glacier, region "
+                      << region.coord.x << "," << region.coord.y << " tile "
+                      << x << "," << sample.surface_y << "," << z << "\n";
+    }
+    CHECK(land > 0);
+    CHECK(sea > 0);
+}
+
+TEST(glacier_columns_and_snow) {
+    test::Assets assets;
+    auto blocks = assets.getStorage<Block>().items;
+    blocks[1].name = "blocks.ice";
+    assets.setData(std::move(blocks));
+    for (bool sea : {true, false}) {
+        // Broad shoulders at sea and pointed ice on land.
+        auto world = volcanoWorld(false, 3, 3, sea ? 22 : 35);
+        for (auto& r : world.regions) {
+            r.temperature_c = -10;
+            if (sea) {
+                r.land = LandType::WATER;
+                r.land_height_m = SEA_LEVEL_Y - 40;
+                r.addFeature(FeatureMask::SEA_ICE);
+            }
+        }
+        const auto bareData =
+            TerrainNeighborhood::capture(world, {1, 1}, assets);
+        TerrainSampler bare(bareData);
+        world.regions[4].addFeature(FeatureMask::GLACIER);
+        const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+        const auto next = TerrainNeighborhood::capture(world, {2, 1}, assets);
+        TerrainSampler sampler(data), neighbor(next);
+        SurfaceSampler distant(world, assets);
+        constexpr unsigned z = 192;
+
+        for (unsigned x : {192u, 255u, 256u}) {
+            const auto columns = neighbor.columns(x / 16, z / 16);
+            const auto& column = columns.columns[x % 16];
+            const int bed = bare.tileSurface(x, z);
+            const int top = column.surface_y;
+            const int rise = top - std::max(SEA_LEVEL_Y, bed);
+            CHECK(rise >= 5 && rise <= 30);
+            CHECK(!column.water.wet() && !column.groundShape.code());
+            EQUAL(top, sampler.tileSurface(x, z),
+                  "same wall from both regions");
+            EQUAL(top, distant.height(x, z), "LOD height");
+            CHECK(distant
+                      .initialSurface(x, z,
+                                      SurfaceSampler::PreviewSurface::Geometry)
+                      .glacier);
+            const auto lod = distant.column(x, z);
+            EQUAL(lod.material, 9, "ice top");
+            EQUAL(lod.rockMaterial, 9, "ice sides");
+            const auto pack = snow::polar::Baselines::run(column, 2.);
+            CHECK(bool(pack) == sea);
+            if (pack) {
+                EQUAL(pack->volume(), snow::UnitsPerCubicMetre, "shallow cap");
+                auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
+                snow->block = 1;
+                snow->iceBlock = 2;
+                snow->initialPacks = false;
+                auto tops = std::make_shared<snow::PackTops>();
+                (*tops)[{int(x), int(z)}] = pack->top;
+                snow->edits[{x / 16, z / 16}] = tops;
+                distant.setSnow(snow);
+                const auto [cap, side] = distant.surfaceMaterials(x, z);
+                EQUAL(cap, 7, "snow on flat crest");
+                EQUAL(side, 9, "bare ice under snow");
+                distant.setSnow(nullptr);
+            }
+            for (unsigned slab = bed / 16; slab <= unsigned(top + 1) / 16;
+                 ++slab) {
+                Chunk chunk;
+                LocationGenerator{}.generateChunk(
+                    chunk, {x / 16, slab, z / 16}, {},
+                    world.regions[3 + x / 128], Rocks, {}, &columns, 2, 3);
+                for (int i = 0; i < 16; ++i) {
+                    const int y = int(slab) * 16 + i;
+                    const auto& tile = chunk.tiles[0][i][x % 16];
+                    CHECK(tile.liquid == LiquidType::None);
+                    EQUAL(int(tile.block_id),
+                          y <= bed   ? 1
+                          : y <= top ? 2
+                                     : 0,
+                          "ice from bed to crest");
+                }
+            }
+        }
+
+        EQUAL(sampler.tileSurface(32, 32), bare.tileSurface(32, 32),
+              "outside wall");
+        if (sea) CHECK(sampler.featureIceDepth(32, 32) == 1);
+        world.generatorVersion = WorldMeta::GlacierLandformVersion - 1;
+        const auto old = TerrainNeighborhood::capture(world, {1, 1}, assets);
+        EQUAL(TerrainSampler(old).tileSurface(192, z), bare.tileSurface(192, z),
+              "legacy map has no raised ice");
+    }
+}
+
+TEST(glacier_snow_and_lod_edges) {
+    test::Assets assets;
+    auto blocks = assets.getStorage<Block>().items;
+    blocks[1].name = "blocks.ice";
+    assets.setData(std::move(blocks));
+    auto world = volcanoWorld(false, 3, 3, 20);
+    for (auto& region : world.regions) region.temperature_c = -40;
+    const auto plain = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    world.regions[4].addFeature(FeatureMask::GLACIER);
+    const auto raised = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler bare(plain), ice(raised);
+    const snow::polar::Baselines polar(world);
+    int edges = 0, steps = 0;
+    for (int cx = 8; cx < 16; ++cx) {
+        const auto before = bare.columns(cx, 12);
+        const auto after = ice.columns(cx, 12);
+        for (int i = 0; i < 256; ++i) {
+            const int x = cx * 16 + i % 16, z = 192 + i / 16;
+            const auto& column = after.columns[i];
+            if (ice.glacierAt(x, z)) {
+                const auto pack = snow::polar::Baselines::run(column, 12.);
+                CHECK(pack);
+                EQUAL(pack->volume(), snow::UnitsPerCubicMetre,
+                      "filled terrace");
+                CHECK(polar.at(x, z, column));
+                EQUAL(snow::polar::capacity(column), snow::UnitsPerCubicMetre,
+                      "later accumulation");
+                if (column.slope >= 1) ++steps;
+            } else if (ice.glacierAt(x + 1, z) || ice.glacierAt(x - 1, z)) {
+                EQUAL(column.slope, before.columns[i].slope, "ground slope");
+                EQUAL(column.snowSlope, before.columns[i].snowSlope,
+                      "snow retention beside ice");
+                if (snow::polar::Baselines::run(column, 12.)) ++edges;
+            }
+        }
+    }
+    CHECK(edges > 0 && steps > 0);
+
+    SurfaceSampler distant(world, assets);
+    auto snapshot = std::make_shared<snow::polar::SurfaceSnapshot>();
+    snapshot->block = 1;
+    snapshot->iceBlock = 2;
+    snapshot->initialPacks = true;
+    distant.setSnow(snapshot);
+    CHECK(distant.column(192, 192).snowTop > 0);
+    std::atomic_bool running{false};
+    const auto mesh = TerrainLod::build({128, 128, 4}, distant, running, 8);
+    int walls = 0;
+    // Trace each vertical triangle to the four-tile cell behind it.
+    for (size_t i = 0; i < mesh.indices.size(); i += 3) {
+        const auto& a = mesh.vertices[mesh.indices[i]];
+        if (a.ny != 0) continue;
+        const auto& b = mesh.vertices[mesh.indices[i + 1]];
+        const auto& c = mesh.vertices[mesh.indices[i + 2]];
+        const int x = int((a.x + b.x + c.x) / 3 - a.nx) / 4 * 4 + 2;
+        const int z = int((a.z + b.z + c.z) / 3 - a.nz) / 4 * 4 + 2;
+        if (!ice.glacierAt(x, z)) continue;
+        EQUAL(a.layer, 9, "explicit ice wall beneath snow");
+        ++walls;
+    }
+    CHECK(walls > 0);
+}
+
 TEST(volcano_avoids_wide_relief) {
     // Seed 2682589187560919013 had a crater immediately west of a vent.
     // Its rim lowered the bed by 116 tiles while lava stayed at summit level.

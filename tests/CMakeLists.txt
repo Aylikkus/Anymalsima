@@ -360,6 +360,11 @@ set(world_cases
     layers_cover_depth
     layers_depth_limit
     layers_missing_rock
+    glacier_layout_and_selection
+    glacier_spacing_and_coastal_preference
+    glacier_columns_and_snow
+    glacier_snow_and_lod_edges
+    glacier_natural_seed_sites
     volcano_avoids_wide_relief
     volcano_shape_and_control
     volcano_natural_seed_sites
@@ -569,6 +574,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_atlas_marks_depressions_as_brown_lowland
              preview_atlas_ice_sheet_stays_white_and_interpolates
              preview_regional_uses_broad_shading_without_region_grid_ink
+             preview_regional_glacier_uses_blue_ice
              preview_regional_palette_uses_terrain_and_climate_over_column_swatches
              preview_overhead_contours_join_tiles_and_wrapped_views
              preview_overhead_refines_a_narrow_channel_between_probes
@@ -653,6 +659,7 @@ set_tests_properties(
 # These probes generate natural worlds and refine their water footprints.
 set_tests_properties(game.world.coral_natural_seed_probe
     game.world.landform_natural_seed_probe
+    game.world.glacier_natural_seed_sites
     game.world.vegetation_flags_natural_seed_mangrove
     game.world.landform_salt_clusters_form_a_flat_dent PROPERTIES TIMEOUT 60)
 # Both walk generated LOD halos and cliff candidates; they exceed the generic

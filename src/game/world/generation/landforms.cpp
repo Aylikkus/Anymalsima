@@ -4,6 +4,7 @@
 #include <climits>
 #include <cmath>
 #include <limits>
+#include <numbers>
 
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landmark_topology.hpp"
@@ -744,6 +745,114 @@ double LandformCluster::cellEdgeDistance(double x, double z) const {
     const double edgeZ = arcEdge(point.z, double(cellStartZ) * RegionSize,
                                  double(cellSizeZ) * RegionSize, periodZ);
     return std::max(0.0, std::min(edgeX, edgeZ));
+}
+
+Glacier glacierAt(int rx, int rz, uint32_t featureSeed) {
+    const uint32_t seed = featureSeed ^ 0x474c4143u;
+    const auto roll = [&](unsigned salt) { return unit(rx, rz, seed ^ salt); };
+    const double extent = std::lerp(32., 1.5 * RegionSize, roll(1));
+    const bool mound = roll(2) < .55;
+    const double angle = std::numbers::pi * roll(7);
+    const double width =
+        mound ? std::lerp(.60, .92, roll(3)) : std::lerp(.15, .32, roll(3));
+    const double bend = std::lerp(.24, .50, roll(8)) * (roll(9) < .5 ? -1 : 1);
+    const int rise = 5 + int((GlacierMaxRise - 4) * roll(4));
+    return {mound ? Glacier::Shape::Mound : Glacier::Shape::Ridge,
+            (rx + .5) * RegionSize,
+            (rz + .5) * RegionSize,
+            extent,
+            width * extent,
+            std::cos(angle),
+            std::sin(angle),
+            mound ? .18 * bend : bend,
+            rise,
+            rise >= 10 && roll(5) < .45,
+            uint32_t(roll(6) * 0xffffffffu)};
+}
+
+int Glacier::heightAt(double x, double z) const {
+    const double dx = x - centerX, dz = z - centerZ;
+    const double r2 = (dx * dx + dz * dz) / (extent * extent);
+    if (r2 >= 1.) return 0;
+
+    // Bend the whole cross-section around one curved spine. The broad end
+    // feeds a tapering tongue, with a different bearing at every site.
+    const double u = (dx * dirX + dz * dirZ) / extent;
+    const double v = (-dx * dirZ + dz * dirX) / extent;
+    const double spine = bend * u * u;
+    const double width = halfWidth / extent * (1. - .27 * u);
+    if (std::abs(v - spine) > width * 1.25) return 0;
+    const auto noise = [&](int scale, uint32_t salt) {
+        return SoilGenerator::field(x, z, scale, seed ^ salt) - .5;
+    };
+    const double lobes = noise(std::max(12, int(extent / 3)), 1);
+    const double across = (v - spine) / width + .38 * lobes;
+    const double edge = .90 + .28 * lobes + .14 * noise(11, 2);
+    const double radius =
+        std::max(r2, (u * u + across * across) / (edge * edge));
+    if (radius >= 1.) return 0;
+
+    // A filled summit grades into broken, steep blue faces. Sharper crests
+    // have fluted spires, while broad shoulders can retain a snow pack.
+    const double crown = std::sqrt(1. - radius);
+    double profile = .28 + .72 * crown + .19 * noise(19, 3);
+    if (pointed) {
+        const double flutes = 1. - std::abs(2. * noise(9, 4));
+        profile = .20 + .80 * crown * crown * (.46 + .54 * flutes);
+    }
+    return std::clamp(int(std::lround(rise * profile)), 5, rise);
+}
+
+void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
+    if (world.generatorVersion < WorldMeta::GlacierLandformVersion) return;
+    const auto conflicts =
+        FeatureMask::VOLCANO | FeatureMask::PLATEAU | FeatureMask::CRATER |
+        FeatureMask::RAVINE | FeatureMask::CLIFF | FeatureMask::BADLANDS |
+        FeatureMask::SALT_FLATS | FeatureMask::LAKE | FeatureMask::OASIS |
+        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::DELTA |
+        FeatureMask::ICE_GRAVE;
+    const uint32_t seed = world.genSettings.feature_seed;
+    const auto at = [&](int x, int z) -> Region& {
+        return world.regions[size_t(z) * world.width + x];
+    };
+    // Sample individual sites instead of repeating the same 3x3 grid. Keep
+    // the whole footprint in the atlas and leave space between neighbours.
+    for (int z = 1; z + 1 < world.height; ++z) {
+        if (shouldCancel && shouldCancel()) return;
+        for (int x = 1; x + 1 < world.width; ++x) {
+            auto& owner = at(x, z);
+            if (owner.temperature_c >= -5) continue;
+            const double roll = unit(x, z, seed ^ 0x474c5345u);
+            if (roll >= .025) continue;
+            bool blocked = false;
+            int low = owner.land_height_m, high = low;
+            for (int dz = -1; dz <= 1; ++dz)
+                for (int dx = -1; dx <= 1; ++dx) {
+                    const auto& member = at(x + dx, z + dz);
+                    blocked |= member.hasFeature(conflicts) ||
+                               member.river.flow != RiverFlowDirection::NO;
+                    low = std::min(low, member.land_height_m);
+                    high = std::max(high, member.land_height_m);
+                }
+            if (blocked) continue;
+            // Ice collects at cold shores and below high terrain. Large
+            // expanses of level pack ice only rarely carry isolated masses.
+            const bool coast = low < SEA_LEVEL_Y && high >= SEA_LEVEL_Y;
+            const double relief = smooth((high - low) / 85.);
+            const double chance = coast                ? .025
+                                  : high < SEA_LEVEL_Y ? .002
+                                                       : .004 + .014 * relief;
+            if (roll >= chance) continue;
+            for (int nz = std::max(1, z - 3); nz <= z && !blocked; ++nz)
+                for (int nx = std::max(1, x - 3);
+                     nx <= std::min(world.width - 2, x + 3); ++nx)
+                    if (at(nx, nz).hasFeature(FeatureMask::GLACIER)) {
+                        blocked = true;
+                        break;
+                    }
+            if (!blocked) owner.addFeature(FeatureMask::GLACIER);
+        }
+    }
 }
 
 bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed) {

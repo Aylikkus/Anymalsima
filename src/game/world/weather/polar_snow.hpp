@@ -164,6 +164,8 @@ inline double retention(const ColumnGenerationInput& ground) {
 }
 
 inline Volume capacity(const ColumnGenerationInput& ground) {
+    if (ground.glacier == GlacierSurface::Pointed) return 0;
+    if (ground.glacier == GlacierSurface::Shoulder) return UnitsPerCubicMetre;
     // The Ice Grave keeps its full stock even on sloping or shaped ground.
     if (ground.snowDepth > 0)
         return std::min<Volume>(MaximumVolume,
@@ -300,7 +302,8 @@ class Baselines {
             return runAbove(ground.water.topTile() + 1,
                             double(ice_grave::SnowDepth) * grave);
         }
-        if (!ground.groundShape.code() && ground.slope >= 1 && grave <= 0.f)
+        if (ground.glacier == GlacierSurface::None &&
+            !ground.groundShape.code() && ground.slope >= 1 && grave <= 0.f)
             return std::nullopt;
         const double ordinary = depth(x, z, day);
         return run(ground, ordinary + (ice_grave::SnowDepth - ordinary) * grave,
@@ -315,6 +318,11 @@ class Baselines {
                                       double stock, float fullWeight = 0.f) {
         if (stock <= 0) return std::nullopt;
         const int base = ground.surface_y;
+        // Each terrace has a horizontal top even where its neighbours are
+        // lower. Keep a shallow continuous cap instead of deep isolated drifts.
+        if (ground.glacier == GlacierSurface::Pointed) return std::nullopt;
+        if (ground.glacier == GlacierSurface::Shoulder)
+            return runAbove(base + 1, std::min(stock, 1.));
         if (ground.groundShape.code() && fullWeight <= 0.f) {
             if (stock >= .05)
                 return PackRun{int32_t(base * UnitsPerCubicMetre),
