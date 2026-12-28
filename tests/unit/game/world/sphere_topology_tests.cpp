@@ -722,11 +722,11 @@ TEST(torus_baseline_region_and_chunk_hashes) {
         hashes[i] = encodedChunkHash(chunk);
     }
     // Recorded before the sphere topology work (docs/handoff/sphere-world.md,
-    // step 1). Torus output must stay byte-for-byte identical while shared
-    // code branches.
+    // step 1), with the chunk hashes refreshed for generator 91 shared rock
+    // strata and contacts.
     const uint64_t expectedRegions = 16875050747803177440ull;
     const std::array<uint64_t, 3> expectedChunks{11077190202839674961ull,
-                                                 10376926484298881236ull,
+                                                 9347702960531755225ull,
                                                  2881953080262710770ull};
     EQUAL(regions, expectedRegions, "recorded Torus region-array hash");
     for (size_t i = 0; i < hashes.size(); ++i)

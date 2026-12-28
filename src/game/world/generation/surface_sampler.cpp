@@ -454,13 +454,26 @@ bool SurfaceSampler::needsSteppedGeometry(int x0, int z0, int x1, int z1) {
     return false;
 }
 
+RockColumn SurfaceSampler::rockColumnAt(const RegionInput& data, int x,
+                                        int z) const {
+    int cx = x, cz = z;
+    canonicalColumn(cx, cz);
+    const uint64_t key = (uint64_t(uint32_t(cx)) << 32) | uint32_t(cz);
+    if (const auto it = rockSamples.find(key); it != rockSamples.end())
+        return it->second;
+    if (rockSamples.size() >= (size_t(1) << 15)) rockSamples.clear();
+    RockColumn value = data.terrain.rockAt(cx, cz);
+    rockSamples.emplace(key, value);
+    return value;
+}
+
 uint16_t SurfaceSampler::material(const RegionInput& data,
                                   const SurfaceColumn& column, int x, int y,
                                   int z) const {
     const auto& center =
         data.terrain.at(data.terrain.center.x, data.terrain.center.y);
     const auto& region = center.region;
-    const auto rock = data.terrain.rockAt(x, z);
+    const auto rock = rockColumnAt(data, x, z);
     const int ceiling = rock.layers ? rock.ceiling : region.land_height_m;
     const auto* selected = LocationGenerator::layerAtDepth(
         rock.layers ? *rock.layers : data.rocks, std::max(0, ceiling - y));

@@ -83,6 +83,12 @@ RiverFlowDirection rotateFlow(RiverFlowDirection flow) {
     }
     return RiverFlowDirection::NO;
 }
+
+struct RockBlendSource {
+    const TerrainRegion* region = nullptr;
+    double weight = 0.0;
+};
+
 }  // namespace
 
 TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
@@ -106,27 +112,14 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.ravine = source.ravine;
     if (world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
         assets.hasStorage<Rock>() && assets.hasStorage<Block>()) {
-        // Capture both sides of a folded contact even on dry land.
-        const auto topology = world.topology();
-        bool blend =
-            world.isSphere() &&
-            (x == 0 || z == 0 || x == world.width - 1 || z == world.height - 1);
-        for (int dz = -1; dz <= 1 && !blend; ++dz)
-            for (int dx = -1; dx <= 1 && !blend; ++dx) {
-                const auto image = topology.canonicalRegion(x + dx, z + dz);
-                const auto& neighbor =
-                    world.regions[size_t(image.canonicalZ) * world.width +
-                                  image.canonicalX];
-                blend = neighbor.land_height_m < SEA_LEVEL_Y;
-            }
-        if (blend) {
-            LayersGenerator layers(world.genSettings, &assets);
-            auto stack = layers.get(source, 0, true);
-            if (!stack.empty())
-                target.rock = {std::make_shared<const std::vector<RegionLayer>>(
-                                   std::move(stack)),
-                               source.land_height_m};
-        }
+        // Every region keeps its rock column so contacts can blend on dry
+        // land and underground, not only at marine depressions.
+        LayersGenerator layers(world.genSettings, &assets);
+        auto stack = layers.get(source, 0, true);
+        if (!stack.empty())
+            target.rock = {std::make_shared<const std::vector<RegionLayer>>(
+                               std::move(stack)),
+                           source.land_height_m};
     }
     target.ice_block_id = namedBlock(assets, "blocks.ice");
     target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
@@ -389,47 +382,117 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
     const int rx = int(x / TerrainTuning::RegionX);
     const int rz = int(z / TerrainTuning::RegionZ);
     const auto& owner = at(rx, rz);
-    if (!owner.rock.layers) return {};
-    // The warp moves the contact itself, giving both sides the same broad
-    // tongues of rock down through the strata and across wrapped seams.
-    constexpr int Reach = 38;
-    const auto warped = [&](int64_t tile, int64_t across, uint32_t salt) {
-        const auto noise = [&](int scale, uint32_t seed) {
-            return SoilGenerator::columnField(x, z, scale, feature_seed ^ seed,
-                                              periodX(), periodZ(),
-                                              isSphere()) -
-                   .5;
-        };
-        const double broad = 62 * noise(41, salt);
-        const double fine = 14 * noise(13, salt + 1);
-        if (!isSphere()) return int(std::floor(tile + broad + fine));
-        // Both sides of a fold face inward in canonical coordinates.
-        // Reverse the warp on the reflected half and let it vanish
-        // continuously at the midpoint where the two halves meet.
-        const bool outer = tile < Reach || tile >= periodX() - Reach;
-        const double orientation =
-            outer ? std::clamp((periodX() * .5 - across - .5) / Reach, -1., 1.)
-                  : 1.;
-        return int(std::floor(tile + .5 + orientation * (broad + fine)));
+    if (!owner.rock.layers || owner.rock.layers->empty()) return {};
+
+    RegionImage ownerImage;
+    if (isSphere()) {
+        ownerImage.canonicalX = rx;
+        ownerImage.canonicalZ = rz;
+        ownerImage =
+            topology.nearestRegionImage(ownerImage, center.x, center.y);
+    }
+    const auto regionAt = [&](int dx, int dz) -> const TerrainRegion& {
+        if (isSphere())
+            return at(int(ownerImage.unwrappedX) + dx,
+                      int(ownerImage.unwrappedZ) + dz);
+        return at(rx + dx, rz + dz);
     };
-    const int lx = int(x % TerrainTuning::RegionX);
-    const int lz = int(z % TerrainTuning::RegionZ);
-    const int wx = lx < Reach || lx >= TerrainTuning::RegionX - Reach
-                       ? warped(x, z, 0x726f636bu)
-                       : int(x);
-    const int wz = lz < Reach || lz >= TerrainTuning::RegionZ - Reach
-                       ? warped(z, x, 0x73746f6eu)
-                       : int(z);
-    const auto image = topology.canonicalTile(wx, wz);
-    const int sx = image.canonical.x / TerrainTuning::RegionX;
-    const int sz = image.canonical.z / TerrainTuning::RegionZ;
-    if (sx == rx && sz == rz) return {};
-    const auto& neighbor = at(sx, sz);
-    if (image.turn == SurfaceTurn::Identity &&
-        owner.region.land_height_m >= SEA_LEVEL_Y &&
-        neighbor.region.land_height_m >= SEA_LEVEL_Y)
-        return {};
-    return neighbor.rock;
+
+    constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
+    const double offset = isSphere() ? .5 : 0.;
+    const double lx = double(x) + offset - rx * sx;
+    const double lz = double(z) + offset - rz * sz;
+    const auto axis = [](double pos, int size) {
+        if (pos < TerrainTuning::RockHalfWidth)
+            return std::pair{
+                -1, .5 * (1 - smooth(pos / TerrainTuning::RockHalfWidth))};
+        if (pos > size - TerrainTuning::RockHalfWidth)
+            return std::pair{
+                1,
+                .5 * (1 - smooth((size - pos) / TerrainTuning::RockHalfWidth))};
+        return std::pair{0, 0.0};
+    };
+    const auto [dx, wx] = axis(lx, sx);
+    const auto [dz, wz] = axis(lz, sz);
+    if (wx <= 0.0 && wz <= 0.0) return owner.rock;
+
+    std::vector<RockBlendSource> sources;
+    sources.reserve(4);
+    const auto add = [&](const TerrainRegion& region, double weight) {
+        if (weight <= 1e-6 || !region.rock.layers ||
+            region.rock.layers->empty())
+            return;
+        for (auto& source : sources)
+            if (source.region == &region) {
+                source.weight += weight;
+                return;
+            }
+        sources.push_back({&region, weight});
+    };
+    for (int iz = 0; iz < 2; ++iz)
+        for (int ix = 0; ix < 2; ++ix) {
+            const double weight = (ix ? wx : 1 - wx) * (iz ? wz : 1 - wz);
+            if (weight <= 0) continue;
+            add(regionAt(ix ? dx : 0, iz ? dz : 0), weight);
+        }
+    if (sources.empty()) return {};
+    if (sources.size() == 1) return sources.front().region->rock;
+
+    std::sort(sources.begin(), sources.end(),
+              [](const RockBlendSource& a, const RockBlendSource& b) {
+                  const auto& ca = a.region->region.coord;
+                  const auto& cb = b.region->region.coord;
+                  if (ca.y != cb.y) return ca.y < cb.y;
+                  if (ca.x != cb.x) return ca.x < cb.x;
+                  const int ta = int(a.region->turn);
+                  const int tb = int(b.region->turn);
+                  if (ta != tb) return ta < tb;
+                  return a.region->rock.ceiling < b.region->rock.ceiling;
+              });
+    double total = 0.0;
+    for (const auto& source : sources) total += source.weight;
+
+    // Same rotated value-noise pattern and seam blend as soil blending, so
+    // contacts interlock in organic patches instead of cell-sized squares.
+    const uint32_t salt = 0x726f636bu;
+    const auto rotated = [&](double px, double pz) {
+        const double u = px * 0.8660254037844386 + pz * 0.5;
+        const double v = pz * 0.8660254037844386 - px * 0.5;
+        return SoilGenerator::field(u, v, 21, feature_seed ^ salt);
+    };
+    double pattern;
+    if (isSphere()) {
+        pattern = SoilGenerator::columnField(x, z, 21, feature_seed ^ salt,
+                                             periodX(), periodZ(), true);
+    } else {
+        pattern = rotated(double(x), double(z));
+        if (const int period = periodX(); period > 0) {
+            constexpr double SeamBlend = 64;
+            const double into = double(x) - (period - SeamBlend);
+            if (into > 0)
+                pattern =
+                    std::lerp(pattern, rotated(double(x) - period, double(z)),
+                              smooth(into / SeamBlend));
+        }
+        if (const int period = periodZ(); wrapsZ() && period > 0) {
+            constexpr double SeamBlend = 64;
+            const double into = double(z) - (period - SeamBlend);
+            if (into > 0)
+                pattern =
+                    std::lerp(pattern, rotated(double(x), double(z) - period),
+                              smooth(into / SeamBlend));
+        }
+    }
+    double choice = pattern * total;
+    const TerrainRegion* selected = sources.back().region;
+    for (const auto& source : sources) {
+        choice -= source.weight;
+        if (choice < 0) {
+            selected = source.region;
+            break;
+        }
+    }
+    return selected->rock;
 }
 
 bool TerrainNeighborhood::naturalShapes() const {

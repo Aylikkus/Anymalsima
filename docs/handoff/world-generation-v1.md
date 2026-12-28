@@ -953,3 +953,32 @@ Marine rock contacts use periodic terrain noise to wind between regions,
 including across both map seams. The same neighboring strata determine
 exposed and buried rock, distant terrain materials and aquifer lookup.
 Worlds saved with earlier generator versions keep their original terrain.
+
+### Shared rock strata and general contacts (generator 91)
+
+`WorldMeta::RockStrataVersion` (91) replaces independent per-region random
+rock stacks with one persistent stratigraphy. Global bands are generated from
+absolute world Y with the same deterministic thickness sequence everywhere.
+Each band picks its rock from the world-space geology fields at the region
+centre, so nearby regions select the same rock at the same Y and a rock such
+as limestone forms broad noise-regulated clusters instead of changing across
+every region border. Metamorphic transforms also use the absolute Y datum,
+and contiguous equal bands are merged to keep the stored stack compact.
+
+Dry land keeps its captured rock column too, and `TerrainNeighborhood::rockAt`
+now blends every region contact. Within a 32-tile band the owner and adjacent
+region columns are weighted like soil blending. A rotated value-noise field at
+scale 21, with wrap seam blending and sphere direction sampling, selects one
+contributing column per tile, so contacts interlock in organic noise-shaped
+patches instead of square cells. Selecting a whole contributor stack keeps the
+blend cheap and preserves each region's absolute strata. Volcano, salt-pan,
+crater and ordinary bedrock contacts therefore mix both stacks underground
+instead of meeting at a straight region wall. `SurfaceSampler::material` caches
+the selected stack per tile.
+
+Older saves are not given a compatibility path for this geology revision.
+Automated cases: `layers_shared_absolute_strata_agree_across_regions` checks
+same-Y agreement between neighboring regions and
+`terrain_rock_contacts_blend_general_underground` checks dry-land underground
+mixing across a volcano contact; the existing marine contact and seam cases
+also cover the blended lookup.

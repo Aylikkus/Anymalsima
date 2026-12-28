@@ -361,6 +361,8 @@ set(world_cases
     layers_cover_depth
     layers_depth_limit
     layers_missing_rock
+    layers_shared_absolute_strata_agree_across_regions
+    layers_strata_form_regional_clusters
     glacier_layout_and_selection
     glacier_spacing_and_coastal_preference
     glacier_columns_and_snow
@@ -958,7 +960,8 @@ foreach(case terrain_caps_repeatability terrain_shared_edges_corners
              terrain_natural_shape_queries_are_order_independent
              terrain_natural_shapes_survive_chunk_codec
              terrain_generation_and_lod_apply_natural_shapes
-             terrain_marine_rock_contacts_match_chunks_and_lod)
+             terrain_marine_rock_contacts_match_chunks_and_lod
+             terrain_rock_contacts_blend_general_underground)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;terrain" TIMEOUT 15)

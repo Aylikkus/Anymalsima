@@ -277,7 +277,9 @@ class SurfaceSampler {
     std::unordered_map<uint64_t, SurfaceColumn> columns;
     std::unordered_map<uint64_t, bool> steppedGeometry;
     std::unordered_map<uint64_t, RegionalIce> regionalIceTops;
+    mutable std::unordered_map<uint64_t, RockColumn> rockSamples;
     std::unordered_map<const Bytes*, std::unique_ptr<Chunk>> localGeometry;
+    RockColumn rockColumnAt(const RegionInput& data, int x, int z) const;
     uint16_t material(const RegionInput& data, const SurfaceColumn& column,
                       int x, int y, int z) const;
 };

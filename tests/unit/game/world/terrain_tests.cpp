@@ -1428,3 +1428,138 @@ TEST(terrain_air_chunks_skip_jobs) {
     CHECK(chunks.getChunk(sky)->tiles[15][15][15].isAir());
     pool.wait();
 }
+
+TEST(layers_shared_absolute_strata_agree_across_regions) {
+    test::Assets assets;
+    std::vector<Rock> rocks(2);
+    for (int i = 0; i < 2; ++i) {
+        rocks[i].id = uint8_t(i + 1);
+        rocks[i].name = i == 0 ? "rocks.strata_a" : "rocks.strata_b";
+        rocks[i].block_name = i == 0 ? "block2" : "block3";
+        rocks[i].category = RockType::SEDIMENTARY;
+        rocks[i].placement.allow_underwater = true;
+        rocks[i].placement.weight = 1.0f;
+    }
+    assets.setData<Rock>(rocks);
+
+    WorldGenSettings settings{};
+    settings.width = 2;
+    settings.height = 2;
+    settings.feature_seed = 4242;
+    auto first = test::regionAt(420);
+    first.coord = {0, 0};
+    first.land = LandType::PLAINS;
+    auto second = test::regionAt(450);
+    second.coord = {1, 0};
+    second.land = LandType::PLAINS;
+
+    LayersGenerator generator(settings, &assets);
+    const auto a = generator.get(first);
+    const auto b = generator.get(second);
+    CHECK(!a.empty() && !b.empty());
+    const auto blockAt = [](const std::vector<RegionLayer>& stack, int ceiling,
+                            int y) {
+        return LocationGenerator::layerAtDepth(stack, std::max(0, ceiling - y))
+            ->block_id;
+    };
+    for (int y = 5; y < 410; y += 7)
+        EQUAL(int(blockAt(a, first.land_height_m, y)),
+              int(blockAt(b, second.land_height_m, y)),
+              "neighboring regions agree on the same absolute Y");
+    CHECK(int(blockAt(a, first.land_height_m, 200)) == 2 ||
+          int(blockAt(a, first.land_height_m, 200)) == 3);
+}
+
+TEST(layers_strata_form_regional_clusters) {
+    test::Assets assets;
+    std::vector<Rock> rocks(2);
+    for (int i = 0; i < 2; ++i) {
+        rocks[i].id = uint8_t(i + 1);
+        rocks[i].name = i == 0 ? "rocks.cluster_a" : "rocks.cluster_b";
+        rocks[i].block_name = i == 0 ? "block2" : "block3";
+        rocks[i].category = RockType::SEDIMENTARY;
+        rocks[i].placement.allow_underwater = true;
+        rocks[i].placement.weight = 1.0f;
+    }
+    assets.setData<Rock>(rocks);
+    WorldGenSettings settings{};
+    settings.width = 16;
+    settings.height = 16;
+    settings.feature_seed = 9876;
+    LayersGenerator generator(settings, &assets);
+    const int side = 16;
+    std::vector<std::vector<RegionLayer>> stacks(size_t(side) * side);
+    for (int z = 0; z < side; ++z)
+        for (int x = 0; x < side; ++x) {
+            auto region = test::regionAt(SEA_LEVEL_Y + 40);
+            region.coord = {unsigned(x), unsigned(z)};
+            region.land = LandType::PLAINS;
+            stacks[size_t(z) * side + x] = generator.get(region);
+        }
+    const auto blockAt = [&](int x, int z, int y) {
+        return int(LocationGenerator::layerAtDepth(stacks[size_t(z) * side + x],
+                                                   SEA_LEVEL_Y + 40 - y)
+                       ->block_id);
+    };
+    int pairs = 0, agree = 0, firstRock = 0, secondRock = 0;
+    for (int y : {80, 200, 350})
+        for (int z = 0; z < side; ++z)
+            for (int x = 0; x < side; ++x) {
+                const int block = blockAt(x, z, y);
+                firstRock += block == 2;
+                secondRock += block == 3;
+                const int right = blockAt((x + 1) % side, z, y);
+                ++pairs;
+                agree += block == right;
+                const int down = blockAt(x, (z + 1) % side, y);
+                ++pairs;
+                agree += block == down;
+            }
+    CHECK(firstRock > 0 && secondRock > 0);
+    CHECK(agree * 2 > pairs);
+}
+
+TEST(terrain_rock_contacts_blend_general_underground) {
+    test::Assets assets;
+    std::vector<Rock> rocks(2);
+    rocks[0].id = 1;
+    rocks[0].name = "rocks.plains_rock";
+    rocks[0].block_name = "block2";
+    rocks[0].category = RockType::SEDIMENTARY;
+    rocks[0].placement.allow_underwater = true;
+    rocks[0].placement.allowed_land = {LandType::PLAINS, LandType::HILLS};
+    rocks[0].placement.allowed_crust = {CrustType::CONTINENTAL};
+    rocks[0].placement.forbidden_features = {FeatureMask::VOLCANO};
+    rocks[1] = rocks[0];
+    rocks[1].id = 2;
+    rocks[1].name = "rocks.volcano_rock";
+    rocks[1].block_name = "block3";
+    rocks[1].placement.required_features = {FeatureMask::VOLCANO};
+    rocks[1].placement.forbidden_features.clear();
+    assets.setData<Rock>(rocks);
+
+    auto world = terrainWorld(2, 2, 420, LandType::PLAINS);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.genSettings.width = world.width;
+    world.genSettings.height = world.height;
+    world.regions[1].addFeature(FeatureMask::VOLCANO);
+    const auto data = TerrainNeighborhood::capture(world, {0, 0}, assets);
+
+    const auto blockAt = [&](int x, int y) {
+        const auto rock = data.rockAt(x, 64);
+        if (!rock.layers || rock.layers->empty()) return 0;
+        return int(LocationGenerator::layerAtDepth(
+                       *rock.layers, std::max(0, rock.ceiling - y))
+                       ->block_id);
+    };
+    EQUAL(blockAt(64, 200), 2, "plains interior rock");
+    EQUAL(blockAt(192, 200), 3, "volcano interior rock");
+    bool mixedPlains = false, mixedVolcano = false;
+    for (int x = 112; x <= 145; x += 4)
+        for (int y : {80, 200, 350}) {
+            const int block = blockAt(x, y);
+            mixedPlains |= block == 2;
+            mixedVolcano |= block == 3;
+        }
+    CHECK(mixedPlains && mixedVolcano);
+}

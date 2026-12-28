@@ -220,8 +220,13 @@ struct WorldMeta : ISerializable {
     // bands. Older sphere saves keep their stored maps and generate
     // ordinarily.
     static constexpr int SphereIceGraveVersion = 90;
-    static constexpr int TorusGeneratorVersion = 88;
-    static constexpr int GeneratorVersion = 90;
+    // 91 builds rock strata from shared absolute bands selected by world-space
+    // noise, so neighboring regions agree at the same Y, and blends different
+    // rock columns across every region contact including dry land. Older saves
+    // are not given a rock-generation compatibility path.
+    static constexpr int RockStrataVersion = 91;
+    static constexpr int TorusGeneratorVersion = RockStrataVersion;
+    static constexpr int GeneratorVersion = RockStrataVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

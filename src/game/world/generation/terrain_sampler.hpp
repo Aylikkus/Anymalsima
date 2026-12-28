@@ -57,6 +57,8 @@ inline constexpr std::array<WarpOctave, 4> RidgeOctaves{
     {{.45, 173}, {.3, 89}, {.17, 41}, {.08, 19}}};
 inline constexpr double RidgeBlend = 64;
 inline constexpr double SoilHalfWidth = 32;
+// Border band width for rock column blending, matching soil's soft edge.
+inline constexpr double RockHalfWidth = 32;
 // The high side is pulled toward its regional ceiling over this many tiles;
 // the attached rock roof projects past the canonical edge from generator 44.
 inline constexpr double CliffWidth = 8;

@@ -1,19 +1,21 @@
 #pragma once
 
-#include <random>
+#include <algorithm>
+#include <cmath>
+#include <string>
+#include <vector>
 
-#include "generation/perlin_noise.hpp"
 #include "items/block.hpp"
+#include "world/consts.hpp"
 #include "world/generation/region.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world/world.hpp"
 
 class LayersGenerator {
    public:
     explicit LayersGenerator(const WorldGenSettings &settings,
                              const IAssets *assets)
-        : settings(settings),
-          assets(assets),
-          rockNoise(settings.feature_seed + 1337) {}
+        : settings(settings), assets(assets) {}
 
     static float maxAquiferSaturation(const Region &region, int depth) {
         return waterInfluence(region) * pressureFactor(float(depth));
@@ -23,16 +25,8 @@ class LayersGenerator {
     // stack that owns the column still requires valid bedrock definitions.
     std::vector<RegionLayer> get(const Region &region, int y_limit = 0,
                                  bool allowMissing = false) {
-        // Coordinate-local state: independent of streaming and worker order.
-        std::seed_seq seed{uint32_t(settings.feature_seed), region.coord.x,
-                           region.coord.y, uint32_t{0x726f636b}};
-        std::mt19937 rng(seed);
-        /* ROCKS */
-
         const auto &rocks = assets->getStorage<Rock>();
         const auto &blocks = assets->getStorage<Block>();
-
-        std::vector<RegionLayer> result;
 
         // 1. collect candidates
         std::vector<const Rock *> candidates;
@@ -46,9 +40,8 @@ class LayersGenerator {
                 "Can't place rocks on region. Please add more rocks!");
         }
 
-        // 2. pick base rock (bottom)
+        // 2. collect bedrock candidates for the bottom band
         std::vector<const Rock *> baseCandidates;
-
         for (auto rock : candidates) {
             if (region.crust == CrustType::CONTINENTAL &&
                 (rock->category == RockType::IGNEOUS_INTRUSIVE ||
@@ -64,153 +57,179 @@ class LayersGenerator {
                 baseCandidates.push_back(rock);
         }
 
-        // large-scale blobs
-        float field = rockNoise.fbmTileable(
-            region.coord.x * 0.01f, region.coord.y * 0.01f,
-            settings.width * 0.01f, settings.height * 0.01f);
-
-        const Rock *base = pickRock(baseCandidates, field, dist(rng));
-        if (!base) {
+        if (baseCandidates.empty()) {
             if (allowMissing) return {};
             throw std::runtime_error(
                 "Can't choose base rock on region! Please add more rocks!");
         }
 
-        int neededDepth;
-        if (y_limit != 0) {
-            neededDepth = std::min(region.land_height_m, y_limit);
-        } else {
-            neededDepth = region.land_height_m;
+        const int ceiling = region.land_height_m;
+        const int neededDepth =
+            y_limit != 0 ? std::min(ceiling, y_limit) : ceiling;
+        if (neededDepth <= 0) {
+            const Rock *rock = baseCandidates.front();
+            return {RegionLayer(RegionLayerType::Rock,
+                                blocks.get(rock->block_name).id, 0, 0, 0,
+                                rock->id)};
         }
-        int depth = 0;
+        const int floorY = std::max(0, ceiling - neededDepth);
 
-        // base layer
-        {
-            int thickness;
-            if (base->body_size_m.has_value())
-                thickness = base->body_size_m->first +
-                            dist(rng) * (base->body_size_m->second -
-                                         base->body_size_m->first);
-            else {
-                thickness = 10 + dist(rng) * 20;  // 10 - 30 m fallback
+        const int periodX =
+            settings.width > 0 ? settings.width * WorldWrap::RegionSize : 0;
+        const int periodZ =
+            settings.height > 0 ? settings.height * WorldWrap::RegionSize : 0;
+        const bool sphere = settings.isSphere();
+        // Strata are evaluated from the region centre in world tile space.
+        // Every band uses the same absolute elevation in every region, so
+        // neighboring columns agree on rock material at the same Y.
+        const double wx =
+            (double(region.coord.x) + 0.5) * WorldWrap::RegionSize;
+        const double wz =
+            (double(region.coord.y) + 0.5) * WorldWrap::RegionSize;
+
+        std::vector<RegionLayer> bottomUp;
+        const Rock *prevRock = nullptr;
+        int y = 0;
+        int band = 0;
+        std::vector<const Rock *> usable;
+        while (y < ceiling) {
+            const int thickness = bandThickness(band);
+            const int yEnd = y + thickness;
+            const auto &allowed = band == 0 ? baseCandidates : candidates;
+
+            const std::vector<const Rock *> *pool = &allowed;
+            if (band != 0 && prevRock) {
+                usable.clear();
+                for (auto rock : allowed)
+                    if (canFollow(prevRock, rock)) usable.push_back(rock);
+                if (!usable.empty()) pool = &usable;
             }
 
-            if (depth + thickness > neededDepth)
-                thickness = neededDepth - depth;
-
-            int depth_from_surface = neededDepth - (depth + thickness);
-
-            result.push_back(RegionLayer(
-                RegionLayerType::Rock, blocks.get(base->block_name).id,
-                thickness, depth_from_surface, 0, base->id));
-
-            depth += thickness;
-        }
-
-        // 3. add upper layers
-        const Rock *prevRock = base;
-        while (depth < neededDepth) {
-            const Rock *rock = pickRock(candidates, field, dist(rng));
-
-            if (!canFollow(prevRock, rock)) continue;
-
-            int thickness;
-
-            if (rock->body_size_m.has_value()) {
-                thickness = rock->body_size_m->first +
-                            dist(rng) * (rock->body_size_m->second -
-                                         rock->body_size_m->first);
-            } else {
-                thickness = dist(rng) * 5;
+            const double field =
+                rockField(wx, wz, band, periodX, periodZ, sphere);
+            const double choice = SoilGenerator::columnField(
+                wx, wz, 6 * WorldWrap::RegionSize,
+                uint32_t(settings.feature_seed) ^ 0x63686f69u ^
+                    (uint32_t(band + 1) * 0x85ebca6bu),
+                periodX, periodZ, sphere);
+            const Rock *rock = pickRock(*pool, field, choice);
+            if (!rock) {
+                if (allowMissing) return {};
+                throw std::runtime_error(
+                    "Can't choose rock band on region! Please add more "
+                    "rocks!");
             }
-
-            if (thickness < 1) {
-                continue;
-            }
-
-            if (depth + thickness > neededDepth)
-                thickness = neededDepth - depth;
-
-            if (thickness <= 0) break;
-
-            int depth_from_surface = neededDepth - (depth + thickness);
-            result.push_back(RegionLayer(
-                RegionLayerType::Rock, blocks.get(rock->block_name).id,
-                thickness, depth_from_surface, 0, rock->id));
             prevRock = rock;
 
-            depth += thickness;
-        }
-
-        // 4. apply transforms (metamorphism)
-        for (auto &layer : result) {
-            int depth_m = layer.depth_from_surface_m;
-
-            bool transform_end = false;
-
-            while (!transform_end) {
-                bool transformed = false;
-                const Rock &r = rocks.get(layer.data_id);
-                const auto &transforms = r.transforms;
-                for (const auto &tr : transforms) {
-                    if (tr.min_depth_m && depth_m < tr.min_depth_m) {
-                        continue;
-                    }
-
-                    const Rock &newRock = rocks.get(tr.result);
-
-                    if (!isRockAllowed(newRock, region, true)) {
-                        continue;
-                    }
-
-                    layer.block_id = blocks.get(newRock.block_name).id;
-                    layer.data_id = newRock.id;
-                    transformed = true;
-                }
-
-                if (!transformed) transform_end = true;
+            const int lo = std::max(y, floorY);
+            const int hi = std::min(yEnd, ceiling);
+            if (lo < hi) {
+                RegionLayer layer(RegionLayerType::Rock,
+                                  blocks.get(rock->block_name).id, hi - lo,
+                                  ceiling - hi, 0, rock->id);
+                applyTransforms(layer, rocks, blocks, region);
+                applyAquifer(layer, rocks, region);
+                bottomUp.push_back(layer);
             }
+
+            y = yEnd;
+            ++band;
         }
 
-        std::reverse(result.begin(), result.end());
-
-        /* AQUIFERS */
-
-        const float moisture = waterInfluence(region);
-
-        for (auto &layer : result) {
-            if (layer.type != RegionLayerType::Rock) continue;
-
-            const Rock &r = rocks.get(layer.data_id);
-
-            const auto &p = r.properties;
-
-            if (p.porosity < 0.02f && p.permeability < 0.005f) continue;
-
-            float depth = layer.depth_from_surface_m;
-
-            float porosityFactor = std::clamp(p.porosity / 0.3f, 0.0f, 1.0f);
-            float permeabilityFactor =
-                std::clamp(p.permeability / 0.1f, 0.0f, 1.0f);
-
-            float flowFactor = std::sqrt(permeabilityFactor);
-            float storageFactor = porosityFactor;
-            float saturation =
-                moisture * flowFactor * storageFactor * pressureFactor(depth);
-
-            if (saturation < 0.1f) continue;
-
-            layer.aquifer_saturation = saturation;
+        std::reverse(bottomUp.begin(), bottomUp.end());
+        std::vector<RegionLayer> result;
+        result.reserve(bottomUp.size());
+        for (auto &layer : bottomUp) {
+            if (!result.empty()) {
+                auto &back = result.back();
+                const bool contiguous =
+                    back.depth_from_surface_m + back.thickness_m ==
+                    layer.depth_from_surface_m;
+                if (contiguous && back.type == layer.type &&
+                    back.block_id == layer.block_id &&
+                    back.data_id == layer.data_id &&
+                    back.aquifer_saturation == layer.aquifer_saturation &&
+                    back.topsoil == layer.topsoil) {
+                    back.thickness_m += layer.thickness_m;
+                    continue;
+                }
+            }
+            result.push_back(layer);
         }
-
         return result;
     }
 
    private:
     const WorldGenSettings &settings;
     const IAssets *assets;
-    std::uniform_real_distribution<float> dist{0.0f, 1.0f};
-    PerlinNoise rockNoise;
+
+    static int bandThickness(int band, uint32_t seed) {
+        const double unit = SoilGenerator::unit(band, 0, seed ^ 0x62616e64u);
+        return 4 + int(unit * 11.0);  // 4..14 m bands
+    }
+
+    int bandThickness(int band) const {
+        return bandThickness(band, uint32_t(settings.feature_seed));
+    }
+
+    double rockField(double x, double z, int band, int periodX, int periodZ,
+                     bool sphere) const {
+        constexpr int PrimaryScale = 8 * WorldWrap::RegionSize;
+        constexpr int SecondaryScale = 3 * WorldWrap::RegionSize;
+        const uint32_t salt = uint32_t(band + 1) * 0x9e3779b1u;
+        const uint32_t seed = uint32_t(settings.feature_seed);
+        const double primary = SoilGenerator::columnField(
+            x, z, PrimaryScale, seed ^ 0x726f636bu ^ salt, periodX, periodZ,
+            sphere);
+        const double secondary = SoilGenerator::columnField(
+            x, z, SecondaryScale, seed ^ 0x636c7573u ^ salt, periodX, periodZ,
+            sphere);
+        return 0.72 * primary + 0.28 * secondary;
+    }
+
+    void applyTransforms(RegionLayer &layer, const DataStorage<Rock> &rocks,
+                         const DataStorage<Block> &blocks,
+                         const Region &region) const {
+        const int absoluteTopY =
+            region.land_height_m - layer.depth_from_surface_m;
+        // Metamorphism follows the shared absolute strata instead of each
+        // region's surface, so adjacent regions transform the same bed.
+        int depth_m = std::max(0, SEA_LEVEL_Y - absoluteTopY);
+        bool transform_end = false;
+        while (!transform_end) {
+            bool transformed = false;
+            const Rock &r = rocks.get(layer.data_id);
+            const auto &transforms = r.transforms;
+            for (const auto &tr : transforms) {
+                if (tr.min_depth_m && depth_m < tr.min_depth_m) continue;
+
+                const Rock &newRock = rocks.get(tr.result);
+                if (!isRockAllowed(newRock, region, true)) continue;
+
+                layer.block_id = blocks.get(newRock.block_name).id;
+                layer.data_id = newRock.id;
+                transformed = true;
+            }
+            if (!transformed) transform_end = true;
+        }
+    }
+
+    void applyAquifer(RegionLayer &layer, const DataStorage<Rock> &rocks,
+                      const Region &region) const {
+        if (layer.type != RegionLayerType::Rock) return;
+        const Rock &r = rocks.get(layer.data_id);
+        const auto &p = r.properties;
+        if (p.porosity < 0.02f && p.permeability < 0.005f) return;
+
+        const int depth = layer.depth_from_surface_m;
+        const float porosityFactor = std::clamp(p.porosity / 0.3f, 0.0f, 1.0f);
+        const float permeabilityFactor =
+            std::clamp(p.permeability / 0.1f, 0.0f, 1.0f);
+        const float saturation = waterInfluence(region) *
+                                 std::sqrt(permeabilityFactor) *
+                                 porosityFactor * pressureFactor(depth);
+        if (saturation >= 0.1f) layer.aquifer_saturation = saturation;
+    }
 
     static float waterInfluence(const Region &region) {
         return std::exp(-region.water_distance / 50.f);
@@ -221,7 +240,7 @@ class LayersGenerator {
     }
 
     bool isRockAllowed(const Rock &rock, const Region &r,
-                       bool metamorphic = false) {
+                       bool metamorphic = false) const {
         if (!metamorphic && rock.category == RockType::METAMORPHIC)
             return false;
 
@@ -255,36 +274,30 @@ class LayersGenerator {
         return true;
     }
 
-    const Rock *pickRock(const std::vector<const Rock *> &candidates,
-                         float field, float rnd) {
-        auto computeWeight = [](const Rock *rock, float field) {
-            float base = rock->placement.weight;
-
-            float rockBias =
-                std::hash<std::string>{}(rock->name) % 1000 / 1000.0f;
-
-            float d = std::abs(field - rockBias);
-
-            // gaussian-like falloff
-            float spatial = std::exp(-d * 8.0f);
-
-            return base * spatial;
-        };
-        float total = 0.0f;
-
-        for (auto r : candidates) total += computeWeight(r, field);
-
-        float acc = 0.0f;
-
-        for (auto r : candidates) {
-            acc += computeWeight(r, field);
-            if (rnd <= acc / total) return r;
-        }
-
-        return candidates.empty() ? nullptr : candidates.back();
+    static float rockBias(const Rock *rock) {
+        return std::hash<std::string>{}(rock->name) % 1000 / 1000.0f;
     }
 
-    bool canFollow(const Rock *prev, const Rock *next) {
+    const Rock *pickRock(const std::vector<const Rock *> &candidates,
+                         double field, double choice) const {
+        double total = 0.0;
+        for (auto rock : candidates) {
+            const double d = std::abs(field - rockBias(rock));
+            total += double(rock->placement.weight) * std::exp(-d * 8.0);
+        }
+        if (total <= 0.0)
+            return candidates.empty() ? nullptr : candidates.back();
+        const double target = choice * total;
+        double acc = 0.0;
+        for (auto rock : candidates) {
+            const double d = std::abs(field - rockBias(rock));
+            acc += double(rock->placement.weight) * std::exp(-d * 8.0);
+            if (target <= acc) return rock;
+        }
+        return candidates.back();
+    }
+
+    bool canFollow(const Rock *prev, const Rock *next) const {
         if (!prev) return true;
 
         // intrusive should not appear above sedimentary
