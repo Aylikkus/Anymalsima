@@ -1,18 +1,13 @@
-// A weather texel carries cloud cover, rain density, snow density and base altitude.
+// A weather texel carries cloud cover, rain density, snow density and map weight.
 uniform vec4 u_weather_grid;   // eye UV, inverse width in metres, eye altitude
 uniform vec4 u_weather_limits; // relative Z bounds, horizontal range, fixture flag
 uniform vec4 u_weather_anchor; // eye region X/Z and wrap periods in regions
 uniform vec4 u_weather_phase;  // eye X/Z within its region
 SAMPLER2D(u_weather_map, 2);
 
-#define WEATHER_MIN_CLOUD_BASE 540.0
-#define WEATHER_MAX_CLOUD_BASE 1020.0
-
-float weatherCloudBase(float height)
-{
-    return mix(WEATHER_MIN_CLOUD_BASE, WEATHER_MAX_CLOUD_BASE, height)
-           - u_weather_grid.w;
-}
+// Shared by the sky volume and distant precipitation.
+#define WEATHER_CLOUD_CENTRE 1536.0
+#define WEATHER_CLOUD_BASE (WEATHER_CLOUD_CENTRE - 160.0)
 
 vec4 weatherAt(vec2 p, bool sharpFixture)
 {
@@ -33,7 +28,7 @@ vec4 weatherAt(vec2 p, bool sharpFixture)
         weather.yz = texture2D(u_weather_map, centre).yz
                      * smoothstep(0.0, 8.0 / 128.0, min(edge.x, edge.y));
     }
-    return vec4(weather.rgb * fade, weather.a);
+    return weather * fade;
 }
 
 

@@ -3,7 +3,7 @@ $input v_position, v_depth
 #include <bgfx_shader.sh>
 #include "../weather_map.sh"
 
-uniform vec4 u_curtain_fade; // near fade start/end, cloud thickness
+uniform vec4 u_curtain_fade; // near fade start/end, cloud overlap
 uniform vec4 u_curtain_time;
 uniform vec4 u_sky_sun;      // w: local daylight, 0 at night, 1 in full day
 
@@ -24,13 +24,16 @@ float rainBands(vec2 p, vec2 origin, vec2 period)
 
 void main()
 {
-    float distance = length(v_position.xz);
+    // Use full 3D distance so overhead slices are not treated as if they
+    // were at the camera's horizontal position, which left a clean circular
+    // gap in the rain haze when looking straight up.
+    float distance = length(v_position);
     if (distance <= u_curtain_fade.x || distance >= u_weather_limits.z
-        || v_position.y + u_weather_grid.w >= WEATHER_MAX_CLOUD_BASE
+        || v_position.y + u_weather_grid.w >= WEATHER_CLOUD_BASE
                                                 + u_curtain_fade.z) discard;
     vec4 weather = weatherAt(v_position.xz, true);
     if (weather.y + weather.z < 0.002) discard;
-    float height = v_position.y - weatherCloudBase(weather.a);
+    float height = v_position.y + u_weather_grid.w - WEATHER_CLOUD_BASE;
 
     float fade = smoothstep(u_curtain_fade.x, u_curtain_fade.y, distance)
                  * (1.0 - smoothstep(-35.0, u_curtain_fade.z, height));

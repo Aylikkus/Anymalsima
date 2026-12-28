@@ -59,6 +59,10 @@ struct Camera {
         std::array<float, 4> limits{};
         std::array<float, 4> anchor{};  // eye region X/Z and periods in regions
         std::array<float, 4> phase{};   // eye X/Z within that region
+        // World-anchored cloud cover and density at two successive dates.
+        bgfx::TextureHandle clouds = BGFX_INVALID_HANDLE;
+        std::array<float, 4> cloudGrid{};  // eye UV and inverse X/Z spans
+        float cloudFraction = 0;
     } weatherMap;
     Vec3 direction() const {
         const float flat = std::cos(pitch);

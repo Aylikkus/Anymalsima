@@ -12,9 +12,10 @@ inline constexpr float NearFadeStart = 18.f;
 inline constexpr float NearRadius = 26.f;
 inline constexpr float RegionFeather = 8.f;
 inline constexpr int MaxRangeRegions = 16;
-inline constexpr float MinCloudBase = 540.f;
-inline constexpr float MaxCloudBase = 1020.f;
-inline constexpr float CloudThickness = 125.f;
+// Fade the tops of distant precipitation inside the cloud bank.
+inline constexpr float CloudBase =
+    1376.f;  // WEATHER_CLOUD_BASE in weather_map.sh
+inline constexpr float CurtainOverlap = 125.f;
 
 // Integrated displacement in the current camera chart. Both horizontal
 // axes reverse when the camera rebases through a sphere fold.
@@ -54,6 +55,89 @@ inline float regionWeight(double x, double z, int rx, int rz) {
         float(std::min({u, v, RegionSize - u, RegionSize - v})) /
         RegionFeather);
 }
+
+// Cloud rays reach 9.4 km even on Low. Sample the broad weather systems
+// on a coarser lattice than the rain particles. Whole periods and nodes
+// on the atlas edges keep the same grid through wraps and sphere turns.
+class CloudWindow {
+   public:
+    static constexpr int Side = 53;
+    using Pixel = std::array<uint8_t, 4>;
+    using Pixels = std::array<Pixel, Side * Side>;
+
+    bool update(const World& world, const Vec3d& eye, double days, int force,
+                int64_t firstCurrent) {
+        const auto spacing = [](int regions) {
+            return regions < 3 ? 384.
+                               : double(regions * RegionSize) / (regions / 3);
+        };
+        const double sx = spacing(world.width), sz = spacing(world.height);
+        const double x = eye.x / sx, z = eye.z / sz;
+        const int left = int(std::floor(x)) - Side / 2;
+        const int top = int(std::floor(z)) - Side / 2;
+        grid = {float((x - left + .5) / Side), float((z - top + .5) / Side),
+                float(1. / (Side * sx)), float(1. / (Side * sz))};
+        const double date =
+            std::max(0., days * weather_history::IntervalsPerDay - .5);
+        const int64_t bin = int64_t(std::floor(date));
+        fraction = float(date - bin);
+        const bool reuse = force == lastForce && firstCurrent == lastFirst;
+        if (reuse && left == x0 && top == z0 && bin == interval) return false;
+
+        Pixels next;
+        for (int j = 0; j < Side; ++j)
+            for (int i = 0; i < Side; ++i) {
+                const int u = left + i - x0, v = top + j - z0;
+                auto& pixel = next[j * Side + i];
+                const bool overlap =
+                    reuse && u >= 0 && u < Side && v >= 0 && v < Side;
+                if (overlap && bin == interval) {
+                    pixel = pixels[v * Side + u];
+                    continue;
+                }
+                // RG and BA hold cover and precipitation at consecutive
+                // half-hour midpoints. Interpolate in the sky shader.
+                for (int k = 0; k < 2; ++k) {
+                    if (k == 0 && overlap && bin == interval + 1) {
+                        pixel[0] = pixels[v * Side + u][2];
+                        pixel[1] = pixels[v * Side + u][3];
+                        continue;
+                    }
+                    world_weather::Sample sample;
+                    if (force) {
+                        weather_history::applyOverride(sample, force, false);
+                    } else {
+                        sample = world_weather::at(
+                            world, (left + i) * sx, (top + j) * sz,
+                            (bin + k + .5) / weather_history::IntervalsPerDay,
+                            std::nullopt,
+                            bin + k < firstCurrent
+                                ? world_weather::LegacyModelVersion
+                                : world_weather::ModelVersion);
+                    }
+                    pixel[2 * k] =
+                        uint8_t(std::lround(255 * sample.cloudCover));
+                    pixel[2 * k + 1] =
+                        uint8_t(std::lround(255 * sample.visualDensity));
+                }
+            }
+        pixels = next;
+        x0 = left;
+        z0 = top;
+        lastForce = force;
+        lastFirst = firstCurrent;
+        interval = bin;
+        return true;
+    }
+
+    Pixels pixels{};
+    std::array<float, 4> grid{};
+    float fraction = 0;
+
+   private:
+    int x0 = 0, z0 = 0, lastForce = -1;
+    int64_t interval = -1, lastFirst = 0;
+};
 
 // Clear at the anchor, rain to its west, snow to its south, and cloudy/dry
 // between the wet neighbours. All other regions are clear during the fixture.

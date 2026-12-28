@@ -857,12 +857,27 @@ does not drizzle from a nearly clear sky.
 
 Presentation extends `SkyState` with cloud cover, visual precipitation,
 snow fraction, animation time and a wind direction and speed. The sky program
-draws a flat-shaded cumulus layer after the sun and moon, dimming them and
-covering stars. Its three tones, crisp body edge and sun-facing crown follow
-the reference art; precipitation darkens the same palette. Clouds are sampled
-from a world-anchored three-dimensional shell, so the field no longer stretches
-into curtains at the horizon, and wind translates the layer along the ground
-plane instead of spinning it around a sky projection. Near rain and snow are
+draws a cumulus volume centred on Y 1536 between the overworld and the
+celestial heights. Wind moves the volume horizontally. Rounded lobes overlap
+at several scales, and samples toward the sun or moon determine the bands of
+light and shade. Sunset warms the edges, moonlight cools them, and rain or
+snow joins the clouds into a darker bank. Rain and snow fade into the
+underside around Y 1376.
+
+Cloud cover and precipitation density come from a separate 53 × 53 grid
+spanning the 9.4 km cloud sightline on every terrain preset. Each grid point
+keeps two half-hour samples. The shader interpolates them in time and space.
+As the player flies, the window retains overlapping samples, so crossing a
+region boundary does not replace the weather on the horizon. The four-region
+debug fixture keeps the fine precipitation grid for its small local banks.
+
+Clouds test against the terrain depth without writing to it. From below,
+precipitation draws in front of clouds. Above the rain base it draws first,
+so thin cloud edges reveal the rain and terrain underneath. The shader
+lights overlapping puffs separately and blends into diffuse mist near the
+eye.
+
+Near rain and snow are
 world-space instanced billboards in the dedicated `RenderViews::Weather` view
 after the world and before glow: they fall under gravity, drift with the wind,
 are depth-tested against blocks and never write depth. Rain streaks fall

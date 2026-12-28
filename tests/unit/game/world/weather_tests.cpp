@@ -109,6 +109,56 @@ TEST(weather_presentation_sphere_region_images_agree) {
     CHECK(near(canonical->weather.baselineC, image->weather.baselineC));
 }
 
+TEST(weather_cloud_window_survives_flight) {
+    using weather_presentation::CloudWindow;
+    auto world = makeWorld(96, 96);
+    world.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    world.genSettings.seed = 2024;
+    CloudWindow window;
+    constexpr double days = 1. / 3.;
+    // Look back at one distant weather node across several map recentres.
+    const auto at = [&](Vec3d eye, double date) {
+        window.update(world, eye, date, 0, 0);
+        const auto& g = window.grid;
+        const auto texel = [](double uv) {
+            const double t = uv * CloudWindow::Side - .5;
+            CHECK(std::abs(t - std::round(t)) < .0001);
+            CHECK(t > -.5 && t < CloudWindow::Side - .5);
+            return int(std::round(t));
+        };
+        const int x = texel(g[0] + (9216 - eye.x) * g[2]);
+        const int z = texel(g[1] + (4608 - eye.z) * g[3]);
+        return window.pixels[z * CloudWindow::Side + x];
+    };
+    const Vec3d start{6000, 440, 4600};
+    const auto first = at(start, days);
+    const auto original = window.pixels;
+    CHECK(first == at({234, 1536, 4800}, days));
+    CHECK(first == at({9000, 2048, 5500}, days));
+    CHECK(first == at(start, days));
+    CHECK(window.pixels == original);
+    CHECK(!window.update(world, start, days + .001, 0, 0));
+    CHECK(window.fraction > .5f);
+    const auto next = at(start, days + 1. / weather_history::IntervalsPerDay);
+    CHECK(first[2] == next[0] && first[3] == next[1]);
+    CHECK(window.update(
+        world,
+        {start.x + world.wrap().tiles, start.y, start.z + world.wrap().depth},
+        days, 0, 0));
+    CHECK(window.pixels == original);
+
+    // At a sphere fold the camera and its rays turn together. The whole
+    // window, including the far side of the sky, must turn with them.
+    world.shape = WorldShape::SphereOctahedral;
+    world.projectionVersion = SphereOctahedralProjectionVersion;
+    CloudWindow sphere;
+    sphere.update(world, {-384, 1536, 4608}, days, 0, 0);
+    const auto before = sphere.pixels;
+    sphere.update(world, {384, 1536, 12288 - 4608}, days, 0, 0);
+    for (size_t i = 0; i < before.size(); ++i)
+        CHECK(before[i] == sphere.pixels[before.size() - 1 - i]);
+}
+
 TEST(weather_cloud_drift_survives_sphere_turn) {
     using weather_presentation::CloudDrift;
     constexpr int size = 65536;

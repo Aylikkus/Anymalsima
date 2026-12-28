@@ -73,6 +73,8 @@ class WeatherRenderer {
     bgfx::InstanceDataBuffer farInstances{};
     std::string shader = "weather_particles";
     std::string curtainShader = "weather_curtains";
+    weather_presentation::CloudWindow cloudWindow;
+    bgfx::TextureHandle cloudTexture = BGFX_INVALID_HANDLE;
     weather_presentation::Field field;
     using WeatherPixel = std::array<uint8_t, 4>;
     std::array<WeatherPixel, weather_presentation::Field::Capacity> pixels{};

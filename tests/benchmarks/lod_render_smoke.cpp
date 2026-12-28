@@ -297,9 +297,11 @@ int main(int argc, char** argv) {
     const bool weatherVillage = scenario == "weather_village";
     const bool weatherWalk = scenario == "weather_walk" || weatherVillage;
     const bool weather = scenario == "weather" || weatherSeam || weatherWalk;
-    const bool weatherDistance = scenario == "weather_distance";
+    const bool flight = scenario == "cloud_flight";
+    const bool weatherDistance = flight || scenario == "weather_distance";
+    int cloudForce = 0;
     const bool naturalWeather =
-        weatherDistance && std::getenv("SMOKE_WEATHER_NATURAL");
+        flight || (weatherDistance && std::getenv("SMOKE_WEATHER_NATURAL"));
     const bool dryComparison = std::getenv("SMOKE_WEATHER_DRY");
     const bool moltenFar =
         scenario == "lava_far" || scenario == "lava_sphere_far";
@@ -524,7 +526,7 @@ int main(int argc, char** argv) {
                        0, TerrainLod::QualityCount - 1);
         auto terrainSettings = TerrainLod::Qualities[terrainQuality];
         if (molten) terrainSettings.viewDistance = 1024;
-        if (weatherDistance)
+        if (weatherDistance && !flight)
             terrainSettings.viewDistance =
                 float(terrainSettings.chunkRadius * 256 + 512);
         if (savedWalk && scenario == "saved_walk")
@@ -570,18 +572,21 @@ int main(int argc, char** argv) {
         };
         // Smoke view order: shadow passes, sky, world, glow (view 1), then
         // the readback blit (view 3); see the capture below.
-        auto applyOrder = [](uint16_t shadowViews) {
+        auto applyOrder = [](uint16_t shadowViews, bool aboveRain = false) {
             bgfx::ViewId order[RenderViews::ShadowBase + 16];
             uint16_t n = 0;
             for (uint16_t i = 0; i < shadowViews; ++i)
                 order[n++] = bgfx::ViewId(RenderViews::ShadowBase + i);
-            for (bgfx::ViewId id :
-                 {RenderViews::Sky, RenderViews::World,
-                  RenderViews::DistantWeather, RenderViews::Weather,
-                  bgfx::ViewId(1), bgfx::ViewId(3)})
-                order[n++] = id;
+            order[n++] = RenderViews::Sky;
+            order[n++] = RenderViews::World;
+            if (!aboveRain) order[n++] = RenderViews::Clouds;
+            order[n++] = RenderViews::DistantWeather;
+            order[n++] = RenderViews::Weather;
+            if (aboveRain) order[n++] = RenderViews::Clouds;
+            order[n++] = 1;
+            order[n++] = 3;
             for (bgfx::ViewId id = 6; id < RenderViews::ShadowBase; ++id)
-                order[n++] = id;
+                if (id != RenderViews::Clouds) order[n++] = id;
             bgfx::setViewOrder(0, n, order);
         };
         const auto color = bgfx::createTexture2D(
@@ -606,7 +611,8 @@ int main(int argc, char** argv) {
         applyOrder(0);
         for (bgfx::ViewId view :
              {RenderViews::World, bgfx::ViewId(1), RenderViews::Sky,
-              RenderViews::DistantWeather, RenderViews::Weather}) {
+              RenderViews::Clouds, RenderViews::DistantWeather,
+              RenderViews::Weather}) {
             bgfx::setViewFrameBuffer(view, framebuffer);
             bgfx::setViewRect(view, 0, 0, 1280, 720);
         }
@@ -655,6 +661,16 @@ int main(int argc, char** argv) {
                           .02f,
                           0};
             }
+        }
+        if (flight) {
+            // Absolute eye pose for looking through the bank from either side.
+            camera = {{9800, 2048, 10600}, 0.f, -.65f, 0.f};
+            if (const char* pose = std::getenv("SMOKE_FLIGHT"))
+                std::sscanf(pose, "%lf %lf %lf %f %f %d", &camera.position.x,
+                            &camera.position.y, &camera.position.z, &camera.yaw,
+                            &camera.pitch, &cloudForce);
+            cloudForce = std::clamp(cloudForce, 0, 4);
+            applyOrder(0, camera.eyeD().y >= weather_presentation::CloudBase);
         }
         // The shape scene straddles the X face of a voxel chunk.
         constexpr int ShapeX = 6144, ShapeZ = 6148;
@@ -1554,8 +1570,11 @@ int main(int argc, char** argv) {
                               {0, 1, 0});
                 bx::mtxProj(projection, 60.f, 1280.f / 720, 1.f, 4608.f,
                             bgfx::getCaps()->homogeneousDepth);
+                // Clear depth even if the flight camera sees only sky.
+                bgfx::touch(RenderViews::World);
                 bgfx::setViewTransform(0, view, projection);
                 bgfx::setViewTransform(1, view, projection);
+                bgfx::setViewTransform(RenderViews::Clouds, view, projection);
                 double distantMs = 0;
                 if (distantWeather) {
                     bgfx::setViewTransform(RenderViews::DistantWeather, view,
@@ -1583,7 +1602,7 @@ int main(int argc, char** argv) {
                         target, skyCamera, world, local,
                         {distanceDate, distanceDate, 0, 0,
                          float(terrainSettings.chunkRadius * 256), 1280.f / 720,
-                         0,
+                         cloudForce,
                          naturalWeather ? std::nullopt
                                         : std::optional(distanceFixture),
                          !dryComparison},
@@ -2015,7 +2034,8 @@ int main(int argc, char** argv) {
                         1000.0 / double(stats->gpuTimerFreq));
                     if (recentGpuMs.size() > 120) recentGpuMs.pop_front();
                 }
-                if (distantWeather) {
+                if (flight && settled >= 10) break;
+                if (distantWeather && !flight) {
                     const bool measure =
                         phase == 1 || (phase == 0 && settled > 10);
                     if (measure) {
@@ -3068,7 +3088,8 @@ int main(int argc, char** argv) {
             if (weather && (!weatherMeasured ||
                             (weatherWalk && (phase != 2 || settled < 10))))
                 result = 1;
-            if (weatherDistance &&
+            if (flight && settled < 10) result = 1;
+            if (weatherDistance && !flight &&
                 (naturalWeather ? phase != 1 : phase != 2 || settled < 10))
                 result = 1;
             if (molten && (phase != (moltenFar ? 1 : 2) || settled < 10))

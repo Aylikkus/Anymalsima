@@ -356,6 +356,22 @@ foreground. The harness draws distant terrain over the weather range plus
 can exercise both passes with zero voxel generation work. Gameplay uses
 the loaded world and checks roofs and shapes.
 
+### Cloud flight
+
+Use `cloud_flight` to check the sky above the terrain with the same seed and
+date. `SMOKE_FLIGHT` takes absolute eye X, Y, Z, yaw and pitch in radians, and
+an optional weather override (0 natural, 1 clear, 2 cloudy, 3 rain, 4 snow).
+
+```sh
+SMOKE_FLIGHT="9800 2048 10600 0 -0.65 2" build/tests/lod_render_smoke build/above 6500 cloud_flight
+SMOKE_FLIGHT="9800 1536 10600 0 0 3" build/tests/lod_render_smoke build/inside 6500 cloud_flight
+```
+
+Look for ground through gaps between the clouds in `above_0.ppm` and
+diffuse mist without overhead rain in `inside_0.ppm`. With natural weather,
+move several regions along Z looking back at the same bank. Its silhouette
+should change with perspective while the weather over that bank stays fixed.
+
 ## Natural shape budget
 
 `shape_benchmark` reports natural ramp coverage, column and mesh time,

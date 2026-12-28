@@ -54,6 +54,10 @@ WeatherRenderer::WeatherRenderer(IRenderer& renderer) {
     weatherTexture = bgfx::createTexture2D(
         Field::Side, Field::Side, false, 1, bgfx::TextureFormat::RGBA8,
         BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
+    cloudTexture =
+        bgfx::createTexture2D(CloudWindow::Side, CloudWindow::Side, false, 1,
+                              bgfx::TextureFormat::RGBA8,
+                              BGFX_SAMPLER_U_CLAMP | BGFX_SAMPLER_V_CLAMP);
     gridTexture.initTexture("u_weather_map", 2, weatherTexture);
     gridProjection.initVec4("u_weather_grid", {});
     gridLimits.initVec4("u_weather_limits", {});
@@ -63,6 +67,7 @@ WeatherRenderer::WeatherRenderer(IRenderer& renderer) {
 
 WeatherRenderer::~WeatherRenderer() {
     if (bgfx::isValid(weatherTexture)) bgfx::destroy(weatherTexture);
+    if (bgfx::isValid(cloudTexture)) bgfx::destroy(cloudTexture);
 }
 
 void WeatherRenderer::render(RenderTarget& target, Camera& camera,
@@ -96,6 +101,7 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
     skyWeather.setVec4(camera.sky.weather);
     renderDistant(target, camera, frame);
 
+    if (eye.y > CloudBase + CurtainOverlap + BoxHeight) return;
     const bool mapped = camera.weatherMap.grid[2] > 0;
     const Vec2 localDensity{
         localWeather.visualDensity * (1.f - localWeather.snowFraction),
@@ -165,6 +171,10 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
                       double(BoxHeight));
         const float y = BoxCentreY + BoxHeight * .5f - float(fall);
 
+        const float fade =
+            1.f - world_weather::detail::smooth((float(eye.y) + y - CloudBase) /
+                                                CurtainOverlap);
+        if (fade <= 0) continue;
         const float size = unit(mix64(h ^ 4));
         const float halfWidth =
             isSnow ? .032f + .028f * size : .018f + .014f * size;
@@ -176,7 +186,8 @@ void WeatherRenderer::render(RenderTarget& target, Camera& camera,
             continue;
         float alpha = isSnow ? .58f + .30f * unit(mix64(h ^ 6))
                              : .22f + .28f * unit(mix64(h ^ 6));
-        alpha *= (.55f + .45f * (density.x + density.y)) * weight * population;
+        alpha *= (.55f + .45f * (density.x + density.y)) * weight * population *
+                 fade;
 
         float* data = reinterpret_cast<float*>(instances.data +
                                                size_t(drawn) * InstanceStride);
@@ -206,9 +217,15 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
     ANYM_PROFILE_ZONE_NAMED("Weather/Update map");
     camera.weatherMap = {};
     const auto& drift = camera.sky.cloudDrift;
-    camera.sky.cloudOffset = {float(drift[0]), float(drift[1]), 0, 0};
     const auto eye = camera.eyeD();
     const auto wrap = world.wrap();
+    camera.weatherMap.grid[3] = float(eye.y);
+    const double cloudX = wrap.wrapX(eye.x - 6.0 * drift[0]);
+    const double cloudZ = wrap.wrapZ(eye.z - 6.0 * drift[1]);
+    const int cloudRx = regionAt(cloudX), cloudRz = regionAt(cloudZ);
+    camera.sky.cloudOffset = {float(cloudRx), float(cloudRz),
+                              float(cloudX - cloudRx * double(RegionSize)),
+                              float(cloudZ - cloudRz * double(RegionSize))};
     // The sphere cloud shape is a function of the shared sphere direction, so
     // crossing a seam cannot switch to the rotated copy of an atlas lattice.
     camera.sky.cloudSphere =
@@ -250,25 +267,8 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
                                           (1.f - weather.snowFraction));
                 const auto snow =
                     channel(weather.visualDensity * weather.snowFraction);
-                int regionX = 0, regionZ = 0;
-                if (world.isSphere()) {
-                    const auto image =
-                        world.topology().canonicalRegion(x0 + x, z0 + z);
-                    regionX = image.canonicalX;
-                    regionZ = image.canonicalZ;
-                } else {
-                    regionZ = wrap.wrapsZ()
-                                  ? int(wrap.wrapRegionZ(z0 + z))
-                                  : std::clamp(z0 + z, 0, world.height - 1);
-                    regionX = int(wrap.wrapRegion(x0 + x));
-                }
-                const auto& region =
-                    world.regions[size_t(regionZ) * world.width + regionX];
-                const float cloudBase = float(region.land_height_m) + 125.f;
                 next[size_t(z) * Field::Side + x] = {
-                    channel(weather.cloudCover), rain, snow,
-                    channel((cloudBase - MinCloudBase) /
-                            (MaxCloudBase - MinCloudBase))};
+                    channel(weather.cloudCover), rain, snow, 255};
                 wetRegions += rain != 0 || snow != 0;
             }
         if (!uploaded || pixels != next) {
@@ -287,12 +287,6 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
         mapFirstInterval = frame.firstCurrentWeatherInterval;
     }
     const int rx = regionAt(eye.x), rz = regionAt(eye.z);
-    const double cloudX = wrap.wrapX(eye.x - 6.0 * drift[0]);
-    const double cloudZ = wrap.wrapZ(eye.z - 6.0 * drift[1]);
-    const int cloudRx = regionAt(cloudX), cloudRz = regionAt(cloudZ);
-    camera.sky.cloudOffset = {float(cloudRx), float(cloudRz),
-                              float(cloudX - cloudRx * double(RegionSize)),
-                              float(cloudZ - cloudRz * double(RegionSize))};
     camera.weatherMap = {
         weatherTexture,
         {float((double(eye.x) - double(x0) * RegionSize) * invWidth),
@@ -305,6 +299,18 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
         {float(rx), float(rz), float(wrap.regions()), float(wrap.regionsZ())},
         {float(eye.x - rx * double(RegionSize)),
          float(eye.z - rz * double(RegionSize)), 0, 0}};
+    // The four-region fixture needs the fine texture for its tiny banks.
+    if (!frame.fixture && bgfx::isValid(cloudTexture)) {
+        if (cloudWindow.update(world, eye, frame.modelDays, frame.force,
+                               frame.firstCurrentWeatherInterval))
+            bgfx::updateTexture2D(cloudTexture, 0, 0, 0, 0, CloudWindow::Side,
+                                  CloudWindow::Side,
+                                  bgfx::copy(cloudWindow.pixels.data(),
+                                             sizeof(cloudWindow.pixels)));
+        camera.weatherMap.clouds = cloudTexture;
+        camera.weatherMap.cloudGrid = cloudWindow.grid;
+        camera.weatherMap.cloudFraction = cloudWindow.fraction;
+    }
 }
 
 Vec2 WeatherRenderer::particleDensity(const Camera& camera, float x,
@@ -359,7 +365,7 @@ void WeatherRenderer::renderDistant(RenderTarget& target, const Camera& camera,
         data[2] = middle * vertical;
         data[3] = back - front;
     }
-    curtainFade.setVec4({NearFadeStart, NearRadius, CloudThickness, 0});
+    curtainFade.setVec4({NearFadeStart, NearRadius, CurtainOverlap, 0});
     curtainTime.setVec4(
         {float(std::fmod(frame.visualDays * 86400., 1024.)), 0, 0, 0});
     gridProjection.setVec4(camera.weatherMap.grid);

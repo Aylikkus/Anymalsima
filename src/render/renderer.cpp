@@ -145,17 +145,18 @@ void Renderer::beginFrame() {
                       (uint16_t)res.y);
     bgfx::setViewMode(RenderViews::Translucent,
                       bgfx::ViewMode::DepthDescending);
-    // Translucent models and both precipitation passes share the world camera
-    // and depth buffer.
+    // Translucent models, clouds and precipitation share world depth.
     for (const auto weather :
-         {RenderViews::Translucent, RenderViews::DistantWeather,
-          RenderViews::Weather}) {
+         {RenderViews::Translucent, RenderViews::Clouds,
+          RenderViews::DistantWeather, RenderViews::Weather}) {
         bgfx::setViewClear(weather, BGFX_CLEAR_NONE);
         bgfx::setViewTransform(weather, view_g, proj_g);
         bgfx::setViewRect(weather, 0, 0, (uint16_t)res.x, (uint16_t)res.y);
     }
     // Shadow views always run first, whether or not they are used.
-    RenderViews::applyOrder(RenderViews::MaxShadowViews);
+    constexpr double rainBase = 1376.0;  // WEATHER_CLOUD_BASE in weather_map.sh
+    RenderViews::applyOrder(RenderViews::MaxShadowViews,
+                            camera.eyeD().y >= rainBase);
     if (camera.terrainSky) {
         bgfx::setViewRect(RenderViews::Sky, 0, 0, uint16_t(res.x),
                           uint16_t(res.y));

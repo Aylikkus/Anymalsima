@@ -460,8 +460,9 @@ exactly in X; region-centre values use the same bilinear wrap/clamp blend as
 climate. A 1 °C freezing band derives `Clear`, `Cloudy`, `Rain` and `Snow`;
 `Snow` begins at and below the halfway point. Use `world_weather::at` for
 resulting outdoor °C, not the climate baseline alone. The sky draws a
-flat-shaded cloud shell from `SkyState::weather` and `SkyState::wind`, and
-`WeatherRenderer` adds near rain/snow as world-space, depth-tested instanced
+cel-shaded cloud volume centred on Y 1536 using `CloudWindow` and
+`SkyState::cloudDrift`. The cloud pass tests terrain depth without writing it.
+Above the rain base it draws after precipitation. `WeatherRenderer` adds near rain/snow as world-space instanced
 billboards in `RenderViews::Weather`. Wind translates clouds along the ground
 plane; cloud and particle drift integrate wind on the CPU rather than
 multiplying the current wind by elapsed time, and presentation uses a visual
