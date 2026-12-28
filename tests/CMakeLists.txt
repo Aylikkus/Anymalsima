@@ -563,6 +563,9 @@ foreach(case preview_transform_fit_roundtrip
              preview_illustrated_billboards_clip_continuously_at_tile_edges
              preview_atlas_derives_snow_from_temperature_alone
              preview_sphere_atlas_uses_sampled_snow
+             preview_atlas_lake_banks_keep_depression_paint
+             preview_sphere_planet_thins_symbols_across_folds
+             preview_regional_sphere_filters_snow_and_fold_lighting
              preview_atlas_marks_depressions_as_brown_lowland
              preview_atlas_ice_sheet_stays_white_and_interpolates
              preview_regional_uses_broad_shading_without_region_grid_ink
@@ -605,7 +608,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_regional_publishes_progressive_detail_levels
              preview_regional_visible_precedes_prefetch_and_reversal_reorders
              preview_regional_detail_spirals_clockwise_from_view_center
-             preview_regional_pointer_reorders_visible_detail_across_the_wrap
+             preview_regional_center_prioritizes_visible_detail_across_the_wrap
              preview_regional_uses_flat_deep_ocean_and_samples_shallow_water
              preview_regional_samples_interpolate_a_continuous_coast
              preview_regional_narrow_rivers_stay_readable

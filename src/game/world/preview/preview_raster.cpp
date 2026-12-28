@@ -16,6 +16,7 @@
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_surface.hpp"
 #include "world/preview/preview_trees.hpp"
+#include "world/topology/surface_topology.hpp"
 
 namespace preview_raster {
 namespace {
@@ -233,8 +234,21 @@ AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
     return detail;
 }
 
-Color illustratedLand(const PreviewCell& cell, float relief) {
-    const bool depression = cell.land == int8_t(LandType::DEPRESSION);
+// Standing water reclassifies the whole region even when just a few
+// columns are submerged. Keep the exposed floor below sea level brown.
+bool depressionBank(const PreviewCell& cell) {
+    return cell.land == int8_t(LandType::DEPRESSION) ||
+           (cell.landHeightSeaM < 0 &&
+            (!cell.wet() || cell.hasFeature(FeatureMask::LAKE)));
+}
+
+Color bankInk(bool wet, SurfaceFamily family) {
+    if (wet) return {14, 32, 54, 255};
+    if (family == SurfaceFamily::DryBasin) return {74, 57, 43, 255};
+    return {32, 46, 44, 255};
+}
+
+Color illustratedLand(const PreviewCell& cell, float relief, bool depression) {
     const float grass = smoothstep(.14f, .60f, cell.humidity) *
                         (1.f - smoothstep(.66f, .86f, cell.height)) *
                         (depression ? .16f : 1.f);
@@ -321,6 +335,13 @@ int64_t canonicalSymbolZ(const Request& request, int64_t z) {
 }
 
 PreviewCell symbolCell(const Request& request, int64_t x, int64_t z) {
+    if (request.sphere &&
+        (x < 0 || z < 0 || x >= request.regionsX || z >= request.regionsZ)) {
+        const auto folded =
+            SurfaceTopology::forSphere(request.regionsX * WorldWrap::RegionSize)
+                .canonicalRegion(x, z);
+        return request.cellAt(folded.canonicalX, folded.canonicalZ);
+    }
     const int64_t cx = canonicalSymbolX(request, x);
     const int64_t cz = canonicalSymbolZ(request, z);
     if (cx < 0 || cz < 0) return PreviewCell{};
@@ -1142,6 +1163,33 @@ void drawMountainProfile(Image& image, std::vector<uint8_t>& occupied,
     }
 }
 
+// Earlier, higher-ranked marks own their footprint. Check clearance on
+// the neighbouring chart too, even when the stamp itself stops at the fold.
+bool planetClear(const Image& image, const Request& request,
+                 const std::vector<uint8_t>& occupied, double x, double y,
+                 double reach) {
+    const auto clear = [&](double u, double v) {
+        return bboxFits(image, occupied, int(std::floor(u - reach)),
+                        int(std::floor(v - reach)), int(std::ceil(u + reach)),
+                        int(std::ceil(v + reach)), false);
+    };
+    if (!clear(x, y)) return false;
+    const double w = image.width, h = image.height;
+    if (request.sphere) {
+        if (x < reach && !clear(-x, h - y)) return false;
+        if (w - x < reach && !clear(2 * w - x, h - y)) return false;
+        if (y < reach && !clear(w - x, -y)) return false;
+        if (h - y < reach && !clear(w - x, 2 * h - y)) return false;
+    }
+    if (!request.periodicAtlas && !request.sphere) return true;
+    bool free = true;
+    drawPeriodicStamp(image, x, y, reach, [&](double u, double v) {
+        // Only diagonal blocks keep their orientation on a sphere.
+        if (!request.sphere || (u != x && v != y)) free &= clear(u, v);
+    });
+    return free;
+}
+
 void drawVolcanoes(Image& image, const Request& request,
                    const Projection& projection,
                    std::vector<uint8_t>& occupied) {
@@ -1182,6 +1230,8 @@ void drawVolcanoes(Image& image, const Request& request,
             const double x = projection.screenX(volcano.centerX);
             const double y = projection.screenZ(volcano.centerZ);
             const double radius = std::clamp(projectedWidth * .5, 5.0, 15.0);
+            if (!planetClear(image, request, occupied, x, y, radius * 1.35))
+                continue;
             const PreviewCell cell = symbolCell(
                 request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
                 int64_t(volcano.centerZ) / WorldWrap::RegionSize);
@@ -1311,7 +1361,8 @@ void drawPeaks(Image& image, const Request& request,
             const float average = sum / 8.0f;
             const float relief = cell.height - average;
             if (cell.height + 1e-4f < maximum && relief < 0.012f) continue;
-            if (relief < 0.003f && cell.height < 0.8f) continue;
+            if (relief < 0.003f && (request.sphere || cell.height < 0.8f))
+                continue;
             const uint32_t seed = request.featureSeed ^ 0xbeefu;
             const double jitterX = (hashUnit(cx, cz, seed) * 2.0 - 1.0) * 0.32;
             const double jitterZ =
@@ -1369,6 +1420,9 @@ void drawPeaks(Image& image, const Request& request,
                        : request.illustratedAtlas ? 15.0
                                                   : 13.0);
         if (request.planetSymbols) {
+            if (!planetClear(image, request, occupied, candidate.x, candidate.y,
+                             std::max(5., size * .95)))
+                continue;
             drawPeriodicStamp(
                 image, candidate.x, candidate.y, size + 2,
                 [&](double x, double y) {
@@ -2289,7 +2343,7 @@ Image rasterizeSampled(const Request& request) {
                 }
                 if (!edge) continue;
                 const Color outline =
-                    wet ? Color{14, 32, 54, 255} : Color{32, 46, 44, 255};
+                    bankInk(wet, SurfaceFamily(image.families[index]));
                 for (int channel = 0; channel < 3; ++channel) {
                     const int base = image.rgba[index * 4 + channel];
                     const int target = channel == 0   ? outline.r
@@ -2464,8 +2518,7 @@ Image rasterize(const Request& request) {
                 AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
                 target.wet = cell.wet() ? 1 : 0;
                 target.family = uint8_t(classifySurface(cell));
-                target.depression =
-                    cell.land == int8_t(LandType::DEPRESSION) ? 1 : 0;
+                target.depression = depressionBank(cell);
 
                 float tone = 0.0f;
                 if (!cell.wet()) {
@@ -2508,7 +2561,7 @@ Image rasterize(const Request& request) {
                                   smoothstep(1.f, 20.f, depth)),
                               waterColor(40), smoothstep(20.f, 52.f, depth));
                 if (request.illustratedAtlas) {
-                    target.land = illustratedLand(dry, tone);
+                    target.land = illustratedLand(dry, tone, target.depression);
                     target.elevation = float(cell.landHeightM);
                     // Water under a land ice sheet is frozen to its surface:
                     // it must not punch blue holes through the white cover.
@@ -2546,7 +2599,7 @@ Image rasterize(const Request& request) {
                 // An ice-covered water region keeps its own ice surface. It
                 // must not borrow a green land palette from a far shore, or
                 // partial coverage would paint vegetation into the ice.
-                if (target.frozen) continue;
+                if (target.frozen || target.depression) continue;
                 Color best = target.land;
                 float elevation = target.elevation;
                 uint8_t cover = target.cover;
@@ -2856,16 +2909,15 @@ Image rasterize(const Request& request) {
                 }
                 Color color;
                 if (request.illustratedAtlas) {
-                    if (landIce(cell)) {
-                        color = illustratedLand(cell, tone);
-                    } else if (cell.wet()) {
+                    if (cell.wet() && !landIce(cell)) {
                         color = preview_surface::waterDepthColor(
                             std::max(0.f, -float(cell.landHeightSeaM)));
                         if (cell.snowDepth >= 0.f || cell.temperatureC < .5f)
                             color = mix(color, {221, 232, 239, 255},
                                         frozenWaterCover(cell));
                     } else {
-                        color = illustratedLand(cell, tone);
+                        color =
+                            illustratedLand(cell, tone, depressionBank(cell));
                     }
                 } else {
                     color = applySnow(surfaceColor(classifySurface(cell), tone),
@@ -2896,7 +2948,7 @@ Image rasterize(const Request& request) {
                         target.weight += area;
                         if (cell.wet()) target.wet += area;
                         if (request.illustratedAtlas &&
-                            (landIce ||
+                            (landIce(cell) ||
                              (cell.wet() && cell.temperatureC < 0.5f)))
                             target.frozen += area;
                     }
@@ -2945,7 +2997,10 @@ Image rasterize(const Request& request) {
                     centerX >= 0 && centerZ >= 0
                         ? request.cellAt(int(centerX), int(centerZ))
                         : PreviewCell{};
-                if (!smoothSurface)
+                if (request.illustratedAtlas && depressionBank(centerCell) &&
+                    target.wet * 2.f < target.weight)
+                    image.families[index] = uint8_t(SurfaceFamily::DryBasin);
+                else if (!smoothSurface)
                     image.families[index] =
                         uint8_t(classifySurface(centerCell));
 
@@ -3181,7 +3236,7 @@ Image rasterize(const Request& request) {
                 if (ink <= 0.f) continue;
 
                 const Color outline =
-                    wet ? Color{14, 32, 54, 255} : Color{32, 46, 44, 255};
+                    bankInk(wet, SurfaceFamily(image.families[index]));
                 for (int channel = 0; channel < 3; ++channel) {
                     const int base = image.rgba[index * 4 + channel];
                     const int target = channel == 0   ? outline.r

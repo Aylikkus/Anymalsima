@@ -1328,10 +1328,13 @@ their literal meaning. The engine's stable-hash guidance covers byte
 compatibility, security and performance. The text box accepts SDL's complete
 committed UTF-8 text and keeps its byte limit on a character boundary.
 
-Regional detail streams outward from the pointer's unwrapped map position.
-When the pointer leaves the map, the queue starts from the camera center.
+Regional detail streams outward in clockwise rings from the tile at the
+viewport center. Moving the pointer alone leaves the queue unchanged.
 Broad relief uses eight probes per region axis on the shared world grid.
-Inland colors interpolate across that grid.
+Inland colors interpolate across that grid. On a sphere, regional snow
+coverage uses the same smoothing radius as terrain height. This keeps a deep
+drift in one column from appearing as a bright square. Site views retain the
+individual snow depths.
 The raster still refines mixed wet/dry coverage at terrain-column scale.
 Warm deep ocean surrounded by deep ocean skips column probes and uses the
 deep end of the regional water palette. The shoreline blends from a
@@ -1470,8 +1473,8 @@ zooms out to that base in 0.1 steps. Zooming is a projection change only:
 `preview_regional` keeps building tiles at the base 24 logical pixels per
 region and reuses the same canonical cached images at every zoom level. The
 visible coverage shrinks with the zoom, so fewer tiles are requested. The map
-point under the pointer stays fixed, and hover, detail priority and the click
-that opens the site all use the zoomed transform. The world overview and the
+point under the pointer stays fixed. Hover and site selection use the zoomed
+transform. The world overview and the
 fixed site neighborhood keep their existing scales. Returning from the site
 restores the regional zoom the view had.
 

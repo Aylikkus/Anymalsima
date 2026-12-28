@@ -318,9 +318,6 @@ void WorldPreview::draw(RenderTarget& target, const UIContext& context) {
 }
 
 bool WorldPreview::handleInput(const InputEvent& e, const UIContext& context) {
-    if (e.type == InputEvent::MouseMove || e.type == InputEvent::MouseClick ||
-        e.type == InputEvent::MouseWheel)
-        regionalPointer = Vec2i{e.x, e.y};
     if (!enabled || !visible || !world || !navigation.interactive())
         return false;
 
@@ -550,14 +547,6 @@ void WorldPreview::ensureRegional(const UIContext& context) {
                                 int(std::lround(map.width)),
                                 int(std::lround(map.height)), context.scale()};
     view.zoom = navigation.regionalZoom();
-    if (regionalPointer) {
-        const auto focus = navigation.regionTransform().unitAt(
-            float(regionalPointer->x), float(regionalPointer->y));
-        if (focus) {
-            view.focusRegionX = focus->x + .5;
-            view.focusRegionZ = focus->y + .5;
-        }
-    }
     regional.requestView(view);
 }
 

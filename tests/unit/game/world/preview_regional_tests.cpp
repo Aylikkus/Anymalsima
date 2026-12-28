@@ -940,7 +940,7 @@ TEST(preview_regional_detail_spirals_clockwise_from_view_center) {
     CHECK(streamer.hasTile(streamer.plan().visible.front().id));
 }
 
-TEST(preview_regional_pointer_reorders_visible_detail_across_the_wrap) {
+TEST(preview_regional_center_prioritizes_visible_detail_across_the_wrap) {
     Streamer streamer;
     Config config;
     config.async = false;
@@ -955,22 +955,21 @@ TEST(preview_regional_pointer_reorders_visible_detail_across_the_wrap) {
     CHECK(streamer.requestView(view));
     const auto center = streamer.plan().visible.front().id;
     CHECK(streamer.pump(1) == 1);
-    const auto placements = streamer.plan().visible.size();
-
-    view.focusRegionX = view.focusRegionZ = -0.5;
+    EQUAL(center.x, int64_t(0), "initial center X");
+    EQUAL(center.z, int64_t(0), "initial center Z");
+    CHECK(!streamer.requestView(view));
+    view.centerRegionX = view.centerRegionZ = -0.5;
     CHECK(streamer.requestView(view));
     const auto& first = streamer.plan().visible.front();
     EQUAL(first.imageTileX, int64_t(-1), "unwrapped X");
     EQUAL(first.imageTileZ, int64_t(-1), "unwrapped Z");
     EQUAL(first.id.x, int64_t(15), "canonical X");
     EQUAL(first.id.z, int64_t(15), "canonical Z");
-    EQUAL(streamer.plan().visible.size(), placements, "same coverage");
     CHECK(streamer.pump(1) == 1);
     CHECK(streamer.hasTile(first.id));
     CHECK(streamer.hasTile(center));
 
-    view.focusRegionX.reset();
-    view.focusRegionZ.reset();
+    view.centerRegionX = view.centerRegionZ = 1;
     CHECK(streamer.requestView(view));
     CHECK(streamer.plan().visible.front().id == center);
 }

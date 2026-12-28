@@ -228,9 +228,7 @@ bool Streamer::requestView(const View& view) {
                               view.viewportHeight == lastView_.viewportHeight &&
                               view.centerRegionX == lastView_.centerRegionX &&
                               view.centerRegionZ == lastView_.centerRegionZ;
-    if (sameViewport && view.focusRegionX == lastView_.focusRegionX &&
-        view.focusRegionZ == lastView_.focusRegionZ)
-        return false;
+    if (sameViewport) return false;
 
     const double dx =
         hasView_ ? view.centerRegionX - lastView_.centerRegionX : 0.0;
@@ -238,7 +236,7 @@ bool Streamer::requestView(const View& view) {
         hasView_ ? view.centerRegionZ - lastView_.centerRegionZ : 0.0;
     lastView_ = view;
     hasView_ = true;
-    if (!sameViewport) failed_.clear();
+    failed_.clear();
 
     const int rpt = config_.regionsPerTile;
     // Tiles keep the base raster scale. Zoom only narrows the coverage that
@@ -297,12 +295,10 @@ bool Streamer::requestView(const View& view) {
                squaredDistance(bx, bz, view.centerRegionX, view.centerRegionZ);
     };
     if (config_.clockwiseVisible) {
-        const int64_t centerX =
-            tileAt(view.focusRegionX.value_or(view.centerRegionX),
-                   source_.regionsX, source_.wrap.enabled());
+        const int64_t centerX = tileAt(view.centerRegionX, source_.regionsX,
+                                       source_.wrap.enabled());
         const int64_t centerZ =
-            tileAt(view.focusRegionZ.value_or(view.centerRegionZ),
-                   source_.regionsZ, source_.wrap.wrapsZ());
+            tileAt(view.centerRegionZ, source_.regionsZ, source_.wrap.wrapsZ());
         const auto order = [&](const Placement& placement) {
             const int64_t x = placement.imageTileX - centerX;
             const int64_t z = placement.imageTileZ - centerZ;
@@ -348,7 +344,7 @@ bool Streamer::requestView(const View& view) {
     }
 
     plan_ = std::move(plan);
-    if (!sameViewport) planStartNanos_ = anym::measure::nowNanos();
+    planStartNanos_ = anym::measure::nowNanos();
     wake_.notify_all();
     return true;
 }

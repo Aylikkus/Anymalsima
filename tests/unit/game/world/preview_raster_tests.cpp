@@ -1658,6 +1658,108 @@ TEST(preview_sphere_atlas_uses_sampled_snow) {
     CHECK(snow.b > 205);
 }
 
+TEST(preview_atlas_lake_banks_keep_depression_paint) {
+    for (bool sphere : {false, true}) {
+        auto request =
+            makeRequest(8, 8, 0, 0, 8, 8, 192, 192, [](int x, int z) {
+                auto cell = landCell(.3f);
+                cell.landHeightSeaM = -30;
+                cell.landHeightM = SEA_LEVEL_Y - 30;
+                cell.humidity = .85f;
+                if (x == 3 && z == 3) cell.flags |= PreviewCell::Wet;
+                if (x >= 2 && x <= 4 && z >= 2 && z <= 4)
+                    cell.features = uint32_t(FeatureMask::LAKE);
+                else
+                    cell.land = int8_t(LandType::DEPRESSION);
+                return cell;
+            });
+        request.sphere = sphere;
+        if (sphere) request.wrap = {};
+        request.outline = request.illustratedAtlas = true;
+        for (bool smooth : {false, true}) {
+            request.smoothSurface = smooth;
+            // The finished small atlas refines the noisy coast against the
+            // actual water footprint. Keep the test bank exactly two pixels
+            // away.
+            request.maxRefinedPixels = smooth ? 192 * 192 : 0;
+            request.tileAt = [](int64_t x, int64_t z) {
+                TileSample sample;
+                sample.resolved = true;
+                sample.wet = x / WorldWrap::RegionSize == 3 &&
+                             z / WorldWrap::RegionSize == 3;
+                return sample;
+            };
+            auto image = preview_raster::rasterize(request);
+            CHECK(!image.empty());
+            const auto bank = pixelColor(image, 70, 84);
+            CHECK(bank.r > bank.g && bank.g > bank.b);
+            const auto lake = pixelColor(image, 84, 84);
+            CHECK(lake.b > lake.r);
+        }
+    }
+}
+
+TEST(preview_sphere_planet_thins_symbols_across_folds) {
+    bool volcanoes = false;
+    auto request =
+        makeRequest(32, 32, 0, 0, 32, 32, 128, 128, [&](int x, int z) {
+            auto cell = landCell(.75f);
+            cell.landHeightM = 420;
+            if (volcanoes && x == 0 && (z == 6 || z == 25))
+                cell.features = uint32_t(FeatureMask::VOLCANO);
+            return cell;
+        });
+    request.wrap = {};
+    request.sphere = request.illustratedAtlas = true;
+    request.periodicAtlas = false;
+    std::vector<uint8_t> terrain, planet;
+    request.terrainRgba = &terrain;
+    request.planetRgba = &planet;
+    CHECK(!preview_raster::rasterize(request).empty());
+    CHECK(terrain == planet);
+    volcanoes = true;
+    CHECK(!preview_raster::rasterize(request).empty());
+    const auto mid = planet.size() / 2;
+    const bool top =
+        !std::equal(planet.begin(), planet.begin() + mid, terrain.begin());
+    const bool bottom =
+        !std::equal(planet.begin() + mid, planet.end(), terrain.begin() + mid);
+    CHECK(top != bottom);
+}
+
+TEST(preview_regional_sphere_filters_snow_and_fold_lighting) {
+    constexpr int size = WorldWrap::RegionSize;
+    auto request = makeRequest(8, 8, 0, 0, 8, 8, 256, 256, [](int, int) {
+        auto cell = landCell();
+        cell.landHeightM = SEA_LEVEL_Y + 100;
+        return cell;
+    });
+    request.wrap = {};
+    request.sphere = request.regionalView = true;
+    request.samplesPerRegion = 8;
+    preview_surface::Source surface;
+    surface.column = [](int x, int z) {
+        GeneratedSurfaceSample sample;
+        // Opposite banks of the fold have opposite chart gradients.
+        sample.height = SEA_LEVEL_Y + 100.f + .6f * std::min(z, 8 * size - z);
+        if ((x == 2 * size && z == 2 * size) ||
+            (x >= 3 * size && x <= 5 * size))
+            sample.snowDepth = 2.f;
+        return sample;
+    };
+    request.surface = &surface;
+    const auto image = preview_raster::rasterize(request);
+    CHECK(!image.empty());
+    // One drift should barely change the blue channel. A snowfield remains.
+    const auto bare = pixelColor(image, 48, 64);
+    const auto drift = pixelColor(image, 64, 64);
+    CHECK(drift.b > bare.b && drift.b < bare.b + 16);
+    CHECK(pixelColor(image, 128, 64).b > bare.b + 50);
+    for (int x : {0, 255})
+        expectPixelNear(image, x, 64, pixelColor(image, x, 191), 2,
+                        "fold lighting");
+}
+
 TEST(preview_atlas_marks_depressions_as_brown_lowland) {
     constexpr int regions = 8;
     constexpr int pixels = 384;

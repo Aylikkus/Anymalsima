@@ -5,7 +5,6 @@
 #include <functional>
 #include <memory>
 #include <mutex>
-#include <optional>
 #include <set>
 #include <thread>
 #include <unordered_map>
@@ -128,8 +127,6 @@ struct View {
     int viewportWidth = 0;
     int viewportHeight = 0;
     float uiScale = 1.0f;
-    std::optional<double> focusRegionX;
-    std::optional<double> focusRegionZ;
     // Magnifies the visible region coverage without changing the cached tile
     // scale. Existing pixels are reused across zoom levels; the owner draws
     // them through its own projection.

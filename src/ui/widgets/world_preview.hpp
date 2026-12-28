@@ -167,7 +167,6 @@ class WorldPreview : public BaseWidget {
         int64_t shownAtNanos = 0;
     };
     preview_regional::Streamer regional;
-    std::optional<Vec2i> regionalPointer;
     uint64_t regionalBuilderSource = ~uint64_t(0);
     uint64_t regionalBuilderSymbols = ~uint64_t(0);
     using RegionalTextures =

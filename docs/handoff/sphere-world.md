@@ -2070,6 +2070,12 @@ canonical window.
 - The preview surface sampler and regional palette blend the symmetric chart
   pair at the four outer atlas edges over one region, so coarse per-region
   attributes do not leave a content seam where the unfolded copies meet.
+  Regional height and snow filters read past the edge into the rotated
+  neighbour. Directional shading fades at the fold where the chart turns.
+- The atlas compares peaks with their neighbours across the fold. On the
+  globe, volcanoes and peaks reserve space on both sides of the join.
+  Higher volcanoes take priority, followed by peaks ranked by elevation and
+  local relief. These spacing rules affect the illustration only.
 - The globe texture (`planetRgba`/`planetReliefRgba`) builds clamped mips and
   symmetrizes all four square edges (and the four South-Pole corners) at every
   mip level. The octahedral mesh sews each square edge onto itself with the
