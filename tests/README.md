@@ -389,6 +389,21 @@ SMOKE_CAMERA="5793 5876 0 -0.28 12 4" \
   build/tests/lod_render_smoke /tmp/natural-close 700 natural
 ```
 
+For a saved sphere, set `SMOKE_OVERHEAD=1` to put the sun above the camera
+site. To inspect a fold, aim along the edge from half a tile inside it.
+Compare with the reflected position and yaw turned by π. For example, on a
+512-region sphere the east edge is at 65536 tiles.
+
+```bash
+SMOKE_SAVE=/path/to/save SMOKE_OVERHEAD=1 SMOKE_CAMERA="65535.5 15765 0 -0.46 0 8" \
+  build/tests/lod_render_smoke /tmp/east-fold 1200 saved
+```
+
+Add `SMOKE_CLOUDS=normal` and repeat with `SMOKE_CLOUDS=turned` to compare
+the sky through equivalent east-edge charts. Keep `SMOKE_OVERHEAD=1` and
+use a positive pitch. This forces dry clouds with a fixed accumulated wind
+offset and changes only the sky camera, leaving terrain streaming alone.
+
 The walking variant halves the chosen terrain budget, moves the saved
 camera through new regions for 500 frames and checks that the stationary
 camera regains tile-spacing terrain and the terrain queue drains. Use

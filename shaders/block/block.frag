@@ -99,7 +99,10 @@ void main()
         gl_FragColor = vec4(1.0, 0.5, 0.0, 1.0);
         return;
     }
-    vec3 geometric = normalize(v_normal);
+    // Mesh normals and the light atlas are canonical. World-space
+    // lighting and occlusion use the signed draw frame.
+    vec3 materialNormal = normalize(v_normal);
+    vec3 geometric = surfaceTurnNormal(materialNormal);
     // Generated wood uses negative V and packs distances to contacting
     // edges into RGBA. Other blocks keep the normal cover/tint layout.
     bool bark = v_layer >= -0.5 && v_cover.x < -0.5 && v_cover.y < -0.5;
@@ -111,16 +114,15 @@ void main()
     // Identity draws keep their unwrapped/loose source, so Torus output and
     // loose falling-tree meshes are byte-for-byte unchanged.
     const vec3 phaseMaterial = surfaceMaterialPosition(phase);
-    vec3 materialNormal = surfaceTurnNormal(geometric);
     vec3 color;
     vec3 normal = geometric;
     // The mesh stores canonical flow and normals. Image translations are
     // whole 128-tile periods, so omit K to preserve sub-tile precision.
     vec3 liquid = surfaceTurnNormal(phase);
     if (v_layer < -4.5) {
-        color = surfaceLavaColor(liquid, geometric, v_cover, v_layer < -5.5);
+        color = surfaceLavaColor(liquid, materialNormal, v_cover, v_layer < -5.5);
     } else if (v_layer < -1.5) {
-        color = surfaceWaterColor(liquid, v_position, geometric, v_cover,
+        color = surfaceWaterColor(liquid, v_position, materialNormal, v_cover,
                                   v_layer < -2.5, v_color0);
     } else {
         const vec3 material = surfaceMaterialPosition(
@@ -168,7 +170,7 @@ void main()
         float slope = length(grad);
         // One light level per block (1/15) counts as fully directional.
         blockDirStrength = clamp(slope * 15.0, 0.0, 1.0);
-        blockDir = slope > 0.0001 ? grad / slope : geometric;
+        blockDir = slope > 0.0001 ? surfaceTurnNormal(grad) / slope : geometric;
     } else {
         // Distant joins and structure slabs: the ocean's attenuation and
         // the shade of structures above.
@@ -295,7 +297,7 @@ void main()
             min(topCell.r, topSkyCell.b + topCell.r * (1.0 - topSkyCell.a));
         topSkyExposure.y = topSkyCell.g;
     }
-    vec3 sun = surfaceSunDirection();
+    vec3 sun = surfaceTurnNormal(surfaceSunDirection());
     vec3 unlit = color;
     color = surfaceLight(geometric, normal, color, light, tint, blockDir,
                          blockDirStrength, far, soft, sun, skyExposure,

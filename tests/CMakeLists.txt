@@ -305,6 +305,7 @@ set(world_cases
     weather_field_reproducible_and_seeded
     weather_x_seam_is_continuous
     weather_presentation_sphere_region_images_agree
+    weather_cloud_drift_survives_sphere_turn
     weather_time_is_continuous
     weather_condition_thresholds
     weather_temperature_and_rate_bounds
@@ -890,7 +891,7 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
         LABELS "unit;gameplay;world;flora;trees" TIMEOUT 30)
 endforeach()
 foreach(case cover_generation_surface_only cover_cliff_lip cover_cliff_floor cover_wraps_seam cover_mesh_faces
-             cover_shape_surfaces
+             cover_shape_surfaces cover_sphere_folds
              cover_volume_dilation cover_cleared_by_edits
              cover_lod_matches_detail cover_tint_packing)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})

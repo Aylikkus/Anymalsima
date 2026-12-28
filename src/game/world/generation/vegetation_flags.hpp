@@ -90,7 +90,7 @@ inline constexpr double DeadFactor = 0.0;
 template <typename RegionAt>
 inline Weights weightsAt(const RegionAt& regionAt, double x, double z,
                          int periodX, int periodZ, uint32_t seed,
-                         int generatorVersion) {
+                         int generatorVersion, bool sphere = false) {
     Weights out;
     if (generatorVersion < WorldMeta::VegetationFlagsVersion) return out;
     constexpr double regionSize = WorldWrap::RegionSize;
@@ -99,7 +99,8 @@ inline Weights weightsAt(const RegionAt& regionAt, double x, double z,
         FeatureMask::BURNED_AREA, FeatureMask::DEAD_ZONE};
     const int cx = int(std::floor(x / regionSize));
     const int cz = int(std::floor(z / regionSize));
-    const double rx = x / regionSize, rz = z / regionSize;
+    const double offset = sphere ? .5 : 0.;
+    const double rx = (x + offset) / regionSize, rz = (z + offset) / regionSize;
     std::array<bool, 4> centre{};
     std::array<double, 4> inside, outside;
     inside.fill(1.0);
@@ -137,10 +138,11 @@ inline Weights weightsAt(const RegionAt& regionAt, double x, double z,
         // The loop measured region rectangles; the tuning below is in tiles.
         signedDistance *= regionSize;
         const auto& tuning = detail::Tuning[i];
-        const double warp = (SoilGenerator::field(x, z, 51, seed ^ tuning.salt,
-                                                  periodX, periodZ) -
-                             .5) *
-                            2 * tuning.warp;
+        const double warp =
+            (SoilGenerator::columnField(x, z, 51, seed ^ tuning.salt, periodX,
+                                        periodZ, sphere) -
+             .5) *
+            2 * tuning.warp;
         const double fade = tuning.fade;
         *strengths[i] =
             float(detail::smooth((fade * .5 - (signedDistance + warp)) / fade));
@@ -210,10 +212,10 @@ inline double coverFactor(const Weights& weights) {
 // Sparse ash patches inside a burned area. The patches are coherent at a
 // small scale and still cover only a fraction of the burned ground.
 inline bool ashAt(const Weights& weights, double x, double z, uint32_t seed,
-                  int periodX, int periodZ) {
+                  int periodX, int periodZ, bool sphere = false) {
     if (weights.burned <= .45f) return false;
-    const double broad =
-        SoilGenerator::field(x, z, 7, seed ^ detail::AshSalt, periodX, periodZ);
+    const double broad = SoilGenerator::columnField(
+        x, z, 7, seed ^ detail::AshSalt, periodX, periodZ, sphere);
     const double detail =
         SoilGenerator::unit(int64_t(std::floor(x)), int64_t(std::floor(z)),
                             seed ^ detail::AshDetailSalt);

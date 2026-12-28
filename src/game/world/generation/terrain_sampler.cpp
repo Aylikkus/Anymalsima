@@ -106,19 +106,20 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     r.ravine = source.ravine;
     if (world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
         assets.hasStorage<Rock>() && assets.hasStorage<Block>()) {
-        // Only marine geology can change a column's rock source. Capture
-        // adjoining stacks too so the same contact crosses land and sea.
-        const auto wrap = world.wrap();
-        bool marine = false;
-        for (int dz = -1; dz <= 1 && !marine; ++dz)
-            for (int dx = -1; dx <= 1 && !marine; ++dx) {
+        // Capture both sides of a folded contact even on dry land.
+        const auto topology = world.topology();
+        bool blend =
+            world.isSphere() &&
+            (x == 0 || z == 0 || x == world.width - 1 || z == world.height - 1);
+        for (int dz = -1; dz <= 1 && !blend; ++dz)
+            for (int dx = -1; dx <= 1 && !blend; ++dx) {
+                const auto image = topology.canonicalRegion(x + dx, z + dz);
                 const auto& neighbor =
-                    world.regions[size_t(wrap.wrapRegionZ(z + dz)) *
-                                      world.width +
-                                  wrap.wrapRegion(x + dx)];
-                marine = neighbor.land_height_m < SEA_LEVEL_Y;
+                    world.regions[size_t(image.canonicalZ) * world.width +
+                                  image.canonicalX];
+                blend = neighbor.land_height_m < SEA_LEVEL_Y;
             }
-        if (marine) {
+        if (blend) {
             LayersGenerator layers(world.genSettings, &assets);
             auto stack = layers.get(source, 0, true);
             if (!stack.empty())
@@ -355,6 +356,12 @@ bool TerrainNeighborhood::depressionAt(int64_t x, int64_t z) const {
     if (generatorVersion < WorldMeta::DepressionTerrainVersion || width <= 0 ||
         height <= 0)
         return false;
+    if (isSphere()) {
+        const auto tile = topology.canonicalTile(x, z).canonical;
+        return at(tile.x / TerrainTuning::RegionX,
+                  tile.z / TerrainTuning::RegionZ)
+                   .region.land == LandType::DEPRESSION;
+    }
     return at(int(WorldWrap::mod(x, periodX()) / TerrainTuning::RegionX),
               int(WorldWrap::mod(z, periodZ()) / TerrainTuning::RegionZ))
                .region.land == LandType::DEPRESSION;
@@ -364,38 +371,55 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
     if (generatorVersion < WorldMeta::DepressionTerrainVersion || width <= 0 ||
         height <= 0)
         return {};
-    x = WorldWrap::mod(x, periodX());
-    z = WorldWrap::mod(z, periodZ());
+    if (isSphere()) {
+        const auto tile = topology.canonicalTile(x, z).canonical;
+        x = tile.x;
+        z = tile.z;
+    } else {
+        x = WorldWrap::mod(x, periodX());
+        z = WorldWrap::mod(z, periodZ());
+    }
     const int rx = int(x / TerrainTuning::RegionX);
     const int rz = int(z / TerrainTuning::RegionZ);
     const auto& owner = at(rx, rz);
     if (!owner.rock.layers) return {};
     // The warp moves the contact itself, giving both sides the same broad
     // tongues of rock down through the strata and across wrapped seams.
-    const auto warped = [&](int64_t tile, uint32_t salt) {
-        const double broad = SoilGenerator::field(x, z, 41, feature_seed ^ salt,
-                                                  periodX(), periodZ()) -
-                             .5;
-        const double fine =
-            SoilGenerator::field(x, z, 13, feature_seed ^ (salt + 1), periodX(),
-                                 periodZ()) -
-            .5;
-        return int(std::floor(tile + 62 * broad + 14 * fine));
-    };
     constexpr int Reach = 38;
+    const auto warped = [&](int64_t tile, int64_t across, uint32_t salt) {
+        const auto noise = [&](int scale, uint32_t seed) {
+            return SoilGenerator::columnField(x, z, scale, feature_seed ^ seed,
+                                              periodX(), periodZ(),
+                                              isSphere()) -
+                   .5;
+        };
+        const double broad = 62 * noise(41, salt);
+        const double fine = 14 * noise(13, salt + 1);
+        if (!isSphere()) return int(std::floor(tile + broad + fine));
+        // Both sides of a fold face inward in canonical coordinates.
+        // Reverse the warp on the reflected half and let it vanish
+        // continuously at the midpoint where the two halves meet.
+        const bool outer = tile < Reach || tile >= periodX() - Reach;
+        const double orientation =
+            outer ? std::clamp((periodX() * .5 - across - .5) / Reach, -1., 1.)
+                  : 1.;
+        return int(std::floor(tile + .5 + orientation * (broad + fine)));
+    };
     const int lx = int(x % TerrainTuning::RegionX);
     const int lz = int(z % TerrainTuning::RegionZ);
-    const int sx = lx < Reach || lx >= TerrainTuning::RegionX - Reach
-                       ? int(WorldWrap::mod(warped(x, 0x726f636bu), periodX()) /
-                             TerrainTuning::RegionX)
-                       : rx;
-    const int sz = lz < Reach || lz >= TerrainTuning::RegionZ - Reach
-                       ? int(WorldWrap::mod(warped(z, 0x73746f6eu), periodZ()) /
-                             TerrainTuning::RegionZ)
-                       : rz;
+    const int wx = lx < Reach || lx >= TerrainTuning::RegionX - Reach
+                       ? warped(x, z, 0x726f636bu)
+                       : int(x);
+    const int wz = lz < Reach || lz >= TerrainTuning::RegionZ - Reach
+                       ? warped(z, x, 0x73746f6eu)
+                       : int(z);
+    const auto image = topology.canonicalTile(wx, wz);
+    const int sx = image.canonical.x / TerrainTuning::RegionX;
+    const int sz = image.canonical.z / TerrainTuning::RegionZ;
     if (sx == rx && sz == rz) return {};
     const auto& neighbor = at(sx, sz);
-    if (owner.region.land_height_m >= SEA_LEVEL_Y &&
+    if (image.turn == SurfaceTurn::Identity &&
+        owner.region.land_height_m >= SEA_LEVEL_Y &&
         neighbor.region.land_height_m >= SEA_LEVEL_Y)
         return {};
     return neighbor.rock;
@@ -1549,7 +1573,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                                       bool floorColumn) const {
     const bool blendDepressions =
         data.generatorVersion >= WorldMeta::DepressionShoulderVersion;
-    if (blendDepressions) {
+    if (blendDepressions || data.isSphere()) {
         const auto tile = data.topology.canonicalTile(x, z).canonical;
         x = tile.x;
         z = tile.z;
@@ -1603,7 +1627,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                       terrain.surface_y >= cliff.roofTopY;
     constexpr int sx = TerrainTuning::RegionX, sz = TerrainTuning::RegionZ;
     const int rx = int(x / sx), rz = int(z / sz);
-    const double lx = double(x) - rx * sx, lz = double(z) - rz * sz;
+    const double offset = data.isSphere() ? .5 : 0.;
+    const double lx = double(x) + offset - rx * sx,
+                 lz = double(z) + offset - rz * sz;
     const auto axis = [](double pos, int size) {
         if (pos < TerrainTuning::SoilHalfWidth)
             return std::pair{
@@ -1756,23 +1782,30 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     };
     // A rotated lattice cannot repeat along either axis, so the last tiles
     // before each seam blend into the pattern continuing from the far side.
-    double pattern = rotated(double(x), double(z));
-    if (const int period = data.periodX(); period > 0) {
-        constexpr double SeamBlend = 64;
-        const double into = double(x) - (period - SeamBlend);
-        if (into > 0)
-            pattern = std::lerp(pattern, rotated(double(x) - period, double(z)),
-                                smooth(into / SeamBlend));
+    double pattern;
+    if (data.isSphere()) {
+        pattern =
+            SoilGenerator::columnField(x, z, 21, data.feature_seed ^ 0x6187u,
+                                       data.periodX(), data.periodZ(), true);
+    } else {
+        pattern = rotated(double(x), double(z));
+        if (const int period = data.periodX(); period > 0) {
+            constexpr double SeamBlend = 64;
+            const double into = double(x) - (period - SeamBlend);
+            if (into > 0)
+                pattern =
+                    std::lerp(pattern, rotated(double(x) - period, double(z)),
+                              smooth(into / SeamBlend));
+        }
+        if (const int period = data.periodZ(); data.wrapsZ() && period > 0) {
+            constexpr double SeamBlend = 64;
+            const double into = double(z) - (period - SeamBlend);
+            if (into > 0)
+                pattern =
+                    std::lerp(pattern, rotated(double(x), double(z) - period),
+                              smooth(into / SeamBlend));
+        }
     }
-    if (const int period = data.periodZ(); data.wrapsZ() && period > 0) {
-        constexpr double SeamBlend = 64;
-        const double into = double(z) - (period - SeamBlend);
-        if (into > 0)
-            pattern = std::lerp(pattern, rotated(double(x), double(z) - period),
-                                smooth(into / SeamBlend));
-    }
-    if (rockWeight > 0 && data.isSphere())
-        pattern = data.field.value(x, z, 21, data.feature_seed ^ 0x6187u);
     double choice = pattern * total;
     const TerrainRegion* selected = choices[count - 1].region;
     for (int i = 0; i < count; ++i) {
@@ -1807,11 +1840,12 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         selected->ash_block_id &&
         data.generatorVersion >= WorldMeta::VegetationFlagsVersion &&
         vegetation::ashAt(flags, double(x), double(z), data.worldSeed,
-                          data.periodX(), data.wrapsZ() ? data.periodZ() : 0);
+                          data.periodX(), data.wrapsZ() ? data.periodZ() : 0,
+                          data.isSphere());
     auto cover = SoilGenerator::sample(
         profile, source, x, z, data.periodX(),
         data.wrapsZ() ? data.periodZ() : 0, wetlandEdge || ash,
-        std::max(ash ? 1 : wetlandCut, bankDepth));
+        std::max(ash ? 1 : wetlandCut, bankDepth), data.isSphere());
     // River cuts can create abrupt one-block steps on otherwise gentle land.
     double coverSlope = terrain.slope;
     double slope = riverSediment

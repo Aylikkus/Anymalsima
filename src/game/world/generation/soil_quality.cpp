@@ -29,14 +29,14 @@ double smooth(double value) {
 }  // namespace
 
 int baseline(uint64_t worldSeed, int generatorVersion, int64_t x, int64_t z,
-             int periodX, int periodZ) {
+             int periodX, int periodZ, bool sphere) {
     if (generatorVersion < WorldMeta::SoilQualityVersion) return 50;
     const uint32_t seed =
         uint32_t(worldSeed) ^ uint32_t(worldSeed >> 32) ^ 0x51ed270bu;
-    const double broad = SoilGenerator::field(
-        x, z, BroadScale, seed ^ BroadSalt, periodX, periodZ);
-    const double fine = SoilGenerator::field(x, z, FineScale, seed ^ FineSalt,
-                                             periodX, periodZ);
+    const double broad = SoilGenerator::columnField(
+        x, z, BroadScale, seed ^ BroadSalt, periodX, periodZ, sphere);
+    const double fine = SoilGenerator::columnField(
+        x, z, FineScale, seed ^ FineSalt, periodX, periodZ, sphere);
     const double value =
         .5 + BroadWeight * (broad - .5) + FineWeight * (fine - .5);
     return percentFromValue(value);

@@ -16,6 +16,30 @@ inline constexpr float MinCloudBase = 540.f;
 inline constexpr float MaxCloudBase = 1020.f;
 inline constexpr float CloudThickness = 125.f;
 
+// Integrated displacement in the current camera chart. Both horizontal
+// axes reverse when the camera rebases through a sphere fold.
+struct CloudDrift {
+    std::array<double, 2> offset{};
+
+    void advance(double windX, double windZ, double hours) {
+        offset[0] += windX * hours * .20;
+        offset[1] += windZ * hours * .20;
+    }
+
+    void turn180() {
+        offset[0] = -offset[0];
+        offset[1] = -offset[1];
+    }
+
+    static std::array<float, 4> sphereOrigin(
+        const SurfaceTopology& topology, const Vec3d& eye,
+        const std::array<double, 2>& drift) {
+        if (!topology.isSphere() || topology.tilesX() <= 0) return {};
+        return {float(eye.x - 6.0 * drift[0]), float(eye.z - 6.0 * drift[1]),
+                float(topology.tilesX()), 1.f};
+    }
+};
+
 inline int regionAt(double tile) { return int(std::floor(tile / RegionSize)); }
 
 inline float nearWeight(float distance) {

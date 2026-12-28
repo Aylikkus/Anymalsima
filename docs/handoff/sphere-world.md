@@ -2196,3 +2196,27 @@ geometry and symbols. Here the number of published river spans grew from
 29,408 through 61,826 to 100,291. The number of rejected dry routes grew
 from zero through two to ten. Timing a single seed cannot establish a
 growth law for the full pipeline.
+
+### Terrain and sky across a fold
+
+A column on the far side of an atlas edge belongs to the reflected region
+along that same edge. Grass tint interpolates the four signed region centres
+through the topology, both for chunk corners and distant cover texels.
+Soil selection, depth, exposure, quality and vegetation boundaries sample
+the sphere direction at the centre of each tile. A rock contact crossing a
+fold can borrow the reflected stack even on dry land. This changes generated
+sphere surfaces without adding a save version.
+
+The painted grass tint repeats every 128 tiles. Opposite corners of its noise
+lattice share a hash on spheres so a half-turn keeps the pattern continuous.
+The block and distant terrain shaders keep material and volume lookups in
+mesh coordinates. They turn the sun, normals and directional light together
+for shading in the drawn frame.
+
+LOD selection measures distance to the signed patch but reads measured mesh
+error and split history using its canonical patch. The cloud displacement
+accumulated from wind turns with the camera and sky sun. To check the result,
+let clouds drift before crossing a fold, keep the same heading and watch a
+cloud edge against a distant peak. The saved-map capture in
+[the test guide](../../tests/README.md) provides an overhead sun for
+inspecting rock and grass transitions independently of local time.

@@ -5,7 +5,7 @@
 // array uses the same layer index as the albedo array), u_shadow_atlas
 // (shadow_sampling.sh), u_lod_light_map and u_sky_occlusion.
 uniform vec4 u_world_eye; // XZ repeat phase, world eye height, fog distance
-// x = flow time in seconds, y = eye submerged, z = debug LOD edges.
+// x = flow time in seconds, y = eye submerged, z = debug LOD edges, w = sphere.
 uniform vec4 u_world_water;
 // Oriented sphere image frame (ImageFrameUniforms, step 6). For a Rotate180
 // image the mesh is drawn mirrored in XZ, but material fields must stay in
@@ -16,9 +16,9 @@ uniform vec4 u_image_frame;
 
 vec3 surfaceMaterialPosition(vec3 phase)
 {
-    return u_image_frame.w > 0.5
-        ? vec3(u_image_frame.x - phase.x, phase.y, u_image_frame.y - phase.z)
-        : phase;
+    // K is a whole number of 128-tile periods. Adding it back loses
+    // sub-texel precision at large atlas coordinates.
+    return u_image_frame.w > 0.5 ? vec3(-phase.x, phase.y, -phase.z) : phase;
 }
 
 // A 180-degree turn about Y is its own inverse, so this maps both ways.
@@ -559,15 +559,26 @@ float surfaceCoverHash(vec3 p)
     return fract((p.x + p.y) * p.z);
 }
 
+// The half-turn identifies opposite corners of the painted tint lattice.
+// Pair the hashes before interpolation so the value and slope both join.
+float surfaceCoverCorner(vec2 cell)
+{
+    cell = mod(cell, 14.0);
+    if (u_world_water.w > 0.5 &&
+        (cell.x > 7.0 || ((cell.x == 0.0 || cell.x == 7.0) && cell.y > 7.0)))
+        cell = mod(-cell, 14.0);
+    return surfaceCoverHash(vec3(cell, 0.0));
+}
+
 float surfaceCoverNoise(vec2 p)
 {
     vec2 i = floor(p);
     vec2 f = fract(p);
     f = f * f * (3.0 - 2.0 * f);
-    float a = surfaceCoverHash(vec3(mod(i, 14.0), 0.0));
-    float b = surfaceCoverHash(vec3(mod(i + vec2(1.0, 0.0), 14.0), 0.0));
-    float c = surfaceCoverHash(vec3(mod(i + vec2(0.0, 1.0), 14.0), 0.0));
-    float d = surfaceCoverHash(vec3(mod(i + vec2(1.0, 1.0), 14.0), 0.0));
+    float a = surfaceCoverCorner(i);
+    float b = surfaceCoverCorner(i + vec2(1.0, 0.0));
+    float c = surfaceCoverCorner(i + vec2(0.0, 1.0));
+    float d = surfaceCoverCorner(i + vec2(1.0, 1.0));
     return mix(mix(a, b, f.x), mix(c, d, f.x), f.y);
 }
 

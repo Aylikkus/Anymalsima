@@ -212,11 +212,7 @@ void WeatherRenderer::updateWeatherMap(Camera& camera, const World& world,
     // The sphere cloud shape is a function of the shared sphere direction, so
     // crossing a seam cannot switch to the rotated copy of an atlas lattice.
     camera.sky.cloudSphere =
-        world.isSphere() && world.topology().tilesX() > 0
-            ? std::array<float, 4>{float(eye.x - 6.0 * drift[0]),
-                                   float(eye.z - 6.0 * drift[1]),
-                                   float(world.topology().tilesX()), 1.f}
-            : std::array<float, 4>{};
+        CloudDrift::sphereOrigin(world.topology(), eye, drift);
     const float range = std::min({frame.distance, wrap.tiles * .5f,
                                   float(MaxRangeRegions * RegionSize)});
     field.begin(world, eye.x, eye.z, frame.modelDays, range,

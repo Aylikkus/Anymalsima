@@ -1724,8 +1724,8 @@ void TerrainLodManager::render(RenderTarget& target, IRenderer& renderer,
                (periodX > 0 || (x >= 0 && x < detailSampler.width()))) {
         underwater = detailSampler.submerged(x, z, eye.y, true);
     }
-    water.setVec4(
-        {flowSeconds, underwater ? 1.f : 0.f, debugEdges ? 1.f : 0.f, 0});
+    water.setVec4({flowSeconds, underwater ? 1.f : 0.f, debugEdges ? 1.f : 0.f,
+                   world.isSphere() ? 1.f : 0.f});
     float view[16], proj[16], vp[16];
     const auto look = camera.direction();
     bx::mtxLookAt(view, {0, 0, 0}, {look.x, look.y, look.z}, {0, 1, 0});

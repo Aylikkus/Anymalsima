@@ -3563,7 +3563,10 @@ void GameplayState::update(Game& game, float dt) {
         }
         rebase |= !focusRegion || *focusRegion != region;
         if (rebase) {
-            if (rebaseCameraToCanonical()) skySun.turn180();
+            if (rebaseCameraToCanonical()) {
+                skySun.turn180();
+                cloudDrift.turn180();
+            }
             region = cameraRegion();
         }
         if (!focusRegion || *focusRegion != region) {
@@ -3719,8 +3722,7 @@ void GameplayState::update(Game& game, float dt) {
         const auto wind = weatherAt(camera.position);
         const double gameSeconds = visualDays * 86400.0;
         const double gameHours = gameSeconds / 3600.0;
-        cloudDriftX += wind.windX * gameHours * .20;
-        cloudDriftZ += wind.windZ * gameHours * .20;
+        cloudDrift.advance(wind.windX, wind.windZ, gameHours);
         windTravelX += wind.windX * gameSeconds;
         windTravelZ += wind.windZ * gameSeconds;
     }
@@ -3850,7 +3852,7 @@ void GameplayState::render(RenderTarget& target, UIContext& context) {
         camera.sky.weather = {
             weather.cloudCover, weather.visualDensity, weather.snowFraction,
             float(std::fmod(weatherVisualDays * 24.0, 100000.0))};
-        camera.sky.cloudDrift = {cloudDriftX, cloudDriftZ};
+        camera.sky.cloudDrift = cloudDrift.offset;
         lightRenderer->setSky(camera.sky);
         lightRenderer->update(*lightSources, camera, world->topology(), now);
         lightRenderer->setSkyOcclusion(skyMap->skyOcclusion());

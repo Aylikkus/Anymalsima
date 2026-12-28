@@ -348,7 +348,7 @@ class GameplayState : public IGameState {
     double weatherVisualDays = 0;
     // Integrated ground-parallel wind. Presentation consumes these totals so
     // a fresh wind direction is never multiplied by all elapsed time.
-    double cloudDriftX = 0, cloudDriftZ = 0;
+    weather_presentation::CloudDrift cloudDrift;
     double windTravelX = 0, windTravelZ = 0;
     std::string lastHarvest;
     Signal<const ChunkCoord&>::Connection meshConnection;

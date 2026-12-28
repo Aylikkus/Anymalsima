@@ -90,14 +90,15 @@ void main()
     // Interpolated per-vertex spherical sun (terrain_lod.vert): a root LOD
     // patch spans too much of the atlas for one direction sampled at its
     // centre to keep adjacent patches in the same day/night band.
-    vec3 sun = normalize(v_surface_sun);
+    vec3 sun = surfaceTurnNormal(normalize(v_surface_sun));
     vec2 inset = abs(v_normal.y) < 0.01 ? -v_normal.xz * 0.01 : vec2_splat(0.0);
     vec2 owner = v_patch + inset;
     // Coverage is indexed by the signed drawn position for both the torus and
     // every sphere image: uploadCoverage writes each required signed image at
     // image.unwrapped - detailX. Comparing it against a canonicalized point
     // mixes frames and leaves the whole distant mesh over detailed chunks.
-    vec2 detailUv = (v_position.xz + inset - u_detail_origin.xy)
+    vec2 drawnInset = u_image_frame.w > 0.5 ? -inset : inset;
+    vec2 detailUv = (v_position.xz + drawnInset - u_detail_origin.xy)
                   / u_detail_origin.z;
     if (all(greaterThanEqual(detailUv, vec2(0.0)))
         && all(lessThan(detailUv, vec2(1.0)))) {
@@ -128,8 +129,8 @@ void main()
     // Skirts are vertical only to close a gap. Sample the owning patch's
     // top material and light it like the ground, not an exposed rock face.
     bool skirt = patchEdge && v_cover.y < 1.5;
-    vec3 normal = skirt ? vec3(0.0, 1.0, 0.0) : normalize(v_normal);
-    vec3 materialNormal = surfaceTurnNormal(normal);
+    vec3 materialNormal = skirt ? vec3(0.0, 1.0, 0.0) : normalize(v_normal);
+    vec3 normal = surfaceTurnNormal(materialNormal);
     vec3 color;
     vec3 surface = normal;
     float layer = floor(v_layer + 0.5);
@@ -137,9 +138,9 @@ void main()
     // whole 128-tile periods, so omit K to preserve sub-tile precision.
     vec3 liquid = surfaceTurnNormal(phase);
     if (v_layer < -4.5) {
-        color = surfaceLavaColor(liquid, normal, v_cover, v_layer < -5.5);
+        color = surfaceLavaColor(liquid, materialNormal, v_cover, v_layer < -5.5);
     } else if (v_layer < -1.5) {
-        color = surfaceWaterColor(liquid, v_position, normal, v_cover,
+        color = surfaceWaterColor(liquid, v_position, materialNormal, v_cover,
                                   v_layer < -2.5, v_color0);
     } else {
         if (v_layer < -0.5) {

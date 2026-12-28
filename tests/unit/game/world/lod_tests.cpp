@@ -1172,7 +1172,14 @@ TEST(lod_sphere_selection_is_invariant_across_a_seam_rebase) {
     const auto canonical = image.inverse().point(before.x, before.z);
     const Vec3d after{canonical.x, before.y, canonical.z};
     const auto selectAt = [&](const Vec3d& eye) {
-        return select(period, period, eye, 720, {}, false, 2.f, 256.f, eye,
+        // A high-relief area on just one side. The manager stores measured
+        // mesh errors by canonical patch, never by the signed draw image.
+        const auto error = [](const Patch& patch) {
+            CHECK(patch.x >= 0 && patch.x + patch.size() <= period);
+            CHECK(patch.z >= 0 && patch.z + patch.zExtent() <= period);
+            return patch.z < period / 2 ? 0.1f : patch.spacing * 1.5f;
+        };
+        return select(period, period, eye, 720, error, false, 2.f, 256.f, eye,
                       2048.f, period, period, nullptr, true);
     };
     const auto first = selectAt(before);

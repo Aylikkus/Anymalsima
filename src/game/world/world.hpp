@@ -170,6 +170,11 @@ class World {
         if (generatorVersion < WorldMeta::VegetationFlagsVersion ||
             width <= 0 || height <= 0 || regions.empty())
             return {};
+        if (isSphere()) {
+            const auto cell = topology().canonicalTile(x, z).canonical;
+            x = cell.x;
+            z = cell.z;
+        }
         const auto w = wrap();
         const int64_t wx = w.enabled() ? w.wrapTile(x) : x;
         int64_t wz = z;
@@ -180,6 +185,11 @@ class World {
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
         const auto regionAt = [&](int rx, int rz) -> const Region& {
+            if (isSphere()) {
+                const auto image = topology().canonicalRegion(rx, rz);
+                return regions[size_t(image.canonicalZ) * width +
+                               image.canonicalX];
+            }
             if (w.enabled())
                 rx = int(w.wrapRegion(rx));
             else
@@ -192,12 +202,17 @@ class World {
         };
         return vegetation::weightsAt(regionAt, double(wx), double(wz), w.tiles,
                                      w.depth, genSettings.seed,
-                                     generatorVersion);
+                                     generatorVersion, isSphere());
     }
     // The one effective soil-quality lookup. Baseline-only columns need no
     // save bytes; a future sparse override can be consulted here before the
     // baseline is returned. (0-100)
     int soilQualityAt(int64_t x, int64_t z) const {
+        if (isSphere()) {
+            const auto cell = topology().canonicalTile(x, z).canonical;
+            x = cell.x;
+            z = cell.z;
+        }
         const auto w = wrap();
         const int64_t wx = w.enabled() ? w.wrapTile(x) : x;
         int64_t wz = z;
@@ -207,8 +222,9 @@ class World {
             wz = std::clamp<int64_t>(
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
-        const int base = soil_quality::baseline(
-            genSettings.seed, generatorVersion, wx, wz, w.tiles, w.depth);
+        const int base =
+            soil_quality::baseline(genSettings.seed, generatorVersion, wx, wz,
+                                   w.tiles, w.depth, isSphere());
         if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
         return vegetation::applyQuality(base, vegetationAt(x, z), double(wx),
                                         double(wz), genSettings.seed, w.tiles,

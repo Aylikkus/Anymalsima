@@ -489,7 +489,10 @@ std::vector<Patch> select(int width, int depth, Vec3d eye, float viewportHeight,
             nearestDistance(p, detailFocus.value_or(eye)) <
             exactRadius + (wasSplit && exactRadius > 0 ? Cells : 0);
         const float projected =
-            (error ? error(p) : 0.f) * viewportHeight * .8660254f /
+            // Error history is keyed by the built patch, even when this
+            // visit is to its rotated image across the atlas boundary.
+            (error ? error(sphereSelection ? canonicalLookup(p) : p) : 0.f) *
+            viewportHeight * .8660254f /
             std::hypot(range, std::max(0.0, eye.y - HeightProfile::PlainsTopY));
         if (!coarse && p.spacing > 1 &&
             (exact || projected > (wasSplit ? pixelError * .8f : pixelError)))

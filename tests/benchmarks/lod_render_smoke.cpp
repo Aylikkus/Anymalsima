@@ -626,6 +626,12 @@ int main(int argc, char** argv) {
         constexpr double distanceDate = 1. / 3.;
         const weather_presentation::Fixture distanceFixture{0, 48};
         std::unique_ptr<WeatherRenderer> distantWeather;
+        // Compare the same cloud deck through two equivalent sphere charts
+        // without changing terrain streaming or advancing weather time.
+        const char* cloudView = std::getenv("SMOKE_CLOUDS");
+        std::unique_ptr<WeatherRenderer> cloudDeck;
+        if (savedScene && world.isSphere() && cloudView)
+            cloudDeck = std::make_unique<WeatherRenderer>(renderer);
         WeatherSmokeTerrain distantTerrain(surface, world.wrap());
         snow::SnowSettlement distantSnow(distantTerrain);
         const auto placeWeatherCamera = [&](float x, float above) {
@@ -875,6 +881,16 @@ int main(int argc, char** argv) {
                         &camera.pitch, &camera.distance, &above);
             camera.position = {
                 x, float(surface.height(int(x), int(z))) + 1 + above, z};
+        }
+        // Illuminate the saved sphere site at local noon on either side
+        // of a seam, independent of the default sun's global orientation.
+        if (savedScene && world.isSphere() && std::getenv("SMOKE_OVERHEAD")) {
+            const auto sun = world.topology().directionAt(camera.position.x,
+                                                          camera.position.z);
+            skyState.sun = {float(sun.x), float(sun.y), float(sun.z), 1.f};
+            skyState.localSun = {0.f, 1.f, 0.f, 1.f};
+            camera.sky = skyState;
+            lightRenderer.setSky(skyState);
         }
         // Elders: look at the landmark nearest the default view.
         if (elders && !std::getenv("SMOKE_CAMERA") &&
@@ -1314,9 +1330,11 @@ int main(int argc, char** argv) {
                     compareLamp || std::getenv("SMOKE_FREEZE_ANIM");
                 if (motionPair)
                     water.setVec4({settled >= 9 ? .4f : 0.f,
-                                   lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
+                                   lod.eyeUnderwater() ? 1.f : 0.f, 0,
+                                   world.isSphere() ? 1.f : 0.f});
                 else if (freezeAnimation)
-                    water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0, 0});
+                    water.setVec4({0, lod.eyeUnderwater() ? 1.f : 0.f, 0,
+                                   world.isSphere() ? 1.f : 0.f});
                 if (lights || shapeLighting || diffuse) {
                     static uint64_t lodVersion = 0;
                     if (lod.drawnVersion() != lodVersion) {
@@ -1581,6 +1599,25 @@ int main(int argc, char** argv) {
                     Camera skyCamera = camera;
                     skyCamera.sky = skyState;
                     skyCamera.underwater = lod.eyeUnderwater();
+                    if (cloudDeck) {
+                        weather_presentation::CloudDrift drift;
+                        drift.advance(8, -3, 2.5);
+                        if (std::string_view(cloudView) == "turned") {
+                            const double n = world.topology().tilesX();
+                            skyCamera.position.x = 2 * n - camera.position.x;
+                            skyCamera.position.z = n - camera.position.z;
+                            skyCamera.yaw += bx::kPi;
+                            skyCamera.sky.localSun[0] *= -1;
+                            skyCamera.sky.localSun[2] *= -1;
+                            drift.turn180();
+                        }
+                        skyCamera.sky.cloudDrift = drift.offset;
+                        cloudDeck->render(
+                            target, skyCamera, world, {},
+                            {distanceDate, distanceDate, 0, 0, 2048.f,
+                             1280.f / 720, 2, std::nullopt, false},
+                            distantTerrain, distantSnow);
+                    }
                     skyRenderer.draw(skyCamera, 1280.f / 720, sky);
                 } else {
                     bgfx::touch(2);

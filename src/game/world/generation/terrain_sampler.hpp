@@ -222,6 +222,11 @@ struct TerrainNeighborhood {
     // Local density-flag strengths at a canonical column.
     vegetation::Weights vegetationAt(int64_t x, int64_t z) const {
         if (generatorVersion < WorldMeta::VegetationFlagsVersion) return {};
+        if (isSphere()) {
+            const auto cell = topology.canonicalTile(x, z).canonical;
+            x = cell.x;
+            z = cell.z;
+        }
         const int px = periodX();
         const int pz = wrapsZ() ? periodZ() : 0;
         const int64_t wx = px > 0 ? WorldWrap::mod(x, px) : x;
@@ -233,6 +238,7 @@ struct TerrainNeighborhood {
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
         const auto regionAt = [this](int rx, int rz) -> const Region& {
+            if (isSphere()) return at(rx, rz).region;
             // Keep the lookup inside the captured 5x5 halo even when a
             // caller samples a region at its outer edge.
             int64_t dx = width > 0 ? WorldWrap::delta(rx, center.x, width)
@@ -245,10 +251,15 @@ struct TerrainNeighborhood {
             return at(int64_t(center.x) + dx, int64_t(center.y) + dz).region;
         };
         return vegetation::weightsAt(regionAt, double(wx), double(wz), px, pz,
-                                     worldSeed, generatorVersion);
+                                     worldSeed, generatorVersion, isSphere());
     }
     // Effective 0-100 quality: the baseline field with local flag rules.
     int soilQuality(int64_t x, int64_t z) const {
+        if (isSphere()) {
+            const auto cell = topology.canonicalTile(x, z).canonical;
+            x = cell.x;
+            z = cell.z;
+        }
         const int px = periodX();
         const int pz = wrapsZ() ? periodZ() : 0;
         const int64_t wx = px > 0 ? WorldWrap::mod(x, px) : x;
@@ -259,8 +270,8 @@ struct TerrainNeighborhood {
             wz = std::clamp<int64_t>(
                 z, 0, int64_t(height) * WorldWrap::RegionSize - 1);
         }
-        const int base =
-            soil_quality::baseline(worldSeed, generatorVersion, wx, wz, px, pz);
+        const int base = soil_quality::baseline(worldSeed, generatorVersion, wx,
+                                                wz, px, pz, isSphere());
         if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
         return vegetation::applyQuality(base, vegetationAt(x, z), double(wx),
                                         double(wz), worldSeed, px, pz);
@@ -277,14 +288,14 @@ struct TerrainNeighborhood {
     // its joint parity rule so an oriented neighbour image is selected.
     const TerrainRegion& at(int x, int z) const {
         if (isSphere()) {
-            int64_t dx = int64_t(x) - center.x;
-            int64_t dz = int64_t(z) - center.y;
-            const int64_t period = std::max(width, 1);
-            dx = wrapDelta(dx, period);
-            dz = wrapDelta(dz, period);
-            dx = std::clamp<int64_t>(dx, -2, 2);
-            dz = std::clamp<int64_t>(dz, -2, 2);
-            return regions[(dz + 2) * 5 + dx + 2];
+            const int64_t dx = int64_t(x) - center.x;
+            const int64_t dz = int64_t(z) - center.y;
+            if (std::abs(dx) <= 2 && std::abs(dz) <= 2)
+                return regions[(dz + 2) * 5 + dx + 2];
+            // A canonical query from the other side of a fold can be
+            // distant in atlas coordinates but adjacent in the halo.
+            const auto image = topology.canonicalRegion(x, z);
+            return sphereRegionAt(image.canonicalX, image.canonicalZ);
         }
         int64_t dz = world_dz(x, z);
         int64_t dx = int64_t(x) - center.x;
@@ -298,14 +309,6 @@ struct TerrainNeighborhood {
     }
 
    private:
-    static int64_t wrapDelta(int64_t value, int64_t period) {
-        if (period <= 0) return value;
-        value %= period;
-        if (value > period / 2) value -= period;
-        if (value < -period / 2) value += period;
-        return value;
-    }
-
     int64_t world_dz(int, int z) const {
         int64_t dz = int64_t(z) - center.y;
         if (wrapsZ()) {

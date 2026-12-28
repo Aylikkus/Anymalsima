@@ -16,7 +16,7 @@ namespace soil_quality {
 // Integer percent 0-100. Worlds older than WorldMeta::SoilQualityVersion
 // return the neutral 50, preserving their generated cover and growth.
 int baseline(uint64_t worldSeed, int generatorVersion, int64_t x, int64_t z,
-             int periodX = 0, int periodZ = 0);
+             int periodX = 0, int periodZ = 0, bool sphere = false);
 
 // Map one blended field value (0..1) to the integer percent. Exposed so the
 // mirror symmetry around the midpoint can be checked directly.

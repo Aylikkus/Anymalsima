@@ -5,12 +5,15 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <numbers>
 
 #include "core/assets_api.hpp"
+#include "generation/noise_3d.hpp"
 #include "items/block.hpp"
 #include "items/soil.hpp"
 #include "world/consts.hpp"
 #include "world/generation/region.hpp"
+#include "world/topology/surface_topology.hpp"
 
 // An immutable, resolved profile. Safe to copy into generation jobs; no asset
 // pointers or mutable random engines are accessed by column workers.
@@ -113,13 +116,26 @@ class SoilGenerator {
     }
 
     // periodX/periodZ: world periods in tiles when an axis wraps (0: none).
+    // Single-octave fields for canonical soil columns. Sample the centre
+    // so a reflected cell and its signed image have exactly the same phase.
+    static double columnField(double x, double z, int scale, uint32_t seed,
+                              int periodX, int periodZ, bool sphere) {
+        if (!sphere || periodX <= 0)
+            return field(x, z, scale, seed, periodX, periodZ);
+        const auto d =
+            sphere_octahedral::directionFromAtlas(x + .5, z + .5, periodX);
+        const double f = periodX / (2 * std::numbers::pi * scale);
+        return generation::Noise3D(seed).value(d.x * f, d.y * f, d.z * f);
+    }
+
     static SoilColumn sample(const SoilProfile& p, const Region& r, int64_t x,
                              int64_t z, int periodX = 0, int periodZ = 0,
-                             bool force = false, int minimumDepth = 0) {
+                             bool force = false, int minimumDepth = 0,
+                             bool sphere = false) {
         SoilColumn out;
         if (!p.block_id) return out;
         const double exposure =
-            field(x, z, 16, p.seed ^ 0x93a70u, periodX, periodZ);
+            columnField(x, z, 16, p.seed ^ 0x93a70u, periodX, periodZ, sphere);
         double threshold = 0.04;
         if (r.land == LandType::MOUNTAINS) threshold = 0.55;
         if (r.land == LandType::PEAK) threshold = 0.75;
@@ -130,7 +146,7 @@ class SoilGenerator {
         // regional exposure field would normally leave a rocky patch.
         if (!force && exposure < threshold) return out;
         const double variation =
-            field(x, z, 48, p.seed ^ 0x471b9u, periodX, periodZ);
+            columnField(x, z, 48, p.seed ^ 0x471b9u, periodX, periodZ, sphere);
         const auto interpolate = [](const std::array<int, 2>& range, double t) {
             return static_cast<int>(std::min<double>(
                 range[1],

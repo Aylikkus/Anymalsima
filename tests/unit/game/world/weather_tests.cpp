@@ -109,6 +109,35 @@ TEST(weather_presentation_sphere_region_images_agree) {
     CHECK(near(canonical->weather.baselineC, image->weather.baselineC));
 }
 
+TEST(weather_cloud_drift_survives_sphere_turn) {
+    using weather_presentation::CloudDrift;
+    constexpr int size = 65536;
+    const auto topology = SurfaceTopology::forSphere(size);
+    for (const Vec3d eye :
+         {Vec3d{-0.25, 500, 1234.5}, Vec3d{15765.5, 500, size + .25}}) {
+        CloudDrift drift;
+        drift.advance(8, -3, 2.5);
+        const auto before =
+            CloudDrift::sphereOrigin(topology, eye, drift.offset);
+        const auto frame = topology.blockTransform(int64_t(std::floor(eye.x)),
+                                                   int64_t(std::floor(eye.z)));
+        const auto point = frame.inverse().point(eye.x, eye.z);
+        drift.turn180();
+        const auto after = CloudDrift::sphereOrigin(
+            topology, {point.x, eye.y, point.z}, drift.offset);
+        // The view ray turns with the eye. At cloud height the two rays
+        // must sample the same physical column, including across the fold.
+        for (double dx : {-150., 0., 150.}) {
+            const auto a =
+                topology.directionAt(before[0] + dx, before[1] + 50.);
+            const auto b = topology.directionAt(after[0] - dx, after[1] - 50.);
+            CHECK(std::abs(a.x - b.x) < 1e-9);
+            CHECK(std::abs(a.y - b.y) < 1e-9);
+            CHECK(std::abs(a.z - b.z) < 1e-9);
+        }
+    }
+}
+
 TEST(weather_time_is_continuous) {
     auto world = makeWorld(8, 5, 4.f);
     world.genSettings.seed = 42;

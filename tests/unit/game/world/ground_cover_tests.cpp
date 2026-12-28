@@ -617,3 +617,68 @@ TEST(cover_tint_packing) {
     EQUAL(wrapped, seam, "X wraps");
     (void)t0, (void)t1, (void)t2, (void)t3;
 }
+
+TEST(cover_sphere_folds) {
+    auto world = plainsWorld(16, 16);
+    world.setShape(WorldShape::SphereOctahedral);
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    const int n = world.wrap().tiles;
+    for (auto& region : world.regions) {
+        region.humidity = float(region.coord.x) / world.width;
+        region.temperature_c = float(region.coord.y);
+        if (region.coord.y > 8) region.addFeature(FeatureMask::DENSE_FOREST);
+    }
+    for (int edge : {0, n}) {
+        for (int t : {0, 64, 311, n / 2, n - 1}) {
+            const auto climate = [&](int x, int z) {
+                return ground_cover_climate::at(world, x, z);
+            };
+            CHECK(climate(edge, t) == climate(edge, n - t));
+            CHECK(climate(t, edge) == climate(n - t, edge));
+        }
+    }
+    // Two grass types on opposite sides of the west fold. Distinguish
+    // their soil and rock stacks, too, to catch a wrong halo lookup.
+    const auto capture = [&](unsigned rz) {
+        return TerrainNeighborhood::assemble(world, {0, rz}, [&](int x, int z) {
+            TerrainRegion r;
+            r.region = world.regions[z * world.width + x];
+            const uint8_t id = z < 8 ? 1 : 2;
+            r.soil = {id, id, id, {3, 3}, {1, 1}, 123};
+            r.soil_rules.emplace_back();
+            r.cover.cover_id = id;
+            r.rock = {std::make_shared<const std::vector<RegionLayer>>(Rocks),
+                      z};
+            return r;
+        });
+    };
+    const auto a = capture(2), b = capture(13);
+    const TerrainSampler left(a), right(b);
+    int mixed = 0, rock = 0, same = 0;
+    for (int z = 256 + 38; z < 384 - 38; ++z) {
+        const int reflected = n - 1 - z;
+        EQUAL(world.soilQualityAt(-1, z), world.soilQualityAt(0, reflected),
+              "signed image quality");
+        EQUAL(a.soilQuality(-1, z), b.soilQuality(0, reflected),
+              "worker quality");
+        EQUAL(a.soilQuality(-1, z), world.soilQualityAt(-1, z), "live quality");
+        const TerrainSample flat{SEA_LEVEL_Y + 30};
+        const auto here = left.soil(0, z, flat, {});
+        const auto there = right.soil(0, reflected, flat, {});
+        const auto image = left.soil(-1, z, flat, {});
+        EQUAL(image.cover, there.cover, "cover across reflected halo");
+        EQUAL(image.coverDensity, there.coverDensity,
+              "density across reflected halo");
+        EQUAL(image.depth_m, there.depth_m, "soil depth across reflected halo");
+        if (here.cover == 2 || there.cover == 1) ++mixed;
+        if (here.cover && here.cover == there.cover) ++same;
+        const auto localRock = a.rockAt(0, z);
+        const auto remoteRock = b.rockAt(0, reflected);
+        if (localRock.layers) EQUAL(localRock.ceiling, 13, "reflected rock");
+        if (remoteRock.layers) EQUAL(remoteRock.ceiling, 2, "return rock");
+        if (localRock.layers || remoteRock.layers) ++rock;
+    }
+    CHECK(mixed > 0);
+    CHECK(same > 25);
+    CHECK(rock > 25);
+}

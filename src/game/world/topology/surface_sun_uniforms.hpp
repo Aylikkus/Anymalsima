@@ -22,11 +22,9 @@
 // Both cache a stable ShaderProperty per quantized direction. Quantizing to
 // 1/31 keeps the handle count bounded while the direction varies invisibly.
 //
-// The direction is canonical-frame: block and terrain shaders keep the
-// geometric normal in canonical coordinates (the model turn is not applied to
-// a_normal) and only rotate the normal-mapped result back with
-// `surfaceTurnNormal`. A Rotate180 image must therefore not rotate the sun a
-// second time.
+// Both the mesh and this uniform are canonical. The fragment shader
+// turns the sun and normals together for lighting in the drawn frame.
+// Keep the CPU direction independent of the selected image.
 //
 // An unbound/disabled topology, an unbound sky, or a zero-strength sky returns
 // null: the shaders then fall back to `u_sky_sun`.
