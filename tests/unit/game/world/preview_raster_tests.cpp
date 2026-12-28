@@ -1690,19 +1690,19 @@ TEST(preview_sphere_atlas_uses_sampled_snow) {
     CHECK(snow.b > 205);
 }
 
-TEST(preview_atlas_lake_banks_keep_depression_paint) {
+TEST(preview_atlas_only_depressions_use_basin_paint) {
     for (bool sphere : {false, true}) {
         auto request =
             makeRequest(8, 8, 0, 0, 8, 8, 192, 192, [](int x, int z) {
                 auto cell = landCell(.3f);
+                cell.land = int8_t(LandType::SHORE);
                 cell.landHeightSeaM = -30;
                 cell.landHeightM = SEA_LEVEL_Y - 30;
                 cell.humidity = .85f;
                 if (x == 3 && z == 3) cell.flags |= PreviewCell::Wet;
                 if (x >= 2 && x <= 4 && z >= 2 && z <= 4)
                     cell.features = uint32_t(FeatureMask::LAKE);
-                else
-                    cell.land = int8_t(LandType::DEPRESSION);
+                if (x >= 5 && z >= 5) cell.land = int8_t(LandType::DEPRESSION);
                 return cell;
             });
         request.sphere = sphere;
@@ -1724,9 +1724,18 @@ TEST(preview_atlas_lake_banks_keep_depression_paint) {
             auto image = preview_raster::rasterize(request);
             CHECK(!image.empty());
             const auto bank = pixelColor(image, 70, 84);
-            CHECK(bank.r > bank.g && bank.g > bank.b);
+            // A sub-sea lake bank classified as SHORE keeps the ordinary land
+            // palette rather than borrowing the brown basin paint.
+            CHECK(bank.g > bank.r);
+            CHECK(bank.g > bank.b);
             const auto lake = pixelColor(image, 84, 84);
             CHECK(lake.b > lake.r);
+            // Actual DEPRESSION regions remain brown.
+            const auto basin = pixelColor(image, 156, 156);
+            CHECK(basin.r > basin.g + 8);
+            CHECK(basin.g > basin.b + 8);
+            CHECK(basin.r < 160);
+            CHECK(basin.b < 110);
         }
     }
 }

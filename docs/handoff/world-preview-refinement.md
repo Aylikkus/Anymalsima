@@ -932,7 +932,11 @@ shading.
 
 `illustratedLand` gives a dry depression a darker brown floor than the tan of
 desert country, suppresses most of its grass and strengthens relief shading in
-brown tones. Snow now comes from annual temperature alone
+brown tones. Brown basin paint and dry-basin bank ink apply only when the
+cell's land type is `DEPRESSION`; below-sea lake banks classified as `SHORE`
+or another elevation land type keep their ordinary terrain palette, while
+actual water is drawn over its wet footprint. Snow now comes from annual
+temperature alone
 (`smoothstep(3 °C, −10 °C)`), so cold lowlands and dry country are covered
 rather than requiring the old elevation and humidity thresholds. Snow and land
 ice share a white cover, and the relief tone is mixed after the cover so

@@ -233,12 +233,11 @@ AtlasDetail atlasDetail(int regionsX, int regionsZ, int pixelWidth,
     return detail;
 }
 
-// Standing water reclassifies the whole region even when just a few
-// columns are submerged. Keep the exposed floor below sea level brown.
-bool depressionBank(const PreviewCell& cell) {
-    return cell.land == int8_t(LandType::DEPRESSION) ||
-           (cell.landHeightSeaM < 0 &&
-            (!cell.wet() || cell.hasFeature(FeatureMask::LAKE)));
+// Brown basin paint is reserved for regions the generator classes as
+// DEPRESSION. Sub-sea lake banks and other elevation land types keep their
+// normal terrain palette while actual water is drawn over the wet footprint.
+bool isDepressionCell(const PreviewCell& cell) {
+    return cell.land == int8_t(LandType::DEPRESSION);
 }
 
 Color bankInk(bool wet, SurfaceFamily family) {
@@ -2511,7 +2510,7 @@ Image rasterize(const Request& request) {
                 AtlasPaint& target = paint[paintIndex(regionX, regionZ)];
                 target.wet = cell.wet() ? 1 : 0;
                 target.family = uint8_t(classifySurface(cell));
-                target.depression = depressionBank(cell);
+                target.depression = isDepressionCell(cell);
 
                 float tone = 0.0f;
                 if (!cell.wet()) {
@@ -2907,7 +2906,7 @@ Image rasterize(const Request& request) {
                                         frozenWaterCover(cell));
                     } else {
                         color =
-                            illustratedLand(cell, tone, depressionBank(cell));
+                            illustratedLand(cell, tone, isDepressionCell(cell));
                     }
                 } else {
                     color = applySnow(surfaceColor(classifySurface(cell), tone),
@@ -2987,7 +2986,7 @@ Image rasterize(const Request& request) {
                     centerX >= 0 && centerZ >= 0
                         ? request.cellAt(int(centerX), int(centerZ))
                         : PreviewCell{};
-                if (request.illustratedAtlas && depressionBank(centerCell) &&
+                if (request.illustratedAtlas && isDepressionCell(centerCell) &&
                     target.wet * 2.f < target.weight)
                     image.families[index] = uint8_t(SurfaceFamily::DryBasin);
                 else if (!smoothSurface)
