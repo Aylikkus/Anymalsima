@@ -966,7 +966,8 @@ bool ChunkManager::usesSoilQuality() const {
 }
 
 GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
-                                                uint8_t soilId) {
+                                                uint8_t soilId,
+                                                bool submerged) {
     if (terrainWorld.regions.empty() || !soilAssets ||
         !soilAssets->hasStorage<GroundCover>())
         return {};
@@ -983,11 +984,20 @@ GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
                    unsigned(wz / TerrainTuning::RegionZ)};
     const auto& terrain = terrainNeighborhood(rc);
     const auto& region = terrain.at(rc.x, rc.y);
-    if (!soilId || soilId == region.soil.soil_id) return region.cover;
+    const bool contextual = terrainWorld.generatorVersion >=
+                            WorldMeta::GroundCoverWaterColumnVersion;
+    if (!soilId || soilId == region.soil.soil_id) {
+        if (contextual && submerged) return region.submerged_cover;
+        return region.cover;
+    }
     // A replaced substrate chooses its own cover from the region's climate
     // and vegetation, while the quality comes from the column.
-    return GroundCoverGenerator::select(region.region, soilId, *soilAssets,
-                                        terrainWorld.genSettings.feature_seed);
+    return contextual ? GroundCoverGenerator::select(
+                            region.region, soilId, *soilAssets,
+                            terrainWorld.genSettings.feature_seed, submerged)
+                      : GroundCoverGenerator::select(
+                            region.region, soilId, *soilAssets,
+                            terrainWorld.genSettings.feature_seed);
 }
 
 bool ChunkManager::floraHabitatValid(const ChunkCoord& coord,

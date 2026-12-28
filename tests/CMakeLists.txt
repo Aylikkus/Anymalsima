@@ -903,7 +903,9 @@ foreach(case tree_skeleton_deterministic tree_sizes_follow_species
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;flora;trees" TIMEOUT 30)
 endforeach()
-foreach(case cover_generation_surface_only cover_cliff_lip cover_cliff_floor cover_wraps_seam cover_mesh_faces
+foreach(case cover_generation_surface_only cover_dry_water_region_columns
+             cover_submerged_columns_use_underwater_profile
+             cover_cliff_lip cover_cliff_floor cover_wraps_seam cover_mesh_faces
              cover_shape_surfaces cover_sphere_folds
              cover_volume_dilation cover_cleared_by_edits
              cover_lod_matches_detail cover_tint_packing)

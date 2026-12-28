@@ -26,11 +26,40 @@ struct GroundCoverProfile {
 // (docs/handoff/flora.md, section 2). Pure functions of their inputs.
 class GroundCoverGenerator {
    public:
+    // Land type a column presents to ground-cover placement. Exposed ground
+    // inside a water region is shoreline; submerged columns are water even
+    // when the containing region was classified as land.
+    static LandType placementLand(LandType land, bool submerged) {
+        const bool water =
+            land == LandType::WATER || land == LandType::DEEP_WATER;
+        if (submerged) return water ? land : LandType::WATER;
+        return water ? LandType::SHORE : land;
+    }
+
+    // Legacy region-level selection: the region's land and sea-level height
+    // decide placement. Kept for older saves and fixtures.
+    static GroundCoverProfile select(const Region& r, uint8_t soilId,
+                                     const IAssets& assets, uint32_t seed) {
+        return selectImpl(r, soilId, assets, seed,
+                          r.land_height_m < SEA_LEVEL_Y, false);
+    }
+
+    // Column-state selection: dry columns in a water region evaluate land
+    // cover rules as exposed shore, while submerged columns evaluate
+    // underwater rules (allow_underwater and water land types).
+    static GroundCoverProfile select(const Region& r, uint8_t soilId,
+                                     const IAssets& assets, uint32_t seed,
+                                     bool submerged) {
+        return selectImpl(r, soilId, assets, seed, submerged, true);
+    }
+
+   private:
     // soilId: the soil the region selected (SoilGenerator::select). Covers
     // grow on topsoil, so a region without topsoil (no vegetation, or a soil
     // without a topsoil variant) gets none.
-    static GroundCoverProfile select(const Region& r, uint8_t soilId,
-                                     const IAssets& assets, uint32_t seed) {
+    static GroundCoverProfile selectImpl(const Region& r, uint8_t soilId,
+                                         const IAssets& assets, uint32_t seed,
+                                         bool submerged, bool columnState) {
         GroundCoverProfile result;
         if (!soilId || !assets.hasStorage<GroundCover>() ||
             !assets.hasStorage<Soil>())
@@ -38,6 +67,8 @@ class GroundCoverGenerator {
         const auto& soil = assets.getStorage<Soil>().get(soilId);
         if (!soil.topsoil_block_name) return result;
         const auto& properties = soil.propertiesFor(true);
+        Region placement = r;
+        if (columnState) placement.land = placementLand(r.land, submerged);
         // Name order makes selection independent of file ordering.
         std::vector<const GroundCover*> ordered;
         for (const auto& c : assets.getStorage<GroundCover>().items)
@@ -50,7 +81,7 @@ class GroundCoverGenerator {
         double total = 0;
         for (const auto* c : ordered)
             for (const auto& p : c->placement)
-                if (SoilGenerator::allowed(p, r)) {
+                if (SoilGenerator::allowed(p, placement, submerged)) {
                     if (p.priority > priority) {
                         priority = p.priority;
                         total = 0;
@@ -63,7 +94,8 @@ class GroundCoverGenerator {
         const GroundCover* selected = nullptr;
         for (const auto* c : ordered) {
             for (const auto& p : c->placement) {
-                if (p.priority != priority || !SoilGenerator::allowed(p, r))
+                if (p.priority != priority ||
+                    !SoilGenerator::allowed(p, placement, submerged))
                     continue;
                 selected = c;
                 choice -= p.weight;
@@ -82,6 +114,7 @@ class GroundCoverGenerator {
         return result;
     }
 
+   public:
     // Cover density 0-15 of the column at world (x, z). periodX/periodZ: world
     // periods in tiles when an axis wraps (0: no wrapping).
     // Legacy generator: independent density noise and patch lottery.

@@ -65,17 +65,20 @@ out match everything.
 | `required_features` / `forbidden_features` | lists of region features |
 | `humidity_range` | `[min, max]`, 0 (dry) to 1 (wet) |
 | `temperature_range_c` | `[min, max]` in °C |
-| `allow_underwater` | ground below sea level allowed (default false) |
+| `allow_underwater` | allow placement on a submerged column (default false) |
 | `priority`, `weight` | ground covers only: the highest priority among matching rules wins; equal priorities share by weight |
 
 ## Ground covers
 
-A region gets one ground cover, chosen from the covers whose soil, climate
-and vegetation rules match it (highest `priority` wins). Cover grows on the
-top **topsoil** tile of dry land. From generator 33 its **density** (0 to 1)
-is the column's soil quality (0 to 100): below 50 it rises linearly to full
-cover, above 50 it stays full. Slopes still thin it, and climate still picks
-the tint. Older worlds keep the noise-described density below.
+A region gets one ground cover per column water state, chosen from the
+covers whose soil, climate and vegetation rules match it (highest `priority`
+wins). Cover grows on the top **topsoil** tile. An exposed column inside a
+`Water` or `Deep Water` region evaluates land rules as `Shore`; a submerged
+column evaluates water land rules and can use a cover with
+`allow_underwater: true`. From generator 33 its **density** (0 to 1) is the
+column's soil quality (0 to 100): below 50 it rises linearly to full cover,
+above 50 it stays full. Slopes still thin it, and climate still picks the
+tint. Older worlds keep the noise-described density below.
 
 ```jsonc
 {

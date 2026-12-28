@@ -136,12 +136,16 @@ changes `isSolid`, sunlight, opacity or edit detection.
 
 ### Generation
 
-In `LocationGenerator::generateColumn`, the topmost topsoil tile with
-`surfaceY >= SEA_LEVEL_Y` gets a cover selected by rules (soil, region climate,
-`VegetationType`) and a density from periodic noise
-(`SoilGenerator::field` with `TerrainNeighborhood::periodX()`), lowered by
-slope. Selection blends across region borders the way soils do in
-`TerrainSampler::soil`. Bump `GeneratorVersion`.
+In `LocationGenerator::generateColumn`, the topmost topsoil tile gets a
+cover selected by rules (soil, region climate, `VegetationType`) and a
+density lowered by slope. Selection blends across region borders the way
+soils do in `TerrainSampler::soil`. From generator 92 placement uses each
+column's water state rather than the region's macro height: exposed columns
+in a `Water` or `Deep Water` region evaluate land rules as `Shore`, while
+submerged columns evaluate water land rules and require `allow_underwater`.
+The source region resolves both dry and submerged cover profiles once, so
+underwater covers can be added with the same placement data. Bump
+`GeneratorVersion`.
 
 ### Rendering
 

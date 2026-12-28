@@ -46,6 +46,46 @@ void loadTestRock(test::FloraAssets& assets) {
 const std::vector<RegionLayer> Rocks = {
     {RegionLayerType::Rock, 1, 1000, 0, 0.f, 1}};
 
+// Land grass and a synthetic underwater cover used to exercise column-state
+// placement on both exposed and submerged columns of a water region.
+void loadWaterCovers(test::FloraAssets& assets) {
+    assets.load<Material>(Json::array({{{"name", "materials.loam"},
+                                        {"texture_albedo", "loam"},
+                                        {"texture_normal", "loam_normal"}},
+                                       {{"name", "materials.cover_meadow"},
+                                        {"texture_albedo", "meadow"},
+                                        {"texture_normal", "meadow_normal"}}}));
+    assets.load<Block>(Json::array({{{"name", "blocks.loam"},
+                                     {"material", "materials.loam"},
+                                     {"render_category", "Terrain Soil"}},
+                                    {{"name", "blocks.loam_topsoil"},
+                                     {"material", "materials.loam"},
+                                     {"render_category", "Terrain Soil"}}}));
+    assets.load<Soil>(Json::array(
+        {Json{{"name", "soils.loam"},
+              {"block_name", "blocks.loam"},
+              {"topsoil_block_name", "blocks.loam_topsoil"},
+              {"depth_m", {3, 3}},
+              {"properties",
+               {{"porosity", .4},
+                {"permeability", .5},
+                {"water_retention", .6},
+                {"fertility", .7},
+                {"organic_content", .02}}},
+              {"placement", Json::array({{{"allow_underwater", true}}})}}}));
+    assets.load<GroundCover>(Json::array(
+        {Json{{"name", "ground_covers.shore_grass"},
+              {"overlay_material", "materials.cover_meadow"},
+              {"placement",
+               Json::array({{{"allowed_land", {"Shore"}}, {"priority", 0}}})}},
+         Json{{"name", "ground_covers.underwater_moss"},
+              {"overlay_material", "materials.cover_meadow"},
+              {"placement",
+               Json::array({{{"allowed_land", {"Water", "Deep Water"}},
+                             {"allow_underwater", true},
+                             {"priority", 10}}})}}}));
+}
+
 // Generates every chunk of column (cx, cz) that contains a surface tile.
 struct Column {
     ChunkColumnInputs inputs;
@@ -214,6 +254,108 @@ TEST(cover_generation_surface_only) {
     for (auto& r : ocean.regions) r.land_height_m = SEA_LEVEL_Y - 20;
     for (const auto& c : generate(ocean, assets, 16, 16).inputs.columns)
         CHECK(c.surface_y >= SEA_LEVEL_Y || c.soil.cover == 0);
+}
+
+TEST(cover_dry_water_region_columns) {
+    test::FloraAssets assets;
+    loadWaterCovers(assets);
+    const auto& covers = assets.getStorage<GroundCover>();
+    const uint8_t shore = covers.get("ground_covers.shore_grass").id;
+    const uint8_t moss = covers.get("ground_covers.underwater_moss").id;
+    auto world = plainsWorld();
+    world.generatorVersion = WorldMeta::GroundCoverWaterColumnVersion;
+    for (auto& r : world.regions) {
+        r.land = LandType::WATER;
+        r.land_height_m = SEA_LEVEL_Y + 20;
+        r.vegetation = VegetationType::GRASS;
+        r.humidity = .65f;
+        r.temperature_c = 25;
+    }
+    const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
+    const auto& region = data.regions[12];
+    CHECK(region.soil.topsoil_block_id != 0);
+    EQUAL(int(region.cover.cover_id), int(shore),
+          "dry profile uses shore land rules");
+    EQUAL(int(region.submerged_cover.cover_id), int(moss),
+          "submerged profile selects an underwater cover");
+
+    const TerrainSampler sampler(data);
+    const auto inputs = sampler.columns(16, 16);
+    int covered = 0;
+    for (const auto& column : inputs.columns) {
+        if (!column.soil.cover) continue;
+        EQUAL(int(column.soil.cover), int(shore),
+              "dry column in a water region gets land cover");
+        CHECK(column.soil.count > 0 && column.soil.layers[0].topsoil);
+        ++covered;
+    }
+    CHECK(covered > 0);
+    const auto generated = generate(world, assets, 16, 16);
+    int tiles = 0;
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int x = 0; x < Chunk::SIZE_X; ++x) {
+            const auto& input = generated.inputs.columns[z * Chunk::SIZE_X + x];
+            if (!input.soil.cover) continue;
+            const auto& tile = generated.tile(x, input.surface_y, z);
+            EQUAL(int(tile.cover), int(shore), "generated tile cover");
+            CHECK(tile.coverDensity() > 0);
+            ++tiles;
+        }
+    CHECK(tiles > 0);
+
+    auto legacy = world;
+    legacy.generatorVersion = WorldMeta::GroundCoverWaterColumnVersion - 1;
+    const auto oldData = TerrainNeighborhood::capture(legacy, {2, 2}, assets);
+    CHECK(oldData.regions[12].submerged_cover.cover_id == 0);
+}
+
+TEST(cover_submerged_columns_use_underwater_profile) {
+    test::FloraAssets assets;
+    loadWaterCovers(assets);
+    const auto& covers = assets.getStorage<GroundCover>();
+    const uint8_t shore = covers.get("ground_covers.shore_grass").id;
+    const uint8_t moss = covers.get("ground_covers.underwater_moss").id;
+    auto world = plainsWorld();
+    world.generatorVersion = WorldMeta::GroundCoverWaterColumnVersion;
+    for (auto& r : world.regions) {
+        r.land = LandType::WATER;
+        r.land_height_m = SEA_LEVEL_Y - 20;
+        r.vegetation = VegetationType::GRASS;
+        r.humidity = .65f;
+        r.temperature_c = 25;
+    }
+    const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
+    const auto& region = data.regions[12];
+    CHECK(region.soil.soil_id != 0);
+    EQUAL(int(region.cover.cover_id), int(shore), "dry profile");
+    EQUAL(int(region.submerged_cover.cover_id), int(moss), "submerged profile");
+
+    const TerrainSampler sampler(data);
+    int dryCovered = 0, wetCovered = 0;
+    for (int z = 0; z < Chunk::SIZE_Z; ++z)
+        for (int x = 0; x < Chunk::SIZE_X; ++x) {
+            const int wx = 16 * Chunk::SIZE_X + x;
+            const int wz = 16 * Chunk::SIZE_Z + z;
+            const auto terrain = sampler.sample(wx, wz);
+            const auto dry = sampler.soil(wx, wz, terrain, WaterSurface{});
+            if (dry.cover) {
+                EQUAL(int(dry.cover), int(shore),
+                      "dry column in a low water region");
+                CHECK(dry.layers[0].topsoil);
+                ++dryCovered;
+            }
+            const auto sea = WaterSurface::sea(terrain.surface_y);
+            CHECK(sea.wet());
+            const auto wet = sampler.soil(wx, wz, terrain, sea);
+            if (wet.cover) {
+                EQUAL(int(wet.cover), int(moss),
+                      "submerged column uses underwater cover");
+                CHECK(wet.layers[0].topsoil);
+                ++wetCovered;
+            }
+        }
+    CHECK(dryCovered > 0);
+    CHECK(wetCovered > 0);
 }
 
 TEST(cover_cliff_lip) {

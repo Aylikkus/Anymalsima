@@ -225,8 +225,12 @@ struct WorldMeta : ISerializable {
     // rock columns across every region contact including dry land. Older saves
     // are not given a rock-generation compatibility path.
     static constexpr int RockStrataVersion = 91;
-    static constexpr int TorusGeneratorVersion = RockStrataVersion;
-    static constexpr int GeneratorVersion = RockStrataVersion;
+    // 92 evaluates ground-cover placement against each column's dry or
+    // submerged state, so exposed ground inside a water region can grow land
+    // cover while submerged columns can select allow_underwater covers.
+    static constexpr int GroundCoverWaterColumnVersion = 92;
+    static constexpr int TorusGeneratorVersion = GroundCoverWaterColumnVersion;
+    static constexpr int GeneratorVersion = GroundCoverWaterColumnVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

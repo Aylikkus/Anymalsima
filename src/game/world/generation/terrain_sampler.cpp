@@ -143,9 +143,18 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
         r.vegetation == VegetationType::NONE &&
         !r.hasFeature(FeatureMask::DESERT_DUNES))
         coverRegion.vegetation = VegetationType::GRASS;
-    target.cover =
-        GroundCoverGenerator::select(coverRegion, target.soil.soil_id, assets,
-                                     world.genSettings.feature_seed);
+    if (world.generatorVersion >= WorldMeta::GroundCoverWaterColumnVersion) {
+        target.cover = GroundCoverGenerator::select(
+            coverRegion, target.soil.soil_id, assets,
+            world.genSettings.feature_seed, false);
+        target.submerged_cover = GroundCoverGenerator::select(
+            coverRegion, target.soil.soil_id, assets,
+            world.genSettings.feature_seed, true);
+    } else {
+        target.cover = GroundCoverGenerator::select(
+            coverRegion, target.soil.soil_id, assets,
+            world.genSettings.feature_seed);
+    }
     // Preserve the variant for land columns in a neighboring region.
     if (definition.topsoil_block_name)
         target.soil.topsoil_block_id =
@@ -1949,10 +1958,17 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // An oasis bank keeps eligible local topsoil and tree placement inside
     // otherwise barren dunes. The surrounding sand stays dry and bare.
     const bool oasisBank = landmark.bank && !submerged;
+    const bool columnCoverRules =
+        data.generatorVersion >= WorldMeta::GroundCoverWaterColumnVersion;
+    const auto& groundCover = columnCoverRules && submerged
+                                  ? selected->submerged_cover
+                                  : selected->cover;
+    const bool coveredHere =
+        groundCover.cover_id && (!submerged || columnCoverRules);
     auto profile = selected->soil;
     if ((submerged || (source.vegetation == VegetationType::NONE &&
-                       !selected->cover.cover_id)) &&
-        !oasisBank)
+                       !groundCover.cover_id)) &&
+        !coveredHere && !oasisBank)
         profile.topsoil_block_id = 0;
     const auto flags = data.vegetationAt(x, z);
     const bool ash =
@@ -2051,14 +2067,15 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                 result.layers[i].block_id = selected->permafrost_block_id;
         }
     }
-    // Cover grows on the top topsoil tile of dry land. It follows the soil's
-    // source region, so it blends across region borders with the soil.
+    // Cover grows on the top topsoil tile. The source region chooses the
+    // species, so it blends across region borders with the soil; the column's
+    // water state chooses the dry or submerged placement profile.
     if (result.count > 0 && result.layers[0].topsoil &&
-        result.layers[0].depth_from_surface_m == 0 && !submerged &&
-        !landmark.salt && selected->cover.cover_id) {
+        result.layers[0].depth_from_surface_m == 0 && coveredHere &&
+        !landmark.salt) {
         const float grave = data.iceGraveWeight(double(x), double(z));
         if (grave < 1.f) {
-            result.cover = selected->cover.cover_id;
+            result.cover = groundCover.cover_id;
             if (volcano.present && !volcano.crater)
                 coverSlope = std::min(coverSlope, 1.0);
             const int quality =
@@ -2066,9 +2083,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             const float density =
                 data.usesSoilQuality()
                     ? float(GroundCoverGenerator::densityFromQuality(
-                          selected->cover, quality, coverSlope))
+                          groundCover, quality, coverSlope))
                     : float(GroundCoverGenerator::density(
-                          selected->cover, x, z, coverSlope, data.periodX(),
+                          groundCover, x, z, coverSlope, data.periodX(),
                           data.wrapsZ() ? data.periodZ() : 0));
             const float coverScale = float(vegetation::coverFactor(flags));
             result.coverDensity = uint8_t(std::clamp(

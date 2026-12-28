@@ -136,8 +136,11 @@ struct TerrainRegion {
     SoilProfile soil;
     std::vector<SoilPlacement> soil_rules;
     // Cover of the region's own soil and climate; columns that take their
-    // soil from this region take this cover too.
+    // soil from this region use the profile matching their water state.
+    // `cover` is for exposed columns; `submerged_cover` is empty in older
+    // worlds whose generator predates column-state placement.
     GroundCoverProfile cover;
+    GroundCoverProfile submerged_cover;
     // Landmark substrates resolved once per region. Zero when the installed
     // asset set does not provide the optional definition.
     uint8_t ice_block_id = 0;

@@ -290,9 +290,10 @@ class ChunkManager {
         return soil_quality::growthRate(soilQualityAt(x, z));
     }
     bool usesSoilQuality() const;
-    // Cover species the current supporting soil would use in its region,
+    // Cover species the current supporting soil would use in its column,
     // resolved from the same cover rules as generation.
-    GroundCoverProfile coverProfileAt(int64_t x, int64_t z, uint8_t soilId);
+    GroundCoverProfile coverProfileAt(int64_t x, int64_t z, uint8_t soilId,
+                                      bool submerged = false);
     // Whether an existing plant still has the water habitat its species
     // requires (submersion, sea/fresh kind and depth). Dry terrestrial plants
     // pass. Unloaded water columns pass until they can be checked.

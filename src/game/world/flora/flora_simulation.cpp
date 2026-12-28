@@ -758,8 +758,15 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                     if (qualityMode) {
                         // Evaluate the supporting soil that is there now,
                         // including a replacement at another Y in the column.
-                        const auto profile =
-                            chunks.coverProfileAt(worldX, worldZ, soilId);
+                        const int tileY = int(coord.y) * Chunk::SIZE_Y + y;
+                        const bool roof =
+                            column.overhang() && tileY == column.surface_y;
+                        const bool submerged =
+                            column.water.wet() &&
+                            (!roof ||
+                             column.water.surfaceY > column.surface_y + 1);
+                        const auto profile = chunks.coverProfileAt(
+                            worldX, worldZ, soilId, submerged);
                         if (!profile.cover_id) continue;
                         cover = profile.cover_id;
                         target = std::clamp(
