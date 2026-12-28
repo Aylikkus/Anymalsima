@@ -10,6 +10,7 @@
 
 #include "test.hpp"
 #include "world/preview/preview_atlas.hpp"
+#include "world/preview/preview_build.hpp"
 #include "world/preview/preview_raster.hpp"
 #include "world/preview/preview_symbols.hpp"
 #include "world/world_wrap.hpp"
@@ -71,6 +72,42 @@ void waitUntil(const std::function<bool()>& predicate, double seconds) {
 }
 
 }  // namespace
+
+TEST(preview_sphere_stage_atlas_keeps_temperature_snow) {
+    constexpr int regions = 8;
+    auto stage = std::make_shared<PreviewStage>();
+    stage->kind = PreviewStageKind::Climate;
+    stage->width = stage->height = regions;
+    stage->shape = WorldShape::SphereOctahedral;
+    stage->wrapZ = true;
+    stage->sampleWidth = stage->sampleHeight = regions;
+    stage->minTempC = -40.f;
+    stage->maxTempC = 50.f;
+    stage->cells.resize(size_t(regions) * regions);
+    for (auto& cell : stage->cells) {
+        cell.height = 0.52f;
+        cell.humidity = 0.4f;
+        cell.temperatureC = -24.0f;
+        cell.landHeightSeaM = 40;
+        cell.landHeightM = SEA_LEVEL_Y + 40;
+        cell.land = int8_t(LandType::PLAINS);
+        cell.vegetation = int8_t(VegetationType::GRASS);
+    }
+    preview_build::AtlasInput source;
+    source.stage = stage;
+    source.featureSeed = 7;
+    preview_atlas::Input build;
+    build.pixelWidth = build.pixelHeight = 64;
+    const auto output =
+        preview_build::buildAtlasFrame(source, build, [] { return false; });
+    CHECK(output.success);
+    CHECK(output.image && !output.image->empty());
+    const auto& rgba = output.image->rgba;
+    const size_t center = (size_t(32) * 64 + 32) * 4;
+    CHECK(rgba[center] > 200);
+    CHECK(rgba[center + 1] > 205);
+    CHECK(rgba[center + 2] > 205);
+}
 
 TEST(preview_river_stitch_indexes_open_endpoints) {
     StitchStats one;

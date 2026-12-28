@@ -42,9 +42,9 @@ static void configureCellSource(preview_raster::Request& request,
                                           : std::clamp(x, 0, mapW - 1);
             const int cz = wrap.wrapsZ() ? int(WorldWrap::mod(z, mapH))
                                          : std::clamp(z, 0, mapH - 1);
-            auto cell = source->cellAt(cx, cz);
-            if (source->isSphere()) cell.snowDepth = 0.f;
-            return cell;
+            // Provisional stages keep the temperature-driven snow fallback,
+            // matching Torus while a sphere is still generating.
+            return source->cellAt(cx, cz);
         };
         return;
     }

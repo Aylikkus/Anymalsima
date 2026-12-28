@@ -250,6 +250,84 @@ TEST(preview_river_clip_uses_distance_keeps_the_dry_base_and_curves) {
         }
 }
 
+TEST(preview_river_clip_sphere_keeps_crops_inside_the_atlas) {
+    auto world = terrain();
+    world.setShape(WorldShape::SphereOctahedral);
+    // A route that crosses the right fold still starts in the canonical
+    // atlas. The clip must stay inside that bounded square instead of
+    // wrapping to the opposite edge.
+    world.rivers.push_back(
+        route({{12, 8}, {13, 8}, {14, 8}, {15, 8}, {16, 8}}));
+    auto inputs = capture(world);
+    CHECK(inputs.sphere);
+    CHECK(!inputs.wrap.enabled());
+    EQUAL(inputs.crops.size(), size_t(1), "sphere route selected");
+    const auto& crop = inputs.crops.front();
+    CHECK(crop.bounds.x >= 0.0f);
+    CHECK(crop.bounds.y >= 0.0f);
+    CHECK(crop.bounds.x + crop.bounds.width <= inputs.worldWidth);
+    CHECK(crop.bounds.y + crop.bounds.height <= inputs.worldHeight);
+    for (const auto& point : crop.route) {
+        CHECK(point.x >= crop.bounds.x - 1e-6);
+        CHECK(point.x <= crop.bounds.x + crop.bounds.width + 1e-6);
+        CHECK(point.z >= crop.bounds.y - 1e-6);
+        CHECK(point.z <= crop.bounds.y + crop.bounds.height + 1e-6);
+    }
+    CHECK(bake(inputs, 0).complete());
+}
+
+TEST(preview_river_clip_sphere_publishes_at_the_hydrology_barrier) {
+    auto settings = WorldGenSettings::fromSeed(4242);
+    settings.width = settings.height = 32;
+    settings.setShape(WorldShape::SphereOctahedral);
+    PreviewStageSink sink;
+    sink.generationId = 43;
+    sink.maxCellsX = 64;
+    sink.maxCellsY = 64;
+    sink.riverClipCancel = std::make_shared<std::atomic<bool>>(false);
+    bool sawWaterways = false;
+    bool sawBiomesBeforeHydrology = false;
+    bool atHydrology = false;
+    bool captured = false;
+    bool clipComplete = false;
+    sink.publish = [&](PreviewStage&& stage) {
+        if (stage.kind == PreviewStageKind::Waterways) sawWaterways = true;
+        if (stage.kind == PreviewStageKind::Biomes)
+            sawBiomesBeforeHydrology = !atHydrology;
+        if (stage.kind == PreviewStageKind::Hydrology) atHydrology = true;
+    };
+    sink.publishRiverClips = [&](Inputs&& inputs) {
+        captured = atHydrology && inputs.generation == 43 && inputs.sphere &&
+                   !inputs.wrap.enabled();
+        for (const auto& crop : inputs.crops) {
+            CHECK(crop.bounds.x >= 0.0f);
+            CHECK(crop.bounds.y >= 0.0f);
+            CHECK(crop.bounds.x + crop.bounds.width <= inputs.worldWidth);
+            CHECK(crop.bounds.y + crop.bounds.height <= inputs.worldHeight);
+        }
+        clipComplete = !inputs.crops.empty() && bake(inputs, 0).complete();
+    };
+    test::Assets assets;
+    const auto rock = assets.getStorage<Rock>().get(1);
+    auto sediment = rock;
+    sediment.id = 2;
+    sediment.name = "sedimentary";
+    sediment.category = RockType::SEDIMENTARY;
+    auto volcanic = rock;
+    volcanic.id = 3;
+    volcanic.name = "volcanic";
+    volcanic.category = RockType::IGNEOUS_EXTRUSIVE;
+    assets.setData<Rock>({rock, sediment, volcanic});
+    WorldGenerator generator;
+    const auto world = generator.generate(
+        settings, &assets, [] { return false; }, std::move(sink));
+    CHECK(world.isSphere());
+    CHECK(sawWaterways);
+    CHECK(sawBiomesBeforeHydrology);
+    CHECK(captured);
+    CHECK(clipComplete);
+}
+
 TEST(preview_river_clip_playback_waits_for_a_complete_clip_and_the_overview) {
     Playback playback;
     const auto t = Clock::time_point{};

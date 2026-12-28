@@ -17,6 +17,7 @@
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/preview/preview_river_clip.hpp"
 #include "world/save/world_meta.hpp"
 #include "world/topology/surface_field.hpp"
 
@@ -588,6 +589,23 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
         }
     }
 
+    preview_river_clip::Inputs clips;
+    clips.generation = progress.generationId;
+    clips.cancel = progress.riverClipCancel;
+    if (progress.publishRiverClips && !clips.stopped() && !shouldCancel()) {
+        try {
+            preview_river_clip::select(
+                clips, world, progress.maxCellsX, progress.maxCellsY,
+                [&](size_t i) { return bool(ocean[i]); });
+        } catch (...) {
+            clips.crops.clear();
+        }
+    }
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Waterways,
+                                        progress.maxCellsX,
+                                        progress.maxCellsY));
+
     // 5) Ordinary latitude-driven biomes, features and the sphere Ice Grave
     // polar caps. The Torus band layout is replaced by caps around the atlas
     // centre and four corners; eligibility uses each region's own baseline
@@ -660,6 +678,10 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
         generateSphereLandmarks(settings, assets, shouldCancel);
         if (shouldCancel()) return {};
     }
+    if (progress)
+        progress(preview_stage::capture(world, PreviewStageKind::Biomes,
+                                        progress.maxCellsX,
+                                        progress.maxCellsY));
 
     // 6) Deterministic basins, lakes and carved reaches. The oriented coarse
     // paths above are the drainage graph; hydrology refines them into the
@@ -669,6 +691,20 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     // appears on both sides of the atlas.
     if (progress)
         progress(preview_stage::milestone(PreviewStageKind::Hydrology));
+    if (progress.publishRiverClips && assets && !clips.crops.empty() &&
+        !clips.stopped() && !shouldCancel()) {
+        try {
+            preview_river_clip::captureTerrain(clips, world, *assets);
+            if (!clips.stopped() && !shouldCancel()) {
+                anym::measure::noteScalar("river clip input bytes",
+                                          double(clips.byteSize()));
+                progress.publishRiverClips(std::move(clips));
+            }
+        } catch (...) {
+            // Preview allocation or delivery can fail independently of
+            // generation.
+        }
+    }
     std::vector<uint16_t> lakeCoverage;
     {
         anym::measure::ScopedPhase phase("World generation/sphere hydrology",
@@ -692,14 +728,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     classifyStandingWater(lakeCoverage, shouldCancel);
     if (shouldCancel()) return {};
 
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Waterways,
-                                        progress.maxCellsX,
-                                        progress.maxCellsY));
-    if (progress)
-        progress(preview_stage::capture(world, PreviewStageKind::Biomes,
-                                        progress.maxCellsX,
-                                        progress.maxCellsY));
     if (progress)
         progress(preview_stage::capture(world, PreviewStageKind::Final,
                                         progress.maxCellsX,

@@ -584,7 +584,10 @@ foreach(case preview_transform_fit_roundtrip
              preview_overhead_uses_generated_columns_across_a_region_seam
              preview_sphere_atlas_mips_clamp_and_fold_symmetry
              preview_surface_sphere_columns_clamp_at_the_atlas_edge
+             preview_sphere_stage_atlas_keeps_temperature_snow
              preview_river_clips_sample_distinct_wrapped_prefixes
+             preview_river_clip_sphere_keeps_crops_inside_the_atlas
+             preview_river_clip_sphere_publishes_at_the_hydrology_barrier
              preview_river_clip_uses_distance_keeps_the_dry_base_and_curves
              preview_river_clip_playback_waits_for_a_complete_clip_and_the_overview
              preview_river_clip_worker_discards_cancelled_and_incomplete_results
@@ -649,6 +652,7 @@ foreach(case preview_transform_fit_roundtrip
         LABELS "unit;gameplay;world;preview" TIMEOUT 10)
 endforeach()
 set_tests_properties(game.world.preview_river_clip_capture_preserves_generated_world
+    game.world.preview_river_clip_sphere_publishes_at_the_hydrology_barrier
     PROPERTIES TIMEOUT 90)
 # The rectangular generation case runs a real small world through hydrology.
 set_tests_properties(

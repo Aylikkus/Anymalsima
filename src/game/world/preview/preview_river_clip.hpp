@@ -69,6 +69,9 @@ struct Inputs {
     int pixelWidth = 0, pixelHeight = 0;
     int worldWidth = 0, worldHeight = 0;
     int generatorVersion = 0;
+    // A sphere atlas is a bounded folded square, not a repeating rectangle.
+    // Its routes are already unwrapped and its crops stay inside the atlas.
+    bool sphere = false;
     WorldWrap wrap;
     uint32_t seed = 0;
     const IAssets* assets = nullptr;

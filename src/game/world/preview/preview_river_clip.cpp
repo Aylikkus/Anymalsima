@@ -185,6 +185,10 @@ bool buildCrop(const RiverPolyline& river, const Inputs& inputs, Crop& crop,
     const double height = LongSideRegions * inputs.pixelHeight / longSide;
     double x0 = source.x + width * (.28 * dx / length - .5);
     double z0 = source.z + height * (.28 * dz / length - .5);
+    // A sphere clip is bounded inside its canonical atlas square; its folds
+    // are not periodic repeats of the opposite edge.
+    if (!inputs.wrap.enabled() && width <= inputs.worldWidth)
+        x0 = std::clamp(x0, 0., inputs.worldWidth - width);
     if (!inputs.wrap.wrapsZ() && height <= inputs.worldHeight)
         z0 = std::clamp(z0, 0., inputs.worldHeight - height);
     crop.bounds = {float(x0), float(z0), float(width), float(height)};
@@ -246,7 +250,10 @@ float localRelief(const Inputs& inputs, const World& world, const Crop& crop) {
 }
 
 size_t regionIndex(const Inputs& inputs, const Crop& crop, int x, int z) {
-    const auto cx = inputs.wrap.wrapRegion(crop.cellX + x);
+    const auto cx =
+        inputs.wrap.enabled()
+            ? inputs.wrap.wrapRegion(crop.cellX + x)
+            : std::clamp<int64_t>(crop.cellX + x, 0, inputs.worldWidth - 1);
     const auto rz = inputs.wrap.wrapRegionZ(crop.cellZ + z);
     const auto cz = std::clamp<int64_t>(rz, 0, inputs.worldHeight - 1);
     return size_t(cz) * inputs.worldWidth + size_t(cx);
@@ -360,7 +367,8 @@ void select(Inputs& inputs, const World& world, int panelWidth, int panelHeight,
     inputs.worldWidth = world.width;
     inputs.worldHeight = world.height;
     inputs.generatorVersion = world.generatorVersion;
-    inputs.wrap = world.wrap();
+    inputs.sphere = world.isSphere();
+    inputs.wrap = previewMapWrap(inputs.sphere, world.wrap());
     inputs.seed = world.genSettings.feature_seed;
 
     // Walk a seed-dependent selection without a world-sized shuffle, then
@@ -537,6 +545,8 @@ Clip bake(const Inputs& inputs, size_t index) {
     request.regionsX = inputs.worldWidth;
     request.regionsZ = inputs.worldHeight;
     request.wrap = inputs.wrap;
+    request.sphere = inputs.sphere;
+    request.periodicAtlas = !inputs.sphere;
     request.x0 = crop.bounds.x;
     request.z0 = crop.bounds.y;
     request.x1 = request.x0 + crop.bounds.width;
