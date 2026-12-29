@@ -27,6 +27,52 @@ FIELDS = {
 }
 FIELDS = {name: ["stage", *fields.split()] for name, fields in FIELDS.items()}
 
+FULL_FIELDS = {
+    "details-v1": "stage shape seed width height generator projection chunks",
+    "fullchunk": "stage x y z highest roots edits piece_cells piece_removals stamp_day stamp_version piece_rows",
+    "tile": "stage x y z block shape liquid origin level sun light cover cover_state "
+            "root_owner root_block root_cover root_cover_state root_shape root_edited "
+            "piece_entry piece_count",
+    "piece": "stage cx cy cz x y z id block shape offset_x offset_y offset_z fill "
+             "ceiling origin_kind origin_owner",
+    "flora": "stage x y z resolved stamp_day stamp_version count",
+    "plant": "stage x y z px pz py species flags seed rotation birth harvest",
+    "snowheader": "stage x y z supported",
+    "snow": "stage x y z lx lz wx wz pack bottom top capacity snow_depth snow_slope "
+            "generated_wet ice_depth glacier shape_profile shape_facing",
+    "end": "stage chunks",
+}
+FULL_FIELDS = {name: fields.split() for name, fields in FULL_FIELDS.items()}
+
+QUERY_FIELDS = {
+    "queries-v1": "stage shape seed width height generator projection chunks",
+    "surface": "stage cx cy cz lx lz wx wz ground_y floor_y surface_y column_floor_y "
+               "roof_under shape material rock_material snow_top glacier water_y "
+               "water_body water_reach flow_x flow_z edited top_fill river_depth "
+               "graded floor_cover roof_material cover_layer cover_density cover_tint "
+               "initial_cover_type initial_height initial_water_depth initial_snow_depth "
+               "initial_material initial_cover_layer initial_cover_density initial_cover_tint "
+               "initial_ice initial_ice_sheet initial_glacier initial_lava structure_top "
+               "has_roof has_cliff needs_stepped flat_profile ground_water_y ground_body "
+               "ground_reach",
+    "bands": "stage x y z ground_x ground_z ground_min ground_max ground_partial "
+             "water_present water_min water_max water_partial",
+    "lod": "stage x y z lx lz spacing height",
+    "aliasheader": "stage x y z count",
+    "alias": "stage x y z image_x image_z turn ax az surface_y material rock_material "
+             "water_y water_body water_reach shape snow_top overhang",
+    "collision": "stage x y z tested hit distance point_x point_y point_z normal_x "
+                 "normal_y normal_z cell_valid cell_x cell_y cell_z piece",
+    "landing": "stage x y z tested hit fraction point_x point_y point_z normal_x normal_y normal_z",
+    "reservoirheader": "stage x y z pools local_cells",
+    "pool": "stage x y z id level fill parent closed_crest",
+    "localwater": "stage x y z x y z fill",
+    "weather": "stage cx cy cz cloud precipitation visual temperature_offset baseline "
+               "temperature wind_x wind_z wind_speed snow_fraction condition daylight",
+    "end": "stage chunks",
+}
+QUERY_FIELDS = {name: fields.split() for name, fields in QUERY_FIELDS.items()}
+
 
 def layout(case, corpus):
     size = case["size"]
@@ -194,6 +240,149 @@ def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum
         raise Difference(f"unexpected {suffix} digest {digest.hexdigest()}")
 
 
+def stream_record(expected, actual, digest):
+    left = expected.readline()
+    right = actual.readline()
+    if not left:
+        raise Difference("unexpected end of reference stream")
+    if not right:
+        raise Difference("missing candidate record")
+    digest.update(left)
+    return left, right, left.decode().split()
+
+
+def compare_full(reference, other, case, corpus, mutate=False):
+    digest = sha256()
+    with reference.with_suffix(".full").open("rb") as expected, \
+            other.with_suffix(".full").open("rb") as actual:
+        left, right, fields = stream_record(expected, actual, digest)
+        prefix = ["details-v1", case["shape"], str(case["seed"]),
+                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(case["projection"]), str(len(case["chunks"]))]
+        check_record("details header", prefix, FULL_FIELDS["details-v1"],
+                     left, right, fields)
+        for chunk in case["chunks"]:
+            left, right, fields = stream_record(expected, actual, digest)
+            chunk_prefix = ["fullchunk", *map(str, chunk)]
+            check_record(f"fullchunk {chunk}", chunk_prefix,
+                         FULL_FIELDS["fullchunk"], left, right, fields)
+            piece_rows = int(fields[-1])
+            for z in range(16):
+                for y in range(16):
+                    for x in range(16):
+                        left, right, fields = stream_record(expected, actual, digest)
+                        prefix = ["tile", *map(str, (x, y, z))]
+                        if mutate and prefix == ["tile", "0", "0", "0"]:
+                            edited = right.split()
+                            i = FULL_FIELDS["tile"].index("block")
+                            edited[i] = str(int(edited[i]) ^ 1).encode()
+                            right = b" ".join(edited) + b"\n"
+                        check_record(f"full tile {chunk} {x,y,z}", prefix,
+                                     FULL_FIELDS["tile"], left, right, fields)
+            for i in range(piece_rows):
+                left, right, fields = stream_record(expected, actual, digest)
+                prefix = ["piece", *map(str, chunk)]
+                check_record(f"full piece {chunk} {i}", prefix,
+                             FULL_FIELDS["piece"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            prefix = ["flora", *map(str, chunk)]
+            check_record(f"full flora {chunk}", prefix, FULL_FIELDS["flora"],
+                         left, right, fields)
+            plants = int(fields[-1])
+            for i in range(plants):
+                left, right, fields = stream_record(expected, actual, digest)
+                prefix = ["plant", *map(str, chunk)]
+                check_record(f"full plant {chunk} {i}", prefix,
+                             FULL_FIELDS["plant"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            prefix = ["snowheader", *map(str, chunk)]
+            check_record(f"full snow header {chunk}", prefix,
+                         FULL_FIELDS["snowheader"], left, right, fields)
+            for z in range(16):
+                for x in range(16):
+                    left, right, fields = stream_record(expected, actual, digest)
+                    prefix = ["snow", *map(str, chunk), *map(str, (x, z))]
+                    check_record(f"full snow {chunk} {x,z}", prefix,
+                                 FULL_FIELDS["snow"], left, right, fields)
+        left, right, fields = stream_record(expected, actual, digest)
+        check_record("full end", ["end", str(len(case["chunks"]))],
+                     FULL_FIELDS["end"], left, right, fields)
+        if expected.read(1) or actual.read(1):
+            raise Difference("unexpected record after full end")
+    if not mutate and digest.hexdigest() != case["full_sha256"]:
+        raise Difference(f"unexpected full digest {digest.hexdigest()}")
+
+
+def compare_queries(reference, other, case, corpus, mutate=False):
+    digest = sha256()
+    with reference.with_suffix(".queries").open("rb") as expected, \
+            other.with_suffix(".queries").open("rb") as actual:
+        left, right, fields = stream_record(expected, actual, digest)
+        prefix = ["queries-v1", case["shape"], str(case["seed"]),
+                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(case["projection"]), str(len(case["chunks"]))]
+        check_record("queries header", prefix, QUERY_FIELDS["queries-v1"],
+                     left, right, fields)
+        for chunk in case["chunks"]:
+            for z in range(16):
+                for x in range(16):
+                    left, right, fields = stream_record(expected, actual, digest)
+                    prefix = ["surface", *map(str, chunk), *map(str, (x, z))]
+                    if mutate and x == 0 and z == 0:
+                        edited = right.split()
+                        i = QUERY_FIELDS["surface"].index("material")
+                        edited[i] = str(int(edited[i]) ^ 1).encode()
+                        right = b" ".join(edited) + b"\n"
+                    check_record(f"surface {chunk} {x,z}", prefix,
+                                 QUERY_FIELDS["surface"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"bands {chunk}", ["bands", *map(str, chunk)],
+                         QUERY_FIELDS["bands"], left, right, fields)
+            for lx, lz in ((0, 0), (15, 0), (0, 15), (15, 15), (8, 8)):
+                for spacing in (1, 2, 4):
+                    left, right, fields = stream_record(expected, actual, digest)
+                    prefix = ["lod", *map(str, chunk), *map(str, (lx, lz, spacing))]
+                    check_record(f"lod {chunk} {lx,lz,spacing}", prefix,
+                                 QUERY_FIELDS["lod"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"alias header {chunk}", ["aliasheader", *map(str, chunk)],
+                         QUERY_FIELDS["aliasheader"], left, right, fields)
+            images = int(fields[-1])
+            for i in range(images):
+                left, right, fields = stream_record(expected, actual, digest)
+                prefix = ["alias", *map(str, chunk)]
+                check_record(f"alias {chunk} {i}", prefix, QUERY_FIELDS["alias"],
+                             left, right, fields)
+            for tag in ("collision", "landing"):
+                left, right, fields = stream_record(expected, actual, digest)
+                check_record(f"{tag} {chunk}", [tag, *map(str, chunk)],
+                             QUERY_FIELDS[tag], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"reservoir header {chunk}",
+                         ["reservoirheader", *map(str, chunk)],
+                         QUERY_FIELDS["reservoirheader"], left, right, fields)
+            pools, locals_ = int(fields[-2]), int(fields[-1])
+            for i in range(pools):
+                left, right, fields = stream_record(expected, actual, digest)
+                check_record(f"pool {chunk} {i}", ["pool", *map(str, chunk)],
+                             QUERY_FIELDS["pool"], left, right, fields)
+            for i in range(locals_):
+                left, right, fields = stream_record(expected, actual, digest)
+                check_record(f"local water {chunk} {i}",
+                             ["localwater", *map(str, chunk)],
+                             QUERY_FIELDS["localwater"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"weather {chunk}", ["weather", *map(str, chunk)],
+                         QUERY_FIELDS["weather"], left, right, fields)
+        left, right, fields = stream_record(expected, actual, digest)
+        check_record("queries end", ["end", str(len(case["chunks"]))],
+                     QUERY_FIELDS["end"], left, right, fields)
+        if expected.read(1) or actual.read(1):
+            raise Difference("unexpected record after queries end")
+    if not mutate and digest.hexdigest() != case["queries_sha256"]:
+        raise Difference(f"unexpected queries digest {digest.hexdigest()}")
+
+
 def compare(reference, candidate, case, corpus):
     digest = sha256()
     counts = Counter()
@@ -285,6 +474,20 @@ def controls(reference, case, corpus):
                     raise
             else:
                 raise Difference(f"missed negative control {field}")
+    try:
+        compare_full(reference, reference, case, corpus, mutate=True)
+    except Difference as error:
+        if " block:" not in str(error):
+            raise
+    else:
+        raise Difference("missed full tile corruption")
+    try:
+        compare_queries(reference, reference, case, corpus, mutate=True)
+    except Difference as error:
+        if " material:" not in str(error):
+            raise
+    else:
+        raise Difference("missed query material corruption")
 
 
 def export(binary, directory, case):
@@ -296,7 +499,7 @@ def export(binary, directory, case):
     with TemporaryDirectory(dir=directory) as scratch:
         subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
                         str(case["size"]), *coords], cwd=scratch, check=True, timeout=180)
-        for suffix in ("", ".stages", ".owners", ".veto"):
+        for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries"):
             (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
     return output
@@ -317,6 +520,8 @@ def run(args, name, case, corpus):
         repeat = export(args.reference, directory / "repeat", case)
     compare_stages(reference, repeat, case, corpus)
     compare_owners(reference, repeat, case, corpus)
+    compare_full(reference, repeat, case, corpus)
+    compare_queries(reference, repeat, case, corpus)
     with repeat.open("rb") as stream:
         digest = compare(reference, stream, case, corpus)
     if digest != case["sha256"]:
@@ -324,12 +529,14 @@ def run(args, name, case, corpus):
     print(f"{name} verified sha256 {digest}")
     if args.controls:
         controls(reference, case, corpus)
-        print("all six negative controls detected")
+        print("all eight negative controls detected")
     if args.quick:
         return
     candidate = export(args.candidate, directory / "candidate", case)
     compare_stages(reference, candidate, case, corpus)
     compare_owners(reference, candidate, case, corpus)
+    compare_full(reference, candidate, case, corpus)
+    compare_queries(reference, candidate, case, corpus)
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
     stages = len(case["stages"])

@@ -1,9 +1,12 @@
 #include <bit>
 #include <charconv>
+#include <cstdlib>
 #include <fstream>
 #include <set>
 #include <string_view>
+#include <vector>
 
+#include "feature_detail_stream.hpp"
 #include "feature_owner_stream.hpp"
 #include "flora_assets.hpp"
 #include "sphere_fingerprint.hpp"
@@ -212,14 +215,38 @@ int main(int argc, char** argv) try {
     veto.open(std::string(argv[1]) + ".veto", assets);
     owners.open(std::string(argv[1]) + ".owners", assets);
     stages.open(std::string(argv[1]) + ".stages");
+    std::ofstream full, queries;
+    full.exceptions(std::ios::failbit | std::ios::badbit);
+    queries.exceptions(std::ios::failbit | std::ios::badbit);
+    full.open(std::string(argv[1]) + ".full");
+    queries.open(std::string(argv[1]) + ".queries");
     row(stages, "placement-v1", shape, s.seed, s.width, s.height,
         s.projectionVersion);
-    const auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
+    if (std::getenv("ANYM_FEATURE_CANCEL_CHECK")) {
+        int calls = 0;
+        const auto cancelled =
+            WorldGenerator{}.generate(s, &assets, [&] { return ++calls > 1; });
+        CHECK(cancelled.regions.empty());
+    }
+    auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
     row(stages, "end", w.generatorVersion);
     stages.close();
     veto.finish(w, false);
     owners.snapshot(w, "published");
     owners.finish(w, true);
+    std::vector<ChunkCoord> detailChunks;
+    for (int i = 5; i < argc; i += 3)
+        detailChunks.push_back({number<unsigned>(argv[i]),
+                                number<unsigned>(argv[i + 1]),
+                                number<unsigned>(argv[i + 2])});
+    const int workers = std::getenv("ANYM_FEATURE_WORKERS")
+                            ? std::atoi(std::getenv("ANYM_FEATURE_WORKERS"))
+                            : 2;
+    const bool reverse = std::getenv("ANYM_FEATURE_REVERSE") != nullptr;
+    test::FeatureDetailStream details(full, queries);
+    details.write(w, assets, detailChunks, workers, reverse);
+    full.close();
+    queries.close();
     EQUAL(w.regions.size(), size_t(s.width) * s.height, "region count");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
