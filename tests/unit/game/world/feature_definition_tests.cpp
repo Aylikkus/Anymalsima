@@ -513,6 +513,40 @@ TEST(feature_soil_operations) {
     EQUAL(reversed.layers[1].block_id, effects[0].blockId, "ordered split");
 }
 
+TEST(feature_soil_surface_writes) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    const std::string surface =
+        R"({"op":"replace_surface","block":"blocks.salt_crust","weight_gt":0.25})";
+    auto catalog = features::compile(
+        {features::parse("mod.json", withEffects(substrate + "," + surface))},
+        &assets);
+    const auto& effects = catalog->soilEffects.front();
+    EQUAL(effects.size(), 2u, "ordered substrate and surface");
+    CHECK(effects[1].operation == features::SoilOperation::ReplaceSurface);
+    SoilColumn column;
+    column.layers[0] = {RegionLayerType::Soil, 1, 4, 0, .75f, 2, true};
+    column.depth_m = 4;
+    column.count = 1;
+    features::applySoilEffects(effects, WorldShape::Torus, .25, false, column);
+    EQUAL(column.layers[0].block_id, 1, "strict lower weight");
+    EQUAL(column.count, 1, "no layer split below both thresholds");
+    CHECK(column.layers[0].topsoil);
+    features::applySoilEffects(effects, WorldShape::Torus, .5, true, column);
+    EQUAL(column.count, 2, "substrate split before surface");
+    EQUAL(column.layers[0].block_id, effects[1].blockId,
+          "surface write applies when submerged");
+    CHECK(!column.layers[0].topsoil);
+    EQUAL(column.layers[1].block_id, effects[0].blockId, "substrate write");
+    CHECK(column.layers[1].topsoil);
+    CHECK(column.layers[1].depth_from_surface_m == 1);
+
+    const std::string dry =
+        R"({"op":"replace_dry_surface","block":"blocks.salt_crust","weight_gt":0.5})";
+    rejects(withEffects(surface + "," + dry), "duplicate soil write");
+    rejects(withEffects(dry + "," + surface), "duplicate soil write");
+}
+
 TEST(feature_world_context) {
     test::FloraAssets assets;
     test::loadFeatureContent(assets);

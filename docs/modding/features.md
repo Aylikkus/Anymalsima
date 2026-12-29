@@ -31,8 +31,9 @@ one currently supported. The `regional` stage is the first barrier.
 The `rare_vegetation` stage runs after `regional`, after crater fallback and
 volcano exclusions, and is currently Torus only.
 Each rule writes its own membership and reads only the candidate region.
-Add `"set_vegetation":"none"` alongside `when` to clear vegetation on
-a match. Later rules see the change. Omit it to preserve vegetation.
+Add `"set_vegetation":"none"` alongside `when` to write vegetation on a match.
+The value may be `none`, `grass`, `shrub`, `forest` or `rainforest`. Later
+rules see the change. Omit it to preserve vegetation.
 
 ## Footprint and halo bounds
 
@@ -81,11 +82,19 @@ earlier rule in the same stage). Use `excludes_feature` instead to require
 absence. A rule can read one membership at most. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
 
-A later rule can clear another feature on a match with
-`"clears_feature": "example:dense"`. The target must have a placement rule
-on the same topology in a strictly earlier stage. The rule's own membership
-still follows its eligibility. This is how the rare vegetation pass removes
-dense forest from burned or dead regions.
+A later rule can clear earlier features on a match with an ordered array:
+
+```json
+"clears_features": ["example:dense", "example:sparse"]
+```
+
+Supply 1 to 8 unique keys. Every target must have a placement rule on the same
+topology in a strictly earlier stage, and a rule cannot clear itself. A rule
+may read and clear the same earlier feature. Another rule in the clearing
+stage may not read that feature because the result would depend on same-stage
+ordering. The clearing rule's own membership still follows its eligibility.
+This is how the rare vegetation pass removes dense forest from burned or dead
+regions.
 
 ## Seeded rolls
 
@@ -248,6 +257,13 @@ fraction from 0 inclusive to 1 exclusive. The fields `op`, `block` and `weight_g
   below it. A single layer thicker than one metre splits after one metre.
 - `replace_dry_surface` replaces the first layer on exposed ground and
   clears its topsoil flag. Submerged ground keeps its original surface.
+- `replace_surface` replaces the first layer on exposed or submerged ground
+  and clears its topsoil flag.
+
+`replace_dry_surface` and `replace_surface` both write the surface layer, so
+overlapping topologies may not use both. `replace_substrate` writes only the
+layers below and may be combined with either surface operation; operations
+still run in array order.
 
 Choose a registered Terrain Rock block tagged `rock` with a known material
 and opacity 15. Living wood, flammable blocks, emitters of light or heat,

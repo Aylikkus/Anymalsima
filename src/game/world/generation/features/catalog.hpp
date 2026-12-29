@@ -33,9 +33,9 @@ struct Rule {
     Predicate when;
     std::optional<BoundNoise> noise;
     std::optional<Roll> roll;
-    std::optional<Id> clearFeature;
+    std::vector<Id> clearFeatures;
+    std::optional<VegetationType> vegetationWrite;
     bool exclude = false;
-    bool clearVegetation = false;
 
     // Tests local fields only. Membership reads belong to the stage executor.
     bool matchesFields(const Region& region, bool ocean) const;

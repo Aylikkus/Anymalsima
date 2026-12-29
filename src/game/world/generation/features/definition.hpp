@@ -95,6 +95,8 @@ struct NoiseCondition {
     NoiseRange range;
 };
 
+inline constexpr int MaxClearedFeatures = 8;
+
 struct Placement {
     WorldShape topology;
     Stage stage = Stage::Regional;
@@ -104,12 +106,16 @@ struct Placement {
     std::optional<std::string> requiresFeature;
     std::optional<NoiseCondition> noise;
     std::optional<RollDefinition> roll;
-    std::optional<std::string> clearsFeature;
+    std::vector<std::string> clearsFeatures;
+    std::optional<VegetationType> vegetationWrite;
     bool exclude = false;
-    bool clearVegetation = false;
 };
 
-enum class SoilOperation { ReplaceDrySurface, ReplaceSubstrate };
+enum class SoilOperation {
+    ReplaceDrySurface,
+    ReplaceSurface,
+    ReplaceSubstrate
+};
 
 enum class MaterialRole : uint8_t {
     Ash = 0,

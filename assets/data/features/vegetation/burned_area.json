@@ -21,7 +21,7 @@
                 "salt": 1112887886,
                 "lt": 0.005
             },
-            "clears_feature": "base:dense_forest"
+            "clears_features": ["base:dense_forest"]
         }
     ]
 }

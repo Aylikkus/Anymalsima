@@ -218,8 +218,10 @@ TEST(feature_regional_errors) {
     reject(source, "only one membership read");
     p.erase("requires_feature");
     p.erase("excludes_feature");
-    p["set_vegetation"] = "forest";
-    reject(source, "set_vegetation");
+    p["set_vegetation"] = "trees";
+    reject(source, "unknown vegetation");
+    p["set_vegetation"] = true;
+    reject(source, "expected string");
     p.erase("set_vegetation");
     auto& list = p["when"]["all"];
     list.push_back({{"field", "humidity"}, {"gt", .3}});
@@ -253,7 +255,7 @@ Json rareDefinition(double limit, uint32_t salt = 71) {
           {"field":"vegetation","in":["grass","shrub","forest","rainforest"]}
         ]},
         "roll":{"distribution":"uniform","salt":71,"lt":0.005},
-        "clears_feature":"test:dense"
+        "clears_features":["test:dense"]
       }]
     })");
     doc["placement"][0]["roll"]["lt"] = limit;
@@ -330,6 +332,60 @@ TEST(feature_stage_rolls) {
     CHECK(certainEvaluator.contains(1));
 }
 
+TEST(feature_effect_writes) {
+    Json first = denseDefinition();
+    first["id"] = "test:writes_vegetation";
+    auto& firstRule = first["placement"][0];
+    firstRule["priority"] = 0;
+    firstRule["set_vegetation"] = "shrub";
+    Json second = denseDefinition();
+    second["id"] = "test:reads_vegetation";
+    auto& secondRule = second["placement"][0];
+    secondRule["priority"] = 1;
+    secondRule["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","eq":"shrub"}])");
+    secondRule["set_vegetation"] = "forest";
+    auto world = torusContext(features::compile({parse(second), parse(first)}));
+    features::RegionalEvaluator evaluator(world);
+    Region region{};
+    region.land = LandType::PLAINS;
+    region.vegetation = VegetationType::NONE;
+    CHECK(evaluator.evaluate(region, false) == VegetationType::FOREST);
+    CHECK(evaluator.contains(0) && evaluator.contains(1));
+
+    Json alpha = denseDefinition();
+    alpha["id"] = "test:alpha";
+    Json beta = denseDefinition();
+    beta["id"] = "test:beta";
+    Json burn = denseDefinition();
+    burn["id"] = "test:burn";
+    auto& burnRule = burn["placement"][0];
+    burnRule["stage"] = "rare_vegetation";
+    burnRule["clears_features"] = Json::array({"test:alpha", "test:beta"});
+    burnRule["set_vegetation"] = "none";
+    auto cleared = torusContext(
+        features::compile({parse(alpha), parse(burn), parse(beta)}));
+    features::RegionalEvaluator clearing(cleared);
+    auto region2 = region;
+    region2.vegetation = VegetationType::FOREST;
+    CHECK(clearing.evaluate(region2, false) == VegetationType::NONE);
+    CHECK(clearing.contains(2));  // test:burn
+    CHECK(!clearing.contains(0) && !clearing.contains(1));
+
+    // A rule may read and clear the same earlier feature in one evaluation.
+    burnRule["requires_feature"] = "test:alpha";
+    auto consumed = torusContext(
+        features::compile({parse(alpha), parse(burn), parse(beta)}));
+    features::RegionalEvaluator consumer(consumed);
+    consumer.evaluate(region2, false);
+    CHECK(consumer.contains(2));
+    CHECK(!consumer.contains(0) && !consumer.contains(1));
+    region2.land = LandType::HILLS;
+    consumer.evaluate(region2, false);
+    CHECK(!consumer.contains(2));
+    CHECK(!consumer.contains(0) && !consumer.contains(1));
+}
+
 TEST(feature_stage_errors) {
     auto dense = denseDefinition();
     auto rare = rareDefinition(0.005);
@@ -368,11 +424,23 @@ TEST(feature_stage_errors) {
     doc["placement"][0]["roll"].erase("salt");
     rejectsCompile(doc, ".roll.salt: required");
     doc = rare;
-    doc["placement"][0]["clears_feature"] = "missing:key";
-    rejectsCompile(doc, "clears_feature: unknown feature missing:key");
+    doc["placement"][0]["clears_features"] =
+        Json::array({"test:dense", "test:dense"});
+    rejectsCompile(doc, "duplicate feature clear");
     doc = rare;
-    doc["placement"][0]["clears_feature"] = "test:burn";
-    rejectsCompile(doc, "earlier stage");
+    doc["placement"][0]["clears_features"] = Json::array();
+    rejectsCompile(doc, "expected array");
+    doc = rare;
+    doc["placement"][0]["clears_features"] = Json::array();
+    for (int i = 0; i < 9; ++i)
+        doc["placement"][0]["clears_features"].push_back("test:dense");
+    rejectsCompile(doc, "expected array");
+    doc = rare;
+    doc["placement"][0]["clears_features"] = Json::array({"missing:key"});
+    rejectsCompile(doc, "clears_features[0]: unknown feature missing:key");
+    doc = rare;
+    doc["placement"][0]["clears_features"] = Json::array({"test:burn"});
+    rejectsCompile(doc, "cannot clear itself");
     // A clear target in the same stage is ambiguous and must fail.
     auto sameStage = dense;
     sameStage["placement"][0]["stage"] = "rare_vegetation";
@@ -382,7 +450,20 @@ TEST(feature_stage_errors) {
     } catch (const std::runtime_error& e) {
         CHECK(std::string(e.what()).find("earlier stage") != std::string::npos);
     }
-    // A target without a writer on this topology is also rejected.
+    // A different rule in the clearing stage may not read the cleared
+    // feature because its result would depend on same-stage order.
+    auto reader = rare;
+    reader["id"] = "test:reader";
+    reader["placement"][0]["requires_feature"] = "test:dense";
+    try {
+        features::compile({parse(dense), parse(rare), parse(reader)});
+        throw std::runtime_error("same-stage clear read unexpectedly compiled");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find(
+                  "reads feature cleared in the same stage: test:dense") !=
+              std::string::npos);
+    }
+    // A clear target without a writer on this topology is also rejected.
     auto sphereOnly = dense;
     sphereOnly["placement"][0]["topology"] = "sphere";
     try {

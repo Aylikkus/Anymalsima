@@ -291,10 +291,10 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
             order.push_back(Id(i));
         }
     }
-    auto placementPath = [&](Id id, const char* field) {
+    auto placementPath = [&](Id id, std::string_view field) {
         const auto& d = definitions[id];
         auto index = writers[id] - d.placement.data();
-        return "placement[" + std::to_string(index) + "]." + field;
+        return "placement[" + std::to_string(index) + "]." + std::string(field);
     };
     auto reject = [&](Id id, const std::string& reason) {
         const auto& d = definitions[id];
@@ -332,21 +332,48 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         }
     }
 
-    std::vector<std::optional<Id>> clears(keys.size());
+    std::vector<std::vector<Id>> clears(keys.size());
     for (Id id : order) {
-        const auto& key = writers[id]->clearsFeature;
-        if (!key) continue;
-        auto rejectClear = [&](const std::string& reason) {
-            error(definitions[id], placementPath(id, "clears_feature"),
-                  reason + " " + *key);
-        };
-        auto it = std::lower_bound(keys.begin(), keys.end(), *key);
-        if (it == keys.end() || *it != *key) rejectClear("unknown feature");
-        auto target = Id(it - keys.begin());
-        if (!writers[target]) rejectClear("no writer on this topology for");
-        if (writers[target]->stage >= writers[id]->stage)
-            rejectClear("target must be written in an earlier stage:");
-        clears[id] = target;
+        const auto& targets = writers[id]->clearsFeatures;
+        if (targets.size() > size_t(MaxClearedFeatures))
+            error(definitions[id], placementPath(id, "clears_features"),
+                  "expected at most " + std::to_string(MaxClearedFeatures) +
+                      " cleared features");
+        for (size_t i = 0; i < targets.size(); ++i) {
+            const auto& key = targets[i];
+            auto rejectClear = [&](const std::string& reason) {
+                error(definitions[id],
+                      placementPath(
+                          id, "clears_features[" + std::to_string(i) + "]"),
+                      reason + " " + key);
+            };
+            auto it = std::lower_bound(keys.begin(), keys.end(), key);
+            if (it == keys.end() || *it != key) rejectClear("unknown feature");
+            auto target = Id(it - keys.begin());
+            if (target == id) rejectClear("cannot clear itself:");
+            if (!writers[target]) rejectClear("no writer on this topology for");
+            if (std::ranges::find(clears[id], target) != clears[id].end())
+                rejectClear("duplicate feature clear:");
+            if (writers[target]->stage >= writers[id]->stage)
+                rejectClear("target must be written in an earlier stage:");
+            clears[id].push_back(target);
+        }
+    }
+
+    for (Id id : order) {
+        if (!reads[id]) continue;
+        for (Id other : order) {
+            if (other == id || writers[other]->stage != writers[id]->stage)
+                continue;
+            if (std::ranges::find(clears[other], *reads[id]) ==
+                clears[other].end())
+                continue;
+            error(
+                definitions[id],
+                placementPath(id, writers[id]->exclude ? "excludes_feature"
+                                                       : "requires_feature"),
+                "reads feature cleared in the same stage: " + keys[*reads[id]]);
+        }
     }
 
     auto orderKey = [&](Id id) {
@@ -363,8 +390,8 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         rule.footprint = writer.footprint;
         rule.when = writer.when;
         rule.exclude = writer.exclude;
-        rule.clearVegetation = writer.clearVegetation;
-        rule.clearFeature = clears[id];
+        rule.vegetationWrite = writer.vegetationWrite;
+        rule.clearFeatures = clears[id];
         if (writer.roll)
             rule.roll = Roll{writer.roll->salt, writer.roll->below};
         if (writer.noise) {

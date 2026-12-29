@@ -368,8 +368,30 @@ The focused `feature_footprint_limits` case covers defaults, the maximum
 unknown fields, duplicates, fractions and each range, plus compile-time
 rejection of hand-built out-of-range values.
 
+## Step 19. Compile multi-target clears, vegetation writes and surface effects
+
+Started at 7d4f522, assets tree
+65e88a8fcbeea1af4a142e67c16e2bceb904fe22, same Release configuration and
+generator/projection versions. `clears_feature` became the explicit
+`clears_features` array (1..8 unique keys). Compilation rejects self clears,
+unknown or topology-absent targets, targets not written in an earlier stage,
+duplicate targets and same-stage reads of a feature another rule clears in that
+stage. A rule may still read and clear the same earlier feature itself.
+`set_vegetation` now accepts every vegetation type and writes the candidate
+region before later rules read it; both shipped rare-vegetation definitions use
+a one-element clear array.
+
+`soil_effects` adds `replace_surface`, which replaces the first layer on dry or
+submerged ground. It shares the surface write slot with `replace_dry_surface`,
+so overlapping topologies with both are rejected while `replace_substrate`
+still composes in array order.
+
+The focused `feature_effect_writes`, `feature_stage_errors` and
+`feature_soil_surface_writes` cases cover ordered vegetation writes, multi-target
+clears, self consume, self-clear rejection, duplicate and capacity diagnostics,
+same-stage clear/read conflicts and dry versus submerged surface replacement.
+
 ### Remaining Gate B work
 
-The [schema](../modding/features.md) still needs additional effects and
-broader stage conflict checks. Keep generation on the existing path during
-Gate B.
+The [schema](../modding/features.md) still needs broader stage conflict checks
+beyond single-rule clears. Keep generation on the existing path during Gate B.

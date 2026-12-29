@@ -114,6 +114,15 @@ struct Field {
     }
 };
 
+std::optional<VegetationType> vegetationValue(std::string_view name) {
+    static constexpr std::string_view names[] = {"none", "grass", "shrub",
+                                                 "forest", "rainforest"};
+    static_assert(std::size(names) == size_t(VegetationType::RAINFOREST) + 1);
+    auto it = std::ranges::find(names, name);
+    if (it == std::end(names)) return std::nullopt;
+    return static_cast<VegetationType>(it - names);
+}
+
 Predicate predicate(Field when, WorldShape shape) {
     when.object({"all"});
     auto all = when.get("all");
@@ -160,16 +169,11 @@ Predicate predicate(Field when, WorldShape shape) {
             if (single == test.value.contains("in"))
                 fail(test.path, "expected one of eq or in");
             if (result.vegetation) fail(test.path, "duplicate vegetation");
-            static constexpr std::string_view names[] = {
-                "none", "grass", "shrub", "forest", "rainforest"};
-            static_assert(std::size(names) ==
-                          size_t(VegetationType::RAINFOREST) + 1);
             std::bitset<5> mask;
             auto add = [&](Field item) {
-                auto it = std::ranges::find(names, item.text());
-                if (it == std::end(names))
-                    fail(item.path, "unknown vegetation");
-                auto index = it - names;
+                auto parsed = vegetationValue(item.text());
+                if (!parsed) fail(item.path, "unknown vegetation");
+                auto index = size_t(*parsed);
                 if (mask.test(index)) fail(item.path, "duplicate vegetation");
                 mask.set(index);
             };
@@ -177,7 +181,8 @@ Predicate predicate(Field when, WorldShape shape) {
                 add(test.get("eq"));
             } else {
                 auto list = test.get("in");
-                const auto length = list.count(std::size(names));
+                const auto length =
+                    list.count(size_t(VegetationType::RAINFOREST) + 1);
                 for (size_t j = 0; j < length; ++j) add(list.at(j));
             }
             result.vegetation = mask;
@@ -340,7 +345,7 @@ Footprint footprint(Field item) {
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "footprint",
                  "when", "requires_feature", "excludes_feature", "noise",
-                 "roll", "clears_feature", "set_vegetation"});
+                 "roll", "clears_features", "set_vegetation"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
     p.stage = features::stage(rule.get("stage"), p.topology);
@@ -360,12 +365,22 @@ Placement placement(Field rule) {
         p.requiresFeature = rule.get("excludes_feature").key();
         p.exclude = true;
     }
-    if (rule.value.contains("clears_feature"))
-        p.clearsFeature = rule.get("clears_feature").key();
+    if (rule.value.contains("clears_features")) {
+        auto list = rule.get("clears_features");
+        const auto count = list.count(MaxClearedFeatures);
+        for (size_t i = 0; i < count; ++i) {
+            auto key = list.at(i).key();
+            if (std::ranges::find(p.clearsFeatures, key) !=
+                p.clearsFeatures.end())
+                fail(list.at(i).path, "duplicate feature clear");
+            p.clearsFeatures.push_back(std::move(key));
+        }
+    }
     if (rule.value.contains("set_vegetation")) {
-        if (rule.get("set_vegetation").value != "none")
-            fail(rule.path + ".set_vegetation", "expected none");
-        p.clearVegetation = true;
+        auto value = rule.get("set_vegetation");
+        auto parsed = vegetationValue(value.text());
+        if (!parsed) fail(value.path, "unknown vegetation");
+        p.vegetationWrite = *parsed;
     }
     if (rule.value.contains("noise"))
         p.noise = noiseCondition(rule.get("noise"), p.topology);
@@ -405,14 +420,24 @@ std::vector<SoilEffectDefinition> soilEffects(
         SoilOperation operation;
         if (op.value == "replace_dry_surface")
             operation = SoilOperation::ReplaceDrySurface;
+        else if (op.value == "replace_surface")
+            operation = SoilOperation::ReplaceSurface;
         else if (op.value == "replace_substrate")
             operation = SoilOperation::ReplaceSubstrate;
         else
             fail(op.path, "unsupported soil operation");
-        for (const auto& previous : effects)
-            if (previous.operation == operation &&
+        auto writesSurface = [](SoilOperation value) {
+            return value == SoilOperation::ReplaceDrySurface ||
+                   value == SoilOperation::ReplaceSurface;
+        };
+        for (const auto& previous : effects) {
+            const bool sameWrite =
+                previous.operation == operation ||
+                (writesSurface(previous.operation) && writesSurface(operation));
+            if (sameWrite &&
                 (!shape || !previous.topology || previous.topology == shape))
                 fail(op.path, "duplicate soil write");
+        }
         auto block = effect.get("block");
         auto key = block.text();
         if (key.empty()) fail(block.path, "empty block key");

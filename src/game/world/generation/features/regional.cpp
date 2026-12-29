@@ -88,9 +88,11 @@ VegetationType RegionalEvaluator::evaluate(Region region, bool ocean,
                                             context->seed ^ rule.roll->salt) <
                         rule.roll->below;
             membership[rule.writer] = match;
-            if (match && rule.clearFeature) membership[*rule.clearFeature] = 0;
-            if (match && rule.clearVegetation)
-                region.vegetation = VegetationType::NONE;
+            if (match) {
+                for (Id cleared : rule.clearFeatures) membership[cleared] = 0;
+                if (rule.vegetationWrite)
+                    region.vegetation = *rule.vegetationWrite;
+            }
         }
     }
     return region.vegetation;
