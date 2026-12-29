@@ -73,6 +73,23 @@ QUERY_FIELDS = {
 }
 QUERY_FIELDS = {name: fields.split() for name, fields in QUERY_FIELDS.items()}
 
+RELOAD_FIELDS = {
+    name: names for name, names in FULL_FIELDS.items()
+}
+RELOAD_FIELDS.update({
+    "reload-v1": FULL_FIELDS["details-v1"],
+    "editheader": "stage count".split(),
+    "edit": "stage cx cy cz x y z status block remove_status".split(),
+    "reloadchunk": FULL_FIELDS["fullchunk"],
+    "rtile": FULL_FIELDS["tile"],
+    "rpiece": FULL_FIELDS["piece"],
+    "rflora": FULL_FIELDS["flora"],
+    "rplant": FULL_FIELDS["plant"],
+    "rsnowheader": FULL_FIELDS["snowheader"],
+    "rsnow": FULL_FIELDS["snow"],
+    "reload_end": FULL_FIELDS["end"],
+})
+
 
 def layout(case, corpus):
     size = case["size"]
@@ -383,6 +400,74 @@ def compare_queries(reference, other, case, corpus, mutate=False):
         raise Difference(f"unexpected queries digest {digest.hexdigest()}")
 
 
+def compare_reload(reference, other, case, corpus, mutate=False):
+    digest = sha256()
+    with reference.with_suffix(".reload").open("rb") as expected, \
+            other.with_suffix(".reload").open("rb") as actual:
+        left, right, fields = stream_record(expected, actual, digest)
+        header = ["reload-v1", case["shape"], str(case["seed"]),
+                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(case["projection"]), str(len(case["chunks"]))]
+        check_record("reload header", header, RELOAD_FIELDS["reload-v1"],
+                     left, right, fields)
+        left, right, fields = stream_record(expected, actual, digest)
+        check_record("reload edit header", ["editheader"], RELOAD_FIELDS["editheader"],
+                     left, right, fields)
+        edits = int(fields[-1])
+        for i in range(edits):
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"reload edit {i}", ["edit"], RELOAD_FIELDS["edit"],
+                         left, right, fields)
+        for chunk in case["chunks"]:
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"reload chunk {chunk}", ["reloadchunk", *map(str, chunk)],
+                         RELOAD_FIELDS["reloadchunk"], left, right, fields)
+            piece_rows = int(fields[-1])
+            for z in range(16):
+                for y in range(16):
+                    for x in range(16):
+                        left, right, fields = stream_record(expected, actual, digest)
+                        prefix = ["rtile", *map(str, (x, y, z))]
+                        if mutate and prefix == ["rtile", "0", "0", "0"]:
+                            edited = right.split()
+                            idx = RELOAD_FIELDS["rtile"].index("block")
+                            edited[idx] = str(int(edited[idx]) ^ 1).encode()
+                            right = b" ".join(edited) + b"\n"
+                        check_record(f"reload tile {chunk} {x,y,z}", prefix,
+                                     RELOAD_FIELDS["rtile"], left, right, fields)
+            for i in range(piece_rows):
+                left, right, fields = stream_record(expected, actual, digest)
+                check_record(f"reload piece {chunk} {i}",
+                             ["rpiece", *map(str, chunk)],
+                             RELOAD_FIELDS["rpiece"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"reload flora {chunk}", ["rflora", *map(str, chunk)],
+                         RELOAD_FIELDS["rflora"], left, right, fields)
+            plants = int(fields[-1])
+            for i in range(plants):
+                left, right, fields = stream_record(expected, actual, digest)
+                check_record(f"reload plant {chunk} {i}",
+                             ["rplant", *map(str, chunk)],
+                             RELOAD_FIELDS["rplant"], left, right, fields)
+            left, right, fields = stream_record(expected, actual, digest)
+            check_record(f"reload snow header {chunk}",
+                         ["rsnowheader", *map(str, chunk)],
+                         RELOAD_FIELDS["rsnowheader"], left, right, fields)
+            for z in range(16):
+                for x in range(16):
+                    left, right, fields = stream_record(expected, actual, digest)
+                    check_record(f"reload snow {chunk} {x,z}",
+                                 ["rsnow", *map(str, chunk), *map(str, (x, z))],
+                                 RELOAD_FIELDS["rsnow"], left, right, fields)
+        left, right, fields = stream_record(expected, actual, digest)
+        check_record("reload end", ["reload_end", str(len(case["chunks"]))],
+                     RELOAD_FIELDS["reload_end"], left, right, fields)
+        if expected.read(1) or actual.read(1):
+            raise Difference("unexpected record after reload end")
+    if not mutate and digest.hexdigest() != case["reload_sha256"]:
+        raise Difference(f"unexpected reload digest {digest.hexdigest()}")
+
+
 def compare(reference, candidate, case, corpus):
     digest = sha256()
     counts = Counter()
@@ -488,6 +573,13 @@ def controls(reference, case, corpus):
             raise
     else:
         raise Difference("missed query material corruption")
+    try:
+        compare_reload(reference, reference, case, corpus, mutate=True)
+    except Difference as error:
+        if " block:" not in str(error):
+            raise
+    else:
+        raise Difference("missed reload tile corruption")
 
 
 def export(binary, directory, case):
@@ -499,7 +591,7 @@ def export(binary, directory, case):
     with TemporaryDirectory(dir=directory) as scratch:
         subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
                         str(case["size"]), *coords], cwd=scratch, check=True, timeout=180)
-        for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries"):
+        for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries", ".reload"):
             (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
     return output
@@ -522,6 +614,7 @@ def run(args, name, case, corpus):
     compare_owners(reference, repeat, case, corpus)
     compare_full(reference, repeat, case, corpus)
     compare_queries(reference, repeat, case, corpus)
+    compare_reload(reference, repeat, case, corpus)
     with repeat.open("rb") as stream:
         digest = compare(reference, stream, case, corpus)
     if digest != case["sha256"]:
@@ -529,7 +622,7 @@ def run(args, name, case, corpus):
     print(f"{name} verified sha256 {digest}")
     if args.controls:
         controls(reference, case, corpus)
-        print("all eight negative controls detected")
+        print("all nine negative controls detected")
     if args.quick:
         return
     candidate = export(args.candidate, directory / "candidate", case)
@@ -537,6 +630,7 @@ def run(args, name, case, corpus):
     compare_owners(reference, candidate, case, corpus)
     compare_full(reference, candidate, case, corpus)
     compare_queries(reference, candidate, case, corpus)
+    compare_reload(reference, candidate, case, corpus)
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
     stages = len(case["stages"])

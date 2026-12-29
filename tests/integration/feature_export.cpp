@@ -215,11 +215,13 @@ int main(int argc, char** argv) try {
     veto.open(std::string(argv[1]) + ".veto", assets);
     owners.open(std::string(argv[1]) + ".owners", assets);
     stages.open(std::string(argv[1]) + ".stages");
-    std::ofstream full, queries;
+    std::ofstream full, queries, reload;
     full.exceptions(std::ios::failbit | std::ios::badbit);
     queries.exceptions(std::ios::failbit | std::ios::badbit);
+    reload.exceptions(std::ios::failbit | std::ios::badbit);
     full.open(std::string(argv[1]) + ".full");
     queries.open(std::string(argv[1]) + ".queries");
+    reload.open(std::string(argv[1]) + ".reload");
     row(stages, "placement-v1", shape, s.seed, s.width, s.height,
         s.projectionVersion);
     if (std::getenv("ANYM_FEATURE_CANCEL_CHECK")) {
@@ -243,10 +245,11 @@ int main(int argc, char** argv) try {
                             ? std::atoi(std::getenv("ANYM_FEATURE_WORKERS"))
                             : 2;
     const bool reverse = std::getenv("ANYM_FEATURE_REVERSE") != nullptr;
-    test::FeatureDetailStream details(full, queries);
+    test::FeatureDetailStream details(full, queries, reload);
     details.write(w, assets, detailChunks, workers, reverse);
     full.close();
     queries.close();
+    reload.close();
     EQUAL(w.regions.size(), size_t(s.width) * s.height, "region count");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
