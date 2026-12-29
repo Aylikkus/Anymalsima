@@ -711,24 +711,6 @@ tile_geometry::PieceId SnowSettlement::loosePieceId(int baseY, uint16_t cell) {
            cell;
 }
 
-size_t SnowSettlement::dropGroundLoose(
-    const std::function<bool(int x, int z, int baseY)>& ground) {
-    size_t dropped = 0;
-    for (auto it = columns_.begin(); it != columns_.end();) {
-        const auto& column = it->second;
-        if (!ground(column.x, column.z, column.baseY)) {
-            ++it;
-            continue;
-        }
-        deposited_ = std::max<Volume>(0, deposited_ - column.volume);
-        invalidateProjection(column.x, column.z);
-        it = columns_.erase(it);
-        ++dropped;
-    }
-    if (dropped) ++revision_;
-    return dropped;
-}
-
 size_t SnowSettlement::dropLoose(
     ChunkColumn column,
     const std::function<bool(int x, int z, int baseY)>& match) {
@@ -1303,14 +1285,6 @@ void SnowSettlement::beginWeather(double day) {
     if (weatherEpoch_ < 0) resetWeather(day);
 }
 
-void SnowSettlement::migrateUnvisitedWeather(double savedDay) {
-    beginWeather(savedDay);
-    if (unvisitedWeatherDay_) return;
-    checkpointWeather(savedDay);
-    unvisitedWeatherDay_ = savedDay;
-    ++revision_;
-}
-
 void SnowSettlement::resetWeather(double day) {
     weatherEpoch_ = weatherHorizon_ = day;
     unvisitedWeatherDay_ = day;
@@ -1498,11 +1472,10 @@ bool SnowSettlement::restore(ByteView bytes) {
         BinaryReader reader(bytes);
         if (reader.readTag() != "SNOW") return false;
         const auto version = reader.read<uint32_t>();
-        if (version < 1 || version > 6) return false;
-        loadedVersion_ = int(version);
+        if (version != 6) return false;
         const auto deposited = reader.read<uint64_t>();
         const auto sink = reader.read<uint64_t>();
-        const Volume melted = version >= 2 ? reader.read<int64_t>() : 0;
+        const Volume melted = reader.read<int64_t>();
         if (deposited > uint64_t(std::numeric_limits<Volume>::max()) ||
             sink > deposited || melted < 0 ||
             uint64_t(melted) > deposited - sink)
@@ -1544,7 +1517,7 @@ bool SnowSettlement::restore(ByteView bytes) {
             deposit.z = reader.read<int32_t>();
             deposit.fromY = reader.read<int32_t>();
             deposit.volume = reader.read<int64_t>();
-            if (version >= 2) deposit.radius = reader.read<int32_t>();
+            deposit.radius = reader.read<int32_t>();
             if (deposit.volume <= 0 || deposit.volume > remaining ||
                 (deposit.radius != 0 && deposit.radius != 2) ||
                 !terrain_.inBounds(deposit.x, deposit.z) ||
@@ -1561,128 +1534,113 @@ bool SnowSettlement::restore(ByteView bytes) {
 
         std::map<SnowKey, Volume> meltwater;
         auto remainingMelt = melted;
-        if (version >= 2) {
-            const auto count = reader.read<uint32_t>();
-            if (count > MaxSerializedColumns) return false;
-            for (uint32_t i = 0; i < count; ++i) {
-                const int x = reader.read<int32_t>();
-                const int z = reader.read<int32_t>();
-                const int y = reader.read<int32_t>();
-                const auto volume = reader.read<int64_t>();
-                if (volume <= 0 || volume > remainingMelt ||
-                    !terrain_.inBounds(x, z) || !isCanonical(x, z) ||
-                    y < terrain_.minY() || y >= terrain_.maxY() ||
-                    !meltwater.emplace(SnowKey{x, z, y}, volume).second)
-                    return false;
-                remainingMelt -= volume;
-            }
+        const auto meltwaterCount = reader.read<uint32_t>();
+        if (meltwaterCount > MaxSerializedColumns) return false;
+        for (uint32_t i = 0; i < meltwaterCount; ++i) {
+            const int x = reader.read<int32_t>();
+            const int z = reader.read<int32_t>();
+            const int y = reader.read<int32_t>();
+            const auto volume = reader.read<int64_t>();
+            if (volume <= 0 || volume > remainingMelt ||
+                !terrain_.inBounds(x, z) || !isCanonical(x, z) ||
+                y < terrain_.minY() || y >= terrain_.maxY() ||
+                !meltwater.emplace(SnowKey{x, z, y}, volume).second)
+                return false;
+            remainingMelt -= volume;
         }
+
         double epoch = -1, horizon = 0;
         int64_t firstCurrentInterval = 0;
         std::map<Footprint, double> applied;
         std::map<double, uint8_t> forces;
-        if (version >= 3) {
-            if (reader.read<uint32_t>() != weather_history::SimulationVersion)
+        if (reader.read<uint32_t>() != weather_history::SimulationVersion)
+            return false;
+        const auto model = reader.read<uint32_t>();
+        if (model != world_weather::ModelVersion) return false;
+        epoch = reader.read<double>();
+        horizon = reader.read<double>();
+        if (!std::isfinite(epoch) || !std::isfinite(horizon) ||
+            (epoch < 0 && (epoch != -1 || horizon != 0)) || horizon < epoch ||
+            horizon < 0 ||
+            horizon >= double(std::numeric_limits<int64_t>::max() /
+                              weather_history::IntervalsPerDay))
+            return false;
+        firstCurrentInterval = reader.read<int64_t>();
+        if (firstCurrentInterval < 0 ||
+            firstCurrentInterval > weather_history::intervalAt(horizon) + 1)
+            return false;
+        const auto validDay = [&](double day) {
+            return epoch >= 0 && day >= epoch && day <= horizon;
+        };
+        const auto appliedCount = reader.read<uint32_t>();
+        if (appliedCount > MaxWeatherRecords) return false;
+        for (uint32_t i = 0; i < appliedCount; ++i) {
+            const int x = reader.read<int32_t>(), z = reader.read<int32_t>();
+            const auto day = reader.read<double>();
+            if (!validDay(day) || !terrain_.inBounds(x, z) ||
+                !isCanonical(x, z) ||
+                !applied.emplace(Footprint{x, z}, day).second)
                 return false;
-            const auto model = reader.read<uint32_t>();
-            if (model != (version == 3 ? world_weather::LegacyModelVersion
-                                       : world_weather::ModelVersion))
-                return false;
-            epoch = reader.read<double>();
-            horizon = reader.read<double>();
-            if (!std::isfinite(epoch) || !std::isfinite(horizon) ||
-                (epoch < 0 && (epoch != -1 || horizon != 0)) ||
-                horizon < epoch || horizon < 0 ||
-                horizon >= double(std::numeric_limits<int64_t>::max() /
-                                  weather_history::IntervalsPerDay))
-                return false;
-            if (version >= 4) {
-                firstCurrentInterval = reader.read<int64_t>();
-                if (firstCurrentInterval < 0 ||
-                    firstCurrentInterval >
-                        weather_history::intervalAt(horizon) + 1)
-                    return false;
-            } else if (epoch >= 0) {
-                // Finish replay with the old model through the checkpoint.
-                // A partially applied interval also keeps its original model.
-                firstCurrentInterval = int64_t(std::ceil(
-                    horizon * weather_history::IntervalsPerDay - 1e-8));
-            }
-            const auto validDay = [&](double day) {
-                return epoch >= 0 && day >= epoch && day <= horizon;
-            };
-            const auto count = reader.read<uint32_t>();
-            if (count > MaxWeatherRecords) return false;
-            for (uint32_t i = 0; i < count; ++i) {
-                const int x = reader.read<int32_t>(),
-                          z = reader.read<int32_t>();
-                const auto day = reader.read<double>();
-                if (!validDay(day) || !terrain_.inBounds(x, z) ||
-                    !isCanonical(x, z) ||
-                    !applied.emplace(Footprint{x, z}, day).second)
-                    return false;
-            }
-            const auto forceCount = reader.read<uint32_t>();
-            if (forceCount > MaxWeatherRecords) return false;
-            for (uint32_t i = 0; i < forceCount; ++i) {
-                const auto day = reader.read<double>();
-                const auto force = reader.read<uint8_t>();
-                if (!validDay(day) || force > 4 ||
-                    !forces.emplace(day, force).second)
-                    return false;
-            }
         }
+        const auto forceCount = reader.read<uint32_t>();
+        if (forceCount > MaxWeatherRecords) return false;
+        for (uint32_t i = 0; i < forceCount; ++i) {
+            const auto day = reader.read<double>();
+            const auto force = reader.read<uint8_t>();
+            if (!validDay(day) || force > 4 ||
+                !forces.emplace(day, force).second)
+                return false;
+        }
+
         std::optional<double> unvisitedDay;
         bool initialPacksEnabled = true;
         std::map<Footprint, PackEdit> packEdits;
-        if (version >= 5) {
-            unvisitedDay = reader.read<double>();
-            const auto enabled = reader.read<uint8_t>();
-            const auto count = reader.read<uint32_t>();
-            if (!(*unvisitedDay >= epoch && *unvisitedDay <= horizon) ||
-                enabled > 1 || count > MaxSerializedColumns)
+        unvisitedDay = reader.read<double>();
+        const auto enabled = reader.read<uint8_t>();
+        const auto packCount = reader.read<uint32_t>();
+        if (!(*unvisitedDay >= epoch && *unvisitedDay <= horizon) ||
+            enabled > 1 || packCount > MaxSerializedColumns)
+            return false;
+        initialPacksEnabled = enabled != 0;
+        const Volume low = terrain_.minY() * UnitsPerCubicMetre;
+        const Volume high = terrain_.maxY() * UnitsPerCubicMetre;
+        for (uint32_t i = 0; i < packCount; ++i) {
+            const int x = reader.read<int32_t>();
+            const int z = reader.read<int32_t>();
+            const int ceiling = reader.read<int32_t>();
+            const auto runCount = reader.read<uint8_t>();
+            if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
+                ceiling <= low || ceiling > high || runCount > MaximumDepth)
                 return false;
-            initialPacksEnabled = enabled != 0;
-            const Volume low = terrain_.minY() * UnitsPerCubicMetre;
-            const Volume high = terrain_.maxY() * UnitsPerCubicMetre;
-            for (uint32_t i = 0; i < count; ++i) {
-                const int x = reader.read<int32_t>();
-                const int z = reader.read<int32_t>();
-                const int ceiling = reader.read<int32_t>();
-                const auto runCount = reader.read<uint8_t>();
-                if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
-                    ceiling <= low || ceiling > high || runCount > MaximumDepth)
+            PackEdit pack{ceiling, {}};
+            Volume last = std::max(low, ceiling - MaximumVolume) - 1;
+            for (uint8_t j = 0; j < runCount; ++j) {
+                const auto bottom = reader.read<int32_t>();
+                const auto top = reader.read<int32_t>();
+                if (bottom <= last || top <= bottom || top > ceiling ||
+                    (j && bottom / UnitsPerCubicMetre <=
+                              (last - 1) / UnitsPerCubicMetre))
                     return false;
-                PackEdit pack{ceiling, {}};
-                Volume last = std::max(low, ceiling - MaximumVolume) - 1;
-                for (uint8_t j = 0; j < runCount; ++j) {
-                    const auto bottom = reader.read<int32_t>();
-                    const auto top = reader.read<int32_t>();
-                    if (bottom <= last || top <= bottom || top > ceiling ||
-                        (j && bottom / UnitsPerCubicMetre <=
-                                  (last - 1) / UnitsPerCubicMetre))
-                        return false;
-                    pack.runs.push_back({bottom, top});
-                    last = top;
-                }
-                if (!packEdits.emplace(Footprint{x, z}, std::move(pack)).second)
-                    return false;
+                pack.runs.push_back({bottom, top});
+                last = top;
             }
+            if (!packEdits.emplace(Footprint{x, z}, std::move(pack)).second)
+                return false;
         }
+
         Footprints localWeather;
-        if (version >= 6) {
-            const auto count = reader.read<uint32_t>();
-            if (count > MaxWeatherRecords) return false;
-            for (uint32_t i = 0; i < count; ++i) {
-                const int x = reader.read<int32_t>();
-                const int z = reader.read<int32_t>();
-                // A tracked edit need not own a pack: bare ground that later
-                // takes weather creates its pack then.
-                if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
-                    !localWeather.emplace(x, z).second)
-                    return false;
-            }
+        const auto localCount = reader.read<uint32_t>();
+        if (localCount > MaxWeatherRecords) return false;
+        for (uint32_t i = 0; i < localCount; ++i) {
+            const int x = reader.read<int32_t>();
+            const int z = reader.read<int32_t>();
+            // A tracked edit need not own a pack: bare ground that later
+            // takes weather creates its pack then.
+            if (!terrain_.inBounds(x, z) || !isCanonical(x, z) ||
+                !localWeather.emplace(x, z).second)
+                return false;
         }
+
         // The running total includes meltwater already transferred to
         // Reservoirs. Only pending transfers are stored in this file.
         if (!reader.atEnd()) return false;

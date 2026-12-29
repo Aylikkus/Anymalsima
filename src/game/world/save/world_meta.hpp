@@ -262,7 +262,7 @@ struct WorldMeta : ISerializable {
     std::optional<Vec2u> startTile;
     std::optional<CameraState> camera;  // absent until first save in play
     // The column play starts at: the selected tile, or the centre tile of
-    // startRegion for a legacy region-only save.
+    // startRegion when no exact startTile is stored.
     Vec2u startColumn() const {
         if (startTile) return *startTile;
         return {
@@ -275,8 +275,7 @@ struct WorldMeta : ISerializable {
         startRegion = {tile.x / WorldWrap::RegionSize,
                        tile.y / WorldWrap::RegionSize};
     }
-    // Game time (WorldClock): days since the world began. Absent in older
-    // saves (day 0).
+    // Game time (WorldClock): days since the world began.
     double worldDays = 0;
     Json extra = Json::object();
 

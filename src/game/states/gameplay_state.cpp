@@ -534,32 +534,6 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         });
     lastIceDay = slot.meta.worldDays;
     save_catalog::readSnow(slot, *snowSettlement);
-    // v5 ledgers can carry the old automatic replay snow on open ground.
-    // Rebase those columns onto the dated seasonal model once. Roofs,
-    // tunnels and cuts keep their records because their support is not the
-    // generated surface.
-    if (snowSettlement->needsGroundRebase() && this->world->width > 0 &&
-        !this->world->regions.empty()) {
-        // The generated surface is available from the world map without
-        // streaming chunks. Untouched columns can only hold automatic snow;
-        // player-edited columns keep every deposit (tunnel, roof, floor).
-        SurfaceSampler surface(*this->world, *context.assets);
-        const auto dropped =
-            snowSettlement->dropGroundLoose([&](int x, int z, int base) {
-                const auto key = editKey(unsigned(x / Chunk::SIZE_X),
-                                         unsigned(z / Chunk::SIZE_Z));
-                if (edits->contains(key)) return false;
-                const auto water = surface.waterAt(x, z);
-                if (water.wet() && base >= water.topTile()) return false;
-                const auto shape = surface.groundShape(x, z);
-                const int ground =
-                    surface.height(x, z) + (shape.code() ? 0 : 1);
-                return base >= ground;
-            });
-        if (dropped)
-            std::cerr << "Rebased " << dropped
-                      << " old loose snow columns onto the seasonal pack\n";
-    }
     // This projection starts empty. Only streaming notifications should
     // schedule columns restored from the ledger.
     const auto restored = snowSettlement->takeProjectionChanges();
@@ -729,10 +703,7 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         });
     if (weatherTravelSites || distantWeatherFixture || polarPackSite)
         clock.setSpeed(0);
-    if (slot.meta.generatorVersion < WorldMeta::PolarPackVersion)
-        snowSettlement->migrateUnvisitedWeather(clock.days());
-    else
-        snowSettlement->beginWeather(clock.days());
+    snowSettlement->beginWeather(clock.days());
     snowSettlement->setWeatherForce(clock.days(), 0);
     weatherVisualDays = clock.days();
     floraSim = std::make_unique<FloraSimulation>(*chunkManager, *context.assets,

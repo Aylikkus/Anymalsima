@@ -487,7 +487,7 @@ TEST(snow_roof_proxy_survives_unload) {
               ->snow.contains(Chunk::cell(0, 9, 0)));
 }
 
-TEST(polar_pack_starting_climate_and_legacy_world) {
+TEST(polar_pack_starting_climate) {
     PolarFixture terrain;
     auto sample = terrain.ground;
     CHECK(terrain.baselines.at(128, 0, sample));
@@ -499,25 +499,6 @@ TEST(polar_pack_starting_climate_and_legacy_world) {
     CHECK(equator && equator->volume() <= snow::UnitsPerCubicMetre / 2);
     terrain.world.generatorVersion = WorldMeta::PolarPackVersion - 1;
     CHECK(!terrain.baselines.at(128, 0, terrain.ground));
-
-    snow::SnowSettlement previous(terrain);
-    weather(previous, terrain, 0, 0, 1, 10, -5);
-    auto legacy = previous.encode();
-    // Current saves end with the v6 local-weather list (empty here).
-    legacy.resize(legacy.size() - sizeof(uint32_t));
-    legacy[4] = std::byte{4};
-    legacy.resize(legacy.size() - (sizeof(double) + 1 + sizeof(uint32_t)));
-    snow::SnowSettlement migrated(terrain);
-    CHECK(migrated.restore(legacy));
-    migrated.migrateUnvisitedWeather(37.5);
-    EQUAL(migrated.weatherDay(0, 0), 1. / 24, "visited cursor preserved");
-    EQUAL(migrated.weatherDay(128, 0), 37.5, "unseen starts at saved date");
-    CHECK(migrated.volumeAt(0, 0) > 0);
-    CHECK(!migrated.surfacePack(128, 0));
-    snow::SnowSettlement reopened(terrain);
-    CHECK(reopened.restore(migrated.encode()));
-    reopened.migrateUnvisitedWeather(44.);
-    EQUAL(reopened.weatherDay(128, 0), 37.5, "migration runs once");
 }
 
 TEST(polar_pack_shelf_near_a_steep_slope) {
@@ -631,28 +612,6 @@ TEST(snow_local_edit_and_loose_excavation_roundtrip) {
     CHECK(tops.empty());
 }
 
-TEST(v5_ground_snow_rebases_on_load) {
-    Fixture terrain;
-    solid(terrain, 0, 9, 0);
-    snow::SnowSettlement snow(terrain);
-    CHECK(snow.deposit(0, 0, 12, 50'000) == snow::DepositOutcome::Settled);
-
-    auto bytes = snow.encode();
-    bytes.resize(bytes.size() - sizeof(uint32_t));  // drop the v6 local list
-    bytes[4] = std::byte{5};
-    snow::SnowSettlement loaded(terrain);
-    CHECK(loaded.restore(bytes));
-    CHECK(loaded.needsGroundRebase());
-    const auto dropped =
-        loaded.dropGroundLoose([](int, int, int base) { return base == 10; });
-    EQUAL(dropped, size_t(1), "the ground footprint rebased");
-    CHECK(!loaded.levelAt(0, 0));
-    conserved(loaded);
-    snow::SnowSettlement reopened(terrain);
-    CHECK(reopened.restore(loaded.encode()));
-    CHECK(!reopened.needsGroundRebase());
-}
-
 TEST(snow_weather_starts_a_pack_above_the_floor) {
     Fixture terrain;
     terrain.highY = 500;
@@ -677,7 +636,7 @@ TEST(snow_save_normalizes_ramp_support_roundoff) {
     snow::SnowSettlement original(terrain);
     CHECK(original.deposit(0, 0, 12, 50'000) == snow::DepositOutcome::Settled);
     auto bytes = original.encode();
-    // v5 header and first loose column's x, z and baseY.
+    // SNOW header and the first loose column's x, z and baseY.
     constexpr size_t BaseLocal =
         4 + sizeof(uint32_t) + 3 * sizeof(int64_t) + 4 * sizeof(int32_t);
     const float roundoff = -std::numeric_limits<float>::epsilon() / 2;
@@ -1510,24 +1469,16 @@ TEST(weather_history_full_year_skip_visit_order) {
           westFirst.depositedVolume(), "full-year material balance");
 }
 
-TEST(weather_history_snow_legacy_and_bad_versions) {
+TEST(weather_history_saves_require_current_format) {
     Fixture terrain;
     snow::SnowSettlement snow(terrain);
-    for (const unsigned version : {1, 2}) {
-        BinaryWriter legacy;
-        legacy.writeTag("SNOW");
-        legacy.write<uint32_t>(version);
-        legacy.write<uint64_t>(0);                    // supplied
-        legacy.write<uint64_t>(0);                    // sink
-        if (version == 2) legacy.write<int64_t>(0);   // melted
-        legacy.write<uint32_t>(0);                    // resting columns
-        legacy.write<uint32_t>(0);                    // pending transfers
-        if (version == 2) legacy.write<uint32_t>(0);  // meltwater
-        CHECK(snow.restore(legacy.take()));
-        snow.beginWeather(37.5);
-        EQUAL(snow.weatherDay(0, 0), 37.5, "legacy save starts at its date");
-    }
+    snow.beginWeather(0);
     const auto before = snow.encode();
+    for (const uint8_t version : {1, 2, 3, 4, 5}) {
+        auto old = before;
+        old[4] = std::byte{version};
+        CHECK(!snow.restore(old));
+    }
     auto bad = before;
     bad[44] = std::byte{0xff};  // history simulation version in an empty ledger
     CHECK(!snow.restore(bad));
@@ -1553,43 +1504,6 @@ TEST(weather_history_pending_transfer_survives_checkpoint) {
     EQUAL(loaded.volumeAt(0, 0), 47500, "old snow and transfer thaw together");
     EQUAL(loaded.depositedVolume(), 122500, "past snowfall is counted once");
     EQUAL(loaded.pendingVolume(), 0, "transit queue drained");
-}
-
-TEST(weather_history_keeps_legacy_model_before_upgrade) {
-    Fixture terrain;
-    BinaryWriter legacy;
-    legacy.writeTag("SNOW");
-    legacy.write<uint32_t>(3);
-    legacy.write<uint64_t>(0);  // supplied
-    legacy.write<uint64_t>(0);  // sink
-    legacy.write<int64_t>(0);   // melted
-    legacy.write<uint32_t>(0);  // columns
-    legacy.write<uint32_t>(0);  // pending transfers
-    legacy.write<uint32_t>(0);  // meltwater
-    legacy.write<uint32_t>(weather_history::SimulationVersion);
-    legacy.write<uint32_t>(world_weather::LegacyModelVersion);
-    legacy.write<double>(0);     // epoch
-    legacy.write<double>(2.01);  // checkpoint within an interval
-    legacy.write<uint32_t>(1);
-    legacy.write<int32_t>(0);
-    legacy.write<int32_t>(0);
-    legacy.write<double>(2.01);  // applied footprint
-    legacy.write<uint32_t>(0);   // forces
-
-    snow::SnowSettlement upgraded(terrain);
-    CHECK(upgraded.restore(legacy.take()));
-    EQUAL(upgraded.weatherDay(0, 0), 2.01, "keep the applied date");
-    EQUAL(upgraded.weatherDay(1, 0), 0., "keep the start date for new sites");
-    const auto current = weather_history::intervalAt(2.01);
-    EQUAL(upgraded.modelForWeatherInterval(current),
-          world_weather::LegacyModelVersion, "finish the partial interval");
-    EQUAL(upgraded.modelForWeatherInterval(current + 1),
-          world_weather::ModelVersion, "apply the new storm model after it");
-    upgraded.checkpointWeather(3.);
-    snow::SnowSettlement reopened(terrain);
-    CHECK(reopened.restore(upgraded.encode()));
-    EQUAL(reopened.firstCurrentWeatherInterval(),
-          upgraded.firstCurrentWeatherInterval(), "persist the model switch");
 }
 
 TEST(snow_cover_refreshes_only_changed_resident_columns) {

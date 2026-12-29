@@ -4385,12 +4385,7 @@ Bytes Reservoirs::encode() const {
         out.write(reach);
         out.write(step);
     }
-    // v10 records whether partial solids share their cell with liquid. Older
-    // ledgers keep the whole-cell barrier rule so a saved dam cannot drain
-    // through a newly recognised side gap.
     out.write(uint8_t(partialCells ? 1 : 0));
-    // v11 keeps authoritative ice state beside the liquid it was converted
-    // from, plus the exact conversion remainder and dated input cursors.
     out.write<int64_t>(inputRemainder_);
     out.write<WaterVolume>(removedIce_);
     const auto phaseSnapshot = snapshot();
@@ -4413,8 +4408,8 @@ Bytes Reservoirs::encode() const {
         out.write(key.kind);
         out.write(interval);
     }
-    // v12 adds per-column surface ice. Its owner and presentation metadata
-    // travel with the frozen water equivalent. v13 adds the fracture flag.
+    // Surface ice carries its owner, presentation metadata and fracture flag
+    // beside the frozen water equivalent.
     out.write<uint32_t>(phaseSnapshot->surfaceIce.size());
     for (const auto& [key, state] : phaseSnapshot->surfaceIce) {
         out.write(key.x);
@@ -4475,12 +4470,12 @@ void Reservoirs::restore(ByteView bytes) {
     const auto file = SectionContainer::decode(bytes);
     LavaFlow savedLava;
     if (const auto* section = file.find("LAVA")) {
-        if (section->version != 1 && section->version != 2)
+        if (section->version != 2)
             throw SerializationError("Unsupported lava ledger");
         savedLava.restore(section->data);
     }
     const auto* section = file.find("RSVR");
-    if (!section || section->version > 15 || !section->version)
+    if (!section || section->version != 15)
         throw SerializationError("Unsupported reservoir ledger");
     BinaryReader in(section->data);
     const auto savedStep = in.read<uint64_t>();
@@ -4492,95 +4487,87 @@ void Reservoirs::restore(ByteView bytes) {
     decltype(sealedSprings) savedSealed;
     std::map<uint32_t, StorageCurve> savedCurves;
     std::map<uint32_t, std::vector<Vec2i>> savedFootprints;
-    if (section->version >= 3) {
+    const auto breachCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < breachCount; ++i) {
+        const TilePos p{in.read<int32_t>(), in.read<int16_t>(),
+                        in.read<int32_t>()};
+        const auto reach = in.read<uint32_t>();
+        const auto body = in.read<uint32_t>();
+        const auto parent = in.read<uint32_t>();
+        const int head = in.read<int16_t>();
+        const auto open = in.read<uint8_t>();
+        const auto odd = in.read<uint8_t>();
+        const auto columns = in.read<uint32_t>();
+        if (p.y < 0 || p.y >= WORLD_HEIGHT_Y ||
+            head <= ((open & 2) ? 0 : p.y) || head > WORLD_HEIGHT_Y ||
+            (parent ? (reach || open || odd || parent == body ||
+                       parent >= 0x80000000u || !curve(parent))
+                    : !springRates.contains(reach)) ||
+            !generated->containsColumn(p.x, p.z) || body < 0x80000000u ||
+            savedCurves.contains(body) || open > 3 || odd > 1 || !columns ||
+            columns > 8192)
+            throw SerializationError("Invalid river breach");
+        auto geometry = std::make_shared<PoolFootprint>();
+        auto& footprint = savedFootprints[body];
+        BreachSurvey survey{head, {}};
+        for (uint32_t j = 0; j < columns; ++j) {
+            const Vec2i tile{in.read<int32_t>(), in.read<int32_t>()};
+            const int floor = in.read<int16_t>(), sill = in.read<int16_t>();
+            const auto key = ReservoirSnapshot::columnKey(tile.x, tile.y);
+            if (!generated->containsColumn(tile.x, tile.y) || floor < 0 ||
+                sill < floor || sill >= head || geometry->columns.contains(key))
+                throw SerializationError("Invalid river breach footprint");
+            geometry->add(tile, generated->periodX(), p.x, floor, sill);
+            footprint.push_back(tile);
+            survey.columns.push_back({tile, floor, sill});
+        }
         const auto count = in.read<uint32_t>();
-        for (uint32_t i = 0; i < count; ++i) {
-            const TilePos p{in.read<int32_t>(), in.read<int16_t>(),
-                            in.read<int32_t>()};
-            const auto reach = in.read<uint32_t>();
-            const auto body = in.read<uint32_t>();
-            const auto parent = section->version >= 4 ? in.read<uint32_t>() : 0;
-            const int head = in.read<int16_t>();
-            const auto open = in.read<uint8_t>();
-            const auto odd = in.read<uint8_t>();
-            const auto columns = in.read<uint32_t>();
-            if (p.y < 0 || p.y >= WORLD_HEIGHT_Y ||
-                head <= ((open & 2) ? 0 : p.y) || head > WORLD_HEIGHT_Y ||
-                (parent ? (reach || open || odd || parent == body ||
-                           parent >= 0x80000000u || !curve(parent))
-                        : !springRates.contains(reach)) ||
-                !generated->containsColumn(p.x, p.z) || body < 0x80000000u ||
-                savedCurves.contains(body) || open > 3 || odd > 1 || !columns ||
-                columns > 8192)
-                throw SerializationError("Invalid river breach");
-            auto geometry = std::make_shared<PoolFootprint>();
-            auto& footprint = savedFootprints[body];
-            BreachSurvey survey{head, {}};
-            for (uint32_t j = 0; j < columns; ++j) {
-                const Vec2i tile{in.read<int32_t>(), in.read<int32_t>()};
-                const int floor = in.read<int16_t>(), sill = in.read<int16_t>();
-                const auto key = ReservoirSnapshot::columnKey(tile.x, tile.y);
-                if (!generated->containsColumn(tile.x, tile.y) || floor < 0 ||
-                    sill < floor || sill >= head ||
-                    geometry->columns.contains(key))
-                    throw SerializationError("Invalid river breach footprint");
-                geometry->add(tile, generated->periodX(), p.x, floor, sill);
-                footprint.push_back(tile);
-                survey.columns.push_back({tile, floor, sill});
+        constexpr int Radius = ReservoirSnapshot::RiverStage::DamRadius;
+        if (count > (2 * Radius + 1) * (2 * Radius + 1) ||
+            (count && !(open & 2)))
+            throw SerializationError("Invalid dam cut size");
+        if (count) {
+            auto upstream = std::make_shared<std::vector<uint64_t>>();
+            upstream->reserve(count);
+            for (uint32_t k = 0; k < count; ++k) {
+                const auto key = in.read<uint64_t>();
+                const int x = int(key >> 32), z = int(uint32_t(key));
+                if (!generated->containsColumn(x, z) ||
+                    std::abs(WorldWrap::delta(x, p.x, generated->periodX())) >
+                        Radius ||
+                    std::abs(WorldWrap::delta(
+                        z, p.z, generated->wrapPeriodZ())) > Radius ||
+                    (!upstream->empty() && upstream->back() >= key))
+                    throw SerializationError("Invalid dam cut column");
+                upstream->push_back(key);
             }
-            if (section->version >= 8) {
-                const auto count = in.read<uint32_t>();
-                constexpr int Radius = ReservoirSnapshot::RiverStage::DamRadius;
-                if (count > (2 * Radius + 1) * (2 * Radius + 1) ||
-                    (count && !(open & 2)))
-                    throw SerializationError("Invalid dam cut size");
-                if (count) {
-                    auto upstream = std::make_shared<std::vector<uint64_t>>();
-                    upstream->reserve(count);
-                    for (uint32_t k = 0; k < count; ++k) {
-                        const auto key = in.read<uint64_t>();
-                        const int x = int(key >> 32), z = int(uint32_t(key));
-                        if (!generated->containsColumn(x, z) ||
-                            std::abs(WorldWrap::delta(
-                                x, p.x, generated->periodX())) > Radius ||
-                            std::abs(WorldWrap::delta(
-                                z, p.z, generated->wrapPeriodZ())) > Radius ||
-                            (!upstream->empty() && upstream->back() >= key))
-                            throw SerializationError("Invalid dam cut column");
-                        upstream->push_back(key);
-                    }
-                    survey.damUpstream = std::move(upstream);
-                }
-            }
-            const uint64_t closedAt =
-                section->version >= 9 ? in.read<uint64_t>() : 0;
-            survey.damOpening = section->version >= 15 ? in.read<uint8_t>() : 0;
-            const auto gapRemainder =
-                section->version >= 15 ? in.read<uint8_t>() : 0;
-            if (closedAt > savedStep || gapRemainder >= 255 ||
-                (survey.damOpening &&
-                 (!(open & 2) || survey.damOpening == 255)))
-                throw SerializationError("Invalid dam state");
-            next->pools.emplace(
-                body, PoolState{-1, 255, std::move(geometry), parent,
-                                (open & 2) && !(open & 1) ? head - 1 : -1});
-            savedCurves.emplace(body, breachCurve(survey));
-            if (!savedBreaches
-                     .emplace(p,
-                              Breach{reach, body, std::move(survey),
-                                     bool(open & 1), bool(odd), bool(open & 2),
-                                     parent, closedAt, unsigned(gapRemainder)})
-                     .second)
-                throw SerializationError("Duplicate river breach");
+            survey.damUpstream = std::move(upstream);
         }
-        const auto sealed = in.read<uint32_t>();
-        for (uint32_t i = 0; i < sealed; ++i) {
-            const auto reach = in.read<uint32_t>();
-            if (!springRates.contains(reach) ||
-                !savedSealed.insert(reach).second)
-                throw SerializationError("Invalid sealed spring");
-        }
+
+        const uint64_t closedAt = in.read<uint64_t>();
+        survey.damOpening = in.read<uint8_t>();
+        const auto gapRemainder = in.read<uint8_t>();
+        if (closedAt > savedStep || gapRemainder >= 255 ||
+            (survey.damOpening && (!(open & 2) || survey.damOpening == 255)))
+            throw SerializationError("Invalid dam state");
+        next->pools.emplace(
+            body, PoolState{-1, 255, std::move(geometry), parent,
+                            (open & 2) && !(open & 1) ? head - 1 : -1});
+        savedCurves.emplace(body, breachCurve(survey));
+        if (!savedBreaches
+                 .emplace(p, Breach{reach, body, std::move(survey),
+                                    bool(open & 1), bool(odd), bool(open & 2),
+                                    parent, closedAt, unsigned(gapRemainder)})
+                 .second)
+            throw SerializationError("Duplicate river breach");
     }
+    const auto sealed = in.read<uint32_t>();
+    for (uint32_t i = 0; i < sealed; ++i) {
+        const auto reach = in.read<uint32_t>();
+        if (!springRates.contains(reach) || !savedSealed.insert(reach).second)
+            throw SerializationError("Invalid sealed spring");
+    }
+
     const auto savedCurve = [&](uint32_t body) -> const StorageCurve* {
         if (const auto it = savedCurves.find(body); it != savedCurves.end())
             return &it->second;
@@ -4590,9 +4577,8 @@ void Reservoirs::restore(ByteView bytes) {
     for (uint32_t i = 0; i < bodies; ++i) {
         const auto id = in.read<uint32_t>();
         const auto volume = in.read<WaterVolume>();
-        // Generator-38 swamp/marsh water is independent tile water. Older
-        // saves still carry its former body storage; drop those records so a
-        // stale region level cannot come back as water on load.
+        // Swamp and marsh water is independent tile water; ignore any stale
+        // body record for its former shared store.
         if (generated && generated->wetlandBody(id)) continue;
         const auto* shape = savedCurve(id);
         if (!shape || volume < 0 || volume > shape->capacity() ||
@@ -4622,8 +4608,8 @@ void Reservoirs::restore(ByteView bytes) {
         next->cells.set(p, fill);
     }
     std::map<uint32_t, ReachDelivery> savedDeliveries;
-    const auto count = in.read<uint32_t>();
-    for (uint32_t i = 0; i < count; ++i) {
+    const auto deliveryCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < deliveryCount; ++i) {
         const auto id = in.read<uint32_t>();
         const ReachDelivery state{in.read<uint8_t>(), in.read<uint32_t>(),
                                   in.read<WaterVolume>(), in.read<uint8_t>()};
@@ -4637,259 +4623,239 @@ void Reservoirs::restore(ByteView bytes) {
     std::map<uint32_t, Outlet> savedOutlets;
     uint32_t savedNextOutlet = 0;
     std::map<uint32_t, Spill> savedSpills;
-    if (section->version >= 2) {
-        const auto portalCount = in.read<uint32_t>();
-        for (uint32_t i = 0; i < portalCount; ++i) {
-            const TilePos cell{in.read<int32_t>(), in.read<int16_t>(),
-                               in.read<int32_t>()};
-            const auto body = in.read<uint32_t>();
-            if (cell.x < 0 || cell.y < 0 || cell.y >= WORLD_HEIGHT_Y ||
-                cell.z < 0 || !savedCurve(body) ||
-                !savedPortals.emplace(cell, body).second)
-                throw SerializationError("Invalid reservoir portal");
-        }
-        const auto outletCount = in.read<uint32_t>();
-        for (uint32_t i = 0; i < outletCount; ++i) {
-            Outlet outlet;
-            outlet.id = in.read<uint32_t>();
-            outlet.reach = in.read<uint32_t>();
-            outlet.rock = {in.read<int32_t>(), in.read<int32_t>()};
-            outlet.face = {in.read<int32_t>(), in.read<int16_t>(),
+    const auto portalCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < portalCount; ++i) {
+        const TilePos cell{in.read<int32_t>(), in.read<int16_t>(),
                            in.read<int32_t>()};
-            outlet.rockY = in.read<int16_t>();
-            outlet.rate = in.read<WaterVolume>();
-            outlet.held = in.read<WaterVolume>();
-            outlet.remainder = in.read<uint8_t>();
-            outlet.open = in.read<uint8_t>() != 0;
-            if (outlet.rate <= 0 || outlet.remainder >= WaterUnitsPerBlock ||
-                outlet.held < 0 || outlet.rockY < 0 || outlet.rock.x < 0 ||
-                outlet.rock.y < 0 || outlet.face.x < 0 || outlet.face.y < 0 ||
-                outlet.face.z < 0 ||
-                !savedOutlets.emplace(outlet.id, outlet).second)
-                throw SerializationError("Invalid aquifer outlet");
-            savedNextOutlet = std::max(savedNextOutlet, outlet.id);
-        }
-        const auto spillCount = in.read<uint32_t>();
-        for (uint32_t i = 0; i < spillCount; ++i) {
-            Spill spill;
-            const auto reach = in.read<uint32_t>();
-            spill.pool = in.read<uint32_t>();
-            spill.body = in.read<uint32_t>();
-            spill.height = in.read<int32_t>();
-            spill.rate = in.read<WaterVolume>();
-            spill.remainder = in.read<uint8_t>();
-            if (!reach || !spill.pool || !spill.body || spill.height <= 0 ||
-                spill.height >= WORLD_HEIGHT_Y || spill.rate <= 0 ||
-                spill.remainder >= WaterUnitsPerBlock ||
-                !savedCurve(spill.pool) || !savedCurve(spill.body) ||
-                !savedSpills.emplace(reach, spill).second)
-                throw SerializationError("Invalid spill route");
-        }
+        const auto body = in.read<uint32_t>();
+        if (cell.x < 0 || cell.y < 0 || cell.y >= WORLD_HEIGHT_Y ||
+            cell.z < 0 || !savedCurve(body) ||
+            !savedPortals.emplace(cell, body).second)
+            throw SerializationError("Invalid reservoir portal");
     }
+    const auto outletCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < outletCount; ++i) {
+        Outlet outlet;
+        outlet.id = in.read<uint32_t>();
+        outlet.reach = in.read<uint32_t>();
+        outlet.rock = {in.read<int32_t>(), in.read<int32_t>()};
+        outlet.face = {in.read<int32_t>(), in.read<int16_t>(),
+                       in.read<int32_t>()};
+        outlet.rockY = in.read<int16_t>();
+        outlet.rate = in.read<WaterVolume>();
+        outlet.held = in.read<WaterVolume>();
+        outlet.remainder = in.read<uint8_t>();
+        outlet.open = in.read<uint8_t>() != 0;
+        if (outlet.rate <= 0 || outlet.remainder >= WaterUnitsPerBlock ||
+            outlet.held < 0 || outlet.rockY < 0 || outlet.rock.x < 0 ||
+            outlet.rock.y < 0 || outlet.face.x < 0 || outlet.face.y < 0 ||
+            outlet.face.z < 0 ||
+            !savedOutlets.emplace(outlet.id, outlet).second)
+            throw SerializationError("Invalid aquifer outlet");
+        savedNextOutlet = std::max(savedNextOutlet, outlet.id);
+    }
+    const auto spillCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < spillCount; ++i) {
+        Spill spill;
+        const auto reach = in.read<uint32_t>();
+        spill.pool = in.read<uint32_t>();
+        spill.body = in.read<uint32_t>();
+        spill.height = in.read<int32_t>();
+        spill.rate = in.read<WaterVolume>();
+        spill.remainder = in.read<uint8_t>();
+        if (!reach || !spill.pool || !spill.body || spill.height <= 0 ||
+            spill.height >= WORLD_HEIGHT_Y || spill.rate <= 0 ||
+            spill.remainder >= WaterUnitsPerBlock || !savedCurve(spill.pool) ||
+            !savedCurve(spill.body) ||
+            !savedSpills.emplace(reach, spill).second)
+            throw SerializationError("Invalid spill route");
+    }
+
     decltype(channels) savedChannels;
     decltype(pendingInflow) savedPending;
-    if (section->version >= 5) {
-        const auto channelCount = in.read<uint32_t>();
-        for (uint32_t i = 0; i < channelCount; ++i) {
-            Channel channel;
-            channel.from = in.read<uint32_t>();
-            channel.to.body = in.read<uint32_t>();
-            channel.to.reach = in.read<uint32_t>();
-            channel.to.surfaceY = in.read<int16_t>();
-            channel.remainder =
-                section->version >= 14 ? in.read<uint32_t>() : 0;
-            if (channel.remainder >= 1000)
-                throw SerializationError("Invalid channel remainder");
-            const auto mouths = in.read<uint32_t>();
-            if (!channel.from || channel.from == channel.to.body ||
-                !savedCurve(channel.from) ||
-                (section->version < 6 && !channel.to.body &&
-                 !channel.to.reach) ||
-                (channel.to.reach && !springRates.contains(channel.to.reach)) ||
-                !mouths || mouths > 65536)
-                throw SerializationError("Invalid reservoir channel");
-            for (uint32_t j = 0; j < mouths; ++j) {
-                const TilePos mouth{in.read<int32_t>(), in.read<int16_t>(),
-                                    in.read<int32_t>()};
-                const int threshold = in.read<int16_t>();
-                const auto opening =
-                    section->version >= 14 ? in.read<uint8_t>() : uint8_t(255);
-                const auto count = in.read<uint16_t>();
-                if (!count || count > 8194)
-                    throw SerializationError("Invalid reservoir channel path");
-                Channel::Mouth cert{threshold, {}, opening};
-                for (unsigned k = 0; k < count; ++k) {
-                    const TilePos p{in.read<int32_t>(), in.read<int16_t>(),
-                                    in.read<int32_t>()};
-                    if (p.x < 0 || p.z < 0 || p.y < 0 || p.y >= WORLD_HEIGHT_Y)
-                        throw SerializationError("Invalid channel cell");
-                    cert.path.push_back(p);
-                }
-                if (mouth.x < 0 || mouth.z < 0 || mouth.y < 0 ||
-                    mouth.y >= WORLD_HEIGHT_Y || threshold < mouth.y ||
-                    threshold >= WORLD_HEIGHT_Y ||
-                    (!channel.to.body && !channel.to.reach &&
-                     (channel.to.surfaceY < 0 ||
-                      channel.to.surfaceY >= mouth.y)) ||
-                    !channel.mouths.emplace(mouth, std::move(cert)).second)
-                    throw SerializationError("Invalid reservoir channel mouth");
+    const auto channelCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < channelCount; ++i) {
+        Channel channel;
+        channel.from = in.read<uint32_t>();
+        channel.to.body = in.read<uint32_t>();
+        channel.to.reach = in.read<uint32_t>();
+        channel.to.surfaceY = in.read<int16_t>();
+        channel.remainder = in.read<uint32_t>();
+        if (channel.remainder >= 1000)
+            throw SerializationError("Invalid channel remainder");
+        const auto mouths = in.read<uint32_t>();
+        if (!channel.from || channel.from == channel.to.body ||
+            !savedCurve(channel.from) ||
+            (channel.to.reach && !springRates.contains(channel.to.reach)) ||
+            !mouths || mouths > 65536)
+            throw SerializationError("Invalid reservoir channel");
+        for (uint32_t j = 0; j < mouths; ++j) {
+            const TilePos mouth{in.read<int32_t>(), in.read<int16_t>(),
+                                in.read<int32_t>()};
+            const int threshold = in.read<int16_t>();
+            const auto opening = in.read<uint8_t>();
+            const auto count = in.read<uint16_t>();
+            if (!count || count > 8194)
+                throw SerializationError("Invalid reservoir channel path");
+            Channel::Mouth cert{threshold, {}, opening};
+            for (unsigned k = 0; k < count; ++k) {
+                const TilePos p{in.read<int32_t>(), in.read<int16_t>(),
+                                in.read<int32_t>()};
+                if (p.x < 0 || p.z < 0 || p.y < 0 || p.y >= WORLD_HEIGHT_Y)
+                    throw SerializationError("Invalid channel cell");
+                cert.path.push_back(p);
             }
-            const ChannelKey key{channel.from, channel.to.body,
-                                 channel.to.reach};
-            if (!savedChannels.emplace(key, std::move(channel)).second)
-                throw SerializationError("Duplicate reservoir channel");
+            if (mouth.x < 0 || mouth.z < 0 || mouth.y < 0 ||
+                mouth.y >= WORLD_HEIGHT_Y || threshold < mouth.y ||
+                threshold >= WORLD_HEIGHT_Y ||
+                (!channel.to.body && !channel.to.reach &&
+                 (channel.to.surfaceY < 0 || channel.to.surfaceY >= mouth.y)) ||
+                !channel.mouths.emplace(mouth, std::move(cert)).second)
+                throw SerializationError("Invalid reservoir channel mouth");
         }
-        const auto pending = in.read<uint32_t>();
-        for (uint32_t i = 0; i < pending; ++i) {
-            const auto body = in.read<uint32_t>();
-            const auto amount = in.read<WaterVolume>();
-            if (!body || amount <= 0 ||
-                !savedPending.emplace(body, amount).second)
-                throw SerializationError("Invalid pending reservoir inflow");
-        }
+        const ChannelKey key{channel.from, channel.to.body, channel.to.reach};
+        if (!savedChannels.emplace(key, std::move(channel)).second)
+            throw SerializationError("Duplicate reservoir channel");
     }
+    const auto pending = in.read<uint32_t>();
+    for (uint32_t i = 0; i < pending; ++i) {
+        const auto body = in.read<uint32_t>();
+        const auto amount = in.read<WaterVolume>();
+        if (!body || amount <= 0 || !savedPending.emplace(body, amount).second)
+            throw SerializationError("Invalid pending reservoir inflow");
+    }
+
     decltype(springClosedAt) savedClosedAt;
-    if (section->version >= 6) {
-        const auto count = in.read<uint32_t>();
-        for (uint32_t i = 0; i < count; ++i) {
-            const auto reach = in.read<uint32_t>();
-            const auto step = in.read<uint64_t>();
-            if ((section->version < 7 && !savedSealed.contains(reach)) ||
-                step > savedStep || !savedClosedAt.emplace(reach, step).second)
-                throw SerializationError("Invalid spring closure time");
-        }
+    const auto closedCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < closedCount; ++i) {
+        const auto reach = in.read<uint32_t>();
+        const auto step = in.read<uint64_t>();
+        if (step > savedStep || !savedClosedAt.emplace(reach, step).second)
+            throw SerializationError("Invalid spring closure time");
     }
+
     decltype(springReopenedAt) savedReopenedAt;
-    if (section->version >= 7) {
-        const auto count = in.read<uint32_t>();
-        for (uint32_t i = 0; i < count; ++i) {
-            const auto reach = in.read<uint32_t>();
-            const auto step = in.read<uint64_t>();
-            const auto closed = savedClosedAt.find(reach);
-            const auto rate = springRates.find(reach);
-            if (rate == springRates.end() || !rate->second ||
-                savedSealed.contains(reach) || step > savedStep ||
-                (closed != savedClosedAt.end() && step < closed->second) ||
-                !savedReopenedAt.emplace(reach, step).second)
-                throw SerializationError("Invalid spring reopening time");
-        }
-        for (const auto& [reach, step] : savedClosedAt)
-            if (!savedSealed.contains(reach) &&
-                !savedReopenedAt.contains(reach))
-                throw SerializationError("Orphaned spring closure time");
+    const auto reopenedCount = in.read<uint32_t>();
+    for (uint32_t i = 0; i < reopenedCount; ++i) {
+        const auto reach = in.read<uint32_t>();
+        const auto step = in.read<uint64_t>();
+        const auto closed = savedClosedAt.find(reach);
+        const auto rate = springRates.find(reach);
+        if (rate == springRates.end() || !rate->second ||
+            savedSealed.contains(reach) || step > savedStep ||
+            (closed != savedClosedAt.end() && step < closed->second) ||
+            !savedReopenedAt.emplace(reach, step).second)
+            throw SerializationError("Invalid spring reopening time");
     }
-    const bool savedPartialCells =
-        section->version >= 10 ? in.read<uint8_t>() != 0 : false;
+    for (const auto& [reach, step] : savedClosedAt)
+        if (!savedSealed.contains(reach) && !savedReopenedAt.contains(reach))
+            throw SerializationError("Orphaned spring closure time");
+
+    const bool savedPartialCells = in.read<uint8_t>() != 0;
     int64_t savedRemainder = 0;
     WaterVolume savedRemovedIce = 0;
     std::map<PhaseKey, PhaseState> savedPhases;
     std::map<InputKey, int64_t> savedCursors;
     std::map<SurfaceKey, SurfaceIceState> savedSurface;
-    if (section->version >= 11) {
-        savedRemainder = in.read<int64_t>();
-        savedRemovedIce = in.read<WaterVolume>();
-        if (savedRemainder < 0 || savedRemainder >= InputRemainderDenominator ||
-            savedRemovedIce < 0)
-            throw SerializationError("Invalid water input remainder");
-        const auto phaseCount = in.read<uint32_t>();
-        if (phaseCount > (1u << 20))
-            throw SerializationError("Invalid water phase count");
-        for (uint32_t i = 0; i < phaseCount; ++i) {
-            PhaseKey key;
-            key.body = in.read<uint32_t>();
-            key.x = in.read<int32_t>();
-            key.y = in.read<int16_t>();
-            key.z = in.read<int32_t>();
-            PhaseState state;
-            state.frozen = in.read<WaterVolume>();
-            state.progress = in.read<int64_t>();
-            state.appliedDay = in.read<double>();
-            if (state.frozen < 0 || !std::isfinite(state.appliedDay) ||
-                state.appliedDay < 0 ||
-                (key.body ? !savedCurve(key.body)
-                          : (key.x < 0 || key.z < 0 || key.y < 0 ||
-                             key.y >= WORLD_HEIGHT_Y)) ||
-                !savedPhases.emplace(key, state).second)
-                throw SerializationError("Invalid water phase");
-        }
-        const auto cursorCount = in.read<uint32_t>();
-        if (cursorCount > (1u << 21))
-            throw SerializationError("Invalid water input cursor count");
-        for (uint32_t i = 0; i < cursorCount; ++i) {
-            InputKey key;
-            key.x = in.read<int32_t>();
-            key.z = in.read<int32_t>();
-            key.body = in.read<uint32_t>();
-            key.reach = in.read<uint32_t>();
-            key.kind = in.read<uint8_t>();
-            const auto interval = in.read<int64_t>();
-            if (key.x < 0 || key.z < 0 || key.kind > 2 || interval < 0 ||
-                (key.body && key.reach) ||
-                !savedCursors.emplace(key, interval).second)
-                throw SerializationError("Invalid water input cursor");
-        }
-        if (section->version >= 12) {
-            const auto surfaceCount = in.read<uint32_t>();
-            if (surfaceCount > (1u << 21))
-                throw SerializationError("Invalid surface ice count");
-            for (uint32_t i = 0; i < surfaceCount; ++i) {
-                SurfaceKey key;
-                key.x = in.read<int32_t>();
-                key.z = in.read<int32_t>();
-                SurfaceIceState state;
-                state.body = in.read<uint32_t>();
-                state.reach = in.read<uint32_t>();
-                state.cellY = in.read<int16_t>();
-                state.frozen = in.read<WaterVolume>();
-                state.progress = in.read<int64_t>();
-                state.appliedDay = in.read<double>();
-                state.waterline = in.read<float>();
-                state.thickness = in.read<float>();
-                state.stage = in.read<uint8_t>();
-                state.through = in.read<uint8_t>() != 0;
-                state.stranded = in.read<uint8_t>() != 0;
-                const auto fractured =
-                    section->version >= 13 ? in.read<uint8_t>() : uint8_t(0);
-                state.fractured = fractured != 0;
-                if (key.x < 0 || key.z < 0 || (state.body && state.reach) ||
-                    state.cellY < 0 || state.cellY >= WORLD_HEIGHT_Y ||
-                    state.frozen < 0 || !std::isfinite(state.appliedDay) ||
-                    state.appliedDay < 0 || !std::isfinite(state.waterline) ||
-                    !std::isfinite(state.thickness) || state.thickness < 0 ||
-                    state.stage > 8 || fractured > 1 ||
-                    (state.body && !savedCurve(state.body)) ||
-                    !savedSurface.emplace(key, state).second)
-                    throw SerializationError("Invalid surface ice");
-            }
-        }
+    savedRemainder = in.read<int64_t>();
+    savedRemovedIce = in.read<WaterVolume>();
+    if (savedRemainder < 0 || savedRemainder >= InputRemainderDenominator ||
+        savedRemovedIce < 0)
+        throw SerializationError("Invalid water input remainder");
+    const auto phaseCount = in.read<uint32_t>();
+    if (phaseCount > (1u << 20))
+        throw SerializationError("Invalid water phase count");
+    for (uint32_t i = 0; i < phaseCount; ++i) {
+        PhaseKey key;
+        key.body = in.read<uint32_t>();
+        key.x = in.read<int32_t>();
+        key.y = in.read<int16_t>();
+        key.z = in.read<int32_t>();
+        PhaseState state;
+        state.frozen = in.read<WaterVolume>();
+        state.progress = in.read<int64_t>();
+        state.appliedDay = in.read<double>();
+        if (state.frozen < 0 || !std::isfinite(state.appliedDay) ||
+            state.appliedDay < 0 ||
+            (key.body ? !savedCurve(key.body)
+                      : (key.x < 0 || key.z < 0 || key.y < 0 ||
+                         key.y >= WORLD_HEIGHT_Y)) ||
+            !savedPhases.emplace(key, state).second)
+            throw SerializationError("Invalid water phase");
     }
+    const auto cursorCount = in.read<uint32_t>();
+    if (cursorCount > (1u << 21))
+        throw SerializationError("Invalid water input cursor count");
+    for (uint32_t i = 0; i < cursorCount; ++i) {
+        InputKey key;
+        key.x = in.read<int32_t>();
+        key.z = in.read<int32_t>();
+        key.body = in.read<uint32_t>();
+        key.reach = in.read<uint32_t>();
+        key.kind = in.read<uint8_t>();
+        const auto interval = in.read<int64_t>();
+        if (key.x < 0 || key.z < 0 || key.kind > 2 || interval < 0 ||
+            (key.body && key.reach) ||
+            !savedCursors.emplace(key, interval).second)
+            throw SerializationError("Invalid water input cursor");
+    }
+    const auto surfaceCount = in.read<uint32_t>();
+    if (surfaceCount > (1u << 21))
+        throw SerializationError("Invalid surface ice count");
+    for (uint32_t i = 0; i < surfaceCount; ++i) {
+        SurfaceKey key;
+        key.x = in.read<int32_t>();
+        key.z = in.read<int32_t>();
+        SurfaceIceState state;
+        state.body = in.read<uint32_t>();
+        state.reach = in.read<uint32_t>();
+        state.cellY = in.read<int16_t>();
+        state.frozen = in.read<WaterVolume>();
+        state.progress = in.read<int64_t>();
+        state.appliedDay = in.read<double>();
+        state.waterline = in.read<float>();
+        state.thickness = in.read<float>();
+        state.stage = in.read<uint8_t>();
+        state.through = in.read<uint8_t>() != 0;
+        state.stranded = in.read<uint8_t>() != 0;
+        const auto fractured = in.read<uint8_t>();
+        state.fractured = fractured != 0;
+        if (key.x < 0 || key.z < 0 || (state.body && state.reach) ||
+            state.cellY < 0 || state.cellY >= WORLD_HEIGHT_Y ||
+            state.frozen < 0 || !std::isfinite(state.appliedDay) ||
+            state.appliedDay < 0 || !std::isfinite(state.waterline) ||
+            !std::isfinite(state.thickness) || state.thickness < 0 ||
+            state.stage > 8 || fractured > 1 ||
+            (state.body && !savedCurve(state.body)) ||
+            !savedSurface.emplace(key, state).second)
+            throw SerializationError("Invalid surface ice");
+    }
+
     std::map<uint32_t, RiverTransit> savedTransit;
-    if (section->version >= 15) {
+    const auto transitCount = in.read<uint32_t>();
+    if (transitCount > reachIndices.size())
+        throw SerializationError("Invalid river transit count");
+    for (uint32_t i = 0; i < transitCount; ++i) {
+        const auto reach = in.read<uint32_t>();
+        const auto delay = in.read<uint32_t>();
         const auto count = in.read<uint32_t>();
-        if (count > reachIndices.size())
-            throw SerializationError("Invalid river transit count");
-        for (uint32_t i = 0; i < count; ++i) {
-            const auto reach = in.read<uint32_t>();
-            const auto delay = in.read<uint32_t>();
-            const auto count = in.read<uint32_t>();
-            if (!reachIndices.contains(reach) || !delay ||
-                delay > MaxRiverDelay || !count || count > delay ||
-                savedTransit.contains(reach))
-                throw SerializationError("Invalid river transit");
-            auto& transit = savedTransit.emplace(reach, RiverTransit{delay, {}})
-                                .first->second;
-            auto remaining = delay;
-            for (uint32_t b = 0; b < count; ++b) {
-                const auto seconds = in.read<uint32_t>();
-                const auto rate = in.read<WaterVolume>();
-                if (!seconds || seconds > remaining || rate < 0)
-                    throw SerializationError("Invalid river transit band");
-                remaining -= seconds;
-                transit.bands.push_back({seconds, rate});
-            }
-            if (remaining) throw SerializationError("Incomplete river transit");
+        if (!reachIndices.contains(reach) || !delay || delay > MaxRiverDelay ||
+            !count || count > delay || savedTransit.contains(reach))
+            throw SerializationError("Invalid river transit");
+        auto& transit =
+            savedTransit.emplace(reach, RiverTransit{delay, {}}).first->second;
+        auto remaining = delay;
+        for (uint32_t b = 0; b < count; ++b) {
+            const auto seconds = in.read<uint32_t>();
+            const auto rate = in.read<WaterVolume>();
+            if (!seconds || seconds > remaining || rate < 0)
+                throw SerializationError("Invalid river transit band");
+            remaining -= seconds;
+            transit.bands.push_back({seconds, rate});
         }
+        if (remaining) throw SerializationError("Incomplete river transit");
     }
+
     if (!in.atEnd()) throw SerializationError("Trailing reservoir data");
     uint64_t savedFlowStep = savedStep;
     decltype(processedFlowCells) savedProcessed, savedDeferred;
@@ -4953,9 +4919,6 @@ void Reservoirs::restore(ByteView bytes) {
     evaporationDeadlines.clear();
     next->portals = std::move(savedPortals);
     outlets = std::move(savedOutlets);
-    if (section->version == 2)
-        for (auto& [id, outlet] : outlets)
-            if (springRates.contains(outlet.reach)) outlet.open = false;
     nextOutletId = savedNextOutlet;
     spills = std::move(savedSpills);
     for (const auto& [p, breach] : breaches) {

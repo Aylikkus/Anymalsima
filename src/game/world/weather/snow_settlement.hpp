@@ -191,15 +191,6 @@ class SnowSettlement {
     ChunkColumns takePackChanges();
     Footprints takeFootprintChanges();
     bool initialPacksEnabled() const { return initialPacksEnabled_; }
-    // A v5 ledger can contain old automatic ground deposits. They predate the
-    // dated seasonal model and are rebased once on load; roofs, tunnels and
-    // cuts keep their records.
-    bool needsGroundRebase() const {
-        return loadedVersion_ == 5 && localWeather_.empty() &&
-               initialPacksEnabled_;
-    }
-    size_t dropGroundLoose(
-        const std::function<bool(int x, int z, int baseY)>& ground);
     // Drops matching loose columns of one chunk column (resident rebase).
     size_t dropLoose(ChunkColumn column,
                      const std::function<bool(int x, int z, int baseY)>& match);
@@ -214,7 +205,6 @@ class SnowSettlement {
     // Weather cursors and deposits commit in the same snow.dat snapshot.
     // Missing cursors use the world's weather epoch, including first visits.
     void beginWeather(double day);
-    void migrateUnvisitedWeather(double savedDay);
     void resetWeather(double day);
     double weatherDay(int x, int z) const;
     double weatherHorizon() const { return weatherHorizon_; }
@@ -283,7 +273,6 @@ class SnowSettlement {
     std::optional<double> unvisitedWeatherDay_;
     int64_t firstCurrentWeatherInterval_ = 0;
     std::map<Footprint, double> weatherApplied_;
-    int loadedVersion_ = 0;
     Footprints localWeather_;
     std::map<double, uint8_t> weatherForces_;
 };

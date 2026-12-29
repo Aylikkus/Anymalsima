@@ -488,14 +488,10 @@ site teleports. `ANYM_WEATHER_DEPOSITION_FIXTURE=1` lets the force drive the
 physical sample as well. The force resets on reload and its deposits persist.
 `polar_snow.hpp` samples the generator 28 starting packs. The snow owner
 reproduces untouched vertical intervals, saves changed runs and completely
-removed footprints in `snow.dat` v5 (v6 adds the footprints with local,
-explicitly tracked weather), and publishes only resident exact
-geometry. `WorldEditor::removePiece` checks the projected cell revision and
-routes pack excavation back to the snow owner. Older worlds start unseen
-footprints at the saved date without generated packs. On load, all loose
-snow columns in chunk columns without a player edit are rebased onto the
-seasonal pack; edited columns keep every deposit, so tunnels, roofs, floors
-and cuts survive. Terrain LOD reads
+removed footprints in `snow.dat` v6 together with local, explicitly tracked weather footprints, and
+publishes only resident exact geometry. `WorldEditor::removePiece` checks the
+projected cell revision and routes pack excavation back to the snow owner.
+Terrain LOD reads
 immutable pack cap summaries. Loose snow on the ground and roofs uses
 structure proxies with clipped horizontal intervals. Exact geometry stays
 with SnowCover and the ledger stays with SnowSettlement. SkyHeightMap keeps
@@ -623,14 +619,15 @@ Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/sa
 - `actions.dat`: `actions_codec` section `ACTN` v1, the shared action service's next ID/revision and persistent action records (actor, stable action/tool/target/station/recipe keys, total and completed work, work rate, next deadline, tool tier, skill, resolved input claims and outputs). Missing files are empty; malformed data throws. Item reservations referenced by these records remain in `items.dat`; a restored active action with missing reservations becomes interrupted. No ECS/Jolt/bgfx/Luau handles.
 - `regions/r.<x>.<z>.dat`: `region_file` sections `CHNK` (one `chunk_codec` blob per chunk, local index `slabY*64 + cz*8 + cx`; v7 stores sparse pieces and generated-piece removals, while v6 omits that table when empty; both store palette water eligibility, sparse tile shapes, root substrate and edit metadata), `TOPS` (column ceilings) and `FLOR` (one v3 `flora_codec` blob of plants and the chunk's `TreeStamp` per saved chunk, same index; missing plant lists or stamps regenerate once).
 - `terrain_edits.dat`: `terrain_edits_codec` section `EDIT` v4, the world-wide index of edited chunk columns that distant terrain shows (`world/editing/terrain_edits.hpp`). It includes ground and above-ground structure shapes, generated structure suppression masks and caps for edited reservoir columns. Region files hold the authoritative tiles.
-- `water.dat`: authoritative `RSVR` v15 section with standing volume, local cell credits (absolute volume units, 255 per cubic metre), river holds, downstream transit, the budget clock, certified surface breaches and dams (including their upstream masks, closure times and submerged openings), spring closure and reopening times, detached lake compartments, dug channel paths, their measured mouth openings and residual delivery, and arrivals, the partial-cell water flag, freeze/thaw phase state, removed ice, the exact cm³ conversion remainder, dated input cursors and per-column surface-ice records (owner, waterline, thickness, stage, progress and flags). v9 and older restore with partial-cell water off, keeping established whole-cell barriers; v10 and older restore with no ice; v11 and older restore with no surface ice. v12 restores surface ice without fractured columns; v13 adds fractured columns. Load it before requesting chunks. The chunk codec omits projected water and projected ice. See [water](../../docs/handoff/water.md#5-add-local-finite-volume-flow-and-edited-connections) and step 18 of the [weather handoff](../../docs/handoff/weather.md).
-- The `LAVA` v1 section of `water.dat` stores volcanic crater volume and
+- `water.dat`: authoritative `RSVR` v15 section with standing volume, local cell credits (absolute volume units, 255 per cubic metre), river holds, downstream transit, the budget clock, certified surface breaches and dams (including their upstream masks, closure times and submerged openings), spring closure and reopening times, detached lake compartments, dug channel paths, their measured mouth openings and residual delivery, and arrivals, the partial-cell water flag, freeze/thaw phase state, removed ice, the exact cm³ conversion remainder, dated input cursors and per-column surface-ice records (owner, waterline, thickness, stage, progress and flags). Load it before requesting chunks. The chunk codec omits projected water and projected ice. See [water](../../docs/handoff/water.md#5-add-local-finite-volume-flow-and-edited-connections) and step 18 of the [weather handoff](../../docs/handoff/weather.md).
+- The `LAVA` v2 section of `water.dat` stores volcanic crater volume and
   storage bands, recorded mouths, local deposits, cooling deadlines and
   cumulative converted or buried volume. Chunk tiles project molten fill
   after load. Cooled basalt is ordinary piece geometry. See
-  [liquid revision, step 6](../../docs/handoff/liquid-revision.md#6-add-a-finite-volcanic-release).
+  [liquid revision, step 6](../../docs/handoff/liquid-revision.md#6-add-a-finite-volcanic-release). `RSVR` and `LAVA` reject other section versions.
 - `light_sources.dat`: `light_sources_codec` section `LITE` (v2: position, block id, open faces), the world-wide index of emissive tiles (see Lighting). Also derived.
 - `thermal_sources.dat`: `thermal_sources_codec` sections `HEAT` v1 (movable item heat/cold sources: position, item definition name, handover key, carried flag) and `ROOM` v1 (significant connected-room air and wall heat stores: representative cell, °C, last-applied day). Block sources are derived from tiles. Emission values and thermostat mode/target come from the definitions on load; rooms that returned to the ground baseline are omitted.
+- `snow.dat`: `snow::SnowSettlement` `SNOW` v6 stores bulk volume, unrouted meltwater, weather cursors and local weather footprints. Reject other versions.
 - `sky.dat`: `sky_codec` section `SKYO` v3, sky heightmap overrides (`SkyHeightMap`, `docs/handoff/sky-light.md`): tile columns whose loaded tiles differ from terrain, trees and `terrain_edits.dat` (holes dug into tree wood). The rest of the heightmap is rebuilt on load. `GameplayState` writes it with `terrain_edits.dat`.
 - `structures.dat`: authoritative `TREE` v4 and `VOXL` v3 sections (tree overrides and per-kind voxel and piece overrides). Region `STRB` records the structure baseline for each saved slab so chunk loading can reconcile a new revision with the saved tiles.
 

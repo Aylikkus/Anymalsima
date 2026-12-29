@@ -263,11 +263,10 @@ set(world_cases
     polar_pack_exposure_saturation_and_thaw
     polar_pack_refill_stops_at_the_local_seasonal_surface
     polar_snow_flat_excavation_uses_direct_capped_refill
-    polar_pack_starting_climate_and_legacy_world
+    polar_pack_starting_climate
     polar_pack_direct_baseline_work
     polar_pack_shelf_near_a_steep_slope
     snow_weather_starts_a_pack_above_the_floor
-    v5_ground_snow_rebases_on_load
     snow_save_normalizes_ramp_support_roundoff
     seasonal_snow_blends_at_old_latitude_cutoff
     seasonal_snow_has_no_region_step
@@ -331,10 +330,9 @@ set(world_cases
     weather_history_shelter_travel_and_reload
     weather_history_dated_exposure_change
     weather_history_full_year_skip_visit_order
-    weather_history_snow_legacy_and_bad_versions
+    weather_history_saves_require_current_format
     weather_history_dated_cells_wrap_and_clamp
     weather_history_pending_transfer_survives_checkpoint
-    weather_history_keeps_legacy_model_before_upgrade
     weather_presentation_fixture_wrap_and_handoff
     weather_presentation_dated_reload_and_lod_cache
     thermal_registry_lifecycle
@@ -1362,6 +1360,7 @@ foreach(case fluid_profile_bottom_slab_capacity_and_openings
              hydrology_split_lake_drains_channel_at_7200
              hydrology_reopens_detached_lake_on_reload
              hydrology_channel_fast_forward_and_plug
+             hydrology_ledgers_require_current_versions
              hydrology_sea_boundary_feeds_pond_and_stays_level
              hydrology_opening_and_head_limit_channel_delivery
              hydrology_competing_outlets_share_one_supply

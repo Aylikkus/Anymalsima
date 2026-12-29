@@ -250,6 +250,33 @@ TEST(hydrology_desert_basins_are_sparse) {
     CHECK(desert * 3 < previous);
 }
 
+TEST(hydrology_ledgers_require_current_versions) {
+    auto world = basinWorld();
+    auto hydro = GeneratedHydrology::build(world, {}, false);
+    Reservoirs water(hydro);
+    water.advanceTo(1);
+    const auto encoded = water.encode();
+    const auto container = SectionContainer::decode(encoded);
+    const auto rejected = [&](SectionContainer bad, std::string_view tag,
+                              uint16_t version) {
+        for (auto& section : bad.sections)
+            if (section.tag == tag) section.version = version;
+        try {
+            Reservoirs restored(hydro);
+            restored.restore(bad.encode());
+        } catch (const SerializationError&) {
+            return true;
+        }
+        return false;
+    };
+    for (const uint16_t version : {1, 2, 5, 10, 14})
+        CHECK(rejected(container, "RSVR", version));
+    auto lava = container;
+    lava.put("LAVA", 1, Bytes{});
+    CHECK(rejected(lava, "LAVA", 1));
+    CHECK(rejected(lava, "LAVA", 3));
+}
+
 TEST(hydrology_channel_fast_forward_and_plug) {
     Reservoirs water(nullptr), restored(nullptr);
     constexpr uint32_t lake = 42, receiver = 43;

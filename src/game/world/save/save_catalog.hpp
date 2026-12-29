@@ -37,7 +37,8 @@ inline constexpr double NewWorldStartDay = 8.0 / 24.0;
 
 inline const std::filesystem::path DefaultRoot = "saves";
 
-// Discoverable slots, most recently played first, including old formats.
+// Discoverable slots, most recently played first. Unsupported versions
+// remain listed so the load screen can report them.
 std::vector<SaveSlot> list(const std::filesystem::path& root = DefaultRoot);
 // Reject unsupported metadata before opening any gameplay payload.
 void requireSupported(const SaveSlot& slot);

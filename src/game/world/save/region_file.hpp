@@ -27,7 +27,7 @@ using ChunkBlob = std::shared_ptr<const Bytes>;
 //              solid world Y seen in saved chunks, INT_MIN when unknown.
 //   "FLOR" v1: u32 count, then {u16 localIndex, u32 size, blob} per chunk:
 //              its plants (flora_codec.hpp). A saved chunk without an entry
-//              (older saves) regrows its generated plants.
+//              regrows its generated plants.
 // Unknown sections are kept in `extra` and written back unchanged.
 struct RegionData {
     static constexpr int Columns = CHUNKS_PER_REGION * CHUNKS_PER_REGION;
