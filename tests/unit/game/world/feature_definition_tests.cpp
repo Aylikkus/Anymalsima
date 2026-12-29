@@ -9,7 +9,9 @@
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/definition.hpp"
 #include "world/generation/features/load.hpp"
+#include "world/generation/features/soil_effects.hpp"
 #include "world/generation/region.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
@@ -292,6 +294,13 @@ TEST(feature_soil_binding) {
     CHECK(frozen.front().operation ==
           features::SoilOperation::ReplaceSubstrate);
     CHECK(frozen.front().weightAbove == .35);
+    CHECK(frozen.front().topology == WorldShape::Torus);
+    SoilColumn soil;
+    soil.count = 1;
+    soil.layers[0].thickness_m = 4;
+    features::applySoilEffects(frozen, WorldShape::SphereOctahedral, 1, false,
+                               soil);
+    EQUAL(soil.count, 1, "sphere skips even a positive weight");
     EQUAL(frozen.front().blockId, blocks.get("blocks.permafrost").id,
           "frozen substrate");
 }
@@ -300,6 +309,12 @@ TEST(feature_soil_errors) {
     rejects(withEffects(substrate + "," + substrate), "duplicate soil write");
     rejects(withEffects(""), "$.soil_effects");
     auto invalid = Json::parse(substrate);
+    invalid["topology"] = "sphere";
+    rejects(withEffects(invalid.dump()), "no placement");
+    invalid["topology"] = "torus";
+    rejects(withEffects(invalid.dump() + "," + substrate),
+            "duplicate soil write");
+    invalid.erase("topology");
     for (auto value : {Json(-0.01), Json(1), Json("0.5"), Json(false)}) {
         invalid["weight_gt"] = value;
         rejects(withEffects(invalid.dump()), ".weight_gt");
@@ -349,4 +364,48 @@ TEST(feature_soil_errors) {
     incompatible([](Block& b) { b.iceStrength.emplace(); });
     incompatible([](Block& b) { b.light.emplace(); });
     incompatible([](Block& b) { b.target_tags.clear(); });
+}
+
+TEST(feature_soil_operations) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto compile = [&](std::string ops) {
+        return features::compile(
+            {features::parse("mod.json", withEffects(ops))}, &assets);
+    };
+    auto catalog = compile(substrate + "," + crust);
+    const auto& effects = catalog->soilEffects.front();
+    SoilColumn column;
+    features::applySoilEffects(effects, WorldShape::Torus, 1, false, column);
+    EQUAL(column.count, 0, "bare ground");
+    column.layers[0] = {RegionLayerType::Soil, 1, 1, 0, .75f, 2, true};
+    column.depth_m = column.count = 1;
+    features::applySoilEffects(effects, WorldShape::Torus, .5, false, column);
+    EQUAL(column.count, 1, "shallow ground");
+    CHECK(column.layers[0].topsoil);
+    column.depth_m = column.layers[0].thickness_m = 4;
+    features::applySoilEffects(effects, WorldShape::Torus, .35, false, column);
+    EQUAL(column.count, 1, "strict lower threshold");
+    auto reversed = column;
+    features::applySoilEffects(effects, WorldShape::Torus,
+                               std::nextafter(.35, 1.), false, column);
+    EQUAL(column.count, 2, "first representable weight above threshold");
+    CHECK(column.layers[0].topsoil);
+    EQUAL(column.layers[0].thickness_m, 1, "active layer");
+    EQUAL(column.layers[1].depth_from_surface_m, 1, "depth");
+    EQUAL(column.layers[1].thickness_m, 3, "remaining horizon");
+    EQUAL(column.layers[1].block_id, effects[0].blockId, "substrate");
+    CHECK(column.layers[1].aquifer_saturation == .75f);
+    features::applySoilEffects(effects, WorldShape::Torus, 1, true, column);
+    EQUAL(column.layers[0].block_id, 1, "submerged surface");
+    features::applySoilEffects(effects, WorldShape::Torus, 1, false, column);
+    EQUAL(column.layers[0].block_id, effects[1].blockId, "dry crust");
+    CHECK(!column.layers[0].topsoil);
+    CHECK(column.layers[1].topsoil);
+    EQUAL(column.depth_m, 4, "unchanged total depth");
+    auto other = compile(crust + "," + substrate);
+    features::applySoilEffects(other->soilEffects.front(), WorldShape::Torus, 1,
+                               false, reversed);
+    CHECK(!reversed.layers[1].topsoil);
+    EQUAL(reversed.layers[1].block_id, effects[0].blockId, "ordered split");
 }

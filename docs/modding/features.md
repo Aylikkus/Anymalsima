@@ -66,9 +66,13 @@ example, the following combination uses two existing blocks.
 ]
 ```
 
-Each operation may appear once. The array runs in the order written.
+Each operation may appear once per topology. The array runs in the order
+written. By default an effect applies wherever the feature is placed.
+An optional `topology` field limits it to `torus` or `sphere`, which must
+also have a placement rule. For example, permafrost has a regional label
+on both maps but replaces the substrate only on Torus.
 The landmark weight must strictly exceed `weight_gt`, a double-precision
-fraction from 0 inclusive to 1 exclusive. All three fields are required.
+fraction from 0 inclusive to 1 exclusive. The fields `op`, `block` and `weight_gt` are required.
 
 - `replace_substrate` preserves the surface layer and replaces the layers
   below it. A single layer thicker than one metre splits after one metre.

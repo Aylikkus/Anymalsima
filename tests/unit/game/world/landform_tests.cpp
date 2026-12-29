@@ -4,11 +4,14 @@
 #include <vector>
 
 #include "flora_assets.hpp"
+#include "serialization/file_io.hpp"
 #include "world/climate/local_temperature.hpp"
 #include "world/climate/thermal_source_tracker.hpp"
 #include "world/climate/thermal_sources.hpp"
 #include "world/climate/world_clock.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/generation/features/load.hpp"
+#include "world/generation/features/soil_effects.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
@@ -3088,4 +3091,64 @@ TEST(volcano_lava_catches_up_after_clock_jumps) {
           "one frame at x7200 settles and cools the same verified basin");
     EQUAL(run(3 * 86400, false), settled,
           "a day jump catches up without replaying one event per second");
+}
+
+TEST(feature_permafrost_columns) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    const auto catalog = assets.getCatalog<features::Catalog>();
+    const auto key = std::ranges::find(catalog->keys, "base:permafrost");
+    CHECK(key != catalog->keys.end());
+    const auto& effects = catalog->soilEffects.at(key - catalog->keys.begin());
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto world = landmarkWorld(FeatureMask::PERMAFROST, SEA_LEVEL_Y + 45);
+        world.setShape(shape);
+        world.genSettings.setShape(shape);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        auto unbound = halo;
+        for (auto& region : unbound.regions) region.permafrost_block_id = 0;
+        TerrainSampler original(halo), before(unbound);
+        int replaced = 0, unchanged = 0;
+        constexpr int side = TerrainTuning::RegionX;
+        for (int z = 2 * side; z < 3 * side; z += side / 16)
+            for (int x = 2 * side; x < 3 * side; x += side / 16) {
+                const auto terrain = original.sample(x, z);
+                const auto expected = original.soil(x, z, terrain);
+                auto actual = before.soil(x, z, terrain);
+                const auto landmark = original.landmarkAt(x, z);
+                features::applySoilEffects(effects, shape, landmark.weight,
+                                           false, actual);
+                EQUAL(actual.count, expected.count, "horizon count");
+                EQUAL(actual.depth_m, expected.depth_m, "soil depth");
+                EQUAL(actual.cover, expected.cover, "cover");
+                EQUAL(actual.coverDensity, expected.coverDensity, "density");
+                for (int i = 0; i < actual.count; ++i) {
+                    const auto& a = actual.layers[i];
+                    const auto& b = expected.layers[i];
+                    CHECK(a.type == b.type);
+                    EQUAL(a.block_id, b.block_id, "material");
+                    EQUAL(a.data_id, b.data_id, "soil id");
+                    EQUAL(a.thickness_m, b.thickness_m, "thickness");
+                    EQUAL(a.depth_from_surface_m, b.depth_from_surface_m,
+                          "depth");
+                    EQUAL(a.aquifer_saturation, b.aquifer_saturation,
+                          "aquifer");
+                    EQUAL(a.topsoil, b.topsoil, "topsoil");
+                }
+                if (expected.count == 2 &&
+                    expected.layers[1].block_id == effects.at(0).blockId)
+                    ++replaced;
+                else
+                    ++unchanged;
+            }
+        // Generator 92 retains membership on sphere but excludes this
+        // landmark family in sphereLandmarkFamilyEnabled.
+        if (shape == WorldShape::Torus)
+            CHECK(replaced > 0);
+        else
+            EQUAL(unchanged, 256, "no sphere substrate");
+        CHECK(unchanged > 0);
+    }
 }

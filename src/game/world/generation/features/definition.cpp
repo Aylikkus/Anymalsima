@@ -146,17 +146,17 @@ Predicate predicate(Field when, WorldShape shape) {
     return result;
 }
 
+WorldShape topology(Field shape) {
+    if (shape.value == "torus") return WorldShape::Torus;
+    if (shape.value == "sphere") return WorldShape::SphereOctahedral;
+    fail(shape.path, "unsupported topology");
+}
+
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "when",
                  "requires_feature"});
     Placement p{};
-    auto shape = rule.get("topology");
-    if (shape.value == "torus")
-        p.topology = WorldShape::Torus;
-    else if (shape.value == "sphere")
-        p.topology = WorldShape::SphereOctahedral;
-    else
-        fail(shape.path, "unsupported topology");
+    p.topology = topology(rule.get("topology"));
     if (rule.get("stage").value != "regional")
         fail(rule.path + ".stage", "expected regional");
     if (rule.get("strategy").value != "per_region")
@@ -169,12 +169,22 @@ Placement placement(Field rule) {
     p.when = predicate(rule.get("when"), p.topology);
     return p;
 }
-std::vector<SoilEffectDefinition> soilEffects(Field list) {
+
+std::vector<SoilEffectDefinition> soilEffects(
+    Field list, const std::vector<Placement>& placement) {
     std::vector<SoilEffectDefinition> effects;
-    const auto count = list.count(2);
+    const auto count = list.count(4);
     for (size_t i = 0; i < count; ++i) {
         auto effect = list.at(i);
-        effect.object({"op", "block", "weight_gt"});
+        effect.object({"op", "block", "weight_gt", "topology"});
+        std::optional<WorldShape> shape;
+        if (effect.value.contains("topology")) {
+            shape = topology(effect.get("topology"));
+            if (std::ranges::find(placement, *shape, &Placement::topology) ==
+                placement.end())
+                fail(effect.path + ".topology",
+                     "no placement on this topology");
+        }
         auto op = effect.get("op");
         SoilOperation operation;
         if (op.value == "replace_dry_surface")
@@ -183,8 +193,10 @@ std::vector<SoilEffectDefinition> soilEffects(Field list) {
             operation = SoilOperation::ReplaceSubstrate;
         else
             fail(op.path, "unsupported soil operation");
-        if (i && effects.front().operation == operation)
-            fail(op.path, "duplicate soil write");
+        for (const auto& previous : effects)
+            if (previous.operation == operation &&
+                (!shape || !previous.topology || previous.topology == shape))
+                fail(op.path, "duplicate soil write");
         auto block = effect.get("block");
         auto key = block.text();
         if (key.empty()) fail(block.path, "empty block key");
@@ -194,7 +206,7 @@ std::vector<SoilEffectDefinition> soilEffects(Field list) {
         double threshold = weight.value.get<double>();
         if (!std::isfinite(threshold) || threshold < 0 || threshold >= 1)
             fail(weight.path, "weight must be in [0, 1)");
-        effects.push_back({operation, std::move(key), threshold});
+        effects.push_back({operation, std::move(key), threshold, shape});
     }
     return effects;
 }
@@ -255,7 +267,7 @@ Definition parse(std::string file, std::string_view source) {
             d.placement.push_back(std::move(rule));
         }
         if (root.contains("soil_effects"))
-            d.soilEffects = soilEffects(doc.get("soil_effects"));
+            d.soilEffects = soilEffects(doc.get("soil_effects"), d.placement);
         return d;
     } catch (const std::exception& e) {
         throw std::runtime_error(file + " [" + d.key + "] " + e.what());

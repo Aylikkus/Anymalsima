@@ -24,6 +24,7 @@ struct SoilEffect {
     SoilOperation operation;
     uint8_t blockId;
     double weightAbove;
+    std::optional<WorldShape> topology;
 };
 
 struct Catalog {

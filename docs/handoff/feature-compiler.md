@@ -47,15 +47,6 @@ streams. No fingerprint changes. Also ran T8 and S8 worker variations and
 T8 cancellation/restart. These exercise the unchanged generator. Only
 the beach comparison evaluates compiled rules against generated regions.
 
-### Remaining Gate B work
-
-Extend the [initial schema](../modding/features.md) beyond local predicates
-and a single prerequisite. Add shared samplers, distributions, tags, bounded
-footprints, effects, block capability resolution and stage-specific conflict
-checks. The asset snapshot is not yet a per-world generation context.
-World, preview and neighborhood ownership, job retirement and replacement
-tests remain open. Keep generation on the existing path during Gate B.
-
 ## Step 4. Compare climate rules before hydrology
 
 Resumed clean at c7cd0f1 (step 3), assets tree
@@ -100,3 +91,41 @@ Release app, world_logic_tests and feature_climate built. All twelve
 focused cases passed in 7.37 s, including the two new binding cases.
 The copied permafrost definition matched the source. The next step
 exercises the compiled operations independently of gameplay.
+
+## Step 6. Exercise compiled soil operations
+
+Step 5 landed in 7ba6263. Apply resolved operations in array order on
+the selected owner's clipped soil, before ground cover. The evaluator
+takes a span, topology, sampled weight, submersion state and soil column.
+It performs no registry lookup or allocation. Gameplay retains the original
+sampler. The new tests check exact and adjacent double thresholds, dry and
+submerged surfaces, an empty column, a one-metre layer, splitting, and
+reversed operation order.
+
+The first comparison assumed both shapes produced frozen substrate.
+Generator 92 sets regional permafrost on both but excludes this landmark
+family in sphereLandmarkFamilyEnabled. The asset now explicitly scopes
+the substrate operation to Torus. A positive-weight sphere fixture verifies
+that the effect itself skips that topology. Do not enable new sphere terrain
+as part of this migration.
+
+The feature_permafrost_columns fixture uses a 5×5 world with feature seed
+5678 and forced membership at (2,2). It samples 256 columns per topology,
+comparing ordinary output with a copy of the halo where only the original
+permafrost material binding is disabled. The compiled effect receives the
+original landmark weight. All 512 columns matched on both layer metadata
+and cover. Landmark generation remains unchanged.
+
+Release app, feature_export, feature_climate and world_logic_tests built.
+All 58 cases matching `^game.world.(feature_|landform_)` passed in 35.02 s
+with three CTest workers, including all twelve Gate A checks. Verified the
+copied definitions and unchanged block file order.
+
+### Remaining Gate B work
+
+Extend the [schema](../modding/features.md) beyond local predicates, one
+prerequisite and two mineral operations. Shared samplers, distributions,
+feature tags, footprint and halo limits, additional effects, material roles
+and stage conflict checks remain. The asset snapshot still needs a per-world
+generation context, preview and neighborhood ownership, job retirement
+and replacement tests. Keep generation on the existing path during Gate B.

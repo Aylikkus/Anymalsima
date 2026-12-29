@@ -38,7 +38,7 @@ The two terrain paths to check are TerrainSampler and SurfaceSampler.
 | SEA_ICE | Water below -5°C. Cold surface ice and dry landmark exclusions. |
 | ICE_SHEET | Water below -15°C, stacks with SEA_ICE. Ice depth and cliff exclusion. |
 | CORAL_REEF | Water above 20°C. Flora still needs suitable ocean columns. Dry depression conversion clears all three water flags above including reef. |
-| PERMAFROST | Nonwater below -5°C and humidity < .6f. PERM landmark substrate. |
+| PERMAFROST | Nonwater below -5°C and humidity < .6f. PERM landmark substrate on Torus only. Sphere retains membership but excludes the owner in sphereLandmarkFamilyEnabled. |
 | BEACH | Plains at water distance 1 above -5°C. Inspect soil and rock feature filters. |
 | DESERT_DUNES | Plains/hills ≥18°C, humidity < .3f. Torus tileable float noise at seed offsets 13.37f, 7.91f divided by 320 > .35f. Sphere direction field at 11.5 > .35. Sets vegetation NONE, changes soil threshold and oasis eligibility. |
 | CLEARING | Forest with field strictly between .6f and .7f. Torus tileable float noise at scale 80, sphere reuses double dune field. vegetation_flags blends across edges. |

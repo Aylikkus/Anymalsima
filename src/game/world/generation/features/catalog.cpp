@@ -55,7 +55,8 @@ std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
             !assets->getStorage<Material>().indexByName.contains(
                 block.material))
             reject("missing material " + block.material);
-        effects.push_back({effect.operation, block.id, effect.weightAbove});
+        effects.push_back(
+            {effect.operation, block.id, effect.weightAbove, effect.topology});
     }
     return effects;
 }

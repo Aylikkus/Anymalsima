@@ -32,6 +32,7 @@ struct SoilEffectDefinition {
     SoilOperation operation;
     std::string block;
     double weightAbove;
+    std::optional<WorldShape> topology;
 };
 
 struct Definition {
