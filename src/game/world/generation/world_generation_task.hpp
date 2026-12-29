@@ -16,11 +16,13 @@ class WorldGenTask {
    public:
     // Assigns a new run identity, clears earlier pending stages and starts the
     // worker. Returns the identity used to tag that run's stages. The optional
+    // catalog is captured on the owning thread before launch. The
     // cell limits bound each published stage summary to the creation map's
     // display size; zero keeps full per-region resolution for headless runs.
     uint64_t start(const WorldGenSettings& settings, IAssets* assets,
                    int stageCellsX = 0, int stageCellsY = 0,
-                   bool riverClips = false);
+                   bool riverClips = false,
+                   std::shared_ptr<const features::Catalog> catalog = {});
 
     ~WorldGenTask();
 

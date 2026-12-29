@@ -8,8 +8,10 @@
 #include <thread>
 #include <vector>
 
+#include "flora_assets.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/world_generation_task.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/preview/preview_stage.hpp"
@@ -342,4 +344,65 @@ TEST(preview_stage_task_rejects_stale_run) {
     CHECK(!stale);
     auto result = task.takeResult();
     CHECK(result != nullptr);
+}
+
+TEST(preview_stage_task_context_replacement) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    WorldGenTask task;
+    std::atomic<bool> done{false};
+    std::weak_ptr<const features::Catalog> retired;
+    std::shared_ptr<const features::Context> delivered;
+    task.onStage.connect([&](auto stage) {
+        CHECK(stage->featureContext);
+        if (delivered) CHECK(delivered == stage->featureContext);
+        delivered = stage->featureContext;
+    });
+    task.onFinished.connect([&] { done = true; });
+    task.onFailed.connect(
+        [&] { throw std::runtime_error(task.failureMessage()); });
+    assets.registerCatalog(features::compile({}));
+    retired = assets.getCatalog<features::Catalog>();
+    task.start(previewSettings(123), &assets, 0, 0, false,
+               assets.getCatalog<features::Catalog>());
+    // start joins the old worker and discards any undelivered frames.
+    assets.registerCatalog(features::compile({}));
+    auto second = assets.getCatalog<features::Catalog>();
+    auto settings = previewSettings(456);
+    settings.setShape(WorldShape::SphereOctahedral);
+    task.start(settings, &assets, 0, 0, false, second);
+    CHECK(retired.expired());
+    // Registration after launch must not affect the new worker either.
+    assets.registerCatalog(features::compile({}));
+    CHECK(waitForFinish(task, done, std::chrono::seconds(5)));
+    auto result = task.takeResult();
+    CHECK(result && delivered && delivered == result->featureContext);
+    CHECK(delivered->catalog == second);
+    CHECK(delivered->shape == settings.shape);
+    EQUAL(delivered->seed, uint32_t(settings.feature_seed), "replacement seed");
+}
+
+TEST(preview_stage_task_cancel_before_delivery) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    WorldGenTask task;
+    int cancellations = 0, stale = 0;
+    task.onStage.connect([&](auto) { ++stale; });
+    task.onFinished.connect([&] { ++stale; });
+    task.onCancelled.connect([&] { ++cancellations; });
+    auto catalog = features::compile({});
+    std::weak_ptr<const features::Catalog> retired = catalog;
+    task.start(previewSettings(789), &assets, 0, 0, false, std::move(catalog));
+    auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+    while (!task.isFinished() && std::chrono::steady_clock::now() < deadline)
+        std::this_thread::yield();
+    CHECK(task.isFinished());
+    CHECK(!retired.expired());
+    task.cancelTask();
+    task.update();
+    task.update();
+    EQUAL(cancellations, 1, "one cancellation");
+    EQUAL(stale, 0, "no retired callbacks");
+    CHECK(!task.takeResult());
+    CHECK(retired.expired());
 }

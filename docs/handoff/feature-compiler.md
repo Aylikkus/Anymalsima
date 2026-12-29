@@ -137,10 +137,24 @@ Release app and the three headless targets built. Five focused tests passed
 in 2.93 s, including both climate barriers (40,960 comparisons), stage and
 river clip delivery, and retention of an old catalog by a surviving halo.
 
+## Step 8. Capture the creation catalog and retire cancelled results
+
+Step 7 landed in 8e01e50. The creation state captures the catalog on
+the owning thread and passes it into WorldGenTask. Replacement still joins
+the old worker. Cancellation also clears completed but undelivered worlds,
+stages and clips, including cancellation between completion and update.
+The feature snapshot is independent of the ordinary block and rock assets,
+which must still outlive jobs using them.
+
+Release app and world_logic_tests built. Five preview task and cancellation
+cases each passed ten consecutive runs (0.45 s). The replacement fixture
+uses the full headless rock definitions for the sphere wetland pass.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one
 prerequisite and two mineral operations. Shared samplers, distributions,
 feature tags, footprint and halo limits, additional effects, material roles
-and stage conflict checks remain. The game still needs to supply the catalog to creation and load jobs,
-retain it for final preview builds and test retirement on replacement. Keep generation on the existing path during Gate B.
+and stage conflict checks remain. Supply the loaded catalog to save replay
+and retain it for final preview builds. Keep generation on the existing
+path during Gate B.

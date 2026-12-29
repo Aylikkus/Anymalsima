@@ -13,6 +13,7 @@
 #include "utils/enum_parser.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
+#include "world/generation/features/catalog.hpp"
 #include "world/generation/world_seed.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_stage.hpp"
@@ -235,7 +236,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
                      int(std::lround(worldPreview->getComputedRect().width))),
             std::max(1,
                      int(std::lround(worldPreview->getComputedRect().height))),
-            riverClips);
+            riverClips, context.assets->getCatalog<features::Catalog>());
         worldPreview->beginGeneration(generation);
         // The first frame is immediate: generation only publishes further
         // milestones behind this one.

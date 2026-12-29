@@ -30,8 +30,8 @@ float stageProgress(PreviewStageKind kind) {
 }  // namespace
 
 uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
-                             int stageCellsX, int stageCellsY,
-                             bool riverClips) {
+                             int stageCellsX, int stageCellsY, bool riverClips,
+                             std::shared_ptr<const features::Catalog> catalog) {
     if (worker.joinable()) {
         cancelTask();
         worker.join();
@@ -56,73 +56,74 @@ uint64_t WorldGenTask::start(const WorldGenSettings& settings, IAssets* assets,
     id.store(run);
     progress.store(stageProgress(PreviewStageKind::Water));
 
-    worker =
-        std::thread([this, settings, assets, run, stageCellsX, stageCellsY]() {
-            // Resolve shape-owned dimensions before generation so preview
-            // stages describe the atlas the generator will build.
-            WorldGenSettings resolved = settings;
-            resolved.applyShape();
-            anym::measure::ScopedPhase totalPhase(
-                "World generation/worker total",
-                size_t(resolved.width) * size_t(resolved.height));
-            ANYM_PROFILE_THREAD_NAME("World generation");
-            ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
-            bool runFailed = false;
-            std::string message;
-            try {
-                WorldGenerator gen;
-                PreviewStageSink sink;
-                sink.generationId = run;
-                sink.maxCellsX = stageCellsX;
-                sink.maxCellsY = stageCellsY;
-                sink.publish = [this](PreviewStage&& stage) {
-                    publishStage(std::move(stage));
+    worker = std::thread([this, settings, assets, run, stageCellsX, stageCellsY,
+                          catalog = std::move(catalog)]() mutable {
+        // Resolve shape-owned dimensions before generation so preview
+        // stages describe the atlas the generator will build.
+        WorldGenSettings resolved = settings;
+        resolved.applyShape();
+        anym::measure::ScopedPhase totalPhase(
+            "World generation/worker total",
+            size_t(resolved.width) * size_t(resolved.height));
+        ANYM_PROFILE_THREAD_NAME("World generation");
+        ANYM_PROFILE_ZONE_NAMED("World generation/Worker task");
+        bool runFailed = false;
+        std::string message;
+        try {
+            WorldGenerator gen;
+            PreviewStageSink sink;
+            sink.generationId = run;
+            sink.maxCellsX = stageCellsX;
+            sink.maxCellsY = stageCellsY;
+            sink.publish = [this](PreviewStage&& stage) {
+                publishStage(std::move(stage));
+            };
+            if (clipCancel) {
+                sink.riverClipCancel = clipCancel;
+                sink.publishRiverClips = [this,
+                                          run](preview_river_clip::Inputs&&
+                                                   clips) {
+                    std::lock_guard lock(mtx);
+                    if (clips.generation == run && !clips.stopped())
+                        pendingClips =
+                            std::make_shared<const preview_river_clip::Inputs>(
+                                std::move(clips));
                 };
-                if (clipCancel) {
-                    sink.riverClipCancel = clipCancel;
-                    sink.publishRiverClips =
-                        [this, run](preview_river_clip::Inputs&& clips) {
-                            std::lock_guard lock(mtx);
-                            if (clips.generation == run && !clips.stopped())
-                                pendingClips = std::make_shared<
-                                    const preview_river_clip::Inputs>(
-                                    std::move(clips));
-                        };
-                }
-                auto localResult = gen.generate(
-                    resolved, assets,
-                    [this]() { return cancel.load(std::memory_order_relaxed); },
-                    std::move(sink));
+            }
+            auto localResult = gen.generate(
+                resolved, assets,
+                [this]() { return cancel.load(std::memory_order_relaxed); },
+                std::move(sink), std::move(catalog));
 
-                if (!cancel.load(std::memory_order_relaxed)) {
-                    if (!localResult.regions.empty()) {
-                        std::lock_guard lock(mtx);
+            if (!cancel.load(std::memory_order_relaxed)) {
+                if (!localResult.regions.empty()) {
+                    std::lock_guard lock(mtx);
+                    if (!cancel.load())
                         result =
                             std::make_unique<World>(std::move(localResult));
-                    } else {
-                        runFailed = true;
-                        message = "World generation produced no regions";
-                    }
+                } else {
+                    runFailed = true;
+                    message = "World generation produced no regions";
                 }
-            } catch (const std::exception& error) {
-                runFailed = true;
-                message = error.what();
-            } catch (...) {
-                runFailed = true;
-                message = "World generation failed";
             }
+        } catch (const std::exception& error) {
+            runFailed = true;
+            message = error.what();
+        } catch (...) {
+            runFailed = true;
+            message = "World generation failed";
+        }
 
-            if (runFailed) {
-                if (clipCancel)
-                    clipCancel->store(true, std::memory_order_relaxed);
-                std::lock_guard lock(mtx);
-                if (run == id.load()) {
-                    failure = message;
-                    failed = true;
-                }
+        if (runFailed) {
+            if (clipCancel) clipCancel->store(true, std::memory_order_relaxed);
+            std::lock_guard lock(mtx);
+            if (run == id.load()) {
+                failure = message;
+                failed = true;
             }
-            finished.store(true, std::memory_order_release);
-        });
+        }
+        finished.store(true, std::memory_order_release);
+    });
     return run;
 }
 
@@ -147,7 +148,9 @@ void WorldGenTask::publishStage(PreviewStage&& stage) {
     const size_t bytes = owned->byteSize();
     anym::measure::noteScalar("stage cells", double(owned->cells.size()));
     std::lock_guard lock(mtx);
-    if (owned->generationId == 0 || owned->generationId != id.load()) return;
+    if (cancel.load() || owned->generationId == 0 ||
+        owned->generationId != id.load())
+        return;
 
     // A final stage supersedes anything still waiting; the rest of the queue
     // only keeps the newest whole stages within a bounded byte budget.
@@ -182,7 +185,8 @@ void WorldGenTask::update() {
     }
     // Completion delivery and all consumer callbacks stay on this thread.
     for (auto& stage : stages)
-        if (stage->generationId == id.load()) onStage.emit(std::move(stage));
+        if (!cancelled.load() && stage->generationId == id.load())
+            onStage.emit(std::move(stage));
 
     if (clips && clips->generation == id.load() && !clips->stopped())
         onRiverClips.emit(std::move(clips));
@@ -201,6 +205,13 @@ void WorldGenTask::cancelTask() {
     cancelled = true;
     cancel = true;
     if (clipCancel) clipCancel->store(true, std::memory_order_relaxed);
+    // Cancellation can arrive after the worker completed but before the
+    // owning thread drained the queue. Retire these snapshots as well.
+    std::lock_guard lock(mtx);
+    pendingStages.clear();
+    pendingStageBytes = 0;
+    pendingClips.reset();
+    result.reset();
 }
 
 std::unique_ptr<World> WorldGenTask::takeResult() {
