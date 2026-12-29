@@ -37,6 +37,20 @@
         "standing_water"
       ],
       "placement_sha256": "a439d281c4492ba962283a28d821a7082c07ec1eafc2fb2a6f2d1d14c4a4367a",
+      "owner_sha256": "54025c05262000827685f310a036c0f8d533593275c19f4cd2b3988515faa1e1",
+      "owner_counts": {
+        "owners-v1": {
+          "region": 64,
+          "landmark": 10,
+          "pocket": 7
+        },
+        "published": {
+          "region": 64,
+          "landmark": 10,
+          "pocket": 14,
+          "water": 7
+        }
+      },
       "sha256": "4f2807ab5bd0e77c171e3b73f450c171bfa2bf41431e3686f805d1e460521284",
       "shape": "torus",
       "projection": 0,
@@ -83,6 +97,20 @@
         "standing_water"
       ],
       "placement_sha256": "a03599fdc3a364a112917d015e62b174e70d1a95bf6e052af0a0bdc1a3ede109",
+      "owner_sha256": "5843eb6d15ce588bd66b0d849c5d2ff8d8d7e239af18a8abf253952d70a67e71",
+      "owner_counts": {
+        "owners-v1": {
+          "region": 64,
+          "landmark": 6,
+          "pocket": 5
+        },
+        "published": {
+          "region": 64,
+          "landmark": 6,
+          "pocket": 10,
+          "water": 5
+        }
+      },
       "sha256": "5f68c13f004f25e89589a5dd24f2a7e0304d6597fea9a68ce94c0e8ed622b8a4",
       "shape": "sphere",
       "projection": 1,
@@ -131,6 +159,27 @@
         "standing_water"
       ],
       "placement_sha256": "263ef257515b00e10bc74d95f290ba2f263f7ebc607a977a5bf993a26eba2e85",
+      "owner_sha256": "497e13a13f4f8107039f656084d2b020535716f725a7ba76b84ef13027329202",
+      "owner_counts": {
+        "owners-v1": {
+          "region": 4096,
+          "landmark": 344,
+          "ravine": 19,
+          "pocket": 24,
+          "glacier": 6,
+          "cliff": 3
+        },
+        "published": {
+          "region": 4096,
+          "landmark": 344,
+          "ravine": 19,
+          "pocket": 48,
+          "glacier": 6,
+          "water": 24,
+          "fan": 1,
+          "outlet": 3
+        }
+      },
       "sha256": "79fe232792564d4d35182646a2470ab2a7a6d00227708d8347da0b13250c4a84",
       "shape": "torus",
       "projection": 0,
@@ -246,6 +295,28 @@
         "standing_water"
       ],
       "placement_sha256": "801bb00ebd24b11cd2fbac678cfce0a0c28488e204b9bb3132ca93dd1ae7c772",
+      "owner_sha256": "e45dcea32b4c107567cb97329fe9705277fb653ea6159f1ab280c63a620513c7",
+      "owner_counts": {
+        "owners-v1": {
+          "region": 4096,
+          "volcano": 2,
+          "landmark": 88,
+          "pocket": 29,
+          "glacier": 4,
+          "province": 58,
+          "ravine": 27
+        },
+        "published": {
+          "region": 4096,
+          "volcano": 2,
+          "landmark": 88,
+          "pocket": 58,
+          "glacier": 4,
+          "province": 58,
+          "ravine": 27,
+          "water": 29
+        }
+      },
       "sha256": "3bd12975f3b356c67ee2a9d6515de1794345a24136e0e73409967a16adaaa4fa",
       "shape": "sphere",
       "projection": 1,

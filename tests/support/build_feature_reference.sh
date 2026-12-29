@@ -3,7 +3,7 @@
 set -euo pipefail
 base=fb08e705eb77a304bd26b83462f31be3a093427b
 exporter=f7debf8d938a07f89bd6f479260dd7ee4c8626be
-placement=d8bd7527107cdcf6603ef844913a287b3174c43a
+instrumentation=82a10d397c74ba7fdd6277ea56985257f00f2b53
 root="${1:-build/gate-a-stages}"
 if [[ -e "$root/src" || -e "$root/ref" ]]; then
     echo "Choose a fresh build directory to preserve the frozen reference." >&2
@@ -12,9 +12,11 @@ fi
 git diff --exit-code "$base" "$exporter" -- src assets CMakeLists.txt
 mkdir -p "$root/src"
 git archive "$exporter" | tar -x -C "$root/src"
-# Only the reviewed trace patch is overlaid. Never read generator files
+# Overlay only the reviewed instrumentation. Never read generator files
 # or exporter helpers from the working tree.
-git archive "$placement" tests/CMakeLists.txt tests/integration/feature_export.cpp \
+git archive "$instrumentation" tests/CMakeLists.txt tests/integration/feature_export.cpp \
+    tests/support/{feature_geometry,feature_owner_stream}.hpp \
+    src/game/world/generation/{landforms,terrain_sampler}.hpp \
     src/game/world/generation/{feature_trace.hpp,world_generator.cpp,sphere_generation.cpp} \
     | tar -x -C "$root/src"
 for dep in "$PWD"/external/*; do

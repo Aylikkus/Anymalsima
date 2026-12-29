@@ -38,8 +38,8 @@ CTest registration and a small Release-safe check/registration helper are implem
 From the repository root with the vendored dependencies installed, run
 `bash tests/support/build_feature_reference.sh`. This needs the original Git
 objects, Clang, CMake and Ninja. The script archives f7debf8 (fb08e70 plus
-documentation and test instrumentation), overlays the reviewed placement
-trace from d8bd752, builds under `build/gate-a-stages/ref` and
+documentation and test instrumentation), overlays the reviewed trace and owner
+instrumentation from 82a10d3, builds under `build/gate-a-stages/ref` and
 checks all four unmodified sphere fingerprints. Use a fresh destination as
 its first argument to build another copy. Keep the archived source directory
 beside the build because the executable reads its assets there. Only the
@@ -63,9 +63,9 @@ CTest checks small frozen digests and exercises the comparator. The offline
 command compares two separate reference runs first and then compares every
 record against the candidate. Add `--case S64` for a single case. Use separate
 output directories for simultaneous runs. Each run replaces its own records.
-The five negative controls change a hydrology coverage bit, membership,
-a height bit and a tile block,
-then omit a whole chunk in separate comparisons.
+The six negative controls independently change a hydrology coverage bit,
+an owner radius bit, membership, a height bit and a tile block, then omit
+a whole chunk.
 
 The corpus is `tests/fixtures/feature_cases.json`. Each chunk is [x,y,z]
 in traversal order. The settings list follows the header in `FIELDS` from
@@ -84,3 +84,15 @@ water (-1 before a lake survey). Repeated passes are significant. For
 example, T64 removes a cliff at (25,63) and rebuilds hydrology. Trace
 only completed passes, after row workers have joined. The regular game
 and world_logic_tests compile without the recording implementation.
+
+The adjacent `records.owners` file uses owners-v1. Read the first region
+sequence just after salt heights are resolved and the second at publication.
+Each region starts with its conservative ceiling. Optional records describe
+landmarks in that region's terrain sampler, including shared province
+references, pocket bodies, ravine selectors, cliff cells, glaciers and cones.
+Cliffs and ravines repeat per member. The final water pass independently
+reconstructs the world water field and writes delta fans and their outlets
+in cross-shore order. The fixture counts are records, not unique sites.
+The checker compares both streams in order and verifies the frozen digests.
+Use a fresh reference root when upgrading from an older instrumentation
+revision. A binary missing either companion file fails the comparison.

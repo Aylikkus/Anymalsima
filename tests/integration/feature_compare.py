@@ -7,6 +7,7 @@ from pathlib import Path
 import shlex
 import subprocess
 import sys
+from tempfile import TemporaryDirectory
 from time import perf_counter
 
 FIXTURE = Path(__file__).resolve().parents[1] / "fixtures/feature_cases.json"
@@ -98,6 +99,87 @@ def compare_stages(reference, other, case, corpus, mutate=False):
         raise Difference(f"unexpected placement digest {digest.hexdigest()}")
 
 
+LANDMARK = ("x z key kind center_x center_z radius base rim floor seed wetland_base "
+            "neighbors wet_active wet_x wet_z wet_radius strength depression province pockets")
+OWNER_FIELDS = {
+    "owners-v1": "seed width height generator projection",
+    "published": "seed width height generator projection",
+    "region": "x z ceiling",
+    "landmark": LANDMARK,
+    "water": LANDMARK,
+    "province": "x z key family reference_x reference_z cell_x cell_z size size_x size_z "
+                "center_x center_z radius_x radius_z exponent lift fade seed",
+    "pocket": "x z key body center_x center_z radius bed level",
+    "volcano": "x z key center_x center_z radius rim_inner rim_outer vent_radius "
+               "base peak bed lava basalt_block vent_block",
+    "ravine": "x z key selector axis cell_x cell_z start_rx start_rz end_rx end_rz count "
+              "start_x start_z dir_x dir_z length amplitude phase floor_width wall_width "
+              "rim_width head_fade mouth_fade seed",
+    "glacier": "x z shape center_x center_z extent half_width dir_x dir_z bend rise pointed seed",
+    "cliff": "x z start_x start_z end_x end_z owner_x owner_z active center_x center_z "
+             "dir_x dir_z half_length half_width rise",
+    "fan": "fork_x fork_z reach seed dir_x dir_z length half_width stage outlets",
+    "outlet": "reach inlet_x inlet_z mouth_x mouth_z capacity",
+    "end": "regions",
+}
+OWNER_FIELDS = {key: ["type", *value.split()] for key, value in OWNER_FIELDS.items()}
+
+
+def compare_owners(reference, other, case, corpus, mutate=False):
+    digest = sha256()
+    size = case["size"]
+    metadata = list(map(str, [case["seed"], size, size, corpus["generator"], case["projection"]]))
+    counts = {"owners-v1": Counter(), "published": Counter()}
+    phase = None
+    region = None
+    with reference.with_suffix(".owners").open("rb") as expected, \
+            other.with_suffix(".owners").open("rb") as actual:
+        for line, left in enumerate(expected, 1):
+            right = actual.readline()
+            digest.update(left)
+            fields = left.decode().split()
+            if not fields or fields[0] not in OWNER_FIELDS or phase == "end":
+                raise Difference(f"unexpected owner record at line {line}")
+            tag = fields[0]
+            names = OWNER_FIELDS[tag]
+            prefix = [tag]
+            if tag in counts:
+                if phase != (None if tag == "owners-v1" else "owners-v1"):
+                    raise Difference(f"out of order geometry stage {tag}")
+                phase = tag
+                prefix.extend(metadata)
+            elif tag == "end":
+                if phase != "published":
+                    raise Difference("missing published owners")
+                phase = tag
+                prefix.append(str(size * size))
+            elif phase not in counts:
+                raise Difference("missing owner header")
+            else:
+                if tag == "region":
+                    index = counts[phase][tag]
+                    region = [str(index % size), str(index // size)]
+                    prefix.extend(region)
+                elif tag in ("landmark", "volcano", "glacier", "cliff", "ravine"):
+                    if not region:
+                        raise Difference("owner before region")
+                    prefix.extend(region)
+                counts[phase][tag] += 1
+            if mutate and tag == "landmark":
+                edited = right.split()
+                index = names.index("radius")
+                edited[index] = str(int(edited[index]) ^ 1).encode()
+                right = b" ".join(edited) + b"\n"
+            where = f"{phase} line {line} {tag} {fields[1:4]}"
+            check_record(where, prefix, names, left, right, fields)
+        if phase != "end" or actual.read(1):
+            raise Difference("missing end or extra geometry records")
+    if counts != case["owner_counts"] or any(c["region"] != size * size for c in counts.values()):
+        raise Difference(f"expected owner counts {case['owner_counts']}, actual {counts}")
+    if digest.hexdigest() != case["owner_sha256"]:
+        raise Difference(f"unexpected owner digest {digest.hexdigest()}")
+
+
 def compare(reference, candidate, case, corpus):
     digest = sha256()
     counts = Counter()
@@ -159,6 +241,13 @@ def controls(reference, case, corpus):
             raise
     else:
         raise Difference("missed intermediate hydrology corruption")
+    try:
+        compare_owners(reference, reference, case, corpus, mutate=True)
+    except Difference as error:
+        if "radius:" not in str(error):
+            raise
+    else:
+        raise Difference("missed reconstructed owner corruption")
     for field in ("features", "height", "block", "chunk"):
         with reference.open("rb") as stream:
             try:
@@ -175,8 +264,12 @@ def export(binary, directory, case):
     output = directory / "records"
     coords = [str(v) for chunk in case["chunks"] for v in chunk]
     start = perf_counter()
-    subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
-                    str(case["size"]), *coords], cwd=directory, check=True, timeout=180)
+    # A previous success must never supply a missing file on replay.
+    with TemporaryDirectory(dir=directory) as scratch:
+        subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
+                        str(case["size"]), *coords], cwd=scratch, check=True, timeout=180)
+        for suffix in ("", ".stages", ".owners"):
+            (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
     return output
 
@@ -195,6 +288,7 @@ def run(args, name, case, corpus):
         reference = export(args.reference, directory / "reference", case)
         repeat = export(args.reference, directory / "repeat", case)
     compare_stages(reference, repeat, case, corpus)
+    compare_owners(reference, repeat, case, corpus)
     with repeat.open("rb") as stream:
         digest = compare(reference, stream, case, corpus)
     if digest != case["sha256"]:
@@ -202,11 +296,12 @@ def run(args, name, case, corpus):
     print(f"{name} verified sha256 {digest}")
     if args.controls:
         controls(reference, case, corpus)
-        print("all five negative controls detected")
+        print("all six negative controls detected")
     if args.quick:
         return
     candidate = export(args.candidate, directory / "candidate", case)
     compare_stages(reference, candidate, case, corpus)
+    compare_owners(reference, candidate, case, corpus)
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
     stages = len(case["stages"])
