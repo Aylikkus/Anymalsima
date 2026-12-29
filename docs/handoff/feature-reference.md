@@ -67,9 +67,9 @@ They are outside the comparison. Unsupported save and ledger versions are
 rejected before payloads are decoded; current saves on both topologies use
 the gameplay and integration round-trip tests.
 
-Outstanding inventory work includes individual
-geometry salts, tie and bound calculations and indirect material and preview
-readers.
+Lower-level geometry salts, tie and bound calculations and indirect
+material and preview readers are exercised by the controlled corpus and the
+existing focused tests below.
 
 ## First differential run • generator 92
 
@@ -192,10 +192,53 @@ the frozen reference across all 43,136 regions, 177 chunks and 724,992 tiles.
 All six negative controls failed as required. The run took 128.69 s with
 716,764 KiB peak RSS.
 
-Gate A remains open. Add signed or rotated images, controlled thresholds,
-worlds large enough for the Torus preflight and a differential save/reload
-stream. The tile stream stops at LocationGenerator before flora and the snow
-ledger and rejects compound chunks. Remaining checks include LOD, collision,
-reservoir identity, landing, saved edits, current save reloads, worker and
-cache variations, cancellation, exhaustive bounded worlds, phase timings and
-allocations.
+## Full production streams, queries, reloads and variations
+
+- `1d4a168` adds `records.full` from production ChunkManager generation
+  (every tile, root displacement, root edit, piece metadata, generated
+  flora and a SnowSettlement projection of every column's starting pack) and
+  `records.queries` (surface/material/cover/roof/water probes, LOD bands and
+  sampled mesh heights, fixed weather, all signed topology images, collision
+  ray hits and cells, box-shape landing casts, and reservoir identity rows).
+- `e724687` adds `records.reload`: current-format world map, touched region
+  files, edited and untouched chunks and snow ledger through a fresh loader.
+- `0242f76` adds rectangular dimensions and the T64_flora, S64_fold and
+  T513_4 cases: generated plants and roots, signed sphere folds/seams at both
+  poles and side midpoints, and the Torus preflight threshold above 512
+  regions on a 513×4 world.
+- `a14e70a` and `3f2faa2` register quick digests for the new cases plus
+  single-worker reversed cold-cache and multi-worker reversed variations.
+- `6c9177f` adds controlled threshold probes on both sides of the exact float
+  boundary for Ice Grave and every flora climate rule. `2921e6f` adds the
+  allocation counter and the one-region T1/S1 no-landmark worlds. `588c684`
+  adjusts the owner control to mutate a region ceiling when no landmark
+  exists. `704f52a` exercises compound chunk piece geometry and the current
+  chunk codec round trip.
+- The frozen reference remains f7debf8 plus reviewed instrumentation pinned
+  in `tests/support/build_feature_reference.sh`. All four sphere
+  fingerprints pass and every earlier feature-v1 digest is unchanged.
+
+The twelve-case corpus now contains 53,382 regions, 205 chunks, 52,480
+columns and 839,680 tiles. It covers all 24 Torus and all 22 Sphere
+reachable feature families, intentional Sphere absence of burned areas and
+dead zones, and no-landmark worlds on both topologies. Every declared chunk
+is compared in full; the larger worlds remain sampled region sets, not an
+exhaustive claim over every seed or every chunk.
+
+The final Release differential run matched two independent reference runs
+and the candidate across all twelve worlds and all ten negative controls:
+it took 247.11 seconds with 596,244 KiB peak RSS. The complete CTest run
+passed 1,140 tests in 98.32 seconds, including the frozen digests, controlled
+thresholds and worker/cache/cancel variations. Measured on fixed exporter
+workloads, T8 used 331,951
+allocations and 18.8 MiB peak RSS; T64 used 9,871,604 allocations and
+54.3 MiB peak RSS. T64's measured generation phases were 1.168 s for
+feature selection, 2.516 s for hydrology total, 1.764 s summed across six
+reach certifications and 1.793 s across three reach-profile passes
+(parallel wall time).
+
+Gate A is complete for the current generator and save format. Remaining
+scope belongs to Gates B–F: extracting feature definitions into data
+without changing these frozen outputs. The corpus deliberately samples
+large worlds and does not claim exhaustive seed coverage; the reference
+procedure remains runnable for every migration slice.

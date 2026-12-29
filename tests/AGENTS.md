@@ -38,13 +38,14 @@ CTest registration and a small Release-safe check/registration helper are implem
 From the repository root with the vendored dependencies installed, run
 `bash tests/support/build_feature_reference.sh`. This needs the original Git
 objects, Clang, CMake and Ninja. The script archives f7debf8 (fb08e70 plus
-documentation and test instrumentation), overlays the reviewed trace and owner
-instrumentation from 46d0f1d, builds under `build/gate-a-veto/ref` and
-checks all four unmodified sphere fingerprints. Use a fresh destination as
-its first argument to build another copy. Keep the archived source directory
-beside the build because the executable reads its assets there. Only the
-vendored dependency directories are linked from the checkout. Keep their
-versions fixed. Never copy candidate code or assets into the frozen tree.
+documentation and test instrumentation), overlays the reviewed trace, owner,
+full-chunk, query, reload and controlled instrumentation pinned by the script,
+builds under `build/gate-a-final/ref` and checks all four unmodified sphere
+fingerprints. Use a fresh destination as its first argument to build another
+copy. Keep the archived source directory beside the build because the
+executable reads its assets there. Only the vendored dependency directories
+are linked from the checkout. Keep their versions fixed. Never copy candidate
+code or assets into the frozen tree.
 
 Build the candidate separately in the same environment (Release Clang,
 DEV_BUILD and BUILD_TESTING enabled). With Python 3.9+ available at configure
@@ -55,23 +56,30 @@ cmake --build build --parallel 6 --target feature_export world_logic_tests
 ctest --test-dir build --no-tests=error --output-on-failure -j 2 \
   -R 'game\.world\.(feature_baseline_|sphere_landmark_.*baseline$)'
 python3 tests/integration/feature_compare.py \
-  --reference build/gate-a-veto/ref/tests/feature_export \
-  --candidate build/tests/feature_export --output build/gate-a-veto/run --controls
+  --reference build/gate-a-final/ref/tests/feature_export \
+  --candidate build/tests/feature_export --output build/gate-a-final/run --controls
 ```
 
-CTest checks T8, S8, T64 and S64. The full seven-case offline
-command compares two separate reference runs first and then compares every
-record against the candidate. Add `--case S64` for a single case. Use separate
-output directories for simultaneous runs. Each run replaces its own records.
-The six negative controls independently change a hydrology coverage bit,
-an owner radius bit, membership, a height bit and a tile block, then omit
-a whole chunk.
+CTest checks T1, S1, T8, S8, T64, S64, T64_flora, S64_fold and T513_4 against
+frozen digests, plus single- and multi-worker, reversed request order, cold
+cache and cancellation/restart variations on T8 and S8. The full twelve-case
+offline command compares two separate reference runs first and then compares
+every record against the candidate. Add `--case S64` for a single case. Use
+separate output directories for simultaneous runs. Each run replaces its own
+records. The ten negative controls independently change a hydrology coverage
+bit, an owner radius or region ceiling bit, membership, a height bit, an old
+tile block, an omitted chunk, a full-chunk tile block, a query material, a
+reloaded tile block and a controlled threshold result.
 
 The corpus is `tests/fixtures/feature_cases.json`. Each chunk is [x,y,z]
-in traversal order. Each optional sites entry names a centre chunk in a
-region with that final feature and at least one non-air tile in the chunk.
-Include the chunks immediately above and below each centre. Case settings
-override the common seed settings. The settings list follows the header in `FIELDS` from
+in traversal order. Square cases use `size`; rectangular cases use explicit
+`width` and `height` (T513_4 exercises the Torus preflight path). Each optional
+sites entry names a centre chunk in a region with that final feature and at
+least one non-air tile in the chunk. Include the chunks immediately above and
+below each centre. T64_flora samples generated plants and root metadata near a
+surface forest, S64_fold crosses signed sphere folds and seams, and T1/S1 are
+bounded worlds with no eligible landmark sites. Case settings override the
+common seed settings. The settings list follows the header in `FIELDS` from
 height_seed through energy. Float values use decimal unsigned bit patterns.
 The text stream starts with feature-v1 and resource IDs, followed by final
 regions (z,x), then each chunk's columns (z,x) and tiles (z,y,x), x fastest.
@@ -105,3 +113,36 @@ records fallback before volcano exclusion, cliffs before coarse screening,
 and every completed hydrology survey before wet exclusions, including
 Torus preflight when present. The order and counts belong to each case.
 Keep the existing published and pre-hydrology geometry hashes unchanged.
+
+The adjacent `records.full` stream uses details-v1. It generates each declared
+chunk through production ChunkManager with a fixed worker pool, then writes
+the complete 4096-tile slab including displacement roots, sparse root edits,
+positioned pieces, generated flora and the per-column polar snow pack through
+a real SnowSettlement adapter. Header counts delimit variable piece and plant
+records. `ANYM_FEATURE_WORKERS` selects the pool size and
+`ANYM_FEATURE_REVERSE` reverses request order without changing canonical
+records.
+
+The adjacent `records.queries` stream uses queries-v1. For every chunk column
+it records the SurfaceSampler column, material and cover probes, initial
+surface, cliff and structure queries; it also records LOD bands and sampled
+mesh heights, fixed dated weather, every signed image of the chunk's canonical
+point resolved through the topology, collision ray hits and cells, a box-shape
+landing cast, and reservoir pool/local-cell identities touching the chunk.
+`ANYM_FEATURE_COLD_CACHE` replaces the shared SurfaceInputCache with one
+sampler per chunk.
+
+The adjacent `records.reload` stream uses reload-v1. It saves the world map and
+touched current-format region files, applies deterministic replace/remove
+edits to the first and last surface-bearing declared chunks, saves the snow
+ledger, then reloads through a fresh ChunkManager and writes all 4096 tiles,
+pieces, flora, root metadata and snow packs for every chunk. Both edited and
+untouched chunks are compared.
+
+The adjacent `records.controlled` stream uses controlled-v1. It probes strict
+Ice Grave and every flora climate boundary on both sides, including the exact
+float boundary, and exercises compound chunk piece storage, geometry queries
+and the current chunk codec round trip. `ANYM_FEATURE_CANCEL_CHECK` first runs
+a canceled WorldGenerator and verifies it publishes no world before the normal
+restart. `ANYM_FEATURE_ALLOCATIONS` prints the operator-new allocation count;
+`ANYM_MEASURE=1` enables the production phase/RSS recorder.

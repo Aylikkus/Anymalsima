@@ -3,8 +3,8 @@
 set -euo pipefail
 base=fb08e705eb77a304bd26b83462f31be3a093427b
 exporter=f7debf8d938a07f89bd6f479260dd7ee4c8626be
-instrumentation=704f52a0ec7894b092e74a94cce18f19bbc29890
-root="${1:-build/gate-a-veto}"
+instrumentation=3f2faa2b86f351ff3ff237cf3d0c94e8db1f00b7
+root="${1:-build/gate-a-final}"
 if [[ -e "$root/src" || -e "$root/ref" ]]; then
     echo "Choose a fresh build directory to preserve the frozen reference." >&2
     exit 1
