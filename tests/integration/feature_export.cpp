@@ -1,8 +1,10 @@
 #include <bit>
 #include <charconv>
+#include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <set>
+#include <sstream>
 #include <string_view>
 #include <vector>
 
@@ -10,9 +12,12 @@
 #include "feature_owner_stream.hpp"
 #include "flora_assets.hpp"
 #include "sphere_fingerprint.hpp"
+#include "world/flora/flora_generator.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
+#include "world/generation/soil_generator.hpp"
 #include "world/generation/world_generator.hpp"
 
 namespace {
@@ -157,6 +162,79 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
                     +t.cover, +t.coverState);
             }
 }
+void controlled(std::ostream& out, const IAssets& assets) {
+    std::vector<std::string> rows;
+    const auto add = [&](std::string label, float value, bool result) {
+        std::ostringstream line;
+        line << label << ' ' << std::bit_cast<uint32_t>(value) << ' '
+             << (result ? 1 : 0);
+        rows.push_back(line.str());
+    };
+    const auto around = [&](const std::string& label, float value,
+                            auto&& test) {
+        add(label + "_below", std::nextafter(value, -INFINITY),
+            test(std::nextafter(value, -INFINITY)));
+        add(label + "_at", value, test(value));
+        add(label + "_above", std::nextafter(value, INFINITY),
+            test(std::nextafter(value, INFINITY)));
+    };
+    around("ice_cutoff", ice_grave::ThresholdC,
+           [](float v) { return ice_grave::eligible(v); });
+    const FloraSpeciesTable flora(assets);
+    for (const auto& species : flora.species()) {
+        for (size_t ruleIndex = 0; ruleIndex < species.climate.size();
+             ++ruleIndex) {
+            const auto& rule = species.climate[ruleIndex];
+            Region region{};
+            region.land = rule.allowed_land.empty() ? LandType::PLAINS
+                                                    : rule.allowed_land.front();
+            region.biome = rule.allowed_biomes.empty()
+                               ? BiomeType::TEMPERATE
+                               : rule.allowed_biomes.front();
+            region.humidity =
+                std::isfinite(rule.humidity_range[0]) &&
+                        std::isfinite(rule.humidity_range[1])
+                    ? (rule.humidity_range[0] + rule.humidity_range[1]) / 2
+                    : 0.5f;
+            region.temperature_c =
+                std::isfinite(rule.temperature_range_c[0]) &&
+                        std::isfinite(rule.temperature_range_c[1])
+                    ? (rule.temperature_range_c[0] +
+                       rule.temperature_range_c[1]) /
+                          2
+                    : 15.f;
+            for (const auto feature : rule.required_features)
+                region.addFeature(feature);
+            const std::string prefix = "s" + std::to_string(+species.id) +
+                                       "_r" + std::to_string(ruleIndex);
+            around(prefix + "_tmin", rule.temperature_range_c[0], [&](float v) {
+                auto r = region;
+                r.temperature_c = v;
+                return SoilGenerator::allowed(rule, r, false);
+            });
+            around(prefix + "_tmax", rule.temperature_range_c[1], [&](float v) {
+                auto r = region;
+                r.temperature_c = v;
+                return SoilGenerator::allowed(rule, r, false);
+            });
+            around(prefix + "_hmin", rule.humidity_range[0], [&](float v) {
+                auto r = region;
+                r.humidity = v;
+                return SoilGenerator::allowed(rule, r, false);
+            });
+            around(prefix + "_hmax", rule.humidity_range[1], [&](float v) {
+                auto r = region;
+                r.humidity = v;
+                return SoilGenerator::allowed(rule, r, false);
+            });
+            add(prefix + "_underwater", 0.f,
+                SoilGenerator::allowed(rule, region, true));
+        }
+    }
+    row(out, "controlled-v1", rows.size());
+    for (const auto& line : rows) out << line << '\n';
+}
+
 }  // namespace
 
 void feature_trace::capture(const World& world, const char* stage,
@@ -231,6 +309,11 @@ int main(int argc, char** argv) try {
     full.open(std::string(argv[1]) + ".full");
     queries.open(std::string(argv[1]) + ".queries");
     reload.open(std::string(argv[1]) + ".reload");
+    std::ofstream controlledOut;
+    controlledOut.exceptions(std::ios::failbit | std::ios::badbit);
+    controlledOut.open(std::string(argv[1]) + ".controlled");
+    controlled(controlledOut, assets);
+    controlledOut.close();
     row(stages, "placement-v1", shape, s.seed, s.width, s.height,
         s.projectionVersion);
     if (std::getenv("ANYM_FEATURE_CANCEL_CHECK")) {

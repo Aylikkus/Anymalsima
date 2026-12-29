@@ -410,6 +410,31 @@ def compare_queries(reference, other, case, corpus, mutate=False):
         raise Difference(f"unexpected queries digest {digest.hexdigest()}")
 
 
+def compare_controlled(reference, other, corpus, mutate=False):
+    digest = sha256()
+    with reference.with_suffix(".controlled").open("rb") as expected, \
+            other.with_suffix(".controlled").open("rb") as actual:
+        left, right, fields = stream_record(expected, actual, digest)
+        if len(fields) != 2 or fields[0] != "controlled-v1":
+            raise Difference("invalid controlled header")
+        if fields[1] != str(corpus["controlled_rows"]):
+            raise Difference(f"controlled rows expected {corpus['controlled_rows']}, actual {fields[1]}")
+        names = ["label", "value", "result"]
+        for index in range(int(fields[1])):
+            left, right, fields = stream_record(expected, actual, digest)
+            if mutate and index == 0:
+                edited = right.split()
+                edited[-1] = str(int(edited[-1]) ^ 1).encode()
+                right = b" ".join(edited) + b"\n"
+            label = left.decode().split()[0]
+            check_record(f"controlled line {index + 2}", [label],
+                         names, left, right, fields)
+        if expected.read(1) or actual.read(1):
+            raise Difference("unexpected record after controlled end")
+    if not mutate and digest.hexdigest() != corpus["controlled_sha256"]:
+        raise Difference(f"unexpected controlled digest {digest.hexdigest()}")
+
+
 def compare_reload(reference, other, case, corpus, mutate=False):
     digest = sha256()
     with reference.with_suffix(".reload").open("rb") as expected, \
@@ -591,6 +616,13 @@ def controls(reference, case, corpus):
             raise
     else:
         raise Difference("missed reload tile corruption")
+    try:
+        compare_controlled(reference, reference, corpus, mutate=True)
+    except Difference as error:
+        if " result:" not in str(error):
+            raise
+    else:
+        raise Difference("missed controlled threshold corruption")
 
 
 def export(binary, directory, case):
@@ -604,7 +636,7 @@ def export(binary, directory, case):
     with TemporaryDirectory(dir=directory) as scratch:
         subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
                         size_arg, *coords], cwd=scratch, check=True, timeout=180)
-        for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries", ".reload"):
+        for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries", ".reload", ".controlled"):
             (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
     return output
@@ -628,6 +660,7 @@ def run(args, name, case, corpus):
     compare_full(reference, repeat, case, corpus)
     compare_queries(reference, repeat, case, corpus)
     compare_reload(reference, repeat, case, corpus)
+    compare_controlled(reference, repeat, corpus)
     with repeat.open("rb") as stream:
         digest = compare(reference, stream, case, corpus)
     if digest != case["sha256"]:
@@ -635,7 +668,7 @@ def run(args, name, case, corpus):
     print(f"{name} verified sha256 {digest}")
     if args.controls:
         controls(reference, case, corpus)
-        print("all nine negative controls detected")
+        print("all ten negative controls detected")
     if args.quick:
         return
     candidate = export(args.candidate, directory / "candidate", case)
@@ -644,6 +677,7 @@ def run(args, name, case, corpus):
     compare_full(reference, candidate, case, corpus)
     compare_queries(reference, candidate, case, corpus)
     compare_reload(reference, candidate, case, corpus)
+    compare_controlled(reference, candidate, corpus)
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
     stages = len(case["stages"])
