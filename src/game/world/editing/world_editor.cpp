@@ -266,8 +266,7 @@ EditStatus WorldEditor::applyOne(const EditRequest& request, Pending& pending) {
             }
         }
         if (request.rootOwner && !request.previousWood &&
-            (chunk.legacyRootTerrain || chunk.rootEdited(cell) ||
-             !tile.isSolid() || tile.isLiquid() ||
+            (chunk.rootEdited(cell) || !tile.isSolid() || tile.isLiquid() ||
              chunks.grownBlocks().test(tile.block_id))) {
             status = EditStatus::Blocked;
             return;

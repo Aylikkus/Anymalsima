@@ -2,8 +2,8 @@
 
 #include <unordered_map>
 
-#include "world/save/piece_codec.hpp"
 #include "serialization/compression.hpp"
+#include "world/save/piece_codec.hpp"
 
 namespace chunk_codec {
 namespace {
@@ -50,12 +50,11 @@ Bytes encode(const Chunk& chunk) {
     BinaryWriter out;
     const auto& removed = chunk.removedStructurePieces();
     const bool hasPieces = chunk.pieceCellCount() || !removed.empty();
-    out.write(hasPieces ? Version : uint8_t(6));
+    out.write(hasPieces ? Version : PlainVersion);
     auto count = uint16_t(palette.size());
     if (chunk.projectsWater) count |= ProjectsWater;
     if (chunk.hasShapes()) count |= HasShapes;
-    const bool hasRootTerrain =
-        chunk.legacyRootTerrain || chunk.legacyRootShape || chunk.rootTerrain;
+    const bool hasRootTerrain = bool(chunk.rootTerrain);
     if (hasRootTerrain) count |= HasRootTerrain;
     out.write(count);
     for (const auto k : palette)
@@ -84,10 +83,8 @@ Bytes encode(const Chunk& chunk) {
         out.writeBlock(shapes.bytes());
     }
     if (hasRootTerrain) {
-        out.write(uint8_t((chunk.legacyRootTerrain ? 1 : 0) |
-                          (chunk.legacyRootShape ? 2 : 0)));
-        static const RootTerrain empty;
-        const auto& data = chunk.rootTerrain ? *chunk.rootTerrain : empty;
+        out.write(uint8_t(0));  // Reserved root flags.
+        const auto& data = *chunk.rootTerrain;
         out.write(uint16_t(data.roots.size()));
         for (const auto& [cell, root] : data.roots) {
             out.write(cell);
@@ -124,14 +121,14 @@ void decode(ByteView data, Chunk& output) {
     Chunk chunk;
     BinaryReader in(data);
     const auto version = in.read<uint8_t>();
-    if (version < MinVersion || version > Version)
+    if (version != PlainVersion && version != Version)
         throw SerializationError("unsupported chunk encoding version");
     auto count = in.read<uint16_t>();
-    chunk.projectsWater = version >= 5 && (count & ProjectsWater);
+    chunk.projectsWater = (count & ProjectsWater) != 0;
     if (chunk.projectsWater) count &= ~ProjectsWater;
-    const bool hasShapes = version >= 6 && (count & HasShapes);
-    const bool hasRootTerrain = version >= 6 && (count & HasRootTerrain);
-    if (version >= 6) count &= ~(HasShapes | HasRootTerrain);
+    const bool hasShapes = (count & HasShapes) != 0;
+    const bool hasRootTerrain = (count & HasRootTerrain) != 0;
+    count &= ~(HasShapes | HasRootTerrain);
     if (count == 0 || count > Volume)
         throw SerializationError("bad chunk palette size");
     std::vector<Tile> palette(count);
@@ -142,12 +139,10 @@ void decode(ByteView data, Chunk& output) {
             throw SerializationError("bad liquid type");
         tile.liquid = LiquidType(liquid);
         tile.liquidLevel = in.read<uint8_t>();
-        if (version >= 2) {
-            tile.cover = in.read<uint8_t>();
-            tile.coverState = in.read<uint8_t>();
-            if (!tile.cover && tile.coverState)
-                throw SerializationError("cover state without cover");
-        }
+        tile.cover = in.read<uint8_t>();
+        tile.coverState = in.read<uint8_t>();
+        if (!tile.cover && tile.coverState)
+            throw SerializationError("cover state without cover");
     }
     Tile* tiles = flat(chunk);
     if (count == 1) {
@@ -191,36 +186,26 @@ void decode(ByteView data, Chunk& output) {
             previous = cell;
         }
     }
-    chunk.legacyRootTerrain = version < 3;
-    chunk.legacyRootShape = version == 3;
-    if (hasRootTerrain || (version >= 3 && version < 6 && !in.atEnd())) {
-        const auto flags = in.read<uint8_t>();
-        if (flags > (version == 3 ? 1 : 3))
+    if (hasRootTerrain) {
+        if (in.read<uint8_t>() != 0)
             throw SerializationError("bad chunk root flags");
-        chunk.legacyRootTerrain = flags & 1;
-        chunk.legacyRootShape |= (flags & 2) != 0;
         auto data = std::make_shared<RootTerrain>();
         const auto roots = in.read<uint16_t>();
-        if (roots > Volume || (chunk.legacyRootTerrain && roots))
-            throw SerializationError("bad root count");
+        if (roots > Volume) throw SerializationError("bad root count");
         for (uint16_t i = 0; i < roots; ++i) {
             const auto cell = in.read<uint16_t>();
             RootVoxel root{in.read<uint64_t>(), in.read<uint8_t>(),
                            in.read<uint8_t>(), in.read<uint8_t>()};
-            if (version >= 6) {
-                const auto shape =
-                    TileShape::fromCanonicalCode(in.read<uint8_t>());
-                if (!shape) throw SerializationError("bad root shape");
-                root.shape = *shape;
-            }
+            const auto shape = TileShape::fromCanonicalCode(in.read<uint8_t>());
+            if (!shape) throw SerializationError("bad root shape");
+            root.shape = *shape;
             if (cell >= Volume || !tiles[cell].isSolid() || !root.owner ||
                 !root.block || (!root.cover && root.coverState) ||
                 !data->roots.emplace(cell, root).second)
                 throw SerializationError("bad root provenance");
         }
         const auto edits = in.read<uint16_t>();
-        if (size_t(roots) + edits > Volume ||
-            (chunk.legacyRootTerrain && edits))
+        if (size_t(roots) + edits > Volume)
             throw SerializationError("bad root edit count");
         for (uint16_t i = 0; i < edits; ++i) {
             const auto cell = in.read<uint16_t>();
@@ -230,7 +215,7 @@ void decode(ByteView data, Chunk& output) {
         }
         if (roots || edits) chunk.rootTerrain = std::move(data);
     }
-    if (version >= 7) {
+    if (version == Version) {
         BinaryReader entries(in.readBlock(MaxBlobSize));
         const auto count = entries.read<uint16_t>();
         if (count > Volume)

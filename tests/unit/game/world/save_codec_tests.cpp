@@ -129,31 +129,16 @@ TEST(chunk_codec_shapes) {
     CHECK(decoded.rootAt(rootCell) && decoded.rootAt(rootCell)->shape == ramp);
     CHECK(decoded.shapeAt(1) == half && decoded.shapeAt(4095) == third);
     CHECK(decoded.shapeAt(2) == diagonal);
-    GrownBlockSet grown;
-    grown.set(7);
-    decoded.restoreRootSubstrate(grown);
-    CHECK(!decoded.rootAt(rootCell));
-    CHECK(decoded.cellAt(0, 0, 0).tile.block_id == 5);
-    CHECK(decoded.shapeAt(rootCell) == ramp);
+    // Obsolete chunk versions are refused before any records are read.
+    for (uint8_t version : {1, 2, 3, 4, 5}) {
+        auto obsolete = chunk_codec::encode(Chunk{});
+        obsolete.front() = std::byte{version};
+        CHECK(throwsSerialization(
+            [&] { chunk_codec::decode(obsolete, decoded); }));
+    }
 
-    // A v5 uniform palette with a v5 root tail (no substrate shape byte).
-    BinaryWriter old;
-    old.write(uint8_t(5));
-    old.write(uint16_t(1));
-    for (const uint8_t byte : {7, 0, 0, 0, 0}) old.write(byte);
-    old.write(uint8_t(0));
-    old.write(uint16_t(1));
-    old.write(rootCell);
-    old.write(uint64_t(41));
-    for (const uint8_t byte : {5, 0, 0}) old.write(byte);
-    old.write(uint16_t(0));
-    chunk_codec::decode(old.bytes(), decoded);
-    CHECK(!decoded.hasShapes());
-    CHECK(decoded.rootAt(rootCell) &&
-          decoded.rootAt(rootCell)->shape == TileShape{});
-    decoded.restoreRootSubstrate(grown);
-    CHECK(decoded.cellAt(0, 0, 0).tile.block_id == 5 && !decoded.hasShapes());
-
+    decoded = Chunk{};
+    decoded.setCell(0, Tile{.block_id = 5, .lightLevel = {}});
     const auto malformed =
         [&](uint8_t material, uint16_t count,
             std::initializer_list<std::pair<uint16_t, uint8_t>> values) {
@@ -798,7 +783,7 @@ TEST(chunk_codec_pieces) {
           original.removedStructurePieces());
     CHECK(chunk_codec::encode(decoded) == encoded);
 
-    // An ordinary v6 chunk upgrades only when a sparse record is needed.
+    // A v6 chunk upgrades to v7 only when a sparse record is needed.
     Chunk legacy{};
     legacy.setCell(cell, Tile{.block_id = 5, .lightLevel = {}},
                    TileShape::make(TileShapeProfile::Slab));

@@ -100,11 +100,8 @@ struct Chunk {
     // Bumped by every local solid mutation so physics colliders and other
     // snapshot owners can discard stale copies without hashing all cells.
     uint64_t solidStamp = 0;
-    // v1–v4 slabs keep ambiguous water and dry edits as saved.
+    // Slabs eligible for reservoir projection omit derived water.
     bool projectsWater = false;
-    // Legacy slabs also preserve uncertainty about terrain replacements.
-    bool legacyRootTerrain = false;
-    bool legacyRootShape = false;
     std::shared_ptr<const RootTerrain> rootTerrain;
 
     static constexpr uint16_t cell(int x, int y, int z) {
@@ -198,27 +195,11 @@ struct Chunk {
                             shapeAt(cell)});
     }
     bool markRootEdited(uint16_t cell) {
-        if (legacyRootTerrain || rootEdited(cell)) return false;
+        if (rootEdited(cell)) return false;
         auto& data = changeRootTerrain();
         data.roots.erase(cell);
         data.edited.insert(cell);
         return true;
-    }
-    void restoreRootSubstrate(const GrownBlockSet& grown) {
-        if (rootTerrain && !rootTerrain->roots.empty()) {
-            auto& data = changeRootTerrain();
-            for (const auto& [cell, root] : data.roots) {
-                auto tile = tiles[cell / (SIZE_X * SIZE_Y)]
-                                 [(cell / SIZE_X) % SIZE_Y][cell % SIZE_X];
-                if (!grown.test(tile.block_id)) continue;
-                tile.block_id = root.block;
-                tile.cover = root.cover;
-                tile.coverState = root.coverState;
-                setCell(cell, tile, root.shape);
-            }
-            data.roots.clear();
-        }
-        legacyRootShape = false;
     }
 
     Tile& tileAt(uint16_t index) {

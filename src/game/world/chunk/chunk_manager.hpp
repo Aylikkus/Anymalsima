@@ -430,7 +430,7 @@ class ChunkManager {
     // Records that a Ready chunk's wood is up to date with `stamp`.
     // persist: its tiles changed and must be saved with the stamp.
     void setTreeStamp(const ChunkCoord& coord, TreeStamp stamp, bool persist);
-    // Cut and planted trees (trees.dat). Set the loaded overrides before
+    // Cut and planted trees (structures.dat). Set the loaded overrides before
     // regions register; later changes come with updateTree.
     void setTreeOverrides(TreeOverridesPtr overrides);
     const TreeOverridesPtr& treeOverrides() const { return overrides; }

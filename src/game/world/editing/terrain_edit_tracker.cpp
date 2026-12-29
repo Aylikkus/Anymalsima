@@ -9,7 +9,7 @@
 
 namespace {
 bool hasTileEdits(const Chunk& chunk) {
-    return chunk.legacyRootTerrain || !chunk.removedStructurePieces().empty() ||
+    return !chunk.removedStructurePieces().empty() ||
            (chunk.rootTerrain && !chunk.rootTerrain->edited.empty());
 }
 
@@ -290,8 +290,7 @@ bool TerrainEditTracker::refresh(uint64_t key) {
                     const auto actual = livingWood ? 0 : tile.block_id;
                     const bool wound =
                         aboveWater && !livingWood && landmarkWood.test(cell) &&
-                        (chunk->legacyRootTerrain ||
-                         chunk->rootEdited(uint16_t(cell)) ||
+                        (chunk->rootEdited(uint16_t(cell)) ||
                          (previous &&
                           std::binary_search(previous->begin(), previous->end(),
                                              uint16_t(cell))));

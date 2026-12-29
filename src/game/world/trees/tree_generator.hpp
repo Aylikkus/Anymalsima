@@ -170,7 +170,7 @@ struct RegionTreesInput {
     uint32_t seed = 0;
     // Landmarks within two regions of `region` (others cannot matter).
     const std::vector<TreeLandmark>* landmarks = nullptr;
-    // Cut and planted trees (trees.dat); null: none.
+    // Cut and planted trees; null: none.
     const TreeOverrideMap* overrides = nullptr;
     // Placement only (far billboards): every tree takes its shared shape
     // (no ground fit, no own skeleton, no wood bounds, no cuts); landmarks
@@ -250,8 +250,7 @@ std::vector<TreeWoodChange> treeWoodChanges(const Chunk& chunk,
                                             const ChunkCoord& coord,
                                             const TreeColumn& column,
                                             const TreeSpeciesTable& table,
-                                            double since, double today,
-                                            bool legacyBark = false);
+                                            double since, double today);
 // The same change before the tiles are consulted: pure rasterization, safe
 // on any thread (a massive tree costs milliseconds per chunk). `remove`
 // lists tiles to clear if they still hold either wood ID (block or
@@ -263,7 +262,7 @@ struct TreeWoodDelta {
 };
 TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,
                             const TreeSpeciesTable& table, double since,
-                            double today, bool legacyBark = false);
+                            double today);
 // One cut of one immutable tree snapshot, without unrelated growth or cuts.
 // Settling also fills the new wood which appears at this cut's age.
 TreeWoodDelta treeCutWoodDelta(const ChunkCoord& coord,
@@ -292,10 +291,12 @@ inline void applyTreeWoodChanges(Chunk& chunk,
 
 // Roots replace only eligible natural terrain. A separate path keeps buried
 // wood out of the air-only structure proxy and skylight projections.
-std::vector<TreeWoodChange> treeRootChanges(
-    const Chunk& chunk, const ChunkCoord& coord, const TreeColumn& column,
-    const TreeSpeciesTable& table, const ChunkColumnInputs& terrain,
-    double since, double today, bool legacyBark = false);
+std::vector<TreeWoodChange> treeRootChanges(const Chunk& chunk,
+                                            const ChunkCoord& coord,
+                                            const TreeColumn& column,
+                                            const TreeSpeciesTable& table,
+                                            const ChunkColumnInputs& terrain,
+                                            double since, double today);
 
 // Writes the column's wood at `day` into the air tiles of one chunk.
 // Returns the number of tiles written.

@@ -167,8 +167,6 @@ void LocationGenerator::generateChunk(
     uint8_t snowBlock) const {
     chunk.clearSolidStorage();
     chunk.rootTerrain.reset();
-    chunk.legacyRootTerrain = false;
-    chunk.legacyRootShape = false;
     const int chunkBaseY = coord.y * Chunk::SIZE_Y;
 
     (void)regionOriginChunk;

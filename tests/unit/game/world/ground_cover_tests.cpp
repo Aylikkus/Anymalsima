@@ -134,32 +134,10 @@ TEST(cover_codec_versions) {
     EQUAL(int(decoded.tiles[1][3][0].coverState), 0x3F, "whole state byte");
     CHECK(decoded.tiles[1][3][0].isSolid());
 
-    // A version 1 blob (three-byte palette) decodes with no cover.
-    BinaryWriter v1;
-    v1.write(uint8_t(1));
-    v1.write(uint16_t(2));
-    for (const uint8_t block : {0, 7}) {
-        v1.write(block);
-        v1.write(uint8_t(0));
-        v1.write(uint8_t(0));
-    }
-    Bytes indices(Chunk::SIZE_X * Chunk::SIZE_Y * Chunk::SIZE_Z);
-    indices[5] = std::byte{1};
-    v1.write(uint8_t(0));  // stored without compression
-    v1.writeBlock(indices);
-    Chunk old{};
-    old.tiles[0][0][0].setCover(9, 9);  // stale contents are replaced
-    chunk_codec::decode(v1.take(), old);
-    EQUAL(int(old.tiles[0][0][5].block_id), 7, "v1 block");
-    for (const auto& plane : old.tiles)
-        for (const auto& row : plane)
-            for (const auto& tile : row)
-                CHECK(tile.cover == 0 && tile.coverState == 0);
-
     // A state without a cover id is corrupt.
     Chunk uniform{};
     auto bad = chunk_codec::encode(uniform);
-    EQUAL(bad.size(), size_t(3 + 5), "uniform v2 chunk");
+    EQUAL(bad.size(), size_t(3 + 5), "uniform chunk");
     bad[7] = std::byte{3};  // coverState of the only palette entry
     bool threw = false;
     try {

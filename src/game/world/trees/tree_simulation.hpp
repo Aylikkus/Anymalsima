@@ -83,7 +83,7 @@ class TreeSimulation {
     // Clears all of them now (tests, tools).
     void finishClears();
 
-    // trees.dat must be written (a cut or a planted tree).
+    // structures.dat must be written (a cut or a planted tree).
     bool dirty() const { return changed; }
     void clearDirty() { changed = false; }
     // Debug counters.

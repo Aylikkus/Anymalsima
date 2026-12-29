@@ -22,9 +22,6 @@
 // Saved per chunk with its wood (TreeStamp): growth is only reconciled into
 // wood made by the same version, so a changed algorithm never grows
 // new-shape wood next to old wood. Bump with any change to their output.
-inline constexpr uint16_t TreeBarkOnlyVersion = 3;
-inline constexpr uint16_t TreeBeforeRootCollarVersion = 4;
-// v6: sphere landmark and large ordinary trees stay clear of the atlas seam.
 inline constexpr uint16_t TreeVersion = 6;
 
 struct TreeVec {
@@ -95,16 +92,16 @@ struct TreeCut {
     float t = 0;
     float age = 0;
     // The cut face through the cut point: zero for a plane perpendicular to
-    // the segment (thin parts, trunks, cuts saved before trees.dat v3),
-    // else the unit normal of the face the player sawed, pointing away from
+    // the segment (thin parts, trunks), else the unit normal of the face the
+    // player sawed, pointing away from
     // the stump (a grid row, or the plane fitted to a slanted slit). A
     // sloping limb must end at its slit; a perpendicular plane through it
     // would leave a wedge of blocks beyond the slit.
     TreeVec normal{};
     bool operator==(const TreeCut&) const = default;
 };
-// Unit normal of a trees.dat v3 grid plane code (+-1..3: +-x, +-y, +-z;
-// zero for a perpendicular cut).
+// Unit normal of a grid plane code (+-1..3: +-x, +-y, +-z; zero for a
+// perpendicular cut).
 inline TreeVec treeCutNormal(int8_t plane) {
     const float sign = plane < 0 ? -1.f : 1.f;
     switch (plane < 0 ? -plane : plane) {

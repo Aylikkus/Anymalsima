@@ -1110,7 +1110,7 @@ TEST(tree_saved_chunks_not_edits) {
         tracker.update();
         EQUAL(edits.size(), size_t(0), "trees are not edits");
     }
-    // Saved before trees existed (no stamp, no wood): whole trees once.
+    // A stored chunk without flora receives its generated trees once.
     {
         std::map<unsigned, ChunkBlob> bare;
         for (unsigned y = TreeStream::Low; y < TreeStream::High; ++y) {
@@ -3766,7 +3766,7 @@ TEST(tree_wood_layers) {
     }
 }
 
-TEST(tree_legacy_bark_migrates_and_core_supports_cut) {
+TEST(tree_saved_core_supports_cut) {
     constexpr unsigned cx = 18, cz = 18;
     constexpr int day = 10000;
     const TreeAnchor a{int(cx * 16 + 8), 590, int(cz * 16 + 8)};
@@ -3824,29 +3824,24 @@ TEST(tree_legacy_bark_migrates_and_core_supports_cut) {
         CHECK(std::find(voxels->blocks.begin(), voxels->blocks.end(),
                         rule.woodBlock) != voxels->blocks.end());
     }
-    Chunk legacy = *fresh.chunks->getChunk(coord);
-    EQUAL(legacy.tiles[8][cutY % 16][8].block_id, rule.innerWoodBlock,
+    Chunk saved = *fresh.chunks->getChunk(coord);
+    EQUAL(saved.tiles[8][cutY % 16][8].block_id, rule.innerWoodBlock,
           "fresh chunk has a core");
-    for (auto& slice : legacy.tiles)
-        for (auto& row : slice)
-            for (auto& tile : row)
-                if (tile.block_id == rule.innerWoodBlock)
-                    tile.block_id = rule.woodBlock;
-    legacy.tiles[8][holeY % 16][8].block_id = 0;
-    legacy.markRootEdited(Chunk::cell(8, holeY % 16, 8));
+    saved.tiles[8][holeY % 16][8].block_id = 0;
+    saved.markRootEdited(Chunk::cell(8, holeY % 16, 8));
 
     TreeStream loaded;
     loaded.chunks->setTreeOverrides(overrides);
     loaded.chunks->setFloraDay(day);
     loaded.load(
         cx, cz,
-        {{slab, std::make_shared<const Bytes>(chunk_codec::encode(legacy))}},
+        {{slab, std::make_shared<const Bytes>(chunk_codec::encode(saved))}},
         {{slab, std::make_shared<const Bytes>(
-                    flora_codec::encode({}, {day, TreeBarkOnlyVersion}))}});
+                    flora_codec::encode({}, {day, TreeVersion}))}});
     EQUAL(loaded.chunks->treeStamp(coord).version, TreeVersion,
-          "legacy stamp upgraded");
+          "saved tree stamp");
     EQUAL(loaded.chunks->tileAt(a.x, cutY, a.z)->block_id, rule.innerWoodBlock,
-          "legacy bark converted to core");
+          "saved core retained");
     CHECK(loaded.chunks->tileAt(a.x, holeY, a.z)->isAir());
     for (unsigned z = cz - 1; z <= cz + 1; ++z)
         for (unsigned x = cx - 1; x <= cx + 1; ++x)
@@ -3983,56 +3978,6 @@ TEST(tree_roots_wrap_and_preserve_substrate) {
         EQUAL(int(root->cover), 1, "saved cover");
         EQUAL(int(root->coverState), 7, "saved cover density");
     }
-
-    BinaryWriter legacy;
-    for (const auto byte : {2, 1, 0, soil, 0, 0, 0, 0})
-        legacy.write(uint8_t(byte));
-    chunk_codec::decode(legacy.take(), restored);
-    CHECK(restored.legacyRootTerrain);
-    CHECK(mature(restored, 15, seamColumn).empty());
-    chunk_codec::decode(chunk_codec::encode(restored), chunk);
-    CHECK(chunk.legacyRootTerrain);
-}
-
-TEST(tree_elder_roots_backfill_uphill_contact) {
-    constexpr unsigned cx = 18, cz = 18;
-    constexpr int x = int(cx * 16 + 8), z = int(cz * 16 + 8);
-    TreeStream plain;
-    plain.load(cx, cz);
-    const auto inputs = plain.chunks->generatedColumns(cx, cz);
-    CHECK(inputs);
-    const int surface = inputs->columns[8 * 16 + 8].surface_y;
-    const int y = surface - 2;
-    const unsigned slab = unsigned(y / 16);
-    const ChunkCoord coord{cx, slab, cz};
-    Chunk previous = *plain.chunks->getChunk(coord);
-    const Tile soil = previous.tiles[8][y % 16][8];
-    CHECK(soil.isSolid());
-    previous.tiles[8][y % 16][9] = Tile{};
-    previous.markRootEdited(Chunk::cell(9, y % 16, 8));
-
-    TreeRecord record;
-    record.anchor = {x, surface - 8, z};
-    record.key = plantedTreeKey(record.anchor);
-    record.species = species("trees.elder").id;
-    record.seed = 7;
-    record.headroom = 40;
-    record.birthDay = -150000;
-    const auto overrides = std::make_shared<const TreeOverrideMap>(
-        TreeOverrideMap{{record.key, record}});
-    TreeStream reloaded;
-    reloaded.chunks->setTreeOverrides(overrides);
-    reloaded.load(
-        cx, cz,
-        {{slab, std::make_shared<const Bytes>(chunk_codec::encode(previous))}},
-        {{slab, std::make_shared<const Bytes>(flora_codec::encode(
-                    {}, {0, TreeBeforeRootCollarVersion}))}});
-    const auto* root = reloaded.chunks->rootAt(x, y, z);
-    CHECK(root && root->owner == record.key && root->block == soil.block_id);
-    CHECK(reloaded.chunks->tileAt(x + 1, y, z)->isAir());
-    CHECK(!reloaded.chunks->rootAt(x + 1, y, z));
-    EQUAL(reloaded.chunks->treeStamp(coord).version, TreeVersion,
-          "uphill root contact saved at the current version");
 }
 
 TEST(tree_live_roots_respect_edits_and_support) {
@@ -4076,18 +4021,6 @@ TEST(tree_live_roots_respect_edits_and_support) {
         if (saved.chunks.contains(index)) chunks[slab] = saved.chunks.at(index);
         if (saved.flora.contains(index)) flora[slab] = saved.flora.at(index);
     }
-    // Simulate a saved voxel from the deeper prototype. Loading v3 should
-    // restore its substrate and grow the new shape at the saved time.
-    const int oldRootY = y - 12;
-    const unsigned oldSlab = unsigned(oldRootY / 16);
-    Chunk oldRoots = *f.chunks->getChunk({cx, oldSlab, cz});
-    auto& oldTile = oldRoots.tiles[8][oldRootY % 16][8];
-    CHECK(oldTile.isSolid() && !f.chunks->rootAt(x, oldRootY, z));
-    oldRoots.recordRoot(Chunk::cell(8, oldRootY % 16, 8), key, oldTile);
-    oldTile.block_id = f.chunks->treeSpecies().find(tree.id)->woodBlock;
-    Bytes oldBlob = chunk_codec::encode(oldRoots);
-    oldBlob.front() = std::byte{3};
-    chunks[oldSlab] = std::make_shared<const Bytes>(std::move(oldBlob));
     sweepAll(sim, 1000);
     const auto* root = f.chunks->rootAt(x, y, z);
     CHECK(root && root->owner == key);

@@ -2363,8 +2363,6 @@ void ChunkManager::dispatchGeneration() {
                     try {
                         chunk_codec::decode(*stored, *result);
                         const auto& grown = treeRules->grown();
-                        const bool reshapeRoots = result->legacyRootShape;
-                        if (reshapeRoots) result->restoreRootSubstrate(grown);
                         bool baselineChanged = !savedBaseline && baseline;
                         if (savedBaseline) {
                             try {
@@ -2392,28 +2390,23 @@ void ChunkManager::dispatchGeneration() {
                         out.structuresUsed = structures;
                         out.baselineChanged = baselineChanged;
                         out.iceApplied = iceApplied;
-                        const auto growRoots = [&](double since,
-                                                   bool legacyBark = false) {
+                        const auto growRoots = [&](double since) {
                             if (!columns) return false;
                             const auto roots = treeRootChanges(
                                 *result, coord, *trees, *treeRules, *columns,
-                                since, day, legacyBark);
+                                since, day);
                             applyTreeWoodChanges(*result, roots);
                             return !roots.empty();
                         };
-                        // Chunks saved before trees existed get whole trees
-                        // once; later ones catch up on growth and on cuts
-                        // made while they were unloaded (only wood of the
-                        // same tree generator version).
+                        // Stored chunks carry their tree stamp beside the
+                        // plants. Catch up on growth and on cuts made while
+                        // the chunk was unloaded (only wood of the same tree
+                        // generator version).
                         const auto addTrees = [&] {
-                            if (reshapeRoots) {
-                                growRoots(-INFINITY);
-                                out.treesPlaced = true;
-                            }
                             if (!out.trees.placed()) {
                                 placeTreeWood(*result, coord, *trees,
                                               *treeRules, day);
-                                if (!reshapeRoots) growRoots(-INFINITY);
+                                growRoots(-INFINITY);
                                 out.trees = stamp;
                                 out.treesPlaced = true;
                                 return;
@@ -2422,26 +2415,15 @@ void ChunkManager::dispatchGeneration() {
                             // chunk may have been saved earlier that day,
                             // before the cut (its wood would stay, unseen
                             // high up, and shade the ground below).
-                            const bool legacyBark =
-                                out.trees.version == TreeBarkOnlyVersion;
-                            const bool addRootCollar =
-                                out.trees.version ==
-                                TreeBeforeRootCollarVersion;
-                            if ((!legacyBark && !addRootCollar &&
-                                 out.trees.version != TreeVersion) ||
+                            if (out.trees.version != TreeVersion ||
                                 out.trees.day > day)
                                 return;
-                            const auto changes = treeWoodChanges(
-                                *result, coord, *trees, *treeRules,
-                                out.trees.day, day, legacyBark);
+                            const auto changes =
+                                treeWoodChanges(*result, coord, *trees,
+                                                *treeRules, out.trees.day, day);
                             applyTreeWoodChanges(*result, changes);
-                            const bool backfill = legacyBark || addRootCollar;
-                            const bool rootsChanged =
-                                !reshapeRoots &&
-                                growRoots(backfill ? -INFINITY : out.trees.day,
-                                          backfill);
-                            out.treesPlaced = reshapeRoots || rootsChanged ||
-                                              legacyBark || !changes.empty();
+                            const bool rootsChanged = growRoots(out.trees.day);
+                            out.treesPlaced = rootsChanged || !changes.empty();
                             out.trees = stamp;
                         };
                         if (storedFlora) {
@@ -2464,8 +2446,8 @@ void ChunkManager::dispatchGeneration() {
                             }
                         }
                         addTrees();
-                        // Older saves: regrow generated plants where the
-                        // ground still allows them.
+                        // A stored chunk without flora regrows its
+                        // generated plants where the ground allows them.
                         out.flora = plants(result.get());
                         out.floraRegrown = out.flora != nullptr;
                         out.structureBaseline = baseline;

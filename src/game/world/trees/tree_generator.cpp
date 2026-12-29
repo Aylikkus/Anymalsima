@@ -807,7 +807,7 @@ TreeColumn makeTreeColumn(unsigned chunkX, unsigned chunkZ,
 
 TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,
                             const TreeSpeciesTable& table, double since,
-                            double today, bool legacyBark) {
+                            double today) {
     TreeWoodDelta out;
     const TreeTileBox box{
         int(coord.x) * Chunk::SIZE_X,     int(coord.y) * Chunk::SIZE_Y,
@@ -833,7 +833,7 @@ TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,
                     ageThen = tree.growthAge(since);
         const bool growing = ageNow > ageThen;
         const bool changingShape = growing && ageThen < k.matureAge();
-        const bool classify = legacyBark || changingShape;
+        const bool classify = changingShape;
         const bool preserveEdits = rule->species.cut.fell == TreeFell::Settle;
         if (!classify && tree.cuts.empty()) continue;
         markTreeWoodLayers(k, tree.uncut.get(), entry.anchor, part, ageNow,
@@ -890,8 +890,7 @@ TreeWoodDelta treeWoodDelta(const ChunkCoord& coord, const TreeColumn& column,
                         out.add.push_back({.index = cell,
                                            .block = block,
                                            .preserveEdit = preserveEdits});
-                    if (now[m] == 2 && (legacyBark || then[m]) &&
-                        !sharedBark.test(m))
+                    if (now[m] == 2 && then[m] && !sharedBark.test(m))
                         out.recolor.push_back(
                             {cell, block, 0, rule->woodBlock});
                 }
@@ -1029,19 +1028,19 @@ std::vector<TreeWoodChange> treeWoodChanges(const Chunk& chunk,
                                             const ChunkCoord& coord,
                                             const TreeColumn& column,
                                             const TreeSpeciesTable& table,
-                                            double since, double today,
-                                            bool legacyBark) {
-    return filterTreeWood(
-        chunk, treeWoodDelta(coord, column, table, since, today, legacyBark));
+                                            double since, double today) {
+    return filterTreeWood(chunk,
+                          treeWoodDelta(coord, column, table, since, today));
 }
 
-std::vector<TreeWoodChange> treeRootChanges(
-    const Chunk& chunk, const ChunkCoord& coord, const TreeColumn& column,
-    const TreeSpeciesTable& table, const ChunkColumnInputs& terrain,
-    double since, double today, bool legacyBark) {
+std::vector<TreeWoodChange> treeRootChanges(const Chunk& chunk,
+                                            const ChunkCoord& coord,
+                                            const TreeColumn& column,
+                                            const TreeSpeciesTable& table,
+                                            const ChunkColumnInputs& terrain,
+                                            double since, double today) {
     std::vector<TreeWoodChange> changes;
-    if (chunk.legacyRootTerrain || (since >= today && !legacyBark))
-        return changes;
+    if (since >= today) return changes;
     constexpr int Side = Chunk::SIZE_X;
     const int x0 = int(coord.x) * Side, y0 = int(coord.y) * Side,
               z0 = int(coord.z) * Side;
@@ -1057,7 +1056,7 @@ std::vector<TreeWoodChange> treeRootChanges(
         if (!tree.roots) continue;
         const float start = tree.growthAge(since), end = tree.growthAge(today);
         const bool growing = start < tree.roots->maturity && end > start;
-        if (!growing && !legacyBark) continue;
+        if (!growing) continue;
         const int shift = entry.anchor.x - tree.anchor.x;
         auto box = tree.rootWood;
         box.x0 += shift;
@@ -1091,8 +1090,7 @@ std::vector<TreeWoodChange> treeRootChanges(
                                                      : species->woodBlock;
                     if (const auto* root = chunk.rootAt(cell);
                         root && root->owner == tree.key && after[i] == 2 &&
-                        tile.block_id == species->woodBlock &&
-                        (before[i] || legacyBark)) {
+                        tile.block_id == species->woodBlock && before[i]) {
                         changes.push_back(
                             {cell, block, tree.key, species->woodBlock});
                         continue;

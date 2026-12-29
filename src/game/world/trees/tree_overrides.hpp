@@ -11,7 +11,7 @@
 // Trees that differ from generation (docs/handoff/trees.md, "Tree state and
 // persistence"): cuts made to generated trees, generated trees that died
 // and were removed, and trees planted during play. Authoritative (saved in
-// trees.dat); untouched generated trees are never stored, they are regenerated
+// structures.dat); untouched generated trees are never stored, they are regenerated
 // from the seed.
 struct TreeRecord {
     // Planted keys have the two high bits 01. Generated landmarks have
