@@ -1,7 +1,17 @@
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+
+#include "flora_assets.hpp"
+#include "serialization/file_io.hpp"
 #include "test.hpp"
+#include "test_assets.hpp"
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/definition.hpp"
+#include "world/generation/features/load.hpp"
 #include "world/generation/region.hpp"
+#include "world/generation/world_generator.hpp"
+#include "world/hydrology/generated_hydrology.hpp"
 
 namespace {
 const std::string valid = R"({
@@ -112,4 +122,117 @@ TEST(feature_compile_errors) {
         "mod:z");
     b.key = a.key;
     check("z.json [mod:shore] $.id: duplicate feature");
+}
+
+TEST(feature_manifest) {
+    auto data = FileIO::readJson(ITEM_MANIFEST_PATH).at("data");
+    test::Assets assets;
+    for (int i = 0; i < 2; ++i) {
+        features::loadCatalog(assets, data, ASSET_ROOT);
+        auto catalog = assets.getCatalog<features::Catalog>();
+        for (auto* schedule : {&catalog->torus, &catalog->sphere}) {
+            auto it = std::ranges::find_if(*schedule, [&](const auto& rule) {
+                return catalog->keys.at(rule.writer) == "base:beach";
+            });
+            CHECK(it != schedule->end());
+            CHECK(!it->prerequisite);
+            Region r{};
+            r.land = LandType::PLAINS;
+            r.water_distance = 1;
+            r.temperature_c = -5.f;
+            CHECK(!it->matchesFields(r, false));
+            r.temperature_c = std::nextafter(-5.f, 0.f);
+            CHECK(it->matchesFields(r, false));
+            CHECK(it->matchesFields(r, true) == (schedule == &catalog->torus));
+            r.water_distance = 2;
+            CHECK(!it->matchesFields(r, false));
+            r.water_distance = 1;
+            r.land = LandType::SHORE;
+            CHECK(!it->matchesFields(r, false));
+        }
+        std::reverse(data.begin(), data.end());
+    }
+}
+
+TEST(feature_catalog_replacement) {
+    auto root = std::filesystem::path(TEST_SCRATCH_DIR) / "feature_catalog";
+    std::filesystem::create_directories(root);
+    auto write = [&](std::string file, std::string contents) {
+        std::ofstream out(root / file);
+        out << contents;
+        out.close();
+        CHECK(out.good());
+    };
+    write("a.json", valid);
+    write("z.json", replace("mod:shore", "mod:z"));
+    test::Assets assets;
+    Json data =
+        Json::parse(R"([{"type":"features","files":["z.json","a.json"]}])");
+    features::loadCatalog(assets, data, root);
+    auto first = assets.getCatalog<features::Catalog>();
+    EQUAL(first->keys.size(), 2u, "both files");
+    auto failureMessage = [&]() {
+        try {
+            features::loadCatalog(assets, data, root);
+        } catch (const std::runtime_error& e) {
+            CHECK(assets.getCatalog<features::Catalog>() == first);
+            return std::string(e.what());
+        }
+        throw std::runtime_error("published invalid catalog");
+    };
+    write("z.json", valid);
+    CHECK(failureMessage().find("duplicate feature") != std::string::npos);
+    write("a.json", replace("per_region", "unsupported"));
+    write("z.json", "{}");
+    auto message = failureMessage();
+    CHECK(message.starts_with("a.json [mod:shore] $.placement[0].strategy"));
+    auto& files = data.at(0).at("files");
+    std::reverse(files.begin(), files.end());
+    EQUAL(failureMessage(), message, "stable parse errors");
+    files = Json::array({"missing.json"});
+    CHECK(failureMessage().find("missing.json") != std::string::npos);
+    files = Json::array({"a.json"});
+    write("a.json", valid);
+    features::loadCatalog(assets, data, root);
+    EQUAL(assets.getCatalog<features::Catalog>()->keys.size(), 1u,
+          "replacement");
+    EQUAL(first->keys.at(1), "mod:z", "retained old snapshot");
+}
+
+// The generation path remains independent of the new catalog throughout B.
+// Compare the first shipped predicate with actual T64 and S64 memberships.
+TEST(feature_beach_parity) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto catalog = assets.getCatalog<features::Catalog>();
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto settings = WorldGenSettings::fromSeed(20261212);
+        settings.width = settings.height = 64;
+        settings.setShape(shape);
+        auto neverCancel = [] { return false; };
+        auto world = WorldGenerator{}.generate(settings, &assets, neverCancel);
+        EQUAL(world.regions.size(), 4096u, "generated region count");
+        const bool sphere = shape == WorldShape::SphereOctahedral;
+        const auto& rules = sphere ? catalog->sphere : catalog->torus;
+        auto beach = std::ranges::find_if(rules, [&](const auto& rule) {
+            return catalog->keys.at(rule.writer) == "base:beach";
+        });
+        CHECK(beach != rules.end());
+        const auto ocean =
+            sphere ? GeneratedHydrology::sphereOceanRegions(world, neverCancel)
+                   : std::vector<bool>{};
+        size_t hits = 0;
+        for (size_t i = 0; i < world.regions.size(); ++i) {
+            const auto& region = world.regions[i];
+            const bool match =
+                beach->matchesFields(region, sphere && ocean.at(i));
+            EQUAL(match, region.hasFeature(FeatureMask::BEACH),
+                  std::string(sphere ? "S64" : "T64") + " region " +
+                      std::to_string(i));
+            hits += match;
+        }
+        EQUAL(hits, sphere ? 240u : 300u, "Gate A beach count");
+    }
 }

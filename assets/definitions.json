@@ -221,6 +221,12 @@
   "compute_shaders": {},
   "data": [
     {
+      "type": "features",
+      "files": [
+        "assets/data/features/regional/beach.json"
+      ]
+    },
+    {
       "type": "materials",
       "files": [
         "assets/data/materials/rocks.json",

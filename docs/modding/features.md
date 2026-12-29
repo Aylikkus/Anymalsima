@@ -51,3 +51,21 @@ ID text. To require an earlier membership on the same region, add
 must exist on that topology and precede this one. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
 This first subset has no random rolls, fallback, effects or material writes.
+
+## Loading a definition
+
+Save the object under `assets/data/features/<family>/<name>.json`. The
+family folder organizes files and has no effect on priority. See
+[the shipped beach rules](../../assets/data/features/regional/beach.json)
+for both topologies. The sphere rule excludes ocean regions because the
+sphere generator exits the regional pass early there.
+
+After adding, moving or deleting files, run `python3 generate_assets.py`
+from the repository root with the built shader compiler available. Check
+the `features` group in `assets/definitions.json` and rebuild the app to
+refresh its copied assets. Keep at least one definition in the group.
+
+The loader validates the complete group before publishing it. For example,
+`shore.json [example:coast] $.placement[0].requires_feature: unknown feature example:bay`
+means the first rule reads an ID missing from the manifest's definitions.
+Check spelling and regenerate the manifest after adding the missing file.

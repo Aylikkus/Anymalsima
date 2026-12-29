@@ -2,7 +2,9 @@
 
 #include <bgfx/bgfx.h>
 
+#include <any>
 #include <limits>
+#include <memory>
 #include <span>
 #include <stdexcept>
 #include <string>
@@ -59,6 +61,23 @@ class IAssets {
 
     template <typename T>
     const DataStorage<T>& getStorage() const;
+
+    // Whole catalogs resolve references across files before publication.
+    // Retaining this snapshot keeps its local IDs valid across replacement.
+    template <typename T>
+    std::shared_ptr<const T> getCatalog() const {
+        return std::any_cast<std::shared_ptr<const T>>(
+            catalogs.at(T::TypeName));
+    }
+
+    template <typename T>
+    void registerCatalog(std::shared_ptr<const T> catalog) {
+        if (!catalog) throw std::invalid_argument("null asset catalog");
+        catalogs.insert_or_assign(T::TypeName, std::move(catalog));
+    }
+
+   private:
+    std::unordered_map<std::string, std::any> catalogs;
 
    protected:
     std::unordered_map<std::string, std::unique_ptr<IDataStorage>> dataStorages;

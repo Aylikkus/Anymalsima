@@ -17,6 +17,8 @@
 #include "items/soil_validation.hpp"
 #include "items/thermal_item.hpp"
 #include "utils/utf8.hpp"
+#include "world/generation/features/catalog.hpp"
+#include "world/generation/features/load.hpp"
 
 const bgfx::Memory* ResourceManager::loadMemory(const std::string& path) {
     std::ifstream file(path, std::ios::binary | std::ios::ate);
@@ -140,10 +142,11 @@ void ResourceManager::loadFromJson(const Json& j) {
     }
 
     if (j.contains("data")) {
-        for (const auto& entry : j["data"]) {
-            std::string type = entry["type"];
+        for (const auto& entry : j.at("data")) {
+            std::string type = entry.at("type");
+            if (type == features::Catalog::TypeName) continue;
 
-            for (const auto& file : entry["files"]) {
+            for (const auto& file : entry.at("files")) {
                 Json data = FileIO::readJson(file);
 
                 auto it = loaders.find(type);
@@ -177,6 +180,7 @@ void ResourceManager::loadFromJson(const Json& j) {
             throw std::runtime_error(block.name + ": missing material " +
                                      block.material);
     }
+    features::loadCatalog(*this, j.at("data"));
 }
 
 void ResourceManager::clear() {

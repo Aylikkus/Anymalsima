@@ -20,6 +20,7 @@ struct Rule {
 };
 
 struct Catalog {
+    static constexpr auto TypeName = "features";
     std::vector<std::string> keys;
     std::vector<Rule> torus;
     std::vector<Rule> sphere;

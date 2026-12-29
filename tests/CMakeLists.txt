@@ -8,6 +8,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_field.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/definition.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/catalog.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/load.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -254,6 +255,9 @@ set(world_cases
     feature_schema_errors
     feature_compile_order
     feature_compile_errors
+    feature_manifest
+    feature_beach_parity
+    feature_catalog_replacement
     tile_shape_profiles
     tile_shape_seams
     tile_shape_intersections
