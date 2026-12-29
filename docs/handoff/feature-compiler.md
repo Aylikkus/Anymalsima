@@ -85,3 +85,18 @@ including shore. Sphere reads the connected ocean mask. The JSON priority
 of the reef rule preserves its different place in each pass.
 
 All twelve Gate A quick, variation and cancellation tests passed in 51.89 s.
+
+## Step 5. Bind ordered mineral layers
+
+Step 4 landed in c7b98c8. The compiler now resolves soil effects after
+block and material registration, including the permafrost substrate.
+Weights use strict double comparisons. A mod fixture binds basalt and
+salt crust in authored order. Reject unsupported operations, duplicate
+writes, malformed weights, unknown blocks, missing materials and incompatible
+block capabilities. These first two roles accept opaque, inert tagged
+rock. Vent heat, shared ice and snow require separate contracts.
+
+Release app, world_logic_tests and feature_climate built. All twelve
+focused cases passed in 7.37 s, including the two new binding cases.
+The copied permafrost definition matched the source. The next step
+exercises the compiled operations independently of gameplay.

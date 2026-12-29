@@ -37,6 +37,6 @@ void loadCatalog(IAssets& assets, const Json& data,
                                 bytes.size());
         definitions.push_back(parse(file, source));
     }
-    assets.registerCatalog(compile(std::move(definitions)));
+    assets.registerCatalog(compile(std::move(definitions), &assets));
 }
 }  // namespace features

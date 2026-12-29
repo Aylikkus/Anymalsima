@@ -266,6 +266,8 @@ endforeach()
 set(world_cases
     feature_schema
     feature_humidity
+    feature_soil_binding
+    feature_soil_errors
     feature_schema_errors
     feature_compile_order
     feature_compile_errors

@@ -145,7 +145,8 @@ TEST(feature_compile_errors) {
 
 TEST(feature_manifest) {
     auto data = FileIO::readJson(ITEM_MANIFEST_PATH).at("data");
-    test::Assets assets;
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
     for (int i = 0; i < 2; ++i) {
         features::loadCatalog(assets, data, ASSET_ROOT);
         auto catalog = assets.getCatalog<features::Catalog>();
@@ -254,4 +255,98 @@ TEST(feature_beach_parity) {
         }
         EQUAL(hits, sphere ? 240u : 300u, "Gate A beach count");
     }
+}
+
+namespace {
+std::string withEffects(std::string effects) {
+    return replace("\"placement\"",
+                   "\"soil_effects\":[" + effects + "],\"placement\"");
+}
+const std::string substrate =
+    R"({"op":"replace_substrate","block":"blocks.basalt","weight_gt":0.35})";
+const std::string crust =
+    R"({"op":"replace_dry_surface","block":"blocks.salt_crust","weight_gt":0.5})";
+}  // namespace
+
+TEST(feature_soil_binding) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    auto mod =
+        features::parse("mod.json", withEffects(substrate + "," + crust));
+    auto result = features::compile({mod}, &assets);
+    auto& effects = result->soilEffects.at(0);
+    EQUAL(effects.size(), 2u, "two ordered operations");
+    CHECK(effects[0].operation == features::SoilOperation::ReplaceSubstrate);
+    CHECK(effects[1].operation == features::SoilOperation::ReplaceDrySurface);
+    CHECK(effects[0].weightAbove == .35);
+    const auto& blocks = assets.getStorage<Block>();
+    EQUAL(effects[0].blockId, blocks.get("blocks.basalt").id, "alternate rock");
+    EQUAL(effects[1].blockId, blocks.get("blocks.salt_crust").id, "surface");
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto shipped = assets.getCatalog<features::Catalog>();
+    auto key = std::ranges::find(shipped->keys, "base:permafrost");
+    CHECK(key != shipped->keys.end());
+    auto& frozen = shipped->soilEffects.at(key - shipped->keys.begin());
+    EQUAL(frozen.size(), 1u, "frozen profile");
+    CHECK(frozen.front().operation ==
+          features::SoilOperation::ReplaceSubstrate);
+    CHECK(frozen.front().weightAbove == .35);
+    EQUAL(frozen.front().blockId, blocks.get("blocks.permafrost").id,
+          "frozen substrate");
+}
+
+TEST(feature_soil_errors) {
+    rejects(withEffects(substrate + "," + substrate), "duplicate soil write");
+    rejects(withEffects(""), "$.soil_effects");
+    auto invalid = Json::parse(substrate);
+    for (auto value : {Json(-0.01), Json(1), Json("0.5"), Json(false)}) {
+        invalid["weight_gt"] = value;
+        rejects(withEffects(invalid.dump()), ".weight_gt");
+    }
+    invalid["op"] = "unsupported";
+    rejects(withEffects(invalid.dump()), ".op");
+    auto mod = features::parse("mod.json", withEffects(substrate));
+    test::Assets assets;
+    auto rejectsBlock = [&](std::string reason) {
+        try {
+            features::compile({mod}, &assets);
+        } catch (const std::runtime_error& e) {
+            std::string error = e.what();
+            CHECK(
+                error.starts_with("mod.json [mod:shore] "
+                                  "$.soil_effects[0].block: blocks.basalt: "));
+            CHECK(error.find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid soil block");
+    };
+    assets.setData<Block>({});
+    rejectsBlock("unknown block");
+    Block rock;
+    rock.id = 1;
+    rock.name = "blocks.basalt";
+    rock.material = "materials.basalt";
+    rock.target_tags = {"rock"};
+    assets.setData<Block>({rock});
+    rejectsBlock("missing material");
+    Material material;
+    material.name = rock.material;
+    assets.setData<Material>({material});
+    auto incompatible = [&](auto change) {
+        auto bad = rock;
+        change(bad);
+        assets.setData<Block>({bad});
+        rejectsBlock("inert opaque terrain rock");
+    };
+    incompatible([](Block& b) { b.id = 0; });
+    incompatible([](Block& b) { b.properties.opacity = 14; });
+    incompatible([](Block& b) { b.properties.natural_growth = true; });
+    incompatible([](Block& b) { b.properties.flammable = true; });
+    incompatible(
+        [](Block& b) { b.renderCategory = BlockRenderCategory::VEGETATION; });
+    incompatible([](Block& b) { b.thermal.emplace(); });
+    incompatible([](Block& b) { b.iceStrength.emplace(); });
+    incompatible([](Block& b) { b.light.emplace(); });
+    incompatible([](Block& b) { b.target_tags.clear(); });
 }

@@ -5,6 +5,7 @@
 #include "definition.hpp"
 
 struct Region;
+class IAssets;
 
 namespace features {
 using Id = uint16_t;
@@ -19,12 +20,21 @@ struct Rule {
     bool matchesFields(const Region& region, bool ocean) const;
 };
 
+struct SoilEffect {
+    SoilOperation operation;
+    uint8_t blockId;
+    double weightAbove;
+};
+
 struct Catalog {
     static constexpr auto TypeName = "features";
     std::vector<std::string> keys;
+    // Indexed by feature ID, in authored operation order.
+    std::vector<std::vector<SoilEffect>> soilEffects;
     std::vector<Rule> torus;
     std::vector<Rule> sphere;
 };
 
-std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions);
+std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
+                                       const IAssets* assets = nullptr);
 }  // namespace features

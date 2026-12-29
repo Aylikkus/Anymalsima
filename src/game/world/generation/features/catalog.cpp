@@ -5,6 +5,9 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "core/assets_api.hpp"
+#include "items/block.hpp"
+#include "items/material.hpp"
 #include "world/generation/region.hpp"
 
 namespace features {
@@ -25,6 +28,36 @@ namespace {
                         const std::string& reason) {
     throw std::runtime_error(d.file + " [" + d.key + "] $." + field + ": " +
                              reason);
+}
+
+std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
+    std::vector<SoilEffect> effects;
+    for (const auto& effect : d.soilEffects) {
+        auto reject = [&](const std::string& reason) {
+            error(d,
+                  "soil_effects[" + std::to_string(effects.size()) + "].block",
+                  effect.block + ": " + reason);
+        };
+        if (!assets || !assets->hasStorage<Block>())
+            reject("missing block registry");
+        const auto& blocks = assets->getStorage<Block>();
+        if (!blocks.indexByName.contains(effect.block)) reject("unknown block");
+        const auto& block = blocks.get(effect.block);
+        if (!block.id ||
+            block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+            block.properties.natural_growth || block.properties.flammable ||
+            block.properties.opacity != 15 || block.thermal || block.light ||
+            block.iceStrength ||
+            std::ranges::find(block.target_tags, "rock") ==
+                block.target_tags.end())
+            reject("expected inert opaque terrain rock with rock tag");
+        if (!assets->hasStorage<Material>() ||
+            !assets->getStorage<Material>().indexByName.contains(
+                block.material))
+            reject("missing material " + block.material);
+        effects.push_back({effect.operation, block.id, effect.weightAbove});
+    }
+    return effects;
 }
 
 std::vector<Rule> schedule(const std::vector<Definition>& definitions,
@@ -89,7 +122,8 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
 }
 }  // namespace
 
-std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions) {
+std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
+                                       const IAssets* assets) {
     std::ranges::sort(definitions, {}, [](const Definition& d) {
         return std::tie(d.key, d.file);
     });
@@ -101,6 +135,8 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions) {
             error(d, "id", "feature ID capacity exceeded");
         result->keys.push_back(d.key);
     }
+    for (const auto& d : definitions)
+        result->soilEffects.push_back(bindSoil(d, assets));
     result->torus = schedule(definitions, result->keys, WorldShape::Torus);
     result->sphere =
         schedule(definitions, result->keys, WorldShape::SphereOctahedral);

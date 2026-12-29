@@ -52,7 +52,34 @@ ID text. To require an earlier membership on the same region, add
 `"requires_feature": "example:coast"` alongside `when`. The referenced rule
 must exist on that topology and precede this one. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
-This first subset has no random rolls, fallback, effects or material writes.
+This first subset has no random rolls or fallback.
+
+## Soil effects
+
+The optional top-level `soil_effects` array binds inert mineral layers. For
+example, the following combination uses two existing blocks.
+
+```json
+"soil_effects": [
+  {"op": "replace_substrate", "block": "blocks.basalt", "weight_gt": 0.35},
+  {"op": "replace_dry_surface", "block": "blocks.salt_crust", "weight_gt": 0.5}
+]
+```
+
+Each operation may appear once. The array runs in the order written.
+The landmark weight must strictly exceed `weight_gt`, a double-precision
+fraction from 0 inclusive to 1 exclusive. All three fields are required.
+
+- `replace_substrate` preserves the surface layer and replaces the layers
+  below it. A single layer thicker than one metre splits after one metre.
+- `replace_dry_surface` replaces the first layer on exposed ground and
+  clears its topsoil flag. Submerged ground keeps its original surface.
+
+Choose a registered Terrain Rock block tagged `rock` with a known material
+and opacity 15. Living wood, flammable blocks, emitters of light or heat,
+and blocks with ice strength are incompatible. These effects do not create
+thermal sources or simulate freezing. See [permafrost](../../assets/data/features/regional/permafrost.json).
+The current generator still applies its original effects.
 
 ## Loading a definition
 

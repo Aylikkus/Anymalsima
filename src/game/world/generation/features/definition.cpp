@@ -169,10 +169,39 @@ Placement placement(Field rule) {
     p.when = predicate(rule.get("when"), p.topology);
     return p;
 }
+std::vector<SoilEffectDefinition> soilEffects(Field list) {
+    std::vector<SoilEffectDefinition> effects;
+    const auto count = list.count(2);
+    for (size_t i = 0; i < count; ++i) {
+        auto effect = list.at(i);
+        effect.object({"op", "block", "weight_gt"});
+        auto op = effect.get("op");
+        SoilOperation operation;
+        if (op.value == "replace_dry_surface")
+            operation = SoilOperation::ReplaceDrySurface;
+        else if (op.value == "replace_substrate")
+            operation = SoilOperation::ReplaceSubstrate;
+        else
+            fail(op.path, "unsupported soil operation");
+        if (i && effects.front().operation == operation)
+            fail(op.path, "duplicate soil write");
+        auto block = effect.get("block");
+        auto key = block.text();
+        if (key.empty()) fail(block.path, "empty block key");
+        auto weight = effect.get("weight_gt");
+        if (!weight.value.is_number())
+            fail(weight.path, "expected normalized weight");
+        double threshold = weight.value.get<double>();
+        if (!std::isfinite(threshold) || threshold < 0 || threshold >= 1)
+            fail(weight.path, "weight must be in [0, 1)");
+        effects.push_back({operation, std::move(key), threshold});
+    }
+    return effects;
+}
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", {}};
+    Definition d{file, "<unknown>", {}, {}};
     try {
         // Detect repeated members before the JSON DOM overwrites them.
         struct Container {
@@ -214,7 +243,7 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("id") && root.at("id").is_string())
             d.key = doc.get("id").text();
         if (!duplicate.empty()) fail(duplicate, "duplicate key");
-        doc.object({"schema_version", "id", "placement"});
+        doc.object({"schema_version", "id", "placement", "soil_effects"});
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
         auto list = doc.get("placement");
@@ -225,6 +254,8 @@ Definition parse(std::string file, std::string_view source) {
                 fail(list.at(i).path + ".topology", "ambiguous regional write");
             d.placement.push_back(std::move(rule));
         }
+        if (root.contains("soil_effects"))
+            d.soilEffects = soilEffects(doc.get("soil_effects"));
         return d;
     } catch (const std::exception& e) {
         throw std::runtime_error(file + " [" + d.key + "] " + e.what());

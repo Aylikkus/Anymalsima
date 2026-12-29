@@ -26,10 +26,19 @@ struct Placement {
     std::optional<std::string> requiresFeature;
 };
 
+enum class SoilOperation { ReplaceDrySurface, ReplaceSubstrate };
+
+struct SoilEffectDefinition {
+    SoilOperation operation;
+    std::string block;
+    double weightAbove;
+};
+
 struct Definition {
     std::string file;
     std::string key;
     std::vector<Placement> placement;
+    std::vector<SoilEffectDefinition> soilEffects;
 };
 
 Definition parse(std::string file, std::string_view source);
