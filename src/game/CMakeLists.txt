@@ -12,6 +12,7 @@ add_library(game
     world/topology/sphere_octahedral.cpp
     world/topology/surface_topology.cpp
     world/topology/surface_field.cpp
+    world/generation/features/definition.cpp
     world/generation/world_generator.cpp
     world/generation/sphere_generation.cpp
     world/generation/world_generation_task.cpp

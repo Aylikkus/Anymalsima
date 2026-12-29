@@ -1,0 +1,225 @@
+#include "definition.hpp"
+
+#include <algorithm>
+#include <climits>
+#include <cmath>
+#include <limits>
+#include <set>
+#include <stdexcept>
+
+#include "serialization/serializable_api.hpp"
+
+namespace features {
+namespace {
+[[noreturn]] void fail(const std::string& path, const std::string& reason) {
+    throw std::runtime_error(path + ": " + reason);
+}
+
+struct Field {
+    const Json& value;
+    std::string path;
+
+    void object(std::initializer_list<std::string_view> allowed) const {
+        if (!value.is_object()) fail(path, "expected object");
+        for (auto& [key, child] : value.items())
+            if (std::ranges::find(allowed, key) == allowed.end())
+                fail(path + "." + key, "unknown field");
+    }
+
+    Field get(const std::string& key) const {
+        if (!value.contains(key)) fail(path + "." + key, "required");
+        return {value.at(key), path + "." + key};
+    }
+
+    Field at(size_t index) const {
+        return {value.at(index), path + "[" + std::to_string(index) + "]"};
+    }
+
+    size_t count(size_t max) const {
+        if (!value.is_array() || value.empty() || value.size() > max)
+            fail(path,
+                 "expected array with 1.." + std::to_string(max) + " entries");
+        return value.size();
+    }
+
+    std::string text() const {
+        if (!value.is_string()) fail(path, "expected string");
+        return value.get<std::string>();
+    }
+
+    std::string key() const {
+        auto s = text();
+        auto sep = s.find(':');
+        if (s.size() > 128 || sep == 0 || sep == s.npos ||
+            sep + 1 == s.size() || s.rfind(':') != sep ||
+            s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_:") !=
+                s.npos)
+            fail(path, "expected namespace:name");
+        return s;
+    }
+
+    int integer(int low, int high) const {
+        if (!value.is_number_integer() ||
+            (value.is_number_unsigned() &&
+             value.get<uint64_t>() > uint64_t(high)))
+            fail(path, "expected in-range integer");
+        auto n = value.get<int64_t>();
+        if (n < low || n > high) fail(path, "integer out of range");
+        return static_cast<int>(n);
+    }
+
+    float temperature() const {
+        if (!value.is_number()) fail(path, "expected degrees Celsius");
+        double n = value.get<double>();
+        if (!std::isfinite(n) ||
+            std::abs(n) > std::numeric_limits<float>::max() ||
+            (n != 0 && float(n) == 0))
+            fail(path, "temperature out of float range");
+        return float(n);
+    }
+};
+
+Predicate predicate(Field when, WorldShape shape) {
+    when.object({"all"});
+    auto all = when.get("all");
+    Predicate result;
+    const auto count = all.count(5);
+    for (size_t i = 0; i < count; ++i) {
+        auto test = all.at(i);
+        auto field = test.get("field");
+        auto name = field.text();
+        if (name == "land") {
+            test.object({"field", "in"});
+            if (result.land) fail(test.path, "duplicate land");
+            auto& mask = result.land.emplace();
+            auto list = test.get("in");
+            static constexpr std::string_view names[] = {
+                "deep_water", "water",     "shore", "plains",
+                "hills",      "mountains", "peak",  "depression"};
+            static_assert(std::size(names) == size_t(LandType::DEPRESSION) + 1);
+            const auto length = list.count(std::size(names));
+            for (size_t j = 0; j < length; ++j) {
+                auto item = list.at(j);
+                auto it = std::ranges::find(names, item.text());
+                if (it == std::end(names)) fail(item.path, "unknown land type");
+                auto index = it - names;
+                if (mask.test(index)) fail(item.path, "duplicate land type");
+                mask.set(index);
+            }
+        } else if (name == "water_distance") {
+            test.object({"field", "eq"});
+            if (result.waterDistance)
+                fail(test.path, "duplicate water distance");
+            result.waterDistance = test.get("eq").integer(0, INT_MAX);
+        } else if (name == "ocean") {
+            test.object({"field", "eq"});
+            if (shape != WorldShape::SphereOctahedral)
+                fail(field.path, "sphere only");
+            if (result.ocean) fail(test.path, "duplicate ocean");
+            auto eq = test.get("eq");
+            if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
+            result.ocean = eq.value.get<bool>();
+        } else if (name == "temperature_c") {
+            test.object({"field", "gt", "lt"});
+            bool above = test.value.contains("gt");
+            if (above == test.value.contains("lt"))
+                fail(test.path, "expected one of gt or lt");
+            auto& bound =
+                above ? result.temperatureAbove : result.temperatureBelow;
+            if (bound) fail(test.path, "duplicate temperature bound");
+            bound = test.get(above ? "gt" : "lt").temperature();
+            if (result.temperatureAbove && result.temperatureBelow &&
+                std::nextafter(*result.temperatureAbove, INFINITY) >=
+                    *result.temperatureBelow)
+                fail(test.path, "empty temperature interval");
+        } else
+            fail(field.path, "unknown field " + name);
+    }
+    return result;
+}
+
+Placement placement(Field rule) {
+    rule.object({"topology", "stage", "strategy", "priority", "when",
+                 "requires_feature"});
+    Placement p{};
+    auto shape = rule.get("topology");
+    if (shape.value == "torus")
+        p.topology = WorldShape::Torus;
+    else if (shape.value == "sphere")
+        p.topology = WorldShape::SphereOctahedral;
+    else
+        fail(shape.path, "unsupported topology");
+    if (rule.get("stage").value != "regional")
+        fail(rule.path + ".stage", "expected regional");
+    if (rule.get("strategy").value != "per_region")
+        fail(rule.path + ".strategy", "expected per_region");
+    if (rule.value.contains("priority"))
+        p.priority =
+            int16_t(rule.get("priority").integer(INT16_MIN, INT16_MAX));
+    if (rule.value.contains("requires_feature"))
+        p.requiresFeature = rule.get("requires_feature").key();
+    p.when = predicate(rule.get("when"), p.topology);
+    return p;
+}
+}  // namespace
+
+Definition parse(std::string file, std::string_view source) {
+    Definition d{file, "<unknown>", {}};
+    try {
+        // Detect repeated members before the JSON DOM overwrites them.
+        struct Container {
+            std::string path;
+            std::set<std::string> keys;
+            std::string key;
+            size_t index = 0;
+            bool array = false;
+        };
+        std::vector<Container> stack;
+        std::string duplicate;
+        using Event = Json::parse_event_t;
+        auto root = Json::parse(source, [&](int depth, Event event, Json& v) {
+            if (depth > 16) fail("$", "excessive nesting");
+            if (event == Event::key) {
+                auto& parent = stack.back();
+                parent.key = v.get<std::string>();
+                if (!parent.keys.insert(parent.key).second && duplicate.empty())
+                    duplicate = parent.path + "." + parent.key;
+            } else if (event == Event::object_end ||
+                       event == Event::array_end) {
+                stack.pop_back();
+            } else {
+                std::string path = "$";
+                if (!stack.empty()) {
+                    auto& parent = stack.back();
+                    path = parent.path +
+                           (parent.array
+                                ? "[" + std::to_string(parent.index++) + "]"
+                                : "." + parent.key);
+                }
+                if (event != Event::value)
+                    stack.push_back(
+                        {path, {}, {}, 0, event == Event::array_start});
+            }
+            return true;
+        });
+        Field doc{root, "$"};
+        if (root.contains("id") && root.at("id").is_string())
+            d.key = doc.get("id").text();
+        if (!duplicate.empty()) fail(duplicate, "duplicate key");
+        doc.object({"schema_version", "id", "placement"});
+        d.key = doc.get("id").key();
+        doc.get("schema_version").integer(1, 1);
+        auto list = doc.get("placement");
+        const auto count = list.count(2);
+        for (size_t i = 0; i < count; ++i) {
+            auto rule = placement(list.at(i));
+            if (i && d.placement.front().topology == rule.topology)
+                fail(list.at(i).path + ".topology", "ambiguous regional write");
+            d.placement.push_back(std::move(rule));
+        }
+        return d;
+    } catch (const std::exception& e) {
+        throw std::runtime_error(file + " [" + d.key + "] " + e.what());
+    }
+}
+}  // namespace features

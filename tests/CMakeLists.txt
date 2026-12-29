@@ -6,6 +6,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/sphere_octahedral.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_topology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_field.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/definition.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -132,6 +133,7 @@ target_link_libraries(world_logic_cpu PUBLIC
 )
 add_executable(world_logic_tests
     support/test_main.cpp
+    unit/game/world/feature_definition_tests.cpp
     unit/game/world/tile_shape_tests.cpp
     unit/game/world/tile_piece_tests.cpp
     unit/game/world/snow_settlement_tests.cpp
@@ -247,6 +249,8 @@ foreach(target world_logic_cpu feature_export world_logic_tests lighting_benchma
 endforeach()
 
 set(world_cases
+    feature_schema
+    feature_schema_errors
     tile_shape_profiles
     tile_shape_seams
     tile_shape_intersections
