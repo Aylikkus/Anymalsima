@@ -1,6 +1,6 @@
 # Data-driven region features
 
-**Status** — Approved design, implementation pending. This is a handoff for the
+**Status** — Approved design, [Gate A in progress](feature-reference.md). This is a handoff for the
 implementing agent. Work through the gates in order. Record the commit, cases,
 coverage counts, timings and outstanding gaps for each completed slice.
 
