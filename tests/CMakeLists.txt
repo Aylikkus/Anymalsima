@@ -278,6 +278,7 @@ set(world_cases
     feature_regional_errors
     feature_stage_rolls
     feature_effect_writes
+    feature_stage_conflicts
     feature_stage_errors
     feature_vegetation_membership_errors
     feature_soil_binding

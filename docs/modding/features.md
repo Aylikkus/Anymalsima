@@ -33,7 +33,10 @@ volcano exclusions, and is currently Torus only.
 Each rule writes its own membership and reads only the candidate region.
 Add `"set_vegetation":"none"` alongside `when` to write vegetation on a match.
 The value may be `none`, `grass`, `shrub`, `forest` or `rainforest`. Later
-rules see the change. Omit it to preserve vegetation.
+rules see the change. When any rule in a stage writes vegetation, every rule
+in that stage that tests `vegetation` must run after all of those writers by
+the stage priority/ID ordering; a forward vegetation read is rejected. A rule
+may read and update vegetation itself. Omit the field to preserve vegetation.
 
 ## Footprint and halo bounds
 
@@ -261,9 +264,10 @@ fraction from 0 inclusive to 1 exclusive. The fields `op`, `block` and `weight_g
   and clears its topsoil flag.
 
 `replace_dry_surface` and `replace_surface` both write the surface layer, so
-overlapping topologies may not use both. `replace_substrate` writes only the
-layers below and may be combined with either surface operation; operations
-still run in array order.
+overlapping topologies may not use both. Operations scoped to disjoint
+topologies do not overlap. `replace_substrate` writes only the layers below
+and may be combined with either surface operation; operations still run in
+array order.
 
 Choose a registered Terrain Rock block tagged `rock` with a known material
 and opacity 15. Living wood, flammable blocks, emitters of light or heat,

@@ -545,6 +545,25 @@ TEST(feature_soil_surface_writes) {
         R"({"op":"replace_dry_surface","block":"blocks.salt_crust","weight_gt":0.5})";
     rejects(withEffects(surface + "," + dry), "duplicate soil write");
     rejects(withEffects(dry + "," + surface), "duplicate soil write");
+
+    // Topology-scoped surface writes on disjoint maps do not overlap.
+    auto both = Json::parse(valid);
+    both["id"] = "mod:both";
+    auto sphere = both["placement"][0];
+    sphere["topology"] = "sphere";
+    both["placement"].push_back(sphere);
+    both["soil_effects"] = Json::parse(R"([
+      {"op":"replace_surface","topology":"torus",
+       "block":"blocks.salt_crust","weight_gt":0.2},
+      {"op":"replace_surface","topology":"sphere",
+       "block":"blocks.basalt","weight_gt":0.2}
+    ])");
+    auto split =
+        features::compile({features::parse("mod.json", both.dump())}, &assets);
+    EQUAL(split->soilEffects.front().size(), 2u, "disjoint map writes");
+    both["soil_effects"].push_back(Json::parse(
+        R"({"op":"replace_surface","block":"blocks.basalt","weight_gt":0.2})"));
+    rejects(both.dump(), "duplicate soil write");
 }
 
 TEST(feature_world_context) {

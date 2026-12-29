@@ -391,7 +391,33 @@ The focused `feature_effect_writes`, `feature_stage_errors` and
 clears, self consume, self-clear rejection, duplicate and capacity diagnostics,
 same-stage clear/read conflicts and dry versus submerged surface replacement.
 
-### Remaining Gate B work
+## Step 20. Check shared vegetation writes and finish Gate B
 
-The [schema](../modding/features.md) still needs broader stage conflict checks
-beyond single-rule clears. Keep generation on the existing path during Gate B.
+Started at b48197b, assets tree
+65e88a8fcbeea1af4a142e67c16e2bceb904fe22, same Release configuration and
+generator/projection versions. A rule that tests `vegetation` in a stage where
+another rule writes vegetation must run after every such writer in that stage,
+using the existing priority then lexical-ID order. A rule that both tests and
+writes vegetation remains valid, and writes confined to another topology or
+stage do not conflict. Diagnostics name the reader's `placement[].when` path
+and the offending writer key. Topology-scoped soil surface writes on disjoint
+maps are now explicitly covered as non-overlapping; an unscoped write still
+conflicts with either scoped one.
+
+The new `feature_stage_conflicts` case covers registration order, priority and
+lexical ordering, cross-stage and cross-topology isolation, and a same-rule
+read/write. `feature_soil_surface_writes` covers disjoint topology writes.
+Gate B now has parsing, reference resolution, bounded footprints and halos,
+ordered regional schedules, noise fields, rolls, tags, material bindings, soil
+effects and stage write/read conflict diagnostics on the immutable catalog.
+Generation remains on the existing native path until Gate C replaces the flag
+runtime authority.
+
+Gate B exit checks passed in Release: all 43 `game.world.feature_*` checks
+including both `feature_climate` barriers and the twelve frozen Gate A cases;
+the twelve-case quick corpus with all ten negative controls passed in 84.42 s
+at 557,320 KiB peak RSS with every existing digest unchanged; and the full
+Release CTest suite passed 1,174 tests in 101.70 s with four workers. The
+copied feature definitions and manifest match the source tree. No generator,
+projection or save version changed, and no interactive display check was
+performed. Gate C can replace the fixed feature flag as runtime authority.

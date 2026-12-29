@@ -477,6 +477,65 @@ TEST(feature_stage_errors) {
     }
 }
 
+TEST(feature_stage_conflicts) {
+    auto writer = denseDefinition();
+    writer["id"] = "test:writer";
+    writer["placement"][0]["priority"] = 1;
+    writer["placement"][0]["set_vegetation"] = "forest";
+    auto reader = denseDefinition();
+    reader["id"] = "test:reader";
+    reader["placement"][0]["priority"] = 0;
+    reader["placement"][0]["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","eq":"forest"}])");
+    for (auto docs :
+         {std::vector{reader, writer}, std::vector{writer, reader}}) {
+        try {
+            features::compile({parse(docs[0]), parse(docs[1])});
+            throw std::runtime_error("vegetation forward read compiled");
+        } catch (const std::runtime_error& e) {
+            const std::string message = e.what();
+            CHECK(message.starts_with(
+                "field.json [test:reader] $.placement[0].when: "));
+            CHECK(
+                message.find("vegetation read before write in the same stage: "
+                             "test:writer") != std::string::npos);
+        }
+    }
+    // Priority then lexical ID decides execution order. A reader whose ID
+    // sorts first still cannot observe the later write.
+    writer["placement"][0]["priority"] = 0;
+    writer["id"] = "test:zeta";
+    reader["id"] = "test:alpha";
+    try {
+        features::compile({parse(reader), parse(writer)});
+        throw std::runtime_error("lexical vegetation forward read compiled");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find(
+                  "vegetation read before write in the same stage: "
+                  "test:zeta") != std::string::npos);
+    }
+    // A write in a later stage or on the other topology does not conflict.
+    writer["placement"][0]["stage"] = "rare_vegetation";
+    features::compile({parse(reader), parse(writer)});
+    writer["placement"][0]["stage"] = "regional";
+    writer["placement"][0]["topology"] = "sphere";
+    auto torusReader = reader;
+    torusReader["id"] = "test:sphere_reader";
+    features::compile({parse(reader), parse(torusReader), parse(writer)});
+    // A rule may read and update vegetation in one evaluation.
+    auto combined = denseDefinition();
+    combined["placement"][0]["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","eq":"none"}])");
+    combined["placement"][0]["set_vegetation"] = "grass";
+    auto world = torusContext(features::compile({parse(combined)}));
+    features::RegionalEvaluator evaluator(world);
+    Region region{};
+    region.land = LandType::PLAINS;
+    region.vegetation = VegetationType::NONE;
+    CHECK(evaluator.evaluate(region, false) == VegetationType::GRASS);
+    CHECK(evaluator.contains(0));
+}
+
 TEST(feature_vegetation_membership_errors) {
     auto source = definition();
     auto& p = source["placement"][0];

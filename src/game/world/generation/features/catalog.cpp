@@ -380,6 +380,21 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         return std::tie(writers[id]->stage, writers[id]->priority, id);
     };
     auto before = [&](Id a, Id b) { return orderKey(a) < orderKey(b); };
+    // A vegetation read must see every same-stage vegetation write. Allowing
+    // a reader before a writer would make the result depend on an accidental
+    // priority or lexical ordering rather than the declared stage sequence.
+    for (Id id : order) {
+        if (!writers[id]->when.vegetation) continue;
+        for (Id other : order) {
+            if (other == id || !writers[other]->vegetationWrite ||
+                writers[other]->stage != writers[id]->stage)
+                continue;
+            if (!before(other, id))
+                error(definitions[id], placementPath(id, "when"),
+                      "vegetation read before write in the same stage: " +
+                          keys[other]);
+        }
+    }
     StageSchedule result{};
     for (Id id : order) {
         if (reads[id] && !before(*reads[id], id)) reject(id, "forward read of");
