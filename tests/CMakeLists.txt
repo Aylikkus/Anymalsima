@@ -1701,7 +1701,9 @@ endforeach()
 find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # T64 exercises a hydrology retry. S64 includes clustered terrain and cones.
-    foreach(case T8 S8 T64 S64)
+    # T64_flora and S64_fold cover generated plants, roots and signed images.
+    # T513_4 crosses the Torus preflight threshold on a rectangular world.
+    foreach(case T8 S8 T64 S64 T64_flora S64_fold T513_4)
         add_test(NAME game.world.feature_baseline_${case}
             COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
@@ -1711,4 +1713,24 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(game.world.feature_baseline_${case} PROPERTIES
             LABELS "integration;gameplay;world" TIMEOUT 60)
     endforeach()
+    foreach(case T8 S8)
+        add_test(NAME game.world.feature_variation_${case}
+            COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+                --quick --case ${case}
+                --candidate $<TARGET_FILE:feature_export>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
+        set_tests_properties(game.world.feature_variation_${case} PROPERTIES
+            LABELS "integration;gameplay;world" TIMEOUT 60
+            ENVIRONMENT "ANYM_FEATURE_WORKERS=1;ANYM_FEATURE_REVERSE=1;ANYM_FEATURE_COLD_CACHE=1")
+    endforeach()
+    add_test(NAME game.world.feature_cancel_restart_T8
+        COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+            --quick --case T8
+            --candidate $<TARGET_FILE:feature_export>
+            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-cancel")
+    set_tests_properties(game.world.feature_cancel_restart_T8 PROPERTIES
+        LABELS "integration;gameplay;world" TIMEOUT 60
+        ENVIRONMENT "ANYM_FEATURE_CANCEL_CHECK=1;ANYM_FEATURE_WORKERS=4")
 endif()
