@@ -41,3 +41,13 @@ All listed tests must pass. Include at least one. Use each test once.
 
 Unknown fields and duplicate keys are errors. Diagnostics identify the
 file, ID when available and field path. Array indices start at zero.
+
+## Ordering and dependencies
+
+The optional rule field `priority` is an integer from −32768 through 32767
+(default 0). Lower values run first, with ties broken by ascending feature
+ID text. To require an earlier membership on the same region, add
+`"requires_feature": "example:coast"` alongside `when`. The referenced rule
+must exist on that topology and precede this one. Missing writers, forward
+reads and cycles fail compilation. Omit the field for an independent rule.
+This first subset has no random rolls, fallback, effects or material writes.

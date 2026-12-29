@@ -1,5 +1,7 @@
 #include "test.hpp"
+#include "world/generation/features/catalog.hpp"
 #include "world/generation/features/definition.hpp"
+#include "world/generation/region.hpp"
 
 namespace {
 const std::string valid = R"({
@@ -54,4 +56,60 @@ TEST(feature_schema_errors) {
     rejects(replace("-5", "false"), "degrees Celsius");
     rejects(replace("-5", "-5},{\"field\":\"temperature_c\",\"lt\":-6"),
             "empty temperature");
+}
+
+namespace {
+features::Definition dependent() {
+    return features::parse(
+        "a.json", replace("-32768", R"(2,"requires_feature":"mod:z")"));
+}
+features::Definition dependency() {
+    return features::parse("z.json", replace("mod:shore", "mod:z"));
+}
+std::string failure(features::Definition a, features::Definition b) {
+    try {
+        features::compile({a, b});
+    } catch (const std::runtime_error& e) {
+        return e.what();
+    }
+    throw std::runtime_error("accepted invalid feature graph");
+}
+}  // namespace
+TEST(feature_compile_order) {
+    for (auto c : {features::compile({dependent(), dependency()}),
+                   features::compile({dependency(), dependent()})}) {
+        CHECK(c->sphere.empty());
+        EQUAL(c->torus.size(), 2u, "writers");
+        EQUAL(c->keys.at(0), "mod:shore", "stable lexical ID");
+        EQUAL(c->torus.at(0).writer, 1, "priority before lexical ID");
+        CHECK(c->torus.at(1).prerequisite == 1);
+        Region region{};
+        region.land = LandType::PLAINS;
+        region.water_distance = 1;
+        region.temperature_c = -5;
+        CHECK(!c->torus.at(0).matchesFields(region, false));
+        region.temperature_c = -4;
+        CHECK(c->torus.at(0).matchesFields(region, false));
+    }
+}
+TEST(feature_compile_errors) {
+    auto a = dependent(), b = dependency();
+    auto check = [&](std::string reason) {
+        auto message = failure(a, b);
+        EQUAL(message, failure(b, a), "order-independent diagnostics");
+        CHECK(message.find(reason) != std::string::npos);
+    };
+    b.placement[0].requiresFeature = a.key;
+    check("cycle");
+    b.placement[0].requiresFeature.reset();
+    b.placement[0].priority = 2;
+    check("forward read");
+    b.placement[0].topology = WorldShape::SphereOctahedral;
+    check("no writer");
+    b.key = "mod:other";
+    check(
+        "a.json [mod:shore] $.placement[0].requires_feature: unknown feature "
+        "mod:z");
+    b.key = a.key;
+    check("z.json [mod:shore] $.id: duplicate feature");
 }
