@@ -474,6 +474,8 @@ struct ChunkColumnInputs {
 };
 
 class TerrainSampler {
+    friend struct landforms::FeatureGeometryProbe;
+
    public:
     // `baseOnly` skips landmark construction: it is used to sample the base
     // height field while landmark owners are being refined.

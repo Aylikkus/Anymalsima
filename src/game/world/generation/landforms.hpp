@@ -20,6 +20,8 @@ class World;
 // family salt. Owners are looked up in the captured halo, distances use the
 // nearest wrapped image, and overlaps resolve by stable owner key.
 namespace landforms {
+// Read-only inspection of reconstructed owners by the Gate A exporter.
+struct FeatureGeometryProbe;
 
 // One owner in the middle of a 3x3 region square. All dimensions are
 // measured in tiles, relative to the owner's canonical centre.
@@ -101,6 +103,8 @@ bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
                          uint32_t featureSeed, VolcanoOwner& out);
 
 class VolcanoField {
+    friend struct FeatureGeometryProbe;
+
    public:
     void build(const TerrainNeighborhood& data);
     bool any() const { return count_ > 0; }
@@ -218,6 +222,8 @@ void selectRavines(World& world,
 // flagged member regions in the captured halo, so every member can reconstruct
 // the one owner.
 class RavineField {
+    friend struct FeatureGeometryProbe;
+
    public:
     void build(const TerrainNeighborhood& data);
     bool any() const { return !strips_.empty(); }
@@ -455,6 +461,8 @@ struct LandmarkSample {
 // owner, so detailed chunks, distant patches, unloaded queries and the
 // reservoir ledger share one footprint and level.
 class LandmarkField {
+    friend struct FeatureGeometryProbe;
+
    public:
     void build(const TerrainNeighborhood& data);
     // World-owner variant for hydrology. It keeps only families with a
