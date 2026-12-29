@@ -78,28 +78,21 @@ Json WorldMeta::serialize() const {
 
 void WorldMeta::deserialize(const Json& j) {
     if (!j.is_object()) throw std::runtime_error("world.json is not an object");
-    formatVersion = 0;
-    if (const auto version = j.find("formatVersion"); version != j.end()) {
-        if (!version->is_number_integer() || *version < 1 ||
-            *version > std::numeric_limits<int>::max())
-            throw std::runtime_error("invalid world format version");
-        formatVersion = version->get<int>();
-    }
-    generatorVersion = j.value("generatorVersion", 1);
+    const auto version = [&](const char* key) {
+        const auto& v = j.at(key);
+        if (!v.is_number_integer() || v < 1 ||
+            v > std::numeric_limits<int>::max())
+            throw std::runtime_error(std::string("invalid world ") + key);
+        return v.get<int>();
+    };
+    formatVersion = version("formatVersion");
+    generatorVersion = version("generatorVersion");
     seed = std::stoull(j.at("seed").get<std::string>());
     width = j.at("width").get<int>();
     height = j.at("height").get<int>();
 
-    // Shape and projection are part of the save's identity, not its generator
-    // revision. Missing means the original Torus world. A non-Torus declaration
-    // is only valid from format 5 onward, which older builds reject outright.
-    shape = WorldShape::Torus;
-    if (const auto it = j.find("shape"); it != j.end()) shape = readShape(*it);
-    projectionVersion = TorusProjectionVersion;
-    if (const auto it = j.find("projectionVersion"); it != j.end())
-        projectionVersion = readProjectionVersion(*it);
-    if (formatVersion < FormatVersion && shape != WorldShape::Torus)
-        throw std::runtime_error("world shape requires a newer format");
+    shape = readShape(j.at("shape"));
+    projectionVersion = readProjectionVersion(j.at("projectionVersion"));
     if (!validWorldDimensions(shape, width, height))
         throw std::runtime_error("invalid world dimensions for its shape");
     if (projectionVersion != defaultProjectionVersion(shape))

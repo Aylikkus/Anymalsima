@@ -1192,7 +1192,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_world_meta_shape_roundtrip
              sphere_world_meta_rejects_invalid_shape
              sphere_world_meta_rejects_invalid_camera
-             sphere_world_format_four_torus_compatibility
+             sphere_world_requires_current_metadata
              sphere_world_topology_selection
              sphere_world_settings_shape_dimensions
              sphere_world_generation_produces_a_map

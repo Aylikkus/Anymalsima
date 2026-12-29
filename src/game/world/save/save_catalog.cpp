@@ -45,18 +45,10 @@ Bytes readRiverProfiles(const SaveSlot& slot, ByteView map) {
         const auto mapHash = index.read<uint64_t>();
         const auto profilesHash = index.read<uint64_t>();
         if (mapHash != mapFingerprint(map)) return {};
-        if (fingerprint->version >= 3) {
-            const auto shape = WorldShape(index.read<uint8_t>());
-            const auto projection = index.read<int32_t>();
-            if (shape != slot.meta.shape ||
-                projection != slot.meta.projectionVersion)
-                return {};
-        } else if (fingerprint->version == 2) {
-            // v2 predates the shape suffix and was always a Torus cache.
-            if (slot.meta.shape != WorldShape::Torus) return {};
-        } else {
+        if (fingerprint->version != 3) return {};
+        if (WorldShape(index.read<uint8_t>()) != slot.meta.shape ||
+            index.read<int32_t>() != slot.meta.projectionVersion)
             return {};
-        }
         if (!index.atEnd()) return {};
         for (auto& section : cached.sections)
             if (section.tag == "RCHS" &&
@@ -105,9 +97,12 @@ std::vector<SaveSlot> list(const std::filesystem::path& root) {
 }
 
 void requireSupported(const SaveSlot& slot) {
-    if (!slot.meta.supportsWorldLoad())
+    if (slot.meta.formatVersion != WorldMeta::FormatVersion)
         throw std::runtime_error("Unsupported world format version " +
                                  std::to_string(slot.meta.formatVersion));
+    if (!slot.meta.supportsWorldLoad())
+        throw std::runtime_error("Unsupported world generator version " +
+                                 std::to_string(slot.meta.generatorVersion));
 }
 
 SaveSlot create(const World& world, Vec2u startRegion,
@@ -119,8 +114,8 @@ SaveSlot create(const World& world, Vec2u startRegion,
                 std::optional<Vec2u> startTile,
                 const std::filesystem::path& root) {
     SaveSlot slot;
-    if (world.generatorVersion > 0)
-        slot.meta.generatorVersion = world.generatorVersion;
+    slot.meta.generatorVersion = world.generatorVersion;
+    requireSupported(slot);
     slot.meta.seed = world.genSettings.seed;
     slot.meta.width = world.width;
     slot.meta.height = world.height;
@@ -156,16 +151,18 @@ SaveSlot create(const World& world, Vec2u startRegion,
 }
 
 void writeMeta(const SaveSlot& slot) {
+    requireSupported(slot);
     FileIO::writeJsonAtomic(slot.directory / MetaFile, slot.meta.serialize());
 }
 
 void writeWorldMap(const SaveSlot& slot, const World& world) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / MapFile,
                              world_map_codec::encode(world));
 }
 
 void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
-    if (slot.meta.generatorVersion < WorldMeta::RiverVersion) return;
+    requireSupported(slot);
     try {
         const auto mapHash =
             mapFingerprint(FileIO::readBytes(slot.directory / MapFile));
@@ -195,8 +192,7 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
     {
         const auto bytes = FileIO::readBytes(slot.directory / MapFile);
         world = std::make_unique<World>(world_map_codec::decode(bytes));
-        if (slot.meta.generatorVersion >= WorldMeta::RiverVersion)
-            profiles = readRiverProfiles(slot, bytes);
+        profiles = readRiverProfiles(slot, bytes);
     }
     // world.json is the shape authority. Install the topology before any
     // hydrology or terrain query reads the map; GENS v1 carries no shape, so
@@ -209,29 +205,11 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         world->projectionVersion != defaultProjectionVersion(world->shape))
         throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
-    // Before raised glaciers, the flag meant a 16 m water-ice target.
-    // Preserve the old shoreline and frozen volume when rebuilding a save.
-    if (world->generatorVersion < WorldMeta::GlacierLandformVersion)
-        for (auto& region : world->regions)
-            if (region.hasFeature(FeatureMask::GLACIER))
-                region.addFeature(FeatureMask::ICE_SHEET);
-    const bool buildsHydrology =
-        world->isSphere()
-            ? slot.meta.generatorVersion >= WorldMeta::SphereHydrologyVersion
-            : slot.meta.generatorVersion >= WorldMeta::HydrologyVersion;
-    if (buildsHydrology) {
-        world->hydrology = GeneratedHydrology::build(
-            *world, {}, slot.meta.generatorVersion >= WorldMeta::RiverVersion,
-            slot.meta.generatorVersion >= WorldMeta::NaturalRiverVersion,
-            slot.meta.generatorVersion >= WorldMeta::BoundedRiverVersion,
-            slot.meta.generatorVersion >= WorldMeta::RiverSedimentVersion,
-            slot.meta.generatorVersion >= WorldMeta::LakeOutletVersion,
-            slot.meta.generatorVersion >= WorldMeta::CoastalBasinVersion,
-            slot.meta.generatorVersion >= WorldMeta::OceanShoreVersion, nullptr,
-            profiles);
-        // Keep the map label tied to the fans replayed from the profile cache.
-        if (!world->isSphere()) landforms::relabelDeltas(*world);
-    }
+    world->hydrology =
+        GeneratedHydrology::build(*world, {}, true, true, true, true, true,
+                                  true, true, nullptr, profiles);
+    // Keep the Torus map label tied to the replayed fans.
+    if (!world->isSphere()) landforms::relabelDeltas(*world);
     return world;
 }
 

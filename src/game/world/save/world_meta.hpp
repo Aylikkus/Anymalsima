@@ -9,20 +9,12 @@
 #include "world/enums.hpp"
 #include "world/world_wrap.hpp"
 
-// Contents of a world's world.json: identity, timestamps, and the player's
-// view. Unknown keys are preserved so newer saves round-trip through older
-// builds.
+// A save is tied to the current generator and layout on both topologies.
 struct WorldMeta : ISerializable {
-    // Format 4 establishes the liquid revision's new-world boundary. Format 5
-    // records the horizontal shape and projection; it is the first format a
-    // sphere world can use, so older builds that accept only format 4 cannot
-    // reinterpret a sphere as a torus. Lower formats stay visible in the load
-    // list but require a new world because they predate the liquid revision.
-    static constexpr int MinSupportedFormatVersion = 4;
     static constexpr int FormatVersion = 5;
     bool supportsWorldLoad() const {
-        return formatVersion >= MinSupportedFormatVersion &&
-               formatVersion <= FormatVersion;
+        return formatVersion == FormatVersion &&
+               generatorVersion == GeneratorVersion;
     }
     // Bump when chunk generation output changes. 6: ground cover on the
     // surface topsoil tile. 7: plants (FLOR). 8: trees (living wood).
@@ -256,7 +248,7 @@ struct WorldMeta : ISerializable {
     uint64_t seed = 0;
     int width = 0;
     int height = 0;
-    // Horizontal topology. Missing in format-4 saves, which are Torus.
+    // Horizontal topology.
     WorldShape shape = WorldShape::Torus;
     // The exact projection convention, not a generator version. Someday an
     // equal-area or otherwise changed projection is a new value here.
@@ -264,9 +256,9 @@ struct WorldMeta : ISerializable {
     std::string createdAt;   // local time, ISO 8601 "YYYY-MM-DDTHH:MM:SS"
     std::string lastPlayed;  // same format
     Vec2u startRegion{0, 0};
-    // Canonical terrain tile (X/Z) chosen on the world-creation map. Absent in
-    // legacy region-only saves. When present it is authoritative and
-    // startRegion is derived from it for existing region consumers.
+    // Canonical terrain tile (X/Z) chosen on the world-creation map. When
+    // present this is authoritative and startRegion is derived from it for
+    // existing region consumers.
     std::optional<Vec2u> startTile;
     std::optional<CameraState> camera;  // absent until first save in play
     // The column play starts at: the selected tile, or the centre tile of

@@ -47,17 +47,6 @@ bool throwsException(F&& fn) {
 }  // namespace
 
 TEST(sphere_world_meta_shape_roundtrip) {
-    // A missing shape is the original Torus world, including its projection.
-    Json legacy = baseMeta().serialize();
-    legacy.erase("shape");
-    legacy.erase("projectionVersion");
-    WorldMeta loaded;
-    loaded.deserialize(legacy);
-    CHECK(loaded.shape == WorldShape::Torus);
-    EQUAL(loaded.projectionVersion, TorusProjectionVersion,
-          "missing projection defaults to zero");
-    CHECK(loaded.supportsWorldLoad());
-
     // Format 5 records the sphere convention exactly and keeps unknown keys.
     WorldMeta sphere = baseMeta(WorldShape::SphereOctahedral, 4);
     sphere.extra["futureKey"] = "kept";
@@ -135,14 +124,6 @@ TEST(sphere_world_meta_rejects_invalid_shape) {
         WorldMeta meta;
         meta.deserialize(json);
     }));
-
-    // Format 4 predates the shape field and must reject a hand-edited sphere.
-    json = baseMeta(WorldShape::SphereOctahedral, 4).serialize();
-    json["formatVersion"] = 4;
-    CHECK(throwsException([&] {
-        WorldMeta meta;
-        meta.deserialize(json);
-    }));
 }
 
 TEST(sphere_world_meta_rejects_invalid_camera) {
@@ -194,53 +175,25 @@ TEST(sphere_world_meta_rejects_invalid_camera) {
     }));
 }
 
-TEST(sphere_world_format_four_torus_compatibility) {
-    Json json = baseMeta(WorldShape::Torus, 5).serialize();
-    json["formatVersion"] = 4;
-    json.erase("shape");
-    json.erase("projectionVersion");
-    json["generatorVersion"] = 0;
-    WorldMeta formatFour;
-    formatFour.deserialize(json);
-    CHECK(formatFour.shape == WorldShape::Torus);
-    EQUAL(formatFour.projectionVersion, TorusProjectionVersion, "projection");
-    CHECK(formatFour.supportsWorldLoad());
-
-    // The load path reads a real format-4 world.json without shape keys.
-    const auto root = scratch("format_four_torus");
-    World world{};
-    world.genSettings = WorldGenSettings::fromSeed(987654321ull);
-    world.width = 3;
-    world.height = 2;
-    world.genSettings.width = 3;
-    world.genSettings.height = 2;
-    world.min_temp_c = world.genSettings.min_temp_c;
-    world.max_temp_c = world.genSettings.max_temp_c;
-    world.regions.resize(6);
-    for (int i = 0; i < 6; ++i)
-        world.regions[size_t(i)].coord = {unsigned(i % 3), unsigned(i / 3)};
-    world.setShape(WorldShape::Torus);
-    auto slot = save_catalog::create(world, {0, 0}, root);
-    json["width"] = 3;
-    json["height"] = 2;
-    FileIO::writeJsonAtomic(slot.directory / "world.json", json);
-    formatFour.width = 3;
-    formatFour.height = 2;
-    const SaveSlot legacy{slot.directory, formatFour};
-    const auto loaded = save_catalog::readWorldMap(legacy);
-    CHECK(loaded->shape == WorldShape::Torus);
-    CHECK(loaded->topology().isTorus());
-    CHECK(!loaded->wrap().wrapsZ());
-    EQUAL(loaded->width, 3, "format-4 width");
-    EQUAL(loaded->height, 2, "format-4 height");
-    std::filesystem::remove_all(root);
-
-    // Format 3 stays visible in the catalogue but is not loadable.
-    json["formatVersion"] = 3;
-    WorldMeta retired;
-    retired.deserialize(json);
-    CHECK(!retired.supportsWorldLoad());
-    CHECK(retired.shape == WorldShape::Torus);
+TEST(sphere_world_requires_current_metadata) {
+    for (auto key :
+         {"shape", "projectionVersion", "formatVersion", "generatorVersion"}) {
+        auto json = baseMeta().serialize();
+        json.erase(key);
+        CHECK(throwsException([&] {
+            WorldMeta meta;
+            meta.deserialize(json);
+        }));
+    }
+    for (auto key : {"formatVersion", "generatorVersion"}) {
+        for (int delta : {-1, 1}) {
+            auto json = baseMeta().serialize();
+            json[key] = json[key].get<int>() + delta;
+            WorldMeta meta;
+            meta.deserialize(json);
+            CHECK(!meta.supportsWorldLoad());
+        }
+    }
 }
 
 TEST(sphere_world_topology_selection) {
@@ -321,6 +274,7 @@ TEST(sphere_world_generation_produces_a_map) {
 TEST(sphere_world_save_catalog_shape_authority) {
     const auto root = scratch("sphere_shape_authority");
     World world{};
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     world.genSettings = WorldGenSettings::fromSeed(987654321ull);
     world.width = world.height = 4;
     world.genSettings.width = world.genSettings.height = 4;
@@ -338,23 +292,20 @@ TEST(sphere_world_save_catalog_shape_authority) {
     EQUAL(world.height, 4, "world shape keeps the atlas square");
     CHECK(world.genSettings.shape == WorldShape::SphereOctahedral);
 
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     auto slot = save_catalog::create(world, {1, 1}, root);
     CHECK(slot.meta.shape == WorldShape::SphereOctahedral);
     EQUAL(slot.meta.projectionVersion, SphereOctahedralProjectionVersion,
           "catalogue copies the projection");
     CHECK(slot.meta.supportsWorldLoad());
 
-    // Pretend the map came from a pre-hydro generator while world.json still
-    // names the sphere. Shape must be installed from metadata before any map
-    // query, not inferred from the generator number or a GENS field.
-    slot.meta.generatorVersion = 0;
-    save_catalog::writeMeta(slot);
     const auto loaded = save_catalog::readWorldMap(slot);
     CHECK(loaded->shape == WorldShape::SphereOctahedral);
     EQUAL(loaded->projectionVersion, SphereOctahedralProjectionVersion,
           "map restores the projection");
     CHECK(loaded->genSettings.shape == WorldShape::SphereOctahedral);
-    EQUAL(loaded->generatorVersion, 0, "generator version stays unversioned");
+    EQUAL(loaded->generatorVersion, WorldMeta::GeneratorVersion,
+          "current generator");
     EQUAL(loaded->width, 4, "map width");
     EQUAL(loaded->height, 4, "map height");
     const SurfaceTopology topology = loaded->topology();

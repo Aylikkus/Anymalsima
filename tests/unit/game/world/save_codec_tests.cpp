@@ -45,6 +45,7 @@ std::filesystem::path scratch(const std::string& name) {
 }
 World smallWorld() {
     World world{};
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     world.genSettings = WorldGenSettings::fromSeed(987654321ull);
     world.genSettings.width = world.width = 3;
     world.genSettings.height = world.height = 2;
@@ -345,17 +346,26 @@ TEST(world_map_roundtrip) {
 TEST(save_generator_version_gate) {
     const auto root = scratch("generator_version");
     auto world = smallWorld();
-    world.generatorVersion = WorldMeta::NaturalShapeVersion - 1;
-    auto legacy = save_catalog::create(world, {0, 0}, root);
-    legacy.meta.generatorVersion = world.generatorVersion;
-    save_catalog::writeMeta(legacy);
-    const auto old = save_catalog::readWorldMap(legacy);
-    EQUAL(old->generatorVersion, WorldMeta::NaturalShapeVersion - 1,
-          "legacy generator stays selected");
-    world.generatorVersion = WorldMeta::GeneratorVersion;
     auto current = save_catalog::create(world, {1, 1}, root);
-    current.meta.generatorVersion = world.generatorVersion;
-    save_catalog::writeMeta(current);
+    auto rejected = [](auto operation) {
+        try {
+            operation();
+        } catch (const std::runtime_error&) {
+            return true;
+        }
+        return false;
+    };
+    for (int version : {0, WorldMeta::GeneratorVersion - 1,
+                        WorldMeta::GeneratorVersion + 1}) {
+        auto invalid = current;
+        world.generatorVersion = version;
+        invalid.meta.generatorVersion = world.generatorVersion;
+        CHECK(rejected([&] { save_catalog::create(world, {0, 0}, root); }));
+        CHECK(rejected([&] { save_catalog::writeMeta(invalid); }));
+        CHECK(rejected([&] { save_catalog::readWorldMap(invalid); }));
+    }
+    EQUAL(save_catalog::list(root).size(), 1u,
+          "unsupported saves never published");
     const auto loaded = save_catalog::readWorldMap(current);
     EQUAL(loaded->generatorVersion, WorldMeta::GeneratorVersion,
           "current generator selects natural shapes");

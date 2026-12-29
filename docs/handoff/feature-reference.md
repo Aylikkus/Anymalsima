@@ -61,14 +61,12 @@ The two terrain paths to check are TerrainSampler and SurfaceSampler.
 
 ## Replay audit still required
 
-SaveCatalog loads stored regions for formats 4–5. Do not rerun fresh placement
-to emulate old worlds. Before 88 GLACIER also gets ICE_SHEET. Hydrology
-rebuild starts at T14 or S59. Track branch boundaries in world_meta.hpp,
-especially T29–32 ice, wrap and volcano, 34–48 landforms, 49–50 vegetation,
-S56–65 projection through wetlands, 68–84 depression through crater pools,
-88–90 glacier and polar caps, 91 rock strata and 92 ground cover.
+The candidate loads only format 5, generator 92, with explicit shape
+and projection. The frozen reference includes older generator paths.
+They are outside the comparison. Compare current saves on both topologies
+and verify rejection of unsupported versions before loading payloads.
 
-Outstanding inventory work includes legacy fixture IDs per branch, individual
+Outstanding inventory work includes individual
 geometry salts, tie and bound calculations, indirect material and preview
 readers, and positive site coordinates per family. No extraction is authorized
 by this initial inventory alone.
@@ -174,6 +172,6 @@ with 661,420 KiB peak RSS while other targets were building.
 Gate A remains open. Add signed or rotated images, controlled thresholds, and worlds large enough
 for the Torus preflight. The tile stream stops at LocationGenerator before
 flora and the snow ledger and rejects compound chunks. Remaining checks
-include LOD, collision, reservoir identity, landing, saved edits, legacy
-loads, worker and cache variations, cancellation, exhaustive bounded worlds,
+include LOD, collision, reservoir identity, landing, saved edits, current
+save reloads, worker and cache variations, cancellation, exhaustive bounded worlds,
 phase timings and allocations.

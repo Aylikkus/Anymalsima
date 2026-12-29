@@ -25,7 +25,7 @@ The reference at planning time is `9ca028d07239e40519f6fe2fb36334e091d4b039`.
 Both current generator constants there resolve to 92. Before editing, record
 the actual clean starting revision, relevant local changes, assets, toolchain,
 build flags and generator/projection versions. Review any intervening changes.
-Keep the supported version gates in `world/save/world_meta.hpp`. No base
+Only the current save format and generator are supported. No base
 generator bump for a behavior-preserving refactor. Version new save sections
 and reject unsupported layouts explicitly.
 
@@ -99,7 +99,7 @@ output settle discrepancies with older design notes.
 - Compare **all regions** of every declared world. Include small fallback and
   no-eligible-site worlds, partial cells, larger multi-site worlds, ordinary
   negative cases, conflicting candidates and overlapping effects. Exercise
-  all supported generator branches with legacy fixtures around version gates.
+  both topologies and verify rejection of other save versions.
 - Exhaust all tiles of bounded fixtures. For larger worlds freeze complete
   chunk sets through the affected vertical range plus margins, owner centres,
   edges, rims, substrate, waterlines, roofs, adjacent unaffected ground,
@@ -110,7 +110,7 @@ output settle discrepancies with older design notes.
   every seed. The zero-difference requirement applies everywhere.
 - Repeat with one and multiple bounded workers, reversed chunk order, cold and
   warm caches, cancellation/restart and save/reload. Include both untouched and
-  edited chunks, loaded old worlds and newly saved worlds. Compare a fixed
+  edited chunks, fresh worlds and current saves. Compare a fixed
   small suite on each slice and run the complete offline corpus before removing
   any reference path and before final acceptance.
 - Add Release-safe tests using `tests/support/test.hpp`, `tests/unit/game/world/`,
@@ -212,10 +212,8 @@ or efficiency, but parameterize them and demonstrate reuse under another ID.
   spellings explicitly. Preserve any-of vs all-of queries and absence semantics.
   Use capabilities or resolved tags for consumers such as water exclusion.
 - Audit `world/save/{world_map_codec,save_catalog,world_meta}.*` and the chunk
-  baseline path. The reference reads RGNS v1–3. Preserve legacy defaults,
-  ignore retired bits 14 and 15, preserve historical glacier/ice handling and
-  post-load delta relabeling. Freeze the legacy bit-to-key table independently
-  of installed mods. Never reuse retired IDs. Test real old fixtures.
+  baseline path. Reject incompatible worlds before writing. Preserve current
+  post-load delta relabeling. Never reuse retired IDs.
 - Version the new region representation and related sections together. Store
   a stable key dictionary, set memberships, sparse instance data and a
   world-owned snapshot of resolved generation definitions with explicit
@@ -224,9 +222,8 @@ or efficiency, but parameterize them and demonstrate reuse under another ID.
   Never serialize pointers, native layouts or process IDs. Validate lengths,
   indices, owners, duplicate keys and cross-section consistency before use.
 - New worlds snapshot their generation content at creation. Recompile that
-  snapshot on load, including for unexplored chunks. An old world without a
-  snapshot uses a frozen matching base compatibility pack, independent of
-  installed mods. Add its snapshot on the next successful normal save. Test
+  snapshot on load, including for unexplored chunks. When snapshots become
+  required, bump the format and reject worlds without one. Test
   changed, missing and reordered assets. A removed feature file is harmless
   when its complete snapshot and dependencies remain usable. If operation
   versions, block mappings or other essential dependencies cannot be restored
@@ -305,7 +302,7 @@ migration switches test-only and remove them at final cutover.
 | Volcano | Stable site selection, cone and summit profiles, merge rule, vent, materials, dry probes, lava volume and thermal source | Peak/base bounds, overlapping cones, soil on flanks, water contact, cooling, edits, atlas anchor |
 | Ravine | Directed multi-region strip selection, owner recovery, curved carving | Six-region cells, two-to-five member strips, selector on every member, clipped and rotated images |
 | Cliff | Ridge ownership, exclusion, projected roof and overhang | Three-by-three cells, post-hydrology rejection of entire cell, supporting walls, LOD |
-| Glacier | Site selection, accumulated depth, substrate and exposed walls | Neighbor influence, crest snow, rock below, legacy ice conversion |
+| Glacier | Site selection, accumulated depth, substrate and exposed walls | Neighbor influence, crest snow, rock below, ice placement |
 
 Use reusable footprint, profile, displacement, layer and blending operations
 where they reproduce the exact math. Preserve analytic formulas where a point
@@ -456,13 +453,13 @@ new strings. Run the app and exercise changed resources where supported.
 ### Final acceptance checklist
 
 - [ ] All 24 base definitions ship in JSON. No feature-specific dispatch by
-      name, enum, block key or asset order outside isolated legacy conversion.
+      name, enum, block key or asset order in the generation path.
       New features can combine existing operations and declare either icon.
 - [ ] Every migration slice has a comparison report. Final runs show zero
       missing records, zero region mismatches and zero tile mismatches.
       Existing fingerprints remain unchanged. Include coverage per topology,
       version, feature, stage, region, chunk and tile count.
-- [ ] Fresh generation, old saves, snapshot reload, adjacent new chunks,
+- [ ] Fresh generation, snapshot reload, adjacent new chunks,
       saved edits, previews and world queries agree with their references.
       Test missing dependencies without overwriting saves.
 - [ ] A test-only mod exercises a new ID, placement, composite geometry,

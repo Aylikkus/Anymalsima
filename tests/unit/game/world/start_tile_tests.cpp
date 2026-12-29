@@ -23,6 +23,7 @@ std::filesystem::path scratch(const std::string& name) {
 
 World smallWorld() {
     World world{};
+    world.generatorVersion = WorldMeta::GeneratorVersion;
     world.genSettings = WorldGenSettings::fromSeed(987654321ull);
     world.genSettings.width = world.width = 3;
     world.genSettings.height = world.height = 2;

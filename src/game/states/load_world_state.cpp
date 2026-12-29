@@ -15,7 +15,8 @@ constexpr Color RowColor{224, 224, 224, 255};
 constexpr Color SelectedColor{255, 210, 120, 255};
 
 std::string compatibilityLabel(const WorldMeta& meta) {
-    return meta.formatVersion > WorldMeta::FormatVersion
+    return meta.formatVersion > WorldMeta::FormatVersion ||
+                   meta.generatorVersion > WorldMeta::GeneratorVersion
                ? _("Requires a newer game version")
                : _("Requires a new world");
 }
