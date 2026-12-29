@@ -219,7 +219,11 @@ add_executable(world_logic_tests
 add_executable(lighting_benchmark benchmarks/lighting_benchmark.cpp)
 add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
-foreach(target world_logic_cpu world_logic_tests lighting_benchmark falling_benchmark)
+add_executable(feature_export integration/feature_export.cpp)
+target_compile_definitions(feature_export PRIVATE
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+
+foreach(target world_logic_cpu feature_export world_logic_tests lighting_benchmark falling_benchmark)
     if(NOT target STREQUAL "world_logic_cpu")
         target_link_libraries(${target} PRIVATE world_logic_cpu)
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
