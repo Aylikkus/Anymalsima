@@ -31,7 +31,7 @@ FIELDS = {name: ["stage", *fields.split()] for name, fields in FIELDS.items()}
 def layout(case, corpus):
     size = case["size"]
     yield "feature-v1", [case["shape"], case["seed"], size, size, corpus["generator"],
-                         case["projection"], *corpus["settings"], len(case["chunks"])]
+                         case["projection"], *case.get("settings", corpus["settings"]), len(case["chunks"])]
     for kind in ("block", "rock", "soil", "cover"):
         for index in range(1, corpus["resources"][kind] + 1):
             yield kind, [index]
@@ -197,6 +197,8 @@ def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum
 def compare(reference, candidate, case, corpus):
     digest = sha256()
     counts = Counter()
+    pending = dict(case.get("sites", {}))
+    empty_sites = {tuple(site) for site in pending.values()}
     chunk = None
     with reference.open("rb") as expected:
         for line, (stage, coords) in enumerate(layout(case, corpus), 1):
@@ -214,10 +216,22 @@ def compare(reference, candidate, case, corpus):
                 where += f" chunk={chunk} world={world} region={[world[0]//128, world[-1]//128]}"
             prefix = [stage, *map(str, coords)]
             check_record(where, prefix, names, left, right, fields)
+            if stage == "tile" and empty_sites and int(fields[4]):
+                empty_sites.discard(tuple(chunk))
             if stage == "final" and fields[3] != "-":
-                counts.update(fields[3].split(","))
+                keys = fields[3].split(",")
+                counts.update(keys)
+                for key in keys:
+                    if key in pending:
+                        x, y, z = pending[key]
+                        if coords == [x // 8, z // 8] and [x, y, z] in case["chunks"]:
+                            del pending[key]
         if expected.read(1) or next(candidate, None) is not None:
             raise Difference("unexpected record after end")
+    if pending:
+        raise Difference(f"unvisited feature sites {pending}")
+    if empty_sites:
+        raise Difference(f"empty feature chunks {sorted(empty_sites)}")
     if not counts or counts != Counter(case["features"]):
         raise Difference(f"feature counts expected {case['features']}, actual {dict(counts)}")
     return digest.hexdigest()
@@ -324,8 +338,23 @@ def run(args, name, case, corpus):
           f"{256*len(chunks)} columns, {4096*len(chunks)} tiles")
 
 
+def check_coverage(corpus):
+    shared = set("""
+        lake delta oasis ice_sheet glacier permafrost sea_ice ravine cliff plateau
+        volcano crater swamp marsh dense_forest clearing desert_dunes salt_flats
+        badlands beach coral_reef ice_grave
+    """.split())
+    for shape in ("sphere", "torus"):
+        required = shared if shape == "sphere" else shared | {"burned_area", "dead_zone"}
+        seen = {key for c in corpus["cases"].values() if c["shape"] == shape
+                for key, n in c["features"].items() if n > 0}
+        if seen != required:
+            raise Difference(f"{shape} missing {required - seen}, unexpected {seen - required}")
+
+
 def main():
     corpus = json.loads(FIXTURE.read_text())
+    check_coverage(corpus)
     parser = argparse.ArgumentParser(description=__doc__)
     mode = parser.add_mutually_exclusive_group(required=True)
     mode.add_argument("--reference", type=Path)
@@ -349,7 +378,7 @@ def main():
                 cmd.append("--controls")
             sys.exit(f"{name} {case['shape']} seed={case['seed']} size={case['size']} "
                      f"generator={corpus['generator']} projection={case['projection']} "
-                     f"settings={corpus['settings']}\n{error}\nReplay: {shlex.join(cmd)}")
+                     f"settings={case.get('settings', corpus['settings'])}\n{error}\nReplay: {shlex.join(cmd)}")
 
 
 if __name__ == "__main__":

@@ -543,6 +543,446 @@
           }
         }
       ]
+    },
+    "T96_42": {
+      "shape": "torus",
+      "seed": 42,
+      "size": 96,
+      "projection": 0,
+      "sites": {
+        "volcano": [147, 46, 27],
+        "badlands": [247, 26, 240],
+        "oasis": [468, 28, 387],
+        "cliff": [59, 38, 755]
+      },
+      "settings": [
+        803958421,
+        -1301876477,
+        319790930,
+        239788948,
+        3256877056,
+        1112014848,
+        0,
+        0
+      ],
+      "sha256": "502b6ba3611851fc14987a7afa2a7cc4a98648da347bbec2915cd24e734e01d6",
+      "placement_sha256": "78d6437557d704e4a387488333d6701ca2fa1d2e253751476b4b1fde8c872542",
+      "owner_sha256": "e10dad2612e1770676db9b7d95c00e4c8cb250b65bcf70f45481958fdcdc706c",
+      "stages": [
+        "rivers",
+        "regional",
+        "fallback",
+        "volcano_veto",
+        "rare_vegetation",
+        "ravines",
+        "cliffs",
+        "coarse_veto",
+        "glaciers",
+        "salt_levels",
+        "salt_heights",
+        "hydrology",
+        "retry_veto",
+        "hydrology",
+        "wet_veto",
+        "depression_pans",
+        "deltas",
+        "standing_water"
+      ],
+      "owner_counts": {
+        "owners-v1": {
+          "region": 9216,
+          "landmark": 904,
+          "pocket": 107,
+          "glacier": 18,
+          "volcano": 11,
+          "province": 193,
+          "ravine": 18,
+          "cliff": 9
+        },
+        "published": {
+          "region": 9216,
+          "landmark": 879,
+          "pocket": 214,
+          "glacier": 18,
+          "volcano": 11,
+          "province": 168,
+          "ravine": 18,
+          "cliff": 9,
+          "water": 107,
+          "fan": 1,
+          "outlet": 3
+        }
+      },
+      "features": {
+        "ice_sheet": 230,
+        "sea_ice": 1543,
+        "ice_grave": 150,
+        "permafrost": 612,
+        "lake": 184,
+        "marsh": 90,
+        "crater": 15,
+        "glacier": 18,
+        "volcano": 11,
+        "swamp": 16,
+        "dense_forest": 474,
+        "delta": 1,
+        "beach": 784,
+        "burned_area": 10,
+        "badlands": 168,
+        "clearing": 144,
+        "coral_reef": 1980,
+        "ravine": 18,
+        "desert_dunes": 131,
+        "dead_zone": 11,
+        "salt_flats": 2,
+        "oasis": 1,
+        "cliff": 1
+      },
+      "chunks": [
+        [147, 45, 27],
+        [147, 46, 27],
+        [147, 47, 27],
+        [247, 25, 240],
+        [247, 26, 240],
+        [247, 27, 240],
+        [468, 27, 387],
+        [468, 28, 387],
+        [468, 29, 387],
+        [59, 37, 755],
+        [59, 38, 755],
+        [59, 39, 755]
+      ],
+      "veto_sha256": "133e55953f2fea69a2767f7e6997997a855253fdbe5abbfcb537290ba8fa8276",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 9216,
+            "landmark": 904,
+            "pocket": 107,
+            "volcano": 11,
+            "province": 193
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 9216,
+            "landmark": 904,
+            "pocket": 107,
+            "volcano": 11,
+            "province": 193,
+            "cliff": 36,
+            "ravine": 18
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 9216,
+            "landmark": 904,
+            "pocket": 107,
+            "glacier": 18,
+            "volcano": 11,
+            "province": 193,
+            "ravine": 18,
+            "cliff": 9
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 9216,
+            "landmark": 879,
+            "pocket": 107,
+            "glacier": 18,
+            "volcano": 11,
+            "province": 168,
+            "ravine": 18,
+            "cliff": 9
+          }
+        }
+      ]
+    },
+    "T96_39": {
+      "shape": "torus",
+      "seed": 39,
+      "size": 96,
+      "projection": 0,
+      "sites": {
+        "plateau": [140, 31, 52],
+        "salt_flats": [60, 26, 260]
+      },
+      "settings": [
+        -473112852,
+        2057760112,
+        1565407014,
+        -1689176907,
+        3256877056,
+        1112014848,
+        0,
+        0
+      ],
+      "sha256": "e7e59e4be67a4d7cdf4dd91bf3667f73948ba06913acad01835e49497fed6a37",
+      "placement_sha256": "2c12a4f8ee5f3d73ed172bb8cb6aad7844ea73b475f06a6a3cb178a3c02b3a3c",
+      "owner_sha256": "3cf6df93dbcf02c02f12f1d56c438067bb10ceba6be4b0125e4adba75ee7172c",
+      "stages": [
+        "rivers",
+        "regional",
+        "fallback",
+        "volcano_veto",
+        "rare_vegetation",
+        "ravines",
+        "cliffs",
+        "coarse_veto",
+        "glaciers",
+        "salt_levels",
+        "salt_heights",
+        "hydrology",
+        "wet_veto",
+        "depression_pans",
+        "deltas",
+        "standing_water"
+      ],
+      "owner_counts": {
+        "owners-v1": {
+          "region": 9216,
+          "landmark": 1742,
+          "glacier": 27,
+          "pocket": 60,
+          "volcano": 2,
+          "ravine": 22,
+          "province": 25,
+          "cliff": 9
+        },
+        "published": {
+          "region": 9216,
+          "landmark": 1742,
+          "glacier": 27,
+          "pocket": 120,
+          "volcano": 2,
+          "ravine": 22,
+          "province": 25,
+          "cliff": 9,
+          "water": 60
+        }
+      },
+      "features": {
+        "ice_sheet": 156,
+        "sea_ice": 879,
+        "ice_grave": 170,
+        "permafrost": 1698,
+        "glacier": 27,
+        "lake": 87,
+        "marsh": 60,
+        "crater": 12,
+        "plateau": 6,
+        "dense_forest": 285,
+        "volcano": 2,
+        "clearing": 55,
+        "ravine": 22,
+        "burned_area": 14,
+        "beach": 579,
+        "dead_zone": 9,
+        "coral_reef": 2605,
+        "salt_flats": 25,
+        "desert_dunes": 138,
+        "cliff": 1
+      },
+      "chunks": [
+        [140, 30, 52],
+        [140, 31, 52],
+        [140, 32, 52],
+        [60, 25, 260],
+        [60, 26, 260],
+        [60, 27, 260]
+      ],
+      "veto_sha256": "cc2361a60a2915db804939bc8d76c7400ae18acac3977ca51f1cb929fe95efed",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 9216,
+            "landmark": 1741,
+            "pocket": 60,
+            "volcano": 3,
+            "province": 25
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 9216,
+            "landmark": 1742,
+            "pocket": 60,
+            "volcano": 2,
+            "ravine": 22,
+            "cliff": 18,
+            "province": 25
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 9216,
+            "landmark": 1742,
+            "glacier": 27,
+            "pocket": 60,
+            "volcano": 2,
+            "ravine": 22,
+            "province": 25,
+            "cliff": 9
+          }
+        }
+      ]
+    },
+    "S128_2": {
+      "shape": "sphere",
+      "seed": 2,
+      "size": 128,
+      "projection": 1,
+      "sites": {
+        "plateau": [348, 31, 292],
+        "salt_flats": [780, 28, 380],
+        "cliff": [851, 35, 419],
+        "oasis": [267, 27, 748],
+        "delta": [732, 24, 324]
+      },
+      "settings": [
+        479680206,
+        201072194,
+        -578923729,
+        -1575324,
+        3256877056,
+        1112014848,
+        0,
+        0
+      ],
+      "sha256": "d251ffb1199cc0ace639e64f43a29a9e9e7c6e4d821b13b591397495ecdea880",
+      "placement_sha256": "50ab35d1502ae93f45376752bd593e7272551dd70a612415c9292805323edfbd",
+      "owner_sha256": "e3c9b285d96def2ed8212f16bdc3abf3afeb3a776d6671bd5a5b13a50bebfa45",
+      "stages": [
+        "rivers",
+        "climate",
+        "salt",
+        "badlands",
+        "relief",
+        "volcanoes",
+        "wetlands",
+        "fallback",
+        "volcano_veto",
+        "ravines",
+        "cliffs",
+        "glaciers",
+        "salt_heights",
+        "hydrology",
+        "wet_veto",
+        "deltas",
+        "standing_water"
+      ],
+      "owner_counts": {
+        "owners-v1": {
+          "region": 16384,
+          "landmark": 183,
+          "pocket": 129,
+          "glacier": 31,
+          "ravine": 41,
+          "cliff": 63,
+          "province": 25,
+          "volcano": 2
+        },
+        "published": {
+          "region": 16384,
+          "landmark": 183,
+          "pocket": 258,
+          "glacier": 31,
+          "ravine": 41,
+          "province": 25,
+          "cliff": 36,
+          "volcano": 2,
+          "water": 129,
+          "fan": 7,
+          "outlet": 21
+        }
+      },
+      "features": {
+        "ice_sheet": 2139,
+        "sea_ice": 2878,
+        "ice_grave": 200,
+        "dense_forest": 1393,
+        "beach": 815,
+        "clearing": 385,
+        "marsh": 116,
+        "coral_reef": 5005,
+        "swamp": 12,
+        "glacier": 31,
+        "crater": 25,
+        "ravine": 41,
+        "permafrost": 444,
+        "lake": 433,
+        "plateau": 4,
+        "delta": 10,
+        "salt_flats": 25,
+        "desert_dunes": 252,
+        "cliff": 4,
+        "oasis": 1,
+        "volcano": 2
+      },
+      "chunks": [
+        [348, 30, 292],
+        [348, 31, 292],
+        [348, 32, 292],
+        [732, 23, 324],
+        [732, 24, 324],
+        [732, 25, 324],
+        [780, 27, 380],
+        [780, 28, 380],
+        [780, 29, 380],
+        [851, 34, 419],
+        [851, 35, 419],
+        [851, 36, 419],
+        [267, 26, 748],
+        [267, 27, 748],
+        [267, 28, 748]
+      ],
+      "veto_sha256": "05c03cd41478459091531aead85830c2008fc988f053ca1bed2ecca7655f0877",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 16384,
+            "landmark": 183,
+            "pocket": 129,
+            "province": 25,
+            "volcano": 2
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 16384,
+            "landmark": 183,
+            "pocket": 129,
+            "ravine": 41,
+            "cliff": 63,
+            "province": 25,
+            "volcano": 2
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 16384,
+            "landmark": 183,
+            "pocket": 129,
+            "glacier": 31,
+            "ravine": 41,
+            "cliff": 63,
+            "province": 25,
+            "volcano": 2
+          }
+        }
+      ]
     }
   }
 }

@@ -146,8 +146,32 @@ Candidate export times including generation and disk writes were .114,
 focused CTests took 42.62 s. These are instrumentation costs, not isolated
 game timings.
 
-Gate A remains open. Add sites for missing families, pre-veto geometry and
-signed or rotated images, controlled thresholds, and worlds large enough
+## Pre-veto geometry and positive sites
+
+46d0f1d adds a separate geometry stream before exclusions. It captures
+the T8 volcano at (7,1) before the relief check and every hydrology retry.
+21948fb pins that instrumentation for the independent build.
+
+Three additional offline worlds cover the gaps in final membership.
+
+| Case | Seed | New sampled sites | Chunks |
+| --- | ---: | --- | ---: |
+| T96_42 | 42 | volcano, badlands, oasis, cliff | 12 |
+| T96_39 | 39 | plateau, salt flats | 6 |
+| S128_2 | 2 | plateau, salt flats, cliff, oasis, delta | 15 |
+
+The seven worlds cover all 24 Torus families and all 22 Sphere families.
+Burned areas and dead zones must remain absent on Sphere. Each named
+site has a three-chunk vertical sample centred on a non-empty chunk.
+This checks membership and sampled terrain, without proving that each
+effect wins every overlap or that the sample spans its full height.
+
+The Release comparison matched two independent reference runs and the
+candidate across 43,136 regions, 177 chunks and 724,992 tiles. All seven
+cases detected all six negative controls. The run took 133.38 seconds
+with 661,420 KiB peak RSS while other targets were building.
+
+Gate A remains open. Add signed or rotated images, controlled thresholds, and worlds large enough
 for the Torus preflight. The tile stream stops at LocationGenerator before
 flora and the snow ledger and rejects compound chunks. Remaining checks
 include LOD, collision, reservoir identity, landing, saved edits, legacy
