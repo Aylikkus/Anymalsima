@@ -187,8 +187,17 @@ int main(int argc, char** argv) try {
     const std::string_view shape = argv[2];
     CHECK(shape == "sphere" || shape == "torus");
     if (shape == "sphere") s.setShape(WorldShape::SphereOctahedral);
-    s.width = s.height = number<int>(argv[4]);
+    const std::string_view dims = argv[4];
+    if (const auto split = dims.find('x'); split != std::string_view::npos) {
+        s.width = number<int>(dims.substr(0, split));
+        s.height = number<int>(dims.substr(split + 1));
+    } else {
+        s.width = s.height = number<int>(dims);
+    }
+    if (shape == "sphere") s.height = s.width;
     CHECK(s.width > 0 && s.width <= WorldGenSettings::MaxRegions);
+    CHECK(s.height > 0 && s.height <= WorldGenSettings::MaxRegions);
+    CHECK(validWorldDimensions(s.shape, s.width, s.height));
     test::FloraAssets assets;
     // Keep the shipped registration order including non-terrain blocks.
     std::ifstream file(SOIL_CONTENT_DIR "/../definitions.json");

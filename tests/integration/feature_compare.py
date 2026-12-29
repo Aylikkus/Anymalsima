@@ -91,15 +91,22 @@ RELOAD_FIELDS.update({
 })
 
 
+def dimensions(case):
+    width = case.get("width", case.get("size"))
+    height = case.get("height", width)
+    return width, height
+
+
 def layout(case, corpus):
-    size = case["size"]
-    yield "feature-v1", [case["shape"], case["seed"], size, size, corpus["generator"],
-                         case["projection"], *case.get("settings", corpus["settings"]), len(case["chunks"])]
+    width, height = dimensions(case)
+    yield "feature-v1", [case["shape"], case["seed"], width, height,
+                         corpus["generator"], case["projection"],
+                         *case.get("settings", corpus["settings"]), len(case["chunks"])]
     for kind in ("block", "rock", "soil", "cover"):
         for index in range(1, corpus["resources"][kind] + 1):
             yield kind, [index]
-    for z in range(size):
-        for x in range(size):
+    for z in range(height):
+        for x in range(width):
             yield "final", [x, z]
     for chunk in case["chunks"]:
         yield "chunk", chunk
@@ -110,7 +117,7 @@ def layout(case, corpus):
             for y in range(16):
                 for x in range(16):
                     yield "tile", [x, y, z]
-    yield "end", [size * size, len(case["chunks"])]
+    yield "end", [width * height, len(case["chunks"])]
 
 
 class Difference(ValueError):
@@ -131,12 +138,13 @@ def check_record(where, prefix, names, left, right, fields):
 
 
 def placement_layout(case, corpus):
-    n = case["size"]
-    yield ["placement-v1", case["shape"], case["seed"], n, n, case["projection"]], ()
+    width, height = dimensions(case)
+    yield ["placement-v1", case["shape"], case["seed"], width, height,
+           case["projection"]], ()
     names = FIELDS["final"][:-1] + ["lake_coverage"]
     for stage in case["stages"]:
-        for z in range(n):
-            for x in range(n):
+        for z in range(height):
+            for x in range(width):
                 yield [stage, x, z], names
     yield ["end", corpus["generator"]], ()
 
@@ -200,8 +208,8 @@ def compare_owners(reference, other, case, corpus, mutate=False):
 
 def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum, mutate=False):
     digest = sha256()
-    size = case["size"]
-    metadata = list(map(str, [case["seed"], size, size, corpus["generator"], case["projection"]]))
+    width, height = dimensions(case)
+    metadata = list(map(str, [case["seed"], width, height, corpus["generator"], case["projection"]]))
     counts = []
     phases = {name for name, _ in snapshots}
     phase = None
@@ -228,13 +236,13 @@ def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum
                 if not counts or len(counts) != len(snapshots):
                     raise Difference(f"missing {suffix} snapshot")
                 phase = tag
-                prefix.append(str(size * size))
+                prefix.append(str(width * height))
             elif phase not in phases:
                 raise Difference("missing owner header")
             else:
                 if tag == "region":
                     index = counts[-1][tag]
-                    region = [str(index % size), str(index // size)]
+                    region = [str(index % width), str(index // width)]
                     prefix.extend(region)
                 elif tag in ("landmark", "volcano", "glacier", "cliff", "ravine"):
                     if not region:
@@ -251,7 +259,7 @@ def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum
         if phase != "end" or actual.read(1):
             raise Difference("missing end or extra geometry records")
     for (stage, required), seen in zip(snapshots, counts):
-        if required != seen or seen["region"] != size * size:
+        if required != seen or seen["region"] != width * height:
             raise Difference(f"{stage} expected owner counts {required}, actual {seen}")
     if digest.hexdigest() != checksum:
         raise Difference(f"unexpected {suffix} digest {digest.hexdigest()}")
@@ -273,8 +281,9 @@ def compare_full(reference, other, case, corpus, mutate=False):
     with reference.with_suffix(".full").open("rb") as expected, \
             other.with_suffix(".full").open("rb") as actual:
         left, right, fields = stream_record(expected, actual, digest)
+        width, height = dimensions(case)
         prefix = ["details-v1", case["shape"], str(case["seed"]),
-                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(width), str(height), str(corpus["generator"]),
                   str(case["projection"]), str(len(case["chunks"]))]
         check_record("details header", prefix, FULL_FIELDS["details-v1"],
                      left, right, fields)
@@ -335,8 +344,9 @@ def compare_queries(reference, other, case, corpus, mutate=False):
     with reference.with_suffix(".queries").open("rb") as expected, \
             other.with_suffix(".queries").open("rb") as actual:
         left, right, fields = stream_record(expected, actual, digest)
+        width, height = dimensions(case)
         prefix = ["queries-v1", case["shape"], str(case["seed"]),
-                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(width), str(height), str(corpus["generator"]),
                   str(case["projection"]), str(len(case["chunks"]))]
         check_record("queries header", prefix, QUERY_FIELDS["queries-v1"],
                      left, right, fields)
@@ -405,8 +415,9 @@ def compare_reload(reference, other, case, corpus, mutate=False):
     with reference.with_suffix(".reload").open("rb") as expected, \
             other.with_suffix(".reload").open("rb") as actual:
         left, right, fields = stream_record(expected, actual, digest)
+        width, height = dimensions(case)
         header = ["reload-v1", case["shape"], str(case["seed"]),
-                  str(case["size"]), str(case["size"]), str(corpus["generator"]),
+                  str(width), str(height), str(corpus["generator"]),
                   str(case["projection"]), str(len(case["chunks"]))]
         check_record("reload header", header, RELOAD_FIELDS["reload-v1"],
                      left, right, fields)
@@ -586,11 +597,13 @@ def export(binary, directory, case):
     directory.mkdir(exist_ok=True, parents=True)
     output = directory / "records"
     coords = [str(v) for chunk in case["chunks"] for v in chunk]
+    width, height = dimensions(case)
+    size_arg = f"{width}x{height}"
     start = perf_counter()
     # A previous success must never supply a missing file on replay.
     with TemporaryDirectory(dir=directory) as scratch:
         subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
-                        str(case["size"]), *coords], cwd=scratch, check=True, timeout=180)
+                        size_arg, *coords], cwd=scratch, check=True, timeout=180)
         for suffix in ("", ".stages", ".owners", ".veto", ".full", ".queries", ".reload"):
             (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
@@ -634,8 +647,9 @@ def run(args, name, case, corpus):
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
     stages = len(case["stages"])
+    width, height = dimensions(case)
     print(f"{name} matched {stages} placement stages, "
-          f"{case['size']**2} regions, {len(chunks)} chunks, "
+          f"{width*height} regions, {len(chunks)} chunks, "
           f"{256*len(chunks)} columns, {4096*len(chunks)} tiles")
 
 
@@ -677,7 +691,8 @@ def main():
                    "--case", name]
             if args.controls:
                 cmd.append("--controls")
-            sys.exit(f"{name} {case['shape']} seed={case['seed']} size={case['size']} "
+            width, height = dimensions(case)
+            sys.exit(f"{name} {case['shape']} seed={case['seed']} size={width}x{height} "
                      f"generator={corpus['generator']} projection={case['projection']} "
                      f"settings={case.get('settings', corpus['settings'])}\n{error}\nReplay: {shlex.join(cmd)}")
 
