@@ -1703,7 +1703,7 @@ if(Python3_Interpreter_FOUND)
     # T64 exercises a hydrology retry. S64 includes clustered terrain and cones.
     # T64_flora and S64_fold cover generated plants, roots and signed images.
     # T513_4 crosses the Torus preflight threshold on a rectangular world.
-    foreach(case T8 S8 T64 S64 T64_flora S64_fold T513_4)
+    foreach(case T1 S1 T8 S8 T64 S64 T64_flora S64_fold T513_4)
         add_test(NAME game.world.feature_baseline_${case}
             COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"

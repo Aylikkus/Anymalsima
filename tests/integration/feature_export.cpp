@@ -1,8 +1,10 @@
+#include <atomic>
 #include <bit>
 #include <charconv>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
+#include <new>
 #include <set>
 #include <sstream>
 #include <string_view>
@@ -19,6 +21,51 @@
 #include "world/generation/location_generator.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/world_generator.hpp"
+
+#if defined(__linux__)
+namespace {
+std::atomic<uint64_t> allocationCount{0};
+}
+void* operator new(std::size_t size) {
+    allocationCount.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size) {
+    allocationCount.fetch_add(1, std::memory_order_relaxed);
+    if (void* p = std::malloc(size ? size : 1)) return p;
+    throw std::bad_alloc();
+}
+void* operator new(std::size_t size, const std::nothrow_t&) noexcept {
+    allocationCount.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(size ? size : 1);
+}
+void* operator new[](std::size_t size, const std::nothrow_t&) noexcept {
+    allocationCount.fetch_add(1, std::memory_order_relaxed);
+    return std::malloc(size ? size : 1);
+}
+void operator delete(void* p) noexcept { std::free(p); }
+void operator delete[](void* p) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::size_t) noexcept { std::free(p); }
+void* operator new(std::size_t size, std::align_val_t align) {
+    allocationCount.fetch_add(1, std::memory_order_relaxed);
+    void* p = nullptr;
+    if (posix_memalign(&p, std::size_t(align), size ? size : 1) == 0) return p;
+    throw std::bad_alloc();
+}
+void* operator new[](std::size_t size, std::align_val_t align) {
+    return ::operator new(size, align);
+}
+void operator delete(void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete[](void* p, std::align_val_t) noexcept { std::free(p); }
+void operator delete(void* p, std::size_t, std::align_val_t) noexcept {
+    std::free(p);
+}
+void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
+    std::free(p);
+}
+#endif
 
 namespace {
 // Fixed bit positions in fb08e70, including the two retired slots.
@@ -364,6 +411,10 @@ int main(int argc, char** argv) try {
     }
     row(out, "end", w.regions.size(), seen.size());
     out.close();
+#if defined(__linux__)
+    if (std::getenv("ANYM_FEATURE_ALLOCATIONS"))
+        std::cerr << "allocations " << allocationCount.load() << '\n';
+#endif
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

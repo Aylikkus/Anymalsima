@@ -1349,6 +1349,147 @@
           }
         }
       ]
+    },
+    "T1": {
+      "shape": "torus",
+      "projection": 0,
+      "seed": 20261212,
+      "size": 1,
+      "chunks": [
+        [0, 23, 0],
+        [7, 23, 7],
+        [0, 22, 0],
+        [7, 24, 7]
+      ],
+      "stages": [
+        "rivers",
+        "regional",
+        "fallback",
+        "volcano_veto",
+        "rare_vegetation",
+        "ravines",
+        "cliffs",
+        "coarse_veto",
+        "glaciers",
+        "salt_levels",
+        "salt_heights",
+        "hydrology",
+        "wet_veto",
+        "depression_pans",
+        "deltas",
+        "standing_water"
+      ],
+      "placement_sha256": "97fa4ee593814cf1fcd27e75a0b80779b1b675c63f459cb38285540fe05ce844",
+      "owner_sha256": "3c5f3875d1a27d83bc013e9d5fb513b6c4a27b1d78114c34fa109c7afffb6c34",
+      "veto_sha256": "885ed042c3446224bf1d8f4e1567131cee45fc07a5a459652df3db2b6caddffd",
+      "sha256": "85560fd610f97539ed2f7a8b86acf10754a78bbfec1204d3225b670738f22c71",
+      "full_sha256": "7ee684929d0b3290ed1cb993f1bb5c6cb130a62ee0a1adc25c7ab2644047c361",
+      "queries_sha256": "a3dc0ef16f323053e1fecc07be456048c7bc14495a74e8f810bdea3249cd7fbc",
+      "reload_sha256": "2bb3aba3fcfa482ca990feff7abb8b2e5a08f6cef5d489e7d843e8f3c93bca42",
+      "features": {
+        "ice_sheet": 1,
+        "sea_ice": 1,
+        "ice_grave": 1
+      },
+      "owner_counts": {
+        "owners-v1": {
+          "region": 1
+        },
+        "published": {
+          "region": 1
+        }
+      },
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 1
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 1
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 1
+          }
+        }
+      ]
+    },
+    "S1": {
+      "shape": "sphere",
+      "projection": 1,
+      "seed": 20261212,
+      "size": 1,
+      "chunks": [
+        [0, 21, 0],
+        [7, 21, 7],
+        [0, 22, 0],
+        [7, 22, 7]
+      ],
+      "stages": [
+        "rivers",
+        "climate",
+        "salt",
+        "badlands",
+        "relief",
+        "volcanoes",
+        "wetlands",
+        "fallback",
+        "volcano_veto",
+        "ravines",
+        "cliffs",
+        "glaciers",
+        "salt_heights",
+        "hydrology",
+        "wet_veto",
+        "deltas",
+        "standing_water"
+      ],
+      "placement_sha256": "88ed058817de85ccc2cdf2980c4ad63488dccc252bde734edaa43eaf3ab5e7d1",
+      "owner_sha256": "35c57ba2b6a5907328b9bc7ff163bec6909fa71108cd9fb1ad2d1482e117fdfd",
+      "veto_sha256": "886574bbe8ab88a467011c04be197b7caff1331191ea48e531d417eac7bd7b26",
+      "sha256": "a18c3e908f016c3a701d84d22d40763a87c319f748e8f81e09e45dc97a05cb5a",
+      "full_sha256": "9760daf30e51d2f4c5b1f76438b6ed90c0030a8a628d856180781db439735bf3",
+      "queries_sha256": "acb0fe898346060bb1f27dea1cf6d4be5ecae96ffdafe5b0e2718429469872dc",
+      "reload_sha256": "c8ab8b6b5a49f8f9279185c0c41669b86e2f82ba18fe1a8a4ef450aeea0f3040",
+      "features": {
+        "ice_sheet": 1,
+        "sea_ice": 1,
+        "ice_grave": 1
+      },
+      "owner_counts": {
+        "owners-v1": {
+          "region": 1
+        },
+        "published": {
+          "region": 1
+        }
+      },
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 1
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 1
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 1
+          }
+        }
+      ]
     }
   },
   "controlled_rows": 94,
