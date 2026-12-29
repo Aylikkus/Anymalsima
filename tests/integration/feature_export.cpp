@@ -6,6 +6,7 @@
 
 #include "flora_assets.hpp"
 #include "sphere_fingerprint.hpp"
+#include "world/generation/feature_trace.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/world_generator.hpp"
@@ -76,6 +77,27 @@ void soil(std::ostream& out, const SoilColumn& s) {
         << s.riverSediment << ',' << s.rockExposed;
 }
 
+// A separate stream keeps the original region and tile digest intact.
+std::ofstream stages;
+void writeRegions(std::ostream& out, const World& w, const char* stage,
+                  bool published, std::span<const uint16_t> lakes) {
+    EQUAL(w.regions.size(), size_t(w.width) * w.height, "stage region count");
+    CHECK(lakes.empty() || lakes.size() == w.regions.size());
+    for (size_t i = 0; i < w.regions.size(); ++i) {
+        const auto& r = w.regions[i];
+        CHECK(r.coord.x == i % w.width && r.coord.y == i / w.width);
+        row(out, stage, r.coord.x, r.coord.y, keys(r.features), bits(r.height),
+            bits(r.temperature), bits(r.temperature_c), bits(r.humidity),
+            bits(r.energy), r.land_height_m, r.land_height_sea_m,
+            r.water_distance, r.landform_level_m, int(r.river.flow),
+            bits(r.river.strength), int(r.biome), int(r.land),
+            int(r.vegetation), int(r.crust), r.ravine,
+            published       ? +w.previewWater.at(i)
+            : lakes.empty() ? -1
+                            : +lakes[i]);
+    }
+}
+
 void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
            ChunkCoord pos) {
     const Vec2u region{pos.x / CHUNKS_PER_REGION, pos.z / CHUNKS_PER_REGION};
@@ -132,6 +154,11 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
 }
 }  // namespace
 
+void feature_trace::capture(const World& world, const char* stage,
+                            std::span<const uint16_t> lakes) {
+    if (stages.is_open()) writeRegions(stages, world, stage, false, lakes);
+}
+
 int main(int argc, char** argv) try {
     if (argc == 5 && std::string_view(argv[1]) == "--fingerprint") {
         auto settings = WorldGenSettings::fromSeed(number<uint64_t>(argv[2]));
@@ -172,7 +199,13 @@ int main(int argc, char** argv) try {
         load.operator()<Flora>();
         load.operator()<Tree>();
     }
+    stages.exceptions(std::ios::failbit | std::ios::badbit);
+    stages.open(std::string(argv[1]) + ".stages");
+    row(stages, "placement-v1", shape, s.seed, s.width, s.height,
+        s.projectionVersion);
     const auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
+    row(stages, "end", w.generatorVersion);
+    stages.close();
     EQUAL(w.regions.size(), size_t(s.width) * s.height, "region count");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
@@ -185,17 +218,7 @@ int main(int argc, char** argv) try {
     mapping<Rock>(out, assets, "rock");
     mapping<Soil>(out, assets, "soil");
     mapping<GroundCover>(out, assets, "cover");
-    for (size_t i = 0; i < w.regions.size(); ++i) {
-        const auto& r = w.regions[i];
-        CHECK(r.coord.x == i % s.width && r.coord.y == i / s.width);
-        row(out, "final", r.coord.x, r.coord.y, keys(r.features),
-            bits(r.height), bits(r.temperature), bits(r.temperature_c),
-            bits(r.humidity), bits(r.energy), r.land_height_m,
-            r.land_height_sea_m, r.water_distance, r.landform_level_m,
-            int(r.river.flow), bits(r.river.strength), int(r.biome),
-            int(r.land), int(r.vegetation), int(r.crust), r.ravine,
-            +w.previewWater.at(i));
-    }
+    writeRegions(out, w, "final", true, {});
     std::set<std::array<unsigned, 3>> seen;
     for (int i = 5; i < argc; i += 3) {
         ChunkCoord p{number<unsigned>(argv[i]), number<unsigned>(argv[i + 1]),

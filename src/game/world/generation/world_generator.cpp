@@ -12,6 +12,7 @@
 #include "core/profiling.hpp"
 #include "generation/perlin_noise.hpp"
 #include "serialization/data_storage_api.hpp"
+#include "world/generation/feature_trace.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
@@ -311,7 +312,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     {
         anym::measure::ScopedPhase phase("World generation/features",
                                          world.regions.size());
+        feature_trace::capture(world, "rivers");
         generateFeatures(settings, assets, shouldCancel);
+        feature_trace::capture(world, "salt_heights");
     }
 
     if (shouldCancel()) return {};
@@ -354,7 +357,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
             world.hydrology = GeneratedHydrology::build(
                 world, shouldCancel, false, true, true, true, true, true, true);
             if (!world.hydrology || shouldCancel()) return {};
+            feature_trace::capture(world, "preflight");
             removeWetLandmarks(world, {}, shouldCancel);
+            feature_trace::capture(world, "preflight_veto");
             if (shouldCancel()) return {};
         }
         // Restoring a salt pan's original heights can move a shoreline or
@@ -371,12 +376,16 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
                 &lakeCoverage);
             if (!world.hydrology || lakeCoverage.empty() || shouldCancel())
                 return {};
+            feature_trace::capture(world, "hydrology", lakeCoverage);
             if (!removeWetLandmarks(world, lakeCoverage, shouldCancel)) break;
             if (shouldCancel()) return {};
+            feature_trace::capture(world, "retry_veto", lakeCoverage);
             anym::measure::count("hydrology rebuilds");
         }
         anym::measure::count("hydrology rebuilds total", rebuilds);
+        feature_trace::capture(world, "wet_veto", lakeCoverage);
         addDepressionSaltPans(world, lakeCoverage, shouldCancel);
+        feature_trace::capture(world, "depression_pans", lakeCoverage);
     }
     if (shouldCancel()) return {};
     anym::measure::snapshot(
@@ -389,7 +398,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
         // The river trace can touch the coast in several regions. Only a
         // region with a real fan may carry the Delta label on the map.
         landforms::relabelDeltas(world);
+        feature_trace::capture(world, "deltas", lakeCoverage);
         classifyStandingWater(lakeCoverage, shouldCancel);
+        feature_trace::capture(world, "standing_water", lakeCoverage);
     }
     if (shouldCancel()) return {};
     {
@@ -1552,9 +1563,12 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // among eligible unused sites when the feature pass left no viable crater.
     // The shared helper keeps the sphere pass on the same rule and resolves a
     // seam-crossing candidate through the atlas topology.
+    feature_trace::capture(world, "regional");
     landforms::selectMissingCrater(world, shouldCancel);
+    feature_trace::capture(world, "fallback");
     if (shouldCancel()) return;
     landforms::excludeVolcanoesOnRelief(world);
+    feature_trace::capture(world, "volcano_veto");
 
     const uint32_t vegetationSeed = settings.feature_seed;
     for (int z = 0; z < h; ++z) {
@@ -1582,7 +1596,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // is eligible; one is chosen deterministically and its selector is stored
     // on every member region. The sampler recovers the same strip from that
     // code, so a hill-and-plain transition is not missed by a fixed roll.
+    feature_trace::capture(world, "rare_vegetation");
     landforms::selectRavines(world, shouldCancel);
+    feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;
 
     // One cliff landmark per 3x3 region cell. The pass runs after every other
@@ -1629,10 +1645,13 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         if (shouldCancel()) return;
     }
 
+    feature_trace::capture(world, "cliffs");
     removeWetLandmarks(world, {}, shouldCancel);
     if (shouldCancel()) return;
 
+    feature_trace::capture(world, "coarse_veto");
     landforms::selectGlaciers(world, shouldCancel);
+    feature_trace::capture(world, "glaciers");
     if (shouldCancel()) return;
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for
@@ -1670,6 +1689,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         }
         region.landform_level_m = level;
     }
+    feature_trace::capture(world, "salt_levels");
     // Only after every pan level is fixed, lower the interior region heights.
     // Region height describes the highest ground in the region. A region
     // wholly inside the flat disc takes the pan level; a boundary region

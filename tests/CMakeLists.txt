@@ -219,7 +219,12 @@ add_executable(world_logic_tests
 add_executable(lighting_benchmark benchmarks/lighting_benchmark.cpp)
 add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
-add_executable(feature_export integration/feature_export.cpp)
+# Compile only the two placement units with trace hooks. Their ordinary
+# static-library definitions remain available to all other headless targets.
+add_executable(feature_export integration/feature_export.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/sphere_generation.cpp)
+target_compile_definitions(feature_export PRIVATE ANYM_FEATURE_EXPORT)
 target_compile_definitions(feature_export PRIVATE
     SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 
