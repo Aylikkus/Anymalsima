@@ -352,8 +352,24 @@ existing digest stayed identical. The full Release suite passed all 1,170
 tests in 103.14 s on four workers. No interactive display check was
 performed.
 
+## Step 18. Bound placement footprints and halos
+
+Started at 6507825, assets tree
+65e88a8fcbeea1af4a142e67c16e2bceb904fe22, same Release configuration and
+generator/projection versions. A placement may declare an optional `footprint`
+object with `radius_regions` (0..10, default 0) and `halo_regions` (0..2,
+default 0). Parsing checks exact integer ranges before narrowing to `uint8_t`;
+compilation revalidates programmatic definitions and copies the bounded values
+into both topology schedules. `Footprint` exposes the resulting side lengths
+and footprint area. Candidate strategies still only consume per-region rules.
+
+The focused `feature_footprint_limits` case covers defaults, the maximum
+21×21-region footprint with its 5×5 halo, parse diagnostics for objects,
+unknown fields, duplicates, fractions and each range, plus compile-time
+rejection of hand-built out-of-range values.
+
 ### Remaining Gate B work
 
-The [schema](../modding/features.md) still needs footprint and halo limits,
-additional effects and broader stage conflict checks. Keep generation on the
-existing path during Gate B.
+The [schema](../modding/features.md) still needs additional effects and
+broader stage conflict checks. Keep generation on the existing path during
+Gate B.

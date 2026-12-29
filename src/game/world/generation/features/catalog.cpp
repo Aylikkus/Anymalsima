@@ -162,6 +162,21 @@ uint8_t validateFeatureMaterial(const Definition& d, const std::string& path,
     return block.id;
 }
 
+void validateFootprints(const Definition& d) {
+    for (size_t i = 0; i < d.placement.size(); ++i) {
+        const auto& fp = d.placement[i].footprint;
+        const auto path = "placement[" + std::to_string(i) + "].footprint.";
+        if (fp.radiusRegions > MaxFootprintRadiusRegions)
+            error(d, path + "radius_regions",
+                  "footprint radius exceeds " +
+                      std::to_string(MaxFootprintRadiusRegions) + " regions");
+        if (fp.haloRegions > MaxHaloRadiusRegions)
+            error(d, path + "halo_regions",
+                  "halo radius exceeds " +
+                      std::to_string(MaxHaloRadiusRegions) + " regions");
+    }
+}
+
 std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
     std::vector<SoilEffect> effects;
     for (const auto& effect : d.soilEffects) {
@@ -345,6 +360,7 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
         Rule rule{};
         rule.writer = id;
         rule.prerequisite = reads[id];
+        rule.footprint = writer.footprint;
         rule.when = writer.when;
         rule.exclude = writer.exclude;
         rule.clearVegetation = writer.clearVegetation;
@@ -393,6 +409,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     if (worldMaterials.size() > 1)
         error(worldMaterials[1], "kind",
               "duplicate world materials definition");
+    for (const auto& d : features) validateFootprints(d);
     auto result = std::make_shared<Catalog>();
     for (const auto& d : features) {
         if (!result->keys.empty() && result->keys.back() == d.key)

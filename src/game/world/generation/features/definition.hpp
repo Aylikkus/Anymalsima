@@ -16,6 +16,21 @@ enum class Stage : uint8_t { Regional = 0, RareVegetation = 1 };
 inline constexpr size_t StageCount = size_t(Stage::RareVegetation) + 1;
 inline constexpr Stage LastStage = Stage::RareVegetation;
 
+// Placement bounds in regions. A rule may write inside its footprint radius
+// and read an additional halo around it. Both limits keep worker queries on
+// the fixed canonical captures used by generation and preview.
+inline constexpr int MaxFootprintRadiusRegions = 10;
+inline constexpr int MaxHaloRadiusRegions = 2;
+
+struct Footprint {
+    uint8_t radiusRegions = 0;
+    uint8_t haloRegions = 0;
+
+    int footprintSpan() const { return 2 * int(radiusRegions) + 1; }
+    int haloSpan() const { return 2 * int(haloRegions) + 1; }
+    int footprintArea() const { return footprintSpan() * footprintSpan(); }
+};
+
 // Conjunction of independent tests on the candidate region.
 struct Predicate {
     std::optional<std::bitset<8>> land;
@@ -84,6 +99,7 @@ struct Placement {
     WorldShape topology;
     Stage stage = Stage::Regional;
     int16_t priority = 0;
+    Footprint footprint;
     Predicate when;
     std::optional<std::string> requiresFeature;
     std::optional<NoiseCondition> noise;

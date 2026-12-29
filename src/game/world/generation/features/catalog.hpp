@@ -29,6 +29,7 @@ struct Roll {
 struct Rule {
     Id writer;
     std::optional<Id> prerequisite;
+    Footprint footprint;
     Predicate when;
     std::optional<BoundNoise> noise;
     std::optional<Roll> roll;

@@ -91,6 +91,63 @@ TEST(feature_schema_errors) {
             "empty temperature");
 }
 
+TEST(feature_footprint_limits) {
+    auto plain = features::parse("shore.json", valid);
+    const auto& none = plain.placement.at(0).footprint;
+    EQUAL(none.radiusRegions, uint8_t(0), "default footprint");
+    EQUAL(none.haloRegions, uint8_t(0), "default halo");
+    EQUAL(none.footprintSpan(), 1, "single region");
+    EQUAL(none.haloSpan(), 1, "no halo");
+
+    auto bounded = features::parse(
+        "shore.json", replace("\"strategy\":\"per_region\",",
+                              "\"strategy\":\"per_region\",\"footprint\":"
+                              "{\"radius_regions\":10,\"halo_regions\":2},"));
+    const auto& fp = bounded.placement.at(0).footprint;
+    EQUAL(fp.radiusRegions, uint8_t(10), "footprint radius");
+    EQUAL(fp.haloRegions, uint8_t(2), "halo radius");
+    EQUAL(fp.footprintSpan(), 21, "21-region footprint");
+    EQUAL(fp.haloSpan(), 5, "5-region halo");
+    EQUAL(fp.footprintArea(), 441, "footprint area");
+    auto catalog = features::compile({bounded});
+    const auto& rule = catalog->torus.at(0).front();
+    EQUAL(rule.footprint.radiusRegions, uint8_t(10), "compiled radius");
+    EQUAL(rule.footprint.haloRegions, uint8_t(2), "compiled halo");
+    auto compileRejects = [](features::Definition definition,
+                             const std::string& reason) {
+        try {
+            features::compile({std::move(definition)});
+        } catch (const std::runtime_error& e) {
+            std::string message = e.what();
+            CHECK(message.starts_with(
+                "shore.json [mod:shore] $.placement[0].footprint."));
+            CHECK(message.find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted out-of-range footprint");
+    };
+    auto badRadius = bounded;
+    badRadius.placement[0].footprint.radiusRegions = 11;
+    compileRejects(badRadius, "footprint radius exceeds 10 regions");
+    auto badHalo = bounded;
+    badHalo.placement[0].footprint.haloRegions = 3;
+    compileRejects(badHalo, "halo radius exceeds 2 regions");
+
+    auto rejectsFootprint = [&](std::string footprint, std::string reason) {
+        rejects(replace("\"strategy\":\"per_region\",",
+                        "\"strategy\":\"per_region\",\"footprint\":" +
+                            footprint + ","),
+                reason);
+    };
+    rejectsFootprint("1", "expected object");
+    rejectsFootprint(R"({"radius_regions":11})", "integer out of range");
+    rejectsFootprint(R"({"radius_regions":-1})", "integer out of range");
+    rejectsFootprint(R"({"radius_regions":1.5})", "expected in-range integer");
+    rejectsFootprint(R"({"halo_regions":3})", "integer out of range");
+    rejectsFootprint(R"({"halo_regions":0,"extra":0})", "unknown field");
+    rejectsFootprint(R"({"halo_regions":0,"halo_regions":1})", "duplicate key");
+}
+
 namespace {
 features::Definition dependent() {
     return features::parse(

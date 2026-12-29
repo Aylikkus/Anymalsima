@@ -34,6 +34,24 @@ Each rule writes its own membership and reads only the candidate region.
 Add `"set_vegetation":"none"` alongside `when` to clear vegetation on
 a match. Later rules see the change. Omit it to preserve vegetation.
 
+## Footprint and halo bounds
+
+A placement rule may declare the spatial extent reserved for its effects in
+regions (128 tiles per side):
+
+```json
+"footprint": {"radius_regions": 1, "halo_regions": 1}
+```
+
+Both fields are optional integers and default to `0`. `radius_regions` is the
+half-extent of the footprint around its owner and may be 0 through 10 (at most
+a 21×21-region area). `halo_regions` is the extra neighbourhood read around
+that footprint and may be 0 through 2 (at most a 5×5-region halo, matching the
+captured terrain neighborhood). The compiler rejects values outside those
+limits before narrowing them. The current `per_region` strategy still places
+one region at a time; the bounds reserve and validate the final spatial cost
+for candidate strategies and halo captures.
+
 All listed tests must pass. Include at least one. Use each test once.
 
 - `land` accepts a nonempty `in` list without repeats. Choose from

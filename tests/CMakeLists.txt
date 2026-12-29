@@ -268,6 +268,7 @@ endforeach()
 
 set(world_cases
     feature_schema
+    feature_footprint_limits
     feature_humidity
     feature_noise_samples
     feature_noise_errors

@@ -70,11 +70,15 @@ struct Field {
     }
 
     int integer(int low, int high) const {
-        if (!value.is_number_integer() ||
-            (value.is_number_unsigned() &&
-             value.get<uint64_t>() > uint64_t(high)))
-            fail(path, "expected in-range integer");
-        auto n = value.get<int64_t>();
+        if (!value.is_number_integer()) fail(path, "expected in-range integer");
+        int64_t n;
+        if (value.is_number_unsigned()) {
+            auto raw = value.get<uint64_t>();
+            if (raw > uint64_t(high)) fail(path, "integer out of range");
+            n = static_cast<int64_t>(raw);
+        } else {
+            n = value.get<int64_t>();
+        }
         if (n < low || n > high) fail(path, "integer out of range");
         return static_cast<int>(n);
     }
@@ -321,10 +325,22 @@ NoiseCondition noiseCondition(Field item, WorldShape shape) {
     return {item.get("id").key(), range};
 }
 
+Footprint footprint(Field item) {
+    item.object({"radius_regions", "halo_regions"});
+    Footprint result;
+    if (item.value.contains("radius_regions"))
+        result.radiusRegions = uint8_t(
+            item.get("radius_regions").integer(0, MaxFootprintRadiusRegions));
+    if (item.value.contains("halo_regions"))
+        result.haloRegions =
+            uint8_t(item.get("halo_regions").integer(0, MaxHaloRadiusRegions));
+    return result;
+}
+
 Placement placement(Field rule) {
-    rule.object({"topology", "stage", "strategy", "priority", "when",
-                 "requires_feature", "excludes_feature", "noise", "roll",
-                 "clears_feature", "set_vegetation"});
+    rule.object({"topology", "stage", "strategy", "priority", "footprint",
+                 "when", "requires_feature", "excludes_feature", "noise",
+                 "roll", "clears_feature", "set_vegetation"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
     p.stage = features::stage(rule.get("stage"), p.topology);
@@ -333,6 +349,8 @@ Placement placement(Field rule) {
     if (rule.value.contains("priority"))
         p.priority =
             int16_t(rule.get("priority").integer(INT16_MIN, INT16_MAX));
+    if (rule.value.contains("footprint"))
+        p.footprint = features::footprint(rule.get("footprint"));
     if (rule.value.contains("requires_feature"))
         p.requiresFeature = rule.get("requires_feature").key();
     if (rule.value.contains("excludes_feature")) {
