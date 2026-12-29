@@ -1713,17 +1713,24 @@ if(Python3_Interpreter_FOUND)
         set_tests_properties(game.world.feature_baseline_${case} PROPERTIES
             LABELS "integration;gameplay;world" TIMEOUT 60)
     endforeach()
-    foreach(case T8 S8)
-        add_test(NAME game.world.feature_variation_${case}
-            COMMAND Python3::Interpreter
-                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-                --quick --case ${case}
-                --candidate $<TARGET_FILE:feature_export>
-                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
-        set_tests_properties(game.world.feature_variation_${case} PROPERTIES
-            LABELS "integration;gameplay;world" TIMEOUT 60
-            ENVIRONMENT "ANYM_FEATURE_WORKERS=1;ANYM_FEATURE_REVERSE=1;ANYM_FEATURE_COLD_CACHE=1")
-    endforeach()
+    add_test(NAME game.world.feature_variation_T8
+        COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+            --quick --case T8
+            --candidate $<TARGET_FILE:feature_export>
+            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
+    set_tests_properties(game.world.feature_variation_T8 PROPERTIES
+        LABELS "integration;gameplay;world" TIMEOUT 60
+        ENVIRONMENT "ANYM_FEATURE_WORKERS=1;ANYM_FEATURE_REVERSE=1;ANYM_FEATURE_COLD_CACHE=1")
+    add_test(NAME game.world.feature_variation_S8
+        COMMAND Python3::Interpreter
+            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+            --quick --case S8
+            --candidate $<TARGET_FILE:feature_export>
+            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
+    set_tests_properties(game.world.feature_variation_S8 PROPERTIES
+        LABELS "integration;gameplay;world" TIMEOUT 60
+        ENVIRONMENT "ANYM_FEATURE_WORKERS=4;ANYM_FEATURE_REVERSE=1")
     add_test(NAME game.world.feature_cancel_restart_T8
         COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
