@@ -4,6 +4,7 @@
 #include <set>
 #include <string_view>
 
+#include "feature_owner_stream.hpp"
 #include "flora_assets.hpp"
 #include "sphere_fingerprint.hpp"
 #include "world/generation/feature_trace.hpp"
@@ -79,6 +80,7 @@ void soil(std::ostream& out, const SoilColumn& s) {
 
 // A separate stream keeps the original region and tile digest intact.
 std::ofstream stages;
+test::FeatureOwnerStream owners;
 void writeRegions(std::ostream& out, const World& w, const char* stage,
                   bool published, std::span<const uint16_t> lakes) {
     EQUAL(w.regions.size(), size_t(w.width) * w.height, "stage region count");
@@ -156,6 +158,8 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
 
 void feature_trace::capture(const World& world, const char* stage,
                             std::span<const uint16_t> lakes) {
+    if (std::string_view(stage) == "salt_heights")
+        owners.snapshot(world, false);
     if (stages.is_open()) writeRegions(stages, world, stage, false, lakes);
 }
 
@@ -200,12 +204,14 @@ int main(int argc, char** argv) try {
         load.operator()<Tree>();
     }
     stages.exceptions(std::ios::failbit | std::ios::badbit);
+    owners.open(std::string(argv[1]) + ".owners", assets);
     stages.open(std::string(argv[1]) + ".stages");
     row(stages, "placement-v1", shape, s.seed, s.width, s.height,
         s.projectionVersion);
     const auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
     row(stages, "end", w.generatorVersion);
     stages.close();
+    owners.snapshot(w, true);
     EQUAL(w.regions.size(), size_t(s.width) * s.height, "region count");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);
