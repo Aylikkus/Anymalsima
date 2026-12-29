@@ -293,8 +293,6 @@ TEST(world_seed_derivation) {
 TEST(world_map_roundtrip) {
     auto world = smallWorld();
     world.regions.front().land = LandType::DEPRESSION;
-    constexpr auto retired = FeatureMask((1u << 14) | (1u << 15));
-    world.regions.front().addFeature(retired);
     const auto decoded =
         world_map_codec::decode(world_map_codec::encode(world));
     EQUAL(decoded.width, 3, "width");
@@ -313,9 +311,8 @@ TEST(world_map_roundtrip) {
         EQUAL(a.temperature_c, b.temperature_c, "temperature");
         EQUAL(a.water_distance, b.water_distance, "water distance");
         CHECK(a.biome == b.biome && a.land == b.land &&
-              a.vegetation == b.vegetation &&
-              (a.features & ~retired) == b.features && a.crust == b.crust &&
-              a.river.flow == b.river.flow);
+              a.vegetation == b.vegetation && a.features == b.features &&
+              a.crust == b.crust && a.river.flow == b.river.flow);
         const auto* aEntities = static_cast<const World&>(world).entitiesFor(i);
         const auto* bEntities =
             static_cast<const World&>(decoded).entitiesFor(i);
@@ -333,6 +330,15 @@ TEST(world_map_roundtrip) {
 
     auto bytes = world_map_codec::encode(world);
     auto container = SectionContainer::decode(bytes);
+    for (int version : {1, 2, 4}) {
+        auto invalid = container;
+        invalid.put("RGNS", version, container.find("RGNS")->data);
+        CHECK(throwsSerialization(
+            [&] { world_map_codec::decode(invalid.encode()); }));
+    }
+    world.regions.front().addFeature(FeatureMask(1u << 14));
+    CHECK(throwsSerialization(
+        [&] { world_map_codec::decode(world_map_codec::encode(world)); }));
     BinaryWriter truncatedRegions;
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));

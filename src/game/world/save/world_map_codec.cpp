@@ -9,14 +9,8 @@ namespace {
 
 constexpr uint16_t GenVersion = 1;
 constexpr uint16_t RegionsVersion = 3;
-// Version 1 predates the clustered salt-pan level and version 2 predates the
-// bounded ravine strip code. Both are still read so old saves keep loading;
-// missing fields fall back to the previous terrain rules.
-constexpr uint16_t MinRegionsVersion = 1;
 constexpr uint16_t RiversVersion = 1;
-// v2 appends one image-frame byte per river path point for sphere worlds. A
-// torus or legacy payload keeps v1, so its bytes do not change.
-constexpr uint16_t MinRiversVersion = 1;
+// Both encodings are current. Only oriented paths need image frames.
 constexpr uint16_t FramedRiversVersion = 2;
 constexpr uint32_t MaxSide = 1u << 16;
 // A 6128-square v3 map uses about 2.34 GiB before entity records.
@@ -24,11 +18,7 @@ constexpr SectionContainer::LargeSectionLimit RegionSectionLimit{
     "RGNS", size_t{3} << 30};
 constexpr size_t EntityBytes = 3 * sizeof(uint32_t);
 
-size_t minRegionBytes(bool hasLandformLevel, bool hasRavine) {
-    return 15 * sizeof(uint32_t) + 1 +
-           (hasLandformLevel ? sizeof(int32_t) : 0) +
-           (hasRavine ? sizeof(uint16_t) : 0);
-}
+constexpr size_t MinRegionBytes = 16 * sizeof(uint32_t) + sizeof(uint16_t) + 1;
 
 template <typename E>
 void writeEnum(BinaryWriter& out, E value) {
@@ -101,8 +91,8 @@ void writeRegion(BinaryWriter& out, const Region& r,
         }
 }
 
-void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
-                bool hasRavine, std::vector<WorldEntity>& entities) {
+void readRegion(BinaryReader& in, Region& r,
+                std::vector<WorldEntity>& entities) {
     r.height = in.read<float>();
     r.land_height_m = in.read<int32_t>();
     r.land_height_sea_m = in.read<int32_t>();
@@ -114,14 +104,14 @@ void readRegion(BinaryReader& in, Region& r, bool hasLandformLevel,
     r.biome = readEnum<BiomeType>(in);
     r.land = readEnum<LandType>(in);
     r.vegetation = readEnum<VegetationType>(in);
-    // Older maps may contain the retired river and coastal region flags.
-    constexpr auto retiredFeatures = FeatureMask((1u << 14) | (1u << 15));
-    r.features = readEnum<FeatureMask>(in) & ~retiredFeatures;
+    r.features = readEnum<FeatureMask>(in);
+    if ((r.features & FeatureMask((1u << 14) | (1u << 15))) != FeatureMask{})
+        throw SerializationError("retired region flags");
     r.river.flow = readEnum<RiverFlowDirection>(in);
     r.river.strength = in.read<float>();
     r.crust = readEnum<CrustType>(in);
-    if (hasLandformLevel) r.landform_level_m = in.read<int32_t>();
-    if (hasRavine) r.ravine = in.read<uint16_t>();
+    r.landform_level_m = in.read<int32_t>();
+    r.ravine = in.read<uint16_t>();
     const auto count = in.readVarint();
     if (count > in.remaining() / EntityBytes)
         throw SerializationError("bad entities");
@@ -219,8 +209,8 @@ Bytes encode(const World& world) {
     BinaryWriter regions;
     regions.write(uint32_t(world.width));
     regions.write(uint32_t(world.height));
-    if (world.regions.size() > (RegionSectionLimit.maxSize - regions.size()) /
-                                   minRegionBytes(true, true))
+    if (world.regions.size() >
+        (RegionSectionLimit.maxSize - regions.size()) / MinRegionBytes)
         throw SerializationError(
             "region data exceeds the world map size limit");
     for (size_t i = 0; i < world.regions.size(); ++i)
@@ -244,13 +234,7 @@ World decode(ByteView bytes) {
     world.genSettings =
         decodeSettings(require(container, "GENS", GenVersion).data);
 
-    const auto* regionSection = container.find("RGNS");
-    if (!regionSection || regionSection->version < MinRegionsVersion ||
-        regionSection->version > RegionsVersion)
-        throw SerializationError("unsupported RGNS version");
-    BinaryReader in(regionSection->data);
-    const bool hasLandformLevel = regionSection->version >= 2;
-    const bool hasRavine = regionSection->version >= 3;
+    BinaryReader in(require(container, "RGNS", RegionsVersion).data);
     const auto width = in.read<uint32_t>();
     const auto height = in.read<uint32_t>();
     if (width == 0 || height == 0 || width > MaxSide || height > MaxSide)
@@ -260,7 +244,7 @@ World decode(ByteView bytes) {
     world.min_temp_c = world.genSettings.min_temp_c;
     world.max_temp_c = world.genSettings.max_temp_c;
     const uint64_t count = uint64_t(width) * height;
-    if (count > in.remaining() / minRegionBytes(hasLandformLevel, hasRavine))
+    if (count > in.remaining() / MinRegionBytes)
         throw SerializationError("truncated region data");
     world.regions.resize(size_t(count));
     std::vector<WorldEntity> entities;
@@ -270,14 +254,14 @@ World decode(ByteView bytes) {
             auto& region = world.regions[index];
             region.coord = {x, y};
             entities.clear();
-            readRegion(in, region, hasLandformLevel, hasRavine, entities);
+            readRegion(in, region, entities);
             if (!entities.empty())
                 world.regionEntities.emplace(index, entities);
         }
     if (!in.atEnd()) throw SerializationError("trailing region data");
 
     if (const auto* rivers = container.find("RIVR")) {
-        if (rivers->version < MinRiversVersion ||
+        if (rivers->version < RiversVersion ||
             rivers->version > FramedRiversVersion)
             throw SerializationError("unsupported RIVR version");
         world.rivers = decodeRivers(rivers->data, rivers->version);

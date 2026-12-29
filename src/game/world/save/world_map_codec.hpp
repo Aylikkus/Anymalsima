@@ -6,8 +6,7 @@
 // Binary world map (world_map.dat), a SectionContainer with:
 //   "GENS" v1: WorldGenSettings
 //   "RGNS" v3: u32 width, u32 height, then every Region field in row order.
-//              Versions 1 and 2 are still read.
-//   "RIVR" v1: river polylines (path, legacy mesh field, bounds)
+//   "RIVR" v1 for unframed paths, v2 for oriented paths
 // The compact previewWater mask and per-visit map rasters are derived and are
 // not stored; a decoded world leaves previewWater empty.
 //
