@@ -59,17 +59,17 @@ The two terrain paths to check are TerrainSampler and SurfaceSampler.
 | DELTA | Clear then mark actual fans in relabelDeltas. Check hydrology and shoal queries. |
 | LAKE | Nonsea coverage ≥ 128²/8 except existing sphere oasis. Preview water uses ≥ 128²/2 or sea. Dry low nonocean with zero coverage becomes depression with vegetation NONE. |
 
-## Replay audit still required
+## Supported save contract
 
 The candidate loads only format 5, generator 92, with explicit shape
 and projection. The frozen reference includes older generator paths.
-They are outside the comparison. Compare current saves on both topologies
-and verify rejection of unsupported versions before loading payloads.
+They are outside the comparison. Unsupported save and ledger versions are
+rejected before payloads are decoded; current saves on both topologies use
+the gameplay and integration round-trip tests.
 
 Outstanding inventory work includes individual
-geometry salts, tie and bound calculations, indirect material and preview
-readers, and positive site coordinates per family. No extraction is authorized
-by this initial inventory alone.
+geometry salts, tie and bound calculations and indirect material and preview
+readers.
 
 ## First differential run • generator 92
 
@@ -169,9 +169,33 @@ candidate across 43,136 regions, 177 chunks and 724,992 tiles. All seven
 cases detected all six negative controls. The run took 133.38 seconds
 with 661,420 KiB peak RSS while other targets were building.
 
-Gate A remains open. Add signed or rotated images, controlled thresholds, and worlds large enough
-for the Torus preflight. The tile stream stops at LocationGenerator before
-flora and the snow ledger and rejects compound chunks. Remaining checks
-include LOD, collision, reservoir identity, landing, saved edits, current
-save reloads, worker and cache variations, cancellation, exhaustive bounded worlds,
-phase timings and allocations.
+## Current-save cleanup
+
+- `8bc291c` requires world format 5 and generator 92, explicit topology and
+  projection, and rejects other metadata before loading or publishing.
+- `9d44288` requires the current region layout and rejects retired feature
+  bits while retaining the two current river path encodings.
+- `3105726` removes obsolete non-chunk section versions and the
+  `trees.dat` import. Only current flora, tree, voxel, terrain-edit, light,
+  sky, falling and placed-item payloads decode.
+- `2cb4a21` accepts chunk encoding v6 and v7 only, removes legacy root flags
+  and restores no obsolete tree bark or root shape. Tree growth reconciles
+  only current-version stamps.
+- `0d7166c` requires `RSVR` v15, `LAVA` v2 and `SNOW` v6, removing old
+  water/snow migrations and the v5 ground-snow rebase.
+- `bf50112` drops remaining older-generator assumptions from gameplay startup.
+
+All 1,132 CTests passed in Release (92.57 s wall time), including rejection of
+old chunk, section, water, lava and snow versions and current save round trips.
+The full seven-case offline comparison was rerun after the cleanup and matched
+the frozen reference across all 43,136 regions, 177 chunks and 724,992 tiles.
+All six negative controls failed as required. The run took 128.69 s with
+716,764 KiB peak RSS.
+
+Gate A remains open. Add signed or rotated images, controlled thresholds,
+worlds large enough for the Torus preflight and a differential save/reload
+stream. The tile stream stops at LocationGenerator before flora and the snow
+ledger and rejects compound chunks. Remaining checks include LOD, collision,
+reservoir identity, landing, saved edits, current save reloads, worker and
+cache variations, cancellation, exhaustive bounded worlds, phase timings and
+allocations.
