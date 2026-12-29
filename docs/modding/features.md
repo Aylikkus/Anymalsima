@@ -28,6 +28,8 @@ characters total. Each part accepts lowercase ASCII letters, digits and
 underscores. Supply one or two rules, at most one per topology
 (`torus` or `sphere`). Only the stage and strategy shown above are supported.
 Each rule writes its own membership and reads only the candidate region.
+Add `"set_vegetation":"none"` alongside `when` to clear vegetation on
+a match. Later rules see the change. Omit it to preserve vegetation.
 
 All listed tests must pass. Include at least one. Use each test once.
 
@@ -35,10 +37,12 @@ All listed tests must pass. Include at least one. Use each test once.
   `deep_water`, `water`, `shore`, `plains`, `hills`, `mountains`, `peak` and
   `depression`.
 - `water_distance` accepts integer `eq` in regions, 0 through 2147483647.
-- `temperature_c` accepts a strict `gt` or `lt` in degrees Celsius, rounded
+- `temperature_c` accepts `gt`, inclusive `gte` or `lt` in degrees Celsius, rounded
   to single precision. Use separate tests for lower and upper limits.
-- `humidity` accepts a strict `lt` fraction above 0 and at most 1. Use
+- `humidity` accepts strict `gt` in [0, 1) or `lt` in (0, 1]. Use
   `0.6` for 60%. The comparison uses single precision.
+- `vegetation` accepts `eq` with `none`, `grass`, `shrub`, `forest` or
+  `rainforest`.
 - `ocean` accepts boolean `eq` on sphere only, from the sphere ocean mask.
 
 Unknown fields and duplicate keys are errors. Diagnostics identify the
@@ -50,7 +54,8 @@ The optional rule field `priority` is an integer from −32768 through 32767
 (default 0). Lower values run first, with ties broken by ascending feature
 ID text. To require an earlier membership on the same region, add
 `"requires_feature": "example:coast"` alongside `when`. The referenced rule
-must exist on that topology and precede this one. Missing writers, forward
+must exist on that topology and precede this one. Use `excludes_feature`
+instead to require absence. A rule can read one membership at most. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
 This first subset has no random rolls or fallback.
 

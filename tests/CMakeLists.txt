@@ -271,6 +271,8 @@ set(world_cases
     feature_humidity
     feature_noise_samples
     feature_noise_errors
+    feature_regional_evaluation
+    feature_regional_errors
     feature_soil_binding
     feature_soil_errors
     feature_soil_operations

@@ -23,4 +23,17 @@ class RegionalNoise {
     std::optional<PerlinNoise> perlin;
     std::vector<Sample> cache;
 };
+
+// Scratch results are valid until the next evaluation on this worker.
+class RegionalEvaluator {
+   public:
+    explicit RegionalEvaluator(const World& world);
+    VegetationType evaluate(Region region, bool ocean);
+    bool contains(Id id) const { return membership.at(id) != 0; }
+
+   private:
+    RegionalNoise noise;
+    std::shared_ptr<const Context> context;
+    std::vector<uint8_t> membership;
+};
 }  // namespace features

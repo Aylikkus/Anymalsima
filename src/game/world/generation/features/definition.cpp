@@ -91,7 +91,7 @@ Predicate predicate(Field when, WorldShape shape) {
     when.object({"all"});
     auto all = when.get("all");
     Predicate result;
-    const auto count = all.count(6);
+    const auto count = all.count(8);
     for (size_t i = 0; i < count; ++i) {
         auto test = all.at(i);
         auto field = test.get("field");
@@ -127,25 +127,52 @@ Predicate predicate(Field when, WorldShape shape) {
             auto eq = test.get("eq");
             if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
             result.ocean = eq.value.get<bool>();
+        } else if (name == "vegetation") {
+            test.object({"field", "eq"});
+            if (result.vegetation) fail(test.path, "duplicate vegetation");
+            auto eq = test.get("eq");
+            static constexpr std::string_view names[] = {
+                "none", "grass", "shrub", "forest", "rainforest"};
+            static_assert(std::size(names) ==
+                          size_t(VegetationType::RAINFOREST) + 1);
+            auto it = std::ranges::find(names, eq.text());
+            if (it == std::end(names)) fail(eq.path, "unknown vegetation");
+            result.vegetation = VegetationType(it - names);
         } else if (name == "humidity") {
-            test.object({"field", "lt"});
-            if (result.humidityBelow) fail(test.path, "duplicate humidity");
-            auto bound = test.get("lt");
-            const float threshold = bound.scalar("humidity fraction");
-            if (threshold <= 0 || bound.value.get<double>() > 1)
-                fail(bound.path, "humidity limit must be in (0, 1]");
-            result.humidityBelow = threshold;
-        } else if (name == "temperature_c") {
-            test.object({"field", "gt", "lt"});
+            test.object({"field", "lt", "gt"});
             bool above = test.value.contains("gt");
             if (above == test.value.contains("lt"))
                 fail(test.path, "expected one of gt or lt");
+            auto& bound = above ? result.humidityAbove : result.humidityBelow;
+            if (bound) fail(test.path, "duplicate humidity bound");
+            auto limit = test.get(above ? "gt" : "lt");
+            float threshold = limit.scalar("humidity fraction");
+            if (above ? threshold < 0 || threshold >= 1
+                      : threshold <= 0 || limit.value.get<double>() > 1)
+                fail(limit.path, "humidity limit outside usable range");
+            bound = threshold;
+            if (result.humidityAbove && result.humidityBelow &&
+                std::nextafter(*result.humidityAbove, 1.f) >=
+                    *result.humidityBelow)
+                fail(test.path, "empty humidity interval");
+        } else if (name == "temperature_c") {
+            test.object({"field", "gt", "gte", "lt"});
+            bool inclusive = test.value.contains("gte");
+            bool below = test.value.contains("lt");
+            if (inclusive + below + test.value.contains("gt") != 1)
+                fail(test.path, "expected one of gt, gte or lt");
             auto& bound =
-                above ? result.temperatureAbove : result.temperatureBelow;
+                below ? result.temperatureBelow : result.temperatureAbove;
             if (bound) fail(test.path, "duplicate temperature bound");
-            bound = test.get(above ? "gt" : "lt").scalar("degrees Celsius");
+            bound = test.get(below       ? "lt"
+                             : inclusive ? "gte"
+                                         : "gt")
+                        .scalar("degrees Celsius");
+            if (!below) result.inclusiveLower = inclusive;
             if (result.temperatureAbove && result.temperatureBelow &&
-                std::nextafter(*result.temperatureAbove, INFINITY) >=
+                (result.inclusiveLower
+                     ? *result.temperatureAbove
+                     : std::nextafter(*result.temperatureAbove, INFINITY)) >=
                     *result.temperatureBelow)
                 fail(test.path, "empty temperature interval");
         } else
@@ -212,7 +239,8 @@ NoiseCondition noiseCondition(Field item, WorldShape shape) {
 
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "when",
-                 "requires_feature", "noise"});
+                 "requires_feature", "excludes_feature", "noise",
+                 "set_vegetation"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
     if (rule.get("stage").value != "regional")
@@ -224,6 +252,18 @@ Placement placement(Field rule) {
             int16_t(rule.get("priority").integer(INT16_MIN, INT16_MAX));
     if (rule.value.contains("requires_feature"))
         p.requiresFeature = rule.get("requires_feature").key();
+    if (rule.value.contains("excludes_feature")) {
+        if (p.requiresFeature)
+            fail(rule.path + ".excludes_feature",
+                 "only one membership read allowed");
+        p.requiresFeature = rule.get("excludes_feature").key();
+        p.exclude = true;
+    }
+    if (rule.value.contains("set_vegetation")) {
+        if (rule.get("set_vegetation").value != "none")
+            fail(rule.path + ".set_vegetation", "expected none");
+        p.clearVegetation = true;
+    }
     if (rule.value.contains("noise"))
         p.noise = noiseCondition(rule.get("noise"), p.topology);
     p.when = predicate(rule.get("when"), p.topology);

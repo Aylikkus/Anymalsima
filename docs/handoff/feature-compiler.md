@@ -219,6 +219,16 @@ cases passed in 2.29 s on two workers, including exact samples at nine
 coordinates on both maps in both file orders, signed seed offsets, rounded
 thresholds and seven invalid definitions. Placement still uses native code.
 
+## Step 13. Evaluate ordered regional rules in isolation
+
+Step 12 landed in 4870ab8. A worker evaluates a region copy and stores
+membership by compiled ID, including required or excluded earlier writers.
+The only vegetation effect clears the local value before later reads.
+Release app and the three test targets built. Twelve focused cases passed
+in 2.23 s with two workers. Synthetic inputs exercise the inclusive 18 °C
+boundary, strict humidity, vegetation writes, scratch reuse and seven
+invalid rules. Neither the native generator nor assets changed.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one

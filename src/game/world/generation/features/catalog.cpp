@@ -17,9 +17,13 @@ bool Rule::matchesFields(const Region& region, bool ocean) const {
            (!when.waterDistance ||
             region.water_distance == *when.waterDistance) &&
            (!when.temperatureAbove ||
-            region.temperature_c > *when.temperatureAbove) &&
+            (when.inclusiveLower
+                 ? region.temperature_c >= *when.temperatureAbove
+                 : region.temperature_c > *when.temperatureAbove)) &&
            (!when.temperatureBelow ||
             region.temperature_c < *when.temperatureBelow) &&
+           (!when.vegetation || region.vegetation == *when.vegetation) &&
+           (!when.humidityAbove || region.humidity > *when.humidityAbove) &&
            (!when.humidityBelow || region.humidity < *when.humidityBelow) &&
            (!when.ocean || ocean == *when.ocean);
 }
@@ -97,7 +101,10 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
     auto reject = [&](Id id, const std::string& reason) {
         const auto& d = definitions[id];
         auto index = writers[id] - d.placement.data();
-        error(d, "placement[" + std::to_string(index) + "].requires_feature",
+        error(d,
+              "placement[" + std::to_string(index) +
+                  (writers[id]->exclude ? "].excludes_feature"
+                                        : "].requires_feature"),
               reason + " " + *writers[id]->requiresFeature);
     };
     std::vector<std::optional<Id>> reads(keys.size());
@@ -139,7 +146,8 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
     for (Id id : order) {
         if (reads[id] && !before(*reads[id], id)) reject(id, "forward read of");
         const auto& writer = *writers[id];
-        Rule rule{id, reads[id], writer.when, {}};
+        Rule rule{id, reads[id],      writer.when,
+                  {}, writer.exclude, writer.clearVegetation};
         if (writer.noise) {
             const auto& d = definitions[id];
             auto index = writers[id] - d.placement.data();

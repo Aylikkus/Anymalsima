@@ -21,6 +21,8 @@ struct Rule {
     std::optional<Id> prerequisite;
     Predicate when;
     std::optional<BoundNoise> noise;
+    bool exclude = false;
+    bool clearVegetation = false;
 
     // Tests local fields only. Membership reads belong to the stage executor.
     bool matchesFields(const Region& region, bool ocean) const;

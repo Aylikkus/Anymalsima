@@ -41,4 +41,25 @@ double RegionalNoise::sample(Id field, int x, int z) {
     entry = {x, z, value};
     return value;
 }
+
+RegionalEvaluator::RegionalEvaluator(const World& world)
+    : noise(world),
+      context(world.featureContext),
+      membership(context->catalog->keys.size()) {}
+
+VegetationType RegionalEvaluator::evaluate(Region region, bool ocean) {
+    // Every scheduled writer overwrites its slot before any read of it.
+    for (const auto& rule : context->regionalRules()) {
+        bool match = rule.matchesFields(region, ocean);
+        if (match && rule.prerequisite)
+            match = contains(*rule.prerequisite) != rule.exclude;
+        if (match && rule.noise)
+            match = rule.noise->range.contains(noise.sample(
+                rule.noise->field, region.coord.x, region.coord.y));
+        membership[rule.writer] = match;
+        if (match && rule.clearVegetation)
+            region.vegetation = VegetationType::NONE;
+    }
+    return region.vegetation;
+}
 }  // namespace features

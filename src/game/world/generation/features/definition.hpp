@@ -15,7 +15,10 @@ struct Predicate {
     std::optional<std::bitset<8>> land;
     std::optional<int> waterDistance;
     std::optional<float> temperatureAbove;
+    bool inclusiveLower = false;
     std::optional<float> temperatureBelow;
+    std::optional<VegetationType> vegetation;
+    std::optional<float> humidityAbove;
     std::optional<float> humidityBelow;
     std::optional<bool> ocean;
 };
@@ -57,6 +60,8 @@ struct Placement {
     Predicate when;
     std::optional<std::string> requiresFeature;
     std::optional<NoiseCondition> noise;
+    bool exclude = false;
+    bool clearVegetation = false;
 };
 
 enum class SoilOperation { ReplaceDrySurface, ReplaceSubstrate };
