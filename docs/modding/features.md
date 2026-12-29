@@ -37,6 +37,8 @@ All listed tests must pass. Include at least one. Use each test once.
 - `water_distance` accepts integer `eq` in regions, 0 through 2147483647.
 - `temperature_c` accepts a strict `gt` or `lt` in degrees Celsius, rounded
   to single precision. Use separate tests for lower and upper limits.
+- `humidity` accepts a strict `lt` fraction above 0 and at most 1. Use
+  `0.6` for 60%. The comparison uses single precision.
 - `ocean` accepts boolean `eq` on sphere only, from the sphere ocean mask.
 
 Unknown fields and duplicate keys are errors. Diagnostics identify the

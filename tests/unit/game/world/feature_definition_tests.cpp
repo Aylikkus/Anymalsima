@@ -47,6 +47,25 @@ TEST(feature_schema) {
     CHECK(p.when.temperatureAbove == -5.f);
     CHECK(p.when.waterDistance == 1);
 }
+TEST(feature_humidity) {
+    auto input = [](std::string limit) {
+        return replace(R"("water_distance","eq":1)",
+                       R"("humidity","lt":)" + limit);
+    };
+    auto catalog =
+        features::compile({features::parse("humid.json", input("0.6"))});
+    Region region{};
+    region.land = LandType::PLAINS;
+    region.humidity = .6f;
+    CHECK(!catalog->torus.front().matchesFields(region, false));
+    region.humidity = std::nextafter(.6f, 0.f);
+    CHECK(catalog->torus.front().matchesFields(region, false));
+    rejects(input("1.00000001"), "humidity limit");
+    rejects(input("0"), "humidity limit");
+    rejects(input("false"), "humidity fraction");
+    rejects(input("0.2},{\"field\":\"humidity\",\"lt\":0.5"),
+            "duplicate humidity");
+}
 TEST(feature_schema_errors) {
     rejects("{", "parse error");
     rejects(replace("mod:shore", "shore"), "$.id");

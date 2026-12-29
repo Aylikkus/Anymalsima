@@ -1,0 +1,32 @@
+{
+    "schema_version": 1,
+    "id": "base:permafrost",
+    "placement": [
+        {
+            "topology": "torus",
+            "priority": -10,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "land", "in": ["plains", "hills", "mountains", "peak", "depression"]},
+                    {"field": "temperature_c", "lt": -5},
+                    {"field": "humidity", "lt": 0.6}
+                ]
+            }
+        },
+        {
+            "topology": "sphere",
+            "priority": -10,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": false},
+                    {"field": "temperature_c", "lt": -5},
+                    {"field": "humidity", "lt": 0.6}
+                ]
+            }
+        }
+    ]
+}

@@ -15,6 +15,7 @@ struct Predicate {
     std::optional<int> waterDistance;
     std::optional<float> temperatureAbove;
     std::optional<float> temperatureBelow;
+    std::optional<float> humidityBelow;
     std::optional<bool> ocean;
 };
 

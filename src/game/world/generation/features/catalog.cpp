@@ -16,6 +16,7 @@ bool Rule::matchesFields(const Region& region, bool ocean) const {
             region.temperature_c > *when.temperatureAbove) &&
            (!when.temperatureBelow ||
             region.temperature_c < *when.temperatureBelow) &&
+           (!when.humidityBelow || region.humidity < *when.humidityBelow) &&
            (!when.ocean || ocean == *when.ocean);
 }
 

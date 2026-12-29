@@ -68,13 +68,13 @@ struct Field {
         return static_cast<int>(n);
     }
 
-    float temperature() const {
-        if (!value.is_number()) fail(path, "expected degrees Celsius");
+    float scalar(const std::string& unit) const {
+        if (!value.is_number()) fail(path, "expected " + unit);
         double n = value.get<double>();
         if (!std::isfinite(n) ||
             std::abs(n) > std::numeric_limits<float>::max() ||
             (n != 0 && float(n) == 0))
-            fail(path, "temperature out of float range");
+            fail(path, unit + " out of float range");
         return float(n);
     }
 };
@@ -83,7 +83,7 @@ Predicate predicate(Field when, WorldShape shape) {
     when.object({"all"});
     auto all = when.get("all");
     Predicate result;
-    const auto count = all.count(5);
+    const auto count = all.count(6);
     for (size_t i = 0; i < count; ++i) {
         auto test = all.at(i);
         auto field = test.get("field");
@@ -119,6 +119,14 @@ Predicate predicate(Field when, WorldShape shape) {
             auto eq = test.get("eq");
             if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
             result.ocean = eq.value.get<bool>();
+        } else if (name == "humidity") {
+            test.object({"field", "lt"});
+            if (result.humidityBelow) fail(test.path, "duplicate humidity");
+            auto bound = test.get("lt");
+            const float threshold = bound.scalar("humidity fraction");
+            if (threshold <= 0 || bound.value.get<double>() > 1)
+                fail(bound.path, "humidity limit must be in (0, 1]");
+            result.humidityBelow = threshold;
         } else if (name == "temperature_c") {
             test.object({"field", "gt", "lt"});
             bool above = test.value.contains("gt");
@@ -127,7 +135,7 @@ Predicate predicate(Field when, WorldShape shape) {
             auto& bound =
                 above ? result.temperatureAbove : result.temperatureBelow;
             if (bound) fail(test.path, "duplicate temperature bound");
-            bound = test.get(above ? "gt" : "lt").temperature();
+            bound = test.get(above ? "gt" : "lt").scalar("degrees Celsius");
             if (result.temperatureAbove && result.temperatureBelow &&
                 std::nextafter(*result.temperatureAbove, INFINITY) >=
                     *result.temperatureBelow)

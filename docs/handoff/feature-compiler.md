@@ -55,3 +55,33 @@ footprints, effects, block capability resolution and stage-specific conflict
 checks. The asset snapshot is not yet a per-world generation context.
 World, preview and neighborhood ownership, job retirement and replacement
 tests remain open. Keep generation on the existing path during Gate B.
+
+## Step 4. Compare climate rules before hydrology
+
+Resumed clean at c7cd0f1 (step 3), assets tree
+28de160e8234219741b6a613124279023ecca041, same Release configuration
+and generator/projection versions as above.
+
+The separate feature_climate executable checks the Torus regional pass
+and sphere climate pass before hydrology can remove water features.
+Build it alongside feature_export, world_logic_tests and app. The two
+integration binaries share the instrumented generator object files.
+The frozen exporter and expected records stay unchanged.
+
+Release passed ten focused tests in 7.87 s. At seed 20261212 each rule
+matched all 4096 regions per topology (40,960 comparisons). Positive
+memberships at placement were as follows.
+
+| Rule | T64 | S64 |
+|---|---:|---:|
+| Sea ice | 781 | 297 |
+| Ice sheet | 227 | 155 |
+| Permafrost | 329 | 524 |
+| Beach | 300 | 240 |
+| Coral reef | 1100 | 394 |
+
+These cover initial placement only. Torus uses the water land classes
+including shore. Sphere reads the connected ocean mask. The JSON priority
+of the reef rule preserves its different place in each pass.
+
+All twelve Gate A quick, variation and cancellation tests passed in 51.89 s.

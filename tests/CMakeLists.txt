@@ -225,15 +225,28 @@ add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
 # Compile only the two placement units with trace hooks. Their ordinary
 # static-library definitions remain available to all other headless targets.
-add_executable(feature_export integration/feature_export.cpp
+add_library(feature_trace_units OBJECT
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/sphere_generation.cpp)
-target_compile_definitions(feature_export PRIVATE ANYM_FEATURE_EXPORT)
-target_compile_definitions(feature_export PRIVATE
-    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+target_link_libraries(feature_trace_units PRIVATE world_logic_cpu)
+add_executable(feature_export integration/feature_export.cpp)
+add_executable(feature_climate integration/feature_climate.cpp)
+foreach(target feature_trace_units feature_export feature_climate)
+    target_compile_definitions(${target} PRIVATE ANYM_FEATURE_EXPORT
+        ASSET_ROOT="${PROJECT_SOURCE_DIR}"
+        SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+endforeach()
+foreach(target feature_export feature_climate)
+    target_link_libraries(${target} PRIVATE feature_trace_units)
+endforeach()
+foreach(shape torus sphere)
+    add_test(NAME game.world.feature_climate_${shape} COMMAND feature_climate ${shape})
+    set_tests_properties(game.world.feature_climate_${shape} PROPERTIES
+        LABELS "integration;gameplay;world" TIMEOUT 30)
+endforeach()
 
-foreach(target world_logic_cpu feature_export world_logic_tests lighting_benchmark falling_benchmark)
-    if(NOT target STREQUAL "world_logic_cpu")
+foreach(target world_logic_cpu feature_trace_units feature_export feature_climate world_logic_tests lighting_benchmark falling_benchmark)
+    if(NOT target STREQUAL "world_logic_cpu" AND NOT target STREQUAL "feature_trace_units")
         target_link_libraries(${target} PRIVATE world_logic_cpu)
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
     endif()
@@ -252,6 +265,7 @@ endforeach()
 
 set(world_cases
     feature_schema
+    feature_humidity
     feature_schema_errors
     feature_compile_order
     feature_compile_errors

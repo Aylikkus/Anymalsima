@@ -1,0 +1,30 @@
+{
+    "schema_version": 1,
+    "id": "base:sea_ice",
+    "placement": [
+        {
+            "topology": "torus",
+            "priority": -40,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "land", "in": ["deep_water", "water", "shore"]},
+                    {"field": "temperature_c", "lt": -5}
+                ]
+            }
+        },
+        {
+            "topology": "sphere",
+            "priority": -40,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": true},
+                    {"field": "temperature_c", "lt": -5}
+                ]
+            }
+        }
+    ]
+}

@@ -1,0 +1,30 @@
+{
+    "schema_version": 1,
+    "id": "base:ice_sheet",
+    "placement": [
+        {
+            "topology": "torus",
+            "priority": -30,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "land", "in": ["deep_water", "water", "shore"]},
+                    {"field": "temperature_c", "lt": -15}
+                ]
+            }
+        },
+        {
+            "topology": "sphere",
+            "priority": -30,
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": true},
+                    {"field": "temperature_c", "lt": -15}
+                ]
+            }
+        }
+    ]
+}
