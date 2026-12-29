@@ -3,7 +3,7 @@
 set -euo pipefail
 base=fb08e705eb77a304bd26b83462f31be3a093427b
 exporter=f7debf8d938a07f89bd6f479260dd7ee4c8626be
-instrumentation=46d0f1d625cd3ea34c3a637a041492f890fca689
+instrumentation=1d4a16888ce51739964e0572c25cdc6b868b34b2
 root="${1:-build/gate-a-veto}"
 if [[ -e "$root/src" || -e "$root/ref" ]]; then
     echo "Choose a fresh build directory to preserve the frozen reference." >&2
@@ -15,7 +15,7 @@ git archive "$exporter" | tar -x -C "$root/src"
 # Overlay only the reviewed instrumentation. Never read generator files
 # or exporter helpers from the working tree.
 git archive "$instrumentation" tests/CMakeLists.txt tests/integration/feature_export.cpp \
-    tests/support/{feature_geometry,feature_owner_stream}.hpp \
+    tests/support/{feature_geometry,feature_owner_stream,feature_detail_stream}.hpp \
     src/game/world/generation/{landforms,terrain_sampler}.hpp \
     src/game/world/generation/{feature_trace.hpp,world_generator.cpp,sphere_generation.cpp} \
     | tar -x -C "$root/src"
