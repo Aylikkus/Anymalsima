@@ -1702,7 +1702,8 @@ endforeach()
 
 find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
-    foreach(case T8 S8)
+    # T64 exercises a hydrology retry. S64 includes clustered terrain and cones.
+    foreach(case T8 S8 T64 S64)
         add_test(NAME game.world.feature_baseline_${case}
             COMMAND Python3::Interpreter
                 "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"

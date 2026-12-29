@@ -59,7 +59,7 @@ python3 tests/integration/feature_compare.py \
   --candidate build/tests/feature_export --output build/gate-a-stages/run --controls
 ```
 
-CTest checks small frozen digests and exercises the comparator. The offline
+CTest checks all four frozen case digests and exercises the comparator. The offline
 command compares two separate reference runs first and then compares every
 record against the candidate. Add `--case S64` for a single case. Use separate
 output directories for simultaneous runs. Each run replaces its own records.
