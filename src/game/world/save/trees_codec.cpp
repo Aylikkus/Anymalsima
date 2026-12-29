@@ -7,9 +7,7 @@
 
 namespace trees_codec {
 namespace {
-// v2 adds a flags byte after the headroom (bit 0: removed); v3 a cut plane
-// byte after each cut (+-1..3: a grid plane; older cuts are perpendicular);
-// v4 the cut face normal as three floats instead (TreeCut::normal).
+// Records carry a flags byte and each cut's face normal as three floats.
 constexpr uint16_t SectionVersion = 4;
 constexpr uint32_t MaxTrees = 1u << 22;
 constexpr uint16_t MaxCuts = 4096;
@@ -54,7 +52,7 @@ File decode(ByteView bytes) {
     File file;
     file.extra = SectionContainer::decode(bytes);
     if (const auto* section = file.extra.find("TREE")) {
-        if (section->version < 1 || section->version > SectionVersion)
+        if (section->version != SectionVersion)
             throw SerializationError("unsupported TREE version");
         BinaryReader in(section->data);
         const auto count = in.read<uint32_t>();
@@ -69,11 +67,11 @@ File decode(ByteView bytes) {
             r.anchor.z = in.read<int32_t>();
             r.birthDay = in.read<int32_t>();
             r.headroom = in.read<float>();
-            if (section->version >= 2) {
-                const auto flags = in.read<uint8_t>();
-                if (flags & ~1u) throw SerializationError("bad tree flags");
-                r.removed = flags & 1;
-            }
+
+            const auto flags = in.read<uint8_t>();
+            if (flags & ~1u) throw SerializationError("bad tree flags");
+            r.removed = flags & 1;
+
             const auto cuts = in.read<uint16_t>();
             if (cuts > MaxCuts) throw SerializationError("too many cuts");
             if (r.planted() && r.species == 0)
@@ -87,19 +85,14 @@ File decode(ByteView bytes) {
                 cut.segment = in.read<int32_t>();
                 cut.t = in.read<float>();
                 cut.age = in.read<float>();
-                bool badPlane = false;
-                if (section->version >= 4) {
-                    cut.normal.x = in.read<float>();
-                    cut.normal.y = in.read<float>();
-                    cut.normal.z = in.read<float>();
-                    const float n2 = cut.normal.dot(cut.normal);
-                    badPlane = !std::isfinite(n2) ||
-                               (n2 != 0 && std::abs(n2 - 1) > 0.01f);
-                } else if (section->version == 3) {
-                    const auto plane = in.read<int8_t>();
-                    badPlane = plane < -3 || plane > 3;
-                    cut.normal = treeCutNormal(plane);
-                }
+
+                cut.normal.x = in.read<float>();
+                cut.normal.y = in.read<float>();
+                cut.normal.z = in.read<float>();
+                const float n2 = cut.normal.dot(cut.normal);
+                const bool badPlane =
+                    !std::isfinite(n2) || (n2 != 0 && std::abs(n2 - 1) > 0.01f);
+
                 if (cut.segment < 0 || !std::isfinite(cut.t) || cut.t < 0 ||
                     cut.t > 1 || !std::isfinite(cut.age) || badPlane)
                     throw SerializationError("bad tree cut");

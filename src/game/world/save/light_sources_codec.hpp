@@ -9,8 +9,6 @@
 // SectionContainer:
 //   "LITE" v2: u32 count, then per light
 //              {u32 x, u16 y, u32 z, u8 block, u8 openFaces}
-//   "LITE" v1: the same without openFaces (read as all faces open); it held
-//              only far-reaching lights.
 // It mirrors emissive tiles stored in region files, so lighthouses and
 // towns glow and light distant terrain while their regions are not loaded.
 // Emission values come from the block definitions on load, so editing JSON

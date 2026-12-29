@@ -323,7 +323,6 @@ class GameplayState : public IGameState {
     unsigned playerHealth = 100;
     Signal<std::span<const TilePos>>::Connection lavaInundationConnection;
     uint64_t savedStructureOverrideRevision = 0;
-    bool importLegacyStructures = false;
     std::chrono::steady_clock::time_point nextStructureSave{};
     void saveReservoirs();
     uint64_t savedWaterRevision = 0;

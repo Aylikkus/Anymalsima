@@ -493,7 +493,6 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         chunkManager->setTreeOverrides(
             std::make_shared<const TreeOverrideMap>(std::move(file.trees)));
         structuresExtra = std::move(file.extra);
-        importLegacyStructures = file.migratedTrees;
         savedStructureOverrideRevision =
             chunkManager->structureOverrideRevision();
     } catch (const std::exception& e) {
@@ -2342,9 +2341,8 @@ void GameplayState::saveReservoirs() {
 void GameplayState::saveStructures(bool force) {
     if (!treeSim || !pendingFalls.empty()) return;
     const auto revision = chunkManager->structureOverrideRevision();
-    if (!importLegacyStructures && !treeSim->dirty() &&
-        revision == savedStructureOverrideRevision && !fallingDirty &&
-        !(force && falling->active()))
+    if (!treeSim->dirty() && revision == savedStructureOverrideRevision &&
+        !fallingDirty && !(force && falling->active()))
         return;
     const auto now = std::chrono::steady_clock::now();
     if (!force && now < nextStructureSave) return;
@@ -2371,7 +2369,6 @@ void GameplayState::saveStructures(bool force) {
         fallingDirty = false;
         treeSim->clearDirty();
         savedStructureOverrideRevision = revision;
-        importLegacyStructures = false;
         nextStructureSave = {};
     } catch (const std::exception& e) {
         nextStructureSave = now + std::chrono::seconds(1);

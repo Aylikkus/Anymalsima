@@ -8,14 +8,12 @@ namespace structures_codec {
 
 // structures.dat holds TREE, VOXL, and any kind-specific sections the
 // current build does not interpret. All are authoritative world state.
-// VOXL v3 adds a bounded list of positioned pieces after each voxel.
-// VOXL v2 adds a canonical shape byte after each voxel's block ID.
-// v1 records have cube geometry.
+// VOXL v3 stores a canonical shape byte and a bounded list of positioned
+// pieces after each voxel's block ID.
 struct File {
     TreeOverrideMap trees;
     structure_voxels::Overrides voxels;
     SectionContainer extra;
-    bool migratedTrees = false;  // set only by save_catalog's legacy reader
 };
 
 Bytes encode(const TreeOverrideMap& trees,

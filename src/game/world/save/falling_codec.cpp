@@ -139,7 +139,7 @@ Checkpoint read(const SectionContainer& sections) {
     Checkpoint checkpoint;
     const auto* section = sections.find("FALL");
     if (!section) return checkpoint;
-    if (section->version != 1 && section->version != 2 && section->version != 3)
+    if (section->version != 3)
         throw SerializationError("unsupported FALL version");
     BinaryReader in(section->data);
     checkpoint.playerHealth = in.read<uint32_t>();
@@ -181,22 +181,14 @@ Checkpoint read(const SectionContainer& sections) {
         hitActors.reserve(hits);
         for (uint32_t j = 0; j < hits; ++j)
             hitActors.push_back(in.read<uint64_t>());
-        if (section->version >= 2) {
-            payload.cut = in.read<uint16_t>();
-            payload.trunk = in.read<bool>();
-            impacted = in.read<bool>();
-            supportedSteps = in.read<uint16_t>();
-            if (supportedSteps > 240)
-                throw SerializationError("invalid FALL support timer");
-            if (section->version >= 3) settling = in.read<bool>();
-        } else if (payload.source && payload.crown) {
-            // Older snapshots did not record whether the logs had already
-            // landed. Resume their motion with their fracture spent.
-            payload.trunk = std::ranges::any_of(
-                payload.crown->segments,
-                [](const auto& segment) { return segment.order == 0; });
-            impacted = true;
-        }
+
+        payload.cut = in.read<uint16_t>();
+        payload.trunk = in.read<bool>();
+        impacted = in.read<bool>();
+        supportedSteps = in.read<uint16_t>();
+        if (supportedSteps > 240)
+            throw SerializationError("invalid FALL support timer");
+        settling = in.read<bool>();
     }
     if (!in.atEnd()) throw SerializationError("trailing FALL data");
     return checkpoint;

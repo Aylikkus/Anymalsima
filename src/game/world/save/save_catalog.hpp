@@ -112,7 +112,6 @@ actions_codec::File readActions(const SaveSlot& slot);
 void writeActions(const SaveSlot& slot,
                   const anym::actions::ActionSnapshot& snapshot,
                   const SectionContainer& extra = {});
-// structures.dat takes precedence. A missing file imports legacy trees.dat.
 structures_codec::File readStructures(const SaveSlot& slot);
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,
                      const structure_voxels::Overrides& voxels,

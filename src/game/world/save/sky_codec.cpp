@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-#include "world/save/piece_codec.hpp"
 #include "world/consts.hpp"
+#include "world/save/piece_codec.hpp"
 
 namespace sky_codec {
 namespace {
@@ -39,15 +39,8 @@ std::shared_ptr<const voxel_light::PieceCoverage> readCoverage(
 
 Bytes encode(const sky::Overrides& overrides, const SectionContainer& extra) {
     std::vector<uint64_t> keys;
-    bool compounds = false;
-    for (const auto& [key, columns] : overrides) {
+    for (const auto& [key, columns] : overrides)
         if (!columns.empty()) keys.push_back(key);
-        for (const auto& [index, column] : columns) {
-            compounds |= bool(column.opaqueCompound);
-            for (const auto& span : column.spans)
-                compounds |= bool(span.compound);
-        }
-    }
     std::sort(keys.begin(), keys.end());  // stable, diff-friendly output
     BinaryWriter out;
     out.write(uint32_t(keys.size()));
@@ -64,7 +57,7 @@ Bytes encode(const sky::Overrides& overrides, const SectionContainer& extra) {
             out.write(uint8_t(index));
             out.write(column.opaque);
             out.write(column.opaqueShape.code());
-            if (compounds) writeCoverage(out, column.opaqueCompound);
+            writeCoverage(out, column.opaqueCompound);
             out.write(uint8_t(column.overflow));
             out.write(uint8_t(column.spans.size()));
             for (const auto& span : column.spans) {
@@ -72,12 +65,12 @@ Bytes encode(const sky::Overrides& overrides, const SectionContainer& extra) {
                 out.write(span.bottom);
                 out.write(span.opacity);
                 out.write(span.shape.code());
-                if (compounds) writeCoverage(out, span.compound);
+                writeCoverage(out, span.compound);
             }
         }
     }
     SectionContainer container = extra;
-    container.put("SKYO", compounds ? Version : 2, out.take());
+    container.put("SKYO", Version, out.take());
     return container.encode();
 }
 
@@ -85,11 +78,10 @@ File decode(ByteView bytes) {
     File file;
     file.extra = SectionContainer::decode(bytes);
     if (const auto* section = file.extra.find("SKYO")) {
-        if (section->version < 1 || section->version > Version)
+        if (section->version != Version)
             throw SerializationError("unsupported SKYO version");
         BinaryReader in(section->data);
         const auto readShape = [&] {
-            if (section->version == 1) return TileShape{};
             const auto shape = TileShape::fromCanonicalCode(in.read<uint8_t>());
             if (!shape) throw SerializationError("bad sky shape");
             return *shape;
@@ -114,8 +106,7 @@ File decode(ByteView bytes) {
                 if (column.opaque != sky::None && !validY(column.opaque))
                     throw SerializationError("sky top out of range");
                 column.opaqueShape = readShape();
-                if (section->version >= 3)
-                    column.opaqueCompound = readCoverage(in);
+                column.opaqueCompound = readCoverage(in);
                 if (column.opaqueCompound &&
                     (column.opaque == sky::None || column.opaqueShape.code() ||
                      column.opaqueCompound->vertical != sky::Opaque))
@@ -138,7 +129,7 @@ File decode(ByteView bytes) {
                     span.bottom = in.read<int16_t>();
                     span.opacity = in.read<uint8_t>();
                     span.shape = readShape();
-                    if (section->version >= 3) span.compound = readCoverage(in);
+                    span.compound = readCoverage(in);
                     if (span.compound &&
                         (span.shape.code() ||
                          span.opacity != span.compound->maximum))

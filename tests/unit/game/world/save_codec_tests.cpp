@@ -481,32 +481,14 @@ TEST(region_index_covers_world_height) {
     CHECK(RegionData::worldCoord(region, index) == top);
 }
 
-TEST(structure_save_migrates_trees) {
+TEST(structure_save_roundtrip) {
     using namespace structure_voxels;
     const SaveSlot slot{scratch("structures"), {}};
     CHECK(save_catalog::readStructures(slot).trees.empty());
-    // TREE v2 used a removed flag and omitted the cut plane.
-    BinaryWriter old;
-    old.write(uint32_t(1));
-    old.write(uint64_t(11));
-    old.write(uint8_t(0));
-    old.write(uint32_t(9));
-    for (const int coord : {20, 430, 19, 0}) old.write(int32_t(coord));
-    old.write(100.f);
-    old.write(uint8_t(1));
-    old.write(uint16_t(1));
-    old.write(int32_t(2));
-    old.write(.5f);
-    old.write(10.f);
-    SectionContainer legacy;
-    legacy.put("TREE", 2, old.take());
-    legacy.put("KEEP", 5, Bytes{std::byte{9}});
-    FileIO::writeBytesAtomic(slot.directory / "trees.dat", legacy.encode());
-
     auto file = save_catalog::readStructures(slot);
-    CHECK(file.migratedTrees);
-    CHECK(file.trees.at(11).removed);
-    EQUAL(file.trees.at(11).cuts.front().segment, 2, "v2 cut");
+    file.extra.put("KEEP", 5, Bytes{std::byte{9}});
+    file.trees[11].key = 11;
+    file.trees[11].removed = true;
     file.voxels["castle"][20] = {OverrideMode::Patch,
                                  2,
                                  20,
@@ -520,11 +502,9 @@ TEST(structure_save_migrates_trees) {
                                      {{{-1, 500, 2}, {1, wall}}}};
     save_catalog::writeStructures(slot, file.trees, file.voxels, file.extra);
     const auto saved = save_catalog::readStructures(slot);
-    CHECK(!saved.migratedTrees);
     CHECK(saved.trees == file.trees);
     CHECK(saved.voxels == file.voxels);
     CHECK(saved.extra.find("KEEP") && saved.extra.find("KEEP")->version == 5);
-    CHECK(std::filesystem::exists(slot.directory / "trees.dat"));
     Column column(15, 0);
     for (const auto& kind : applyOverrides({}, saved.voxels))
         kind.addTo(column, WorldWrap{256});
@@ -595,11 +575,8 @@ TEST(terrain_edits_roundtrip) {
     old.writeBlock(chunk_codec::encode(upper));
     SectionContainer legacy;
     legacy.put("EDIT", 1, old.take());
-    const auto oldFile = terrain_edits_codec::decode(legacy.encode());
-    const auto& oldColumn = *oldFile.columns.at(editKey(41, 7));
-    CHECK(oldColumn.removed.empty());
-    chunk_codec::decode(**oldColumn.slab(26), decoded);
-    CHECK(sameTiles(decoded, upper));
+    CHECK(throwsSerialization(
+        [&] { terrain_edits_codec::decode(legacy.encode()); }));
 }
 
 TEST(terrain_edits_rejects_corrupt) {
@@ -707,7 +684,7 @@ TEST(light_sources_versions) {
     const auto v2 = light_sources_codec::decode(
         light_sources_codec::encode({{{7, 8, 9}, 6, 0x05}}));
     EQUAL(int(v2.lights.at(0).openFaces), 5, "v2 faces");
-    // v1 files (far lights only, no faces) read as all faces open.
+    // v1 files (far lights only, no faces) are unsupported.
     BinaryWriter out;
     out.write(uint32_t(1));
     out.write(uint32_t(7));
@@ -716,21 +693,8 @@ TEST(light_sources_versions) {
     out.write(uint8_t(6));
     SectionContainer container;
     container.put("LITE", 1, out.take());
-    const auto v1 = light_sources_codec::decode(container.encode());
-    EQUAL(int(v1.lights.at(0).openFaces), 0x3f, "v1 faces open");
-    EQUAL(int(v1.lights.at(0).block), 6, "v1 block");
-    // Invalid face bits are rejected.
-    BinaryWriter bad;
-    bad.write(uint32_t(1));
-    bad.write(uint32_t(7));
-    bad.write(uint16_t(8));
-    bad.write(uint32_t(9));
-    bad.write(uint8_t(6));
-    bad.write(uint8_t(0x40));
-    SectionContainer badContainer;
-    badContainer.put("LITE", 2, bad.take());
-    const auto encoded = badContainer.encode();
-    CHECK(throwsSerialization([&] { light_sources_codec::decode(encoded); }));
+    CHECK(throwsSerialization(
+        [&] { light_sources_codec::decode(container.encode()); }));
 }
 
 TEST(thermal_sources_roundtrip) {
@@ -888,14 +852,8 @@ TEST(structure_override_codec_versions) {
         return container.encode();
     };
     for (const uint16_t version : {1, 2}) {
-        const auto old = structures_codec::decode(payload(version));
-        const auto& voxel =
-            old.voxels.at("castle").at(5).voxels.at({0, 480, 0});
-        CHECK(voxel.block == 7 && voxel.pieces.empty());
-        CHECK(voxel.shape == (version == 1 ? TileShape{} : ramp));
-        const auto migrated =
-            structures_codec::decode(structures_codec::encode({}, old.voxels));
-        CHECK(migrated.voxels == old.voxels);
+        CHECK(throwsSerialization(
+            [&] { structures_codec::decode(payload(version)); }));
     }
     CHECK(throwsSerialization([&] { structures_codec::decode(payload(3)); }));
 }

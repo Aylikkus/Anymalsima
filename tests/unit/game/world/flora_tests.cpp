@@ -116,26 +116,11 @@ TEST(flora_codec_roundtrip) {
     auto anchor = bytes;
     anchor[Header + 6] = std::byte{16};
     rejects(anchor, "anchor outside the chunk");
-    // Version 1 (no day stamps) still decodes.
-    BinaryWriter v1;
-    v1.write(uint8_t(1));
-    v1.write(uint16_t(1));
-    for (const uint8_t b : {3, 1, 7, 0, 32, 48, 5, 9}) v1.write(b);
-    v1.write(int32_t(-20));
-    const auto old = flora_codec::decode(v1.take());
-    EQUAL(old.instances.size(), size_t(1), "v1 plant");
-    EQUAL(int(old.instances[0].species), 3, "v1 species");
-    EQUAL(old.instances[0].birthDay, -20, "v1 birth day");
-    EQUAL(old.instances[0].harvestDay, 0, "v1 has no harvest");
-    EQUAL(old.resolvedDay, 0, "v1 has no day stamp");
-    // Version 2 (no tree stamp): chunks saved before trees get them once.
-    BinaryWriter v2;
-    v2.write(uint8_t(2));
-    v2.write(int32_t(15));
-    v2.write(uint16_t(0));
-    TreeStamp none{5, 5};
-    CHECK(flora_codec::decode(v2.take(), &none).resolvedDay == 15);
-    CHECK(!none.placed());
+    for (uint8_t version : {1, 2}) {
+        auto obsolete = bytes;
+        obsolete.front() = std::byte{version};
+        rejects(obsolete, "obsolete flora format");
+    }
 
     // Region files keep plants per chunk in FLOR.
     RegionSnapshot snapshot;

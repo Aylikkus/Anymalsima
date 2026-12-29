@@ -37,7 +37,7 @@ File decode(ByteView bytes) {
     file.extra = SectionContainer::decode(bytes);
     if (const auto* section = file.extra.find("LITE")) {
         const auto version = section->version;
-        if (version != 1 && version != LightSectionVersion)
+        if (version != LightSectionVersion)
             throw SerializationError("unsupported LITE version");
         BinaryReader in(section->data);
         const auto count = in.read<uint32_t>();
@@ -50,11 +50,11 @@ File decode(ByteView bytes) {
             const auto y = in.read<uint16_t>();
             const auto z = in.read<uint32_t>();
             record.block = in.read<uint8_t>();
-            if (version >= 2) {
-                record.openFaces = in.read<uint8_t>();
-                if (record.openFaces > 0x3f)
-                    throw SerializationError("bad light faces");
-            }
+
+            record.openFaces = in.read<uint8_t>();
+            if (record.openFaces > 0x3f)
+                throw SerializationError("bad light faces");
+
             if (x > uint32_t(INT32_MAX) || z > uint32_t(INT32_MAX) ||
                 y >= WORLD_HEIGHT_Y)
                 throw SerializationError("light position out of range");

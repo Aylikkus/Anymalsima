@@ -281,25 +281,17 @@ TEST(sky_shape_transmission_and_overrides) {
     CHECK(sky_codec::decode(sky_codec::encode(overrides)).overrides ==
           overrides);
 
-    // The v1 payloads carried no profile codes.
-    BinaryWriter legacy;
-    legacy.write(uint32_t(1));
-    legacy.write(uint32_t(0));
-    legacy.write(uint32_t(1));
-    legacy.write(uint16_t(1));
-    legacy.write(uint8_t(0));
-    legacy.write(int16_t(500));
-    legacy.write(uint8_t(0));
-    legacy.write(uint8_t(1));
-    legacy.write(int16_t(600));
-    legacy.write(int16_t(600));
-    legacy.write(uint8_t(3));
-    SectionContainer container;
-    container.put("SKYO", 1, legacy.take());
-    const auto old =
-        sky_codec::decode(container.encode()).overrides.at(1).at(0);
-    CHECK(!old.cellAt(500).shape.code() && !old.cellAt(600).shape.code());
-    EQUAL(int(old.direct(599)), 12, "legacy cube opacity");
+    for (const uint16_t version : {1, 2}) {
+        SectionContainer obsolete;
+        obsolete.put("SKYO", version, Bytes{});
+        bool rejected = false;
+        try {
+            (void)sky_codec::decode(obsolete.encode());
+        } catch (const SerializationError&) {
+            rejected = true;
+        }
+        CHECK(rejected);
+    }
 }
 
 TEST(compound_sky_and_save) {

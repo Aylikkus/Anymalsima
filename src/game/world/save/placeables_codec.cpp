@@ -96,7 +96,7 @@ Bytes encode(const anym::placeables::PlacedItemSnapshot& snapshot) {
 }
 
 anym::placeables::PlacedItemSnapshot decode(ByteView bytes, uint16_t version) {
-    if (version != 1 && version != Version)
+    if (version != Version)
         throw SerializationError("unsupported PLAC version");
     BinaryReader in(bytes);
     anym::placeables::PlacedItemSnapshot snapshot;
@@ -118,7 +118,7 @@ anym::placeables::PlacedItemSnapshot decode(ByteView bytes, uint16_t version) {
         record.pose.snapped.y = in.read<int64_t>();
         record.pose.snapped.z = in.read<int64_t>();
         const auto orientation = in.read<uint8_t>();
-        if (orientation > (version == 1 ? 3 : 15))
+        if (orientation > 15)
             throw SerializationError("invalid PLAC snapped orientation");
         record.pose.snapped.yaw = orientation & 3;
         record.pose.snapped.halfSteps = orientation >> 2;

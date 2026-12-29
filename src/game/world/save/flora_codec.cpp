@@ -28,15 +28,15 @@ Bytes encode(const FloraLayer& layer, const TreeStamp& trees) {
 FloraLayer decode(ByteView data, TreeStamp* trees) {
     BinaryReader in(data);
     const auto version = in.read<uint8_t>();
-    if (version < 1 || version > Version)
+    if (version != Version)
         throw SerializationError("unsupported flora encoding version");
     FloraLayer layer;
-    if (version >= 2) layer.resolvedDay = in.read<int32_t>();
+    layer.resolvedDay = in.read<int32_t>();
     TreeStamp stamp;
-    if (version >= 3) {
-        stamp.day = in.read<int32_t>();
-        stamp.version = in.read<uint16_t>();
-    }
+
+    stamp.day = in.read<int32_t>();
+    stamp.version = in.read<uint16_t>();
+
     if (trees) *trees = stamp;
     const auto count = in.read<uint16_t>();
     if (count > MaxInstances) throw SerializationError("too many plants");
@@ -50,7 +50,7 @@ FloraLayer decode(ByteView data, TreeStamp* trees) {
         p.y = in.read<uint8_t>();
         p.rotation = in.read<uint8_t>();
         p.birthDay = in.read<int32_t>();
-        if (version >= 2) p.harvestDay = in.read<int32_t>();
+        p.harvestDay = in.read<int32_t>();
         if (!p.species) throw SerializationError("plant without species");
         if (p.y >= Chunk::SIZE_Y) throw SerializationError("bad plant anchor");
     }

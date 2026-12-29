@@ -787,7 +787,7 @@ foreach(case chunk_codec_uniform chunk_codec_shapes chunk_codec_pieces chunk_cod
              start_tile_generated_entry_samples_the_pin
              region_index_covers_world_height
              terrain_edits_roundtrip terrain_edits_rejects_corrupt
-             structure_save_migrates_trees structure_override_codec_versions
+             structure_save_roundtrip structure_override_codec_versions
              light_sources_roundtrip light_sources_rejects_corrupt
              light_sources_versions
              thermal_sources_roundtrip thermal_sources_rejects_corrupt)

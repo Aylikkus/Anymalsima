@@ -5,7 +5,6 @@
 
 #include "serialization/file_io.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
-#include "world/save/trees_codec.hpp"
 #include "world/save/world_map_codec.hpp"
 #include "world/weather/snow_settlement.hpp"
 
@@ -20,7 +19,6 @@ constexpr const char* EditsFile = "terrain_edits.dat";
 constexpr const char* LightsFile = "light_sources.dat";
 constexpr const char* ThermalFile = "thermal_sources.dat";
 constexpr const char* StructuresFile = "structures.dat";
-constexpr const char* TreesFile = "trees.dat";
 constexpr const char* SkyFile = "sky.dat";
 constexpr const char* SnowFile = "snow.dat";
 constexpr const char* ItemsFile = "items.dat";
@@ -338,10 +336,7 @@ structures_codec::File readStructures(const SaveSlot& slot) {
     const auto path = slot.directory / StructuresFile;
     if (std::filesystem::exists(path))
         return structures_codec::decode(FileIO::readBytes(path));
-    const auto legacy = slot.directory / TreesFile;
-    if (!std::filesystem::exists(legacy)) return {};
-    auto trees = trees_codec::decode(FileIO::readBytes(legacy));
-    return {std::move(trees.trees), {}, std::move(trees.extra), true};
+    return {};
 }
 
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,

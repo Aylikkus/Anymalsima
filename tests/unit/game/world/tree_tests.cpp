@@ -1579,50 +1579,15 @@ TEST(trees_codec_roundtrip) {
     const auto file = trees_codec::decode(bytes);
     CHECK(file.trees == map);
     CHECK(trees_codec::decode(trees_codec::encode({})).trees.empty());
-    // Version 1 sections (no flags byte) still load.
-    {
-        BinaryWriter w;
-        w.write(uint32_t(1));
-        w.write(uint64_t(1234));
-        w.write(uint8_t(0));
-        w.write(uint32_t(0));
-        for (const int v : {1, 2, 3, 0}) w.write(int32_t(v));
-        w.write(1.f);
-        w.write(uint16_t(1));
-        w.write(int32_t(3));
-        w.write(0.5f);
-        w.write(10.f);
+    // Obsolete tree section versions are refused.
+    for (const uint16_t version : {1, 2, 3}) {
         SectionContainer container;
-        container.put("TREE", 1, w.take());
-        const auto old = trees_codec::decode(container.encode());
-        CHECK(old.trees.size() == 1);
-        CHECK(!old.trees.at(1234).removed);
-        CHECK(old.trees.at(1234).cuts.size() == 1);
-        // Cuts before v3 are perpendicular.
-        CHECK(old.trees.at(1234).cuts[0].normal == TreeVec{});
-    }
-    // A v3 cut plane outside +-3 is refused.
-    {
-        BinaryWriter w;
-        w.write(uint32_t(1));
-        w.write(uint64_t(5));
-        w.write(uint8_t(0));
-        w.write(uint32_t(0));
-        for (const int v : {1, 2, 3, 0}) w.write(int32_t(v));
-        w.write(1.f);
-        w.write(uint8_t(0));
-        w.write(uint16_t(1));
-        w.write(int32_t(3));
-        w.write(0.5f);
-        w.write(1.f);
-        w.write(int8_t(7));
-        SectionContainer container;
-        container.put("TREE", 3, w.take());
+        container.put("TREE", version, Bytes{});
         test::expectThrows([&] { trees_codec::decode(container.encode()); },
-                           "bad cut plane");
+                           "obsolete TREE version");
     }
-    // A v3 grid plane code reads as its normal; v4 refuses non-unit normals.
-    const auto cutRecord = [](uint16_t version, auto writePlane) {
+    // Current cut records require a unit normal.
+    {
         BinaryWriter w;
         w.write(uint32_t(1));
         w.write(uint64_t(5));
@@ -1635,29 +1600,18 @@ TEST(trees_codec_roundtrip) {
         w.write(int32_t(3));
         w.write(0.5f);
         w.write(1.f);
-        writePlane(w);
+        w.write(2.f);
+        w.write(0.f);
+        w.write(0.f);
         SectionContainer container;
-        container.put("TREE", version, w.take());
-        return container.encode();
-    };
-    {
-        const auto v3 = trees_codec::decode(
-            cutRecord(3, [](BinaryWriter& w) { w.write(int8_t(-2)); }));
-        CHECK(v3.trees.at(5).cuts[0].normal == (TreeVec{0, -1, 0}));
-        test::expectThrows(
-            [&] {
-                trees_codec::decode(cutRecord(4, [](BinaryWriter& w) {
-                    w.write(2.f);
-                    w.write(0.f);
-                    w.write(0.f);
-                }));
-            },
-            "non-unit cut normal");
+        container.put("TREE", 4, w.take());
+        test::expectThrows([&] { trees_codec::decode(container.encode()); },
+                           "non-unit cut normal");
     }
     // Malformed sections are refused.
     const auto rejects = [](Bytes data, const char* what) {
         SectionContainer container;
-        container.put("TREE", 1, std::move(data));
+        container.put("TREE", 4, std::move(data));
         test::expectThrows([&] { trees_codec::decode(container.encode()); },
                            what);
     };

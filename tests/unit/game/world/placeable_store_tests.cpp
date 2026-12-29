@@ -483,10 +483,10 @@ TEST(placeable_save_catalog_roundtrip) {
     Fixture fixture("catalog");
     const PlacedItemId id =
         fixture.place("test:seam", Pose::anchored(127, 100, 1));
-    SectionContainer legacy;
-    const auto old = fixture.placed.snapshot();
-    legacy.put("PLAC", 1, placeables_codec::encode(old));
-    CHECK(items_codec::decode(legacy.encode()).placed == old);
+    SectionContainer obsolete;
+    obsolete.put("PLAC", 1,
+                 placeables_codec::encode(fixture.placed.snapshot()));
+    expectCodecRejected(obsolete.encode(), "PLAC version 1");
 
     auto centered = Pose::anchored(127, 100, 1);
     centered.snapped.halfSteps = 3;

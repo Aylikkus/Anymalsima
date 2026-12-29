@@ -64,7 +64,7 @@ File decode(ByteView bytes) {
     File file{std::move(trees.trees), {}, std::move(trees.extra)};
     const auto* section = file.extra.find("VOXL");
     if (!section) return file;
-    if (section->version < 1 || section->version > Version)
+    if (section->version != Version)
         throw SerializationError("unsupported VOXL version");
     BinaryReader in(section->data);
     const auto kinds = in.read<uint32_t>();
@@ -92,14 +92,13 @@ File decode(ByteView bytes) {
                 const std::array<int, 3> pos{
                     in.read<int32_t>(), in.read<int32_t>(), in.read<int32_t>()};
                 structure_voxels::OverrideVoxel voxel{in.read<uint8_t>()};
-                if (section->version >= 2) {
-                    const auto shape =
-                        TileShape::fromCanonicalCode(in.read<uint8_t>());
-                    if (!shape) throw SerializationError("bad override shape");
-                    voxel.shape = *shape;
-                }
-                if (section->version >= 3)
-                    voxel.pieces = piece_codec::read(in, in.read<uint8_t>());
+
+                const auto shape =
+                    TileShape::fromCanonicalCode(in.read<uint8_t>());
+                if (!shape) throw SerializationError("bad override shape");
+                voxel.shape = *shape;
+
+                voxel.pieces = piece_codec::read(in, in.read<uint8_t>());
                 if (!record.voxels.emplace(pos, std::move(voxel)).second)
                     throw SerializationError("duplicate override voxel");
             }

@@ -2,8 +2,8 @@
 
 #include <algorithm>
 
-#include "world/save/chunk_codec.hpp"
 #include "world/consts.hpp"
+#include "world/save/chunk_codec.hpp"
 
 namespace terrain_edits_codec {
 namespace {
@@ -50,7 +50,7 @@ File decode(ByteView bytes) {
     File file;
     file.extra = SectionContainer::decode(bytes);
     if (const auto* section = file.extra.find("EDIT")) {
-        if (section->version < 1 || section->version > EditSectionVersion)
+        if (section->version != EditSectionVersion)
             throw SerializationError("unsupported EDIT version");
         BinaryReader in(section->data);
         const auto count = in.read<uint32_t>();
@@ -66,29 +66,24 @@ File decode(ByteView bytes) {
                     throw SerializationError("ground height out of range");
             }
             for (auto& block : edit->groundBlock) block = in.read<uint8_t>();
-            if (section->version >= 4)
-                for (int i = 0; i < ColumnEdit::Tiles; ++i) {
-                    const auto shape =
-                        TileShape::fromCanonicalCode(in.read<uint8_t>());
-                    if (!shape || (shape->code() && (!edit->groundBlock[i] ||
-                                                     edit->groundY[i] < 0)))
-                        throw SerializationError("bad edited ground shape");
-                    edit->groundShape[i] = *shape;
-                }
+            for (int i = 0; i < ColumnEdit::Tiles; ++i) {
+                const auto shape =
+                    TileShape::fromCanonicalCode(in.read<uint8_t>());
+                if (!shape || (shape->code() &&
+                               (!edit->groundBlock[i] || edit->groundY[i] < 0)))
+                    throw SerializationError("bad edited ground shape");
+                edit->groundShape[i] = *shape;
+            }
             for (auto& y : edit->waterY) {
                 y = in.read<int16_t>();
-                if (y < (section->version >= 3 ? ColumnEdit::GeneratedWater
-                                               : -1) ||
-                    y > WORLD_HEIGHT_Y)
+                if (y < ColumnEdit::GeneratedWater || y > WORLD_HEIGHT_Y)
                     throw SerializationError("water height out of range");
             }
-            if (section->version >= 3)
-                for (auto& y : edit->reservoirCeiling) {
-                    y = in.read<int16_t>();
-                    if (y < -1 || y > WORLD_HEIGHT_Y)
-                        throw SerializationError(
-                            "reservoir ceiling out of range");
-                }
+            for (auto& y : edit->reservoirCeiling) {
+                y = in.read<int16_t>();
+                if (y < -1 || y > WORLD_HEIGHT_Y)
+                    throw SerializationError("reservoir ceiling out of range");
+            }
             const auto slabs = in.read<uint16_t>();
             if (slabs > Y_CHUNKS)
                 throw SerializationError("too many structure slabs");
@@ -101,30 +96,29 @@ File decode(ByteView bytes) {
                     slabY,
                     std::make_shared<const Bytes>(blob.begin(), blob.end()));
             }
-            if (section->version >= 2) {
-                const auto removedSlabs = in.read<uint16_t>();
-                if (removedSlabs > Y_CHUNKS)
-                    throw SerializationError("too many removal slabs");
-                for (uint16_t s = 0; s < removedSlabs; ++s) {
-                    const auto y = in.read<uint16_t>();
-                    const auto count = in.read<uint16_t>();
-                    if (y >= Y_CHUNKS || !count || count > TilesPerSlab ||
-                        (!edit->removed.empty() &&
-                         y <= edit->removed.back().first))
-                        throw SerializationError("invalid removal slab");
-                    auto& cells =
-                        edit->removed.emplace_back(y, std::vector<uint16_t>{})
-                            .second;
-                    cells.reserve(count);
-                    for (uint16_t c = 0; c < count; ++c) {
-                        const auto cell = in.read<uint16_t>();
-                        if (cell >= TilesPerSlab ||
-                            (!cells.empty() && cell <= cells.back()))
-                            throw SerializationError("invalid removed voxel");
-                        cells.push_back(cell);
-                    }
+
+            const auto removedSlabs = in.read<uint16_t>();
+            if (removedSlabs > Y_CHUNKS)
+                throw SerializationError("too many removal slabs");
+            for (uint16_t s = 0; s < removedSlabs; ++s) {
+                const auto y = in.read<uint16_t>();
+                const auto count = in.read<uint16_t>();
+                if (y >= Y_CHUNKS || !count || count > TilesPerSlab ||
+                    (!edit->removed.empty() && y <= edit->removed.back().first))
+                    throw SerializationError("invalid removal slab");
+                auto& cells =
+                    edit->removed.emplace_back(y, std::vector<uint16_t>{})
+                        .second;
+                cells.reserve(count);
+                for (uint16_t c = 0; c < count; ++c) {
+                    const auto cell = in.read<uint16_t>();
+                    if (cell >= TilesPerSlab ||
+                        (!cells.empty() && cell <= cells.back()))
+                        throw SerializationError("invalid removed voxel");
+                    cells.push_back(cell);
                 }
             }
+
             // Decodes every blob, so corrupt payloads are rejected here.
             edit->finish();
             if (std::ranges::adjacent_find(edit->structure, {},
