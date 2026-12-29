@@ -508,14 +508,11 @@ void WorldPreview::ensureRegional(const UIContext& context) {
         if (world && context.assets && !previewSurfaceInputs)
             previewSurfaceInputs = std::make_shared<SurfaceInputCache>(256);
         for (auto& input : *inputs) {
-            input.world = world;
-            input.stage = stage;
+            input.capture(world, stage);
             input.symbols = symbols ? symbolData : nullptr;
             input.assets = world ? context.assets : nullptr;
             input.landmarks = landmarkSites;
             input.surfaceInputs = previewSurfaceInputs;
-            input.featureSeed =
-                stage ? stage->featureSeed : world->genSettings.feature_seed;
         }
 
         preview_regional::Config config;
@@ -562,8 +559,7 @@ void WorldPreview::ensureRegionalBase(const UIContext& context) {
     }
     if (regionalBackdropSource != rasterSourceId) {
         auto input = std::make_shared<RegionalInput>();
-        input->world = world;
-        input->stage = stage;
+        input->capture(world, stage);
         preview_regional::Config config;
         config.logicalPixelsPerRegion = pixelsPerRegion;
         config.maxCacheBytes = 4u << 20;
@@ -868,12 +864,8 @@ void WorldPreview::ensureSite(const UIContext& context) {
         site.clear();
         siteTextureSerial = 0;
         auto input = std::make_shared<RegionalInput>();
-        input->world = world;
-        input->stage = stage;
-        if (stage) {
-            input->featureSeed = stage->featureSeed;
-        } else if (world) {
-            input->featureSeed = world->genSettings.feature_seed;
+        input->capture(world, stage);
+        if (input->world) {
             if (context.assets && !previewSurfaceInputs)
                 previewSurfaceInputs = std::make_shared<SurfaceInputCache>(256);
             input->assets = context.assets;
@@ -1043,16 +1035,10 @@ void WorldPreview::ensureAtlas(const UIContext& context, int width,
     }
     if (atlasSourceId != rasterSourceId) {
         auto input = std::make_shared<AtlasInput>();
-        input->world = world;
-        input->stage = stage;
+        input->capture(world, stage);
         input->assets = context.assets;
         input->trace = runTrace;
         input->planet = usesPlanet();
-        if (stage) {
-            input->featureSeed = stage->featureSeed;
-        } else if (world) {
-            input->featureSeed = world->genSettings.feature_seed;
-        }
         atlas.setBuilder([input](const preview_atlas::Input& build,
                                  const std::function<bool()>& cancelled) {
             return buildAtlasFrame(*input, build, cancelled);

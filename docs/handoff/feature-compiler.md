@@ -163,10 +163,23 @@ passed in 0.08 s. The Torus fixture verifies unchanged world_map.dat bytes
 and a negative saved sub-seed. The sphere fixture verifies that the restored
 shape and the base halo share the loaded context.
 
+## Step 10. Retain the snapshot for preview builds
+
+Step 9 landed in 4d54cea. Atlas, regional, backdrop and site inputs capture
+their feature binding on the UI thread from a provisional stage or a
+finished world. Existing streamers still retire their workers before the
+widget releases the world. A blank water placeholder has no world data.
+
+Release app and headless targets built. All 181 feature, preview and save
+cases selected by `game.world.(feature_|preview_|sphere_world_save_catalog)|game.save.`
+passed in 29.85 s with three CTest workers. This covers replacing the source
+and releasing the old context after the last reader. No interactive display
+check was performed.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one
 prerequisite and two mineral operations. Shared samplers, distributions,
 feature tags, footprint and halo limits, additional effects, material roles
-and stage conflict checks remain. Retain the catalog for final preview builds. Keep generation on the existing
-path during Gate B.
+and stage conflict checks remain. Keep generation on the existing path during
+Gate B.

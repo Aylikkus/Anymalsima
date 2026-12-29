@@ -10,16 +10,25 @@
 
 namespace preview_build {
 
+// Bind the seed and catalog together on the owner thread. A worker may
+// use a provisional stage or the completed world, never both at once.
+struct MapSource {
+    const World* world = nullptr;
+    std::shared_ptr<const PreviewStage> stage;
+    std::shared_ptr<const features::Context> featureContext;
+    uint32_t featureSeed = 0;
+
+    void capture(const World* source,
+                 std::shared_ptr<const PreviewStage> frame);
+};
+
 // The regional and site workers each own their sampler. The streamer joins
 // before the widget releases the world those samplers read.
-struct RegionalInput {
+struct RegionalInput : MapSource {
     IAssets* assets = nullptr;
     std::shared_ptr<const std::vector<TreeLandmark>> landmarks;
     std::shared_ptr<SurfaceInputCache> surfaceInputs;
-    const World* world = nullptr;
-    std::shared_ptr<const PreviewStage> stage;
     std::shared_ptr<const preview_symbols::Data> symbols;
-    uint32_t featureSeed = 0;
     std::unique_ptr<preview_surface::Sampler> surface;
     std::unique_ptr<preview_trees::Sampler> trees;
 };
@@ -27,11 +36,8 @@ struct RegionalInput {
 // Immutable inputs owned by the atlas worker for one generation. `world` and
 // the stage stay alive because the creation state keeps the preview world and
 // the atlas joins before either is replaced.
-struct AtlasInput {
-    const World* world = nullptr;
-    std::shared_ptr<const PreviewStage> stage;
+struct AtlasInput : MapSource {
     IAssets* assets = nullptr;
-    uint32_t featureSeed = 0;
     bool planet = false;
     std::shared_ptr<anym::measure::Trace> trace;
     // Only the atlas worker accesses these. Viewport size does not affect them.

@@ -606,6 +606,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_stage_task_rejects_stale_run
              preview_stage_task_context_replacement
              preview_stage_task_cancel_before_delivery
+             preview_feature_snapshot
              preview_atlas_unavailable_shores_keep_the_continuous_stage
              preview_illustrated_atlas_uses_relief_and_omits_sea_ice
              preview_atlas_uses_the_shared_shallow_to_deep_water_gradient

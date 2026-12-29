@@ -4,11 +4,29 @@
 #include <bit>
 #include <cmath>
 
+#include "world/generation/features/context.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/surface_ice.hpp"
 #include "world/trees/tree_generator.hpp"
 
 namespace preview_build {
+
+void MapSource::capture(const World* source,
+                        std::shared_ptr<const PreviewStage> frame) {
+    stage = std::move(frame);
+    world = stage ? nullptr : source;
+    if (stage) {
+        featureContext = stage->featureContext;
+        featureSeed = stage->featureSeed;
+    } else if (world) {
+        featureContext = world->featureContext;
+        featureSeed = uint32_t(world->genSettings.feature_seed);
+    } else {
+        featureContext.reset();
+        featureSeed = 0;
+    }
+    if (featureContext) featureSeed = featureContext->seed;
+}
 
 static WorldWrap previewWrap(const World* world) {
     return previewMapWrap(world && world->isSphere(),

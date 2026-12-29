@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "test.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/preview/preview_atlas.hpp"
 #include "world/preview/preview_build.hpp"
 #include "world/preview/preview_raster.hpp"
@@ -445,4 +446,34 @@ TEST(preview_atlas_cancels_slow_worker_and_drops_late_frames) {
     CHECK(next->generation == 11);
     atlas.invalidate(12);
     CHECK(atlas.result() == nullptr);
+}
+
+TEST(preview_feature_snapshot) {
+    World world{};
+    world.genSettings = WorldGenSettings::fromSeed(42);
+    world.featureContext = features::bindContext(
+        features::compile({}), world.shape, world.genSettings.feature_seed);
+    std::weak_ptr<const features::Context> held = world.featureContext;
+    preview_build::AtlasInput atlas;
+    preview_build::RegionalInput regional;
+    atlas.capture(&world, {});
+    regional.capture(&world, {});
+    CHECK(atlas.featureContext == world.featureContext);
+    CHECK(regional.featureContext == world.featureContext);
+    EQUAL(regional.featureSeed, uint32_t(world.genSettings.feature_seed),
+          "completed world");
+    auto stage = std::make_shared<PreviewStage>(
+        preview_stage::milestone(PreviewStageKind::Hydrology));
+    stage->featureContext =
+        features::bindContext(features::compile({}), world.shape, -1);
+    world.featureContext.reset();
+    CHECK(!held.expired());
+    atlas.capture(nullptr, stage);
+    CHECK(!held.expired());
+    regional.capture(nullptr, stage);
+    CHECK(held.expired());
+    CHECK(atlas.featureContext == stage->featureContext);
+    CHECK(regional.featureContext == stage->featureContext);
+    EQUAL(atlas.featureSeed, UINT32_MAX, "milestone keeps seed");
+    CHECK(!atlas.world && !regional.world);
 }
