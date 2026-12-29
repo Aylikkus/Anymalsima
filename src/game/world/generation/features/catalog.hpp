@@ -2,6 +2,9 @@
 
 #include <array>
 #include <memory>
+#include <optional>
+#include <span>
+#include <string_view>
 
 #include "definition.hpp"
 
@@ -10,6 +13,7 @@ class IAssets;
 
 namespace features {
 using Id = uint16_t;
+using TagId = uint16_t;
 
 // IDs index keys in lexical order. They are local to this catalog.
 struct BoundNoise {
@@ -47,11 +51,21 @@ struct Catalog {
     static constexpr auto TypeName = "features";
     std::vector<std::string> keys;
     std::vector<NoiseField> noiseFields;
+    // Tag names are sorted; IDs index this vector.
+    std::vector<std::string> tagKeys;
+    // Indexed by feature ID; sorted tag IDs.
+    std::vector<std::vector<TagId>> featureTags;
+    // Indexed by tag ID; ascending feature IDs.
+    std::vector<std::vector<Id>> tagFeatures;
     // Indexed by feature ID, in authored operation order.
     std::vector<std::vector<SoilEffect>> soilEffects;
     // Indexed by stage, then in execution order.
     std::array<std::vector<Rule>, StageCount> torus;
     std::array<std::vector<Rule>, StageCount> sphere;
+
+    std::optional<TagId> findTag(std::string_view key) const;
+    bool hasTag(Id feature, TagId tag) const;
+    std::span<const Id> taggedFeatures(TagId tag) const;
 };
 
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,

@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:permafrost",
+    "tags": ["land", "cold"],
     "soil_effects": [
         {
             "op": "replace_substrate",

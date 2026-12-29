@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:sea_ice",
+    "tags": ["water", "cold"],
     "placement": [
         {
             "topology": "torus",

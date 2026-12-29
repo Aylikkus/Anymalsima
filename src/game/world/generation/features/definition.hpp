@@ -38,13 +38,28 @@ struct TorusNoise {
     float scaleRegions;
     float seedX = 0;
     float seedZ = 0;
+    uint32_t seedSalt = 0;
 };
 
 struct SphereNoise {
     double frequency;
+    uint32_t seedSalt = 0;
 };
 
-using NoiseField = std::variant<TorusNoise, SphereNoise>;
+struct TorusValueNoise {
+    int scaleRegions;
+    float seedX = 0;
+    float seedZ = 0;
+    uint32_t seedSalt = 0;
+};
+
+struct SphereValueNoise {
+    double frequency;
+    uint32_t seedSalt = 0;
+};
+
+using NoiseField =
+    std::variant<TorusNoise, SphereNoise, TorusValueNoise, SphereValueNoise>;
 
 struct NoiseDefinition {
     std::string key;
@@ -90,6 +105,7 @@ struct SoilEffectDefinition {
 struct Definition {
     std::string file;
     std::string key;
+    std::vector<std::string> tags;
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
     std::vector<NoiseDefinition> noiseFields;

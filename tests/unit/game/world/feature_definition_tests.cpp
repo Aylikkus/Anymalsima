@@ -177,6 +177,26 @@ TEST(feature_manifest) {
             r.land = LandType::SHORE;
             CHECK(!it->matchesFields(r, false));
         }
+        auto keyId = [&](std::string_view key) {
+            auto it = std::ranges::lower_bound(catalog->keys, key);
+            CHECK(it != catalog->keys.end() && *it == key);
+            return features::Id(it - catalog->keys.begin());
+        };
+        auto vegetation = catalog->findTag("vegetation");
+        auto disturbance = catalog->findTag("disturbance");
+        auto water = catalog->findTag("water");
+        CHECK(vegetation && disturbance && water);
+        CHECK(!catalog->findTag("missing"));
+        const auto tagged = catalog->taggedFeatures(*vegetation);
+        const std::array expected{
+            keyId("base:burned_area"), keyId("base:clearing"),
+            keyId("base:dead_zone"), keyId("base:dense_forest")};
+        EQUAL(tagged.size(), expected.size(), "vegetation tag members");
+        for (size_t k = 0; k < expected.size(); ++k)
+            EQUAL(tagged[k], expected[k], "tagged feature order");
+        CHECK(catalog->hasTag(keyId("base:burned_area"), *disturbance));
+        CHECK(catalog->hasTag(keyId("base:coral_reef"), *water));
+        CHECK(!catalog->hasTag(keyId("base:beach"), *vegetation));
         std::reverse(data.begin(), data.end());
     }
 }

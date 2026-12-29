@@ -89,6 +89,23 @@ not change the result.
 [dead zones](../../assets/data/features/vegetation/dead_zone.json) use this
 stage and roll with their original salts. Both clear dense forest.
 
+## Tags
+
+Add an optional top-level `tags` array with 1 to 16 unique identifiers.
+Each tag is lowercase ASCII, starts with a letter, and contains at most 32
+letters, digits or underscores:
+
+```json
+"tags": ["vegetation", "disturbance"]
+```
+
+Tags compile into immutable catalog queries for consumers that group features
+by role, such as vegetation modifiers or water exclusion. They do not affect
+placement or terrain yet. Unknown or duplicate tags in one definition are
+errors. The shipped definitions tag burned and dead regions with `disturbance`,
+dense forest, clearing and the rare vegetation features with `vegetation`, and
+the marine features with `water`.
+
 ## Shared noise
 
 Declare 1 to 16 fields in the optional top-level `noise_fields` array.
@@ -98,16 +115,29 @@ Any placement can reference a field for its topology, even from another file.
 ```json
 "noise_fields": [
   {"id":"example:patches", "sampler":"tileable_fbm", "scale_regions":80},
-  {"id":"example:globe", "sampler":"sphere_fbm", "frequency":11.5}
+  {"id":"example:detail", "sampler":"tileable_value",
+   "scale_regions":17, "seed_salt":305419896},
+  {"id":"example:globe", "sampler":"sphere_fbm", "frequency":11.5},
+  {"id":"example:globe_detail", "sampler":"sphere_value",
+   "frequency":23.25, "seed_salt":305419896}
 ]
 ```
 
-Torus uses a single-precision scale in regions from 1 to 1,000,000.
-Optional `"seed_offset":{"x":13.37,"z":7.91}` multiplies the signed feature
-seed by each coefficient before adding it to the respective coordinate
-and dividing by the scale. Both coefficients default to zero and must
-lie between −1,000,000 and 1,000,000. Sphere samples the region centre
-direction at a double-precision frequency from 0.000001 to 1,000,000.
+Torus samplers (`tileable_fbm` and single-octave `tileable_value`) use a scale
+in regions; the fBm accepts a single-precision scale from 1 to 1,000,000 and
+the value sampler an integer scale in the same range. Optional
+`"seed_offset":{"x":13.37,"z":7.91}` multiplies the signed feature seed by
+each coefficient before adding it to the respective coordinate and dividing
+by the scale. Both coefficients default to zero and must lie between
+−1,000,000 and 1,000,000. Sphere samplers (`sphere_fbm` and single-octave
+`sphere_value`) sample the region centre direction at a double-precision
+frequency from 0.000001 to 1,000,000. `sphere_fbm` sums five octaves;
+`sphere_value` evaluates one octave of the same 3D value noise.
+
+Any field accepts an optional `"seed_salt"` unsigned 32-bit integer (default
+0), XORed with the feature seed before sampling. This is how a rule selects a
+specific native noise field with the original salt instead of deriving one
+from names or file order.
 
 Add an optional condition alongside `when`, for example
 `"noise":{"id":"example:globe","precision":"float","gt":0.6,"lt":0.7}`.

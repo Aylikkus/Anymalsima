@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <limits>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <tuple>
 
@@ -12,6 +13,28 @@
 #include "world/generation/region.hpp"
 
 namespace features {
+std::optional<TagId> Catalog::findTag(std::string_view key) const {
+    auto it =
+        std::lower_bound(tagKeys.begin(), tagKeys.end(), key,
+                         [](const std::string& value, std::string_view target) {
+                             return std::string_view(value) < target;
+                         });
+    if (it == tagKeys.end() || std::string_view(*it) != key)
+        return std::nullopt;
+    return TagId(it - tagKeys.begin());
+}
+
+bool Catalog::hasTag(Id feature, TagId tag) const {
+    if (feature >= featureTags.size()) return false;
+    const auto& tags = featureTags[feature];
+    return std::binary_search(tags.begin(), tags.end(), tag);
+}
+
+std::span<const Id> Catalog::taggedFeatures(TagId tag) const {
+    if (tag >= tagFeatures.size()) return {};
+    return tagFeatures[tag];
+}
+
 bool Rule::matchesFields(const Region& region, bool ocean) const {
     return (!when.land || when.land->test(size_t(region.land))) &&
            (!when.waterDistance ||
@@ -84,6 +107,11 @@ FieldIds bindFields(Catalog& catalog,
         }
     }
     return ids;
+}
+
+bool torusNoise(const NoiseField& field) {
+    return std::holds_alternative<TorusNoise>(field) ||
+           std::holds_alternative<TorusValueNoise>(field);
 }
 
 using StageSchedule = std::array<std::vector<Rule>, StageCount>;
@@ -187,8 +215,7 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
             auto it = fields.find(condition.key);
             if (it == fields.end())
                 error(d, path, "unknown noise field " + condition.key);
-            if (std::holds_alternative<TorusNoise>(
-                    catalog.noiseFields[it->second]) !=
+            if (torusNoise(catalog.noiseFields[it->second]) !=
                 (shape == WorldShape::Torus))
                 error(d, path,
                       "incompatible sampler topology for " + condition.key);
@@ -217,6 +244,25 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         if (result->keys.size() > std::numeric_limits<Id>::max())
             error(d, "id", "feature ID capacity exceeded");
         result->keys.push_back(d.key);
+    }
+    std::set<std::string> uniqueTags;
+    for (const auto& d : definitions)
+        for (const auto& tag : d.tags) uniqueTags.insert(tag);
+    if (uniqueTags.size() > std::numeric_limits<TagId>::max())
+        error(definitions.front(), "tags", "tag capacity exceeded");
+    result->tagKeys.assign(uniqueTags.begin(), uniqueTags.end());
+    result->featureTags.resize(definitions.size());
+    result->tagFeatures.resize(result->tagKeys.size());
+    for (size_t i = 0; i < definitions.size(); ++i) {
+        for (const auto& tag : definitions[i].tags) {
+            auto it = std::lower_bound(result->tagKeys.begin(),
+                                       result->tagKeys.end(), tag);
+            result->featureTags[i].push_back(
+                TagId(it - result->tagKeys.begin()));
+        }
+        auto& tags = result->featureTags[i];
+        std::ranges::sort(tags);
+        for (TagId tag : tags) result->tagFeatures[tag].push_back(Id(i));
     }
     for (const auto& d : definitions)
         result->soilEffects.push_back(bindSoil(d, assets));

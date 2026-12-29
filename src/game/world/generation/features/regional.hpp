@@ -20,7 +20,7 @@ class RegionalNoise {
     std::shared_ptr<const Context> context;
     int width, height;
     SurfaceField surface;
-    std::optional<PerlinNoise> perlin;
+    std::vector<std::optional<PerlinNoise>> perlin;
     std::vector<Sample> cache;
 };
 

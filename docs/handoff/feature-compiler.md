@@ -285,8 +285,39 @@ Release suite passed all 1,166 tests in 102.72 s on four workers. No
 interactive display check was performed. The generator still uses the native
 placement path.
 
+## Step 16. Add value samplers and compiled feature tags
+
+Started at 294cab8, assets tree
+06fb3fa04147ab97303d068d46f3a31ee910776f, same Release configuration and
+generator/projection versions. Noise fields now support single-octave
+`tileable_value` and `sphere_value` samplers alongside the existing fBm
+samplers, plus an explicit optional `seed_salt` unsigned 32-bit value on
+every sampler. Torus fBm fields keep their coordinate-offset semantics and
+lazily construct one per-field Perlin lattice when production evaluation
+needs it. The value samplers use the exact production `SoilGenerator::field`
+periodic path and single-octave `Noise3D::value` direction path.
+
+Definitions accept an optional top-level `tags` array of 1 to 16 unique
+lowercase identifiers. Compilation builds sorted tag keys, per-feature tag
+IDs and ascending feature lists per tag; queries are bounded lookups without
+runtime strings. Tests cover shuffled definition order, both samplers against
+production formulas at nine coordinates on each topology, seed salts, strict
+range validation and malformed tag definitions. The ten shipped definitions
+now carry semantic tags, including `vegetation`, `disturbance`, `water` and
+`cold`. Tags do not change the native generation path.
+
+The copied manifest and all ten feature definitions match the source tree.
+Release app, world_logic_tests, feature_climate and feature_export built.
+The 37 `game.world.feature_*` checks passed in 17.02 s on four workers,
+including both climate parity checks and all twelve frozen Gate A baseline,
+variation and cancellation cases. The twelve-case quick corpus with all
+ten negative controls passed in 84.63 s and 605,736 KiB maximum RSS; every
+existing digest stayed identical. The full Release suite passed all 1,168
+tests in 103.27 s on four workers. No interactive display check was
+performed.
+
 ### Remaining Gate B work
 
-The [schema](../modding/features.md) still needs additional samplers, feature
-tags, footprint and halo limits, additional effects, material roles and broader
-stage conflict checks. Keep generation on the existing path during Gate B.
+The [schema](../modding/features.md) still needs footprint and halo limits,
+additional effects, material roles and broader stage conflict checks. Keep
+generation on the existing path during Gate B.

@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:desert_dunes",
+    "tags": ["land", "dry"],
     "noise_fields": [
         {
             "id": "base:dunes",

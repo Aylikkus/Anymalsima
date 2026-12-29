@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:coral_reef",
+    "tags": ["water", "warm"],
     "placement": [
         {
             "topology": "torus",

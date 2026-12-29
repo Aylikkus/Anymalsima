@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:clearing",
+    "tags": ["vegetation"],
     "noise_fields": [
         {
             "id": "base:forest",

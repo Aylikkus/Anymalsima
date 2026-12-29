@@ -1,5 +1,6 @@
 #include <cmath>
 
+#include "generation/noise_3d.hpp"
 #include "test.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -10,8 +11,14 @@ Json definition() {
       "schema_version":1,"id":"test:source",
       "noise_fields":[
         {"id":"test:periodic","sampler":"tileable_fbm","scale_regions":320,
-         "seed_offset":{"x":13.37,"z":7.91}},
-        {"id":"test:globe","sampler":"sphere_fbm","frequency":11.5}
+         "seed_offset":{"x":13.37,"z":7.91},"seed_salt":777},
+        {"id":"test:globe","sampler":"sphere_fbm","frequency":11.5,
+         "seed_salt":999},
+        {"id":"test:periodic_value","sampler":"tileable_value",
+         "scale_regions":17,"seed_offset":{"x":-2.5,"z":4.25},
+         "seed_salt":305419896},
+        {"id":"test:globe_value","sampler":"sphere_value","frequency":23.25,
+         "seed_salt":305419896}
       ],
       "placement":[
         {"topology":"torus","stage":"regional","strategy":"per_region",
@@ -71,27 +78,42 @@ TEST(feature_noise_samples) {
                 CHECK(!shared.range.contains(.7f));
             }
             features::RegionalNoise noise(world);
-            PerlinNoise perlin(seed);
+            const uint32_t torusSeed = uint32_t(seed) ^ 777u;
+            PerlinNoise perlin(torusSeed);
             auto surface = SurfaceField::fromWorld(world);
             for (int x : {0, 31, 63})
                 for (int z : {0, 17, world.height - 1}) {
                     double expected;
+                    double expectedValue;
                     if (world.isSphere()) {
                         constexpr double side = WorldWrap::RegionSize;
                         auto direction = sphere_octahedral::directionFromAtlas(
                             (x + .5) * side, (z + .5) * side, int(64 * side));
                         expected = surface.sphereValue(direction, 11.5,
-                                                       uint32_t(seed));
+                                                       uint32_t(seed) ^ 999u);
+                        expectedValue =
+                            generation::Noise3D(uint32_t(seed) ^ 305419896u)
+                                .value(direction.x * 23.25, direction.y * 23.25,
+                                       direction.z * 23.25);
                     } else {
-                        const float sx = x + seed * 13.37f,
-                                    sz = z + seed * 7.91f;
+                        const auto signedSeed = int32_t(torusSeed);
+                        const float sx = x + signedSeed * 13.37f,
+                                    sz = z + signedSeed * 7.91f;
                         expected = perlin.fbmTileable(sx / 320.f, sz / 320.f,
                                                       64 / 320.f, 48 / 320.f);
+                        const uint32_t valueSeed = uint32_t(seed) ^ 305419896u;
+                        const auto signedValue = int32_t(valueSeed);
+                        const float vx = x + signedValue * -2.5f,
+                                    vz = z + signedValue * 4.25f;
+                        expectedValue =
+                            SoilGenerator::field(vx, vz, 17, valueSeed, 64, 48);
                     }
                     EQUAL(noise.sample(shared.field, x, z), expected,
                           "native field");
                     EQUAL(noise.sample(rules[1].noise->field, x, z), expected,
                           "shared field");
+                    EQUAL(noise.sample(world.isSphere() ? 3 : 2, x, z),
+                          expectedValue, "value field");
                 }
         }
     }
@@ -108,6 +130,24 @@ TEST(feature_noise_errors) {
     doc["noise_fields"][1]["id"] = "test:periodic";
     reject(doc, "duplicate noise field");
     doc = definition();
+    doc["noise_fields"][2]["scale_regions"] = 1.5;
+    reject(doc, "scale_regions");
+    doc = definition();
+    doc["noise_fields"][2]["scale_regions"] = 0;
+    reject(doc, "scale_regions");
+    doc = definition();
+    doc["noise_fields"][3]["frequency"] = 0;
+    reject(doc, "frequency");
+    doc = definition();
+    doc["noise_fields"][2]["seed_salt"] = -1;
+    reject(doc, ".seed_salt");
+    doc = definition();
+    doc["noise_fields"][3]["seed_salt"] = 4294967296u;
+    reject(doc, ".seed_salt");
+    doc = definition();
+    doc["noise_fields"][2]["sampler"] = "tileable_wave";
+    reject(doc, "unsupported sampler");
+    doc = definition();
     auto& condition = doc["placement"][0]["noise"];
     condition["precision"] = "double";
     reject(doc, "precision");
@@ -116,6 +156,8 @@ TEST(feature_noise_errors) {
     reject(doc, "empty noise interval");
     condition.erase("lt");
     condition["id"] = "test:globe";
+    reject(doc, "incompatible sampler topology");
+    condition["id"] = "test:globe_value";
     reject(doc, "incompatible sampler topology");
     condition["id"] = "test:missing";
     reject(doc, "placement[0].noise.id: unknown noise field");
@@ -368,4 +410,79 @@ TEST(feature_vegetation_membership_errors) {
     p["when"]["all"] =
         Json::parse(R"([{"field":"vegetation","in":["trees"]}])");
     reject(source, "unknown vegetation");
+}
+
+namespace {
+Json tagged(const char* id, std::vector<std::string> tags) {
+    Json doc = Json::parse(R"({
+      "schema_version":1,"id":"test:alpha",
+      "placement":[{
+        "topology":"torus","stage":"regional","strategy":"per_region",
+        "when":{"all":[{"field":"land","in":["plains"]}]}
+      }]
+    })");
+    doc["id"] = id;
+    doc["tags"] = tags;
+    return doc;
+}
+}  // namespace
+
+TEST(feature_tags) {
+    auto alpha = tagged("test:alpha", {"land", "cold"});
+    auto beta = tagged("test:beta", {"water"});
+    auto gamma = tagged("test:gamma", {"cold", "vegetation"});
+    auto catalog = features::compile({parse(beta), parse(gamma), parse(alpha)});
+    EQUAL(catalog->tagKeys.size(), 4u, "unique sorted tags");
+    EQUAL(catalog->tagKeys.at(0), "cold", "sorted tag key");
+    EQUAL(catalog->tagKeys.at(1), "land", "sorted tag key");
+    EQUAL(catalog->tagKeys.at(2), "vegetation", "sorted tag key");
+    EQUAL(catalog->tagKeys.at(3), "water", "sorted tag key");
+    auto cold = catalog->findTag("cold");
+    auto land = catalog->findTag("land");
+    auto water = catalog->findTag("water");
+    CHECK(cold && land && water);
+    CHECK(!catalog->findTag("missing"));
+    CHECK(catalog->hasTag(0, *cold));
+    CHECK(catalog->hasTag(2, *cold));
+    CHECK(!catalog->hasTag(1, *cold));
+    CHECK(catalog->hasTag(0, *land));
+    CHECK(catalog->hasTag(1, *water));
+    CHECK(!catalog->hasTag(99, *cold));
+    auto features = catalog->taggedFeatures(*cold);
+    EQUAL(features.size(), 2u, "two cold features");
+    EQUAL(features[0], 0, "alpha");
+    EQUAL(features[1], 2, "gamma");
+    EQUAL(catalog->taggedFeatures(99).size(), 0u, "invalid tag");
+}
+
+TEST(feature_tag_errors) {
+    auto source = tagged("test:source", {"ok"});
+    auto rejectsTag = [&](Json doc, std::string reason) {
+        try {
+            features::compile({parse(doc)});
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid tags " + doc.dump());
+    };
+    auto doc = source;
+    doc["tags"] = Json::array({"Upper"});
+    rejectsTag(doc, "lowercase tag");
+    doc["tags"] = Json::array({"a:b"});
+    rejectsTag(doc, "lowercase tag");
+    doc["tags"] = Json::array({"1abc"});
+    rejectsTag(doc, "lowercase tag");
+    doc["tags"] = Json::array({"012345678901234567890123456789012"});
+    rejectsTag(doc, "lowercase tag");
+    doc["tags"] = Json::array({"ok", "ok"});
+    rejectsTag(doc, "duplicate tag");
+    doc["tags"] = Json::array();
+    rejectsTag(doc, "expected array");
+    doc["tags"] = Json::array({1});
+    rejectsTag(doc, "expected string");
+    auto many = Json::array();
+    for (int i = 0; i < 17; ++i) many.push_back("tag" + std::to_string(i));
+    doc["tags"] = many;
+    rejectsTag(doc, "expected array");
 }

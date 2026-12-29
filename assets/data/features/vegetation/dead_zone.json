@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:dead_zone",
+    "tags": ["vegetation", "disturbance"],
     "placement": [
         {
             "topology": "torus",

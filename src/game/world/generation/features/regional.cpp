@@ -3,6 +3,7 @@
 #include <algorithm>
 #include <stdexcept>
 
+#include "generation/noise_3d.hpp"
 #include "world/generation/soil_generator.hpp"
 
 namespace features {
@@ -15,7 +16,7 @@ RegionalNoise::RegionalNoise(const World& world)
         height <= 0 || !validWorldDimensions(world.shape, width, height))
         throw std::invalid_argument("regional noise needs a bound world");
     cache.resize(context->catalog->noiseFields.size());
-    if (!world.isSphere() && !cache.empty()) perlin.emplace(context->seed);
+    perlin.resize(context->catalog->noiseFields.size());
 }
 
 double RegionalNoise::sample(Id field, int x, int z) {
@@ -26,20 +27,40 @@ double RegionalNoise::sample(Id field, int x, int z) {
     const auto& spec = context->catalog->noiseFields[field];
     double value;
     if (context->shape == WorldShape::Torus) {
-        const auto& n = std::get<TorusNoise>(spec);
-        // The legacy offsets multiply the signed seed before division.
-        const auto seed = static_cast<int32_t>(context->seed);
-        const float sx = x + seed * n.seedX;
-        const float sz = z + seed * n.seedZ;
-        value = perlin->fbmTileable(sx / n.scaleRegions, sz / n.scaleRegions,
-                                    width / n.scaleRegions,
-                                    height / n.scaleRegions);
+        if (const auto* n = std::get_if<TorusNoise>(&spec)) {
+            const uint32_t seed = context->seed ^ n->seedSalt;
+            auto& noise = perlin.at(field);
+            if (!noise) noise.emplace(seed);
+            // The legacy offsets multiply the signed seed before division.
+            const auto signedSeed = static_cast<int32_t>(seed);
+            const float sx = x + signedSeed * n->seedX;
+            const float sz = z + signedSeed * n->seedZ;
+            value = noise->fbmTileable(
+                sx / n->scaleRegions, sz / n->scaleRegions,
+                width / n->scaleRegions, height / n->scaleRegions);
+        } else {
+            const auto& valueNoise = std::get<TorusValueNoise>(spec);
+            const uint32_t seed = context->seed ^ valueNoise.seedSalt;
+            const auto signedSeed = static_cast<int32_t>(seed);
+            const float sx = x + signedSeed * valueNoise.seedX;
+            const float sz = z + signedSeed * valueNoise.seedZ;
+            value = SoilGenerator::field(sx, sz, valueNoise.scaleRegions, seed,
+                                         width, height);
+        }
     } else {
         constexpr double side = WorldWrap::RegionSize;
         const auto direction = sphere_octahedral::directionFromAtlas(
             (x + .5) * side, (z + .5) * side, int(width * side));
-        value = surface.sphereValue(
-            direction, std::get<SphereNoise>(spec).frequency, context->seed);
+        if (const auto* n = std::get_if<SphereNoise>(&spec)) {
+            value = surface.sphereValue(direction, n->frequency,
+                                        context->seed ^ n->seedSalt);
+        } else {
+            const auto& valueNoise = std::get<SphereValueNoise>(spec);
+            const double frequency = valueNoise.frequency;
+            value = generation::Noise3D(context->seed ^ valueNoise.seedSalt)
+                        .value(direction.x * frequency, direction.y * frequency,
+                               direction.z * frequency);
+        }
     }
     entry = {x, z, value};
     return value;

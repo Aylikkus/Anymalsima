@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:burned_area",
+    "tags": ["vegetation", "disturbance"],
     "placement": [
         {
             "topology": "torus",

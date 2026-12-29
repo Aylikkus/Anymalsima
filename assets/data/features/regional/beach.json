@@ -1,6 +1,7 @@
 {
     "schema_version": 1,
     "id": "base:beach",
+    "tags": ["coast"],
     "placement": [
         {
             "topology": "torus",

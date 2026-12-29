@@ -60,6 +60,15 @@ struct Field {
         return s;
     }
 
+    std::string tag() const {
+        auto s = text();
+        if (s.empty() || s.size() > 32 || s[0] < 'a' || s[0] > 'z' ||
+            s.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") !=
+                s.npos)
+            fail(path, "expected lowercase tag");
+        return s;
+    }
+
     int integer(int low, int high) const {
         if (!value.is_number_integer() ||
             (value.is_number_unsigned() &&
@@ -241,28 +250,49 @@ RollDefinition rollCondition(Field item) {
     return {salt, below};
 }
 
+void seedOffset(Field item, float& seedX, float& seedZ) {
+    if (!item.value.contains("seed_offset")) return;
+    auto offset = item.get("seed_offset");
+    offset.object({"x", "z"});
+    auto coefficient = [](Field f) {
+        f.number(-1000000, 1000000);
+        return f.scalar("seed coefficient");
+    };
+    seedX = coefficient(offset.get("x"));
+    seedZ = coefficient(offset.get("z"));
+}
+
+uint32_t seedSalt(Field item) {
+    if (!item.value.contains("seed_salt")) return 0;
+    return item.get("seed_salt").uinteger(std::numeric_limits<uint32_t>::max());
+}
+
 NoiseDefinition noiseField(Field item) {
     const auto key = item.get("id").key();
     auto sampler = item.get("sampler");
-    if (sampler.value == "sphere_fbm") {
-        item.object({"id", "sampler", "frequency"});
-        return {key,
-                SphereNoise{item.get("frequency").number(0.000001, 1000000)}};
+    const auto samplerName = sampler.text();
+    if (samplerName == "sphere_fbm" || samplerName == "sphere_value") {
+        item.object({"id", "sampler", "frequency", "seed_salt"});
+        const double frequency =
+            item.get("frequency").number(0.000001, 1000000);
+        const auto salt = seedSalt(item);
+        if (samplerName == "sphere_fbm")
+            return {key, SphereNoise{frequency, salt}};
+        return {key, SphereValueNoise{frequency, salt}};
     }
-    if (sampler.value != "tileable_fbm")
+    if (samplerName != "tileable_fbm" && samplerName != "tileable_value")
         fail(sampler.path, "unsupported sampler");
-    item.object({"id", "sampler", "scale_regions", "seed_offset"});
-    TorusNoise noise{float(item.get("scale_regions").number(1, 1000000))};
-    if (item.value.contains("seed_offset")) {
-        auto offset = item.get("seed_offset");
-        offset.object({"x", "z"});
-        auto coefficient = [](Field f) {
-            f.number(-1000000, 1000000);
-            return f.scalar("seed coefficient");
-        };
-        noise.seedX = coefficient(offset.get("x"));
-        noise.seedZ = coefficient(offset.get("z"));
+    item.object({"id", "sampler", "scale_regions", "seed_offset", "seed_salt"});
+    const auto salt = seedSalt(item);
+    if (samplerName == "tileable_value") {
+        TorusValueNoise noise{item.get("scale_regions").integer(1, 1000000)};
+        seedOffset(item, noise.seedX, noise.seedZ);
+        noise.seedSalt = salt;
+        return {key, noise};
     }
+    TorusNoise noise{float(item.get("scale_regions").number(1, 1000000))};
+    seedOffset(item, noise.seedX, noise.seedZ);
+    noise.seedSalt = salt;
     return {key, noise};
 }
 
@@ -326,6 +356,18 @@ Placement placement(Field rule) {
     return p;
 }
 
+std::vector<std::string> tags(Field list) {
+    std::vector<std::string> result;
+    const auto count = list.count(16);
+    for (size_t i = 0; i < count; ++i) {
+        auto tag = list.at(i).tag();
+        if (std::ranges::find(result, tag) != result.end())
+            fail(list.at(i).path, "duplicate tag");
+        result.push_back(std::move(tag));
+    }
+    return result;
+}
+
 std::vector<SoilEffectDefinition> soilEffects(
     Field list, const std::vector<Placement>& placement) {
     std::vector<SoilEffectDefinition> effects;
@@ -369,7 +411,7 @@ std::vector<SoilEffectDefinition> soilEffects(
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", {}, {}, {}};
+    Definition d{file, "<unknown>", {}, {}, {}, {}};
     try {
         // Detect repeated members before the JSON DOM overwrites them.
         struct Container {
@@ -411,10 +453,11 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("id") && root.at("id").is_string())
             d.key = doc.get("id").text();
         if (!duplicate.empty()) fail(duplicate, "duplicate key");
-        doc.object({"schema_version", "id", "placement", "soil_effects",
+        doc.object({"schema_version", "id", "tags", "placement", "soil_effects",
                     "noise_fields"});
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
+        if (root.contains("tags")) d.tags = tags(doc.get("tags"));
         auto list = doc.get("placement");
         const auto count = list.count(2);
         for (size_t i = 0; i < count; ++i) {
