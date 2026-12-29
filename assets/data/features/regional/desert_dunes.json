@@ -1,0 +1,61 @@
+{
+    "schema_version": 1,
+    "id": "base:desert_dunes",
+    "noise_fields": [
+        {
+            "id": "base:dunes",
+            "sampler": "tileable_fbm",
+            "scale_regions": 320,
+            "seed_offset": {
+                "x": 13.37,
+                "z": 7.91
+            }
+        },
+        {
+            "id": "base:sphere_climate",
+            "sampler": "sphere_fbm",
+            "frequency": 11.5
+        }
+    ],
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 1,
+            "when": {
+                "all": [
+                    {"field": "land", "in": ["plains", "hills"]},
+                    {"field": "temperature_c", "gte": 18},
+                    {"field": "humidity", "lt": 0.3}
+                ]
+            },
+            "noise": {
+                "id": "base:dunes",
+                "precision": "float",
+                "gt": 0.35
+            },
+            "set_vegetation": "none"
+        },
+        {
+            "topology": "sphere",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 1,
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": false},
+                    {"field": "land", "in": ["plains", "hills"]},
+                    {"field": "temperature_c", "gte": 18},
+                    {"field": "humidity", "lt": 0.3}
+                ]
+            },
+            "noise": {
+                "id": "base:sphere_climate",
+                "precision": "double",
+                "gt": 0.35
+            },
+            "set_vegetation": "none"
+        }
+    ]
+}

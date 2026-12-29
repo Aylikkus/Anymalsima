@@ -224,7 +224,10 @@
       "type": "features",
       "files": [
         "assets/data/features/regional/beach.json",
+        "assets/data/features/regional/clearing.json",
         "assets/data/features/regional/coral_reef.json",
+        "assets/data/features/regional/dense_forest.json",
+        "assets/data/features/regional/desert_dunes.json",
         "assets/data/features/regional/ice_sheet.json",
         "assets/data/features/regional/permafrost.json",
         "assets/data/features/regional/sea_ice.json"

@@ -86,6 +86,15 @@ An empty interval is invalid. Set `precision` to `float` for single-precision
 limits or, on sphere only, `double`. The sphere sample stays double in
 either case.
 
+[Desert dunes](../../assets/data/features/regional/desert_dunes.json)
+declares `base:sphere_climate`. Both dunes and
+[clearings](../../assets/data/features/regional/clearing.json) sample it,
+with different threshold precision. Keep the declaration if you remove
+the dune rules, or move it to another feature file. On Torus the two
+features have separate fields.
+[Dense forest](../../assets/data/features/regional/dense_forest.json)
+excludes clearings on both maps.
+
 ## Soil effects
 
 The optional top-level `soil_effects` array binds inert mineral layers. For

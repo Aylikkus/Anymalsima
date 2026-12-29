@@ -1,0 +1,48 @@
+{
+    "schema_version": 1,
+    "id": "base:clearing",
+    "noise_fields": [
+        {
+            "id": "base:forest",
+            "sampler": "tileable_fbm",
+            "scale_regions": 80
+        }
+    ],
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 2,
+            "when": {
+                "all": [
+                    {"field": "vegetation", "eq": "forest"}
+                ]
+            },
+            "noise": {
+                "id": "base:forest",
+                "precision": "float",
+                "gt": 0.6,
+                "lt": 0.7
+            }
+        },
+        {
+            "topology": "sphere",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 2,
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": false},
+                    {"field": "vegetation", "eq": "forest"}
+                ]
+            },
+            "noise": {
+                "id": "base:sphere_climate",
+                "precision": "float",
+                "gt": 0.6,
+                "lt": 0.7
+            }
+        }
+    ]
+}

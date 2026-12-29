@@ -229,10 +229,34 @@ in 2.23 s with two workers. Synthetic inputs exercise the inclusive 18 °C
 boundary, strict humidity, vegetation writes, scratch reuse and seven
 invalid rules. Neither the native generator nor assets changed.
 
+## Step 14. Compare dunes, clearings and dense forest
+
+Started at 6dae043. The three new files share a sphere climate field
+and use separate Torus fields for dunes and clearings. Dense forest
+reads the earlier clearing result. Regenerating the manifest added
+only these files. All eight definitions and the manifest matched the
+copies beside the Release app, which ran for a ten-second startup
+check until stopped by timeout.
+
+Release app, world_logic_tests, feature_climate and feature_export built.
+Twelve focused checks passed in 2.32 s with two workers. For seed 20261212,
+the comparison reconstructs pre-dune vegetation, clears input flags and
+runs the compiled schedule at the native regional and climate barriers.
+All 65,536 membership and 8,192 vegetation comparisons matched. Torus
+and sphere had 12 and 32 dune regions, 6 and 142 clearings and 189 and
+443 dense forest regions respectively. Gameplay still uses native placement.
+
+The full Release suite passed all 1,163 tests in 125.69 s on three workers.
+Compared the nine quick exports and fresh T96_42, T96_39 and S128_2
+exports to the Gate A reference directory from Step 11. All 96 streams
+matched byte for byte across 53,382 regions, 205 chunks and 839,680 tiles.
+The three larger exports took 18.07, 17.18 and 28.27 s alongside CTest.
+Generator, projection and save versions remain unchanged.
+
 ### Remaining Gate B work
 
-Extend the [schema](../modding/features.md) beyond local predicates, one
-prerequisite and two mineral operations. Additional samplers, distributions,
-feature tags, footprint and halo limits, additional effects, material roles
-and stage conflict checks remain. Keep generation on the existing path during
-Gate B.
+Extend the [schema](../modding/features.md) with distributions and
+cross-stage membership changes for Torus burned areas and dead zones.
+Additional samplers, feature tags, footprint and halo limits, effects,
+material roles and stage conflict checks remain. Keep generation on the
+existing path during Gate B.

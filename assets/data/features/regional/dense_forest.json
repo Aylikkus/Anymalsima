@@ -1,0 +1,33 @@
+{
+    "schema_version": 1,
+    "id": "base:dense_forest",
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 20,
+            "when": {
+                "all": [
+                    {"field": "vegetation", "eq": "forest"},
+                    {"field": "humidity", "gt": 0.7}
+                ]
+            },
+            "excludes_feature": "base:clearing"
+        },
+        {
+            "topology": "sphere",
+            "stage": "regional",
+            "strategy": "per_region",
+            "priority": 20,
+            "when": {
+                "all": [
+                    {"field": "ocean", "eq": false},
+                    {"field": "vegetation", "eq": "forest"},
+                    {"field": "humidity", "gt": 0.7}
+                ]
+            },
+            "excludes_feature": "base:clearing"
+        }
+    ]
+}
