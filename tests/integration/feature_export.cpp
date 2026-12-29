@@ -80,7 +80,7 @@ void soil(std::ostream& out, const SoilColumn& s) {
 
 // A separate stream keeps the original region and tile digest intact.
 std::ofstream stages;
-test::FeatureOwnerStream owners;
+test::FeatureOwnerStream owners, veto;
 void writeRegions(std::ostream& out, const World& w, const char* stage,
                   bool published, std::span<const uint16_t> lakes) {
     EQUAL(w.regions.size(), size_t(w.width) * w.height, "stage region count");
@@ -158,9 +158,14 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
 
 void feature_trace::capture(const World& world, const char* stage,
                             std::span<const uint16_t> lakes) {
-    if (std::string_view(stage) == "salt_heights")
-        owners.snapshot(world, false);
-    if (stages.is_open()) writeRegions(stages, world, stage, false, lakes);
+    if (!stages.is_open()) return;
+    const std::string_view pass(stage);
+    if (pass == "salt_heights") owners.snapshot(world, "owners-v1");
+    // Inspect the completed input of each exclusion pass, including retries.
+    if (pass == "fallback" || pass == "cliffs" || pass == "preflight" ||
+        pass == "hydrology")
+        veto.snapshot(world, stage);
+    writeRegions(stages, world, stage, false, lakes);
 }
 
 int main(int argc, char** argv) try {
@@ -204,6 +209,7 @@ int main(int argc, char** argv) try {
         load.operator()<Tree>();
     }
     stages.exceptions(std::ios::failbit | std::ios::badbit);
+    veto.open(std::string(argv[1]) + ".veto", assets);
     owners.open(std::string(argv[1]) + ".owners", assets);
     stages.open(std::string(argv[1]) + ".stages");
     row(stages, "placement-v1", shape, s.seed, s.width, s.height,
@@ -211,7 +217,9 @@ int main(int argc, char** argv) try {
     const auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
     row(stages, "end", w.generatorVersion);
     stages.close();
-    owners.snapshot(w, true);
+    veto.finish(w, false);
+    owners.snapshot(w, "published");
+    owners.finish(w, true);
     EQUAL(w.regions.size(), size_t(s.width) * s.height, "region count");
     std::ofstream out;
     out.exceptions(std::ios::failbit | std::ios::badbit);

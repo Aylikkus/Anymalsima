@@ -128,11 +128,10 @@ class FeatureOwnerStream {
         output.open(path);
     }
 
-    void snapshot(const World& world, bool published) {
+    void snapshot(const World& world, const char* phase) {
         if (!output.is_open()) return;
-        row(published ? "published" : "owners-v1", world.genSettings.seed,
-            world.width, world.height, world.generatorVersion,
-            world.projectionVersion);
+        row(phase, world.genSettings.seed, world.width, world.height,
+            world.generatorVersion, world.projectionVersion);
         // Cache just one scanline's neighbourhood. Repeated canonical images
         // still receive their own rotation from assemble().
         for (int z = 0; z < world.height; ++z) {
@@ -149,11 +148,11 @@ class FeatureOwnerStream {
                 region(world, TerrainNeighborhood::assemble(
                                   world, {unsigned(x), unsigned(z)}, capture));
         }
-        if (published) {
-            water(world);
-            row("end", world.regions.size());
-            output.close();
-        }
+    }
+    void finish(const World& world, bool includeWater) {
+        if (includeWater) water(world);
+        row("end", world.regions.size());
+        output.close();
     }
 };
 }  // namespace test
