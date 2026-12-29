@@ -766,18 +766,9 @@ GameplayState::GameplayState(Game& game, UIContext& context,
             return;
         pendingFalls.push_back(fallen);
     };
-    // Comparing saved chunks with generated terrain is only meaningful when
-    // the save's generator produced the same surface heights. readWorldMap
-    // selects the saved generation's water baseline for both the tracker
-    // and new chunks at the explored frontier.
-    const bool sameGenerator =
-        slot.meta.generatorVersion >= WorldMeta::SurfaceVersion;
-    if (!sameGenerator)
-        std::cerr << "World generator " << slot.meta.generatorVersion
-                  << " predates surface version " << WorldMeta::SurfaceVersion
-                  << "; earlier edits are not detected for distant terrain\n";
-    editTracker = std::make_unique<TerrainEditTracker>(*chunkManager, *edits,
-                                                       sameGenerator);
+    // Supported saves share the current generator, so saved chunks can be
+    // compared directly with generated terrain for distant edits.
+    editTracker = std::make_unique<TerrainEditTracker>(*chunkManager, *edits);
     editTracker->watch(*editor);
     chunkManager->setWaterTerrainEdits(edits.get());
     locationMgr = std::make_unique<LocationManager>(*chunkManager, *this->world,
@@ -1415,8 +1406,7 @@ void GameplayState::applyWeatherOverride(world_weather::Sample& weather) const {
 
 void GameplayState::setupPolarPackFixture() {
     const char* enabled = std::getenv("ANYM_POLAR_SNOW_FIXTURE");
-    if (!enabled || std::string_view(enabled) != "1" || !stoneId || !snowId ||
-        slot.meta.generatorVersion < WorldMeta::PolarPackVersion)
+    if (!enabled || std::string_view(enabled) != "1" || !stoneId || !snowId)
         return;
     const auto wrap = world->wrap();
     const int x = int(
