@@ -53,6 +53,51 @@ class Difference(ValueError):
     pass
 
 
+def check_record(where, prefix, names, left, right, fields):
+    if (not left.endswith(b"\n") or fields[:len(prefix)] != prefix
+            or len(fields) != len(names)):
+        raise Difference(f"{where}: invalid reference, got {fields[:6]}")
+    if left != right:
+        actual = right.decode().split()
+        for index, (name, value) in enumerate(zip(names, fields)):
+            other = actual[index] if index < len(actual) else "<missing>"
+            if other != value:
+                raise Difference(f"{where} {name}: expected {value}, actual {other}")
+        raise Difference(f"{where}: extra fields or malformed record")
+
+
+def placement_layout(case, corpus):
+    n = case["size"]
+    yield ["placement-v1", case["shape"], case["seed"], n, n, case["projection"]], ()
+    names = FIELDS["final"][:-1] + ["lake_coverage"]
+    for stage in case["stages"]:
+        for z in range(n):
+            for x in range(n):
+                yield [stage, x, z], names
+    yield ["end", corpus["generator"]], ()
+
+
+def compare_stages(reference, other, case, corpus, mutate=False):
+    digest = sha256()
+    with reference.with_suffix(".stages").open("rb") as expected, \
+            other.with_suffix(".stages").open("rb") as actual:
+        for line, (prefix, names) in enumerate(placement_layout(case, corpus), 1):
+            left = expected.readline()
+            right = actual.readline()
+            digest.update(left)
+            if mutate and prefix == ["hydrology", 0, 0]:
+                edited = right.split()
+                edited[-1] = str(int(edited[-1]) ^ 1).encode()
+                right = b" ".join(edited) + b"\n"
+            where = f"placement line {line} {prefix}"
+            check_record(where, list(map(str, prefix)), names or prefix,
+                         left, right, left.decode().split())
+        if expected.read(1) or actual.read(1):
+            raise Difference("unexpected placement after end")
+    if digest.hexdigest() != case["placement_sha256"]:
+        raise Difference(f"unexpected placement digest {digest.hexdigest()}")
+
+
 def compare(reference, candidate, case, corpus):
     digest = sha256()
     counts = Counter()
@@ -72,16 +117,7 @@ def compare(reference, candidate, case, corpus):
                 world = [16 * chunk[i] + v for i, v in zip(axes, coords)]
                 where += f" chunk={chunk} world={world} region={[world[0]//128, world[-1]//128]}"
             prefix = [stage, *map(str, coords)]
-            if (not left.endswith(b"\n") or fields[:len(prefix)] != prefix
-                    or len(fields) != len(names)):
-                raise Difference(f"{where}: invalid reference, got {fields[:6]}")
-            if left != right:
-                actual = right.decode().split()
-                for index, (name, value) in enumerate(zip(names, fields)):
-                    other = actual[index] if index < len(actual) else "<missing>"
-                    if other != value:
-                        raise Difference(f"{where} {name}: expected {value}, actual {other}")
-                raise Difference(f"{where}: extra fields or malformed record")
+            check_record(where, prefix, names, left, right, fields)
             if stage == "final" and fields[3] != "-":
                 counts.update(fields[3].split(","))
         if expected.read(1) or next(candidate, None) is not None:
@@ -116,6 +152,13 @@ def corrupted(stream, field):
 
 
 def controls(reference, case, corpus):
+    try:
+        compare_stages(reference, reference, case, corpus, mutate=True)
+    except Difference as error:
+        if "lake_coverage:" not in str(error):
+            raise
+    else:
+        raise Difference("missed intermediate hydrology corruption")
     for field in ("features", "height", "block", "chunk"):
         with reference.open("rb") as stream:
             try:
@@ -151,6 +194,7 @@ def run(args, name, case, corpus):
             raise ValueError("use independent binaries for the differential run")
         reference = export(args.reference, directory / "reference", case)
         repeat = export(args.reference, directory / "repeat", case)
+    compare_stages(reference, repeat, case, corpus)
     with repeat.open("rb") as stream:
         digest = compare(reference, stream, case, corpus)
     if digest != case["sha256"]:
@@ -158,13 +202,16 @@ def run(args, name, case, corpus):
     print(f"{name} verified sha256 {digest}")
     if args.controls:
         controls(reference, case, corpus)
-        print("all four negative controls detected")
+        print("all five negative controls detected")
     if args.quick:
         return
     candidate = export(args.candidate, directory / "candidate", case)
+    compare_stages(reference, candidate, case, corpus)
     with candidate.open("rb") as stream:
         compare(reference, stream, case, corpus)
-    print(f"{name} matched {case['size']**2} regions, {len(chunks)} chunks, "
+    stages = len(case["stages"])
+    print(f"{name} matched {stages} placement stages, "
+          f"{case['size']**2} regions, {len(chunks)} chunks, "
           f"{256*len(chunks)} columns, {4096*len(chunks)} tiles")
 
 

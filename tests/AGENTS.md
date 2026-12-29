@@ -38,7 +38,8 @@ CTest registration and a small Release-safe check/registration helper are implem
 From the repository root with the vendored dependencies installed, run
 `bash tests/support/build_feature_reference.sh`. This needs the original Git
 objects, Clang, CMake and Ninja. The script archives f7debf8 (fb08e70 plus
-documentation and test instrumentation), builds under `build/gate-a/ref` and
+documentation and test instrumentation), overlays the reviewed placement
+trace from d8bd752, builds under `build/gate-a-stages/ref` and
 checks all four unmodified sphere fingerprints. Use a fresh destination as
 its first argument to build another copy. Keep the archived source directory
 beside the build because the executable reads its assets there. Only the
@@ -54,15 +55,16 @@ cmake --build build --parallel 6 --target feature_export world_logic_tests
 ctest --test-dir build --no-tests=error --output-on-failure -j 2 \
   -R 'game\.world\.(feature_baseline_|sphere_landmark_.*baseline$)'
 python3 tests/integration/feature_compare.py \
-  --reference build/gate-a/ref/tests/feature_export \
-  --candidate build/tests/feature_export --output build/gate-a/run --controls
+  --reference build/gate-a-stages/ref/tests/feature_export \
+  --candidate build/tests/feature_export --output build/gate-a-stages/run --controls
 ```
 
 CTest checks small frozen digests and exercises the comparator. The offline
 command compares two separate reference runs first and then compares every
 record against the candidate. Add `--case S64` for a single case. Use separate
 output directories for simultaneous runs. Each run replaces its own records.
-The four negative controls change membership, a height bit and a tile block,
+The five negative controls change a hydrology coverage bit, membership,
+a height bit and a tile block,
 then omit a whole chunk in separate comparisons.
 
 The corpus is `tests/fixtures/feature_cases.json`. Each chunk is [x,y,z]
@@ -74,3 +76,11 @@ Layer fields are counted lists of type, block, data ID, thickness, depth,
 saturation bits and topsoil. Soil adds depth, cover ID, density, sediment
 and exposed rock. Review the [coverage log](../docs/handoff/feature-reference.md)
 before interpreting a pass. Keep old digests and coordinates fixed.
+
+The adjacent `records.stages` file uses placement-v1. Each pass in the
+case's ordered stages list contributes one record per canonical region,
+with the same scalar fields as final and lake coverage in place of preview
+water (-1 before a lake survey). Repeated passes are significant. For
+example, T64 removes a cliff at (25,63) and rebuilds hydrology. Trace
+only completed passes, after row workers have joined. The regular game
+and world_logic_tests compile without the recording implementation.
