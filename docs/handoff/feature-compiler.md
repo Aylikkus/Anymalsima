@@ -209,10 +209,20 @@ generator still places features and fills tiles through the native path.
 The complete Release CTest suite passed all 1,159 tests in 118.26 s with
 three workers. No generator, projection or save version changed.
 
+## Step 12. Bind shared regional noise fields
+
+Started at 9568e5c with assets a8815550ce022b373ee91506e469489893f95a84.
+The compiler resolves cross-file noise references and rejects incompatible
+topologies. Each worker can reuse the last sample per field. Release app,
+world_logic_tests, feature_export and feature_climate built. Nine focused
+cases passed in 2.29 s on two workers, including exact samples at nine
+coordinates on both maps in both file orders, signed seed offsets, rounded
+thresholds and seven invalid definitions. Placement still uses native code.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one
-prerequisite and two mineral operations. Shared samplers, distributions,
+prerequisite and two mineral operations. Additional samplers, distributions,
 feature tags, footprint and halo limits, additional effects, material roles
 and stage conflict checks remain. Keep generation on the existing path during
 Gate B.

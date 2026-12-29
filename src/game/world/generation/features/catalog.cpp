@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <limits>
+#include <map>
 #include <stdexcept>
 #include <tuple>
 
@@ -61,9 +62,29 @@ std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
     return effects;
 }
 
+using FieldIds = std::map<std::string, Id>;
+
+FieldIds bindFields(Catalog& catalog,
+                    const std::vector<Definition>& definitions) {
+    FieldIds ids;
+    for (const auto& d : definitions) {
+        for (size_t i = 0; i < d.noiseFields.size(); ++i) {
+            const auto& field = d.noiseFields[i];
+            auto path = "noise_fields[" + std::to_string(i) + "].id";
+            if (ids.size() > std::numeric_limits<Id>::max())
+                error(d, path, "noise capacity exceeded");
+            if (!ids.emplace(field.key, Id(ids.size())).second)
+                error(d, path, "duplicate noise field " + field.key);
+            catalog.noiseFields.push_back(field.field);
+        }
+    }
+    return ids;
+}
+
 std::vector<Rule> schedule(const std::vector<Definition>& definitions,
-                           const std::vector<std::string>& keys,
+                           const Catalog& catalog, const FieldIds& fields,
                            WorldShape shape) {
+    const auto& keys = catalog.keys;
     std::vector<const Placement*> writers(keys.size());
     std::vector<Id> order;
     for (size_t i = 0; i < keys.size(); ++i) {
@@ -117,7 +138,24 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
     rules.reserve(order.size());
     for (Id id : order) {
         if (reads[id] && !before(*reads[id], id)) reject(id, "forward read of");
-        rules.push_back({id, reads[id], writers[id]->when});
+        const auto& writer = *writers[id];
+        Rule rule{id, reads[id], writer.when, {}};
+        if (writer.noise) {
+            const auto& d = definitions[id];
+            auto index = writers[id] - d.placement.data();
+            auto path = "placement[" + std::to_string(index) + "].noise.id";
+            const auto& condition = *writer.noise;
+            auto it = fields.find(condition.key);
+            if (it == fields.end())
+                error(d, path, "unknown noise field " + condition.key);
+            if (std::holds_alternative<TorusNoise>(
+                    catalog.noiseFields[it->second]) !=
+                (shape == WorldShape::Torus))
+                error(d, path,
+                      "incompatible sampler topology for " + condition.key);
+            rule.noise = BoundNoise{it->second, condition.range};
+        }
+        rules.push_back(rule);
     }
     return rules;
 }
@@ -138,9 +176,10 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     }
     for (const auto& d : definitions)
         result->soilEffects.push_back(bindSoil(d, assets));
-    result->torus = schedule(definitions, result->keys, WorldShape::Torus);
+    auto fields = bindFields(*result, definitions);
+    result->torus = schedule(definitions, *result, fields, WorldShape::Torus);
     result->sphere =
-        schedule(definitions, result->keys, WorldShape::SphereOctahedral);
+        schedule(definitions, *result, fields, WorldShape::SphereOctahedral);
     return result;
 }
 }  // namespace features

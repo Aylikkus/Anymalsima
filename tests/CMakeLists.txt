@@ -8,6 +8,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_field.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/definition.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/catalog.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/load.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/soil_effects.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
@@ -137,6 +138,7 @@ target_link_libraries(world_logic_cpu PUBLIC
 add_executable(world_logic_tests
     support/test_main.cpp
     unit/game/world/feature_definition_tests.cpp
+    unit/game/world/feature_regional_tests.cpp
     unit/game/world/tile_shape_tests.cpp
     unit/game/world/tile_piece_tests.cpp
     unit/game/world/snow_settlement_tests.cpp
@@ -267,6 +269,8 @@ endforeach()
 set(world_cases
     feature_schema
     feature_humidity
+    feature_noise_samples
+    feature_noise_errors
     feature_soil_binding
     feature_soil_errors
     feature_soil_operations

@@ -68,6 +68,14 @@ struct Field {
         return static_cast<int>(n);
     }
 
+    double number(double low, double high) const {
+        if (!value.is_number()) fail(path, "expected number");
+        double n = value.get<double>();
+        if (!std::isfinite(n) || n < low || n > high)
+            fail(path, "number out of range");
+        return n;
+    }
+
     float scalar(const std::string& unit) const {
         if (!value.is_number()) fail(path, "expected " + unit);
         double n = value.get<double>();
@@ -152,9 +160,59 @@ WorldShape topology(Field shape) {
     fail(shape.path, "unsupported topology");
 }
 
+NoiseDefinition noiseField(Field item) {
+    const auto key = item.get("id").key();
+    auto sampler = item.get("sampler");
+    if (sampler.value == "sphere_fbm") {
+        item.object({"id", "sampler", "frequency"});
+        return {key,
+                SphereNoise{item.get("frequency").number(0.000001, 1000000)}};
+    }
+    if (sampler.value != "tileable_fbm")
+        fail(sampler.path, "unsupported sampler");
+    item.object({"id", "sampler", "scale_regions", "seed_offset"});
+    TorusNoise noise{float(item.get("scale_regions").number(1, 1000000))};
+    if (item.value.contains("seed_offset")) {
+        auto offset = item.get("seed_offset");
+        offset.object({"x", "z"});
+        auto coefficient = [](Field f) {
+            f.number(-1000000, 1000000);
+            return f.scalar("seed coefficient");
+        };
+        noise.seedX = coefficient(offset.get("x"));
+        noise.seedZ = coefficient(offset.get("z"));
+    }
+    return {key, noise};
+}
+
+NoiseCondition noiseCondition(Field item, WorldShape shape) {
+    item.object({"id", "precision", "gt", "lt"});
+    auto precision = item.get("precision");
+    bool single = precision.value == "float";
+    if (!single && precision.value != "double")
+        fail(precision.path, "expected float or double");
+    if (!single && shape == WorldShape::Torus)
+        fail(precision.path, "tileable noise uses float thresholds");
+    auto limit = [&](Field f) {
+        double n = f.number(0, 1);
+        return single ? double(f.scalar("noise threshold")) : n;
+    };
+    NoiseRange range{limit(item.get("gt")), {}};
+    if (range.above >= 1) fail(item.path + ".gt", "empty noise interval");
+    if (item.value.contains("lt")) {
+        range.below = limit(item.get("lt"));
+        // Sphere samples remain double even with float-rounded limits.
+        double next = shape == WorldShape::Torus
+                          ? double(std::nextafter(float(range.above), 1.f))
+                          : std::nextafter(range.above, 1.);
+        if (next >= *range.below) fail(item.path, "empty noise interval");
+    }
+    return {item.get("id").key(), range};
+}
+
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "when",
-                 "requires_feature"});
+                 "requires_feature", "noise"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
     if (rule.get("stage").value != "regional")
@@ -166,6 +224,8 @@ Placement placement(Field rule) {
             int16_t(rule.get("priority").integer(INT16_MIN, INT16_MAX));
     if (rule.value.contains("requires_feature"))
         p.requiresFeature = rule.get("requires_feature").key();
+    if (rule.value.contains("noise"))
+        p.noise = noiseCondition(rule.get("noise"), p.topology);
     p.when = predicate(rule.get("when"), p.topology);
     return p;
 }
@@ -213,7 +273,7 @@ std::vector<SoilEffectDefinition> soilEffects(
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", {}, {}};
+    Definition d{file, "<unknown>", {}, {}, {}};
     try {
         // Detect repeated members before the JSON DOM overwrites them.
         struct Container {
@@ -255,7 +315,8 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("id") && root.at("id").is_string())
             d.key = doc.get("id").text();
         if (!duplicate.empty()) fail(duplicate, "duplicate key");
-        doc.object({"schema_version", "id", "placement", "soil_effects"});
+        doc.object({"schema_version", "id", "placement", "soil_effects",
+                    "noise_fields"});
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
         auto list = doc.get("placement");
@@ -268,6 +329,12 @@ Definition parse(std::string file, std::string_view source) {
         }
         if (root.contains("soil_effects"))
             d.soilEffects = soilEffects(doc.get("soil_effects"), d.placement);
+        if (root.contains("noise_fields")) {
+            auto fields = doc.get("noise_fields");
+            const auto size = fields.count(16);
+            for (size_t i = 0; i < size; ++i)
+                d.noiseFields.push_back(noiseField(fields.at(i)));
+        }
         return d;
     } catch (const std::exception& e) {
         throw std::runtime_error(file + " [" + d.key + "] " + e.what());

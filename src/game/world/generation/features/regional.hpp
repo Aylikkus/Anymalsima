@@ -1,0 +1,26 @@
+#pragma once
+
+#include "context.hpp"
+#include "generation/perlin_noise.hpp"
+#include "world/topology/surface_field.hpp"
+
+namespace features {
+// Create one per worker for a regional pass. Reuse the same field value
+// across rules without clearing a table for every new coordinate.
+class RegionalNoise {
+   public:
+    explicit RegionalNoise(const World& world);
+    double sample(Id field, int x, int z);
+
+   private:
+    struct Sample {
+        int x = -1, z = -1;
+        double value = 0;
+    };
+    std::shared_ptr<const Context> context;
+    int width, height;
+    SurfaceField surface;
+    std::optional<PerlinNoise> perlin;
+    std::vector<Sample> cache;
+};
+}  // namespace features

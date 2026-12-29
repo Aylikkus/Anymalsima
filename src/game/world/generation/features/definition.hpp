@@ -4,6 +4,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <variant>
 #include <vector>
 
 #include "world/enums.hpp"
@@ -19,11 +20,43 @@ struct Predicate {
     std::optional<bool> ocean;
 };
 
+struct TorusNoise {
+    float scaleRegions;
+    float seedX = 0;
+    float seedZ = 0;
+};
+
+struct SphereNoise {
+    double frequency;
+};
+
+using NoiseField = std::variant<TorusNoise, SphereNoise>;
+
+struct NoiseDefinition {
+    std::string key;
+    NoiseField field;
+};
+
+struct NoiseRange {
+    double above;
+    std::optional<double> below;
+
+    bool contains(double value) const {
+        return value > above && (!below || value < *below);
+    }
+};
+
+struct NoiseCondition {
+    std::string key;
+    NoiseRange range;
+};
+
 struct Placement {
     WorldShape topology;
     int16_t priority = 0;
     Predicate when;
     std::optional<std::string> requiresFeature;
+    std::optional<NoiseCondition> noise;
 };
 
 enum class SoilOperation { ReplaceDrySurface, ReplaceSubstrate };
@@ -40,6 +73,7 @@ struct Definition {
     std::string key;
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
+    std::vector<NoiseDefinition> noiseFields;
 };
 
 Definition parse(std::string file, std::string_view source);

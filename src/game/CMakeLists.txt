@@ -14,6 +14,7 @@ add_library(game
     world/topology/surface_field.cpp
     world/generation/features/definition.cpp
     world/generation/features/catalog.cpp
+    world/generation/features/regional.cpp
     world/generation/features/load.cpp
     world/generation/features/soil_effects.cpp
     world/generation/world_generator.cpp

@@ -54,6 +54,33 @@ must exist on that topology and precede this one. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
 This first subset has no random rolls or fallback.
 
+## Shared noise
+
+Declare 1 to 16 fields in the optional top-level `noise_fields` array.
+Field IDs follow the feature naming rules and must be unique across files.
+Any placement can reference a field for its topology, even from another file.
+
+```json
+"noise_fields": [
+  {"id":"example:patches", "sampler":"tileable_fbm", "scale_regions":80},
+  {"id":"example:globe", "sampler":"sphere_fbm", "frequency":11.5}
+]
+```
+
+Torus uses a single-precision scale in regions from 1 to 1,000,000.
+Optional `"seed_offset":{"x":13.37,"z":7.91}` multiplies the signed feature
+seed by each coefficient before adding it to the respective coordinate
+and dividing by the scale. Both coefficients default to zero and must
+lie between −1,000,000 and 1,000,000. Sphere samples the region centre
+direction at a double-precision frequency from 0.000001 to 1,000,000.
+
+Add an optional condition alongside `when`, for example
+`"noise":{"id":"example:globe","precision":"float","gt":0.6,"lt":0.7}`.
+Limits are strict fractions in [0, 1]. Supply `gt` and optionally `lt`.
+An empty interval is invalid. Set `precision` to `float` for single-precision
+limits or, on sphere only, `double`. The sphere sample stays double in
+either case.
+
 ## Soil effects
 
 The optional top-level `soil_effects` array binds inert mineral layers. For

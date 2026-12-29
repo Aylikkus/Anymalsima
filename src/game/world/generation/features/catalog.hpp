@@ -11,10 +11,16 @@ namespace features {
 using Id = uint16_t;
 
 // IDs index keys in lexical order. They are local to this catalog.
+struct BoundNoise {
+    Id field;
+    NoiseRange range;
+};
+
 struct Rule {
     Id writer;
     std::optional<Id> prerequisite;
     Predicate when;
+    std::optional<BoundNoise> noise;
 
     // Tests local fields only. Membership reads belong to the stage executor.
     bool matchesFields(const Region& region, bool ocean) const;
@@ -30,6 +36,7 @@ struct SoilEffect {
 struct Catalog {
     static constexpr auto TypeName = "features";
     std::vector<std::string> keys;
+    std::vector<NoiseField> noiseFields;
     // Indexed by feature ID, in authored operation order.
     std::vector<std::vector<SoilEffect>> soilEffects;
     std::vector<Rule> torus;
