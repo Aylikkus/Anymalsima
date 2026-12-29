@@ -1,5 +1,6 @@
 #pragma once
 
+#include <array>
 #include <memory>
 
 #include "definition.hpp"
@@ -16,11 +17,18 @@ struct BoundNoise {
     NoiseRange range;
 };
 
+struct Roll {
+    uint32_t salt;
+    double below;
+};
+
 struct Rule {
     Id writer;
     std::optional<Id> prerequisite;
     Predicate when;
     std::optional<BoundNoise> noise;
+    std::optional<Roll> roll;
+    std::optional<Id> clearFeature;
     bool exclude = false;
     bool clearVegetation = false;
 
@@ -41,8 +49,9 @@ struct Catalog {
     std::vector<NoiseField> noiseFields;
     // Indexed by feature ID, in authored operation order.
     std::vector<std::vector<SoilEffect>> soilEffects;
-    std::vector<Rule> torus;
-    std::vector<Rule> sphere;
+    // Indexed by stage, then in execution order.
+    std::array<std::vector<Rule>, StageCount> torus;
+    std::array<std::vector<Rule>, StageCount> sphere;
 };
 
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,

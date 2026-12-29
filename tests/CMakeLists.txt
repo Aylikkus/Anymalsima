@@ -273,6 +273,9 @@ set(world_cases
     feature_noise_errors
     feature_regional_evaluation
     feature_regional_errors
+    feature_stage_rolls
+    feature_stage_errors
+    feature_vegetation_membership_errors
     feature_soil_binding
     feature_soil_errors
     feature_soil_operations

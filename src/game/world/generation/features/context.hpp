@@ -13,9 +13,13 @@ struct Context {
     WorldShape shape;
     uint32_t seed;
 
+    std::span<const Rule> rules(Stage stage) const {
+        const auto index = size_t(stage);
+        return shape == WorldShape::SphereOctahedral ? catalog->sphere[index]
+                                                     : catalog->torus[index];
+    }
     std::span<const Rule> regionalRules() const {
-        return shape == WorldShape::SphereOctahedral ? catalog->sphere
-                                                     : catalog->torus;
+        return rules(Stage::Regional);
     }
 };
 

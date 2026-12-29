@@ -1,0 +1,25 @@
+{
+    "schema_version": 1,
+    "id": "base:burned_area",
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "rare_vegetation",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {
+                        "field": "vegetation",
+                        "in": ["grass", "shrub", "forest", "rainforest"]
+                    }
+                ]
+            },
+            "roll": {
+                "distribution": "uniform",
+                "salt": 1112887886,
+                "lt": 0.005
+            },
+            "clears_feature": "base:dense_forest"
+        }
+    ]
+}

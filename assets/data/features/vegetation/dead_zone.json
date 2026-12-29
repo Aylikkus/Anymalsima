@@ -1,0 +1,25 @@
+{
+    "schema_version": 1,
+    "id": "base:dead_zone",
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "rare_vegetation",
+            "strategy": "per_region",
+            "when": {
+                "all": [
+                    {
+                        "field": "vegetation",
+                        "in": ["grass", "shrub", "forest", "rainforest"]
+                    }
+                ]
+            },
+            "roll": {
+                "distribution": "uniform",
+                "salt": 1145389380,
+                "lt": 0.005
+            },
+            "clears_feature": "base:dense_forest"
+        }
+    ]
+}

@@ -28,7 +28,9 @@ class RegionalNoise {
 class RegionalEvaluator {
    public:
     explicit RegionalEvaluator(const World& world);
-    VegetationType evaluate(Region region, bool ocean);
+    // Runs every stage through `through`, starting from empty memberships.
+    VegetationType evaluate(Region region, bool ocean,
+                            Stage through = LastStage);
     bool contains(Id id) const { return membership.at(id) != 0; }
 
    private:

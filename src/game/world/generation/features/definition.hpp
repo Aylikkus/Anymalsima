@@ -10,6 +10,12 @@
 #include "world/enums.hpp"
 
 namespace features {
+// Ordered placement barriers. Stage order is part of the runtime contract.
+enum class Stage : uint8_t { Regional = 0, RareVegetation = 1 };
+
+inline constexpr size_t StageCount = size_t(Stage::RareVegetation) + 1;
+inline constexpr Stage LastStage = Stage::RareVegetation;
+
 // Conjunction of independent tests on the candidate region.
 struct Predicate {
     std::optional<std::bitset<8>> land;
@@ -17,10 +23,15 @@ struct Predicate {
     std::optional<float> temperatureAbove;
     bool inclusiveLower = false;
     std::optional<float> temperatureBelow;
-    std::optional<VegetationType> vegetation;
+    std::optional<std::bitset<5>> vegetation;
     std::optional<float> humidityAbove;
     std::optional<float> humidityBelow;
     std::optional<bool> ocean;
+};
+
+struct RollDefinition {
+    uint32_t salt;
+    double below;
 };
 
 struct TorusNoise {
@@ -56,10 +67,13 @@ struct NoiseCondition {
 
 struct Placement {
     WorldShape topology;
+    Stage stage = Stage::Regional;
     int16_t priority = 0;
     Predicate when;
     std::optional<std::string> requiresFeature;
     std::optional<NoiseCondition> noise;
+    std::optional<RollDefinition> roll;
+    std::optional<std::string> clearsFeature;
     bool exclude = false;
     bool clearVegetation = false;
 };

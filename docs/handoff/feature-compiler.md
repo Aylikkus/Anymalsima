@@ -253,10 +253,40 @@ matched byte for byte across 53,382 regions, 205 chunks and 839,680 tiles.
 The three larger exports took 18.07, 17.18 and 28.27 s alongside CTest.
 Generator, projection and save versions remain unchanged.
 
+## Step 15. Compile seeded rolls and cross-stage clearing
+
+Started at cf740c1, assets tree af73abc29f353111395ddd54ac30559a08ce40b2,
+same Release configuration and generator/projection versions. Definitions
+now bind to ordered stages; `rare_vegetation` follows `regional` and is
+currently Torus only. Rules accept one `uniform` roll with an explicit
+unsigned 32-bit salt and strict probability `lt` in (0, 1], a vegetation
+`in` list, and `clears_feature` naming a target written in a strictly earlier
+stage. Compilation validates the target topology, stage conflict, roll
+fields and ordering before publishing. The evaluator runs each stage against
+the same membership scratch and applies rolls through the original
+`SoilGenerator::unit` hash with the feature seed.
+
+Added [burned area](../../assets/data/features/vegetation/burned_area.json) and
+[dead zone](../../assets/data/features/vegetation/dead_zone.json) under the new
+`vegetation` family, with their original BURN/DEAD salts and dense forest
+clear. The generated manifest added only these two files; the copied manifest
+and both definitions match the source tree. The all 35 `game.world.feature_*`
+checks passed in 17.23 s on four workers, including the twelve frozen Gate A
+baseline, variation and cancellation cases. The `feature_climate` comparison
+matched all 4,096 regions on both maps: Torus at the regional and
+rare_vegetation barriers and Sphere at climate plus final absence. T64 had 1
+burned area, 4 dead zones and 189 final dense forests (from 189 before rare
+clearing); S64 has none. Strict roll boundaries, salt selection, vegetation
+`in`, stage isolation and clear ordering are covered by three new unit cases.
+
+The twelve-case quick corpus with all ten negative controls passed in 83.98 s
+and 558,012 KiB maximum RSS; every existing digest stayed identical. The full
+Release suite passed all 1,166 tests in 102.72 s on four workers. No
+interactive display check was performed. The generator still uses the native
+placement path.
+
 ### Remaining Gate B work
 
-Extend the [schema](../modding/features.md) with distributions and
-cross-stage membership changes for Torus burned areas and dead zones.
-Additional samplers, feature tags, footprint and halo limits, effects,
-material roles and stage conflict checks remain. Keep generation on the
-existing path during Gate B.
+The [schema](../modding/features.md) still needs additional samplers, feature
+tags, footprint and halo limits, additional effects, material roles and broader
+stage conflict checks. Keep generation on the existing path during Gate B.

@@ -230,7 +230,9 @@
         "assets/data/features/regional/desert_dunes.json",
         "assets/data/features/regional/ice_sheet.json",
         "assets/data/features/regional/permafrost.json",
-        "assets/data/features/regional/sea_ice.json"
+        "assets/data/features/regional/sea_ice.json",
+        "assets/data/features/vegetation/burned_area.json",
+        "assets/data/features/vegetation/dead_zone.json"
       ]
     },
     {

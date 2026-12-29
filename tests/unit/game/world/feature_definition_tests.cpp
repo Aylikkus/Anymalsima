@@ -61,9 +61,9 @@ TEST(feature_humidity) {
     Region region{};
     region.land = LandType::PLAINS;
     region.humidity = .6f;
-    CHECK(!catalog->torus.front().matchesFields(region, false));
+    CHECK(!catalog->torus[0].front().matchesFields(region, false));
     region.humidity = std::nextafter(.6f, 0.f);
-    CHECK(catalog->torus.front().matchesFields(region, false));
+    CHECK(catalog->torus[0].front().matchesFields(region, false));
     rejects(input("1.00000001"), "humidity limit");
     rejects(input("0"), "humidity limit");
     rejects(input("false"), "humidity fraction");
@@ -111,18 +111,19 @@ std::string failure(features::Definition a, features::Definition b) {
 TEST(feature_compile_order) {
     for (auto c : {features::compile({dependent(), dependency()}),
                    features::compile({dependency(), dependent()})}) {
-        CHECK(c->sphere.empty());
-        EQUAL(c->torus.size(), 2u, "writers");
+        CHECK(c->sphere[0].empty());
+        CHECK(c->sphere[1].empty());
+        EQUAL(c->torus[0].size(), 2u, "writers");
         EQUAL(c->keys.at(0), "mod:shore", "stable lexical ID");
-        EQUAL(c->torus.at(0).writer, 1, "priority before lexical ID");
-        CHECK(c->torus.at(1).prerequisite == 1);
+        EQUAL(c->torus[0].at(0).writer, 1, "priority before lexical ID");
+        CHECK(c->torus[0].at(1).prerequisite == 1);
         Region region{};
         region.land = LandType::PLAINS;
         region.water_distance = 1;
         region.temperature_c = -5;
-        CHECK(!c->torus.at(0).matchesFields(region, false));
+        CHECK(!c->torus[0].at(0).matchesFields(region, false));
         region.temperature_c = -4;
-        CHECK(c->torus.at(0).matchesFields(region, false));
+        CHECK(c->torus[0].at(0).matchesFields(region, false));
     }
 }
 TEST(feature_compile_errors) {
@@ -154,11 +155,13 @@ TEST(feature_manifest) {
     for (int i = 0; i < 2; ++i) {
         features::loadCatalog(assets, data, ASSET_ROOT);
         auto catalog = assets.getCatalog<features::Catalog>();
-        for (auto* schedule : {&catalog->torus, &catalog->sphere}) {
-            auto it = std::ranges::find_if(*schedule, [&](const auto& rule) {
+        for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+            const auto& schedule =
+                shape == WorldShape::Torus ? catalog->torus : catalog->sphere;
+            auto it = std::ranges::find_if(schedule[0], [&](const auto& rule) {
                 return catalog->keys.at(rule.writer) == "base:beach";
             });
-            CHECK(it != schedule->end());
+            CHECK(it != schedule[0].end());
             CHECK(!it->prerequisite);
             Region r{};
             r.land = LandType::PLAINS;
@@ -167,7 +170,7 @@ TEST(feature_manifest) {
             CHECK(!it->matchesFields(r, false));
             r.temperature_c = std::nextafter(-5.f, 0.f);
             CHECK(it->matchesFields(r, false));
-            CHECK(it->matchesFields(r, true) == (schedule == &catalog->torus));
+            CHECK(it->matchesFields(r, true) == (shape == WorldShape::Torus));
             r.water_distance = 2;
             CHECK(!it->matchesFields(r, false));
             r.water_distance = 1;
@@ -239,7 +242,7 @@ TEST(feature_beach_parity) {
         auto world = WorldGenerator{}.generate(settings, &assets, neverCancel);
         EQUAL(world.regions.size(), 4096u, "generated region count");
         const bool sphere = shape == WorldShape::SphereOctahedral;
-        const auto& rules = sphere ? catalog->sphere : catalog->torus;
+        const auto& rules = sphere ? catalog->sphere[0] : catalog->torus[0];
         auto beach = std::ranges::find_if(rules, [&](const auto& rule) {
             return catalog->keys.at(rule.writer) == "base:beach";
         });
@@ -437,7 +440,7 @@ TEST(feature_world_context) {
         EQUAL(first.featureContext->seed, uint32_t(settings.feature_seed),
               "feature seed bits");
         CHECK(first.featureContext->regionalRules().data() ==
-              original.lock()->torus.data());
+              original.lock()->torus[0].data());
         CHECK(!stages.empty());
         for (const auto& stage : stages)
             CHECK(stage.featureContext == first.featureContext);
@@ -455,6 +458,8 @@ TEST(feature_world_context) {
         CHECK(next.featureContext->catalog ==
               assets.getCatalog<features::Catalog>());
         CHECK(next.featureContext->regionalRules().empty());
+        CHECK(next.featureContext->rules(features::Stage::RareVegetation)
+                  .empty());
         CHECK(next.featureContext->shape == WorldShape::SphereOctahedral);
     }
     CHECK(!original.expired());

@@ -1,5 +1,8 @@
+#include <cmath>
+
 #include "test.hpp"
 #include "world/generation/features/regional.hpp"
+#include "world/generation/soil_generator.hpp"
 
 namespace {
 Json definition() {
@@ -186,4 +189,183 @@ TEST(feature_regional_errors) {
     list = Json::parse(R"([{"field":"temperature_c","lt":18},
         {"field":"temperature_c","gte":18}])");
     reject(source, "empty temperature");
+}
+
+namespace {
+Json denseDefinition() {
+    return Json::parse(R"({
+      "schema_version":1,"id":"test:dense",
+      "placement":[{
+        "topology":"torus","stage":"regional","strategy":"per_region",
+        "when":{"all":[{"field":"land","in":["plains"]}]}
+      }]
+    })");
+}
+
+Json rareDefinition(double limit, uint32_t salt = 71) {
+    Json doc = Json::parse(R"({
+      "schema_version":1,"id":"test:burn",
+      "placement":[{
+        "topology":"torus","stage":"rare_vegetation","strategy":"per_region",
+        "when":{"all":[
+          {"field":"vegetation","in":["grass","shrub","forest","rainforest"]}
+        ]},
+        "roll":{"distribution":"uniform","salt":71,"lt":0.005},
+        "clears_feature":"test:dense"
+      }]
+    })");
+    doc["placement"][0]["roll"]["lt"] = limit;
+    doc["placement"][0]["roll"]["salt"] = salt;
+    return doc;
+}
+
+World torusContext(std::shared_ptr<const features::Catalog> catalog) {
+    World world{};
+    world.width = world.height = 64;
+    world.setShape(WorldShape::Torus);
+    world.featureContext =
+        features::bindContext(std::move(catalog), world.shape, 17);
+    return world;
+}
+}  // namespace
+
+TEST(feature_stage_rolls) {
+    const uint32_t salt = 71;
+    const double roll = SoilGenerator::unit(2, 3, 17u ^ salt);
+    auto dense = denseDefinition();
+    Region region{};
+    region.coord = {2, 3};
+    region.land = LandType::PLAINS;
+    region.vegetation = VegetationType::GRASS;
+
+    // Strict lt: the exact hash value does not match; the next representable
+    // probability above it does. Both registration orders compile identically.
+    for (auto docs : {std::vector{dense, rareDefinition(roll, salt)},
+                      std::vector{rareDefinition(roll, salt), dense}}) {
+        auto parsed = std::vector<features::Definition>{};
+        for (const auto& doc : docs) parsed.push_back(parse(doc));
+        auto world = torusContext(features::compile(parsed));
+        features::RegionalEvaluator evaluator(world);
+        auto copy = region;
+        CHECK(evaluator.evaluate(copy, false) == VegetationType::GRASS);
+        CHECK(evaluator.contains(0) == false);  // test:burn
+        CHECK(evaluator.contains(1));           // test:dense
+    }
+
+    auto world = torusContext(features::compile(
+        {parse(dense), parse(rareDefinition(std::nextafter(roll, 1.), salt))}));
+    features::RegionalEvaluator evaluator(world);
+    auto regional = region;
+    evaluator.evaluate(regional, false, features::Stage::Regional);
+    CHECK(evaluator.contains(1));
+    CHECK(!evaluator.contains(0));
+    auto full = region;
+    CHECK(evaluator.evaluate(full, false) == VegetationType::GRASS);
+    CHECK(evaluator.contains(0));
+    CHECK(!evaluator.contains(1));
+
+    // The hash uses the declared coordinate and salt.
+    Region shifted{};
+    shifted.coord = {3, 2};
+    shifted.land = LandType::PLAINS;
+    shifted.vegetation = VegetationType::GRASS;
+    const double otherRoll = SoilGenerator::unit(3, 2, 17u ^ salt);
+    auto otherWorld = torusContext(features::compile(
+        {parse(dense),
+         parse(rareDefinition(std::nextafter(otherRoll, 1.), salt))}));
+    features::RegionalEvaluator otherEvaluator(otherWorld);
+    otherEvaluator.evaluate(shifted, false);
+    CHECK(otherEvaluator.contains(0));
+
+    // Empty vegetation fails the predicate even with a certain roll.
+    auto certain = torusContext(
+        features::compile({parse(dense), parse(rareDefinition(1))}));
+    features::RegionalEvaluator certainEvaluator(certain);
+    auto barren = region;
+    barren.vegetation = VegetationType::NONE;
+    certainEvaluator.evaluate(barren, false);
+    CHECK(!certainEvaluator.contains(0));
+    CHECK(certainEvaluator.contains(1));
+}
+
+TEST(feature_stage_errors) {
+    auto dense = denseDefinition();
+    auto rare = rareDefinition(0.005);
+    auto rejectsCompile = [&](Json doc, std::string reason) {
+        try {
+            features::compile({parse(dense), parse(doc)});
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid stage definition " +
+                                 doc.dump());
+    };
+    auto doc = rare;
+    doc["placement"][0]["topology"] = "sphere";
+    rejectsCompile(doc, "rare_vegetation is torus only");
+    doc = rare;
+    doc["placement"][0]["stage"] = "hydrology";
+    rejectsCompile(doc, "expected regional or rare_vegetation");
+    doc = rare;
+    doc["placement"][0]["roll"]["distribution"] = "normal";
+    rejectsCompile(doc, "unsupported roll distribution");
+    doc = rare;
+    doc["placement"][0]["roll"]["lt"] = 0;
+    rejectsCompile(doc, "probability must be in (0, 1]");
+    doc = rare;
+    doc["placement"][0]["roll"]["lt"] = 1.5;
+    rejectsCompile(doc, "probability must be in (0, 1]");
+    doc = rare;
+    doc["placement"][0]["roll"]["salt"] = -1;
+    rejectsCompile(doc, "integer out of range");
+    doc = rare;
+    doc["placement"][0]["roll"]["salt"] = 4294967296u;
+    rejectsCompile(doc, "integer out of range");
+    doc = rare;
+    doc["placement"][0]["roll"].erase("salt");
+    rejectsCompile(doc, ".roll.salt: required");
+    doc = rare;
+    doc["placement"][0]["clears_feature"] = "missing:key";
+    rejectsCompile(doc, "clears_feature: unknown feature missing:key");
+    doc = rare;
+    doc["placement"][0]["clears_feature"] = "test:burn";
+    rejectsCompile(doc, "earlier stage");
+    // A clear target in the same stage is ambiguous and must fail.
+    auto sameStage = dense;
+    sameStage["placement"][0]["stage"] = "rare_vegetation";
+    try {
+        features::compile({parse(sameStage), parse(rare)});
+        throw std::runtime_error("same-stage clear unexpectedly compiled");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find("earlier stage") != std::string::npos);
+    }
+    // A target without a writer on this topology is also rejected.
+    auto sphereOnly = dense;
+    sphereOnly["placement"][0]["topology"] = "sphere";
+    try {
+        features::compile({parse(sphereOnly), parse(rare)});
+        throw std::runtime_error(
+            "missing topology writer unexpectedly compiled");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find(
+                  "no writer on this topology for test:dense") !=
+              std::string::npos);
+    }
+}
+
+TEST(feature_vegetation_membership_errors) {
+    auto source = definition();
+    auto& p = source["placement"][0];
+    p["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","in":["grass","grass"]}])");
+    reject(source, "duplicate vegetation");
+    p["when"]["all"] = Json::parse(R"([{"field":"vegetation","in":[]}])");
+    reject(source, "expected array");
+    p["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","in":["grass"],"eq":"grass"}])");
+    reject(source, "expected one of eq or in");
+    p["when"]["all"] =
+        Json::parse(R"([{"field":"vegetation","in":["trees"]}])");
+    reject(source, "unknown vegetation");
 }

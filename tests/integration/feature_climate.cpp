@@ -1,4 +1,4 @@
-// Compare compiled predicates at their original placement barrier. Hydrology
+// Compare compiled predicates at their original placement barriers. Hydrology
 // may later reclassify land and remove the corresponding membership.
 #include <algorithm>
 #include <array>
@@ -15,13 +15,16 @@
 #include "world/hydrology/generated_hydrology.hpp"
 
 namespace {
-bool captured = false;
+bool regionalChecked = false;
+bool rareChecked = false;
+bool sphereAbsentChecked = false;
 
 struct Expected {
     const char* key;
     FeatureMask flag;
     size_t torus;
     size_t sphere;
+    bool rare = false;
 };
 constexpr Expected expected[] = {
     {"base:sea_ice", FeatureMask::SEA_ICE, 781, 297},
@@ -32,6 +35,8 @@ constexpr Expected expected[] = {
     {"base:desert_dunes", FeatureMask::DESERT_DUNES, 12, 32},
     {"base:clearing", FeatureMask::CLEARING, 6, 142},
     {"base:dense_forest", FeatureMask::DENSE_FOREST, 189, 443},
+    {"base:burned_area", FeatureMask::BURNED_AREA, 1, 0, true},
+    {"base:dead_zone", FeatureMask::DEAD_ZONE, 4, 0, true},
 };
 
 // Reconstruct the climate input before dune placement so a missing
@@ -53,30 +58,22 @@ VegetationType baseline(const Region& r, bool sphere, bool ocean) {
         return VegetationType::FOREST;
     return VegetationType::RAINFOREST;
 }
-}  // namespace
 
-void feature_trace::capture(const World& world, const char* stage,
-                            std::span<const uint16_t>) {
+void verify(const World& world, const char* stage, bool includeRare) {
     const bool sphere = world.genSettings.shape == WorldShape::SphereOctahedral;
-    if (std::string_view(stage) != (sphere ? "climate" : "regional")) return;
-    CHECK(!captured);
-    captured = true;
     EQUAL(world.regions.size(), 4096u, "region count");
     const auto ocean = sphere ? GeneratedHydrology::sphereOceanRegions(
                                     world, [] { return false; })
                               : std::vector<bool>{};
     CHECK(world.featureContext);
     const auto& catalog = world.featureContext->catalog;
-    const auto rules = world.featureContext->regionalRules();
     features::RegionalEvaluator evaluator(world);
     std::array<features::Id, std::size(expected)> ids{};
     std::array<size_t, std::size(expected)> hits{};
     for (size_t j = 0; j < ids.size(); ++j) {
-        auto rule = std::ranges::find_if(rules, [&](const auto& r) {
-            return catalog->keys.at(r.writer) == expected[j].key;
-        });
-        CHECK(rule != rules.end());
-        ids[j] = rule->writer;
+        auto it = std::ranges::lower_bound(catalog->keys, expected[j].key);
+        CHECK(it != catalog->keys.end() && *it == expected[j].key);
+        ids[j] = features::Id(it - catalog->keys.begin());
     }
     for (size_t i = 0; i < world.regions.size(); ++i) {
         const auto& region = world.regions[i];
@@ -84,7 +81,10 @@ void feature_trace::capture(const World& world, const char* stage,
         auto input = region;
         input.features = FeatureMask::None;
         input.vegetation = baseline(input, sphere, wet);
-        CHECK(evaluator.evaluate(input, wet) == region.vegetation);
+        CHECK(evaluator.evaluate(input, wet,
+                                 includeRare ? features::LastStage
+                                             : features::Stage::Regional) ==
+              region.vegetation);
         for (size_t j = 0; j < ids.size(); ++j) {
             const auto& e = expected[j];
             const bool match = evaluator.contains(ids[j]);
@@ -96,7 +96,36 @@ void feature_trace::capture(const World& world, const char* stage,
     }
     for (size_t j = 0; j < ids.size(); ++j) {
         const auto& e = expected[j];
-        EQUAL(hits[j], sphere ? e.sphere : e.torus, e.key);
+        const size_t count =
+            includeRare || !e.rare ? (sphere ? e.sphere : e.torus) : 0;
+        EQUAL(hits[j], count, e.key);
+    }
+}
+}  // namespace
+
+void feature_trace::capture(const World& world, const char* stage,
+                            std::span<const uint16_t>) {
+    const bool sphere = world.genSettings.shape == WorldShape::SphereOctahedral;
+    const std::string_view name(stage);
+    if (!sphere && name == "regional") {
+        CHECK(!regionalChecked);
+        regionalChecked = true;
+        verify(world, "regional", false);
+    } else if (!sphere && name == "rare_vegetation") {
+        CHECK(!rareChecked);
+        rareChecked = true;
+        verify(world, "rare_vegetation", true);
+    } else if (sphere && name == "climate") {
+        CHECK(!regionalChecked);
+        regionalChecked = true;
+        CHECK(world.featureContext->catalog->sphere[1].empty());
+        verify(world, "climate", true);
+    } else if (sphere && name == "standing_water") {
+        CHECK(!sphereAbsentChecked);
+        sphereAbsentChecked = true;
+        for (size_t i = 0; i < world.regions.size(); ++i)
+            CHECK(!world.regions[i].hasFeature(FeatureMask::BURNED_AREA |
+                                               FeatureMask::DEAD_ZONE));
     }
 }
 
@@ -117,7 +146,11 @@ int main(int argc, char** argv) try {
                                         : WorldShape::Torus);
     WorldGenerator{}.generate(
         settings, &assets, [] { return false; }, {}, std::move(catalog));
-    CHECK(captured);
+    CHECK(regionalChecked);
+    if (shape == "sphere")
+        CHECK(sphereAbsentChecked);
+    else
+        CHECK(rareChecked);
     return 0;
 } catch (const std::exception& e) {
     std::cerr << e.what() << '\n';

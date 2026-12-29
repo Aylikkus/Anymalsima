@@ -1,8 +1,10 @@
 #include "definition.hpp"
 
 #include <algorithm>
+#include <bitset>
 #include <climits>
 #include <cmath>
+#include <cstdint>
 #include <limits>
 #include <set>
 #include <stdexcept>
@@ -68,6 +70,18 @@ struct Field {
         return static_cast<int>(n);
     }
 
+    uint32_t uinteger(uint32_t high) const {
+        if (!value.is_number_integer()) fail(path, "expected in-range integer");
+        if (value.is_number_unsigned()) {
+            auto n = value.get<uint64_t>();
+            if (n > high) fail(path, "integer out of range");
+            return static_cast<uint32_t>(n);
+        }
+        auto n = value.get<int64_t>();
+        if (n < 0 || uint64_t(n) > high) fail(path, "integer out of range");
+        return static_cast<uint32_t>(n);
+    }
+
     double number(double low, double high) const {
         if (!value.is_number()) fail(path, "expected number");
         double n = value.get<double>();
@@ -128,16 +142,32 @@ Predicate predicate(Field when, WorldShape shape) {
             if (!eq.value.is_boolean()) fail(eq.path, "expected boolean");
             result.ocean = eq.value.get<bool>();
         } else if (name == "vegetation") {
-            test.object({"field", "eq"});
+            test.object({"field", "eq", "in"});
+            bool single = test.value.contains("eq");
+            if (single == test.value.contains("in"))
+                fail(test.path, "expected one of eq or in");
             if (result.vegetation) fail(test.path, "duplicate vegetation");
-            auto eq = test.get("eq");
             static constexpr std::string_view names[] = {
                 "none", "grass", "shrub", "forest", "rainforest"};
             static_assert(std::size(names) ==
                           size_t(VegetationType::RAINFOREST) + 1);
-            auto it = std::ranges::find(names, eq.text());
-            if (it == std::end(names)) fail(eq.path, "unknown vegetation");
-            result.vegetation = VegetationType(it - names);
+            std::bitset<5> mask;
+            auto add = [&](Field item) {
+                auto it = std::ranges::find(names, item.text());
+                if (it == std::end(names))
+                    fail(item.path, "unknown vegetation");
+                auto index = it - names;
+                if (mask.test(index)) fail(item.path, "duplicate vegetation");
+                mask.set(index);
+            };
+            if (single) {
+                add(test.get("eq"));
+            } else {
+                auto list = test.get("in");
+                const auto length = list.count(std::size(names));
+                for (size_t j = 0; j < length; ++j) add(list.at(j));
+            }
+            result.vegetation = mask;
         } else if (name == "humidity") {
             test.object({"field", "lt", "gt"});
             bool above = test.value.contains("gt");
@@ -185,6 +215,30 @@ WorldShape topology(Field shape) {
     if (shape.value == "torus") return WorldShape::Torus;
     if (shape.value == "sphere") return WorldShape::SphereOctahedral;
     fail(shape.path, "unsupported topology");
+}
+
+Stage stage(Field field, WorldShape shape) {
+    auto name = field.text();
+    if (name == "regional") return Stage::Regional;
+    if (name == "rare_vegetation") {
+        if (shape != WorldShape::Torus)
+            fail(field.path, "rare_vegetation is torus only");
+        return Stage::RareVegetation;
+    }
+    fail(field.path, "expected regional or rare_vegetation");
+}
+
+RollDefinition rollCondition(Field item) {
+    item.object({"distribution", "salt", "lt"});
+    if (item.get("distribution").value != "uniform")
+        fail(item.path + ".distribution", "unsupported roll distribution");
+    auto salt = item.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+    auto limit = item.get("lt");
+    if (!limit.value.is_number()) fail(limit.path, "expected probability");
+    double below = limit.value.get<double>();
+    if (!std::isfinite(below) || below <= 0 || below > 1)
+        fail(limit.path, "probability must be in (0, 1]");
+    return {salt, below};
 }
 
 NoiseDefinition noiseField(Field item) {
@@ -239,12 +293,11 @@ NoiseCondition noiseCondition(Field item, WorldShape shape) {
 
 Placement placement(Field rule) {
     rule.object({"topology", "stage", "strategy", "priority", "when",
-                 "requires_feature", "excludes_feature", "noise",
-                 "set_vegetation"});
+                 "requires_feature", "excludes_feature", "noise", "roll",
+                 "clears_feature", "set_vegetation"});
     Placement p{};
     p.topology = topology(rule.get("topology"));
-    if (rule.get("stage").value != "regional")
-        fail(rule.path + ".stage", "expected regional");
+    p.stage = features::stage(rule.get("stage"), p.topology);
     if (rule.get("strategy").value != "per_region")
         fail(rule.path + ".strategy", "expected per_region");
     if (rule.value.contains("priority"))
@@ -259,6 +312,8 @@ Placement placement(Field rule) {
         p.requiresFeature = rule.get("excludes_feature").key();
         p.exclude = true;
     }
+    if (rule.value.contains("clears_feature"))
+        p.clearsFeature = rule.get("clears_feature").key();
     if (rule.value.contains("set_vegetation")) {
         if (rule.get("set_vegetation").value != "none")
             fail(rule.path + ".set_vegetation", "expected none");
@@ -266,6 +321,7 @@ Placement placement(Field rule) {
     }
     if (rule.value.contains("noise"))
         p.noise = noiseCondition(rule.get("noise"), p.topology);
+    if (rule.value.contains("roll")) p.roll = rollCondition(rule.get("roll"));
     p.when = predicate(rule.get("when"), p.topology);
     return p;
 }

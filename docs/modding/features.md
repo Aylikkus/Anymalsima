@@ -26,7 +26,10 @@ plains one region from water on Torus.
 Use a unique namespace and name separated by one colon, up to 128
 characters total. Each part accepts lowercase ASCII letters, digits and
 underscores. Supply one or two rules, at most one per topology
-(`torus` or `sphere`). Only the stage and strategy shown above are supported.
+(`torus` or `sphere`). The strategy shown above (`per_region`) is the only
+one currently supported. The `regional` stage is the first barrier.
+The `rare_vegetation` stage runs after `regional`, after crater fallback and
+volcano exclusions, and is currently Torus only.
 Each rule writes its own membership and reads only the candidate region.
 Add `"set_vegetation":"none"` alongside `when` to clear vegetation on
 a match. Later rules see the change. Omit it to preserve vegetation.
@@ -41,8 +44,8 @@ All listed tests must pass. Include at least one. Use each test once.
   to single precision. Use separate tests for lower and upper limits.
 - `humidity` accepts strict `gt` in [0, 1) or `lt` in (0, 1]. Use
   `0.6` for 60%. The comparison uses single precision.
-- `vegetation` accepts `eq` with `none`, `grass`, `shrub`, `forest` or
-  `rainforest`.
+- `vegetation` accepts `eq` with one of `none`, `grass`, `shrub`, `forest` or
+  `rainforest`, or `in` with a nonempty list without repeats of those names.
 - `ocean` accepts boolean `eq` on sphere only, from the sphere ocean mask.
 
 Unknown fields and duplicate keys are errors. Diagnostics identify the
@@ -50,14 +53,41 @@ file, ID when available and field path. Array indices start at zero.
 
 ## Ordering and dependencies
 
-The optional rule field `priority` is an integer from −32768 through 32767
-(default 0). Lower values run first, with ties broken by ascending feature
-ID text. To require an earlier membership on the same region, add
+Stages run in fixed order: `regional`, then `rare_vegetation`. Within one
+stage the optional rule field `priority` is an integer from −32768 through
+32767 (default 0). Lower values run first, with ties broken by ascending
+feature ID text. To require an earlier membership on the same region, add
 `"requires_feature": "example:coast"` alongside `when`. The referenced rule
-must exist on that topology and precede this one. Use `excludes_feature`
-instead to require absence. A rule can read one membership at most. Missing writers, forward
+must exist on that topology and precede this one (an earlier stage, or an
+earlier rule in the same stage). Use `excludes_feature` instead to require
+absence. A rule can read one membership at most. Missing writers, forward
 reads and cycles fail compilation. Omit the field for an independent rule.
-This first subset has no random rolls or fallback.
+
+A later rule can clear another feature on a match with
+`"clears_feature": "example:dense"`. The target must have a placement rule
+on the same topology in a strictly earlier stage. The rule's own membership
+still follows its eligibility. This is how the rare vegetation pass removes
+dense forest from burned or dead regions.
+
+## Seeded rolls
+
+Add an optional `roll` alongside `when` for an independent uniform hash roll:
+
+```json
+"roll": {"distribution": "uniform", "salt": 1112887886, "lt": 0.005}
+```
+
+`distribution` must be `uniform`. `salt` is an explicit unsigned 32-bit
+integer; the roll hashes the region coordinate with the feature seed XOR the
+salt, so moving a file or renaming an ID never changes it. `lt` is a strict
+probability threshold in (0, 1]. A region matches only when the hash is
+strictly below it. A rule may combine `roll` with conditions, noise or a
+membership read; all must match. The roll is stateless, so rule order does
+not change the result.
+
+[Burned areas](../../assets/data/features/vegetation/burned_area.json) and
+[dead zones](../../assets/data/features/vegetation/dead_zone.json) use this
+stage and roll with their original salts. Both clear dense forest.
 
 ## Shared noise
 

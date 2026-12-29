@@ -22,7 +22,8 @@ bool Rule::matchesFields(const Region& region, bool ocean) const {
                  : region.temperature_c > *when.temperatureAbove)) &&
            (!when.temperatureBelow ||
             region.temperature_c < *when.temperatureBelow) &&
-           (!when.vegetation || region.vegetation == *when.vegetation) &&
+           (!when.vegetation ||
+            when.vegetation->test(size_t(region.vegetation))) &&
            (!when.humidityAbove || region.humidity > *when.humidityAbove) &&
            (!when.humidityBelow || region.humidity < *when.humidityBelow) &&
            (!when.ocean || ocean == *when.ocean);
@@ -85,9 +86,15 @@ FieldIds bindFields(Catalog& catalog,
     return ids;
 }
 
-std::vector<Rule> schedule(const std::vector<Definition>& definitions,
-                           const Catalog& catalog, const FieldIds& fields,
-                           WorldShape shape) {
+using StageSchedule = std::array<std::vector<Rule>, StageCount>;
+
+std::vector<Rule>& stageRules(StageSchedule& schedule, Stage stage) {
+    return schedule[size_t(stage)];
+}
+
+StageSchedule schedule(const std::vector<Definition>& definitions,
+                       const Catalog& catalog, const FieldIds& fields,
+                       WorldShape shape) {
     const auto& keys = catalog.keys;
     std::vector<const Placement*> writers(keys.size());
     std::vector<Id> order;
@@ -98,13 +105,16 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
             order.push_back(Id(i));
         }
     }
-    auto reject = [&](Id id, const std::string& reason) {
+    auto placementPath = [&](Id id, const char* field) {
         const auto& d = definitions[id];
         auto index = writers[id] - d.placement.data();
+        return "placement[" + std::to_string(index) + "]." + field;
+    };
+    auto reject = [&](Id id, const std::string& reason) {
+        const auto& d = definitions[id];
         error(d,
-              "placement[" + std::to_string(index) +
-                  (writers[id]->exclude ? "].excludes_feature"
-                                        : "].requires_feature"),
+              placementPath(id, writers[id]->exclude ? "excludes_feature"
+                                                     : "requires_feature"),
               reason + " " + *writers[id]->requiresFeature);
     };
     std::vector<std::optional<Id>> reads(keys.size());
@@ -136,22 +146,43 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
         }
     }
 
-    auto before = [&](Id a, Id b) {
-        return std::tie(writers[a]->priority, a) <
-               std::tie(writers[b]->priority, b);
+    std::vector<std::optional<Id>> clears(keys.size());
+    for (Id id : order) {
+        const auto& key = writers[id]->clearsFeature;
+        if (!key) continue;
+        auto rejectClear = [&](const std::string& reason) {
+            error(definitions[id], placementPath(id, "clears_feature"),
+                  reason + " " + *key);
+        };
+        auto it = std::lower_bound(keys.begin(), keys.end(), *key);
+        if (it == keys.end() || *it != *key) rejectClear("unknown feature");
+        auto target = Id(it - keys.begin());
+        if (!writers[target]) rejectClear("no writer on this topology for");
+        if (writers[target]->stage >= writers[id]->stage)
+            rejectClear("target must be written in an earlier stage:");
+        clears[id] = target;
+    }
+
+    auto orderKey = [&](Id id) {
+        return std::tie(writers[id]->stage, writers[id]->priority, id);
     };
-    std::ranges::sort(order, before);
-    std::vector<Rule> rules;
-    rules.reserve(order.size());
+    auto before = [&](Id a, Id b) { return orderKey(a) < orderKey(b); };
+    StageSchedule result{};
     for (Id id : order) {
         if (reads[id] && !before(*reads[id], id)) reject(id, "forward read of");
         const auto& writer = *writers[id];
-        Rule rule{id, reads[id],      writer.when,
-                  {}, writer.exclude, writer.clearVegetation};
+        Rule rule{};
+        rule.writer = id;
+        rule.prerequisite = reads[id];
+        rule.when = writer.when;
+        rule.exclude = writer.exclude;
+        rule.clearVegetation = writer.clearVegetation;
+        rule.clearFeature = clears[id];
+        if (writer.roll)
+            rule.roll = Roll{writer.roll->salt, writer.roll->below};
         if (writer.noise) {
             const auto& d = definitions[id];
-            auto index = writers[id] - d.placement.data();
-            auto path = "placement[" + std::to_string(index) + "].noise.id";
+            auto path = placementPath(id, "noise.id");
             const auto& condition = *writer.noise;
             auto it = fields.find(condition.key);
             if (it == fields.end())
@@ -163,9 +194,14 @@ std::vector<Rule> schedule(const std::vector<Definition>& definitions,
                       "incompatible sampler topology for " + condition.key);
             rule.noise = BoundNoise{it->second, condition.range};
         }
+        auto& rules = stageRules(result, writer.stage);
         rules.push_back(rule);
     }
-    return rules;
+    for (auto& rules : result)
+        std::ranges::sort(rules, [&](const Rule& a, const Rule& b) {
+            return before(a.writer, b.writer);
+        });
+    return result;
 }
 }  // namespace
 
