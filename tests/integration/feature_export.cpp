@@ -21,6 +21,7 @@
 #include "world/generation/location_generator.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/world_generator.hpp"
+#include "world/save/chunk_codec.hpp"
 
 #if defined(__linux__)
 namespace {
@@ -211,11 +212,13 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
 }
 void controlled(std::ostream& out, const IAssets& assets) {
     std::vector<std::string> rows;
-    const auto add = [&](std::string label, float value, bool result) {
+    const auto addBits = [&](std::string label, uint32_t value, bool result) {
         std::ostringstream line;
-        line << label << ' ' << std::bit_cast<uint32_t>(value) << ' '
-             << (result ? 1 : 0);
+        line << label << ' ' << value << ' ' << (result ? 1 : 0);
         rows.push_back(line.str());
+    };
+    const auto add = [&](std::string label, float value, bool result) {
+        addBits(std::move(label), std::bit_cast<uint32_t>(value), result);
     };
     const auto around = [&](const std::string& label, float value,
                             auto&& test) {
@@ -277,6 +280,57 @@ void controlled(std::ostream& out, const IAssets& assets) {
             add(prefix + "_underwater", 0.f,
                 SoilGenerator::allowed(rule, region, true));
         }
+    }
+    // Controlled compound chunk path: production piece storage, geometry
+    // queries and the current chunk codec round trip.
+    {
+        Chunk chunk;
+        const auto index = Chunk::cell(15, 8, 8);
+        const auto slab = TileShape::make(TileShapeProfile::Slab);
+        chunk.setCell(
+            index, Tile{.block_id = 1, .lightLevel = {4, 3}, .cover = 2}, slab);
+        const std::array<CellPiece, 2> pieces{
+            CellPiece{{0, 1, slab}, {PieceOrigin::Terrain}},
+            CellPiece{
+                tile_geometry::TilePiece::layer(
+                    17, 2, tile_geometry::LayerThickness::Cm50, {0, .5f, 0}),
+                {PieceOrigin::Player, 42}}};
+        addBits("compound_apply", 0,
+                chunk.setPieces(index, pieces) == CellPieceEdit::Applied);
+        const auto snapshot = chunk.solidCellAt(index);
+        addBits("compound_count", uint32_t(snapshot.pieces().size()),
+                chunk.hasCompounds());
+        for (size_t i = 0; i < snapshot.pieces().size(); ++i) {
+            const auto& piece = snapshot.pieces()[i];
+            const auto& g = piece.geometry;
+            addBits("compound_piece_" + std::to_string(i) + "_id", g.id, true);
+            addBits("compound_piece_" + std::to_string(i) + "_block",
+                    +g.blockId, true);
+            addBits("compound_piece_" + std::to_string(i) + "_shape",
+                    +g.shape.code(), true);
+            addBits("compound_piece_" + std::to_string(i) + "_offset",
+                    std::bit_cast<uint32_t>(g.offset.y), true);
+            addBits("compound_piece_" + std::to_string(i) + "_fill",
+                    uint32_t(g.fill), true);
+            addBits("compound_piece_" + std::to_string(i) + "_owner",
+                    uint32_t(piece.origin.kind), true);
+        }
+        const auto geometry = snapshot.geometry();
+        const auto support = geometry.supportHeight({0, 0}, {1, 1});
+        addBits("compound_support",
+                support ? std::bit_cast<uint32_t>(*support) : 0,
+                support.has_value());
+        const auto ray = geometry.intersectRay({.5f, 2, .5f}, {0, -1, 0});
+        addBits("compound_ray", ray ? std::bit_cast<uint32_t>(ray->hit.t) : 0,
+                ray.has_value());
+        const auto saved = chunk_codec::encode(chunk);
+        Chunk decoded;
+        chunk_codec::decode(saved, decoded);
+        const auto decodedCell = decoded.solidCellAt(index);
+        addBits("compound_codec_pieces", uint32_t(decodedCell.pieces().size()),
+                decoded.hasCompounds());
+        addBits("compound_codec_block", decodedCell.base.tile.block_id,
+                decodedCell.base.shape == slab);
     }
     row(out, "controlled-v1", rows.size());
     for (const auto& line : rows) out << line << '\n';
