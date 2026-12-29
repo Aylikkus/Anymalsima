@@ -37,6 +37,13 @@ void loadCatalog(IAssets& assets, const Json& data,
                                 bytes.size());
         definitions.push_back(parse(file, source));
     }
+    const auto worldMaterials =
+        std::ranges::count_if(definitions, [](const Definition& d) {
+            return d.kind == DefinitionKind::WorldMaterials;
+        });
+    if (worldMaterials != 1)
+        throw std::runtime_error(
+            "manifest: expected one world_materials definition");
     assets.registerCatalog(compile(std::move(definitions), &assets));
 }
 }  // namespace features

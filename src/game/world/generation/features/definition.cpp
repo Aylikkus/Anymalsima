@@ -408,10 +408,61 @@ std::vector<SoilEffectDefinition> soilEffects(
     }
     return effects;
 }
+MaterialRole materialRole(std::string_view name, Field field) {
+    if (name == "ash") return MaterialRole::Ash;
+    if (name == "basalt") return MaterialRole::Basalt;
+    if (name == "volcanic_vent") return MaterialRole::VolcanicVent;
+    if (name == "salt_crust") return MaterialRole::SaltCrust;
+    if (name == "permafrost") return MaterialRole::Permafrost;
+    if (name == "glacier") return MaterialRole::Glacier;
+    fail(field.path, "unknown material role");
+}
+
+WorldMaterialRole worldMaterialRole(std::string_view name, Field field) {
+    if (name == "frozen_water") return WorldMaterialRole::FrozenWater;
+    if (name == "snow_deposit") return WorldMaterialRole::SnowDeposit;
+    fail(field.path, "unknown material role");
+}
+
+std::string blockKey(Field field) {
+    auto key = field.text();
+    if (key.empty()) fail(field.path, "empty block key");
+    return key;
+}
+
+std::vector<MaterialSlotDefinition> materialSlots(Field obj) {
+    if (!obj.value.is_object()) fail(obj.path, "expected object");
+    std::vector<MaterialSlotDefinition> slots;
+    for (auto& [name, value] : obj.value.items()) {
+        Field item{value, obj.path + "." + name};
+        auto role = materialRole(name, item);
+        slots.push_back({role, blockKey(item)});
+    }
+    if (slots.empty()) fail(obj.path, "expected at least one material slot");
+    return slots;
+}
+
+std::vector<WorldMaterialSlotDefinition> worldMaterialSlots(Field obj) {
+    if (!obj.value.is_object()) fail(obj.path, "expected object");
+    std::vector<WorldMaterialSlotDefinition> slots;
+    bool frozen = false;
+    bool snow = false;
+    for (auto& [name, value] : obj.value.items()) {
+        Field item{value, obj.path + "." + name};
+        auto role = worldMaterialRole(name, item);
+        slots.push_back({role, blockKey(item)});
+        if (role == WorldMaterialRole::FrozenWater) frozen = true;
+        if (role == WorldMaterialRole::SnowDeposit) snow = true;
+    }
+    if (!frozen) fail(obj.path + ".frozen_water", "required");
+    if (!snow) fail(obj.path + ".snow_deposit", "required");
+    return slots;
+}
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", {}, {}, {}, {}};
+    Definition d{file, "<unknown>", DefinitionKind::Feature, {}, {}, {}, {},
+                 {},   {}};
     try {
         // Detect repeated members before the JSON DOM overwrites them.
         struct Container {
@@ -453,11 +504,27 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("id") && root.at("id").is_string())
             d.key = doc.get("id").text();
         if (!duplicate.empty()) fail(duplicate, "duplicate key");
-        doc.object({"schema_version", "id", "tags", "placement", "soil_effects",
-                    "noise_fields"});
+        if (root.contains("kind")) {
+            auto kind = doc.get("kind").text();
+            if (kind == "world_materials")
+                d.kind = DefinitionKind::WorldMaterials;
+            else if (kind != "feature")
+                fail("$.kind", "expected feature or world_materials");
+        }
+        if (d.kind == DefinitionKind::WorldMaterials) {
+            doc.object({"schema_version", "id", "kind", "materials"});
+            d.key = doc.get("id").key();
+            doc.get("schema_version").integer(1, 1);
+            d.worldMaterialSlots = worldMaterialSlots(doc.get("materials"));
+            return d;
+        }
+        doc.object({"schema_version", "id", "kind", "tags", "materials",
+                    "placement", "soil_effects", "noise_fields"});
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
         if (root.contains("tags")) d.tags = tags(doc.get("tags"));
+        if (root.contains("materials"))
+            d.materialSlots = materialSlots(doc.get("materials"));
         auto list = doc.get("placement");
         const auto count = list.count(2);
         for (size_t i = 0; i < count; ++i) {

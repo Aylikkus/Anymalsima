@@ -95,6 +95,23 @@ struct Placement {
 
 enum class SoilOperation { ReplaceDrySurface, ReplaceSubstrate };
 
+enum class MaterialRole : uint8_t {
+    Ash = 0,
+    Basalt,
+    VolcanicVent,
+    SaltCrust,
+    Permafrost,
+    Glacier,
+};
+inline constexpr size_t MaterialRoleCount = size_t(MaterialRole::Glacier) + 1;
+
+enum class WorldMaterialRole : uint8_t {
+    FrozenWater = 0,
+    SnowDeposit,
+};
+inline constexpr size_t WorldMaterialRoleCount =
+    size_t(WorldMaterialRole::SnowDeposit) + 1;
+
 struct SoilEffectDefinition {
     SoilOperation operation;
     std::string block;
@@ -102,10 +119,25 @@ struct SoilEffectDefinition {
     std::optional<WorldShape> topology;
 };
 
+struct MaterialSlotDefinition {
+    MaterialRole role;
+    std::string block;
+};
+
+struct WorldMaterialSlotDefinition {
+    WorldMaterialRole role;
+    std::string block;
+};
+
+enum class DefinitionKind : uint8_t { Feature, WorldMaterials };
+
 struct Definition {
     std::string file;
     std::string key;
+    DefinitionKind kind = DefinitionKind::Feature;
     std::vector<std::string> tags;
+    std::vector<MaterialSlotDefinition> materialSlots;
+    std::vector<WorldMaterialSlotDefinition> worldMaterialSlots;
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
     std::vector<NoiseDefinition> noiseFields;

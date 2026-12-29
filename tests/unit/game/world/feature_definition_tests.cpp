@@ -151,7 +151,7 @@ TEST(feature_compile_errors) {
 TEST(feature_manifest) {
     auto data = FileIO::readJson(ITEM_MANIFEST_PATH).at("data");
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     for (int i = 0; i < 2; ++i) {
         features::loadCatalog(assets, data, ASSET_ROOT);
         auto catalog = assets.getCatalog<features::Catalog>();
@@ -197,6 +197,18 @@ TEST(feature_manifest) {
         CHECK(catalog->hasTag(keyId("base:burned_area"), *disturbance));
         CHECK(catalog->hasTag(keyId("base:coral_reef"), *water));
         CHECK(!catalog->hasTag(keyId("base:beach"), *vegetation));
+        const auto& blocks = assets.getStorage<Block>();
+        EQUAL(catalog->materialBlock(keyId("base:burned_area"),
+                                     features::MaterialRole::Ash),
+              blocks.get("blocks.ash").id, "ash role");
+        EQUAL(catalog->materialBlock(keyId("base:permafrost"),
+                                     features::MaterialRole::Permafrost),
+              blocks.get("blocks.permafrost").id, "permafrost role");
+        CHECK(catalog->worldMaterials.has_value());
+        EQUAL(catalog->worldMaterials->frozenWaterBlock,
+              blocks.get("blocks.ice").id, "frozen water role");
+        EQUAL(catalog->worldMaterials->snowDepositBlock,
+              blocks.get("blocks.snow").id, "snow deposit role");
         std::reverse(data.begin(), data.end());
     }
 }
@@ -210,11 +222,17 @@ TEST(feature_catalog_replacement) {
         out.close();
         CHECK(out.good());
     };
+    const std::string worldMaterials = R"({
+      "schema_version":1,"kind":"world_materials","id":"mod:materials",
+      "materials":{"frozen_water":"blocks.ice","snow_deposit":"blocks.snow"}
+    })";
     write("a.json", valid);
     write("z.json", replace("mod:shore", "mod:z"));
-    test::Assets assets;
-    Json data =
-        Json::parse(R"([{"type":"features","files":["z.json","a.json"]}])");
+    write("materials.json", worldMaterials);
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    Json data = Json::parse(
+        R"([{"type":"features","files":["z.json","a.json","materials.json"]}])");
     features::loadCatalog(assets, data, root);
     auto first = assets.getCatalog<features::Catalog>();
     EQUAL(first->keys.size(), 2u, "both files");
@@ -240,6 +258,9 @@ TEST(feature_catalog_replacement) {
     CHECK(failureMessage().find("missing.json") != std::string::npos);
     files = Json::array({"a.json"});
     write("a.json", valid);
+    CHECK(failureMessage().find("expected one world_materials") !=
+          std::string::npos);
+    files = Json::array({"a.json", "materials.json"});
     features::loadCatalog(assets, data, root);
     EQUAL(assets.getCatalog<features::Catalog>()->keys.size(), 1u,
           "replacement");
@@ -250,7 +271,7 @@ TEST(feature_catalog_replacement) {
 // Compare the first shipped predicate with actual T64 and S64 memberships.
 TEST(feature_beach_parity) {
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     features::loadCatalog(
         assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
     auto catalog = assets.getCatalog<features::Catalog>();
@@ -297,7 +318,7 @@ const std::string crust =
 
 TEST(feature_soil_binding) {
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     auto mod =
         features::parse("mod.json", withEffects(substrate + "," + crust));
     auto result = features::compile({mod}, &assets);
@@ -393,7 +414,7 @@ TEST(feature_soil_errors) {
 
 TEST(feature_soil_operations) {
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     auto compile = [&](std::string ops) {
         return features::compile(
             {features::parse("mod.json", withEffects(ops))}, &assets);
@@ -437,7 +458,7 @@ TEST(feature_soil_operations) {
 
 TEST(feature_world_context) {
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     features::loadCatalog(
         assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
     std::weak_ptr<const features::Catalog> original =
@@ -486,4 +507,211 @@ TEST(feature_world_context) {
     CHECK(retained.featureContext->catalog == original.lock());
     retained.featureContext.reset();
     CHECK(original.expired());
+}
+
+namespace {
+features::Definition materialFeature(std::string materials) {
+    return features::parse("roles.json",
+                           R"({
+        "schema_version":1,"id":"mod:roles","tags":["role_test"],
+        "materials":)" + materials +
+                               R"(,
+        "placement":[{
+          "topology":"torus","stage":"regional","strategy":"per_region",
+          "when":{"all":[{"field":"land","in":["plains"]}]}
+        }]
+      })");
+}
+
+features::Definition worldMaterialDefinition(std::string materials) {
+    return features::parse("world.json",
+                           R"({
+        "schema_version":1,"kind":"world_materials","id":"mod:materials",
+        "materials":)" + materials +
+                               "}");
+}
+}  // namespace
+
+TEST(feature_material_roles) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    auto feature = materialFeature(R"({
+      "ash":"blocks.ash","basalt":"blocks.basalt",
+      "volcanic_vent":"blocks.volcanic_vent",
+      "salt_crust":"blocks.salt_crust",
+      "permafrost":"blocks.permafrost","glacier":"blocks.ice"
+    })");
+    auto world = worldMaterialDefinition(R"({
+      "frozen_water":"blocks.ice","snow_deposit":"blocks.snow"
+    })");
+    for (auto catalog : {features::compile({feature, world}, &assets),
+                         features::compile({world, feature}, &assets)}) {
+        const auto& blocks = assets.getStorage<Block>();
+        using R = features::MaterialRole;
+        EQUAL(catalog->materialBlock(0, R::Ash), blocks.get("blocks.ash").id,
+              "ash");
+        EQUAL(catalog->materialBlock(0, R::Basalt),
+              blocks.get("blocks.basalt").id, "basalt");
+        EQUAL(catalog->materialBlock(0, R::VolcanicVent),
+              blocks.get("blocks.volcanic_vent").id, "vent");
+        EQUAL(catalog->materialBlock(0, R::SaltCrust),
+              blocks.get("blocks.salt_crust").id, "salt crust");
+        EQUAL(catalog->materialBlock(0, R::Permafrost),
+              blocks.get("blocks.permafrost").id, "permafrost");
+        EQUAL(catalog->materialBlock(0, R::Glacier),
+              blocks.get("blocks.ice").id, "glacier");
+        CHECK(catalog->materialBlock(99, R::Ash) == 0);
+        CHECK(catalog->worldMaterials.has_value());
+        EQUAL(catalog->worldMaterials->frozenWaterBlock,
+              blocks.get("blocks.ice").id, "frozen water");
+        EQUAL(catalog->worldMaterials->snowDepositBlock,
+              blocks.get("blocks.snow").id, "snow deposit");
+    }
+
+    // Alternate compatible blocks are accepted for every role; a custom
+    // phase block can replace the shared frozen-water role too.
+    auto alternate = materialFeature(R"({
+      "ash":"blocks.loam","basalt":"blocks.granite",
+      "volcanic_vent":"blocks.heater","salt_crust":"blocks.sandstone",
+      "permafrost":"blocks.shale","glacier":"blocks.ice"
+    })");
+    auto altCatalog = features::compile({alternate, world}, &assets);
+    const auto& blocks = assets.getStorage<Block>();
+    EQUAL(altCatalog->materialBlock(0, features::MaterialRole::Ash),
+          blocks.get("blocks.loam").id, "alternate ash");
+    EQUAL(altCatalog->materialBlock(0, features::MaterialRole::Basalt),
+          blocks.get("blocks.granite").id, "alternate basalt");
+    EQUAL(altCatalog->materialBlock(0, features::MaterialRole::VolcanicVent),
+          blocks.get("blocks.heater").id, "alternate vent");
+    EQUAL(altCatalog->materialBlock(0, features::MaterialRole::SaltCrust),
+          blocks.get("blocks.sandstone").id, "alternate salt crust");
+    EQUAL(altCatalog->materialBlock(0, features::MaterialRole::Permafrost),
+          blocks.get("blocks.shale").id, "alternate permafrost");
+
+    test::Assets custom;
+    Material material;
+    material.name = "materials.custom";
+    custom.setData<Material>({material});
+    Block ice;
+    ice.id = 1;
+    ice.name = "blocks.custom_ice";
+    ice.material = "materials.custom";
+    ice.renderCategory = BlockRenderCategory::TERRAIN_ROCK;
+    ice.properties.opacity = 15;
+    ice.iceStrength = IceStrength{10000.f, 40.f, 250.f};
+    Block snow;
+    snow.id = 2;
+    snow.name = "blocks.custom_snow";
+    snow.material = "materials.custom";
+    snow.renderCategory = BlockRenderCategory::TERRAIN_ROCK;
+    snow.properties.opacity = 15;
+    custom.setData<Block>({ice, snow});
+    auto customFeature = materialFeature(R"({"glacier":"blocks.custom_ice"})");
+    auto customWorld = worldMaterialDefinition(
+        R"({"frozen_water":"blocks.custom_ice",
+            "snow_deposit":"blocks.custom_snow"})");
+    auto customCatalog =
+        features::compile({customFeature, customWorld}, &custom);
+    EQUAL(customCatalog->materialBlock(0, features::MaterialRole::Glacier), 1,
+          "custom glacier");
+    EQUAL(customCatalog->worldMaterials->frozenWaterBlock, 1, "custom frozen");
+    EQUAL(customCatalog->worldMaterials->snowDepositBlock, 2, "custom snow");
+}
+
+TEST(feature_material_errors) {
+    auto rejectParse = [&](const char* source, std::string reason) {
+        try {
+            features::parse("roles.json", source);
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error(std::string("accepted invalid material") +
+                                 source);
+    };
+    rejectParse(R"({"schema_version":1,"kind":"other","id":"mod:x"})",
+                "$.kind: expected feature or world_materials");
+    rejectParse(R"({"schema_version":1,"kind":"world_materials",
+      "id":"mod:x","materials":{"frozen_water":"blocks.ice"}})",
+                "$.materials.snow_deposit: required");
+    rejectParse(R"({"schema_version":1,"kind":"world_materials",
+      "id":"mod:x","materials":{"frozen_water":"blocks.ice",
+      "snow_deposit":"blocks.snow","lava":"blocks.ash"}})",
+                "unknown material role");
+    rejectParse(R"({"schema_version":1,"id":"mod:x",
+      "materials":{"lava":"blocks.ash"},
+      "placement":[{"topology":"torus","stage":"regional",
+      "strategy":"per_region","when":{"all":[{"field":"land",
+      "in":["plains"]}]}}]})",
+                "unknown material role");
+    rejectParse(R"({"schema_version":1,"id":"mod:x","materials":{},
+      "placement":[{"topology":"torus","stage":"regional",
+      "strategy":"per_region","when":{"all":[{"field":"land",
+      "in":["plains"]}]}}]})",
+                "expected at least one material slot");
+    rejectParse(R"({"schema_version":1,"id":"mod:x",
+      "materials":{"ash":"blocks.ash","ash":"blocks.loam"},
+      "placement":[{"topology":"torus","stage":"regional",
+      "strategy":"per_region","when":{"all":[{"field":"land",
+      "in":["plains"]}]}}]})",
+                "duplicate key");
+
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    auto rejectsBlock = [&](std::string materials, std::string reason) {
+        auto doc = materialFeature(materials);
+        try {
+            features::compile({doc}, &assets);
+        } catch (const std::runtime_error& e) {
+            std::string error = e.what();
+            CHECK(error.starts_with("roles.json [mod:roles] $.materials."));
+            CHECK(error.find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid role " + materials);
+    };
+    rejectsBlock(R"({"ash":"blocks.salt_crust"})",
+                 "expected inert opaque terrain soil");
+    rejectsBlock(R"({"ash":"blocks.peat"})",
+                 "expected inert opaque terrain soil");
+    rejectsBlock(R"({"basalt":"blocks.ash"})",
+                 "expected inert opaque terrain rock with rock tag");
+    rejectsBlock(R"({"basalt":"blocks.volcanic_vent"})",
+                 "expected inert opaque terrain rock with rock tag");
+    rejectsBlock(R"({"volcanic_vent":"blocks.basalt"})",
+                 "expected opaque emitting thermal vent rock");
+    rejectsBlock(R"({"salt_crust":"blocks.ice"})",
+                 "expected inert opaque terrain rock with rock tag");
+    auto rejectsWorld = [&](std::string materials, std::string reason) {
+        auto doc = worldMaterialDefinition(materials);
+        try {
+            features::compile({doc}, &assets);
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid world role " + materials);
+    };
+    rejectsWorld(R"({"frozen_water":"blocks.snow",
+      "snow_deposit":"blocks.snow"})",
+                 "expected opaque terrain ice with ice strength");
+    rejectsWorld(R"({"frozen_water":"blocks.ice",
+      "snow_deposit":"blocks.ice"})",
+                 "expected inert opaque terrain solid");
+    rejectsWorld(R"({"frozen_water":"blocks.ice",
+      "snow_deposit":"blocks.missing"})",
+                 "unknown block");
+    auto first = worldMaterialDefinition(
+        R"({"frozen_water":"blocks.ice","snow_deposit":"blocks.snow"})");
+    auto second = worldMaterialDefinition(
+        R"({"frozen_water":"blocks.ice","snow_deposit":"blocks.snow"})");
+    second.file = "second.json";
+    second.key = "mod:second_materials";
+    try {
+        features::compile({first, second}, &assets);
+        throw std::runtime_error("accepted duplicate world materials");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find(
+                  "duplicate world materials definition") != std::string::npos);
+    }
 }

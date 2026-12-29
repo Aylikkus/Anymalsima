@@ -1,0 +1,9 @@
+{
+    "schema_version": 1,
+    "kind": "world_materials",
+    "id": "base:world_materials",
+    "materials": {
+        "frozen_water": "blocks.ice",
+        "snow_deposit": "blocks.snow"
+    }
+}

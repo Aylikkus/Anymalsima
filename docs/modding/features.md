@@ -155,6 +155,57 @@ features have separate fields.
 [Dense forest](../../assets/data/features/regional/dense_forest.json)
 excludes clearings on both maps.
 
+## Material roles
+
+A feature can bind reusable material slots with a top-level `materials`
+object. Keys are role names and values are block keys from the loaded block
+registry. For example, burned areas bind their ash surface to `blocks.ash`,
+and permafrost binds its frozen layer:
+
+```json
+"materials": {"ash": "blocks.ash"}
+```
+
+Allowed feature roles are `ash`, `basalt`, `volcanic_vent`, `salt_crust`,
+`permafrost` and `glacier`. Bindings are resolved once with the block and
+material registries during catalog load. Capabilities are checked before
+publication:
+
+- `ash` needs an inert opaque Terrain Soil block.
+- `basalt`, `salt_crust` and `permafrost` need an inert opaque Terrain Rock
+  block tagged `rock`. Inert means no living wood, flammable flag, thermal or
+  light emission, or ice strength.
+- `glacier` needs an opaque Terrain Rock block with `ice_strength` and no
+  thermal/light emission or living/flammable flags.
+- `volcanic_vent` needs an opaque Terrain Rock block carrying an active thermal
+  emission and no light, ice strength or living/flammable flags.
+
+Inert roles reject heat or light sources so selecting a new visual block cannot
+silently create a thermal source; the vent role is the explicit thermal
+contract. A selected block's material must exist. Unknown blocks, missing
+materials and incompatible capabilities fail with the file, ID, role path and
+reason.
+
+Shared world roles live in a separate world material definition,
+`assets/data/features/materials/world_materials.json`:
+
+```json
+{
+  "schema_version": 1,
+  "kind": "world_materials",
+  "id": "base:world_materials",
+  "materials": {
+    "frozen_water": "blocks.ice",
+    "snow_deposit": "blocks.snow"
+  }
+}
+```
+
+Both `frozen_water` (opaque ice with `ice_strength`) and `snow_deposit` (inert
+opaque terrain solid) are required. The manifest must contain exactly one
+`world_materials` definition; feature files omit `kind` or use
+`"kind":"feature"`. Material bindings do not affect generation yet.
+
 ## Soil effects
 
 The optional top-level `soil_effects` array binds inert mineral layers. For
@@ -184,12 +235,15 @@ Choose a registered Terrain Rock block tagged `rock` with a known material
 and opacity 15. Living wood, flammable blocks, emitters of light or heat,
 and blocks with ice strength are incompatible. These effects do not create
 thermal sources or simulate freezing. See [permafrost](../../assets/data/features/regional/permafrost.json).
-The current generator still applies its original effects.
+The current generator still applies its original effects. Feature material
+role slots and the shared world material definition are already validated;
+native readers will switch to them in Gate E.
 
 ## Loading a definition
 
 Save the object under `assets/data/features/<family>/<name>.json`. The
-family folder organizes files and has no effect on priority. See
+family folder organizes files and has no effect on priority. Keep the one
+world material definition under `assets/data/features/materials/`. See
 [the shipped beach rules](../../assets/data/features/regional/beach.json)
 for both topologies. The sphere rule excludes ocean regions because the
 sphere generator exits the regional pass early there.

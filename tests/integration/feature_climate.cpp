@@ -134,7 +134,7 @@ int main(int argc, char** argv) try {
     std::string_view shape = argv[1];
     CHECK(shape == "torus" || shape == "sphere");
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     features::loadCatalog(
         assets,
         FileIO::readJson(ASSET_ROOT "/assets/definitions.json").at("data"),

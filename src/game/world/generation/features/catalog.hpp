@@ -47,6 +47,16 @@ struct SoilEffect {
     std::optional<WorldShape> topology;
 };
 
+struct FeatureMaterial {
+    MaterialRole role;
+    uint8_t blockId;
+};
+
+struct WorldMaterials {
+    uint8_t frozenWaterBlock = 0;
+    uint8_t snowDepositBlock = 0;
+};
+
 struct Catalog {
     static constexpr auto TypeName = "features";
     std::vector<std::string> keys;
@@ -59,6 +69,9 @@ struct Catalog {
     std::vector<std::vector<Id>> tagFeatures;
     // Indexed by feature ID, in authored operation order.
     std::vector<std::vector<SoilEffect>> soilEffects;
+    // Indexed by feature ID; sorted by role.
+    std::vector<std::vector<FeatureMaterial>> materials;
+    std::optional<WorldMaterials> worldMaterials;
     // Indexed by stage, then in execution order.
     std::array<std::vector<Rule>, StageCount> torus;
     std::array<std::vector<Rule>, StageCount> sphere;
@@ -66,6 +79,7 @@ struct Catalog {
     std::optional<TagId> findTag(std::string_view key) const;
     bool hasTag(Id feature, TagId tag) const;
     std::span<const Id> taggedFeatures(TagId tag) const;
+    uint8_t materialBlock(Id feature, MaterialRole role) const;
 };
 
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,

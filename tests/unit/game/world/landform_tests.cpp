@@ -3095,7 +3095,7 @@ TEST(volcano_lava_catches_up_after_clock_jumps) {
 
 TEST(feature_permafrost_columns) {
     test::FloraAssets assets;
-    test::loadAllContent(assets);
+    test::loadFeatureContent(assets);
     features::loadCatalog(
         assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
     const auto catalog = assets.getCatalog<features::Catalog>();

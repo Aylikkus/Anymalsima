@@ -35,6 +35,13 @@ std::span<const Id> Catalog::taggedFeatures(TagId tag) const {
     return tagFeatures[tag];
 }
 
+uint8_t Catalog::materialBlock(Id feature, MaterialRole role) const {
+    if (feature >= materials.size()) return 0;
+    for (const auto& material : materials[feature])
+        if (material.role == role) return material.blockId;
+    return 0;
+}
+
 bool Rule::matchesFields(const Region& region, bool ocean) const {
     return (!when.land || when.land->test(size_t(region.land))) &&
            (!when.waterDistance ||
@@ -59,35 +66,171 @@ namespace {
                              reason);
 }
 
+const Block& resolveBlock(const Definition& d, const std::string& path,
+                          const std::string& key, const IAssets* assets) {
+    auto reject = [&](const std::string& reason) {
+        error(d, path, key + ": " + reason);
+    };
+    if (!assets || !assets->hasStorage<Block>())
+        reject("missing block registry");
+    const auto& blocks = assets->getStorage<Block>();
+    if (!blocks.indexByName.contains(key)) reject("unknown block");
+    const auto& block = blocks.get(key);
+    if (!assets->hasStorage<Material>() ||
+        !assets->getStorage<Material>().indexByName.contains(block.material))
+        reject("missing material " + block.material);
+    return block;
+}
+
+bool inertBlock(const Block& block) {
+    return block.id && !block.properties.natural_growth &&
+           !block.properties.flammable && block.properties.opacity == 15 &&
+           !block.thermal && !block.light && !block.iceStrength;
+}
+
+bool hasRockTag(const Block& block) {
+    return std::ranges::find(block.target_tags, "rock") !=
+           block.target_tags.end();
+}
+
+std::string_view materialRoleKey(MaterialRole role) {
+    switch (role) {
+        case MaterialRole::Ash:
+            return "ash";
+        case MaterialRole::Basalt:
+            return "basalt";
+        case MaterialRole::VolcanicVent:
+            return "volcanic_vent";
+        case MaterialRole::SaltCrust:
+            return "salt_crust";
+        case MaterialRole::Permafrost:
+            return "permafrost";
+        case MaterialRole::Glacier:
+            return "glacier";
+    }
+    return "unknown";
+}
+
+std::string_view worldMaterialRoleKey(WorldMaterialRole role) {
+    switch (role) {
+        case WorldMaterialRole::FrozenWater:
+            return "frozen_water";
+        case WorldMaterialRole::SnowDeposit:
+            return "snow_deposit";
+    }
+    return "unknown";
+}
+
+uint8_t validateFeatureMaterial(const Definition& d, const std::string& path,
+                                const std::string& key, MaterialRole role,
+                                const IAssets* assets) {
+    const auto& block = resolveBlock(d, path, key, assets);
+    auto reject = [&](const std::string& reason) {
+        error(d, path, key + ": " + reason);
+    };
+    switch (role) {
+        case MaterialRole::Ash:
+            if (!inertBlock(block) ||
+                block.renderCategory != BlockRenderCategory::TERRAIN_SOIL)
+                reject("expected inert opaque terrain soil");
+            break;
+        case MaterialRole::Basalt:
+        case MaterialRole::SaltCrust:
+        case MaterialRole::Permafrost:
+            if (!inertBlock(block) ||
+                block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+                !hasRockTag(block))
+                reject("expected inert opaque terrain rock with rock tag");
+            break;
+        case MaterialRole::VolcanicVent:
+            if (block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+                !block.thermal || !block.thermal->emits() ||
+                block.properties.natural_growth || block.properties.flammable ||
+                block.properties.opacity != 15 || block.light ||
+                block.iceStrength)
+                reject("expected opaque emitting thermal vent rock");
+            break;
+        case MaterialRole::Glacier:
+            if (!block.id ||
+                block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+                !block.iceStrength || block.thermal || block.light ||
+                block.properties.natural_growth || block.properties.flammable ||
+                block.properties.opacity != 15)
+                reject("expected opaque terrain ice with ice strength");
+            break;
+    }
+    return block.id;
+}
+
 std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
     std::vector<SoilEffect> effects;
     for (const auto& effect : d.soilEffects) {
-        auto reject = [&](const std::string& reason) {
-            error(d,
-                  "soil_effects[" + std::to_string(effects.size()) + "].block",
-                  effect.block + ": " + reason);
-        };
-        if (!assets || !assets->hasStorage<Block>())
-            reject("missing block registry");
-        const auto& blocks = assets->getStorage<Block>();
-        if (!blocks.indexByName.contains(effect.block)) reject("unknown block");
-        const auto& block = blocks.get(effect.block);
-        if (!block.id ||
+        const auto path =
+            "soil_effects[" + std::to_string(effects.size()) + "].block";
+        const auto& block = resolveBlock(d, path, effect.block, assets);
+        if (!inertBlock(block) ||
             block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
-            block.properties.natural_growth || block.properties.flammable ||
-            block.properties.opacity != 15 || block.thermal || block.light ||
-            block.iceStrength ||
-            std::ranges::find(block.target_tags, "rock") ==
-                block.target_tags.end())
-            reject("expected inert opaque terrain rock with rock tag");
-        if (!assets->hasStorage<Material>() ||
-            !assets->getStorage<Material>().indexByName.contains(
-                block.material))
-            reject("missing material " + block.material);
+            !hasRockTag(block))
+            error(d, path,
+                  effect.block +
+                      ": expected inert opaque terrain rock with "
+                      "rock tag");
         effects.push_back(
             {effect.operation, block.id, effect.weightAbove, effect.topology});
     }
     return effects;
+}
+
+std::vector<FeatureMaterial> bindMaterials(const Definition& d,
+                                           const IAssets* assets) {
+    std::vector<FeatureMaterial> materials;
+    std::array<bool, MaterialRoleCount> seen{};
+    for (const auto& slot : d.materialSlots) {
+        const auto roleName = materialRoleKey(slot.role);
+        const auto path = "materials." + std::string(roleName);
+        if (seen[size_t(slot.role)]) error(d, path, "duplicate material role");
+        seen[size_t(slot.role)] = true;
+        const auto id =
+            validateFeatureMaterial(d, path, slot.block, slot.role, assets);
+        materials.push_back({slot.role, id});
+    }
+    std::ranges::sort(materials, {}, &FeatureMaterial::role);
+    return materials;
+}
+
+WorldMaterials bindWorldMaterials(const Definition& d, const IAssets* assets) {
+    std::array<uint8_t, WorldMaterialRoleCount> blocks{};
+    std::array<bool, WorldMaterialRoleCount> seen{};
+    for (const auto& slot : d.worldMaterialSlots) {
+        const auto roleName = worldMaterialRoleKey(slot.role);
+        const auto path = "materials." + std::string(roleName);
+        if (seen[size_t(slot.role)]) error(d, path, "duplicate material role");
+        seen[size_t(slot.role)] = true;
+        const auto& block = resolveBlock(d, path, slot.block, assets);
+        auto reject = [&](const std::string& reason) {
+            error(d, path, slot.block + ": " + reason);
+        };
+        if (slot.role == WorldMaterialRole::FrozenWater) {
+            if (!block.id ||
+                block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+                !block.iceStrength || block.thermal || block.light ||
+                block.properties.natural_growth || block.properties.flammable ||
+                block.properties.opacity != 15)
+                reject("expected opaque terrain ice with ice strength");
+        } else {
+            if (!inertBlock(block) ||
+                (block.renderCategory != BlockRenderCategory::TERRAIN_ROCK &&
+                 block.renderCategory != BlockRenderCategory::TERRAIN_SOIL))
+                reject("expected inert opaque terrain solid");
+        }
+        blocks[size_t(slot.role)] = block.id;
+    }
+    if (!seen[size_t(WorldMaterialRole::FrozenWater)])
+        error(d, "materials.frozen_water", "required");
+    if (!seen[size_t(WorldMaterialRole::SnowDeposit)])
+        error(d, "materials.snow_deposit", "required");
+    return {blocks[size_t(WorldMaterialRole::FrozenWater)],
+            blocks[size_t(WorldMaterialRole::SnowDeposit)]};
 }
 
 using FieldIds = std::map<std::string, Id>;
@@ -234,11 +377,24 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
 
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                                        const IAssets* assets) {
-    std::ranges::sort(definitions, {}, [](const Definition& d) {
-        return std::tie(d.key, d.file);
-    });
+    std::vector<Definition> features;
+    std::vector<Definition> worldMaterials;
+    for (auto& d : definitions) {
+        if (d.kind == DefinitionKind::WorldMaterials)
+            worldMaterials.push_back(std::move(d));
+        else
+            features.push_back(std::move(d));
+    }
+    auto byKey = [](const Definition& a, const Definition& b) {
+        return std::tie(a.key, a.file) < std::tie(b.key, b.file);
+    };
+    std::ranges::sort(features, byKey);
+    std::ranges::sort(worldMaterials, byKey);
+    if (worldMaterials.size() > 1)
+        error(worldMaterials[1], "kind",
+              "duplicate world materials definition");
     auto result = std::make_shared<Catalog>();
-    for (const auto& d : definitions) {
+    for (const auto& d : features) {
         if (!result->keys.empty() && result->keys.back() == d.key)
             error(d, "id", "duplicate feature");
         if (result->keys.size() > std::numeric_limits<Id>::max())
@@ -246,15 +402,15 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         result->keys.push_back(d.key);
     }
     std::set<std::string> uniqueTags;
-    for (const auto& d : definitions)
+    for (const auto& d : features)
         for (const auto& tag : d.tags) uniqueTags.insert(tag);
     if (uniqueTags.size() > std::numeric_limits<TagId>::max())
-        error(definitions.front(), "tags", "tag capacity exceeded");
+        error(features.front(), "tags", "tag capacity exceeded");
     result->tagKeys.assign(uniqueTags.begin(), uniqueTags.end());
-    result->featureTags.resize(definitions.size());
+    result->featureTags.resize(features.size());
     result->tagFeatures.resize(result->tagKeys.size());
-    for (size_t i = 0; i < definitions.size(); ++i) {
-        for (const auto& tag : definitions[i].tags) {
+    for (size_t i = 0; i < features.size(); ++i) {
+        for (const auto& tag : features[i].tags) {
             auto it = std::lower_bound(result->tagKeys.begin(),
                                        result->tagKeys.end(), tag);
             result->featureTags[i].push_back(
@@ -264,12 +420,17 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         std::ranges::sort(tags);
         for (TagId tag : tags) result->tagFeatures[tag].push_back(Id(i));
     }
-    for (const auto& d : definitions)
+    for (const auto& d : features) {
         result->soilEffects.push_back(bindSoil(d, assets));
-    auto fields = bindFields(*result, definitions);
-    result->torus = schedule(definitions, *result, fields, WorldShape::Torus);
+        result->materials.push_back(bindMaterials(d, assets));
+    }
+    if (!worldMaterials.empty())
+        result->worldMaterials =
+            bindWorldMaterials(worldMaterials.front(), assets);
+    auto fields = bindFields(*result, features);
+    result->torus = schedule(features, *result, fields, WorldShape::Torus);
     result->sphere =
-        schedule(definitions, *result, fields, WorldShape::SphereOctahedral);
+        schedule(features, *result, fields, WorldShape::SphereOctahedral);
     return result;
 }
 }  // namespace features

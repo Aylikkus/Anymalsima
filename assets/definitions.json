@@ -223,6 +223,7 @@
     {
       "type": "features",
       "files": [
+        "assets/data/features/materials/world_materials.json",
         "assets/data/features/regional/beach.json",
         "assets/data/features/regional/clearing.json",
         "assets/data/features/regional/coral_reef.json",

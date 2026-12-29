@@ -316,8 +316,44 @@ existing digest stayed identical. The full Release suite passed all 1,168
 tests in 103.27 s on four workers. No interactive display check was
 performed.
 
+## Step 17. Bind feature material roles and shared world materials
+
+Started at 12785e4, assets tree
+65e88a8fcbeea1af4a142e67c16e2bceb904fe22, same Release configuration and
+generator/projection versions. Feature definitions now accept an optional
+`materials` map for the six roles `ash`, `basalt`, `volcanic_vent`,
+`salt_crust`, `permafrost` and `glacier`. A separate `kind: world_materials`
+definition under `assets/data/features/materials/` binds the shared
+`frozen_water` and `snow_deposit` roles; the manifest loader requires exactly
+one such definition. Compilation resolves every role once against the loaded
+block and material registries and publishes block IDs plus the shared role
+pair in the immutable catalog. Inert roles reject thermal, light, flammable,
+living-wood and ice-strength blocks; the vent role requires an active thermal
+emission; glacier and frozen water require `ice_strength`; snow needs an inert
+opaque terrain solid. Diagnostics identify file, ID, role path, block and
+reason.
+
+The shipped burned-area feature binds `ash` to `blocks.ash`, permafrost binds
+its `permafrost` role, and the new
+[world materials](../../assets/data/features/materials/world_materials.json)
+file supplies `blocks.ice` and `blocks.snow`. The manifest gained only the new
+file and the copied tree matches source. Tests compile all six roles plus the
+world definition in both orders, accept alternate compatible blocks for every
+role and a custom phase block, and reject malformed, duplicate, missing,
+unknown and capability-incompatible bindings. Native readers still use their
+existing lookups; Gate E will switch them to the compiled bindings.
+
+Release app, world_logic_tests, feature_climate and feature_export built.
+All 39 `game.world.feature_*` checks passed in 17.18 s on four workers,
+including both climate parity checks and the twelve frozen Gate A baseline,
+variation and cancellation cases. The twelve-case quick corpus with all ten
+negative controls passed in 84.42 s and 580,220 KiB maximum RSS; every
+existing digest stayed identical. The full Release suite passed all 1,170
+tests in 103.14 s on four workers. No interactive display check was
+performed.
+
 ### Remaining Gate B work
 
 The [schema](../modding/features.md) still needs footprint and halo limits,
-additional effects, material roles and broader stage conflict checks. Keep
-generation on the existing path during Gate B.
+additional effects and broader stage conflict checks. Keep generation on the
+existing path during Gate B.

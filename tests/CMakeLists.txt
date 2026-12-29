@@ -281,6 +281,8 @@ set(world_cases
     feature_soil_binding
     feature_soil_errors
     feature_soil_operations
+    feature_material_roles
+    feature_material_errors
     feature_world_context
     feature_context_reload
     feature_permafrost_columns
