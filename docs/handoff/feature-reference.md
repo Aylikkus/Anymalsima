@@ -72,3 +72,45 @@ Outstanding inventory work includes legacy fixture IDs per branch, individual
 geometry salts, tie and bound calculations, indirect material and preview
 readers, and positive site coordinates per family. No extraction is authorized
 by this initial inventory alone.
+
+## First differential run • generator 92
+
+- 2db803f recorded the starting inventory. f7debf8 added the v1 exporter.
+  270ef8c pins that archive. 6c46882 adds the corpus and comparison driver.
+- [Build and replay instructions](../../tests/AGENTS.md#gate-a-frozen-exporter)
+  and [exact inputs and membership counts](../../tests/fixtures/feature_cases.json).
+  The initial reference was built from the starting archive plus the four
+  test files verified byte-for-byte against f7debf8. Both builds used the
+  Release configuration above. The CPU was a Ryzen 7 3700X.
+- Four original sphere baselines and both new quick checks passed. Reference
+  versus repeat and reference versus candidate each had zero differences
+  and no missing records. All four injected faults failed in every case.
+  All 72 blocks, 25 rocks, 14 soils and 3 covers matched by ID and key.
+
+| Case | Final regions | Distinct flags | Chunks | Air bound true | Column records | Tiles | Reference / repeat / candidate seconds |
+|---|---:|---:|---:|---:|---:|---:|---|
+| T8 | 64 | 10 | 5 | 1 | 1,280 | 20,480 | .064 / .064 / .064 |
+| S8 | 64 | 11 | 5 | 1 | 1,280 | 20,480 | .214 / .214 / .214 |
+| T64 | 4,096 | 17 | 67 | 32 | 17,152 | 274,432 | 2.571 / 2.468 / 2.520 |
+| S64 | 4,096 | 17 | 67 | 24 | 17,152 | 274,432 | 1.967 / 2.018 / 1.967 |
+
+Times include process startup, data loading, generation and writing.
+The verified run took 18.71 s including comparisons and controls, about
+31,500 candidate tiles per second end to end. GNU time reported maximum
+RSS 157,576 KiB. An earlier discovery run took 19.01 s. No allocation
+counts or isolated phase timings yet.
+
+T64 includes all 64 vertical chunks at chunk X/Z 236/28 in glacier region
+29/3. S64 does the same at 60/12 in volcano region 7/1. Repeated columns
+are counted for each vertical chunk. These are region memberships, not
+proof of hitting a particular vent or ice boundary. Across sizes T lacks
+oasis, cliff, plateau, volcano, salt flats and badlands. S lacks delta,
+oasis, cliff, plateau and salt flats, plus the intentionally absent burned
+area and dead zone. The corpus covers one seed and selected chunks only.
+
+Next capture intermediate placement barriers and derived owner geometry.
+The exporter stops at LocationGenerator before flora, snow ledger and
+other side stores. It rejects compound chunks. Still missing are query,
+LOD, collision, source identity and landing checks, controlled thresholds,
+legacy saves, edits, alias and boundary cases, worker/cache variations,
+cancellation and exhaustive bounded worlds. Gate A remains open.
