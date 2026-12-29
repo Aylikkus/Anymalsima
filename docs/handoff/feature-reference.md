@@ -108,9 +108,48 @@ oasis, cliff, plateau, volcano, salt flats and badlands. S lacks delta,
 oasis, cliff, plateau and salt flats, plus the intentionally absent burned
 area and dead zone. The corpus covers one seed and selected chunks only.
 
-Next capture intermediate placement barriers and derived owner geometry.
-The exporter stops at LocationGenerator before flora, snow ledger and
-other side stores. It rejects compound chunks. Still missing are query,
-LOD, collision, source identity and landing checks, controlled thresholds,
-legacy saves, edits, alias and boundary cases, worker/cache variations,
-cancellation and exhaustive bounded worlds. Gate A remains open.
+## Placement barriers and reconstructed geometry • generator 92
+
+d8bd752 adds trace points after completed passes. 6f806e4 freezes the
+ordered stage lists and lake coverage. eadaf2b exposes read-only test access
+to reconstructed owners, 82a10d3 exports them and f2589cb checks the new
+stream. 0e5ae7f adds T64 and S64 to the quick CTest group. The reference
+uses f7debf8 plus the nine archived instrumentation files listed in
+`tests/support/build_feature_reference.sh`. All nine were verified against
+82a10d3. The original feature-v1 digests and four sphere fingerprints stand.
+
+| Case | Passes | Intermediate region records | Geometry records | Observed transitions |
+|---|---:|---:|---:|---|
+| T8 | 16 | 1,024 | 176 | Fallback adds a crater. The relief veto removes a volcano at (7,1). |
+| S8 | 17 | 1,088 | 160 | Five wetland labels, a fallback crater and three lake labels. |
+| T64 | 18 | 73,728 | 9,033 | Hydrology veto removes the cliff at (25,63) and triggers a second survey. One fan has three outlets. |
+| S64 | 17 | 69,632 | 8,666 | 58 badlands members, two volcanoes, 27 ravine members, four glaciers and 331 lake labels. |
+
+The two geometry snapshots include 16,640 canonical region ceilings.
+The remaining 1,395 records describe the sampler's owners and their
+relationships, plus a separately reconstructed water field and actual
+delta fans. The 19 T64 ravine members resolve to seven strips and the 27
+S64 members to twelve. All three members of the clipped T64 cliff cell
+resolve to the same ridge before hydrology. None retain it at publication.
+The T8 volcano only appears in placement records because it is gone before
+the first geometry snapshot.
+
+All 105 focused terrain and sphere landmark tests and four feature cases
+passed in Release. Both reference replay and candidate comparison matched
+all three streams, including the original 589,824 tiles. Every case detected
+all six injected corruptions. Separate T8 checks rejected empty, missing,
+extra, duplicated, truncated and reordered records in each companion file.
+
+The isolated offline run took 24.80 s with 160,820 KiB maximum RSS.
+Candidate export times including generation and disk writes were .114,
+.214, 3.320 and 2.820 s in table order. A simultaneous run with the
+focused CTests took 42.62 s. These are instrumentation costs, not isolated
+game timings.
+
+Gate A remains open. Add sites for missing families, pre-veto geometry and
+signed or rotated images, controlled thresholds, and worlds large enough
+for the Torus preflight. The tile stream stops at LocationGenerator before
+flora and the snow ledger and rejects compound chunks. Remaining checks
+include LOD, collision, reservoir identity, landing, saved edits, legacy
+loads, worker and cache variations, cancellation, exhaustive bounded worlds,
+phase timings and allocations.
