@@ -59,7 +59,11 @@ void writeWorldMap(const SaveSlot& slot, const World& world);
 // The map must already be on disk and correspond to this hydrology.
 void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro);
 // Loads the world map. Throws on missing or corrupt data.
-std::unique_ptr<World> readWorldMap(const SaveSlot& slot);
+// Pass the owning thread's snapshot for gameplay. Tools that only inspect
+// the native map format may omit the catalog.
+std::unique_ptr<World> readWorldMap(
+    const SaveSlot& slot,
+    std::shared_ptr<const features::Catalog> catalog = {});
 // terrain_edits.dat: empty when the file does not exist yet. Throws on
 // corrupt data.
 terrain_edits_codec::File readTerrainEdits(const SaveSlot& slot);

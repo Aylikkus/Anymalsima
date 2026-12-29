@@ -150,11 +150,23 @@ Release app and world_logic_tests built. Five preview task and cancellation
 cases each passed ten consecutive runs (0.45 s). The replacement fixture
 uses the full headless rock definitions for the sphere wetland pass.
 
+## Step 9. Rebind the context on save reload
+
+Step 8 landed in 719a8b4. Load World captures the installed catalog before
+launching its async job. After checking the saved topology and projection,
+readWorldMap binds the saved feature sub-seed and current catalog before
+replaying hydrology. This is temporary Gate B behavior. Gate C still needs
+the saved feature identity and dependency checks.
+
+Release app and all three headless targets built. Six map and save cases
+passed in 0.08 s. The Torus fixture verifies unchanged world_map.dat bytes
+and a negative saved sub-seed. The sphere fixture verifies that the restored
+shape and the base halo share the loaded context.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one
 prerequisite and two mineral operations. Shared samplers, distributions,
 feature tags, footprint and halo limits, additional effects, material roles
-and stage conflict checks remain. Supply the loaded catalog to save replay
-and retain it for final preview builds. Keep generation on the existing
+and stage conflict checks remain. Retain the catalog for final preview builds. Keep generation on the existing
 path during Gate B.

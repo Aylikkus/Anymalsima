@@ -7,6 +7,7 @@
 #include "serialization/file_io.hpp"
 #include "serialization/section_container.hpp"
 #include "test.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/hydrology/reservoirs.hpp"
 #include "world/save/chunk_codec.hpp"
 #include "world/save/region_file.hpp"
@@ -360,6 +361,28 @@ TEST(save_generator_version_gate) {
     const auto loaded = save_catalog::readWorldMap(current);
     EQUAL(loaded->generatorVersion, WorldMeta::GeneratorVersion,
           "current generator selects natural shapes");
+    std::filesystem::remove_all(root);
+}
+
+TEST(feature_context_reload) {
+    auto root = scratch("feature_context_reload");
+    auto world = smallWorld();
+    // Retain the saved sub-seed exactly, including the high bit.
+    world.genSettings.feature_seed = -1234;
+    auto before = world_map_codec::encode(world);
+    world.featureContext = features::bindContext(
+        features::compile({}), world.shape, world.genSettings.feature_seed);
+    CHECK(before == world_map_codec::encode(world));
+    auto slot = save_catalog::create(world, {1, 1}, root);
+    auto catalog = features::compile({});
+    auto loaded = save_catalog::readWorldMap(slot, catalog);
+    CHECK(loaded->featureContext && loaded->featureContext->catalog == catalog);
+    CHECK(loaded->featureContext->shape == WorldShape::Torus);
+    CHECK(loaded->featureContext != world.featureContext);
+    EQUAL(loaded->featureContext->seed, uint32_t(-1234),
+          "saved Torus feature seed");
+    CHECK(loaded->hydrology);
+    CHECK(FileIO::readBytes(slot.directory / "world_map.dat") == before);
     std::filesystem::remove_all(root);
 }
 

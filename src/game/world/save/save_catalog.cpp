@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "serialization/file_io.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/save/world_map_codec.hpp"
 #include "world/weather/snow_settlement.hpp"
@@ -183,7 +184,8 @@ void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
     }
 }
 
-std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
+std::unique_ptr<World> readWorldMap(
+    const SaveSlot& slot, std::shared_ptr<const features::Catalog> catalog) {
     requireSupported(slot);
     std::unique_ptr<World> world;
     Bytes profiles;
@@ -203,6 +205,8 @@ std::unique_ptr<World> readWorldMap(const SaveSlot& slot) {
         world->projectionVersion != defaultProjectionVersion(world->shape))
         throw std::runtime_error("saved world shape and dimensions disagree");
     world->generatorVersion = slot.meta.generatorVersion;
+    world->featureContext = features::bindContext(
+        std::move(catalog), world->shape, world->genSettings.feature_seed);
     world->hydrology =
         GeneratedHydrology::build(*world, {}, true, true, true, true, true,
                                   true, true, nullptr, profiles);

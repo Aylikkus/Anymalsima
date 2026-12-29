@@ -5,7 +5,9 @@
 
 #include "serialization/file_io.hpp"
 #include "test.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_meta.hpp"
@@ -299,7 +301,15 @@ TEST(sphere_world_save_catalog_shape_authority) {
           "catalogue copies the projection");
     CHECK(slot.meta.supportsWorldLoad());
 
-    const auto loaded = save_catalog::readWorldMap(slot);
+    const auto catalog = features::compile({});
+    const auto loaded = save_catalog::readWorldMap(slot, catalog);
+    CHECK(loaded->featureContext && loaded->featureContext->catalog == catalog);
+    CHECK(loaded->featureContext->shape == WorldShape::SphereOctahedral);
+    EQUAL(loaded->featureContext->seed,
+          uint32_t(world.genSettings.feature_seed),
+          "saved sphere feature seed");
+    CHECK(TerrainNeighborhood::baseCapture(*loaded, {0, 0}).featureContext ==
+          loaded->featureContext);
     CHECK(loaded->shape == WorldShape::SphereOctahedral);
     EQUAL(loaded->projectionVersion, SphereOctahedralProjectionVersion,
           "map restores the projection");
