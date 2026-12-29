@@ -198,15 +198,22 @@ for _phase in ("fallback", "cliffs", "preflight", "hydrology"):
 OWNER_FIELDS = {key: ["type", *value.split()] for key, value in OWNER_FIELDS.items()}
 
 
+def owner_mutation_field(case):
+    return "radius" if any(counts.get("landmark", 0)
+                           for counts in case["owner_counts"].values()) else "ceiling"
+
+
 def compare_owners(reference, other, case, corpus, mutate=False):
     compare_geometry(reference, other, case, corpus, ".owners",
-                     list(case["owner_counts"].items()), case["owner_sha256"], mutate)
+                     list(case["owner_counts"].items()), case["owner_sha256"],
+                     mutate, owner_mutation_field(case))
     # A retry can legitimately repeat the same pre-veto phase.
     veto = [(entry["stage"], entry["counts"]) for entry in case["veto_counts"]]
     compare_geometry(reference, other, case, corpus, ".veto", veto, case["veto_sha256"])
 
 
-def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum, mutate=False):
+def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum,
+                     mutate=False, mutate_field="radius"):
     digest = sha256()
     width, height = dimensions(case)
     metadata = list(map(str, [case["seed"], width, height, corpus["generator"], case["projection"]]))
@@ -249,9 +256,10 @@ def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum
                         raise Difference("owner before region")
                     prefix.extend(region)
                 counts[-1][tag] += 1
-            if mutate and tag == "landmark":
+            if mutate and ((mutate_field == "radius" and tag == "landmark") or
+                           (mutate_field == "ceiling" and tag == "region")):
                 edited = right.split()
-                index = names.index("radius")
+                index = names.index(mutate_field)
                 edited[index] = str(int(edited[index]) ^ 1).encode()
                 right = b" ".join(edited) + b"\n"
             where = f"{phase} line {line} {tag} {fields[1:4]}"
@@ -582,7 +590,8 @@ def controls(reference, case, corpus):
     try:
         compare_owners(reference, reference, case, corpus, mutate=True)
     except Difference as error:
-        if "radius:" not in str(error):
+        field = owner_mutation_field(case)
+        if f" {field}:" not in str(error):
             raise
     else:
         raise Difference("missed reconstructed owner corruption")
