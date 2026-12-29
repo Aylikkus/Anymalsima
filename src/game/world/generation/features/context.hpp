@@ -1,0 +1,29 @@
+#pragma once
+
+#include <memory>
+#include <span>
+
+#include "catalog.hpp"
+
+namespace features {
+// One binding per world. The schedule and its local IDs always come from
+// the same immutable catalog, even after new assets have been registered.
+struct Context {
+    std::shared_ptr<const Catalog> catalog;
+    WorldShape shape;
+    uint32_t seed;
+
+    std::span<const Rule> regionalRules() const {
+        return shape == WorldShape::SphereOctahedral ? catalog->sphere
+                                                     : catalog->torus;
+    }
+};
+
+// Legacy headless probes without a registry still run the native generator.
+inline std::shared_ptr<const Context> bindContext(
+    std::shared_ptr<const Catalog> catalog, WorldShape shape, int featureSeed) {
+    if (!catalog) return {};
+    return std::make_shared<const Context>(std::move(catalog), shape,
+                                           uint32_t(featureSeed));
+}
+}  // namespace features

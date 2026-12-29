@@ -270,6 +270,7 @@ set(world_cases
     feature_soil_binding
     feature_soil_errors
     feature_soil_operations
+    feature_world_context
     feature_permafrost_columns
     feature_schema_errors
     feature_compile_order

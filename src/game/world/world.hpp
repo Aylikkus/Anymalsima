@@ -18,6 +18,11 @@
 #include "world/world_entity.hpp"
 #include "world/world_wrap.hpp"
 
+namespace features {
+struct Catalog;
+struct Context;
+}  // namespace features
+
 class GeneratedHydrology;
 class Reservoirs;
 class SurfaceTopology;
@@ -109,6 +114,8 @@ struct WorldGenSettings {
 
 class World {
    public:
+    // Runtime only. Rebound from the loaded catalog before hydrology replay.
+    std::shared_ptr<const features::Context> featureContext;
     std::vector<Region> regions;
     // Entities are rare, so they live outside the dense per-region array.
     // The key is the canonical row-major region slot; absent means none.

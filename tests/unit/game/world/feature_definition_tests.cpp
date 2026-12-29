@@ -7,11 +7,13 @@
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/generation/features/catalog.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/features/definition.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/soil_effects.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
+#include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
@@ -408,4 +410,55 @@ TEST(feature_soil_operations) {
                                false, reversed);
     CHECK(!reversed.layers[1].topsoil);
     EQUAL(reversed.layers[1].block_id, effects[0].blockId, "ordered split");
+}
+
+TEST(feature_world_context) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    std::weak_ptr<const features::Catalog> original =
+        assets.getCatalog<features::Catalog>();
+    TerrainNeighborhood retained;
+    {
+        WorldGenerator generator;
+        auto settings = WorldGenSettings::fromSeed(20261212);
+        settings.width = settings.height = 4;
+        std::vector<PreviewStage> stages;
+        PreviewStageSink sink;
+        sink.publish = [&](PreviewStage&& stage) {
+            stages.push_back(std::move(stage));
+        };
+        auto never = [] { return false; };
+        auto first = generator.generate(settings, &assets, never,
+                                        std::move(sink), original.lock());
+        CHECK(first.featureContext);
+        CHECK(first.featureContext->catalog == original.lock());
+        EQUAL(first.featureContext->seed, uint32_t(settings.feature_seed),
+              "feature seed bits");
+        CHECK(first.featureContext->regionalRules().data() ==
+              original.lock()->torus.data());
+        CHECK(!stages.empty());
+        for (const auto& stage : stages)
+            CHECK(stage.featureContext == first.featureContext);
+        assets.registerCatalog(
+            features::compile({features::parse("shore.json", valid)}));
+        retained = TerrainNeighborhood::capture(first, {0, 0}, assets);
+        CHECK(retained.featureContext == first.featureContext);
+        CHECK(TerrainNeighborhood::baseCapture(first, {0, 0}).featureContext ==
+              first.featureContext);
+        settings.setShape(WorldShape::SphereOctahedral);
+        auto next = generator.generate(settings, &assets, never, {},
+                                       assets.getCatalog<features::Catalog>());
+        CHECK(next.featureContext &&
+              next.featureContext != first.featureContext);
+        CHECK(next.featureContext->catalog ==
+              assets.getCatalog<features::Catalog>());
+        CHECK(next.featureContext->regionalRules().empty());
+        CHECK(next.featureContext->shape == WorldShape::SphereOctahedral);
+    }
+    CHECK(!original.expired());
+    CHECK(retained.featureContext->catalog == original.lock());
+    retained.featureContext.reset();
+    CHECK(original.expired());
 }

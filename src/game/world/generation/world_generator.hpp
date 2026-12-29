@@ -16,7 +16,8 @@ class WorldGenerator {
     // is published only after the workers for its fields have finished.
     World generate(const WorldGenSettings& settings, IAssets* assets,
                    std::function<bool()> shouldCancel,
-                   PreviewStageSink progress = {});
+                   PreviewStageSink progress = {},
+                   std::shared_ptr<const features::Catalog> catalog = {});
 
    private:
     // SphereOctahedral world map. The atlas is square and every region scalar

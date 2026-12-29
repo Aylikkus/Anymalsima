@@ -7,13 +7,12 @@
 #include "flora_assets.hpp"
 #include "serialization/file_io.hpp"
 #include "world/generation/feature_trace.hpp"
-#include "world/generation/features/catalog.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
 namespace {
-std::shared_ptr<const features::Catalog> catalog;
 bool captured = false;
 
 struct Expected {
@@ -41,7 +40,9 @@ void feature_trace::capture(const World& world, const char* stage,
     const auto ocean = sphere ? GeneratedHydrology::sphereOceanRegions(
                                     world, [] { return false; })
                               : std::vector<bool>{};
-    const auto& rules = sphere ? catalog->sphere : catalog->torus;
+    CHECK(world.featureContext);
+    const auto& catalog = world.featureContext->catalog;
+    const auto rules = world.featureContext->regionalRules();
     for (const auto& e : expected) {
         auto rule = std::ranges::find_if(rules, [&](const auto& r) {
             return catalog->keys.at(r.writer) == e.key;
@@ -72,12 +73,13 @@ int main(int argc, char** argv) try {
         assets,
         FileIO::readJson(ASSET_ROOT "/assets/definitions.json").at("data"),
         ASSET_ROOT);
-    catalog = assets.getCatalog<features::Catalog>();
+    auto catalog = assets.getCatalog<features::Catalog>();
     auto settings = WorldGenSettings::fromSeed(20261212);
     settings.width = settings.height = 64;
     settings.setShape(shape == "sphere" ? WorldShape::SphereOctahedral
                                         : WorldShape::Torus);
-    WorldGenerator{}.generate(settings, &assets, [] { return false; });
+    WorldGenerator{}.generate(
+        settings, &assets, [] { return false; }, {}, std::move(catalog));
     CHECK(captured);
     return 0;
 } catch (const std::exception& e) {

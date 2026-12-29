@@ -76,6 +76,7 @@ struct Inputs {
     uint32_t seed = 0;
     const IAssets* assets = nullptr;
     std::vector<Crop> crops;
+    std::shared_ptr<const features::Context> featureContext;
 
     bool stopped() const {
         return cancel && cancel->load(std::memory_order_relaxed);

@@ -12,6 +12,9 @@
 #include "world/enums.hpp"
 #include "world/world_wrap.hpp"
 
+namespace features {
+struct Context;
+}
 class World;
 struct WorldGenSettings;
 namespace preview_river_clip {
@@ -78,6 +81,7 @@ struct PreviewStage {
     float minTempC = -40.0f;
     float maxTempC = 50.0f;
     std::vector<PreviewCell> cells;
+    std::shared_ptr<const features::Context> featureContext;
 
     bool hasCells() const { return !cells.empty(); }
     bool isSphere() const { return shape == WorldShape::SphereOctahedral; }
@@ -130,11 +134,14 @@ struct PreviewStageSink {
     std::function<void(PreviewStage&&)> publish;
     std::function<void(preview_river_clip::Inputs&&)> publishRiverClips;
     std::shared_ptr<std::atomic<bool>> riverClipCancel;
+    std::shared_ptr<const features::Context> featureContext;
 
     explicit operator bool() const { return bool(publish); }
     void operator()(PreviewStage&& stage) const {
         if (!publish) return;
         stage.generationId = generationId;
+        // Water and milestone frames do not capture a World.
+        if (featureContext) stage.featureContext = featureContext;
         publish(std::move(stage));
     }
 };

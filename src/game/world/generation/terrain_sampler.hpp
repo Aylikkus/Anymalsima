@@ -162,6 +162,7 @@ struct TerrainNeighborhood {
     uint64_t worldSeed = 0;
     uint32_t height_seed = 0;
     uint32_t feature_seed = 0;
+    std::shared_ptr<const features::Context> featureContext;
     std::shared_ptr<const GeneratedHydrology> hydrology;
     // Shape-aware seam kernel and the one continuous field entry point. A
     // Torus delegates to the original periodic fields; a sphere evaluates

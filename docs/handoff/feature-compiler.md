@@ -121,11 +121,26 @@ All 58 cases matching `^game.world.(feature_|landform_)` passed in 35.02 s
 with three CTest workers, including all twelve Gate A checks. Verified the
 copied definitions and unchanged block file order.
 
+## Step 7. Bind generation inputs to the world
+
+Resumed clean at bcf625a (step 6), assets tree
+a8815550ce022b373ee91506e469489893f95a84, same Release configuration
+and generator/projection versions. With a supplied catalog, generation
+binds one immutable context after shape resolution and before the first
+pass. The context selects a regional schedule and preserves the feature
+seed's uint32 bit pattern. Both topologies, all terrain halo capture paths,
+stage frames and river clip inputs retain the world's binding. Native
+headless probes can still omit the catalog. The climate comparison now
+reads its schedule through the generated world.
+
+Release app and the three headless targets built. Five focused tests passed
+in 2.93 s, including both climate barriers (40,960 comparisons), stage and
+river clip delivery, and retention of an old catalog by a surviving halo.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one
 prerequisite and two mineral operations. Shared samplers, distributions,
 feature tags, footprint and halo limits, additional effects, material roles
-and stage conflict checks remain. The asset snapshot still needs a per-world
-generation context, preview and neighborhood ownership, job retirement
-and replacement tests. Keep generation on the existing path during Gate B.
+and stage conflict checks remain. The game still needs to supply the catalog to creation and load jobs,
+retain it for final preview builds and test retirement on replacement. Keep generation on the existing path during Gate B.

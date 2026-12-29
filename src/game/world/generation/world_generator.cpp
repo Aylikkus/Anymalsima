@@ -13,6 +13,7 @@
 #include "generation/perlin_noise.hpp"
 #include "serialization/data_storage_api.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
@@ -219,10 +220,10 @@ void addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
 
 }  // namespace
 
-World WorldGenerator::generate(const WorldGenSettings &settings,
-                               IAssets *assets,
-                               std::function<bool()> shouldCancel,
-                               PreviewStageSink progress) {
+World WorldGenerator::generate(
+    const WorldGenSettings &settings, IAssets *assets,
+    std::function<bool()> shouldCancel, PreviewStageSink progress,
+    std::shared_ptr<const features::Catalog> catalog) {
     ANYM_PROFILE_ZONE_NAMED("World generation/Generate");
     World &world = tempWorld;
     world.hydrology.reset();
@@ -238,6 +239,9 @@ World WorldGenerator::generate(const WorldGenSettings &settings,
     world.height = resolved.height;
     world.genSettings = resolved;
     world.setShape(resolved.shape);
+    world.featureContext = features::bindContext(
+        std::move(catalog), resolved.shape, resolved.feature_seed);
+    progress.featureContext = world.featureContext;
     world.generatorVersion = world.isSphere()
                                  ? WorldMeta::GeneratorVersion
                                  : WorldMeta::TorusGeneratorVersion;

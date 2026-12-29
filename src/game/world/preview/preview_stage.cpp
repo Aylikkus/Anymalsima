@@ -61,6 +61,7 @@ PreviewStage capture(const World& world, PreviewStageKind kind, int maxCellsX,
     stage.width = world.width;
     stage.height = world.height;
     stage.shape = world.shape;
+    stage.featureContext = world.featureContext;
     stage.wrapZ = world.wrap().wrapsZ();
     stage.featureSeed = world.genSettings.feature_seed;
     stage.minTempC = world.min_temp_c;

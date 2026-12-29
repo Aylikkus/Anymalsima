@@ -370,6 +370,7 @@ void select(Inputs& inputs, const World& world, int panelWidth, int panelHeight,
     inputs.sphere = world.isSphere();
     inputs.wrap = previewMapWrap(inputs.sphere, world.wrap());
     inputs.seed = world.genSettings.feature_seed;
+    inputs.featureContext = world.featureContext;
 
     // Walk a seed-dependent selection without a world-sized shuffle, then
     // keep the most legible routes. A bounded scan still leaves the generator

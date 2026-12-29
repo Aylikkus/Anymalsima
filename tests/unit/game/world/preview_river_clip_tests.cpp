@@ -7,6 +7,7 @@
 
 #include "test.hpp"
 #include "test_assets.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/preview/preview_atlas.hpp"
 #include "world/preview/preview_river_clip.hpp"
@@ -285,6 +286,7 @@ TEST(preview_river_clip_sphere_publishes_at_the_hydrology_barrier) {
     sink.maxCellsX = 64;
     sink.maxCellsY = 64;
     sink.riverClipCancel = std::make_shared<std::atomic<bool>>(false);
+    std::shared_ptr<const features::Context> clipContext;
     bool sawWaterways = false;
     bool sawBiomesBeforeHydrology = false;
     bool atHydrology = false;
@@ -297,6 +299,7 @@ TEST(preview_river_clip_sphere_publishes_at_the_hydrology_barrier) {
         if (stage.kind == PreviewStageKind::Hydrology) atHydrology = true;
     };
     sink.publishRiverClips = [&](Inputs&& inputs) {
+        clipContext = inputs.featureContext;
         captured = atHydrology && inputs.generation == 43 && inputs.sphere &&
                    !inputs.wrap.enabled();
         for (const auto& crop : inputs.crops) {
@@ -320,7 +323,9 @@ TEST(preview_river_clip_sphere_publishes_at_the_hydrology_barrier) {
     assets.setData<Rock>({rock, sediment, volcanic});
     WorldGenerator generator;
     const auto world = generator.generate(
-        settings, &assets, [] { return false; }, std::move(sink));
+        settings, &assets, [] { return false; }, std::move(sink),
+        features::compile({}));
+    CHECK(clipContext && clipContext == world.featureContext);
     CHECK(world.isSphere());
     CHECK(sawWaterways);
     CHECK(sawBiomesBeforeHydrology);

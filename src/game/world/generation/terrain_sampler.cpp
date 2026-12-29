@@ -177,6 +177,7 @@ TerrainNeighborhood TerrainNeighborhood::assemble(const World& world,
     result.worldSeed = world.genSettings.seed;
     result.height_seed = world.genSettings.height_seed;
     result.feature_seed = world.genSettings.feature_seed;
+    result.featureContext = world.featureContext;
     result.hydrology = world.hydrology;
     result.topology = world.topology();
     result.field = SurfaceField::fromWorld(world);
