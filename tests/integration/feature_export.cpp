@@ -16,6 +16,8 @@
 #include "sphere_fingerprint.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/features/context.hpp"
+#include "world/generation/features/load.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
@@ -399,6 +401,8 @@ int main(int argc, char** argv) try {
         load.operator()<Flora>();
         load.operator()<Tree>();
     }
+    features::loadCatalog(assets, manifest.at("data"), ASSET_ROOT);
+    const auto catalog = assets.getCatalog<features::Catalog>();
     stages.exceptions(std::ios::failbit | std::ios::badbit);
     veto.open(std::string(argv[1]) + ".veto", assets);
     owners.open(std::string(argv[1]) + ".owners", assets);
@@ -419,11 +423,15 @@ int main(int argc, char** argv) try {
         s.projectionVersion);
     if (std::getenv("ANYM_FEATURE_CANCEL_CHECK")) {
         int calls = 0;
-        const auto cancelled =
-            WorldGenerator{}.generate(s, &assets, [&] { return ++calls > 1; });
+        const auto cancelled = WorldGenerator{}.generate(
+            s, &assets, [&] { return ++calls > 1; }, {}, catalog);
         CHECK(cancelled.regions.empty());
     }
-    auto w = WorldGenerator{}.generate(s, &assets, [] { return false; });
+    auto w = WorldGenerator{}.generate(
+        s, &assets, [] { return false; }, {}, catalog);
+    CHECK(w.featureContext && w.featureContext->catalog == catalog);
+    CHECK(w.featureContext->shape == s.shape);
+    CHECK(w.featureContext->seed == uint32_t(s.feature_seed));
     row(stages, "end", w.generatorVersion);
     stages.close();
     veto.finish(w, false);

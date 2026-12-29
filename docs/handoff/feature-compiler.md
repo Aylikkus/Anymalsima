@@ -176,6 +176,39 @@ passed in 29.85 s with three CTest workers. This covers replacing the source
 and releasing the old context after the last reader. No interactive display
 check was performed.
 
+## Step 11. Compare candidate exports with the catalog installed
+
+Step 10 landed in 3483479. The candidate exporter loads the shipped
+definitions after ordinary content. It checks the feature seed, shape and
+catalog identity at generation, then checks the new binding after save
+reload and on terrain halos from both worlds. The archived exporter and
+expected fingerprints are unchanged.
+
+All 28 feature cases passed in 23.11 s on three workers. T8 and S8 also
+matched fresh double runs of the independent exporter in
+`build/gate-a-newref/ref/tests/feature_export` with all ten negative controls.
+The reference exporter source and trace helpers matched the pinned
+instrumentation. Its test registrations predate the expanded corpus.
+For example, after building the candidate, run the following from the
+repository root with a frozen exporter from the Gate A procedure.
+
+```sh
+python3 tests/integration/feature_compare.py --case T8 --controls \
+  --reference build/gate-a-newref/ref/tests/feature_export \
+  --candidate build/tests/feature_export --output build/gate-b-context
+```
+
+Compared all eight streams of each candidate against the saved
+`build/gate-a-final/run/<case>/reference` records with `cmp`. All 96 files
+matched byte for byte, including reload, queries and controlled probes.
+The twelve cases cover 53,382 regions, 205 chunks and 839,680 tiles.
+The extra exports T96_42, T96_39 and S128_2 and all file comparisons took
+41.46 s. The remaining outputs came from the focused runs above. The
+generator still places features and fills tiles through the native path.
+
+The complete Release CTest suite passed all 1,159 tests in 118.26 s with
+three workers. No generator, projection or save version changed.
+
 ### Remaining Gate B work
 
 Extend the [schema](../modding/features.md) beyond local predicates, one

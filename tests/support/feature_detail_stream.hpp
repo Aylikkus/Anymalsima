@@ -22,6 +22,7 @@
 #include "test.hpp"
 #include "world/chunk/chunk_manager.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -448,7 +449,13 @@ class FeatureDetailStream {
                     region_file::merge(RegionData{}, snapshot)));
         }
         save_catalog::writeSnow(slot, liveSnow);
-        auto loaded = save_catalog::readWorldMap(slot);
+        const auto catalog = assets.getCatalog<features::Catalog>();
+        auto loaded = save_catalog::readWorldMap(slot, catalog);
+        CHECK(loaded->featureContext &&
+              loaded->featureContext->catalog == catalog);
+        CHECK(loaded->featureContext != world.featureContext);
+        CHECK(loaded->featureContext->seed == world.featureContext->seed);
+        CHECK(loaded->featureContext->shape == world.featureContext->shape);
         loaded->reservoirs = std::make_shared<Reservoirs>(loaded->hydrology);
         std::map<std::pair<unsigned, unsigned>, RegionData> regionData;
         for (const auto rc : regions)
@@ -464,6 +471,7 @@ class FeatureDetailStream {
             const auto rz = coord.z / CHUNKS_PER_REGION;
             const auto halo =
                 TerrainNeighborhood::capture(*loaded, {rx, rz}, assets);
+            CHECK(halo.featureContext == loaded->featureContext);
             const TerrainSampler sampler(halo);
             reloadColumns.emplace(key,
                                   std::make_shared<const ChunkColumnInputs>(
@@ -573,6 +581,7 @@ class FeatureDetailStream {
             const auto rz = coord.z / CHUNKS_PER_REGION;
             const auto halo =
                 TerrainNeighborhood::capture(world, {rx, rz}, assets);
+            CHECK(halo.featureContext == world.featureContext);
             const TerrainSampler sampler(halo);
             snowColumns.emplace(key, std::make_shared<const ChunkColumnInputs>(
                                          sampler.columns(coord.x, coord.z)));
