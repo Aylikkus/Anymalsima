@@ -44,3 +44,33 @@ its first argument to build another copy. Keep the archived source directory
 beside the build because the executable reads its assets there. Only the
 vendored dependency directories are linked from the checkout. Keep their
 versions fixed. Never copy candidate code or assets into the frozen tree.
+
+Build the candidate separately in the same environment (Release Clang,
+DEV_BUILD and BUILD_TESTING enabled). With Python 3.9+ available at configure
+time, use these commands from the root.
+
+```sh
+cmake --build build --parallel 6 --target feature_export world_logic_tests
+ctest --test-dir build --no-tests=error --output-on-failure -j 2 \
+  -R 'game\.world\.(feature_baseline_|sphere_landmark_.*baseline$)'
+python3 tests/integration/feature_compare.py \
+  --reference build/gate-a/ref/tests/feature_export \
+  --candidate build/tests/feature_export --output build/gate-a/run --controls
+```
+
+CTest checks small frozen digests and exercises the comparator. The offline
+command compares two separate reference runs first and then compares every
+record against the candidate. Add `--case S64` for a single case. Use separate
+output directories for simultaneous runs. Each run replaces its own records.
+The four negative controls change membership, a height bit and a tile block,
+then omit a whole chunk in separate comparisons.
+
+The corpus is `tests/fixtures/feature_cases.json`. Each chunk is [x,y,z]
+in traversal order. The settings list follows the header in `FIELDS` from
+height_seed through energy. Float values use decimal unsigned bit patterns.
+The text stream starts with feature-v1 and resource IDs, followed by final
+regions (z,x), then each chunk's columns (z,x) and tiles (z,y,x), x fastest.
+Layer fields are counted lists of type, block, data ID, thickness, depth,
+saturation bits and topsoil. Soil adds depth, cover ID, density, sediment
+and exposed rock. Review the [coverage log](../docs/handoff/feature-reference.md)
+before interpreting a pass. Keep old digests and coordinates fixed.

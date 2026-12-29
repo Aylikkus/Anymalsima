@@ -1694,3 +1694,17 @@ foreach(case picking_returns_nearest_tile_or_placed_item
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;placeable;physics" TIMEOUT 60)
 endforeach()
+
+find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
+if(Python3_Interpreter_FOUND)
+    foreach(case T8 S8)
+        add_test(NAME game.world.feature_baseline_${case}
+            COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+                --quick --controls --case ${case}
+                --candidate $<TARGET_FILE:feature_export>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-baseline")
+        set_tests_properties(game.world.feature_baseline_${case} PROPERTIES
+            LABELS "integration;gameplay;world" TIMEOUT 60)
+    endforeach()
+endif()
