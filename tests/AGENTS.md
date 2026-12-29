@@ -39,7 +39,7 @@ From the repository root with the vendored dependencies installed, run
 `bash tests/support/build_feature_reference.sh`. This needs the original Git
 objects, Clang, CMake and Ninja. The script archives f7debf8 (fb08e70 plus
 documentation and test instrumentation), overlays the reviewed trace and owner
-instrumentation from 82a10d3, builds under `build/gate-a-stages/ref` and
+instrumentation from 46d0f1d, builds under `build/gate-a-veto/ref` and
 checks all four unmodified sphere fingerprints. Use a fresh destination as
 its first argument to build another copy. Keep the archived source directory
 beside the build because the executable reads its assets there. Only the
@@ -55,8 +55,8 @@ cmake --build build --parallel 6 --target feature_export world_logic_tests
 ctest --test-dir build --no-tests=error --output-on-failure -j 2 \
   -R 'game\.world\.(feature_baseline_|sphere_landmark_.*baseline$)'
 python3 tests/integration/feature_compare.py \
-  --reference build/gate-a-stages/ref/tests/feature_export \
-  --candidate build/tests/feature_export --output build/gate-a-stages/run --controls
+  --reference build/gate-a-veto/ref/tests/feature_export \
+  --candidate build/tests/feature_export --output build/gate-a-veto/run --controls
 ```
 
 CTest checks all four frozen case digests and exercises the comparator. The offline
@@ -96,3 +96,9 @@ in cross-shore order. The fixture counts are records, not unique sites.
 The checker compares both streams in order and verifies the frozen digests.
 Use a fresh reference root when upgrading from an older instrumentation
 revision. A binary missing either companion file fails the comparison.
+
+The separate `records.veto` stream uses the same geometry fields. It
+records fallback before volcano exclusion, cliffs before coarse screening,
+and every completed hydrology survey before wet exclusions, including
+Torus preflight when present. The order and counts belong to each case.
+Keep the existing published and pre-hydrology geometry hashes unchanged.

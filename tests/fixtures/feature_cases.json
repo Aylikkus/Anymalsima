@@ -74,7 +74,35 @@
         "permafrost": 6,
         "sea_ice": 17,
         "swamp": 3
-      }
+      },
+      "veto_sha256": "017cb9b3360c6791ba190193b7829077bb70bd22ff2a3c7be2b44c3df04f33f1",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 64,
+            "landmark": 9,
+            "pocket": 7,
+            "volcano": 1
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 64,
+            "landmark": 10,
+            "pocket": 7
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 64,
+            "landmark": 10,
+            "pocket": 7
+          }
+        }
+      ]
     },
     "S8": {
       "stages": [
@@ -135,7 +163,34 @@
         "marsh": 5,
         "permafrost": 7,
         "sea_ice": 7
-      }
+      },
+      "veto_sha256": "bca5a57fc576581685e6c3c379a4ee66cdceb6cd962aeb5fce9c41ce2235429e",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 64,
+            "landmark": 6,
+            "pocket": 5
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 64,
+            "landmark": 6,
+            "pocket": 5
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 64,
+            "landmark": 6,
+            "pocket": 5
+          }
+        }
+      ]
     },
     "T64": {
       "stages": [
@@ -272,7 +327,49 @@
         "permafrost": 329,
         "ravine": 19,
         "sea_ice": 781
-      }
+      },
+      "veto_sha256": "2f6eb550e5147833a3bc11c3b69f36e435e8175dae33d0a9f066806c00f45234",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 4096,
+            "landmark": 344,
+            "pocket": 24
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 4096,
+            "landmark": 344,
+            "ravine": 19,
+            "pocket": 24,
+            "cliff": 3
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 4096,
+            "landmark": 344,
+            "ravine": 19,
+            "pocket": 24,
+            "glacier": 6,
+            "cliff": 3
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 4096,
+            "landmark": 344,
+            "ravine": 19,
+            "pocket": 24,
+            "glacier": 6
+          }
+        }
+      ]
     },
     "S64": {
       "stages": [
@@ -409,7 +506,43 @@
         "sea_ice": 297,
         "swamp": 4,
         "volcano": 2
-      }
+      },
+      "veto_sha256": "28e62f6dce872ec079ce853c5aaa0957e88d8b2a10d2cd3283ebedd12d8840cf",
+      "veto_counts": [
+        {
+          "stage": "fallback",
+          "counts": {
+            "region": 4096,
+            "volcano": 2,
+            "landmark": 88,
+            "pocket": 29,
+            "province": 58
+          }
+        },
+        {
+          "stage": "cliffs",
+          "counts": {
+            "region": 4096,
+            "volcano": 2,
+            "landmark": 88,
+            "pocket": 29,
+            "province": 58,
+            "ravine": 27
+          }
+        },
+        {
+          "stage": "hydrology",
+          "counts": {
+            "region": 4096,
+            "volcano": 2,
+            "landmark": 88,
+            "pocket": 29,
+            "glacier": 4,
+            "province": 58,
+            "ravine": 27
+          }
+        }
+      ]
     }
   }
 }

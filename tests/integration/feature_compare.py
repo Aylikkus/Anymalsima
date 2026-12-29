@@ -122,18 +122,29 @@ OWNER_FIELDS = {
     "outlet": "reach inlet_x inlet_z mouth_x mouth_z capacity",
     "end": "regions",
 }
+for _phase in ("fallback", "cliffs", "preflight", "hydrology"):
+    OWNER_FIELDS[_phase] = OWNER_FIELDS["owners-v1"]
 OWNER_FIELDS = {key: ["type", *value.split()] for key, value in OWNER_FIELDS.items()}
 
 
 def compare_owners(reference, other, case, corpus, mutate=False):
+    compare_geometry(reference, other, case, corpus, ".owners",
+                     list(case["owner_counts"].items()), case["owner_sha256"], mutate)
+    # A retry can legitimately repeat the same pre-veto phase.
+    veto = [(entry["stage"], entry["counts"]) for entry in case["veto_counts"]]
+    compare_geometry(reference, other, case, corpus, ".veto", veto, case["veto_sha256"])
+
+
+def compare_geometry(reference, other, case, corpus, suffix, snapshots, checksum, mutate=False):
     digest = sha256()
     size = case["size"]
     metadata = list(map(str, [case["seed"], size, size, corpus["generator"], case["projection"]]))
-    counts = {"owners-v1": Counter(), "published": Counter()}
+    counts = []
+    phases = {name for name, _ in snapshots}
     phase = None
     region = None
-    with reference.with_suffix(".owners").open("rb") as expected, \
-            other.with_suffix(".owners").open("rb") as actual:
+    with reference.with_suffix(suffix).open("rb") as expected, \
+            other.with_suffix(suffix).open("rb") as actual:
         for line, left in enumerate(expected, 1):
             right = actual.readline()
             digest.update(left)
@@ -143,28 +154,30 @@ def compare_owners(reference, other, case, corpus, mutate=False):
             tag = fields[0]
             names = OWNER_FIELDS[tag]
             prefix = [tag]
-            if tag in counts:
-                if phase != (None if tag == "owners-v1" else "owners-v1"):
+            if tag in phases:
+                if len(counts) >= len(snapshots) or snapshots[len(counts)][0] != tag:
                     raise Difference(f"out of order geometry stage {tag}")
                 phase = tag
+                region = None
+                counts.append(Counter())
                 prefix.extend(metadata)
             elif tag == "end":
-                if phase != "published":
-                    raise Difference("missing published owners")
+                if not counts or len(counts) != len(snapshots):
+                    raise Difference(f"missing {suffix} snapshot")
                 phase = tag
                 prefix.append(str(size * size))
-            elif phase not in counts:
+            elif phase not in phases:
                 raise Difference("missing owner header")
             else:
                 if tag == "region":
-                    index = counts[phase][tag]
+                    index = counts[-1][tag]
                     region = [str(index % size), str(index // size)]
                     prefix.extend(region)
                 elif tag in ("landmark", "volcano", "glacier", "cliff", "ravine"):
                     if not region:
                         raise Difference("owner before region")
                     prefix.extend(region)
-                counts[phase][tag] += 1
+                counts[-1][tag] += 1
             if mutate and tag == "landmark":
                 edited = right.split()
                 index = names.index("radius")
@@ -174,10 +187,11 @@ def compare_owners(reference, other, case, corpus, mutate=False):
             check_record(where, prefix, names, left, right, fields)
         if phase != "end" or actual.read(1):
             raise Difference("missing end or extra geometry records")
-    if counts != case["owner_counts"] or any(c["region"] != size * size for c in counts.values()):
-        raise Difference(f"expected owner counts {case['owner_counts']}, actual {counts}")
-    if digest.hexdigest() != case["owner_sha256"]:
-        raise Difference(f"unexpected owner digest {digest.hexdigest()}")
+    for (stage, required), seen in zip(snapshots, counts):
+        if required != seen or seen["region"] != size * size:
+            raise Difference(f"{stage} expected owner counts {required}, actual {seen}")
+    if digest.hexdigest() != checksum:
+        raise Difference(f"unexpected {suffix} digest {digest.hexdigest()}")
 
 
 def compare(reference, candidate, case, corpus):
@@ -268,7 +282,7 @@ def export(binary, directory, case):
     with TemporaryDirectory(dir=directory) as scratch:
         subprocess.run([binary.resolve(), output.name, case["shape"], str(case["seed"]),
                         str(case["size"]), *coords], cwd=scratch, check=True, timeout=180)
-        for suffix in ("", ".stages", ".owners"):
+        for suffix in ("", ".stages", ".owners", ".veto"):
             (Path(scratch) / output.name).with_suffix(suffix).replace(output.with_suffix(suffix))
     print(f"{directory.name} {perf_counter() - start:.3f}s", flush=True)
     return output
