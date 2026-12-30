@@ -611,7 +611,8 @@ void excludeVolcanoesOnRelief(World& world);
 // The raw crater roll a region uses for the shared relief selector. The
 // small-world fallback exposes it so both shapes can choose the same unused
 // candidate instead of duplicating the salt.
-double reliefCraterRoll(int64_t regionX, int64_t regionZ, uint32_t featureSeed);
+double reliefCraterRoll(int64_t regionX, int64_t regionZ, uint32_t featureSeed,
+                        const features::Context* context = nullptr);
 
 // Small-world fallback shared by the Torus and sphere feature passes. When no
 // eligible crater was selected, flag the dry region with the lowest untouched

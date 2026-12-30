@@ -227,6 +227,8 @@ add_executable(world_logic_tests
     unit/game/world/physics_tests.cpp
     unit/game/world/falling_payload_tests.cpp
 )
+target_compile_definitions(world_logic_tests PRIVATE
+    SELECTOR_ROOT="${PROJECT_SOURCE_DIR}")
 add_executable(lighting_benchmark benchmarks/lighting_benchmark.cpp)
 add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
@@ -1136,6 +1138,8 @@ endforeach()
 add_executable(lod_benchmark EXCLUDE_FROM_ALL benchmarks/lod_benchmark.cpp)
 target_link_libraries(lod_benchmark PRIVATE world_logic_cpu)
 target_include_directories(lod_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(lod_benchmark PRIVATE
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}")
 
 # Dev tool: cost of the water profile vs the per-face opening path lava
 # uses for its crust neighbour checks (world/hydrology/fluid_cell.cpp).
@@ -1163,6 +1167,8 @@ target_compile_definitions(lod_save_benchmark PRIVATE
 add_executable(shape_benchmark EXCLUDE_FROM_ALL benchmarks/shape_benchmark.cpp)
 target_link_libraries(shape_benchmark PRIVATE world_logic_cpu)
 target_include_directories(shape_benchmark PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(shape_benchmark PRIVATE
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}")
 if(ANYMALSIMA_TEST_SANITIZERS)
     target_compile_options(lod_benchmark PRIVATE -fsanitize=address,undefined -fno-omit-frame-pointer)
     target_link_options(lod_benchmark PRIVATE -fsanitize=address,undefined)
@@ -1174,6 +1180,8 @@ endif()
 add_executable(lod_render_smoke EXCLUDE_FROM_ALL benchmarks/lod_render_smoke.cpp)
 target_link_libraries(lod_render_smoke PRIVATE render game)
 target_include_directories(lod_render_smoke PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
+target_compile_definitions(lod_render_smoke PRIVATE
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}")
 
 # DEVICE TARGET: generated item icons need bgfx readback and a display. Never
 # registered in CTest; see tests/README.md.

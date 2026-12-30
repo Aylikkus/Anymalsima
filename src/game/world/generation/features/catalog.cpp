@@ -388,7 +388,7 @@ std::vector<FeatureMaterial> bindMaterials(const Definition& d,
             validateFeatureMaterial(d, path, slot.block, slot.role, assets);
         materials.push_back({slot.role, id});
     }
-    if (d.landform) {
+    if (d.landform && assets) {
         auto require = [&](MaterialRole role) {
             if (!seen[size_t(role)])
                 error(d, "materials." + std::string(materialRoleKey(role)),

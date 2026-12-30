@@ -2100,6 +2100,16 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // changes only: soil quality, water and gameplay edits keep their usual
     // paths.
     if (result.count > 0) {
+        const bool compiledSalt =
+            data.featureContext &&
+            !data.featureContext->catalog
+                 ->roleFeatures[size_t(features::MaterialRole::SaltCrust)]
+                 .empty();
+        const bool compiledFrozen =
+            data.featureContext &&
+            !data.featureContext->catalog
+                 ->roleFeatures[size_t(features::MaterialRole::Permafrost)]
+                 .empty();
         if (data.featureContext) {
             const auto& catalog = *data.featureContext->catalog;
             const auto shape = data.isSphere() ? WorldShape::SphereOctahedral
@@ -2126,23 +2136,25 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                                                result);
                 }
             }
-        } else {
-            if (landmark.salt && !submerged && selected->salt_crust_block_id) {
-                result.layers[0].block_id = selected->salt_crust_block_id;
-                result.layers[0].topsoil = false;
+        }
+        // Partial-selector fixtures bind no material roles; keep their
+        // captured substrate fallback instead of applying no crust at all.
+        if (!compiledSalt && landmark.salt && !submerged &&
+            selected->salt_crust_block_id) {
+            result.layers[0].block_id = selected->salt_crust_block_id;
+            result.layers[0].topsoil = false;
+        }
+        if (!compiledFrozen && landmark.frozen &&
+            selected->permafrost_block_id) {
+            if (result.count == 1 && result.layers[0].thickness_m > 1) {
+                result.layers[1] = result.layers[0];
+                result.layers[1].depth_from_surface_m = 1;
+                result.layers[1].thickness_m = result.layers[0].thickness_m - 1;
+                result.layers[0].thickness_m = 1;
+                result.count = 2;
             }
-            if (landmark.frozen && selected->permafrost_block_id) {
-                if (result.count == 1 && result.layers[0].thickness_m > 1) {
-                    result.layers[1] = result.layers[0];
-                    result.layers[1].depth_from_surface_m = 1;
-                    result.layers[1].thickness_m =
-                        result.layers[0].thickness_m - 1;
-                    result.layers[0].thickness_m = 1;
-                    result.count = 2;
-                }
-                for (int i = 1; i < result.count; ++i)
-                    result.layers[i].block_id = selected->permafrost_block_id;
-            }
+            for (int i = 1; i < result.count; ++i)
+                result.layers[i].block_id = selected->permafrost_block_id;
         }
     }
     // Cover grows on the top topsoil tile. The source region chooses the

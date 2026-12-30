@@ -4,6 +4,7 @@
 #include <vector>
 
 #include "flora_assets.hpp"
+#include "selector_fixture.hpp"
 #include "serialization/file_io.hpp"
 #include "world/climate/local_temperature.hpp"
 #include "world/climate/thermal_source_tracker.hpp"
@@ -29,6 +30,16 @@
 #include "world_fixture.hpp"
 
 namespace {
+const features::Context* selector() {
+    static const auto context = test::selectorContext();
+    return context.get();
+}
+
+void bindSelector(World& world) {
+    world.featureContext = test::selectorContext(
+        world.shape, uint32_t(world.genSettings.feature_seed));
+}
+
 void checkDryLandmarkCell(const World& world,
                           const std::vector<uint16_t>& lakeCoverage, int x0,
                           int z0, int x1, int z1) {
@@ -93,6 +104,7 @@ World volcanoWorld(bool flagged, int width = 5, int height = 5,
         }
     if (flagged)
         world.regions[size_t(2) * width + 2].addFeature(FeatureMask::VOLCANO);
+    bindSelector(world);
     return world;
 }
 
@@ -148,6 +160,7 @@ World landmarkWorld(FeatureMask feature, int baseY = SEA_LEVEL_Y + 70,
         }
     if (feature != FeatureMask::None)
         world.regions[size_t(2) * width + 2].addFeature(feature);
+    bindSelector(world);
     return world;
 }
 
@@ -256,17 +269,17 @@ double coreStep(const TerrainSampler& sampler,
 
 TEST(glacier_layout_and_selection) {
     using Shape = landforms::Glacier::Shape;
-    const auto small = landforms::glacierAt(1, 1, 20);
+    const auto small = landforms::glacierAt(1, 1, 20, selector());
     CHECK(small.heightAt(192, 192) >= 5);
     CHECK(!small.heightAt(257, 192));
 
-    const auto mound = landforms::glacierAt(1, 1, 35);
+    const auto mound = landforms::glacierAt(1, 1, 35, selector());
     CHECK(mound.shape == Shape::Mound);
     // No hollow centre, even on the steep, broken variant.
     for (int z = -24; z <= 24; ++z)
         for (int x = -24; x <= 24; ++x)
             CHECK(mound.heightAt(192 + x, 192 + z) >= 5);
-    const auto ridge = landforms::glacierAt(1, 1, 25);
+    const auto ridge = landforms::glacierAt(1, 1, 25, selector());
     CHECK(ridge.shape == Shape::Ridge);
     CHECK(ridge.heightAt(192, 192) >= 5);
     const auto sample = [&](double u, double v) {
@@ -352,8 +365,8 @@ TEST(glacier_natural_seed_sites) {
     for (const auto& region : world.regions) {
         if (!region.hasFeature(FeatureMask::GLACIER)) continue;
         CHECK(region.temperature_c < -5);
-        const auto wall = landforms::glacierAt(region.coord.x, region.coord.y,
-                                               settings.feature_seed);
+        const auto wall = landforms::glacierAt(
+            region.coord.x, region.coord.y, settings.feature_seed, selector());
         const int x = int(wall.centerX);
         const int z = int(wall.centerZ);
         const auto data = TerrainNeighborhood::capture(
@@ -665,13 +678,15 @@ TEST(volcano_shape_and_control) {
 TEST(volcano_height_classes_and_cluster_core) {
     uint32_t clustered = 0;
     for (uint32_t seed = 1; seed < 200000 && !clustered; ++seed)
-        if (landforms::volcanoProvinceActive(2, 2, seed)) clustered = seed;
+        if (landforms::volcanoProvinceActive(2, 2, seed, selector()))
+            clustered = seed;
     CHECK(clustered != 0);
 
     int high = 0, medium = 0, low = 0;
     for (int z = 0; z < 6; ++z)
         for (int x = 0; x < 6; ++x) {
-            const auto size = landforms::volcanoSizeAt(x, z, clustered);
+            const auto size =
+                landforms::volcanoSizeAt(x, z, clustered, selector());
             const bool core = (x == 2 || x == 3) && (z == 2 || z == 3);
             const bool ring = x >= 1 && x <= 4 && z >= 1 && z <= 4;
             if (core)
@@ -693,11 +708,13 @@ TEST(volcano_height_classes_and_cluster_core) {
 
     // A standalone province uses all three classes at random.
     uint32_t randomSeed = 1;
-    while (landforms::volcanoProvinceActive(0, 0, randomSeed)) ++randomSeed;
+    while (landforms::volcanoProvinceActive(0, 0, randomSeed, selector()))
+        ++randomSeed;
     int counts[3] = {};
     for (int z = 0; z < 60; ++z)
         for (int x = 0; x < 60; ++x)
-            ++counts[int(landforms::volcanoSizeAt(x, z, randomSeed))];
+            ++counts[int(
+                landforms::volcanoSizeAt(x, z, randomSeed, selector()))];
     CHECK(counts[0] > 0 && counts[1] > 0 && counts[2] > 0);
 
     // The actual peak order follows the class for a synthetic cluster.
@@ -707,7 +724,8 @@ TEST(volcano_height_classes_and_cluster_core) {
     world.regions[size_t(2) * world.width + 0].addFeature(FeatureMask::VOLCANO);
     const auto peak = [&](int x, int z) {
         return landforms::regionCeiling(
-            world.regions[size_t(z) * world.width + x], clustered, true);
+            world.regions[size_t(z) * world.width + x], clustered, true,
+            selector());
     };
     CHECK(peak(2, 2) > peak(1, 2));
     CHECK(peak(1, 2) > peak(0, 2));
@@ -1854,7 +1872,8 @@ TEST(landform_depression_salt_pan_replays_as_bare_crust) {
     TerrainSampler terrain(data);
     const auto footprint = landforms::landmarkFootprint(
         landforms::LandmarkKind::SaltFlats, 2, 2,
-        world.genSettings.feature_seed, world.generatorVersion);
+        world.genSettings.feature_seed, world.generatorVersion,
+        world.featureContext.get());
     const int x = int(footprint.centerX), z = int(footprint.centerZ);
     const auto floor = terrain.sample(x, z);
     EQUAL(floor.surface_y, region.landform_level_m, "flat depression floor");
@@ -1998,7 +2017,8 @@ TEST(landform_ravine_natural_seed_probe) {
             world.regions[size_t(first->y) * world.width + first->x];
         const auto strip = landforms::ravineStripForRegion(
             first->x, first->y, uint32_t(world.genSettings.feature_seed),
-            world.width, world.height, anchor.ravine);
+            world.width, world.height, anchor.ravine,
+            world.featureContext.get());
         CHECK(strip.active);
         if (strip.active) {
             const auto& start =
@@ -2261,6 +2281,7 @@ TEST(landform_wet_ground_generates_ramps_with_water) {
             region.crust = CrustType::OCEANIC;
             region.vegetation = VegetationType::NONE;
         }
+    bindSelector(world);
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
     TerrainSampler sampler(data);
     int wetRamps = 0;
@@ -2377,7 +2398,7 @@ landforms::LandformCluster findCluster(landforms::ClusterFamily family,
     for (int rz = 0; rz < extent; ++rz)
         for (int rx = 0; rx < extent; ++rx) {
             const auto cluster =
-                landforms::clusterAt(family, rx, rz, featureSeed);
+                landforms::clusterAt(family, rx, rz, featureSeed, selector());
             if (cluster.active && cluster.fitsWorld(extent, extent))
                 return cluster;
         }
@@ -2387,9 +2408,9 @@ landforms::LandformCluster findCluster(landforms::ClusterFamily family,
 void stampCluster(World& world, const landforms::LandformCluster& cluster,
                   FeatureMask feature, LandType land) {
     for (auto& region : world.regions) {
-        const auto candidate =
-            landforms::clusterAt(cluster.family, region.coord.x, region.coord.y,
-                                 world.genSettings.feature_seed);
+        const auto candidate = landforms::clusterAt(
+            cluster.family, region.coord.x, region.coord.y,
+            world.genSettings.feature_seed, world.featureContext.get());
         if (!candidate.active ||
             candidate.referenceRegionX != cluster.referenceRegionX ||
             candidate.referenceRegionZ != cluster.referenceRegionZ)
@@ -2545,7 +2566,7 @@ TEST(landform_salt_clusters_form_a_flat_dent) {
             continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
-            uint32_t(settings.feature_seed));
+            uint32_t(settings.feature_seed), world.featureContext.get());
         if (!cluster.active) continue;
         checkDryLandmarkCell(
             world, lakeCoverage, cluster.cellStartX, cluster.cellStartZ,
@@ -2600,12 +2621,12 @@ TEST(landform_wide_relief_profiles) {
     const int baseY = SEA_LEVEL_Y + 90;
     constexpr uint32_t seed = 5678;
 
-    const auto plateau =
-        landforms::landmarkFootprint(landforms::LandmarkKind::Plateau, 2, 2,
-                                     seed, WorldMeta::GeneratorVersion);
-    const auto crater =
-        landforms::landmarkFootprint(landforms::LandmarkKind::Crater, 2, 2,
-                                     seed, WorldMeta::GeneratorVersion);
+    const auto plateau = landforms::landmarkFootprint(
+        landforms::LandmarkKind::Plateau, 2, 2, seed,
+        WorldMeta::GeneratorVersion, selector());
+    const auto crater = landforms::landmarkFootprint(
+        landforms::LandmarkKind::Crater, 2, 2, seed,
+        WorldMeta::GeneratorVersion, selector());
     CHECK(plateau.radius >= TerrainTuning::RegionX * .6);
     CHECK(plateau.radius <= TerrainTuning::RegionX * 1.5 + .01);
     CHECK(crater.radius >= TerrainTuning::RegionX * .09);
@@ -2681,7 +2702,8 @@ TEST(landform_wide_relief_sites_do_not_overlap) {
         Site site{kind, region.coord.x, region.coord.y,
                   landforms::landmarkFootprint(
                       kind, region.coord.x, region.coord.y,
-                      world.genSettings.feature_seed, world.generatorVersion)};
+                      world.genSettings.feature_seed, world.generatorVersion,
+                      world.featureContext.get())};
         CHECK(!riverNear(site.x, site.z));
         if (kind == landforms::LandmarkKind::Plateau)
             ++plateaus;
@@ -3106,6 +3128,8 @@ TEST(feature_permafrost_columns) {
         auto world = landmarkWorld(FeatureMask::PERMAFROST, SEA_LEVEL_Y + 45);
         world.setShape(shape);
         world.genSettings.setShape(shape);
+        world.featureContext = features::bindContext(
+            catalog, shape, uint32_t(world.genSettings.feature_seed));
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         auto unbound = halo;
         for (auto& region : unbound.regions) region.permafrost_block_id = 0;

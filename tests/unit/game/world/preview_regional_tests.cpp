@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "feature_atlas.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/preview/preview_build.hpp"
@@ -659,6 +660,7 @@ TEST(preview_regional_overhead_marks_center_on_terrain) {
         request.featureSeed = 90;
         request.cellAt = cellAt;
         request.presentation = test::volcanoPresentation();
+        request.featureContext = test::selectorContext(WorldShape::Torus, 90);
         return preview_raster::rasterize(request);
     };
     const Image angled = render(false);
@@ -667,7 +669,8 @@ TEST(preview_regional_overhead_marks_center_on_terrain) {
     CHECK(!overhead.empty());
 
     landforms::VolcanoOwner owner;
-    CHECK(landforms::volcanoOwnerForCell(6, 6, 420, 90, owner));
+    CHECK(landforms::volcanoOwnerForCell(6, 6, 420, 90, owner,
+                                         test::selectorProbe()));
     const double scale = double(pixels) / regions;
     const int cx =
         int(std::lround(owner.centerX / WorldWrap::RegionSize * scale));

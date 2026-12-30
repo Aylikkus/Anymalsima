@@ -2,6 +2,7 @@
 #include <set>
 
 #include "render/renderer_api.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
@@ -36,6 +37,7 @@ World wrappedWorld(int width, int depth, int height = 430) {
             r.land = LandType::HILLS;
             r.vegetation = VegetationType::GRASS;
         }
+    test::bindSelector(world);
     return world;
 }
 
@@ -256,6 +258,7 @@ World rectangularWorld(int width, int depth, int surface = 430) {
             r.land = LandType::HILLS;
             r.vegetation = VegetationType::GRASS;
         }
+    test::bindSelector(world);
     return world;
 }
 
@@ -507,6 +510,7 @@ TEST(ice_grave_deep_water_column) {
     region.coord = {0, 0};
     region.land = LandType::DEEP_WATER;
     region.addFeature(FeatureMask::ICE_GRAVE);
+    test::bindSelector(world);
     const auto terrain = TerrainNeighborhood::capture(world, {0, 0}, assets);
     const auto columns = TerrainSampler(terrain).columns(0, 0);
     int deepest = 0;

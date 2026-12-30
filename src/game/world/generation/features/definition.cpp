@@ -759,6 +759,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "polar_cap") {
         PolarCap p;
+        p.enabled = true;
         field.object({"op", "temperature_lt_c", "torus_rows_per_100",
                       "sphere_width_per_512", "snow_m"});
         p.temperature_lt_c = field.get("temperature_lt_c").number(-100, 100);
@@ -786,6 +787,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "basin") {
         Basin p;
+        p.enabled = true;
         field.object({"op", "coverage_min", "desert_temperature_gte_c",
                       "desert_humidity_lt", "desert_salt", "desert_chance",
                       "keep_sphere_pocket"});
@@ -802,6 +804,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "distributary") {
         Distributary p;
+        p.enabled = true;
         field.object({"op", "salt", "chance", "strength_min", "wide_min",
                       "guaranteed_min", "half_width_min", "outlets_min",
                       "mark_fork", "mark_inlets", "mark_mouths"});
@@ -821,6 +824,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "pocket") {
         Pocket p;
+        p.enabled = true;
         field.object({"op", "salt", "chance", "saturation_gt", "min_radius",
                       "max_radius", "min_depth_m", "max_depth_m", "bank_m",
                       "lake_bank"});
@@ -839,6 +843,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "mosaic") {
         Mosaic p;
+        p.enabled = true;
         field.object({"op", "zone", "salt", "saturation_gt", "humidity_gt",
                       "strength_min", "strength_gt", "pool_gt", "edge_penalty",
                       "max_depth_m"});

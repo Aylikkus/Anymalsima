@@ -1138,10 +1138,10 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
     return false;
 }
 
-double reliefCraterRoll(int64_t regionX, int64_t regionZ,
-                        uint32_t featureSeed) {
+double reliefCraterRoll(int64_t regionX, int64_t regionZ, uint32_t featureSeed,
+                        const features::Context* context) {
     return SoilGenerator::unit(
-        regionX, regionZ, featureSeed ^ features::profiles(nullptr).bowl.salt);
+        regionX, regionZ, featureSeed ^ features::profiles(context).bowl.salt);
 }
 
 bool selectMissingCrater(World& world,

@@ -5,6 +5,7 @@
 #include <set>
 
 #include "render/renderer_api.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/chunk/chunk_manager.hpp"
@@ -35,6 +36,7 @@ World worldForLod(int width = 6, int depth = 6, int height = 430) {
             r.coord = {unsigned(x), unsigned(z)};
             r.land = LandType::HILLS;
         }
+    test::bindSelector(world);
     return world;
 }
 std::atomic_bool running{false};
@@ -802,11 +804,11 @@ TEST(surface_ice_sphere_cold_columns_without_region_flags) {
             EQUAL(ice.featureDepthAt(x, z - 2 * n, sea), 16,
                   "ice sheet is stable in an atlas image");
         }
-        const auto columns = terrain.columns(x / Chunk::SIZE_X,
-                                             z / Chunk::SIZE_Z);
-        const auto& column = columns.columns[(z % Chunk::SIZE_Z) *
-                                                  Chunk::SIZE_X +
-                                              x % Chunk::SIZE_X];
+        const auto columns =
+            terrain.columns(x / Chunk::SIZE_X, z / Chunk::SIZE_Z);
+        const auto& column =
+            columns.columns[(z % Chunk::SIZE_Z) * Chunk::SIZE_X +
+                            x % Chunk::SIZE_X];
         if (column.water.wet()) {
             EQUAL(column.iceDepth, 16, "generated polar water has ice");
             ++wetPoles;

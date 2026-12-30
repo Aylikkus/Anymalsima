@@ -6,6 +6,7 @@
 
 #include "flora_assets.hpp"
 #include "lod_scene.hpp"
+#include "selector_fixture.hpp"
 #include "serialization/file_io.hpp"
 #include "serialization/section_container.hpp"
 #include "test.hpp"
@@ -65,6 +66,7 @@ World basinWorld() {
     set(WrappedCoast, 330, LandType::DEEP_WATER);
     auto& river = world.rivers.emplace_back();
     river.path = {{{3, 5}, 1}, {{3, 4}, 2}};
+    test::bindSelector(world);
     return world;
 }
 
@@ -104,6 +106,7 @@ World sparseLakeWorld(bool desert) {
     for (int x = 0; x < W; ++x) set(x, 0, 300, LandType::DEEP_WATER);
     for (int z = 2; z < H - 1; z += 2)
         for (int x = 2; x < W - 1; x += 2) set(x, z, 450, LandType::PLAINS);
+    test::bindSelector(world);
     return world;
 }
 
@@ -1019,6 +1022,7 @@ TEST(hydrology_wide_river_splits_across_full_delta_width) {
         }
     auto& route = world.rivers.emplace_back();
     for (int z = 9; z >= 1; --z) route.path.push_back({{6, float(z)}, 8192});
+    test::bindSelector(world);
     world.hydrology = Hydro::build(world, {}, true, true, true, true, true,
                                    true, true, nullptr, {}, 4);
     CHECK(world.hydrology);
@@ -4448,6 +4452,7 @@ TEST(hydrology_bed_fast_seam_edit_stays_dry_on_reload) {
         region.land = LandType::DEEP_WATER;
         region.addFeature(FeatureMask::ICE_GRAVE);
     }
+    test::bindSelector(world);
     world.hydrology = GeneratedHydrology::build(world, {}, false);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
     WaterEditFixture f(world, true);
@@ -5114,6 +5119,7 @@ TEST(hydrology_natural_marsh_bank_does_not_drain) {
             region.temperature_c = 18;
         }
     world.regions[12].addFeature(FeatureMask::MARSH);
+    test::bindSelector(world);
     world.hydrology = GeneratedHydrology::build(world);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
 

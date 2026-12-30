@@ -3,18 +3,18 @@
 namespace features {
 struct Context;
 struct PolarCap {
-    bool enabled = true;
-    float temperature_lt_c = -15;
-    int torus_rows_per_100 = 1, sphere_width_per_512 = 39, snow_m = 16;
+    bool enabled = false;
+    float temperature_lt_c = 0;
+    int torus_rows_per_100 = 0, sphere_width_per_512 = 0, snow_m = 0;
 };
 struct FrozenCover {
-    int depth_m = 1;
-    double sphere_temperature_lt_c = -15;
+    int depth_m = 0;
+    double sphere_temperature_lt_c = 0;
 };
 struct IceProfile {
     PolarCap polar;
     FrozenCover thin;
-    FrozenCover sheet{16};
+    FrozenCover sheet{};
     // Interpolate the historical thin/sheet classes first. Changing physical
     // depth must not move the shelf or the noisy margin between classes.
     int depth(int cover) const {

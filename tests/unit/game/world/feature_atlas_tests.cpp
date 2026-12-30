@@ -253,6 +253,7 @@ TEST(feature_atlas_errors) {
 #include <span>
 
 #include "feature_atlas.hpp"
+#include "selector_fixture.hpp"
 #include "utils/feature_labels.hpp"
 #include "utils/sha256.hpp"
 #include "world/preview/preview_raster.hpp"
@@ -336,6 +337,7 @@ preview_raster::Request baselineRequest(int regions, int pixels,
         return cells[size_t(cz) * regions + cx];
     };
     request.presentation = test::volcanoPresentation();
+    request.featureContext = test::selectorContext();
     return request;
 }
 

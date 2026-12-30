@@ -11,6 +11,7 @@
 #include "feature_atlas.hpp"
 #include "flora_assets.hpp"
 #include "items/rock.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/generation/landforms.hpp"
@@ -1453,6 +1454,7 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
             region.vegetation = VegetationType::GRASS;
         }
     world.regions[4 * 6 + 3].addFeature(FeatureMask::VOLCANO);
+    test::bindSelector(world);
 
     preview_surface::Sampler map(world, assets,
                                  std::make_shared<SurfaceInputCache>(16));
@@ -2061,6 +2063,7 @@ TEST(preview_surface_sphere_columns_clamp_at_the_atlas_edge) {
             region.vegetation = VegetationType::GRASS;
         }
     }
+    test::bindSelector(world);
     CHECK(world.isSphere());
 
     preview_surface::Sampler map(world, assets,

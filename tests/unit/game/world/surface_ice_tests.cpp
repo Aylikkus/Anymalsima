@@ -4,6 +4,7 @@
 #include <utility>
 
 #include "items/ice_strength.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/grounded_probe.hpp"
@@ -330,6 +331,7 @@ TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
     }
     world.regions[0].addFeature(FeatureMask::ICE_SHEET);
     world.regions[1].addFeature(FeatureMask::SEA_ICE);
+    test::bindSelector(world);
     surface_ice::Regional regional(world);
     CHECK(regional.update(0.));
     CHECK(regional.targetAt(64, 64) > 15.f);
@@ -534,6 +536,5 @@ TEST(surface_ice_break_restores_only_the_contacted_patch) {
     CHECK(adjacent && !adjacent->fractured);
     EQUAL(adjacent->frozen, volume, "intact ice remains frozen after reload");
     EQUAL(reopened->cells.fill(edge), 255, "fracture's liquid credit persists");
-    EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 510,
-          "restored balance");
+    EQUAL(loaded.liquidTotal() + loaded.frozenTotal(), 510, "restored balance");
 }

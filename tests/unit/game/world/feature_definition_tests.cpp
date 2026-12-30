@@ -1548,7 +1548,18 @@ TEST(feature_world_material_runtime) {
             "id":"base:world_materials",
             "materials":{"frozen_water":"blocks.mod_ice",
                          "snow_deposit":"blocks.loam"}})");
-    auto catalog = features::compile({worldMaterials}, &assets);
+    const auto root = std::filesystem::path(ASSET_ROOT);
+    auto readFeature = [&](const char* file) {
+        auto doc = FileIO::readJson(root / file);
+        doc.erase("materials");
+        return features::parse(file, doc.dump());
+    };
+    auto catalog = features::compile(
+        {worldMaterials,
+         readFeature("assets/data/features/regional/ice_grave.json"),
+         readFeature("assets/data/features/regional/ice_sheet.json"),
+         readFeature("assets/data/features/regional/sea_ice.json")},
+        &assets);
     const auto ice = assets.getStorage<Block>().get("blocks.mod_ice").id;
     const auto snow = assets.getStorage<Block>().get("blocks.loam").id;
 

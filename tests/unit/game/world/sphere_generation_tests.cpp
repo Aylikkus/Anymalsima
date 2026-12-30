@@ -11,6 +11,7 @@
 
 #include "feature_atlas.hpp"
 #include "flora_assets.hpp"
+#include "selector_fixture.hpp"
 #include "sphere_fingerprint.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
@@ -90,6 +91,8 @@ World syntheticSphereRelief(uint32_t featureSeed, int regions,
     anchor.land =
         feature == FeatureMask::PLATEAU ? LandType::HILLS : LandType::PLAINS;
     anchor.features = feature;
+    world.featureContext = test::selectorContext(
+        WorldShape::SphereOctahedral, uint32_t(world.genSettings.feature_seed));
     return world;
 }
 
@@ -121,7 +124,8 @@ World syntheticSphereRavine(uint32_t featureSeed, int regions, int cellStartX,
         std::min(landforms::RavineCellRegions, regions - cellStartZ);
     const auto strip = landforms::ravineStripAtCanonicalCell(
         cellStartX, cellStartZ, uint32_t(world.genSettings.feature_seed),
-        cellSizeX, cellSizeZ, selector);
+        cellSizeX, cellSizeZ, selector,
+        test::selectorProbe(WorldShape::SphereOctahedral));
     if (stripOut) *stripOut = strip;
     if (!strip.active) return world;
     const int x0 = std::min(strip.startRegionX, strip.endRegionX);
@@ -149,7 +153,8 @@ bool findSphereRavineStrip(uint32_t& seedOut, uint16_t& selectorOut,
         for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
              ++selector) {
             const auto strip = landforms::ravineStripAtCanonicalCell(
-                0, 0, featureSeed, regions, regions, selector);
+                0, 0, featureSeed, regions, regions, selector,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             if (!strip.active) continue;
             if (nearEdge &&
                 std::max(strip.startRegionX, strip.endRegionX) != regions - 1)
@@ -191,7 +196,8 @@ bool findSphereRavineFixture(SphereRavineFixture& out, int regions = 4,
         for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
              ++selector) {
             const auto strip = landforms::ravineStripAtCanonicalCell(
-                0, 0, featureSeed, regions, regions, selector);
+                0, 0, featureSeed, regions, regions, selector,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             if (!strip.active) continue;
             if (nearEdge &&
                 std::max(strip.startRegionX, strip.endRegionX) != regions - 1)
@@ -258,7 +264,8 @@ bool findEdgeSaltCluster(uint32_t& seedOut,
                 const auto cluster = landforms::clusterAtSphere(
                     landforms::ClusterFamily::SaltFlats,
                     cell.startX + cell.sizeX / 2, cell.startZ + cell.sizeZ / 2,
-                    featureSeed, topology);
+                    featureSeed, topology,
+                    test::selectorProbe(WorldShape::SphereOctahedral));
                 if (!cluster.active || !cluster.fitsSphere(regions, regions))
                     continue;
                 seedOut = seed;
@@ -541,9 +548,10 @@ TEST(sphere_landmark_relief_surface_is_seam_consistent) {
     {
         const World world =
             syntheticSphereRelief(seed, Regions, FeatureMask::PLATEAU, 0, 1);
-        const auto footprint =
-            landforms::landmarkFootprint(landforms::LandmarkKind::Plateau, 0, 1,
-                                         seed, WorldMeta::GeneratorVersion);
+        const auto footprint = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Plateau, 0, 1, seed,
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         const auto halo = TerrainNeighborhood::baseCapture(world, {0, 1}, true);
         const TerrainSampler sampler(halo);
         CHECK(sampler.landmarkAt(footprint.centerX, footprint.centerZ).present);
@@ -580,7 +588,8 @@ TEST(sphere_landmark_relief_surface_is_seam_consistent) {
     for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
         const auto footprint = landforms::landmarkFootprint(
             landforms::LandmarkKind::Plateau, 0, 0, candidate,
-            WorldMeta::GeneratorVersion);
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         if (footprint.radius >
             std::hypot(footprint.centerX, footprint.centerZ) + 2.0) {
             cornerSeed = candidate;
@@ -610,7 +619,8 @@ TEST(sphere_landmark_crater_surface_is_seam_consistent) {
     for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
         const auto site = landforms::landmarkFootprint(
             landforms::LandmarkKind::Crater, 0, 1, candidate,
-            WorldMeta::GeneratorVersion);
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         if (site.radius > site.centerX + 8.0) {
             seed = candidate;
             footprint = site;
@@ -678,8 +688,9 @@ TEST(sphere_landmark_small_world_crater_fallback) {
     // The shared pass rolls from the derived feature seed carried by the
     // world, not the master seed passed to WorldGenSettings::fromSeed.
     const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
-    const double chosen =
-        landforms::reliefCraterRoll(chosenX, chosenZ, featureSeed);
+    const double chosen = landforms::reliefCraterRoll(
+        chosenX, chosenZ, featureSeed,
+        test::selectorProbe(WorldShape::SphereOctahedral));
     for (int z = 0; z < Regions; ++z)
         for (int x = 0; x < Regions; ++x) {
             if (x == chosenX && z == chosenZ) continue;
@@ -691,7 +702,10 @@ TEST(sphere_landmark_small_world_crater_fallback) {
                 continue;
             if (landforms::riverInLandmarkSquare(world, x, z)) continue;
             CHECK(chosen <=
-                  landforms::reliefCraterRoll(x, z, featureSeed) + 1e-15);
+                  landforms::reliefCraterRoll(
+                      x, z, featureSeed,
+                      test::selectorProbe(WorldShape::SphereOctahedral)) +
+                      1e-15);
         }
     // A world that already has a crater is left alone.
     CHECK(!landforms::selectMissingCrater(world));
@@ -712,7 +726,8 @@ TEST(sphere_landmark_relief_seam_queries_agree) {
             uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
         const auto site = landforms::landmarkFootprint(
             landforms::LandmarkKind::Plateau, 0, 1, featureSeed,
-            WorldMeta::GeneratorVersion);
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         if (site.radius > site.centerX + 8.0) {
             seed = candidate;
             footprint = site;
@@ -764,12 +779,14 @@ TEST(sphere_landmark_relief_overlap_rejects_seam_pair) {
     for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
         const uint32_t derived =
             uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
-        const auto a =
-            landforms::landmarkFootprint(landforms::LandmarkKind::Crater, 0, 1,
-                                         derived, WorldMeta::GeneratorVersion);
-        const auto b =
-            landforms::landmarkFootprint(landforms::LandmarkKind::Crater, 0, 2,
-                                         derived, WorldMeta::GeneratorVersion);
+        const auto a = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Crater, 0, 1, derived,
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
+        const auto b = landforms::landmarkFootprint(
+            landforms::LandmarkKind::Crater, 0, 2, derived,
+            WorldMeta::GeneratorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         const double gap = landforms::seam::ownerDistance(
             topology, a.centerX, a.centerZ, b.centerX, b.centerZ);
         if (gap < a.radius + b.radius) {
@@ -796,7 +813,8 @@ TEST(sphere_landmark_relief_overlap_rejects_seam_pair) {
             if ((x == 0 && (z == 1 || z == 2))) continue;
             const auto self = landforms::landmarkFootprint(
                 landforms::LandmarkKind::Crater, x, z, featureSeed,
-                WorldMeta::GeneratorVersion);
+                WorldMeta::GeneratorVersion,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             bool physicalOverlap = false;
             for (const auto& other : {west, east}) {
                 const double gap = landforms::seam::ownerDistance(
@@ -843,7 +861,8 @@ TEST(sphere_landmark_relief_lod_matches_detailed_columns) {
                                   : landforms::LandmarkKind::Plateau;
             const auto footprint = landforms::landmarkFootprint(
                 kind, x, z, uint32_t(world.genSettings.feature_seed),
-                world.generatorVersion);
+                world.generatorVersion,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             const int sampleX = int(std::floor(footprint.centerX));
             const int sampleZ = int(std::floor(footprint.centerZ));
             if (sampleX < 0 || sampleZ < 0 || sampleX >= lod.width() ||
@@ -922,7 +941,9 @@ TEST(sphere_landmark_volcano_surface_is_seam_consistent) {
     const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
     const int baseY = world.regions[size_t(1) * Regions].land_height_m;
     landforms::VolcanoOwner owner;
-    CHECK(landforms::volcanoOwnerForCell(0, 1, baseY, featureSeed, owner));
+    CHECK(landforms::volcanoOwnerForCell(
+        0, 1, baseY, featureSeed, owner,
+        test::selectorProbe(WorldShape::SphereOctahedral)));
     // Region (0,1) sits near the west edge, so its cone footprint reaches
     // through the seam while its summit stays inside the canonical region.
     CHECK(owner.outerRadius > owner.centerX + 8.0);
@@ -984,8 +1005,9 @@ TEST(sphere_landmark_volcano_surface_is_seam_consistent) {
     for (uint32_t candidate = 1; candidate < 100000; ++candidate) {
         const uint32_t derived =
             uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
-        if (!landforms::volcanoOwnerForCell(0, 0, SEA_LEVEL_Y + 80, derived,
-                                            cornerOwner))
+        if (!landforms::volcanoOwnerForCell(
+                0, 0, SEA_LEVEL_Y + 80, derived, cornerOwner,
+                test::selectorProbe(WorldShape::SphereOctahedral)))
             continue;
         if (cornerOwner.outerRadius >
             std::hypot(cornerOwner.centerX, cornerOwner.centerZ) + 2.0) {
@@ -1017,7 +1039,8 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
                               ? landforms::LandmarkKind::Crater
                               : landforms::LandmarkKind::Plateau;
         relief.push_back(landforms::landmarkFootprint(
-            kind, r.coord.x, r.coord.y, featureSeed, world.generatorVersion));
+            kind, r.coord.x, r.coord.y, featureSeed, world.generatorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral)));
     }
     const auto topology = world.topology();
     int selected = 0;
@@ -1027,14 +1050,17 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
                 world.regions[size_t(z) * world.width + size_t(x)];
             const bool candidate =
                 landforms::siteEligible(region) &&
-                landforms::volcanoSiteSelected(x, z, featureSeed);
+                landforms::volcanoSiteSelected(
+                    x, z, featureSeed,
+                    test::selectorProbe(WorldShape::SphereOctahedral));
             if (!candidate) {
                 CHECK(!region.hasFeature(FeatureMask::VOLCANO));
                 continue;
             }
             landforms::VolcanoOwner owner;
-            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
-                                                 featureSeed, owner));
+            CHECK(landforms::volcanoOwnerForCell(
+                x, z, region.land_height_m, featureSeed, owner,
+                test::selectorProbe(WorldShape::SphereOctahedral)));
             const bool overlaps = std::any_of(
                 relief.begin(), relief.end(), [&](const auto& site) {
                     const double gap = landforms::seam::ownerDistance(
@@ -1137,8 +1163,9 @@ TEST(sphere_landmark_volcano_preview_matches_generated_centre) {
             EQUAL(uint32_t(cell.features) & uint32_t(FeatureMask::VOLCANO),
                   uint32_t(FeatureMask::VOLCANO), "preview volcano flag");
             landforms::VolcanoOwner owner;
-            CHECK(landforms::volcanoOwnerForCell(x, z, region.land_height_m,
-                                                 featureSeed, owner));
+            CHECK(landforms::volcanoOwnerForCell(
+                x, z, region.land_height_m, featureSeed, owner,
+                test::selectorProbe(WorldShape::SphereOctahedral)));
             // Preview draws the cone at this canonical owner centre.
             CHECK(owner.centerX >= x * WorldWrap::RegionSize &&
                   owner.centerX < (x + 1) * WorldWrap::RegionSize);
@@ -1223,7 +1250,8 @@ TEST(sphere_landmark_volcano_lod_matches_detailed_columns) {
             landforms::VolcanoOwner owner;
             CHECK(landforms::volcanoOwnerForCell(
                 x, z, region.land_height_m,
-                uint32_t(world.genSettings.feature_seed), owner));
+                uint32_t(world.genSettings.feature_seed), owner,
+                test::selectorProbe(WorldShape::SphereOctahedral)));
             const int sampleX = int(std::floor(owner.centerX));
             const int sampleZ = int(std::floor(owner.centerZ));
             if (sampleX < 0 || sampleZ < 0 || sampleX >= lod.width() ||
@@ -1337,10 +1365,11 @@ TEST(sphere_landmark_cliff_selection_is_canonical) {
                 for (int x = cell.startX; x < cell.endX && !blocked; ++x)
                     blocked = memberBlocked(
                         world.regions[size_t(z) * world.width + size_t(x)]);
-            const bool expected = centerEligible(center) && !blocked &&
-                                  !cellWet(cell) &&
-                                  landforms::cliffSiteSelected(
-                                      cell.startX, cell.startZ, featureSeed);
+            const bool expected =
+                centerEligible(center) && !blocked && !cellWet(cell) &&
+                landforms::cliffSiteSelected(
+                    cell.startX, cell.startZ, featureSeed,
+                    test::selectorProbe(WorldShape::SphereOctahedral));
             EQUAL(center.hasFeature(FeatureMask::CLIFF), expected,
                   "sphere cliff cell selection");
             if (!expected) continue;
@@ -1614,7 +1643,8 @@ TEST(sphere_landmark_ravine_selection_is_canonical) {
             for (uint16_t selector = 1;
                  selector <= landforms::RavineSelectorMax; ++selector) {
                 const auto strip = landforms::ravineStripAtCanonicalCell(
-                    cx, cz, featureSeed, cellSizeX, cellSizeZ, selector);
+                    cx, cz, featureSeed, cellSizeX, cellSizeZ, selector,
+                    test::selectorProbe(WorldShape::SphereOctahedral));
                 if (!strip.active ||
                     !landforms::ravineStripEligible(world, strip))
                     continue;
@@ -1655,7 +1685,8 @@ TEST(sphere_landmark_ravine_selection_is_canonical) {
               region.ravine <= landforms::RavineSelectorMax);
         CHECK(landforms::ravineRegionEligible(region));
         const auto strip = landforms::sphereRavineStripForRegion(
-            region.coord.x, region.coord.y, featureSeed, w, h, region.ravine);
+            region.coord.x, region.coord.y, featureSeed, w, h, region.ravine,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         CHECK(strip.active);
         EQUAL(strip.selector, region.ravine, "member selector");
         CHECK(strip.containsRegion(region.coord.x, region.coord.y));
@@ -1787,7 +1818,8 @@ TEST(sphere_landmark_ravine_clipped_edge_cell) {
             uint32_t(WorldGenSettings::fromSeed(candidate).feature_seed);
         for (uint16_t code = 1; code <= landforms::RavineSelectorMax; ++code) {
             const auto candidateStrip = landforms::ravineStripAtCanonicalCell(
-                6, 6, featureSeed, 2, 2, code);
+                6, 6, featureSeed, 2, 2, code,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             if (!candidateStrip.active) continue;
             seed = candidate;
             selector = code;
@@ -1814,7 +1846,8 @@ TEST(sphere_landmark_ravine_clipped_edge_cell) {
             EQUAL(region.ravine, selector, "clipped cell member selector");
             const auto again = landforms::sphereRavineStripForRegion(
                 x, z, uint32_t(world.genSettings.feature_seed), Regions,
-                Regions, region.ravine);
+                Regions, region.ravine,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             CHECK(again.active);
             EQUAL(again.key, strip.key, "clipped cell owner key");
             CHECK(again.containsRegion(x, z));
@@ -2252,7 +2285,8 @@ TEST(sphere_landmark_relief_map_round_trip) {
                               : landforms::LandmarkKind::Plateau;
         const auto footprint = landforms::landmarkFootprint(
             kind, rx, rz, uint32_t(world.genSettings.feature_seed),
-            world.generatorVersion);
+            world.generatorVersion,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         sampleX = int(std::floor(footprint.centerX));
         sampleZ = int(std::floor(footprint.centerZ));
     }
@@ -2522,7 +2556,8 @@ TEST(sphere_landmark_badlands_selection_is_canonical) {
             if (!region.hasFeature(FeatureMask::BADLANDS)) continue;
             ++flagged;
             const auto cluster = landforms::clusterAtSphere(
-                landforms::ClusterFamily::Badlands, x, z, seed, topology);
+                landforms::ClusterFamily::Badlands, x, z, seed, topology,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             CHECK(cluster.active);
             CHECK(cluster.fitsSphere(w, h));
             CHECK(cluster.containsCellRegion(x, z));
@@ -2558,8 +2593,9 @@ TEST(sphere_landmark_badlands_surface_is_seam_consistent) {
         if (!region.hasFeature(FeatureMask::BADLANDS)) continue;
         rx = int(region.coord.x);
         rz = int(region.coord.y);
-        cluster = landforms::clusterAtSphere(landforms::ClusterFamily::Badlands,
-                                             rx, rz, seed, topology);
+        cluster = landforms::clusterAtSphere(
+            landforms::ClusterFamily::Badlands, rx, rz, seed, topology,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         break;
     }
     CHECK(rx >= 0 && cluster.active);
@@ -2599,7 +2635,8 @@ TEST(sphere_landmark_salt_selection_and_shared_level) {
             if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
             ++flagged;
             const auto cluster = landforms::clusterAtSphere(
-                landforms::ClusterFamily::SaltFlats, x, z, seed, topology);
+                landforms::ClusterFamily::SaltFlats, x, z, seed, topology,
+                test::selectorProbe(WorldShape::SphereOctahedral));
             CHECK(cluster.active);
             CHECK(cluster.fitsSphere(w, h));
             CHECK(cluster.containsCellRegion(x, z));
@@ -2631,9 +2668,9 @@ TEST(sphere_landmark_salt_selection_and_shared_level) {
     CHECK(world.hydrology);
     CHECK(!world.hydrology->waterAt(tx, tz, interiorLevel).wet());
 
-    const auto cluster =
-        landforms::clusterAtSphere(landforms::ClusterFamily::SaltFlats,
-                                   interiorX, interiorZ, seed, topology);
+    const auto cluster = landforms::clusterAtSphere(
+        landforms::ClusterFamily::SaltFlats, interiorX, interiorZ, seed,
+        topology, test::selectorProbe(WorldShape::SphereOctahedral));
     const int crustX = int(std::floor(cluster.centerX));
     const int crustZ = int(std::floor(cluster.centerZ));
     CHECK(landforms::saltFlatAt(world, crustX, crustZ));
@@ -2696,7 +2733,8 @@ TEST(sphere_landmark_cluster_lod_matches_detailed_columns) {
         rx = int(region.coord.x);
         rz = int(region.coord.y);
         cluster = landforms::clusterAtSphere(
-            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         break;
     }
     CHECK(rx >= 0 && cluster.active);
@@ -2723,7 +2761,8 @@ TEST(sphere_landmark_cluster_map_round_trip) {
         rx = int(region.coord.x);
         rz = int(region.coord.y);
         cluster = landforms::clusterAtSphere(
-            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         break;
     }
     CHECK(rx >= 0 && cluster.active);
@@ -2795,7 +2834,8 @@ TEST(sphere_landmark_salt_excludes_ordinary_plants) {
         rx = int(region.coord.x);
         rz = int(region.coord.y);
         cluster = landforms::clusterAtSphere(
-            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+            landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
+            test::selectorProbe(WorldShape::SphereOctahedral));
         break;
     }
     CHECK(rx >= 0 && cluster.active);

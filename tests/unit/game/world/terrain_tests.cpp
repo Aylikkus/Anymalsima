@@ -5,6 +5,7 @@
 #include <map>
 #include <vector>
 
+#include "selector_fixture.hpp"
 #include "world/chunk/location_manager.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
@@ -34,6 +35,7 @@ World terrainWorld(int width = 5, int height = 5, int ceiling = 420,
             r.humidity = .5;
             r.temperature_c = 15;
         }
+    test::bindSelector(world);
     return world;
 }
 void close(double a, double b, double tolerance = 1e-6) {
@@ -63,8 +65,8 @@ landforms::RavineStrip findRavineStrip(uint32_t& seedOut) {
     for (uint32_t seed = 1; seed < 200000; ++seed) {
         for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
              ++selector) {
-            const auto strip =
-                landforms::ravineStripAtCellStart(6, 6, seed, 18, 18, selector);
+            const auto strip = landforms::ravineStripAtCellStart(
+                6, 6, seed, 18, 18, selector, test::selectorProbe());
             if (!strip.active) continue;
             seedOut = seed;
             return strip;
@@ -111,6 +113,7 @@ World ravineWorld(const landforms::RavineStrip& strip, uint32_t seed,
                 region.addFeature(FeatureMask::RAVINE);
             }
     }
+    test::bindSelector(world);
     return world;
 }
 
@@ -805,8 +808,8 @@ TEST(ravine_candidates_are_bounded_regions) {
     for (uint32_t seed = 1; seed < 500; ++seed)
         for (uint16_t selector = 1; selector <= landforms::RavineSelectorMax;
              ++selector) {
-            const auto strip =
-                landforms::ravineStripAtCellStart(6, 6, seed, 18, 18, selector);
+            const auto strip = landforms::ravineStripAtCellStart(
+                6, 6, seed, 18, 18, selector, test::selectorProbe());
             if (!strip.active) continue;
             ++active;
             CHECK(strip.regionCount >= 2);
@@ -822,7 +825,8 @@ TEST(ravine_candidates_are_bounded_regions) {
             EQUAL(members, strip.regionCount, "one region row");
             // Any member reconstructs the identical strip.
             const auto again = landforms::ravineStripForRegion(
-                strip.startRegionX, strip.startRegionZ, seed, 18, 18, selector);
+                strip.startRegionX, strip.startRegionZ, seed, 18, 18, selector,
+                test::selectorProbe());
             CHECK(again.active);
             EQUAL(again.key, strip.key, "cell key");
             EQUAL(again.startRegionX, strip.startRegionX, "start region x");

@@ -1,6 +1,7 @@
 #include <climits>
 
 #include "flora_assets.hpp"
+#include "selector_fixture.hpp"
 #include "serialization/binary_stream.hpp"
 #include "world/editing/world_editor.hpp"
 #include "world/generation/ground_cover_climate.hpp"
@@ -32,6 +33,7 @@ World plainsWorld(int width = 5, int height = 5) {
             r.humidity = .6f;
             r.temperature_c = 15;
         }
+    test::bindSelector(world);
     return world;
 }
 void loadTestRock(test::FloraAssets& assets) {

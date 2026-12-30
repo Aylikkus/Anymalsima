@@ -1,4 +1,5 @@
 #pragma once
+#include "selector_fixture.hpp"
 #include "world/world.hpp"
 
 // Deterministic landscape with mountain silhouettes, mixed coastlines and
@@ -28,6 +29,7 @@ inline World lodScene(int side = 96) {
             r.vegetation = VegetationType::GRASS;
             if (x % 11 == 0) r.addFeature(FeatureMask::CLIFF);
         }
+    test::bindSelector(world);
     return world;
 }
 
@@ -70,5 +72,6 @@ inline World riverLodScene(int width = 128) {
                    {{float(width - 2), 3}, 512}};
     world.rivers = {std::move(main), std::move(branch)};
     world.rivers.push_back(world.rivers.front());
+    test::bindSelector(world);
     return world;
 }
