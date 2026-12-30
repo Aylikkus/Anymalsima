@@ -574,6 +574,30 @@ rolls are independent, with pointed crests restricted to rises of at least
 10 metres. `ground_to_sea` fills offshore columns from the bed up to sea
 level before adding the rise. Dry depressions always start at the bed.
 
+### Region-local composition
+
+A `local_relief` definition needs a new key and placement rules, and may
+declare up to eight ordered layers. Each layer is a `bench` or `bowl` with an
+explicit `radius_m` from 12 to 56 metres and an unsigned 32-bit `salt`. The
+radius stays below half a region, so placement and membership belong to the
+enclosing feature and no compatibility slot or extra halo is needed. On
+Sphere the tile is canonicalized before measuring from its region centre.
+The catalog accepts at most 32 such profiles.
+
+- A local `bench` uses `offset_m` from −32 to 0, `core` up to 0.9 and `warp`
+  up to 0.25. It blends toward the owning region's land height plus the
+  offset and a small noise detail.
+- A local `bowl` uses `min_depth_m` and `max_depth_m` from 1 to 16 with the
+  minimum no greater than the maximum, `rim_m` from 0 to 4, and increasing
+  fractions below one for `floor_fraction`, `rim_start` and `rim_end`.
+
+Layers run top to bottom in a continuous profile. Each blend is clamped
+between zero and the greater of the current terrain and the owning region's
+land height, so local compositions cannot widen conservative height bounds.
+[Test fixtures](../../tests/fixtures/features/) compose a bench with a bowl
+and reuse the bowl under a new namespace without adding a native feature
+case. These files live outside `assets/` and are loaded directly by tests.
+
 ### Aquifer wetlands
 
 Copy the [water definitions](../../assets/data/features/water/) with all

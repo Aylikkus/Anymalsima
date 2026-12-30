@@ -193,10 +193,20 @@ struct Distributary {
         return enabled && outlets >= size_t(outlets_min);
     }
 };
+// Region-local shapes share the native surface operations, but placement
+// and membership belong to the enclosing feature, without a native slot.
+struct LocalLayer {
+    double radius;
+    std::variant<Bench, Bowl> shape;
+};
+struct LocalRelief {
+    std::vector<LocalLayer> layers;
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<PolarCap, FrozenCover, Basin, Distributary, Pocket, Mosaic,
-                 IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench>
+    std::variant<LocalRelief, PolarCap, FrozenCover, Basin, Distributary,
+                 Pocket, Mosaic, IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl,
+                 Bench>
         parameters;
 };
 struct LandformProgram {
@@ -204,6 +214,7 @@ struct LandformProgram {
     // catalog for every instance in a world map.
     std::array<std::optional<Id>, NativeKeys.size()> owners{};
 
+    std::vector<std::pair<Reference, LocalRelief>> local;
     IceProfile ice;
     Basin basin;
     Distributary fan;
@@ -225,3 +236,9 @@ inline const LandformProgram& profiles(const Context* context) {
                                                   : defaults;
 }
 }  // namespace features
+
+struct TerrainNeighborhood;
+namespace landforms {
+double localRelief(const TerrainNeighborhood& data, double x, double z,
+                   double terrain);
+}

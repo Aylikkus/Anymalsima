@@ -1,0 +1,52 @@
+{
+    "schema_version": 1,
+    "id": "example:terraced_basin",
+    "placement": [
+        {
+            "topology": "torus",
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "field": "land",
+                "in": [
+                    "plains"
+                ]
+            }
+        },
+        {
+            "topology": "sphere",
+            "stage": "regional",
+            "strategy": "per_region",
+            "when": {
+                "field": "land",
+                "in": [
+                    "plains"
+                ]
+            }
+        }
+    ],
+    "landform": {
+        "op": "local_relief",
+        "layers": [
+            {
+                "op": "bench",
+                "radius_m": 54,
+                "salt": 83,
+                "offset_m": -6,
+                "core": 0.7,
+                "warp": 0.18
+            },
+            {
+                "op": "bowl",
+                "radius_m": 28,
+                "salt": 1129464148,
+                "min_depth_m": 10,
+                "max_depth_m": 10,
+                "rim_m": 4,
+                "floor_fraction": 0.46,
+                "rim_start": 0.58,
+                "rim_end": 0.72
+            }
+        ]
+    }
+}

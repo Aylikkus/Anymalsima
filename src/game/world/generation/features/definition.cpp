@@ -715,6 +715,48 @@ EffectDefinition effect(Field item, const std::string& owner) {
 
 std::shared_ptr<const Landform> landform(Field field) {
     auto op = field.get("op").text();
+    if (op == "local_relief") {
+        field.object({"op", "layers"});
+        auto list = field.get("layers");
+        LocalRelief relief;
+        const size_t count = list.count(8);
+        for (size_t i = 0; i < count; ++i) {
+            auto layer = list.at(i);
+            auto type = layer.get("op").text();
+            const auto radius = layer.get("radius_m").number(12, 56);
+            const auto salt = layer.get("salt").uinteger(UINT32_MAX);
+            if (type == "bench") {
+                layer.object(
+                    {"op", "radius_m", "salt", "offset_m", "core", "warp"});
+                Bench b;
+                b.salt = salt;
+                b.rise_m = layer.get("offset_m").integer(-32, 0);
+                b.core = layer.get("core").number(0, .9);
+                b.warp = layer.get("warp").number(0, .25);
+                relief.layers.push_back({radius, b});
+            } else if (type == "bowl") {
+                layer.object({"op", "radius_m", "salt", "min_depth_m",
+                              "max_depth_m", "rim_m", "floor_fraction",
+                              "rim_start", "rim_end"});
+                Bowl b;
+                b.salt = salt;
+                b.min_depth_m = layer.get("min_depth_m").integer(1, 16);
+                b.max_depth_m =
+                    layer.get("max_depth_m").integer(b.min_depth_m, 16);
+                b.rim_m = layer.get("rim_m").integer(0, 4);
+                b.floor_fraction = layer.get("floor_fraction").number(0, 1);
+                b.rim_start = layer.get("rim_start").number(0, 1);
+                b.rim_end = layer.get("rim_end").number(0, 1);
+                if (!(b.floor_fraction < b.rim_start &&
+                      b.rim_start < b.rim_end && b.rim_end < 1))
+                    fail(layer.path, "invalid bowl range");
+                relief.layers.push_back({radius, b});
+            } else
+                fail(layer.path + ".op", "expected bench or bowl");
+        }
+        return std::make_shared<const Landform>(FeatureMask::None,
+                                                std::move(relief));
+    }
     if (op == "polar_cap") {
         PolarCap p;
         field.object({"op", "temperature_lt_c", "torus_rows_per_100",

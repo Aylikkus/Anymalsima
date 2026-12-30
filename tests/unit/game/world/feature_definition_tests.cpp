@@ -2252,3 +2252,63 @@ TEST(feature_water_climate) {
     cap["landform"]["snow_m"] = 17;
     rejects(cap.dump(), "snow_m");
 }
+
+TEST(feature_water_composite) {
+    const auto root = std::filesystem::path(ASSET_ROOT);
+    auto read = [&](std::string name) {
+        return features::parse(name, FileIO::readJson(root / name).dump());
+    };
+    auto catalog =
+        features::compile({read("assets/data/features/landforms/crater.json"),
+                           read("tests/fixtures/features/terraced_basin.json"),
+                           read("tests/fixtures/features/impact.json")});
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        World world{};
+        world.genSettings = WorldGenSettings::fromSeed(7);
+        world.width = world.height = world.genSettings.width =
+            world.genSettings.height = 4;
+        world.setShape(shape);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.featureContext = features::bindContext(
+            catalog, shape, world.genSettings.feature_seed);
+        world.regions.resize(16);
+        for (unsigned i = 0; i < 16; ++i) {
+            auto& r = world.regions[i];
+            r = test::regionAt(550);
+            r.coord = {i % 4, i / 4};
+            r.land = i == 0   ? LandType::PLAINS
+                     : i == 1 ? LandType::HILLS
+                              : LandType::MOUNTAINS;
+        }
+        features::publishRegional(world, features::Stage::Regional, {});
+        auto verify = [](const World& w) {
+            CHECK(w.regions[0].hasFeature(
+                features::Reference("example:terraced_basin"),
+                w.featureContext.get()));
+            CHECK(w.regions[1].hasFeature(features::Reference("example:impact"),
+                                          w.featureContext.get()));
+            CHECK(!w.regions[1].hasFeature(FeatureMask::CRATER));
+            auto data = TerrainNeighborhood::baseCapture(w, {0, 0});
+            auto composite = landforms::localRelief(data, 64, 64, 550);
+            auto clone = landforms::localRelief(data, 192, 64, 550);
+            CHECK(composite > 532 && composite < 536);
+            CHECK(clone > 539 && clone < 541);
+            EQUAL(landforms::localRelief(data, 128, 64, 550), 550.,
+                  "clear boundary");
+            EQUAL(landforms::localRelief(data, 320, 64, 550), 550.,
+                  "unselected");
+            const TerrainSampler terrain(data);
+            auto y = terrain.surface(64, 64);
+            EQUAL(y, composite, "composed centre");
+            return y;
+        };
+        auto before = verify(world);
+        auto bytes = world_map_codec::encode(world);
+        auto loaded = world_map_codec::decode(bytes);
+        EQUAL(verify(loaded), before, "reloaded composite");
+        CHECK(world_map_codec::encode(loaded) == bytes);
+    }
+    auto doc = FileIO::readJson(root / "tests/fixtures/features/impact.json");
+    doc["landform"]["layers"][0]["radius_m"] = 57;
+    rejects(doc.dump(), "radius_m");
+}

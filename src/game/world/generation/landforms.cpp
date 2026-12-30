@@ -2656,6 +2656,94 @@ double LandmarkField::shoreFadeAt(double x, double z) const {
         (program_ ? *program_ : features::profiles(nullptr)).dome.shore_span);
 }
 
+namespace {
+double benchWeight(const features::Bench& bench, double radius, double distance,
+                   double broad, double fine) {
+    const double inner = radius * bench.core;
+    const double warp = (broad * .5 + fine * .2 + .35) * radius * bench.warp;
+    const double edge = std::max(inner + 4.0, radius - warp);
+    if (distance <= inner) return 1.0;
+    return smooth((edge - distance) / std::max(4.0, edge - inner));
+}
+double bowlSurface(const features::Bowl& bowl, double base, double terrain,
+                   double radius, double d, double depthRoll, double rim,
+                   double noise) {
+    const double depth = std::lerp(double(bowl.min_depth_m),
+                                   double(bowl.max_depth_m), depthRoll);
+    const double floor = std::max(double(SEA_LEVEL_Y + 2), base - depth);
+    const double rimTop = base + rim;
+    const double inner = radius * bowl.floor_fraction;
+    const double rimInner = radius * bowl.rim_start;
+    const double rimOuter = radius * bowl.rim_end;
+    if (d < inner) return floor + (noise - .5) * 1.6;
+    if (d < rimInner)
+        return std::lerp(floor, rimTop,
+                         smooth((d - inner) / (rimInner - inner)));
+    if (d < rimOuter) return rimTop;
+    return std::lerp(rimTop, terrain,
+                     smooth((d - rimOuter) / (radius - rimOuter)));
+}
+}  // namespace
+
+double localRelief(const TerrainNeighborhood& data, double x, double z,
+                   double terrain) {
+    const auto* context = data.featureContext.get();
+    const auto& local = features::profiles(context).local;
+    if (local.empty()) return terrain;
+    if (data.isSphere()) {
+        const auto point = data.topology.canonicalPoint(x, z);
+        x = point.x;
+        z = point.z;
+    }
+    const int rx = int(std::floor(x / RegionSize)),
+              rz = int(std::floor(z / RegionSize));
+    const double d =
+        std::hypot(x - (rx + .5) * RegionSize, z - (rz + .5) * RegionSize);
+    if (d >= 56) return terrain;
+    const auto& region = data.at(rx, rz).region;
+    for (const auto& [ref, profile] : local) {
+        if (!context->pool.contains(region.features, ref)) continue;
+        for (const auto& layer : profile.layers) {
+            if (d >= layer.radius) continue;
+            const auto noise = [&](int scale, uint32_t salt) {
+                return data.isSphere()
+                           ? seam::fieldAt(data.topology, x, z, scale, salt)
+                           : SoilGenerator::field(x, z, scale, salt,
+                                                  data.periodX(),
+                                                  data.periodZ());
+            };
+            double weight, target;
+            if (const auto* bench =
+                    std::get_if<features::Bench>(&layer.shape)) {
+                const auto seed = data.feature_seed ^ bench->salt;
+                weight = benchWeight(*bench, layer.radius, d,
+                                     noise(56, seed ^ 0x2f43u) - .5,
+                                     noise(19, seed ^ 0x6b1du) - .5);
+                target = region.land_height_m + double(bench->rise_m) +
+                         (noise(64, seed ^ 0x2a77u) - .5) * .6;
+            } else {
+                const auto& bowl = std::get<features::Bowl>(layer.shape);
+                const auto seed = data.feature_seed ^ bowl.salt;
+                const double roll =
+                    data.isSphere()
+                        ? noise(8, seed ^ 0x8e31u)
+                        : unit(int64_t(x), int64_t(z), seed ^ 0x8e31u);
+                weight = smooth((layer.radius - d) /
+                                std::max(6., layer.radius * .22));
+                target =
+                    bowlSurface(bowl, terrain, terrain, layer.radius, d, roll,
+                                bowl.rim_m, noise(13, seed ^ 0x3b41u));
+            }
+            // Local layers cannot raise the existing regional culling bound.
+            const double ceiling =
+                std::max(terrain, double(region.land_height_m));
+            terrain =
+                std::lerp(terrain, std::clamp(target, 0., ceiling), weight);
+        }
+    }
+    return terrain;
+}
+
 double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
                                   double z, double distance) const {
     if (owner.clusterShape.active) {
@@ -2705,12 +2793,7 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
         const double fine = landmarkNoise(x, z, 19, owner.seed ^ 0x6b1du) - .5;
         const auto& bench =
             (program_ ? *program_ : features::profiles(nullptr)).bench;
-        const double inner = owner.radius * bench.core;
-        const double warp =
-            (broad * .5 + fine * .2 + .35) * owner.radius * bench.warp;
-        const double edge = std::max(inner + 4.0, owner.radius - warp);
-        if (distance <= inner) return 1.0;
-        return smooth((edge - distance) / std::max(4.0, edge - inner));
+        return benchWeight(bench, owner.radius, distance, broad, fine);
     }
     if (generatorVersion_ >= WorldMeta::LandformWetlandVersion &&
         owner.kind == LandmarkKind::SaltFlats) {
@@ -3063,32 +3146,12 @@ double LandmarkField::shape(double x, double z, double terrain,
                     : unit(int64_t(x), int64_t(z), owner->seed ^ 0x8e31u);
             const auto& bowl =
                 (program_ ? *program_ : features::profiles(nullptr)).bowl;
-            const double depth = std::lerp(double(bowl.min_depth_m),
-                                           double(bowl.max_depth_m), depthRoll);
-            const double floor =
-                std::max(double(SEA_LEVEL_Y + 2), owner->baseY - depth);
-            // Craters are shallow landmarks, not tall cones: the rim stands
-            // about four metres above the surrounding ground.
-            const double rimTop =
-                owner->baseY +
-                (generatorVersion_ >= WorldMeta::PlateauCraterRevisionVersion
-                     ? double(bowl.rim_m)
-                     : 7.0);
-            const double inner = radius * bowl.floor_fraction;
-            const double rimInner = radius * bowl.rim_start;
-            const double rimOuter = radius * bowl.rim_end;
-            const double ripple = (noise(13, 0x3b41u) - .5) * 1.6;
-            if (d < inner)
-                target = floor + ripple;
-            else if (d < rimInner)
-                target = std::lerp(floor, rimTop,
-                                   smooth((d - inner) / (rimInner - inner)));
-            else if (d < rimOuter)
-                target = rimTop;
-            else
-                target =
-                    std::lerp(rimTop, terrain,
-                              smooth((d - rimOuter) / (radius - rimOuter)));
+            const double rim =
+                generatorVersion_ >= WorldMeta::PlateauCraterRevisionVersion
+                    ? double(bowl.rim_m)
+                    : 7.0;
+            target = bowlSurface(bowl, owner->baseY, terrain, radius, d,
+                                 depthRoll, rim, noise(13, 0x3b41u));
             break;
         }
         case LandmarkKind::Badlands: {

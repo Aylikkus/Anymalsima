@@ -734,6 +734,16 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         if (!d.landform) continue;
         auto slot = d.landform->slot;
         auto& ref = result->references[i];
+        if (const auto* local =
+                std::get_if<LocalRelief>(&d.landform->parameters)) {
+            if (ref.flag != FeatureMask::None || d.placement.empty())
+                error(d, "landform",
+                      "local relief needs a new key and placement");
+            if (program->local.size() >= 32)
+                error(d, "landform", "too many local relief profiles");
+            program->local.emplace_back(ref, *local);
+            continue;
+        }
         if (std::holds_alternative<FrozenCover>(d.landform->parameters)) {
             if (d.placement.empty())
                 error(d, "placement", "frozen cover needs placement");
@@ -804,7 +814,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 error(d, "landform", "unsupported operation");
         }
     }
-    if (!slots.empty() || !worldMaterials.empty())
+    if (!slots.empty() || !worldMaterials.empty() || !program->local.empty())
         result->landforms = std::move(program);
     std::set<std::string> uniqueTags;
     for (const auto& d : features)

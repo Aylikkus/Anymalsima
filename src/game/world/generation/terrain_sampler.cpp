@@ -772,6 +772,7 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
                         channel->radius + GeneratedHydrology::RiverBankWidth;
                 shaped = landmarks.shape(x, z, shaped, bank, this);
             }
+            shaped = landforms::localRelief(data, x, z, shaped);
             if (ravines.any()) shaped = ravines.shape(x, z, shaped);
         }
         const double y = data.hydrology && !withoutLandforms
@@ -895,6 +896,7 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
         }
         shaped = landmarks.shape(x, z, shaped, suppressWetland, this);
     }
+    if (!withoutLandforms) shaped = landforms::localRelief(data, x, z, shaped);
     // Ravines are narrow dents cut after the broad landforms but before the
     // hydrology carve. Site selection keeps them away from rivers, pockets and
     // lifted landmarks, so this pass only lowers ordinary dry ground.
