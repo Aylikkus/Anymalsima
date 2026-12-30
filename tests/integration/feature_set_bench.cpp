@@ -1,31 +1,59 @@
 // Standalone CPU microbenchmark. See docs/handoff/feature-sets.md.
 #include <array>
 #include <chrono>
-#include <cstdint>
 #include <cstdio>
-#include <vector>
+#include <string>
+#include <type_traits>
+
+#include "world/generation/features/set.hpp"
 
 namespace {
-struct Hybrid {
-    uint32_t bits, overflow;
-};
-using Bits = std::array<uint32_t, 4>;
 constexpr int Side = 2048;
 constexpr int Count = Side * Side;
+using features::Set;
+struct Fixture {
+    features::Pool pool;
+    std::array<Set, 512> combinations;
+    features::Reference probe{"bench:f94"};
+
+    explicit Fixture(bool dense) {
+        features::Builder builder;
+        features::Members members;
+        // 256 region profiles. Each has a cached transition for adding a lake.
+        // Dense profiles share 88 features and vary eight more independently.
+        for (unsigned profile = 0; profile < 256; ++profile) {
+            if (dense) {
+                members.clear();
+                for (unsigned bit = 0; bit < 96; ++bit)
+                    if (bit < 88 || (profile & (1u << (bit - 88))))
+                        members.push_back(
+                            features::token("bench:f" + std::to_string(bit)));
+            }
+            auto handle = builder.intern(members);
+            for (unsigned lake = 0; lake <= 1; ++lake) {
+                unsigned i = 2 * profile + lake;
+                combinations[i] = Set(i);
+                combinations[i].overflow = handle;
+            }
+        }
+        pool = std::move(builder.pool);
+    }
+    size_t payload() const {
+        size_t bytes = pool.sets.capacity() * sizeof(features::Members);
+        for (const auto& set : pool.sets)
+            bytes += set.capacity() * sizeof(features::Token);
+        return bytes;
+    }
+};
+
 template <class T>
-void run(bool dense) {
-    constexpr bool hybrid = sizeof(T) == 8;
-    // Pre-intern 256 combinations with and without the editable flag.
-    // Both prototypes get the best case of cached transitions.
-    std::vector<Bits> pool;
+uint64_t run(const Fixture& fixture) {
+    constexpr bool hybrid = std::is_same_v<T, Set>;
     std::vector<T> cells(Count);
-    for (unsigned i = 0; i < 512; ++i)
-        pool.push_back(
-            {i, dense ? ~0u : 0u, dense ? ~0u : 0u, dense ? ~(i >> 1) : 0u});
     for (unsigned i = 0; i < Count; ++i) {
         unsigned key = ((i * 2654435761u) >> 24) * 2;
         if constexpr (hybrid)
-            cells[i] = {key, dense ? key : 0};
+            cells[i] = fixture.combinations[key];
         else
             cells[i] = key;
     }
@@ -38,26 +66,18 @@ void run(bool dense) {
         start = now;
         return ms;
     };
-    for (auto &c : cells) {
-        if constexpr (hybrid)
-            c.bits |= 1;
-        else
-            c |= 1;
-    }
+    for (auto& cell : cells) cell |= uint32_t(FeatureMask::LAKE);
     auto edit = elapsed();
-    auto query = [&](T c) {
-        unsigned low, high;
-        if constexpr (hybrid) {
-            low = c.bits;
-            high = c.overflow;
-        } else {
-            low = pool[c][0];
-            high = c;
-        }
-        return (low & 9) + (dense ? (pool[high][3] & 4) : 0u);
+    auto query = [&](T cell) {
+        Set set;
+        if constexpr (hybrid)
+            set = cell;
+        else
+            set = fixture.combinations[cell];
+        return (uint32_t(set) & 9u) + fixture.pool.contains(set, fixture.probe);
     };
-    uint64_t checksum = 0;
-    for (auto c : cells) checksum += query(c);
+    uint64_t sum = 0;
+    for (auto c : cells) sum += query(c);
     auto lookup = elapsed();
     for (int z = 2; z < Side - 2; z += 4)
         for (int x = 2; x < Side - 2; x += 4) {
@@ -66,18 +86,22 @@ void run(bool dense) {
             for (int dz = -2; dz <= 2; ++dz)
                 for (int dx = -2; dx <= 2; ++dx)
                     halo[n++] = cells[(z + dz) * Side + x + dx];
-            for (auto c : halo) checksum += query(c);
+            for (auto c : halo) sum += query(c);
         }
+    auto capture = elapsed();
+    size_t bytes = cells.capacity() * sizeof(T) + fixture.payload() +
+                   (hybrid ? 0 : sizeof(fixture.combinations));
     std::printf("%s %s bytes=%zu edit=%.2f query=%.2f halo=%.2f ms sum=%llu\n",
-                hybrid ? "hybrid" : "interned", dense ? "dense" : "base",
-                cells.size() * sizeof(T) +
-                    (hybrid && !dense ? 0 : pool.size() * sizeof(Bits)),
-                edit, lookup, elapsed(), (unsigned long long)checksum);
+                hybrid ? "hybrid" : "interned",
+                fixture.pool.sets.size() > 1 ? "dense" : "base", bytes, edit,
+                lookup, capture, (unsigned long long)sum);
+    return sum;
 }
 }  // namespace
 int main() {
     for (bool dense : {false, true}) {
-        run<uint32_t>(dense);
-        run<Hybrid>(dense);
+        Fixture fixture(dense);
+        auto interned = run<uint32_t>(fixture);
+        if (interned != run<Set>(fixture)) return 1;
     }
 }

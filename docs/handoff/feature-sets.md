@@ -9,7 +9,7 @@ DEV_BUILD and BUILD_TESTING on.
 
 ## 1. Compare storage layouts
 
-Run `clang++ -std=c++20 -O3 tests/integration/feature_set_bench.cpp -o build/feature_set_bench && build/feature_set_bench`.
+At 7d861f4, the prototype used four words per dense set.
 The 2048² synthetic grid cycles through 256 combinations. Dense adds
 three words of mod membership. Times in ms for a cached edit, a query
 sweep and 5×5 captures at stride four include a query of each captured
@@ -23,8 +23,8 @@ region data and builder scratch.
 | interned | dense | 16785408 | 1.05 | 2.39 | 3.14 |
 | hybrid | dense | 33562624 | 3.98 | 3.77 | 3.49 |
 
-Checksums matched (53611705 and 75056333). Choose hybrid for fast base
-capture and independent native edits. The interned best case assumes all
+Checksums matched (53611705 and 75056333). The hybrid prototype won
+base capture and allowed independent native edits. The interned best case assumes all
 transitions known up front. Native generation has many in-place changes
 across row workers and after reload. Keeping these edits local avoids
 synchronizing a mutable set table or enumerating all possible transitions.
@@ -34,9 +34,8 @@ synchronizing a mutable set table or enumerating all possible transitions.
 Step 1 landed in 7d861f4. Region stays 64 bytes and hydrology Ground stays
 16. The Release feature run (17.49 s) passed all frozen comparisons and
 the new 96-key case. One lifetime assertion expected the catalog to expire
-while the retained hydrology still owned it. Check release after both
-owners are reset in the next run. Saving overflow is guarded until the
-dictionary codec lands.
+while the retained hydrology still owned it. The revised case passed after checking
+release when both references are reset.
 
 ## 3. Resolve consumer filters
 
@@ -78,8 +77,54 @@ salt owners, shared ravine selectors, corruption and missing sections.
 Step 5 landed in 605bb58. Execute additional per-region writers in schedule
 order against the native barrier, then publish a new immutable overflow
 pool. Reuse the prior binding when there are no additional writers. The
-Torus standing_water tag participates in wet landmark exclusion. The
+standing_water tag participates in wet landmark exclusion. The
 extension fixture uses seed 20261212, 4×4 on both shapes and 81 definitions
 in both orders. It verifies 80 simultaneous memberships, a later clear,
 preview and halo lifetime, and map round trips. The original placement
 passes stay native until Gate D.
+
+## 7. Reload with changed assets
+
+Step 6 landed in ff3ac4e. In the first full run a clock test that serializes
+metadata without a map failed. Commit 98d74d5 restored that use while the
+map reader still requires positive dimensions. Commit 6620407 isolates
+errors in the installed creation definitions from the reload path. The
+4×4 seed 123456 case reverses file order, changes a threshold, removes the
+source and confirms that an old halo retains the original membership.
+A mismatched block registry, incompatible seed, format 5 and an attempted
+replacement leave the original metadata and map bytes intact.
+
+Commit cdebf6c checks the eight frozen streams after substituting every
+material albedo and normal texture key on T8 and S8. The focused run
+passed 9 tests in 5.01 s with three workers, including clock, art,
+dense save/reload and sphere cluster checks.
+
+## 8. Repeat the benchmark with the production pool
+
+Run from the checkout root.
+
+```sh
+clang++ -std=c++20 -O3 -Isrc/game tests/integration/feature_set_bench.cpp -o build/feature_set_bench
+build/feature_set_bench
+```
+
+The final harness uses the production sparse pool in both layouts. The
+interned variant uses a four-byte handle for the entire set. The hybrid
+stores the eight-byte Set directly. The dense fixture combines 88 shared
+keys and 8 independent keys. Each query reads two native flags and one mod
+key. Timings below are medians of three runs in ms. Payload bytes include
+the sparse vectors and their capacities but exclude allocator overhead.
+
+| Layout | Fixture | Bytes | Edit | Query | Capture |
+|---|---|---:|---:|---:|---:|
+| interned | base | 16781336 | 1.58 | 4.96 | 6.05 |
+| hybrid | base | 33554456 | 4.16 | 4.16 | 6.75 |
+| interned | dense | 16982016 | 1.58 | 70.50 | 88.88 |
+| hybrid | dense | 33755136 | 4.16 | 62.50 | 83.30 |
+
+Checksums matched (53611705 and 58972853). The production results favor
+interning for cached edits, memory and base capture. The hybrid keeps
+edits independent even on a cache miss, stays within the dense Region
+budget and won both query sweeps and dense capture. The extra membership
+payload costs 16 MiB per 2048² array before struct packing. These are
+synthetic storage workloads. End-to-end performance budgets remain Gate I.
