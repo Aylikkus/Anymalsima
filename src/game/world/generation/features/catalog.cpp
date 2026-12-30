@@ -714,8 +714,13 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     // Partial headless catalogs without any landform pass retain the
     // context-free geometry defaults. A world catalog only selects installed
     // operations.
-    program->ice.polar.enabled = false;
-    program->ice.sheet.depth_m = 0;
+    const bool hasLandform =
+        std::any_of(features.begin(), features.end(),
+                    [](const Definition& d) { return d.landform != nullptr; });
+    if (hasLandform) {
+        program->ice.polar.enabled = false;
+        program->ice.sheet.depth_m = 0;
+    }
     program->basin.enabled = program->fan.enabled = false;
     program->pocket.enabled = program->core.enabled = program->fringe.enabled =
         false;
