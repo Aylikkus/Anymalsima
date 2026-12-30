@@ -59,7 +59,57 @@ Use a unique namespace and name separated by one colon, up to 128
 characters total. Each part accepts lowercase ASCII letters, digits and
 underscores. Supply one or two rules, at most one per topology
 (`torus` or `sphere`). Each rule uses the `per_region`, `cell` or `site`
-strategy described below. The `regional` stage is the first barrier.
+strategy described below. A complete definition can combine placement,
+composite relief, effects, an alternate material and both icon orientations;
+[the test-only example](../../tests/fixtures/features/test_only_mod.json)
+does exactly that without touching C++ or adding an asset bit:
+
+```json
+{
+  "schema_version": 1,
+  "id": "mod:terraced_ash",
+  "tags": ["vegetation", "disturbance"],
+  "materials": {"ash": "blocks.sand"},
+  "effects": [
+    {"op": "region_weight", "priority": 4, "channel": "mod:terraced_ash",
+     "fade": 30, "warp": 7, "salt": 20261230},
+    {"op": "quality_cap", "priority": 4, "channel": "mod:terraced_ash",
+     "cap": 35},
+    {"op": "surface_patch", "priority": 4, "channel": "mod:terraced_ash",
+     "role": "ash", "min_weight": 0.0,
+     "noise": {"scale": 9, "salt": 77123, "weight": 0.7},
+     "detail": {"salt": 88123, "weight": 0.3},
+     "threshold": {"base": 0.0, "span": 0.0}}
+  ],
+  "landform": {"op": "local_relief", "layers": [
+    {"op": "bench", "radius_m": 48, "salt": 401, "offset_m": -4,
+     "core": 0.72, "warp": 0.16},
+    {"op": "bowl", "radius_m": 28, "salt": 402, "min_depth_m": 10,
+     "max_depth_m": 10, "rim_m": 4, "floor_fraction": 0.46,
+     "rim_start": 0.58, "rim_end": 0.72}
+  ]},
+  "atlas": {
+    "anchor": "region", "priority": 5, "layer": 1,
+    "top_down": {"texture": "features.mod_top", "pivot": [0.25, 0.75],
+                 "min_px": 6, "max_px": 24},
+    "side": {"texture": "features.mod_side", "pivot": [0.5, 0.9],
+             "min_px": 8, "max_px": 28}
+  },
+  "placement": [
+    {"topology": "torus", "stage": "regional", "strategy": "per_region",
+     "priority": 3, "when": {"all": [
+       {"field": "land", "in": ["plains", "hills"]},
+       {"field": "temperature_c", "gt": 0}]}},
+    {"topology": "sphere", "stage": "regional", "strategy": "per_region",
+     "priority": 3, "when": {"all": [
+       {"field": "ocean", "eq": false},
+       {"field": "land", "in": ["plains", "hills"]},
+       {"field": "temperature_c", "gt": 0}]}}
+  ]
+}
+```
+
+The `regional` stage is the first barrier.
 The `rare_vegetation` stage runs after `regional`, after crater fallback and
 volcano exclusions, and is currently Torus only.
 Each rule writes its own membership and defaults to local reads.
@@ -487,23 +537,67 @@ world material definition under `assets/data/features/materials/`. See
 for both topologies. The sphere rule excludes ocean regions because the
 sphere generator exits the regional pass early there. Definitions with only
 `materials`, `effects` or `soil_effects` may omit `placement`; they bind
-data for a native pass until its placement rules are migrated. A definition
-with no placement and no materials, effects or soil effects is rejected.
+data for another pass. Landform operations whose membership comes from their
+own fixed profile (for example `basin`, `cone` or `mosaic`) may also omit
+placement; `frozen_cover` definitions must supply placement. A definition
+with no placement, landform or bound data is rejected.
 
 After adding, moving or deleting files, run `python3 generate_assets.py`
-from the repository root with the built shader compiler available. Check
-the `features` group in `assets/definitions.json` and rebuild the app to
-refresh its copied assets. Keep at least one definition in the group.
+from the repository root with the built shader compiler available. It
+recompiles shaders and refreshes `assets/definitions.json`; check the
+`features` group there, including block file ordering, then rebuild the app
+to refresh its copied assets. Directory copying does not delete stale files,
+so check for obsolete copies after renames or deletions. Keep at least one
+definition in the group and the one world material file under
+`assets/data/features/materials/`.
 
-The loader validates the complete group before publishing it. For example,
+## Validation and diagnostics
+
+The loader parses every file, checks schema version, unknown and duplicate
+keys, numeric ranges and types before narrowing, then resolves references
+between files, topology support, stage ordering, noise fields, tags, material
+roles and landform ownership. A definition is never partially published. Every
+diagnostic names the file, stable ID when available, JSON field path and
+reason. For example,
 `shore.json [example:coast] $.placement[0].requires_feature: unknown feature example:bay`
 means the first rule reads an ID missing from the manifest's definitions.
 Check spelling and regenerate the manifest after adding the missing file.
+Unknown fields, duplicate JSON keys, non-finite numbers, out-of-range
+integers, illegal forward feature reads, dependency cycles, unknown blocks or
+materials and incompatible block capabilities are all rejected rather than
+silently ignored.
 
 If a feature file is missing or fails validation, Generate displays the
-loading error. Load World remains available for worlds whose saved rules
-and required dependencies are intact. Fix the source and manifest, rebuild
-and restart to enable creation again.
+loading error. Load World remains available for worlds whose saved rules and
+required dependencies are intact. Fix the source and manifest, rebuild and
+restart to enable creation again.
+
+## Saves and content changes
+
+Format 6 worlds snapshot their resolved generation definitions at creation.
+The snapshot stores normalized schema-1 definitions (including explicit
+defaults, operation versions, salts and material-role bindings) plus ordered
+dependency fingerprints for blocks, rocks, soils, ground covers, flora and
+trees. The current feature operation suite is 4. Feature memberships use the
+stable key dictionary (`FSET` v1, `RGNS` v4) and sparse instance data uses
+`FINS` v1; pointers, native layouts and
+process-specific IDs never enter the file. New worlds always create a
+snapshot. Loading recompiles that saved snapshot, including for unexplored
+chunks, so changing or removing an installed feature file affects new worlds
+only. A saved world with a complete snapshot and intact dependencies remains
+loadable after a feature file is removed or reordered.
+
+If an operation version, topology/projection, required dependency fingerprint
+or category binding cannot be restored exactly, loading stops before any
+write with an actionable compatibility diagnostic and leaves the original
+save intact. Older operation suites and unsupported save layouts are rejected
+explicitly instead of being silently regenerated with different rules.
+Texture images, atlas metadata, translations and UI styling are cosmetic and
+are excluded from the generation snapshot: swapping artwork changes new
+previews without changing terrain or saved map bytes, and a missing cosmetic
+asset falls back to no icon (or the readable key) instead of invalidating
+terrain. Base feature labels and inspection order remain the legacy localized
+names; mod features fall back to their stable key.
 
 ## Atlas icons
 

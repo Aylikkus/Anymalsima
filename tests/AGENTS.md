@@ -152,3 +152,46 @@ The candidate also runs `game.world.feature_artwork_T8` and
 the albedo and normal texture keys of each material in memory. Both runs
 check the same frozen streams, including reload and adjacent generation.
 No original file or reference binary changes.
+
+### Gate I performance harness
+
+`tests/benchmarks/feature_performance.cpp` is the shared CPU harness for
+loading, region generation, column sampling, chunk fill, distant surface/LOD,
+preview atlas and stress catalogs. It links production code only and uses the
+same fixed workloads as the Gate A corpus: seed 20261212 at 8x8 and 64x64 on
+both shapes, four representative chunks per shape, a 256 px atlas and a
+1024-sample LOD patch. The candidate build defines `FEATURE_BENCH_CATALOG` and
+reports allocation counts and bytes from overridden global `operator new`.
+Run from the repository root:
+
+```sh
+cmake --build build --parallel 8 --target feature_performance world_logic_tests
+build/tests/feature_performance --check
+build/tests/feature_performance --report 3
+ctest --test-dir build --output-on-failure --no-tests=error \
+  -R '^game\.world\.feature_performance$'
+```
+
+`--check` is the quick CTest gate (`game.world.feature_performance`): every
+workload generates and fills a chunk, column sampling allocates no per-column
+memory on a warm call (the first call only pre-sizes seven fixed caches), and
+512 inactive rules plus the maximum 28 additional weight channels, 7 surface
+patches and overlapping density/quality effects compile and sample without
+per-column allocations. `--report [repeats]` prints median/mean/sd/min/max and
+allocation ranges per phase; repeat at least three times and compare sequential
+runs on the same machine. `--stress-only` still loads the catalog and runs only
+the stress cases.
+
+To build the identical source against the frozen Gate A tree without copying it
+into the frozen tree, run:
+
+```sh
+bash tests/support/build_feature_benchmark_reference.sh build/gate-a-newref
+build/gate-a-newref/ref/tests/feature_performance_ref --report 3
+```
+
+The frozen reference has no feature catalog and therefore prints
+`stress unavailable without the feature catalog`; its `--check` mode is not a
+candidate gate because the pre-migration column path still allocates.
+Keep reference and candidate runs sequential, use the same build type, and
+record repeat variance, peak RSS and allocation counts in the Gate I handoff.
