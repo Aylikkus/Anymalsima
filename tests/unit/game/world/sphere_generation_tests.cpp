@@ -9,6 +9,7 @@
 #include <tuple>
 #include <vector>
 
+#include "feature_atlas.hpp"
 #include "flora_assets.hpp"
 #include "sphere_fingerprint.hpp"
 #include "test.hpp"
@@ -1124,6 +1125,7 @@ TEST(sphere_landmark_volcano_preview_matches_generated_centre) {
     const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
     const PreviewStage stage =
         preview_stage::capture(world, PreviewStageKind::Final, 0, 0);
+    std::vector<std::pair<double, double>> ownerCenters;
     int checked = 0;
     for (int z = 0; z < world.height && checked < 2; ++z)
         for (int x = 0; x < world.width && checked < 2; ++x) {
@@ -1160,9 +1162,52 @@ TEST(sphere_landmark_volcano_preview_matches_generated_centre) {
                        ->waterAt(int64_t(owner.centerX), int64_t(owner.centerZ),
                                  summit.floorY)
                        .wet());
+            ownerCenters.push_back({owner.centerX, owner.centerZ});
             ++checked;
         }
     CHECK(checked > 0);
+
+    preview_raster::Request request;
+    request.regionsX = world.width;
+    request.regionsZ = world.height;
+    request.sphere = true;
+    request.x0 = 0;
+    request.z0 = 0;
+    request.x1 = world.width;
+    request.z1 = world.height;
+    request.pixelWidth = request.pixelHeight = 256;
+    request.outline = false;
+    request.drawSymbols = true;
+    request.overheadSymbols = true;
+    request.featureSeed = featureSeed;
+    request.presentation = test::volcanoPresentation();
+    request.cellAt = [&stage](int x, int z) {
+        return stage.cells[size_t(z) * size_t(stage.width) + size_t(x)];
+    };
+    const auto icons = preview_raster::rasterize(request);
+    request.drawSymbols = false;
+    const auto bare = preview_raster::rasterize(request);
+    CHECK(!icons.empty() && !bare.empty());
+    const double pixelsPerRegion =
+        double(request.pixelWidth) / double(world.width);
+    for (const auto& [worldX, worldZ] : ownerCenters) {
+        const int cx =
+            int(std::lround(worldX / WorldWrap::RegionSize * pixelsPerRegion));
+        const int cy =
+            int(std::lround(worldZ / WorldWrap::RegionSize * pixelsPerRegion));
+        int changed = 0;
+        for (int y = std::max(0, cy - 8);
+             y <= std::min(icons.height - 1, cy + 8); ++y)
+            for (int x = std::max(0, cx - 8);
+                 x <= std::min(icons.width - 1, cx + 8); ++x) {
+                const size_t i = (size_t(y) * icons.width + size_t(x)) * 4;
+                if (icons.rgba[i] != bare.rgba[i] ||
+                    icons.rgba[i + 1] != bare.rgba[i + 1] ||
+                    icons.rgba[i + 2] != bare.rgba[i + 2])
+                    ++changed;
+            }
+        CHECK(changed > 5);
+    }
 }
 
 TEST(sphere_landmark_volcano_lod_matches_detailed_columns) {

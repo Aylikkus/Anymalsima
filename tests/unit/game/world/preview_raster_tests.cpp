@@ -688,6 +688,12 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
         int(std::lround(owner.centerX / WorldWrap::RegionSize * scale));
     const int cy =
         int(std::lround(owner.centerZ / WorldWrap::RegionSize * scale));
+    auto unpresented = request;
+    unpresented.presentation = nullptr;
+    request.drawSymbols = false;
+    const auto bare = preview_raster::rasterize(request);
+    request.drawSymbols = true;
+    CHECK(preview_raster::rasterize(unpresented).rgba == bare.rgba);
     const Color grass =
         preview_raster::surfaceColor(preview_raster::SurfaceFamily::Grass);
     const PixelCount dry =
@@ -1173,6 +1179,9 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     request.terrainRgba = &terrainRgba;
     const Image image = preview_raster::rasterize(request);
     CHECK(!image.empty());
+    auto unpresented = request;
+    unpresented.presentation = nullptr;
+    CHECK(preview_raster::rasterize(unpresented).rgba == terrainRgba);
     request.drawSymbols = false;
     request.terrainRgba = nullptr;
     CHECK(terrainRgba == preview_raster::rasterize(request).rgba);
@@ -1762,6 +1771,8 @@ TEST(preview_sphere_planet_thins_symbols_across_folds) {
     request.planetRgba = &planet;
     CHECK(!preview_raster::rasterize(request).empty());
     CHECK(terrain == planet);
+    const auto terrainWithout = terrain;
+    const auto planetWithout = planet;
     volcanoes = true;
     CHECK(!preview_raster::rasterize(request).empty());
     const auto mid = planet.size() / 2;
@@ -1770,6 +1781,8 @@ TEST(preview_sphere_planet_thins_symbols_across_folds) {
     const bool bottom =
         !std::equal(planet.begin() + mid, planet.end(), terrain.begin() + mid);
     CHECK(top != bottom);
+    CHECK(terrain == terrainWithout);
+    CHECK(planet != planetWithout);
 }
 
 TEST(preview_regional_sphere_filters_snow_and_fold_lighting) {
