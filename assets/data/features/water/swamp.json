@@ -1,0 +1,19 @@
+{
+    "schema_version": 1,
+    "id": "base:swamp",
+    "tags": [
+        "standing_water"
+    ],
+    "landform": {
+        "op": "mosaic",
+        "zone": "core",
+        "salt": 1398227280,
+        "saturation_gt": 0.28,
+        "humidity_gt": 0.4,
+        "strength_min": 0.05,
+        "strength_gt": 0.6,
+        "pool_gt": 0.6,
+        "edge_penalty": 0.32,
+        "max_depth_m": 5
+    }
+}

@@ -714,6 +714,44 @@ EffectDefinition effect(Field item, const std::string& owner) {
 
 std::shared_ptr<const Landform> landform(Field field) {
     auto op = field.get("op").text();
+    if (op == "pocket") {
+        Pocket p;
+        field.object({"op", "salt", "chance", "saturation_gt", "min_radius",
+                      "max_radius", "min_depth_m", "max_depth_m", "bank_m",
+                      "lake_bank"});
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.saturation_gt = field.get("saturation_gt").number(0, 1);
+        p.min_radius = field.get("min_radius").number(1, 10);
+        p.max_radius = field.get("max_radius").number(1, 10);
+        p.min_depth_m = field.get("min_depth_m").integer(1, 9);
+        p.max_depth_m = field.get("max_depth_m").integer(1, 9);
+        p.bank_m = field.get("bank_m").number(0, 11);
+        p.lake_bank = field.get("lake_bank").boolean();
+        if (p.min_radius > p.max_radius || p.min_depth_m > p.max_depth_m)
+            fail(field.path, "invalid pocket range");
+        return std::make_shared<const Landform>(FeatureMask::OASIS, p);
+    }
+    if (op == "mosaic") {
+        Mosaic p;
+        field.object({"op", "zone", "salt", "saturation_gt", "humidity_gt",
+                      "strength_min", "strength_gt", "pool_gt", "edge_penalty",
+                      "max_depth_m"});
+        const auto zone = field.get("zone").text();
+        if (zone != "core" && zone != "fringe")
+            fail(field.path + ".zone", "expected core or fringe");
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.saturation_gt = field.get("saturation_gt").number(0, 1);
+        p.humidity_gt = field.get("humidity_gt").number(-1, 1);
+        p.strength_min = field.get("strength_min").number(.01, 1);
+        p.strength_gt = field.get("strength_gt").number(-1, 1);
+        p.pool_gt = field.get("pool_gt").number(0, 1);
+        p.edge_penalty = field.get("edge_penalty").number(0, 1);
+        p.max_depth_m =
+            field.get("max_depth_m").integer(1, zone == "core" ? 5 : 1);
+        return std::make_shared<const Landform>(
+            zone == "core" ? FeatureMask::SWAMP : FeatureMask::MARSH, p);
+    }
     if (op == "bench") {
         Bench p;
         p.priority = field.get("priority").integer(-32768, 32767);

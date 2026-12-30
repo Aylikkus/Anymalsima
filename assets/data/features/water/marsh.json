@@ -1,0 +1,19 @@
+{
+    "schema_version": 1,
+    "id": "base:marsh",
+    "tags": [
+        "standing_water"
+    ],
+    "landform": {
+        "op": "mosaic",
+        "zone": "fringe",
+        "salt": 1296126547,
+        "saturation_gt": 0.18,
+        "humidity_gt": -1,
+        "strength_min": 0.05,
+        "strength_gt": -1,
+        "pool_gt": 0.65,
+        "edge_penalty": 0.32,
+        "max_depth_m": 1
+    }
+}

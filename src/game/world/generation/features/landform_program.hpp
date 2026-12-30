@@ -142,9 +142,31 @@ struct IceMass {
     double max_bend = 0.5;
     bool ground_to_sea = true;
 };
+struct Pocket {
+    bool enabled = true;
+    uint32_t salt = 0x4f415349;
+    double chance = .02;
+    float saturation_gt = .2f;
+    double min_radius = 6, max_radius = 10;
+    int min_depth_m = 5, max_depth_m = 9;
+    double bank_m = 11;
+    bool lake_bank = true;
+};
+struct Mosaic {
+    bool enabled = true;
+    uint32_t salt = 0x53574150;
+    float saturation_gt = .28f, humidity_gt = .4f;
+    double strength_min = .05, strength_gt = .6, pool_gt = .60,
+           edge_penalty = .32;
+    int max_depth_m = 5;
+    bool accepts(double strength) const {
+        return enabled && strength >= strength_min && strength > strength_gt;
+    }
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench>
+    std::variant<Pocket, Mosaic, IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl,
+                 Bench>
         parameters;
 };
 struct LandformProgram {
@@ -152,6 +174,9 @@ struct LandformProgram {
     // catalog for every instance in a world map.
     std::array<std::optional<Id>, NativeKeys.size()> owners{};
 
+    Pocket pocket;
+    Mosaic core;
+    Mosaic fringe{true, 0x4d415253, .18f, -1, .05, -1, .65, .32, 1};
     IceMass ice_mass;
     Ridge ridge;
     Strip strip;

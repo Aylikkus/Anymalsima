@@ -2119,3 +2119,43 @@ TEST(feature_landform_snapshot) {
     CHECK(feature_codec::snapshot(restored) == snapshot);
     CHECK(feature_codec::instances(restored) == instances);
 }
+
+TEST(feature_water_wetlands) {
+    auto read = [](std::string name) {
+        return FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/water" /
+                                (name + ".json"));
+    };
+    auto doc = read("oasis");
+    doc["id"] = "mod:spring";
+    doc["landform"]["salt"] = 123;
+    doc["landform"]["min_radius"] = 3;
+    doc["landform"]["max_radius"] = 3;
+    doc["landform"]["bank_m"] = 0;
+    auto catalog =
+        features::compile({features::parse("spring", doc.dump()),
+                           features::parse("core", read("swamp").dump()),
+                           features::parse("edge", read("marsh").dump())});
+    const auto& p = *catalog->landforms;
+    CHECK(!p.core.accepts(.6));
+    CHECK(p.core.accepts(std::nextafter(.6, 1.)));
+    CHECK(p.fringe.accepts(.05));
+    CHECK(!p.fringe.accepts(std::nextafter(.05, 0.)));
+    World world{};
+    world.width = world.height = 1;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.regions.resize(1);
+    auto& r = world.regions.front();
+    r.land = LandType::PLAINS;
+    r.land_height_m = 500;
+    r.addFeature(FeatureMask::OASIS);
+    world.featureContext = features::bindContext(catalog, world.shape, 0);
+    auto site = landforms::landmarkFootprint(
+        landforms::LandmarkKind::Oasis, 0, 0, world.genSettings.feature_seed,
+        world.generatorVersion, world.featureContext.get());
+    CHECK(!landforms::oasisBankAt(world, site.centerX + 8, site.centerZ));
+    r.addFeature(FeatureMask::LAKE);
+    CHECK(landforms::oasisBankAt(world, site.centerX + 8, site.centerZ));
+    doc["landform"]["min_radius"] = 4;
+    rejects(doc.dump(), "invalid pocket range");
+}

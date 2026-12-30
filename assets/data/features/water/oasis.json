@@ -1,0 +1,19 @@
+{
+    "schema_version": 1,
+    "id": "base:oasis",
+    "tags": [
+        "standing_water"
+    ],
+    "landform": {
+        "op": "pocket",
+        "salt": 1329681225,
+        "chance": 0.02,
+        "saturation_gt": 0.2,
+        "min_radius": 6,
+        "max_radius": 10,
+        "min_depth_m": 5,
+        "max_depth_m": 9,
+        "bank_m": 11,
+        "lake_bank": true
+    }
+}

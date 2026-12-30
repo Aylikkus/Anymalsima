@@ -228,11 +228,11 @@ bool landmarkKind(const Region& region, int generatorVersion,
 uint32_t landmarkSalt(LandmarkKind kind, const features::LandformProgram& p) {
     switch (kind) {
         case LandmarkKind::Oasis:
-            return 0x4f415349u;  // OASI
+            return p.pocket.salt;
         case LandmarkKind::Swamp:
-            return 0x53574150u;  // SWAP
+            return p.core.salt;
         case LandmarkKind::Marsh:
-            return 0x4d415253u;  // MARS
+            return p.fringe.salt;
         case LandmarkKind::Plateau:
             return p.bench.salt;  // PLAT
         case LandmarkKind::Crater:
@@ -412,12 +412,15 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
         // A real lake in the dunes is already the oasis water. Keep the
         // owner for its palm bank but do not cut a second round pond.
         if (!region.hasFeature(FeatureMask::LAKE)) {
-            const double r = std::lerp(6.0, 10.0, unit(rx, rz, salt ^ 0x51u));
+            const auto& p = features::profiles(context).pocket;
+            const double r = std::lerp(p.min_radius, p.max_radius,
+                                       unit(rx, rz, salt ^ 0x51u));
             const int level = aboveSea(out.baseY - 1);
-            const int bed =
-                std::max(aboveSea(level - 8),
-                         level - int(std::lround(std::lerp(
-                                     5.0, 9.0, unit(rx, rz, salt ^ 0x62u)))));
+            const int bed = std::max(
+                aboveSea(level - 8),
+                level - int(std::lround(std::lerp(
+                            double(p.min_depth_m), double(p.max_depth_m),
+                            unit(rx, rz, salt ^ 0x62u)))));
             addPocket(0, 0, 0, r, level, bed);
             out.rimY = level + 2;
             out.floorY = bed;
@@ -2276,15 +2279,6 @@ constexpr double WetlandClusterRadiusMin = .33;       // of a lattice cell
 constexpr double WetlandClusterRadiusMax = .44;       // of a lattice cell
 constexpr double WetlandClusterChance = .100;         // of candidate cells
 
-// Wetland mosaic tuning. A province core has strength 1, so the centre
-// density is set by these two numbers alone: lower them for more water,
-// raise them for sparser puddles. The mask is a weighted sum centred near
-// 0.5, so a 0.02 change is already noticeable.
-constexpr double MarshPoolThreshold = .65;
-constexpr double SwampPoolThreshold = .60;
-// Extra threshold toward the province edge. This only thins the fringe; it
-// does not change the centre.
-constexpr double WetlandEdgeThreshold = .32;
 }  // namespace
 
 wetland_cluster::Cluster wetland_cluster::clusterAt(int64_t x, int64_t z,
@@ -2443,8 +2437,10 @@ int LandmarkField::wetlandPoolDepth(const LandmarkOwner& owner, double x,
     // One seed for the whole sphere mosaic, so neighbouring owners sample
     // the same field. Swamp and marsh still use their own pool densities.
     const uint32_t seed = topology_.isSphere() ? featureSeed_ : owner.seed;
-    if (strength < wetland_cluster::Minimum) return 0;
     const bool swamp = owner.kind == LandmarkKind::Swamp;
+    const auto& p = program_ ? *program_ : features::profiles(nullptr);
+    const auto& mosaic = swamp ? p.core : p.fringe;
+    if (strength < mosaic.strength_min) return 0;
     const double mask = swamp
                             ? landmarkNoise(x, z, 2, seed ^ 0x7a19u) * .30 +
                                   landmarkNoise(x, z, 7, seed ^ 0x1f31u) * .36 +
@@ -2454,10 +2450,10 @@ int LandmarkField::wetlandPoolDepth(const LandmarkOwner& owner, double x,
                                   landmarkNoise(x, z, 13, seed ^ 0x4c93u) * .22;
     // The threshold rises toward the province edge, thinning the puddles to
     // nothing over several regions instead of ending at a region rectangle.
-    const double threshold = (swamp ? SwampPoolThreshold : MarshPoolThreshold) +
-                             (1.0 - strength) * WetlandEdgeThreshold;
+    const double threshold =
+        mosaic.pool_gt + (1.0 - strength) * mosaic.edge_penalty;
     if (mask <= threshold) return 0;
-    const int deepest = swamp ? 5 : 1;
+    const int deepest = mosaic.max_depth_m;
     // Swamp pools deepen toward the cluster core, which lets the depth tint
     // shade across a basin instead of switching between two flat tones.
     return 1 + int(std::lround((deepest - 1) * strength));
@@ -2593,7 +2589,10 @@ void LandmarkField::refineOwner(
     const int spill = std::max(SEA_LEVEL_Y + 1, std::min(center, edge));
     if (owner.kind == LandmarkKind::Oasis && owner.pocketCount) {
         auto& pocket = owner.pockets[0];
-        const int depth = std::clamp(pocket.levelY - pocket.bedY, 5, 9);
+        const auto& p =
+            (program_ ? *program_ : features::profiles(nullptr)).pocket;
+        const int depth = std::clamp(pocket.levelY - pocket.bedY, p.min_depth_m,
+                                     p.max_depth_m);
         pocket.levelY = spill;
         pocket.bedY = std::max(1, spill - depth);
         owner.rimY = pocket.levelY + 2;
@@ -2888,7 +2887,11 @@ LandmarkSample LandmarkField::at(double x, double z) const {
         if (!owner->pocketCount)
             result.bank = d < owner->radius;
         else
-            result.bank = nearestPocket <= owner->pockets[0].radius + 11.0;
+            result.bank =
+                nearestPocket <=
+                owner->pockets[0].radius +
+                    (program_ ? *program_ : features::profiles(nullptr))
+                        .pocket.bank_m;
     }
     if (owner->kind == LandmarkKind::SaltFlats)
         result.salt = result.weight > .5;
@@ -3632,7 +3635,10 @@ bool oasisBankAt(const World& world, double x, double z) {
                 .5;
             const double distance =
                 base + (broad * .25 + fine * .10) * pocket.radius;
-            if (distance > pocket.radius && distance <= pocket.radius + 11.0)
+            if (distance > pocket.radius &&
+                distance <= pocket.radius +
+                                features::profiles(world.featureContext.get())
+                                    .pocket.bank_m)
                 return true;
         }
     return false;

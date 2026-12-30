@@ -6,10 +6,10 @@ and flora effects. The shipped definitions control Beach, Coral Reef,
 Permafrost, Desert Dunes, Clearing and Dense Forest on both maps, plus
 Burned Area and Dead Zone on Torus. Their effects reproduce the native
 regional blending, fertility, density, ash surface patches and pile bumps.
-Eight [landform definitions](#landform-operations) control relief, dry
-provinces, volcanoes, ravines, cliffs and glaciers. Edit an existing
+[Landform definitions](#landform-operations) control relief, dry
+provinces, volcanoes, ravines, cliffs, glaciers and aquifer wetlands. Edit an existing
 definition to change its placement, effects or materials. Duplicate keys
-are rejected. Sea Ice, Ice Sheet and the water features still use native
+are rejected. Sea Ice, Ice Sheet, Lake and Delta still use native
 placement.
 
 Regional rules run after baseline vegetation and before dry landmarks and
@@ -25,7 +25,7 @@ exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Feature operation suite 3
+including when generating an unexplored chunk. Feature operation suite 4
 includes landform profiles. Older operation snapshots are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
@@ -573,3 +573,26 @@ Extent is 32–192 tiles and rise is 5–30 metres. Mound and pointed crest
 rolls are independent, with pointed crests restricted to rises of at least
 10 metres. `ground_to_sea` fills offshore columns from the bed up to sea
 level before adding the rise. Dry depressions always start at the bed.
+
+### Aquifer wetlands
+
+Copy the [water definitions](../../assets/data/features/water/) with all
+fields intact. Both shapes survey the upper 20 metres. Saturation and
+humidity use strict float comparisons. A dune above the pocket threshold
+gets one roll, even if a mosaic would also qualify. A failed pocket roll
+leaves the dune dry.
+
+- `pocket` uses `salt` and `chance` for selection. Radius spans 1–10 metres,
+  depth spans 1–9 metres, and `bank_m` extends 0–11 metres past the noisy
+  pond edge. Keep each minimum at or below its maximum. The local spill
+  rim determines the waterline. With `lake_bank` enabled, a real lake in
+  the dunes also gets a bank without digging a second pond.
+- `mosaic` has one `core` and one `fringe` slot. The core gets first choice.
+  Both require province strength at least `strength_min` (0.01–1) and
+  strictly above `strength_gt`. Use −1 for an unrestricted lower humidity
+  or strength test. A pool needs noise above `pool_gt` plus `edge_penalty`
+  times the missing province strength. Both parameters are fractions.
+  Depth increases from one metre to `max_depth_m` (1–5 in the core, 1 in
+  the fringe). Torus uses the owner's seed for the mosaic. Sphere shares
+  one continuous field across owners. Editing a shallow pool still hands
+  it to local flow.

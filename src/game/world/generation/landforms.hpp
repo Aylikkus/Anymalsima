@@ -381,12 +381,7 @@ LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
                                 const features::Context* context = nullptr);
 
 namespace wetland_cluster {
-// Wetlands are rare, coherent provinces rather than every wet shoreline. A
-// small number of candidate centres each own a ten-region bowl; `Minimum` is
-// where the tile mosaic fades to nothing, so the province never shows a
-// region rectangle.
-constexpr double Minimum = 0.05;
-constexpr double SwampCore = 0.60;
+// Placement and local pool depth sample the same province field.
 struct Cluster {
     bool active = false;
     double centerX = 0;
