@@ -3,9 +3,12 @@
 #include <fstream>
 
 #include "flora_assets.hpp"
+#include "render/ui_context.hpp"
 #include "serialization/file_io.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
+#include "world/chunk/chunk_manager.hpp"
+#include "world/chunk/chunk_mesher.hpp"
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/features/definition.hpp"
@@ -1085,4 +1088,588 @@ TEST(feature_shipped_override) {
         for (const auto& r : world.regions)
             CHECK(r.hasFeature(FeatureMask::BEACH));
     }
+}
+
+namespace {
+features::Definition effectFeature(std::string key, std::string effects,
+                                   std::string extra = {}) {
+    return features::parse(
+        "effects.json",
+        R"({"schema_version":1,"id":")" + key + R"(","effects":)" + effects +
+            (extra.empty() ? "" : "," + extra) +
+            R"(,"placement":[{"topology":"torus","stage":"regional",
+"strategy":"per_region","when":{"all":[{"field":"land","in":["plains"]}]}}]})");
+}
+}  // namespace
+
+TEST(feature_effect_schema) {
+    auto shared = effectFeature("mod:a",
+                                R"([
+          {"op":"region_weight","channel":"mod:shared","fade":12,"warp":3,
+           "salt":99},
+          {"op":"quality_floor","channel":"mod:shared","floor":60,
+           "fraction":0.2}
+        ])");
+    auto duplicate = effectFeature("mod:b",
+                                   R"([
+          {"op":"region_weight","channel":"mod:shared","fade":20,"warp":4,
+           "salt":100}
+        ])");
+    try {
+        features::compile({shared, duplicate});
+        throw std::runtime_error("accepted duplicate weight channel");
+    } catch (const std::runtime_error& e) {
+        CHECK(std::string(e.what()).find("duplicate weight channel") !=
+              std::string::npos);
+    }
+    auto single = effectFeature("mod:a",
+                                R"([
+          {"op":"region_weight","fade":12,"warp":3,"salt":99},
+          {"op":"quality_floor","floor":60,"fraction":0.2},
+          {"op":"tree_density","value":1.5},
+          {"op":"flora_density","woody":0.4,"herbaceous":0.8},
+          {"op":"cover_density","value":0.75}
+        ])");
+    auto reader = effectFeature("mod:b",
+                                R"([
+          {"op":"quality_cap","channel":"mod:a","cap":40},
+          {"op":"flora_density","channel":"mod:a","woody":0.5,
+           "herbaceous":0.9}
+        ])");
+    for (auto catalog : {features::compile({single, reader}),
+                         features::compile({reader, single})}) {
+        EQUAL(catalog->weights.size(), 1u, "compiled channels");
+        EQUAL(catalog->weightKeys.front(), "mod:a", "channel key");
+        EQUAL(catalog->weights.front().fade, 12.f, "float fade");
+        EQUAL(catalog->qualityEffects.size(), 2u, "quality effects");
+        EQUAL(catalog->treeEffects.size(), 1u, "tree effects");
+        EQUAL(catalog->floraEffects.size(), 2u, "flora effects");
+        EQUAL(catalog->coverEffects.size(), 1u, "cover effect");
+        CHECK(catalog->qualityEffects[0].kind == features::QualityKind::Floor);
+        EQUAL(catalog->qualityEffects[0].channel, uint8_t(0), "channel index");
+        CHECK(catalog->floraEffects[0].primary == 0.4);
+        CHECK(catalog->floraEffects[1].secondary == 0.9);
+        CHECK(catalog->floraEffects[1].primary == 0.5);
+    }
+}
+
+TEST(feature_effect_errors) {
+    auto rejectParse = [&](std::string effects, std::string reason) {
+        try {
+            features::parse(
+                "effects.json",
+                R"({"schema_version":1,"id":"mod:a","effects":[)" + effects +
+                    R"(],"placement":[{"topology":"torus","stage":"regional",
+"strategy":"per_region","when":{"all":[{"field":"land","in":["plains"]}]}}]})");
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid effects " + effects);
+    };
+    rejectParse(R"({"op":"unsupported"})", "unsupported effect operation");
+    rejectParse(R"({"op":"region_weight","fade":0,"warp":1,"salt":1})",
+                "positive distance");
+    rejectParse(R"({"op":"region_weight","fade":4,"warp":-1,"salt":1})",
+                "nonnegative distance");
+    rejectParse(
+        R"({"op":"region_weight","fade":4,"warp":1,"salt":1,"extra":1})",
+        "unknown field");
+    rejectParse(R"({"op":"quality_floor","floor":101,"fraction":0.2})",
+                "integer out of range");
+    rejectParse(R"({"op":"quality_sparse","salt":1,"survivor_gt":1.2})",
+                "number out of range");
+    rejectParse(R"({"op":"surface_patch","min_weight":0.5})",
+                "expected exactly one");
+    rejectParse(
+        R"({"op":"surface_patch","role":"ash","min_weight":1,
+            "noise":{"scale":7,"salt":1,"weight":0.5},
+            "detail":{"salt":2,"weight":0.5},
+            "threshold":{"base":0.6,"span":0.1}})",
+        "expected below 1");
+
+    auto compileReject = [](features::Definition d, std::string reason) {
+        try {
+            features::compile({std::move(d)});
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid effect graph");
+    };
+    compileReject(effectFeature("mod:a", R"([
+      {"op":"tree_density","channel":"mod:missing","value":1.2}])"),
+                  "unknown weight channel");
+}
+
+TEST(feature_effect_parity) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto catalog = assets.getCatalog<features::Catalog>();
+    const auto flagWorld =
+        [](FeatureMask flag, bool compiled,
+           const std::shared_ptr<const features::Catalog>& c) {
+            World world;
+            world.genSettings.seed = 424242;
+            world.genSettings.height_seed = 1234;
+            world.genSettings.feature_seed = 5678;
+            world.width = world.height = 5;
+            world.generatorVersion = WorldMeta::GeneratorVersion;
+            world.regions.resize(25);
+            for (int z = 0; z < 5; ++z)
+                for (int x = 0; x < 5; ++x) {
+                    auto& region = world.regions[size_t(z) * 5 + x];
+                    region = test::regionAt(SEA_LEVEL_Y + 30);
+                    region.coord = {unsigned(x), unsigned(z)};
+                    region.land = LandType::PLAINS;
+                    region.vegetation = VegetationType::FOREST;
+                    region.humidity = .75f;
+                    region.temperature_c = 18;
+                    region.biome = BiomeType::TEMPERATE;
+                }
+            if (flag != FeatureMask::None)
+                world.regions[size_t(2) * 5 + 2].addFeature(flag);
+            if (compiled)
+                world.featureContext =
+                    features::bindContext(c, WorldShape::Torus, 5678);
+            return world;
+        };
+    constexpr int R = WorldWrap::RegionSize;
+    constexpr int centre = 2 * R + R / 2;
+    const std::array<FeatureMask, 4> flags{
+        FeatureMask::DENSE_FOREST, FeatureMask::CLEARING,
+        FeatureMask::BURNED_AREA, FeatureMask::DEAD_ZONE};
+    const std::array<std::string, 4> keys{"base:dense_forest", "base:clearing",
+                                          "base:burned_area", "base:dead_zone"};
+    for (size_t i = 0; i < flags.size(); ++i) {
+        auto compiled = flagWorld(flags[i], true, catalog);
+        auto legacy = flagWorld(flags[i], false, catalog);
+        for (int dz = -R; dz <= R; dz += 37)
+            for (int dx = -R; dx <= R; dx += 41) {
+                const int x = centre + dx, z = centre + dz;
+                const auto cw = compiled.vegetationAt(x, z);
+                const auto lw = legacy.vegetationAt(x, z);
+                const auto it = std::ranges::find(catalog->weightKeys, keys[i]);
+                CHECK(it != catalog->weightKeys.end());
+                const float c =
+                    cw.channels[size_t(it - catalog->weightKeys.begin())];
+                const float l = i == 0   ? lw.dense
+                                : i == 1 ? lw.clearing
+                                : i == 2 ? lw.burned
+                                         : lw.dead;
+                EQUAL(c, l, "weight parity");
+                EQUAL(compiled.soilQualityAt(x, z), legacy.soilQualityAt(x, z),
+                      "quality parity");
+                EQUAL(compiled.treeFactor(cw), legacy.treeFactor(lw),
+                      "tree parity");
+                EQUAL(compiled.floraFactor(cw, false),
+                      legacy.floraFactor(lw, false), "flora parity");
+                EQUAL(compiled.floraFactor(cw, true),
+                      legacy.floraFactor(lw, true), "woody parity");
+                EQUAL(compiled.coverFactor(cw), legacy.coverFactor(lw),
+                      "cover parity");
+            }
+    }
+    // The shipped surface patch reproduces the native ash and bump decisions
+    // including independent detail and bump fields.
+    auto burned = flagWorld(FeatureMask::BURNED_AREA, true, catalog);
+    auto legacy = flagWorld(FeatureMask::BURNED_AREA, false, catalog);
+    CHECK(!catalog->patches.empty());
+    const auto& patch = catalog->patches.front();
+    bool anyAsh = false, anyBump = false;
+    for (int z = centre - 64; z <= centre + 64; z += 5)
+        for (int x = centre - 64; x <= centre + 64; x += 5) {
+            const auto cw = burned.vegetationAt(x, z);
+            const auto lw = legacy.vegetationAt(x, z);
+            const bool legacyAsh =
+                vegetation::ashAt(lw, x, z, burned.genSettings.seed,
+                                  burned.wrap().tiles, burned.wrap().depth);
+            EQUAL(features::patchActive(
+                      patch, cw, x, z, burned.genSettings.seed,
+                      burned.wrap().tiles, burned.wrap().depth, false),
+                  legacyAsh, "patch parity");
+            const bool legacyBump =
+                vegetation::ashBumpAt(lw, x, z, burned.genSettings.seed,
+                                      burned.wrap().tiles, burned.wrap().depth);
+            EQUAL(features::patchBumpActive(
+                      patch, cw, x, z, burned.genSettings.seed,
+                      burned.wrap().tiles, burned.wrap().depth),
+                  legacyBump, "bump parity");
+            anyAsh |= legacyAsh;
+            anyBump |= legacyBump;
+        }
+    CHECK(anyAsh);
+    CHECK(anyBump);
+}
+
+TEST(feature_material_runtime) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    assets.load<Material>(Json::array({{{"name", "materials.mod_ice"},
+                                        {"texture_albedo", "ice"},
+                                        {"texture_normal", "ice_normal"}}}));
+    assets.load<Block>(Json::array(
+        {{{"name", "blocks.mod_ice"},
+          {"material", "materials.mod_ice"},
+          {"render_category", "Terrain Rock"},
+          {"ice_strength",
+           {{"strength_kg_per_square_metre", 10000.0},
+            {"light_probe_kg", 40.0},
+            {"heavy_probe_kg", 250.0}}},
+          {"properties",
+           {{"hardness", 1}, {"flammable", false}, {"opacity", 15}}}}}));
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto shipped = assets.getCatalog<features::Catalog>();
+    std::vector<features::Definition> definitions;
+    for (const auto& text : shipped->snapshot) {
+        auto doc = Json::parse(text);
+        const auto id = doc.at("id").get<std::string>();
+        if (id == "base:burned_area") doc["materials"]["ash"] = "blocks.loam";
+        if (id == "base:salt_flats")
+            doc["materials"]["salt_crust"] = "blocks.sandstone";
+        if (id == "base:permafrost")
+            doc["materials"]["permafrost"] = "blocks.shale";
+        if (id == "base:volcano") {
+            doc["materials"]["basalt"] = "blocks.granite";
+            doc["materials"]["volcanic_vent"] = "blocks.heater";
+        }
+        if (id == "base:glacier")
+            doc["materials"]["glacier"] = "blocks.mod_ice";
+        if (doc.value("kind", "feature") == "world_materials") {
+            doc["materials"]["frozen_water"] = "blocks.mod_ice";
+            doc["materials"]["snow_deposit"] = "blocks.loam";
+        }
+        definitions.push_back(features::parse("alternate.json", doc.dump()));
+    }
+    auto catalog = features::compile(definitions, &assets);
+    const auto& blocks = assets.getStorage<Block>();
+    const auto blockId = [&](const char* name) { return blocks.get(name).id; };
+    EQUAL(catalog->materialBlockByRole(features::MaterialRole::Basalt),
+          blockId("blocks.granite"), "alternate basalt");
+    EQUAL(catalog->materialBlockByRole(features::MaterialRole::VolcanicVent),
+          blockId("blocks.heater"), "alternate vent");
+    EQUAL(catalog->materialBlockByRole(features::MaterialRole::SaltCrust),
+          blockId("blocks.sandstone"), "alternate salt");
+    EQUAL(catalog->materialBlockByRole(features::MaterialRole::Permafrost),
+          blockId("blocks.shale"), "alternate permafrost");
+    EQUAL(catalog->materialBlockByRole(features::MaterialRole::Glacier),
+          blockId("blocks.mod_ice"), "alternate glacier");
+    EQUAL(catalog->worldMaterials->frozenWaterBlock, blockId("blocks.mod_ice"),
+          "alternate frozen water");
+    EQUAL(catalog->worldMaterials->snowDepositBlock, blockId("blocks.loam"),
+          "alternate snow deposit");
+
+    const auto makeWorld = [&](FeatureMask flag) {
+        World world;
+        world.width = world.height = 5;
+        world.genSettings.width = world.height = 5;
+        world.genSettings.seed = 20261212;
+        world.genSettings.height_seed = 1234;
+        world.genSettings.humidity_seed = 1235;
+        world.genSettings.temperature_seed = 1236;
+        world.genSettings.feature_seed = 5678;
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.regions.resize(25);
+        for (int z = 0; z < 5; ++z)
+            for (int x = 0; x < 5; ++x) {
+                auto& region = world.regions[size_t(z) * 5 + x];
+                region = test::regionAt(SEA_LEVEL_Y + 76);
+                region.coord = {unsigned(x), unsigned(z)};
+                region.land = LandType::PLAINS;
+                region.vegetation = VegetationType::GRASS;
+                region.humidity = .32f;
+                region.temperature_c = 14;
+                region.water_distance = 64;
+                region.crust = CrustType::CONTINENTAL;
+                region.river.flow = RiverFlowDirection::NO;
+            }
+        if (flag != FeatureMask::None) world.regions[12].addFeature(flag);
+        world.featureContext =
+            features::bindContext(catalog, WorldShape::Torus, 5678);
+        return world;
+    };
+
+    // captureRegion resolves every material slot from the immutable catalog.
+    {
+        auto world = makeWorld(FeatureMask::None);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const auto& region = halo.at(2, 2);
+        EQUAL(int(region.ice_block_id), int(blockId("blocks.mod_ice")),
+              "captured glacier");
+        EQUAL(int(region.basalt_block_id), int(blockId("blocks.granite")),
+              "captured basalt");
+        EQUAL(int(region.volcanic_vent_block_id), int(blockId("blocks.heater")),
+              "captured vent");
+        EQUAL(int(region.salt_crust_block_id), int(blockId("blocks.sandstone")),
+              "captured salt");
+        EQUAL(int(region.permafrost_block_id), int(blockId("blocks.shale")),
+              "captured permafrost");
+        EQUAL(int(region.ash_block_id), int(blockId("blocks.loam")),
+              "captured ash");
+    }
+    // Burned ash patches use the alternate soil block from the compiled slot.
+    {
+        auto world = makeWorld(FeatureMask::BURNED_AREA);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler sampler(halo);
+        const auto columns = sampler.columns(16, 16);
+        CHECK(!catalog->patches.empty());
+        const auto& patch = catalog->patches.front();
+        int matched = 0;
+        for (int z = 0; z < Chunk::SIZE_Z; ++z)
+            for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                const int wx = 16 * Chunk::SIZE_X + x;
+                const int wz = 16 * Chunk::SIZE_Z + z;
+                const auto weights = world.vegetationAt(wx, wz);
+                if (!features::patchActive(
+                        patch, weights, wx, wz, world.genSettings.seed,
+                        world.wrap().tiles, world.wrap().depth, false))
+                    continue;
+                ++matched;
+                const auto& soil = columns.columns[z * Chunk::SIZE_X + x].soil;
+                CHECK(soil.count > 0);
+                EQUAL(int(soil.layers[0].block_id), int(blockId("blocks.loam")),
+                      "alternate ash block");
+            }
+        CHECK(matched > 0);
+    }
+    // Salt crust and permafrost landform layers use compiled soil effects.
+    {
+        auto world = makeWorld(FeatureMask::SALT_FLATS);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler sampler(halo);
+        bool found = false;
+        for (int z = 2 * TerrainTuning::RegionZ;
+             z < 3 * TerrainTuning::RegionZ && !found; ++z)
+            for (int x = 2 * TerrainTuning::RegionX;
+                 x < 3 * TerrainTuning::RegionX && !found; ++x) {
+                if (!sampler.landmarkAt(x, z).salt) continue;
+                const auto terrain = sampler.sample(x, z);
+                const auto soil = sampler.soil(x, z, terrain);
+                if (soil.count == 0) continue;
+                EQUAL(int(soil.layers[0].block_id),
+                      int(blockId("blocks.sandstone")), "alternate salt");
+                found = true;
+            }
+        CHECK(found);
+    }
+    {
+        auto world = makeWorld(FeatureMask::PERMAFROST);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler sampler(halo);
+        bool found = false;
+        for (int z = 2 * TerrainTuning::RegionZ;
+             z < 3 * TerrainTuning::RegionZ && !found; ++z)
+            for (int x = 2 * TerrainTuning::RegionX;
+                 x < 3 * TerrainTuning::RegionX && !found; ++x) {
+                if (!sampler.landmarkAt(x, z).frozen) continue;
+                const auto terrain = sampler.sample(x, z);
+                const auto soil = sampler.soil(x, z, terrain);
+                for (int i = 1; i < soil.count; ++i)
+                    if (soil.layers[i].block_id == blockId("blocks.shale")) {
+                        found = true;
+                        break;
+                    }
+            }
+        CHECK(found);
+    }
+    // Volcano basalt and vent blocks follow the feature slots.
+    {
+        auto world = makeWorld(FeatureMask::VOLCANO);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler sampler(halo);
+        const int cx = 2 * TerrainTuning::RegionX + TerrainTuning::RegionX / 2;
+        const int cz = 2 * TerrainTuning::RegionZ + TerrainTuning::RegionZ / 2;
+        const auto volcano = sampler.volcanoAt(cx, cz);
+        EQUAL(int(volcano.basaltBlock), int(blockId("blocks.granite")),
+              "alternate volcano basalt");
+        EQUAL(int(volcano.ventBlock), int(blockId("blocks.heater")),
+              "alternate volcano vent");
+        const auto terrain = sampler.sample(cx, cz);
+        const auto soil = sampler.soil(cx, cz, terrain);
+        CHECK(soil.count > 0);
+        EQUAL(int(soil.layers[0].block_id), int(blockId("blocks.granite")),
+              "volcano soil uses alternate basalt");
+    }
+    // Glacier columns use the glacier slot.
+    {
+        auto world = makeWorld(FeatureMask::GLACIER);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const TerrainSampler sampler(halo);
+        const int cx = 2 * TerrainTuning::RegionX + TerrainTuning::RegionX / 2;
+        const int cz = 2 * TerrainTuning::RegionZ + TerrainTuning::RegionZ / 2;
+        const auto terrain = sampler.sample(cx, cz);
+        const auto soil = sampler.soil(cx, cz, terrain);
+        CHECK(soil.count > 0);
+        EQUAL(int(soil.layers[0].block_id), int(blockId("blocks.mod_ice")),
+              "alternate glacier block");
+    }
+}
+
+TEST(feature_world_material_runtime) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    assets.load<Material>(Json::array({{{"name", "materials.mod_ice"},
+                                        {"texture_albedo", "ice"},
+                                        {"texture_normal", "ice_normal"}}}));
+    assets.load<Block>(Json::array(
+        {{{"name", "blocks.mod_ice"},
+          {"material", "materials.mod_ice"},
+          {"render_category", "Terrain Rock"},
+          {"ice_strength",
+           {{"strength_kg_per_square_metre", 10000.0},
+            {"light_probe_kg", 40.0},
+            {"heavy_probe_kg", 250.0}}},
+          {"properties",
+           {{"hardness", 1}, {"flammable", false}, {"opacity", 15}}}}}));
+    auto worldMaterials =
+        features::parse("materials.json",
+                        R"({"schema_version":1,"kind":"world_materials",
+            "id":"base:world_materials",
+            "materials":{"frozen_water":"blocks.mod_ice",
+                         "snow_deposit":"blocks.loam"}})");
+    auto catalog = features::compile({worldMaterials}, &assets);
+    const auto ice = assets.getStorage<Block>().get("blocks.mod_ice").id;
+    const auto snow = assets.getStorage<Block>().get("blocks.loam").id;
+
+    World world{};
+    world.width = world.height = 1;
+    world.genSettings = WorldGenSettings::fromSeed(7);
+    world.genSettings.width = world.genSettings.height = 1;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.setShape(WorldShape::Torus);
+    world.featureContext = features::bindContext(
+        catalog, WorldShape::Torus, world.genSettings.feature_seed);
+    world.regions.resize(1);
+    auto& region = world.regions[0];
+    region = test::regionAt(SEA_LEVEL_Y - 10);
+    region.coord = {0, 0};
+    region.land = LandType::WATER;
+    region.vegetation = VegetationType::NONE;
+    region.temperature_c = -20;
+    region.humidity = .5f;
+    region.biome = BiomeType::POLAR;
+    region.crust = CrustType::OCEANIC;
+    region.river.flow = RiverFlowDirection::NO;
+    region.addFeature(FeatureMask::SEA_ICE | FeatureMask::ICE_SHEET);
+
+    LocationGenerator generator;
+    ThreadPool pool(1);
+    ChunkMesher mesher{assets};
+    ChunkManager chunks(generator, pool, &mesher, world, &assets);
+    const auto load = [&](ChunkCoord coord) {
+        chunks.registerChunk(coord, {0, 0, 0}, &region);
+        chunks.request(coord);
+        for (int i = 0; i < 100 && !chunks.isReady(coord); ++i) {
+            chunks.update();
+            pool.wait();
+        }
+        CHECK(chunks.isReady(coord));
+        return chunks.request(coord);
+    };
+    int iceTiles = 0, snowTiles = 0;
+    const unsigned baseSlab = SEA_LEVEL_Y / Chunk::SIZE_Y;
+    for (unsigned cy : {baseSlab - 1, baseSlab, baseSlab + 1}) {
+        const auto* chunk = load({0, cy, 0});
+        for (int z = 0; z < Chunk::SIZE_Z; ++z)
+            for (int y = 0; y < Chunk::SIZE_Y; ++y)
+                for (int x = 0; x < Chunk::SIZE_X; ++x) {
+                    const uint8_t block = chunk->tiles[z][y][x].block_id;
+                    iceTiles += block == ice;
+                    snowTiles += block == snow;
+                }
+    }
+    CHECK(iceTiles > 0);
+    CHECK(snowTiles > 0);
+    pool.wait();
+}
+
+TEST(feature_effect_runtime) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto shipped = assets.getCatalog<features::Catalog>();
+    auto variant = [&](std::string_view id, auto&& change) {
+        std::vector<features::Definition> defs;
+        for (const auto& text : shipped->snapshot) {
+            auto doc = Json::parse(text);
+            if (doc.at("id") == id) change(doc);
+            defs.push_back(features::parse("variant.json", doc.dump()));
+        }
+        return features::compile(std::move(defs), &assets);
+    };
+    auto makeWorld = [](FeatureMask flag) {
+        World world;
+        world.width = world.height = 5;
+        world.genSettings.width = world.height = 5;
+        world.genSettings.seed = 20261212;
+        world.genSettings.height_seed = 1234;
+        world.genSettings.humidity_seed = 1235;
+        world.genSettings.temperature_seed = 1236;
+        world.genSettings.feature_seed = 5678;
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.regions.resize(25);
+        for (int z = 0; z < 5; ++z)
+            for (int x = 0; x < 5; ++x) {
+                auto& region = world.regions[size_t(z) * 5 + x];
+                region = test::regionAt(SEA_LEVEL_Y + 76);
+                region.coord = {unsigned(x), unsigned(z)};
+                region.land = LandType::PLAINS;
+                region.vegetation = VegetationType::FOREST;
+                region.humidity = .75f;
+                region.temperature_c = 18;
+                region.biome = BiomeType::TEMPERATE;
+                region.crust = CrustType::CONTINENTAL;
+                region.river.flow = RiverFlowDirection::NO;
+            }
+        world.regions[12].addFeature(flag);
+        return world;
+    };
+    const auto ashCount = [&](World world,
+                              const std::shared_ptr<const features::Catalog>& c,
+                              uint8_t ash) {
+        world.featureContext =
+            features::bindContext(c, WorldShape::Torus, 5678);
+        const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
+        const auto columns = TerrainSampler(halo).columns(16, 16);
+        int count = 0;
+        for (const auto& column : columns.columns)
+            count +=
+                column.soil.count > 0 && column.soil.layers[0].block_id == ash;
+        return count;
+    };
+    const auto ash = assets.getStorage<Block>().get("blocks.ash").id;
+    const auto original =
+        ashCount(makeWorld(FeatureMask::BURNED_AREA), shipped, ash);
+    CHECK(original > 0);
+    auto noPatch = variant("base:burned_area", [](Json& doc) {
+        for (auto& effect : doc.at("effects"))
+            if (effect.at("op") == "surface_patch") {
+                effect["threshold"]["base"] = 1;
+                effect["threshold"]["span"] = 0;
+            }
+    });
+    EQUAL(ashCount(makeWorld(FeatureMask::BURNED_AREA), noPatch, ash), 0,
+          "changed patch definition controls new columns");
+
+    auto forest = makeWorld(FeatureMask::DENSE_FOREST);
+    forest.featureContext =
+        features::bindContext(shipped, WorldShape::Torus, 5678);
+    const auto weights = forest.vegetationAt(320, 320);
+    const double originalTree = forest.treeFactor(weights);
+    auto weaker = variant("base:dense_forest", [](Json& doc) {
+        for (auto& effect : doc.at("effects"))
+            if (effect.at("op") == "tree_density") effect["value"] = 0.5;
+    });
+    forest.featureContext =
+        features::bindContext(weaker, WorldShape::Torus, 5678);
+    const auto weakerWeights = forest.vegetationAt(320, 320);
+    const double weakerTree = forest.treeFactor(weakerWeights);
+    CHECK(originalTree > 1.0);
+    CHECK(weakerTree < originalTree);
+    EQUAL(weakerTree < 1.0, true, "changed density factor");
 }

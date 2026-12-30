@@ -7,6 +7,7 @@
 #include <stdexcept>
 #include <tuple>
 
+#include "context.hpp"
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
 #include "items/material.hpp"
@@ -41,6 +42,47 @@ uint8_t Catalog::materialBlock(Id feature, MaterialRole role) const {
     for (const auto& material : materials[feature])
         if (material.role == role) return material.blockId;
     return 0;
+}
+
+std::optional<Id> Catalog::findFeature(std::string_view key) const {
+    auto it =
+        std::lower_bound(keys.begin(), keys.end(), key,
+                         [](const std::string& value, std::string_view target) {
+                             return std::string_view(value) < target;
+                         });
+    if (it == keys.end() || std::string_view(*it) != key) return std::nullopt;
+    return Id(it - keys.begin());
+}
+
+uint8_t Catalog::materialBlockForRegion(const Region& region,
+                                        const Context* context,
+                                        MaterialRole role) const {
+    const auto index = size_t(role);
+    if (index >= roleFeatures.size()) return 0;
+    const auto& candidates = roleFeatures[index];
+    for (Id id : candidates) {
+        const auto& ref = references[id];
+        const bool present =
+            ref.flag != FeatureMask::None
+                ? region.hasFeature(ref.flag)
+                : context && context->pool.contains(region.features, ref);
+        if (present) return materialBlock(id, role);
+    }
+    return candidates.size() == 1 ? materialBlock(candidates.front(), role) : 0;
+}
+
+uint8_t Catalog::materialBlockByRole(MaterialRole role) const {
+    const auto index = size_t(role);
+    if (index >= roleFeatures.size() || roleFeatures[index].empty()) return 0;
+    uint8_t block = 0;
+    for (Id id : roleFeatures[index]) {
+        const auto value = materialBlock(id, role);
+        if (!block)
+            block = value;
+        else if (block != value)
+            return 0;  // ambiguous role binding for a global consumer
+    }
+    return block;
 }
 
 bool Predicate::reads(Test field) const {
@@ -171,20 +213,161 @@ void validateFootprints(const Definition& d) {
 std::vector<SoilEffect> bindSoil(const Definition& d, const IAssets* assets) {
     std::vector<SoilEffect> effects;
     for (const auto& effect : d.soilEffects) {
-        const auto path =
-            "soil_effects[" + std::to_string(effects.size()) + "].block";
-        const auto& block = resolveBlock(d, path, effect.block, assets);
+        std::string key;
+        std::string path =
+            "soil_effects[" + std::to_string(effects.size()) + "]";
+        if (effect.block) {
+            key = *effect.block;
+            path += ".block";
+        } else {
+            path += ".role";
+            const auto slot = std::ranges::find_if(
+                d.materialSlots, [&](const MaterialSlotDefinition& material) {
+                    return material.role == *effect.role;
+                });
+            if (slot == d.materialSlots.end())
+                error(d, path, "material role is not bound");
+            key = slot->block;
+        }
+        const auto& block = resolveBlock(d, path, key, assets);
         if (!inertBlock(block) ||
             block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
             !hasRockTag(block))
             error(d, path,
-                  effect.block +
+                  key +
                       ": expected inert opaque terrain rock with "
                       "rock tag");
         effects.push_back(
             {effect.operation, block.id, effect.weightAbove, effect.topology});
     }
     return effects;
+}
+
+uint8_t effectBlock(const Definition& d, const EffectDefinition& effect,
+                    size_t index, const IAssets* assets) {
+    std::string key;
+    std::string path = "effects[" + std::to_string(index) + "]";
+    if (effect.block) {
+        key = *effect.block;
+        path += ".block";
+    } else {
+        path += ".role";
+        const auto slot = std::ranges::find_if(
+            d.materialSlots, [&](const MaterialSlotDefinition& material) {
+                return material.role == *effect.role;
+            });
+        if (slot == d.materialSlots.end())
+            error(d, path, "material role is not bound");
+        key = slot->block;
+    }
+    const auto& block = resolveBlock(d, path, key, assets);
+    if (!inertBlock(block) ||
+        (block.renderCategory != BlockRenderCategory::TERRAIN_SOIL &&
+         (block.renderCategory != BlockRenderCategory::TERRAIN_ROCK ||
+          !hasRockTag(block))))
+        error(d, path, key + ": expected inert opaque terrain solid");
+    return block.id;
+}
+
+void compileEffects(const std::vector<Definition>& features, Catalog& catalog,
+                    const IAssets* assets) {
+    struct ChannelCandidate {
+        std::string key;
+        WeightEffect effect;
+    };
+    std::vector<ChannelCandidate> channels;
+    for (size_t i = 0; i < features.size(); ++i) {
+        const auto& d = features[i];
+        for (size_t j = 0; j < d.effects.size(); ++j) {
+            const auto& e = d.effects[j];
+            if (e.operation != EffectOperation::RegionWeight) continue;
+            if (!std::isfinite(e.fade) || !(e.fade > 0))
+                error(d, "effects[" + std::to_string(j) + "].fade",
+                      "expected positive distance");
+            if (!std::isfinite(e.warp) || e.warp < 0)
+                error(d, "effects[" + std::to_string(j) + "].warp",
+                      "expected nonnegative distance");
+            if (std::ranges::any_of(channels, [&](const auto& c) {
+                    return c.key == e.channel;
+                }))
+                error(d, "effects[" + std::to_string(j) + "].channel",
+                      "duplicate weight channel " + e.channel);
+            channels.push_back(
+                {e.channel, WeightEffect{Id(i), e.fade, e.warp, e.salt}});
+        }
+    }
+    if (channels.size() > MaxWeightChannels)
+        error(features.empty() ? Definition{} : features.front(), "effects",
+              "weight channel capacity exceeded");
+    std::ranges::sort(channels, {}, &ChannelCandidate::key);
+    catalog.weightKeys.reserve(channels.size());
+    catalog.weights.reserve(channels.size());
+    std::map<std::string, uint8_t> channelIds;
+    for (const auto& channel : channels) {
+        channelIds.emplace(channel.key, uint8_t(catalog.weights.size()));
+        catalog.weightKeys.push_back(channel.key);
+        catalog.weights.push_back(channel.effect);
+    }
+    struct Entry {
+        int16_t priority;
+        size_t feature;
+        size_t index;
+    };
+    std::vector<Entry> entries;
+    for (size_t i = 0; i < features.size(); ++i)
+        for (size_t j = 0; j < features[i].effects.size(); ++j)
+            entries.push_back({features[i].effects[j].priority, i, j});
+    std::ranges::sort(entries, [](const Entry& a, const Entry& b) {
+        return std::tie(a.priority, a.feature, a.index) <
+               std::tie(b.priority, b.feature, b.index);
+    });
+    for (const auto& entry : entries) {
+        const auto& d = features[entry.feature];
+        const auto& e = d.effects[entry.index];
+        const auto path = "effects[" + std::to_string(entry.index) + "]";
+        const auto channel = channelIds.find(e.channel);
+        if (channel == channelIds.end())
+            error(d, path + ".channel", "unknown weight channel " + e.channel);
+        const uint8_t ch = channel->second;
+        switch (e.operation) {
+            case EffectOperation::RegionWeight:
+                break;
+            case EffectOperation::QualityFloor:
+                catalog.qualityEffects.push_back({QualityKind::Floor, ch,
+                                                  e.floor, e.ceiling, 0,
+                                                  e.fraction, 0, 1, 0, 0});
+                break;
+            case EffectOperation::QualityCap:
+                catalog.qualityEffects.push_back(
+                    {QualityKind::Cap, ch, 0, 100, e.cap, 0, 0, 1, 0, 0});
+                break;
+            case EffectOperation::QualitySparse:
+                catalog.qualityEffects.push_back(
+                    {QualityKind::Sparse, ch, 0, 100, 0, 0, e.survivorGt,
+                     e.divisor, e.minimum, e.salt});
+                break;
+            case EffectOperation::TreeDensity:
+                catalog.treeEffects.push_back({ch, e.primary, e.secondary});
+                break;
+            case EffectOperation::FloraDensity:
+                catalog.floraEffects.push_back({ch, e.primary, e.secondary});
+                break;
+            case EffectOperation::CoverDensity:
+                catalog.coverEffects.push_back({ch, e.primary, e.secondary});
+                break;
+            case EffectOperation::SurfacePatch: {
+                if (catalog.patches.size() >= MaxSurfacePatches)
+                    error(d, path, "surface patch capacity exceeded");
+                const uint8_t block = effectBlock(d, e, entry.index, assets);
+                catalog.patches.push_back(
+                    {ch, block, float(e.minWeight), e.broadScale, e.broadSalt,
+                     e.broadWeight, e.detailSalt, e.detailWeight,
+                     e.thresholdBase, e.thresholdSpan, e.bump, e.bumpScale,
+                     e.bumpSalt, e.bumpGt});
+                break;
+            }
+        }
+    }
 }
 
 std::vector<FeatureMaterial> bindMaterials(const Definition& d,
@@ -526,10 +709,13 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         std::ranges::sort(tags);
         for (TagId tag : tags) result->tagFeatures[tag].push_back(Id(i));
     }
-    for (const auto& d : features) {
-        result->soilEffects.push_back(bindSoil(d, assets));
-        result->materials.push_back(bindMaterials(d, assets));
+    for (size_t i = 0; i < features.size(); ++i) {
+        result->materials.push_back(bindMaterials(features[i], assets));
+        result->soilEffects.push_back(bindSoil(features[i], assets));
+        for (const auto& material : result->materials.back())
+            result->roleFeatures[size_t(material.role)].push_back(Id(i));
     }
+    compileEffects(features, *result, assets);
     if (!worldMaterials.empty())
         result->worldMaterials =
             bindWorldMaterials(worldMaterials.front(), assets);

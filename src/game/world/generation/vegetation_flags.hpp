@@ -7,6 +7,7 @@
 #include <limits>
 
 #include "world/enums.hpp"
+#include "world/generation/features/definition.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/save/world_meta.hpp"
@@ -26,13 +27,18 @@ inline constexpr const char* AshBlockName = "blocks.ash";
 
 // Strength 0..1 for every density flag at a point.
 struct Weights {
+    // Legacy native channels used when a context-free probe runs.
     float dense = 0;
     float clearing = 0;
     float burned = 0;
     float dead = 0;
+    // Compiled data-driven channels, indexed from the catalog.
+    std::array<float, features::MaxWeightChannels> channels{};
 
     bool any() const {
-        return dense > 0 || clearing > 0 || burned > 0 || dead > 0;
+        if (dense > 0 || clearing > 0 || burned > 0 || dead > 0) return true;
+        return std::ranges::any_of(channels,
+                                   [](float value) { return value > 0; });
     }
 };
 

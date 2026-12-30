@@ -161,9 +161,64 @@ inline constexpr size_t WorldMaterialRoleCount =
 
 struct SoilEffectDefinition {
     SoilOperation operation;
-    std::string block;
+    std::optional<std::string> block;
+    std::optional<MaterialRole> role;
     double weightAbove;
     std::optional<WorldShape> topology;
+};
+
+// Ordered feature effects. Regional weights drive the smooth local field of a
+// feature; the remaining operations consume one such channel. Soil layer
+// replacements stay in their own ordered `soil_effects` array.
+enum class EffectOperation : uint8_t {
+    RegionWeight,
+    QualityFloor,
+    QualityCap,
+    QualitySparse,
+    TreeDensity,
+    FloraDensity,
+    CoverDensity,
+    SurfacePatch
+};
+
+inline constexpr size_t MaxWeightChannels = 32;
+inline constexpr size_t MaxEffects = 32;
+inline constexpr size_t MaxSurfacePatches = 8;
+
+struct EffectDefinition {
+    EffectOperation operation = EffectOperation::RegionWeight;
+    int16_t priority = 0;
+    std::string channel;
+    std::optional<std::string> block;
+    std::optional<MaterialRole> role;
+    // region_weight (precision matches the production float tuning table)
+    float fade = 0;
+    float warp = 0;
+    uint32_t salt = 0;
+    // quality operations
+    int floor = 0;
+    int ceiling = 100;
+    int cap = 0;
+    double fraction = 0;
+    double survivorGt = 0;
+    int divisor = 1;
+    int minimum = 0;
+    // density operations
+    double primary = 1;
+    double secondary = 1;
+    // surface_patch
+    double minWeight = 0;
+    int broadScale = 1;
+    uint32_t broadSalt = 0;
+    double broadWeight = 1;
+    uint32_t detailSalt = 0;
+    double detailWeight = 0;
+    double thresholdBase = 1;
+    double thresholdSpan = 0;
+    bool bump = false;
+    int bumpScale = 1;
+    uint32_t bumpSalt = 0;
+    double bumpGt = 1;
 };
 
 struct MaterialSlotDefinition {
@@ -187,6 +242,7 @@ struct Definition {
     std::vector<WorldMaterialSlotDefinition> worldMaterialSlots;
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
+    std::vector<EffectDefinition> effects;
     std::vector<NoiseDefinition> noiseFields;
     std::string snapshot;
 };

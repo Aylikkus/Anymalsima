@@ -447,7 +447,7 @@ void RegionGenerator::candidates(const TreeSpeciesRule& r, double ax0,
                 r.site.density.sample(SoilGenerator::unit(wi, j, s ^ 0x33u));
             const auto flags = in.terrain->vegetationAt(int64_t(std::floor(x)),
                                                         int64_t(std::floor(z)));
-            const double densityScale = vegetation::treeFactor(flags);
+            const double densityScale = in.terrain->treeFactor(flags);
             double chance = std::min(1.0, density * keep * densityScale);
             chance *= 1.0 - in.terrain->iceGraveWeight(x, z);
             chance *= floraClusterMask(r.site, in.seed, x, z, period);

@@ -2,6 +2,7 @@
 
 #include <limits>
 
+#include "world/generation/features/soil_effects.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/natural_shape.hpp"
@@ -122,15 +123,30 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
                                std::move(stack)),
                            source.land_height_m};
     }
-    target.ice_block_id = namedBlock(assets, "blocks.ice");
-    target.basalt_block_id = namedBlock(assets, landforms::BasaltBlockName);
-    target.volcanic_vent_block_id =
-        namedBlock(assets, landforms::VolcanicVentBlockName);
-    target.salt_crust_block_id =
-        namedBlock(assets, landforms::SaltCrustBlockName);
-    target.permafrost_block_id =
-        namedBlock(assets, landforms::PermafrostBlockName);
-    target.ash_block_id = namedBlock(assets, vegetation::AshBlockName);
+    const auto roleBlock = [&](features::MaterialRole role,
+                               const char* legacyName) -> uint8_t {
+        if (world.featureContext) {
+            const auto& catalog = *world.featureContext->catalog;
+            if (!catalog.roleFeatures[size_t(role)].empty())
+                return catalog.materialBlockForRegion(
+                    r, world.featureContext.get(), role);
+        }
+        // Context-free probes and partial selector fixtures keep the old
+        // optional block lookup.
+        return namedBlock(assets, legacyName);
+    };
+    target.ice_block_id =
+        roleBlock(features::MaterialRole::Glacier, "blocks.ice");
+    target.basalt_block_id =
+        roleBlock(features::MaterialRole::Basalt, landforms::BasaltBlockName);
+    target.volcanic_vent_block_id = roleBlock(
+        features::MaterialRole::VolcanicVent, landforms::VolcanicVentBlockName);
+    target.salt_crust_block_id = roleBlock(features::MaterialRole::SaltCrust,
+                                           landforms::SaltCrustBlockName);
+    target.permafrost_block_id = roleBlock(features::MaterialRole::Permafrost,
+                                           landforms::PermafrostBlockName);
+    target.ash_block_id =
+        roleBlock(features::MaterialRole::Ash, vegetation::AshBlockName);
     target.soil = SoilGenerator::select(
         r, assets, world.genSettings.feature_seed, world.featureContext.get());
     if (!target.soil.soil_id) return target;
@@ -928,9 +944,23 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
                 ? WorldWrap::mod(int64_t(std::floor(z)), data.periodZ())
                 : int64_t(std::floor(z));
         const auto flags = data.vegetationAt(int64_t(std::floor(x)), az);
-        if (vegetation::ashBumpAt(flags, x, double(az), data.worldSeed,
-                                  data.periodX(),
-                                  data.wrapsZ() ? data.periodZ() : 0))
+        bool bump = false;
+        if (data.featureContext) {
+            const auto& patches = data.featureContext->catalog->patches;
+            for (const auto& patch : patches) {
+                if (features::patchBumpActive(
+                        patch, flags, x, double(az), data.worldSeed,
+                        data.periodX(), data.wrapsZ() ? data.periodZ() : 0)) {
+                    bump = true;
+                    break;
+                }
+            }
+        } else {
+            bump = vegetation::ashBumpAt(flags, x, double(az), data.worldSeed,
+                                         data.periodX(),
+                                         data.wrapsZ() ? data.periodZ() : 0);
+        }
+        if (bump)
             ground = std::min(ground + 1,
                               std::min(ceiling, double(WORLD_HEIGHT_Y - 1)));
     }
@@ -1975,13 +2005,30 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         !coveredHere && !oasisBank)
         profile.topsoil_block_id = 0;
     const auto flags = data.vegetationAt(x, z);
-    const bool ash =
-        !submerged && !landmark.salt && !floorColumn &&
-        selected->ash_block_id &&
-        data.generatorVersion >= WorldMeta::VegetationFlagsVersion &&
-        vegetation::ashAt(flags, double(x), double(z), data.worldSeed,
-                          data.periodX(), data.wrapsZ() ? data.periodZ() : 0,
-                          data.isSphere());
+    std::array<uint8_t, features::MaxSurfacePatches> patchBlocks{};
+    size_t patchCount = 0;
+    if (!submerged && !landmark.salt && !floorColumn &&
+        data.generatorVersion >= WorldMeta::VegetationFlagsVersion) {
+        if (data.featureContext) {
+            const auto& patches = data.featureContext->catalog->patches;
+            for (const auto& patch : patches) {
+                if (!features::patchActive(patch, flags, double(x), double(z),
+                                           data.worldSeed, data.periodX(),
+                                           data.wrapsZ() ? data.periodZ() : 0,
+                                           data.isSphere()))
+                    continue;
+                if (patchCount < patchBlocks.size())
+                    patchBlocks[patchCount++] = patch.blockId;
+            }
+        } else if (selected->ash_block_id &&
+                   vegetation::ashAt(flags, double(x), double(z),
+                                     data.worldSeed, data.periodX(),
+                                     data.wrapsZ() ? data.periodZ() : 0,
+                                     data.isSphere())) {
+            patchBlocks[patchCount++] = selected->ash_block_id;
+        }
+    }
+    const bool ash = patchCount > 0;
     auto cover = SoilGenerator::sample(
         profile, source, x, z, data.periodX(),
         data.wrapsZ() ? data.periodZ() : 0, wetlandEdge || ash,
@@ -2047,7 +2094,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // layer below stays ordinary soil, and the quality field is untouched:
     // ash is a surface change here, not a fertility change.
     if (ash && result.count > 0 && result.layers[0].topsoil) {
-        result.layers[0].block_id = selected->ash_block_id;
+        for (size_t i = 0; i < patchCount; ++i)
+            result.layers[0].block_id = patchBlocks[i];
         result.layers[0].topsoil = false;
     }
     // A salt crust replaces the exposed top layer; frozen ground replaces
@@ -2055,20 +2103,49 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // changes only: soil quality, water and gameplay edits keep their usual
     // paths.
     if (result.count > 0) {
-        if (landmark.salt && !submerged && selected->salt_crust_block_id) {
-            result.layers[0].block_id = selected->salt_crust_block_id;
-            result.layers[0].topsoil = false;
-        }
-        if (landmark.frozen && selected->permafrost_block_id) {
-            if (result.count == 1 && result.layers[0].thickness_m > 1) {
-                result.layers[1] = result.layers[0];
-                result.layers[1].depth_from_surface_m = 1;
-                result.layers[1].thickness_m = result.layers[0].thickness_m - 1;
-                result.layers[0].thickness_m = 1;
-                result.count = 2;
+        if (data.featureContext) {
+            const auto& catalog = *data.featureContext->catalog;
+            const auto shape = data.isSphere() ? WorldShape::SphereOctahedral
+                                               : WorldShape::Torus;
+            if ((landmark.salt || landmark.frozen) && landmark.owner) {
+                const int ownerX = int(uint32_t(landmark.owner >> 32));
+                const int ownerZ = int(uint32_t(landmark.owner));
+                const auto& owner = data.at(ownerX, ownerZ);
+                for (features::Id id = 0; id < catalog.keys.size(); ++id) {
+                    if (!owner.region.hasFeature(catalog.references[id],
+                                                 data.featureContext.get()))
+                        continue;
+                    const bool salt =
+                        landmark.salt &&
+                        catalog.materialBlock(
+                            id, features::MaterialRole::SaltCrust);
+                    const bool frozen =
+                        landmark.frozen &&
+                        catalog.materialBlock(
+                            id, features::MaterialRole::Permafrost);
+                    if (!salt && !frozen) continue;
+                    features::applySoilEffects(catalog.soilEffects[id], shape,
+                                               landmark.weight, submerged,
+                                               result);
+                }
             }
-            for (int i = 1; i < result.count; ++i)
-                result.layers[i].block_id = selected->permafrost_block_id;
+        } else {
+            if (landmark.salt && !submerged && selected->salt_crust_block_id) {
+                result.layers[0].block_id = selected->salt_crust_block_id;
+                result.layers[0].topsoil = false;
+            }
+            if (landmark.frozen && selected->permafrost_block_id) {
+                if (result.count == 1 && result.layers[0].thickness_m > 1) {
+                    result.layers[1] = result.layers[0];
+                    result.layers[1].depth_from_surface_m = 1;
+                    result.layers[1].thickness_m =
+                        result.layers[0].thickness_m - 1;
+                    result.layers[0].thickness_m = 1;
+                    result.count = 2;
+                }
+                for (int i = 1; i < result.count; ++i)
+                    result.layers[i].block_id = selected->permafrost_block_id;
+            }
         }
     }
     // Cover grows on the top topsoil tile. The source region chooses the
@@ -2091,7 +2168,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                     : float(GroundCoverGenerator::density(
                           groundCover, x, z, coverSlope, data.periodX(),
                           data.wrapsZ() ? data.periodZ() : 0));
-            const float coverScale = float(vegetation::coverFactor(flags));
+            const float coverScale = float(data.coverFactor(flags));
             result.coverDensity = uint8_t(std::clamp(
                 int(std::lround(density * (1.f - grave) * coverScale)), 0, 15));
             if (!result.coverDensity) result.cover = 0;

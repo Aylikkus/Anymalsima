@@ -1,0 +1,14 @@
+{
+    "schema_version": 1,
+    "id": "base:salt_flats",
+    "materials": {
+        "salt_crust": "blocks.salt_crust"
+    },
+    "soil_effects": [
+        {
+            "op": "replace_dry_surface",
+            "role": "salt_crust",
+            "weight_gt": 0.5
+        }
+    ]
+}

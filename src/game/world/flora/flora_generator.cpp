@@ -410,7 +410,8 @@ void Generator::candidates(const FloraSpeciesRule& r, double x0, double z0,
                                          int64_t(std::floor((i + .5) * cellX)),
                                          int64_t(std::floor((j + .5) * cellZ)))
                                    : vegetation::Weights{};
-            const double vegetation = vegetation::floraFactor(flags, r.large);
+            const double vegetation =
+                in.terrain ? in.terrain->floraFactor(flags, r.large) : 1.0;
             const int slots =
                 vegetation > 1
                     ? std::max(r.perCell,

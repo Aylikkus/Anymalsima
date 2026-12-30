@@ -21,6 +21,8 @@ inline std::shared_ptr<const features::Catalog> selectorFixture() {
                 if (doc.value("kind", "feature") != "feature") continue;
                 doc.erase("materials");
                 doc.erase("soil_effects");
+                doc.erase("effects");
+                if (!doc.contains("placement")) continue;
                 definitions.push_back(features::parse(file, doc.dump()));
             }
         }

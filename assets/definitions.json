@@ -223,6 +223,9 @@
     {
       "type": "features",
       "files": [
+        "assets/data/features/landforms/glacier.json",
+        "assets/data/features/landforms/salt_flats.json",
+        "assets/data/features/landforms/volcano.json",
         "assets/data/features/materials/world_materials.json",
         "assets/data/features/regional/beach.json",
         "assets/data/features/regional/clearing.json",

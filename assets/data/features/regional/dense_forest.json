@@ -2,6 +2,13 @@
     "schema_version": 1,
     "id": "base:dense_forest",
     "tags": ["vegetation"],
+    "effects": [
+        {"op": "region_weight", "priority": 0, "channel": "base:dense_forest", "fade": 40, "warp": 11, "salt": 1454578289},
+        {"op": "quality_floor", "priority": 0, "channel": "base:dense_forest", "floor": 75, "fraction": 0.25, "ceiling": 100},
+        {"op": "tree_density", "priority": 0, "channel": "base:dense_forest", "value": 1.7},
+        {"op": "flora_density", "priority": 0, "channel": "base:dense_forest", "woody": 1.25, "herbaceous": 1.25},
+        {"op": "cover_density", "priority": 0, "channel": "base:dense_forest", "value": 1.1}
+    ],
     "placement": [
         {
             "topology": "torus",

@@ -7,7 +7,7 @@
         {
             "op": "replace_substrate",
             "topology": "torus",
-            "block": "blocks.permafrost",
+            "role": "permafrost",
             "weight_gt": 0.35
         }
     ],

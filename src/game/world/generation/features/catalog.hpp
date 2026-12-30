@@ -50,6 +50,54 @@ struct SoilEffect {
     std::optional<WorldShape> topology;
 };
 
+// One continuous local weight channel, sampled from the 3x3 region
+// neighbourhood around a column. Fade and warp are delivered as floats,
+// matching the original tuning table's precision.
+struct WeightEffect {
+    Id feature;
+    float fade;
+    float warp;
+    uint32_t salt;
+};
+
+enum class QualityKind : uint8_t { Floor, Cap, Sparse };
+
+struct QualityEffect {
+    QualityKind kind;
+    uint8_t channel;
+    int floor = 0;
+    int ceiling = 100;
+    int cap = 0;
+    double fraction = 0;
+    double survivorGt = 0;
+    int divisor = 1;
+    int minimum = 0;
+    uint32_t salt = 0;
+};
+
+struct DensityEffect {
+    uint8_t channel;
+    double primary;
+    double secondary;
+};
+
+struct PatchEffect {
+    uint8_t channel;
+    uint8_t blockId;
+    float minWeight;
+    int broadScale;
+    uint32_t broadSalt;
+    double broadWeight;
+    uint32_t detailSalt;
+    double detailWeight;
+    double thresholdBase;
+    double thresholdSpan;
+    bool bump;
+    int bumpScale;
+    uint32_t bumpSalt;
+    double bumpGt;
+};
+
 struct FeatureMaterial {
     MaterialRole role;
     uint8_t blockId;
@@ -77,7 +125,17 @@ struct Catalog {
     std::vector<std::vector<SoilEffect>> soilEffects;
     // Indexed by feature ID; sorted by role.
     std::vector<std::vector<FeatureMaterial>> materials;
+    std::array<std::vector<Id>, MaterialRoleCount> roleFeatures;
     std::optional<WorldMaterials> worldMaterials;
+    // Channels are ordered by channel key; operation lists are ordered by
+    // (priority, feature key, authored index).
+    std::vector<std::string> weightKeys;
+    std::vector<WeightEffect> weights;
+    std::vector<QualityEffect> qualityEffects;
+    std::vector<DensityEffect> treeEffects;
+    std::vector<DensityEffect> floraEffects;
+    std::vector<DensityEffect> coverEffects;
+    std::vector<PatchEffect> patches;
     // Indexed by stage, then in execution order.
     std::array<std::vector<Rule>, StageCount> torus;
     std::array<std::vector<Rule>, StageCount> sphere;
@@ -86,6 +144,15 @@ struct Catalog {
     bool hasTag(Id feature, TagId tag) const;
     std::span<const Id> taggedFeatures(TagId tag) const;
     uint8_t materialBlock(Id feature, MaterialRole role) const;
+    // Find a stable key by exact text. Returns nullopt when absent.
+    std::optional<Id> findFeature(std::string_view key) const;
+    // Resolve one material role. A matching feature visible in `region` wins;
+    // otherwise a role bound by exactly one feature resolves globally so
+    // legacy border columns and non-regional consumers keep the same block.
+    uint8_t materialBlockForRegion(const Region& region,
+                                   const struct Context* context,
+                                   MaterialRole role) const;
+    uint8_t materialBlockByRole(MaterialRole role) const;
 };
 
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,

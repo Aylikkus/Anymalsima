@@ -463,7 +463,7 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
     if (world.regions.empty() || world.width <= 0) return false;
     const auto flags =
         world.vegetationAt(int64_t(std::floor(x)), int64_t(std::floor(z)));
-    germination *= vegetation::floraFactor(flags, rule.large);
+    germination *= world.floraFactor(flags, rule.large);
     if (germination <= 0 || roll >= germination) return false;
     const auto wrap = chunks.wrap();
     // Large plants take the footprint around the point, like generation.
@@ -776,7 +776,7 @@ bool FloraSimulation::regrowCover(const ChunkCoord& coord, double today) {
                                     profile,
                                     chunks.soilQualityAt(worldX, worldZ),
                                     column.slope) *
-                                vegetation::coverFactor(
+                                world.coverFactor(
                                     world.vegetationAt(worldX, worldZ)))),
                             0, 15);
                     } else if (!cover || !target) {

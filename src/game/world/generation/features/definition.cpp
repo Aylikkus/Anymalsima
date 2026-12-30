@@ -507,13 +507,29 @@ std::vector<std::string> tags(Field list) {
     return result;
 }
 
+MaterialRole materialRole(std::string_view name, Field field) {
+    if (name == "ash") return MaterialRole::Ash;
+    if (name == "basalt") return MaterialRole::Basalt;
+    if (name == "volcanic_vent") return MaterialRole::VolcanicVent;
+    if (name == "salt_crust") return MaterialRole::SaltCrust;
+    if (name == "permafrost") return MaterialRole::Permafrost;
+    if (name == "glacier") return MaterialRole::Glacier;
+    fail(field.path, "unknown material role");
+}
+
+WorldMaterialRole worldMaterialRole(std::string_view name, Field field) {
+    if (name == "frozen_water") return WorldMaterialRole::FrozenWater;
+    if (name == "snow_deposit") return WorldMaterialRole::SnowDeposit;
+    fail(field.path, "unknown material role");
+}
+
 std::vector<SoilEffectDefinition> soilEffects(
     Field list, const std::vector<Placement>& placement) {
     std::vector<SoilEffectDefinition> effects;
     const auto count = list.count(4);
     for (size_t i = 0; i < count; ++i) {
         auto effect = list.at(i);
-        effect.object({"op", "block", "weight_gt", "topology"});
+        effect.object({"op", "block", "role", "weight_gt", "topology"});
         std::optional<WorldShape> shape;
         if (effect.value.contains("topology")) {
             shape = topology(effect.get("topology"));
@@ -544,33 +560,160 @@ std::vector<SoilEffectDefinition> soilEffects(
                 (!shape || !previous.topology || previous.topology == shape))
                 fail(op.path, "duplicate soil write");
         }
-        auto block = effect.get("block");
-        auto key = block.text();
-        if (key.empty()) fail(block.path, "empty block key");
+        if (effect.value.contains("block") == effect.value.contains("role"))
+            fail(effect.path, "expected exactly one of block or role");
+        std::optional<std::string> block;
+        std::optional<MaterialRole> role;
+        if (effect.value.contains("block")) {
+            auto field = effect.get("block");
+            auto key = field.text();
+            if (key.empty()) fail(field.path, "empty block key");
+            block = std::move(key);
+        } else {
+            auto field = effect.get("role");
+            role = materialRole(field.text(), field);
+        }
         auto weight = effect.get("weight_gt");
         if (!weight.value.is_number())
             fail(weight.path, "expected normalized weight");
         double threshold = weight.value.get<double>();
         if (!std::isfinite(threshold) || threshold < 0 || threshold >= 1)
             fail(weight.path, "weight must be in [0, 1)");
-        effects.push_back({operation, std::move(key), threshold, shape});
+        effects.push_back(
+            {operation, std::move(block), role, threshold, shape});
     }
     return effects;
 }
-MaterialRole materialRole(std::string_view name, Field field) {
-    if (name == "ash") return MaterialRole::Ash;
-    if (name == "basalt") return MaterialRole::Basalt;
-    if (name == "volcanic_vent") return MaterialRole::VolcanicVent;
-    if (name == "salt_crust") return MaterialRole::SaltCrust;
-    if (name == "permafrost") return MaterialRole::Permafrost;
-    if (name == "glacier") return MaterialRole::Glacier;
-    fail(field.path, "unknown material role");
+
+int16_t effectPriority(Field item) {
+    if (!item.value.contains("priority")) return 0;
+    return int16_t(item.get("priority").integer(INT16_MIN, INT16_MAX));
 }
 
-WorldMaterialRole worldMaterialRole(std::string_view name, Field field) {
-    if (name == "frozen_water") return WorldMaterialRole::FrozenWater;
-    if (name == "snow_deposit") return WorldMaterialRole::SnowDeposit;
-    fail(field.path, "unknown material role");
+std::string effectChannel(Field item, const std::string& owner) {
+    if (!item.value.contains("channel")) return owner;
+    return item.get("channel").key();
+}
+
+void effectMaterial(Field item, EffectDefinition& e) {
+    if (item.value.contains("block") == item.value.contains("role"))
+        fail(item.path, "expected exactly one of block or role");
+    if (item.value.contains("block")) {
+        auto block = item.get("block");
+        auto key = block.text();
+        if (key.empty()) fail(block.path, "empty block key");
+        e.block = std::move(key);
+        return;
+    }
+    auto role = item.get("role");
+    e.role = materialRole(role.text(), role);
+}
+
+EffectDefinition effect(Field item, const std::string& owner) {
+    if (!item.value.is_object()) fail(item.path, "expected object");
+    auto op = item.get("op");
+    auto name = op.text();
+    EffectDefinition e;
+    e.priority = effectPriority(item);
+    e.channel = effectChannel(item, owner);
+    if (name == "region_weight") {
+        item.object({"op", "priority", "channel", "fade", "warp", "salt"});
+        e.operation = EffectOperation::RegionWeight;
+        e.fade = item.get("fade").scalar("fade distance");
+        if (!(e.fade > 0))
+            fail(item.path + ".fade", "expected positive distance");
+        e.warp = item.get("warp").scalar("warp amplitude");
+        if (!(e.warp >= 0))
+            fail(item.path + ".warp", "expected nonnegative distance");
+        e.salt =
+            item.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+    } else if (name == "quality_floor") {
+        item.object(
+            {"op", "priority", "channel", "floor", "fraction", "ceiling"});
+        e.operation = EffectOperation::QualityFloor;
+        e.floor = item.get("floor").integer(0, 100);
+        e.fraction = item.get("fraction").number(0, 1);
+        e.ceiling = 100;
+        if (item.value.contains("ceiling"))
+            e.ceiling = item.get("ceiling").integer(e.floor, 100);
+    } else if (name == "quality_cap") {
+        item.object({"op", "priority", "channel", "cap"});
+        e.operation = EffectOperation::QualityCap;
+        e.cap = item.get("cap").integer(0, 100);
+    } else if (name == "quality_sparse") {
+        item.object({"op", "priority", "channel", "salt", "survivor_gt",
+                     "divisor", "minimum"});
+        e.operation = EffectOperation::QualitySparse;
+        e.salt =
+            item.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+        e.survivorGt = item.get("survivor_gt").number(0, 1);
+        e.divisor = item.value.contains("divisor")
+                        ? item.get("divisor").integer(1, 100)
+                        : 2;
+        e.minimum = item.value.contains("minimum")
+                        ? item.get("minimum").integer(0, 100)
+                        : 1;
+    } else if (name == "tree_density" || name == "cover_density") {
+        item.object({"op", "priority", "channel", "value"});
+        e.operation = name == "tree_density" ? EffectOperation::TreeDensity
+                                             : EffectOperation::CoverDensity;
+        e.primary = e.secondary = item.get("value").number(0, 16);
+    } else if (name == "flora_density") {
+        item.object({"op", "priority", "channel", "woody", "herbaceous"});
+        e.operation = EffectOperation::FloraDensity;
+        e.primary = item.get("woody").number(0, 16);
+        e.secondary = item.get("herbaceous").number(0, 16);
+    } else if (name == "surface_patch") {
+        item.object({"op", "priority", "channel", "block", "role", "min_weight",
+                     "noise", "detail", "threshold", "bump"});
+        e.operation = EffectOperation::SurfacePatch;
+        effectMaterial(item, e);
+        auto minWeight = item.get("min_weight");
+        e.minWeight = minWeight.number(0, 1);
+        if (e.minWeight >= 1) fail(minWeight.path, "expected below 1");
+        auto noise = item.get("noise");
+        noise.object({"scale", "salt", "weight"});
+        e.broadScale = noise.get("scale").integer(1, 65536);
+        e.broadSalt =
+            noise.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+        e.broadWeight = noise.get("weight").number(0, 1);
+        auto detail = item.get("detail");
+        detail.object({"salt", "weight"});
+        e.detailSalt =
+            detail.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+        e.detailWeight = detail.get("weight").number(0, 1);
+        if (e.broadWeight + e.detailWeight <= 0)
+            fail(detail.path, "noise weights must be positive");
+        auto threshold = item.get("threshold");
+        threshold.object({"base", "span"});
+        e.thresholdBase = threshold.get("base").number(0, 1);
+        e.thresholdSpan = threshold.get("span").number(0, 1);
+        if (e.broadWeight + e.detailWeight > 1.000001)
+            fail(detail.path, "noise weights exceed 1");
+        if (item.value.contains("bump")) {
+            auto bump = item.get("bump");
+            bump.object({"scale", "salt", "gt"});
+            e.bump = true;
+            e.bumpScale = bump.get("scale").integer(1, 65536);
+            e.bumpSalt =
+                bump.get("salt").uinteger(std::numeric_limits<uint32_t>::max());
+            e.bumpGt = bump.get("gt").number(0, 1);
+            if (e.bumpGt >= 1) fail(bump.path + ".gt", "expected below 1");
+        }
+    } else {
+        fail(op.path, "unsupported effect operation");
+    }
+    // Keep the explicit priority in snapshots and compiled order.
+    return e;
+}
+
+std::vector<EffectDefinition> effects(Field list, const std::string& owner) {
+    std::vector<EffectDefinition> result;
+    const auto count = list.count(MaxEffects);
+    for (size_t i = 0; i < count; ++i) {
+        result.push_back(effect(list.at(i), owner));
+    }
+    return result;
 }
 
 std::string blockKey(Field field) {
@@ -610,8 +753,9 @@ std::vector<WorldMaterialSlotDefinition> worldMaterialSlots(Field obj) {
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", DefinitionKind::Feature, {}, {}, {}, {}, {},
-                 {},   {}};
+    Definition d{};
+    d.file = file;
+    d.key = "<unknown>";
     try {
         // Detect repeated members before the JSON DOM overwrites them.
         struct Container {
@@ -669,22 +813,30 @@ Definition parse(std::string file, std::string_view source) {
             return d;
         }
         doc.object({"schema_version", "id", "kind", "tags", "materials",
-                    "placement", "soil_effects", "noise_fields"});
+                    "placement", "soil_effects", "effects", "noise_fields"});
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
         if (root.contains("tags")) d.tags = tags(doc.get("tags"));
         if (root.contains("materials"))
             d.materialSlots = materialSlots(doc.get("materials"));
-        auto list = doc.get("placement");
-        const auto count = list.count(2);
-        for (size_t i = 0; i < count; ++i) {
-            auto rule = placement(list.at(i));
-            if (i && d.placement.front().topology == rule.topology)
-                fail(list.at(i).path + ".topology", "ambiguous regional write");
-            d.placement.push_back(std::move(rule));
+        if (root.contains("placement")) {
+            auto list = doc.get("placement");
+            const auto count = list.count(2);
+            for (size_t i = 0; i < count; ++i) {
+                auto rule = placement(list.at(i));
+                if (i && d.placement.front().topology == rule.topology)
+                    fail(list.at(i).path + ".topology",
+                         "ambiguous regional write");
+                d.placement.push_back(std::move(rule));
+            }
         }
         if (root.contains("soil_effects"))
             d.soilEffects = soilEffects(doc.get("soil_effects"), d.placement);
+        if (root.contains("effects"))
+            d.effects = effects(doc.get("effects"), d.key);
+        if (!root.contains("placement") && d.materialSlots.empty() &&
+            d.soilEffects.empty() && d.effects.empty())
+            fail("$.placement", "required");
         if (root.contains("noise_fields")) {
             auto fields = doc.get("noise_fields");
             const auto size = fields.count(16);
@@ -693,17 +845,29 @@ Definition parse(std::string file, std::string_view source) {
         }
         // Freeze defaults before the authoring schema can evolve.
         root["kind"] = "feature";
-        for (auto& rule : root.at("placement")) {
-            if (!rule.contains("priority")) rule["priority"] = 0;
-            if (rule.at("strategy") != "per_region") {
-                if (!rule.contains("shape")) rule["shape"] = "square";
-                if (!rule.contains("write")) rule["write"] = "members";
-                if (!rule.contains("fallback")) rule["fallback"] = "none";
+        if (root.contains("placement"))
+            for (auto& rule : root.at("placement")) {
+                if (!rule.contains("priority")) rule["priority"] = 0;
+                if (rule.at("strategy") != "per_region") {
+                    if (!rule.contains("shape")) rule["shape"] = "square";
+                    if (!rule.contains("write")) rule["write"] = "members";
+                    if (!rule.contains("fallback")) rule["fallback"] = "none";
+                }
+                auto& footprint = rule["footprint"];
+                for (auto name : {"halo_regions", "radius_regions"})
+                    if (!footprint.contains(name)) footprint[name] = 0;
             }
-            auto& footprint = rule["footprint"];
-            for (auto name : {"halo_regions", "radius_regions"})
-                if (!footprint.contains(name)) footprint[name] = 0;
-        }
+        if (root.contains("effects"))
+            for (auto& e : root.at("effects")) {
+                if (!e.contains("priority")) e["priority"] = 0;
+                if (!e.contains("channel")) e["channel"] = d.key;
+                if (e.at("op") == "quality_floor" && !e.contains("ceiling"))
+                    e["ceiling"] = 100;
+                if (e.at("op") == "quality_sparse") {
+                    if (!e.contains("divisor")) e["divisor"] = 2;
+                    if (!e.contains("minimum")) e["minimum"] = 1;
+                }
+            }
         if (root.contains("noise_fields"))
             for (auto& field : root.at("noise_fields")) {
                 if (!field.contains("seed_salt")) field["seed_salt"] = 0;

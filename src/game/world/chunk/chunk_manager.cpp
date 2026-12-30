@@ -474,15 +474,24 @@ ChunkManager::ChunkManager(
     }
     if (assets) {
         const auto& blocks = assets->getStorage<Block>();
-        if (const auto it = blocks.indexByName.find("blocks.ice");
-            it != blocks.indexByName.end())
-            iceBlockId = blocks.items[it->second].id;
-        if (const auto it = blocks.indexByName.find("blocks.basalt");
-            it != blocks.indexByName.end())
-            basaltBlockId = blocks.items[it->second].id;
-        if (const auto it = blocks.indexByName.find("blocks.snow");
-            it != blocks.indexByName.end())
-            snowBlockId = blocks.items[it->second].id;
+        const auto named = [&](const char* name) -> uint8_t {
+            const auto it = blocks.indexByName.find(name);
+            return it == blocks.indexByName.end() ? 0
+                                                  : blocks.items[it->second].id;
+        };
+        iceBlockId = named("blocks.ice");
+        basaltBlockId = named("blocks.basalt");
+        snowBlockId = named("blocks.snow");
+        if (world.featureContext) {
+            const auto& catalog = *world.featureContext->catalog;
+            if (catalog.worldMaterials) {
+                iceBlockId = catalog.worldMaterials->frozenWaterBlock;
+                snowBlockId = catalog.worldMaterials->snowDepositBlock;
+            }
+            if (const auto block =
+                    catalog.materialBlockByRole(features::MaterialRole::Basalt))
+                basaltBlockId = block;
+        }
     }
     floraTable = assets ? std::make_shared<const FloraSpeciesTable>(*assets)
                         : std::make_shared<const FloraSpeciesTable>();

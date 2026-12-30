@@ -447,13 +447,20 @@ GameplayState::GameplayState(Game& game, UIContext& context,
         timberId = id("blocks.oak_timber", 0);
         snowId = id("blocks.snow", 0);
         iceId = id("blocks.ice", 0);
+        if (this->world->featureContext) {
+            const auto& catalog = *this->world->featureContext->catalog;
+            if (catalog.worldMaterials) {
+                snowId = catalog.worldMaterials->snowDepositBlock;
+                iceId = catalog.worldMaterials->frozenWaterBlock;
+            }
+        }
         if (iceId) iceStrength = blocks.get(iceId).iceStrength;
         heaterBlockId = id("blocks.heater", 0);
         coolerBlockId = id("blocks.cooler", 0);
         thermostatBlockId = id("blocks.thermostat", 0);
         if (snowId) {
-            const auto layer =
-                context.assets->getMaterialAlbedoLayer("materials.snow");
+            const auto layer = context.assets->getMaterialAlbedoLayer(
+                blocks.get(snowId).material);
             snowSoft.setVec4({float(layer), .85f, 0.f, 0.f});
         } else {
             std::cerr

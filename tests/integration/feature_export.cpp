@@ -170,8 +170,14 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
     const auto inputs = sampler.columns(pos.x, pos.z);
     const auto stack = LayersGenerator(w.genSettings, &assets).get(r);
     const auto& blocks = assets.getStorage<Block>();
-    const auto ice = blocks.get("blocks.ice").id;
-    const auto snow = blocks.get("blocks.snow").id;
+    const auto ice =
+        w.featureContext && w.featureContext->catalog->worldMaterials
+            ? w.featureContext->catalog->worldMaterials->frozenWaterBlock
+            : blocks.get("blocks.ice").id;
+    const auto snow =
+        w.featureContext && w.featureContext->catalog->worldMaterials
+            ? w.featureContext->catalog->worldMaterials->snowDepositBlock
+            : blocks.get("blocks.snow").id;
     Chunk result;
     LocationGenerator gen;
     gen.generateChunk(

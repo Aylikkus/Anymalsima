@@ -11,6 +11,7 @@
 #include "core/geometry.hpp"
 #include "render/vertex.hpp"
 #include "world/enums.hpp"
+#include "world/generation/features/effects.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_quality.hpp"
 #include "world/generation/vegetation_flags.hpp"
@@ -207,9 +208,30 @@ class World {
                 rz = std::clamp(rz, 0, height - 1);
             return regions[size_t(rz) * size_t(width) + size_t(rx)];
         };
+        if (featureContext)
+            return features::sampleWeights(
+                *featureContext->catalog, featureContext.get(), regionAt,
+                double(wx), double(wz), w.tiles, w.depth, genSettings.seed,
+                isSphere());
         return vegetation::weightsAt(regionAt, double(wx), double(wz), w.tiles,
                                      w.depth, genSettings.seed,
                                      generatorVersion, isSphere());
+    }
+    double treeFactor(const vegetation::Weights& weights) const {
+        if (featureContext)
+            return features::treeFactor(*featureContext->catalog, weights);
+        return vegetation::treeFactor(weights);
+    }
+    double floraFactor(const vegetation::Weights& weights, bool woody) const {
+        if (featureContext)
+            return features::floraFactor(*featureContext->catalog, weights,
+                                         woody);
+        return vegetation::floraFactor(weights, woody);
+    }
+    double coverFactor(const vegetation::Weights& weights) const {
+        if (featureContext)
+            return features::coverFactor(*featureContext->catalog, weights);
+        return vegetation::coverFactor(weights);
     }
     // The one effective soil-quality lookup. Baseline-only columns need no
     // save bytes; a future sparse override can be consulted here before the
@@ -233,9 +255,13 @@ class World {
             soil_quality::baseline(genSettings.seed, generatorVersion, wx, wz,
                                    w.tiles, w.depth, isSphere());
         if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
-        return vegetation::applyQuality(base, vegetationAt(x, z), double(wx),
-                                        double(wz), genSettings.seed, w.tiles,
-                                        w.depth);
+        const auto weights = vegetationAt(x, z);
+        if (featureContext)
+            return features::applyQuality(*featureContext->catalog, base,
+                                          weights, double(wx), double(wz),
+                                          genSettings.seed);
+        return vegetation::applyQuality(base, weights, double(wx), double(wz),
+                                        genSettings.seed, w.tiles, w.depth);
     }
     // Growth multiplier of the soil-rooted plant or tree at a column.
     double growthRateAt(int64_t x, int64_t z) const {

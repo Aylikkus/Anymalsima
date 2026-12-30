@@ -3,6 +3,17 @@
     "id": "base:burned_area",
     "tags": ["vegetation", "disturbance"],
     "materials": {"ash": "blocks.ash"},
+    "effects": [
+        {"op": "region_weight", "priority": 2, "channel": "base:burned_area", "fade": 34, "warp": 9, "salt": 1909827643},
+        {"op": "tree_density", "priority": 2, "channel": "base:burned_area", "value": 0.08},
+        {"op": "flora_density", "priority": 2, "channel": "base:burned_area", "woody": 0.10, "herbaceous": 0.10},
+        {"op": "cover_density", "priority": 2, "channel": "base:burned_area", "value": 0.10},
+        {"op": "surface_patch", "priority": 2, "channel": "base:burned_area", "role": "ash", "min_weight": 0.45,
+         "noise": {"scale": 7, "salt": 414696541, "weight": 0.68},
+         "detail": {"salt": 1848222705, "weight": 0.32},
+         "threshold": {"base": 0.66, "span": 0.16},
+         "bump": {"scale": 13, "salt": 1121549071, "gt": 0.57}}
+    ],
     "placement": [
         {
             "topology": "torus",

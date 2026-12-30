@@ -2,6 +2,13 @@
     "schema_version": 1,
     "id": "base:dead_zone",
     "tags": ["vegetation", "disturbance"],
+    "effects": [
+        {"op": "region_weight", "priority": 3, "channel": "base:dead_zone", "fade": 46, "warp": 12, "salt": 982278871},
+        {"op": "quality_sparse", "priority": 3, "channel": "base:dead_zone", "salt": 1595682451, "survivor_gt": 0.93, "divisor": 2, "minimum": 1},
+        {"op": "tree_density", "priority": 3, "channel": "base:dead_zone", "value": 0.0},
+        {"op": "flora_density", "priority": 3, "channel": "base:dead_zone", "woody": 0.0, "herbaceous": 0.0},
+        {"op": "cover_density", "priority": 3, "channel": "base:dead_zone", "value": 0.0}
+    ],
     "placement": [
         {
             "topology": "torus",

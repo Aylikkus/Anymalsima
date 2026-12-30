@@ -1,0 +1,8 @@
+{
+    "schema_version": 1,
+    "id": "base:volcano",
+    "materials": {
+        "basalt": "blocks.basalt",
+        "volcanic_vent": "blocks.volcanic_vent"
+    }
+}

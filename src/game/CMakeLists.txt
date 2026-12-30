@@ -18,6 +18,7 @@ add_library(game
     world/generation/features/spatial.cpp
     world/generation/features/load.cpp
     world/generation/features/soil_effects.cpp
+    world/generation/features/effects.cpp
     world/generation/world_generator.cpp
     world/generation/sphere_generation.cpp
     world/generation/world_generation_task.cpp

@@ -12,6 +12,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/spatial.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/load.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/soil_effects.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/effects.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/location_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
@@ -301,8 +302,14 @@ set(world_cases
     feature_soil_errors
     feature_soil_operations
     feature_soil_surface_writes
+    feature_effect_schema
+    feature_effect_errors
+    feature_effect_parity
+    feature_effect_runtime
     feature_material_roles
     feature_material_errors
+    feature_material_runtime
+    feature_world_material_runtime
     feature_world_context
     feature_snapshot_defaults
     feature_extension_barriers

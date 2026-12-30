@@ -9,6 +9,12 @@
             "scale_regions": 80
         }
     ],
+    "effects": [
+        {"op": "region_weight", "priority": 1, "channel": "base:clearing", "fade": 38, "warp": 10, "salt": 748572435},
+        {"op": "quality_cap", "priority": 1, "channel": "base:clearing", "cap": 50},
+        {"op": "tree_density", "priority": 1, "channel": "base:clearing", "value": 0.10},
+        {"op": "flora_density", "priority": 1, "channel": "base:clearing", "woody": 0.18, "herbaceous": 1.0}
+    ],
     "placement": [
         {
             "topology": "torus",
