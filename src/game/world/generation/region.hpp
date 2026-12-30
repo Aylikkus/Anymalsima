@@ -82,7 +82,10 @@ struct Region {
     bool hasFeature(features::Reference ref,
                     const features::Context* context) const {
         if (ref.flag != FeatureMask::None) return hasFeature(ref.flag);
-        return context && context->pool.contains(features, ref);
+        if (!context) return false;
+        for (const auto& alias : context->catalog->landformAliases)
+            if (alias.key == ref.key) return hasFeature(alias.flag);
+        return context->pool.contains(features, ref);
     }
     bool hasFeature(FeatureMask f) const {
         return (features & f) != FeatureMask::None;

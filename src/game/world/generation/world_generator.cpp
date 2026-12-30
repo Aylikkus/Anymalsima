@@ -175,7 +175,8 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         }
         const auto cluster =
             landforms::clusterAt(landforms::ClusterFamily::SaltFlats, x, z,
-                                 uint32_t(world.genSettings.feature_seed));
+                                 uint32_t(world.genSettings.feature_seed),
+                                 world.featureContext.get());
         const int x0 = cluster.cellStartX, z0 = cluster.cellStartZ;
         const int x1 = std::min(x0 + cluster.cellSize, w);
         const int z1 = std::min(z0 + cluster.cellSize, h);
@@ -1262,7 +1263,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     const auto clusterMember = [&](landforms::ClusterFamily family, int x,
                                    int y) {
         const auto cluster =
-            landforms::clusterAt(family, x, y, uint32_t(settings.feature_seed));
+            landforms::clusterAt(family, x, y, uint32_t(settings.feature_seed),
+                                 world.featureContext.get());
         if (!cluster.active || !cluster.coversRegionCenter(x, y) ||
             !cluster.fitsWorld(w, h))
             return false;
@@ -1279,7 +1281,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // A salt pan never opens on top of a badlands province.
             const auto badlands = landforms::clusterAt(
                 landforms::ClusterFamily::Badlands, int(cx), int(cz),
-                uint32_t(settings.feature_seed));
+                uint32_t(settings.feature_seed), world.featureContext.get());
             if (badlands.active && badlands.coversRegionCenter(cx, cz))
                 return false;
             // The pan is one solid disc. Refuse a cell whose circle could be
@@ -1460,8 +1462,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             // Volcanoes are mostly a few local provinces with a sparse
             // background, instead of an independent 2% roll in every region.
-            const bool clustered =
-                landforms::volcanoProvinceActive(x, y, settings.feature_seed);
+            const bool clustered = landforms::volcanoProvinceActive(
+                x, y, settings.feature_seed, world.featureContext.get());
             const double chance = clustered ? 0.88 : 0.9995;
             if (volcano > chance && landforms::siteEligible(r) &&
                 !r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) {
@@ -1586,7 +1588,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 if (blocked) continue;
                 if (landforms::cliffSiteSelected(
                         cell.startX, cell.startZ,
-                        uint32_t(settings.feature_seed)))
+                        uint32_t(settings.feature_seed),
+                        world.featureContext.get()))
                     world.regions[idx(cell.centerX, cell.centerZ)].addFeature(
                         FeatureMask::CLIFF);
             }
@@ -1616,7 +1619,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
-            uint32_t(settings.feature_seed));
+            uint32_t(settings.feature_seed), world.featureContext.get());
         if (!cluster.active || !cluster.fitsWorld(w, h)) continue;
         const int rx = int(cluster.referenceRegionX);
         const int rz = int(cluster.referenceRegionZ);
@@ -1648,7 +1651,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
-            uint32_t(settings.feature_seed));
+            uint32_t(settings.feature_seed), world.featureContext.get());
         if (!cluster.active || !cluster.fitsWorld(w, h)) continue;
         const int rx = int(cluster.referenceRegionX);
         const int rz = int(cluster.referenceRegionZ);

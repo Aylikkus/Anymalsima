@@ -109,7 +109,8 @@ bool insideRegionSquare(const LandmarkOwner& owner, double x, double z,
 }
 
 bool volcanoOwnerGeometry(int regionX, int regionZ, int baseY,
-                          uint32_t featureSeed, VolcanoOwner& out) {
+                          uint32_t featureSeed, VolcanoOwner& out,
+                          const features::Context* context) {
     const int64_t rx = regionX, rz = regionZ;
     const uint32_t salt = featureSeed ^ VolcanoSalt;
     // A wide stratovolcano spans its centre region and the surrounding ring.
@@ -122,7 +123,8 @@ bool volcanoOwnerGeometry(int regionX, int regionZ, int baseY,
     const double centerZ = (rz + .5) * RegionSize + jitterZ;
     const double ventRadius = std::lerp(6.0, 8.0, unit(rx, rz, salt ^ 0x33c1u));
 
-    const VolcanoSize size = volcanoSizeAt(int(rx), int(rz), featureSeed);
+    const VolcanoSize size =
+        volcanoSizeAt(int(rx), int(rz), featureSeed, context);
     const double variation = unit(rx, rz, salt ^ 0x3f2du);
     const double desired =
         size == VolcanoSize::Low      ? std::lerp(45.0, 75.0, variation)
@@ -157,15 +159,18 @@ bool volcanoOwnerGeometry(int regionX, int regionZ, int baseY,
     return true;
 }
 
-bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out) {
+bool ownerAt(const Region& region, uint32_t featureSeed, VolcanoOwner& out,
+             const features::Context* context) {
     if (!siteEligible(region)) return false;
     return volcanoOwnerGeometry(int(region.coord.x), int(region.coord.y),
-                                region.land_height_m, featureSeed, out);
+                                region.land_height_m, featureSeed, out,
+                                context);
 }
 
-VolcanoOwner makeOwner(const TerrainRegion& region, uint32_t featureSeed) {
+VolcanoOwner makeOwner(const TerrainRegion& region, uint32_t featureSeed,
+                       const features::Context* context) {
     VolcanoOwner owner;
-    if (!ownerAt(region.region, featureSeed, owner)) return {};
+    if (!ownerAt(region.region, featureSeed, owner, context)) return {};
     owner.basaltBlock = region.basalt_block_id;
     owner.ventBlock = region.volcanic_vent_block_id;
     return owner;
@@ -304,8 +309,9 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
 
     const int64_t rx = region.coord.x, rz = region.coord.y;
     const auto clusterFor = [&](ClusterFamily family) {
-        return sphere ? clusterAtSphere(family, rx, rz, featureSeed, *topology)
-                      : clusterAt(family, rx, rz, featureSeed);
+        return sphere ? clusterAtSphere(family, rx, rz, featureSeed, *topology,
+                                        context)
+                      : clusterAt(family, rx, rz, featureSeed, context);
     };
     const auto fitsCluster = [&](const LandformCluster& cluster) {
         if (!cluster.active) return false;
@@ -454,8 +460,10 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
 }  // namespace
 
 bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
-                         uint32_t featureSeed, VolcanoOwner& out) {
-    return volcanoOwnerGeometry(regionX, regionZ, baseY, featureSeed, out);
+                         uint32_t featureSeed, VolcanoOwner& out,
+                         const features::Context* context) {
+    return volcanoOwnerGeometry(regionX, regionZ, baseY, featureSeed, out,
+                                context);
 }
 
 CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
@@ -475,7 +483,7 @@ CliffCell cliffCellAt(int regionX, int regionZ, int width, int height) {
 }
 
 bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
-                       uint32_t featureSeed) {
+                       uint32_t featureSeed, const features::Context* context) {
     // Same roll as the Torus feature pass. The canonical anchor is the hash
     // key, so an atlas image of a clipping edge cell cannot roll differently.
     return SoilGenerator::unit(int(cellStartX), int(cellStartZ),
@@ -511,7 +519,8 @@ LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
 }
 
 LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
-                          int64_t regionZ, uint32_t featureSeed) {
+                          int64_t regionZ, uint32_t featureSeed,
+                          const features::Context* context) {
     LandformCluster cluster;
     cluster.family = family;
     const bool salt = family == ClusterFamily::SaltFlats;
@@ -569,7 +578,8 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
 
 LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
                                 int64_t regionZ, uint32_t featureSeed,
-                                const SurfaceTopology& topology) {
+                                const SurfaceTopology& topology,
+                                const features::Context* context) {
     LandformCluster cluster;
     cluster.family = family;
     cluster.topology = topology;
@@ -755,7 +765,8 @@ double LandformCluster::cellEdgeDistance(double x, double z) const {
     return std::max(0.0, std::min(edgeX, edgeZ));
 }
 
-Glacier glacierAt(int rx, int rz, uint32_t featureSeed) {
+Glacier glacierAt(int rx, int rz, uint32_t featureSeed,
+                  const features::Context* context) {
     const uint32_t seed = featureSeed ^ 0x474c4143u;
     const auto roll = [&](unsigned salt) { return unit(rx, rz, seed ^ salt); };
     const double extent = std::lerp(32., 1.5 * RegionSize, roll(1));
@@ -863,16 +874,18 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
     }
 }
 
-bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed) {
+bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed,
+                           const features::Context* context) {
     const double province =
         unit(regionX / VolcanoProvinceSize, regionZ / VolcanoProvinceSize,
              featureSeed ^ 0x564f5052u);
     return province < 0.012;
 }
 
-VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed) {
+VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed,
+                          const features::Context* context) {
     const double roll = unit(regionX, regionZ, featureSeed ^ 0x51abu);
-    if (!volcanoProvinceActive(regionX, regionZ, featureSeed))
+    if (!volcanoProvinceActive(regionX, regionZ, featureSeed, context))
         return roll < 0.333   ? VolcanoSize::Low
                : roll < 0.667 ? VolcanoSize::Medium
                               : VolcanoSize::High;
@@ -890,13 +903,13 @@ VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed) {
     return VolcanoSize::Low;
 }
 
-bool volcanoSiteSelected(int64_t regionX, int64_t regionZ,
-                         uint32_t featureSeed) {
+bool volcanoSiteSelected(int64_t regionX, int64_t regionZ, uint32_t featureSeed,
+                         const features::Context* context) {
     // Same province chance and background sparsity as the Torus feature pass,
     // but the roll is a stable hash of the canonical region so every image of
     // a seam-crossing site makes the same decision.
     const bool clustered =
-        volcanoProvinceActive(int(regionX), int(regionZ), featureSeed);
+        volcanoProvinceActive(int(regionX), int(regionZ), featureSeed, context);
     const double chance = clustered ? .88 : .9995;
     return unit(regionX, regionZ, featureSeed ^ VolcanoSelectSalt) > chance;
 }
@@ -1180,7 +1193,8 @@ void excludeVolcanoesOnRelief(World& world) {
     for (auto& region : world.regions) {
         if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
         VolcanoOwner cone;
-        if (!ownerAt(region, seed, cone) || overlaps(cone)) {
+        if (!ownerAt(region, seed, cone, world.featureContext.get()) ||
+            overlaps(cone)) {
             region.removeFeature(FeatureMask::VOLCANO);
             continue;
         }
@@ -1214,7 +1228,8 @@ void VolcanoField::build(const TerrainNeighborhood& data) {
             // canonical owners are filtered by key below.
             const auto& captured = data.regions[(dz + 2) * 5 + dx + 2];
             if (!captured.region.hasFeature(FeatureMask::VOLCANO)) continue;
-            VolcanoOwner owner = makeOwner(captured, data.feature_seed);
+            VolcanoOwner owner = makeOwner(captured, data.feature_seed,
+                                           data.featureContext.get());
             if (!owner.key) continue;
             // The footprint is contained in its owner region, so a duplicate
             // can only come from repeated edge rows/columns in old saves.
@@ -1291,7 +1306,7 @@ VolcanoSample VolcanoField::at(double x, double z) const {
         // cone, like a stratovolcano rising out of the surrounding land.
         const double t =
             (owner->outerRadius - d) / (owner->outerRadius - owner->rimOuter);
-        rise = (owner->peakY - owner->baseY) * std::pow(t, 2.2);
+        rise = (owner->peakY - owner->baseY) * std::pow(t, flankPower_);
         result.floorY = int(std::lround(owner->baseY + rise));
     }
     // Tile surfaces floor the continuous height. Rounded preview heights
@@ -1334,7 +1349,7 @@ double VolcanoField::shape(double x, double z, double terrain) const {
             // upper cone, like a stratovolcano rising out of the land.
             const double t =
                 (owner.outerRadius - d) / (owner.outerRadius - owner.rimOuter);
-            rise = (owner.peakY - owner.baseY) * std::pow(t, 2.2);
+            rise = (owner.peakY - owner.baseY) * std::pow(t, flankPower_);
         }
         const double absolute = owner.baseY + rise;
         const double local = terrain + rise;
@@ -1408,7 +1423,8 @@ namespace {
 // canonical cell start: both aliases of a clipped edge cell agree.
 RavineStrip makeRavineStrip(int cellStartX, int cellStartZ,
                             uint32_t featureSeed, int cellSizeX, int cellSizeZ,
-                            uint16_t selector) {
+                            uint16_t selector,
+                            const features::Context* context) {
     RavineStrip out;
     if (selector == 0 || selector > RavineSelectorMax) return out;
     if (cellStartX < 0 || cellStartZ < 0 || cellSizeX <= 0 || cellSizeZ <= 0)
@@ -1478,41 +1494,47 @@ RavineStrip makeRavineStrip(int cellStartX, int cellStartZ,
 
 RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
                                    uint32_t featureSeed, int widthRegions,
-                                   int heightRegions, uint16_t selector) {
+                                   int heightRegions, uint16_t selector,
+                                   const features::Context* context) {
     if (widthRegions > 0 && (cellStartX < 0 || cellStartZ < 0 ||
                              cellStartX + RavineCellRegions > widthRegions ||
                              cellStartZ + RavineCellRegions > heightRegions))
         return {};
     return makeRavineStrip(cellStartX, cellStartZ, featureSeed,
-                           RavineCellRegions, RavineCellRegions, selector);
+                           RavineCellRegions, RavineCellRegions, selector,
+                           context);
 }
 
 RavineStrip ravineStripAtCanonicalCell(int64_t cellStartX, int64_t cellStartZ,
                                        uint32_t featureSeed, int cellSizeX,
-                                       int cellSizeZ, uint16_t selector) {
+                                       int cellSizeZ, uint16_t selector,
+                                       const features::Context* context) {
     if (cellStartX < 0 || cellStartZ < 0 || cellStartX > int64_t(INT_MAX) ||
         cellStartZ > int64_t(INT_MAX))
         return {};
     return makeRavineStrip(int(cellStartX), int(cellStartZ), featureSeed,
-                           cellSizeX, cellSizeZ, selector);
+                           cellSizeX, cellSizeZ, selector, context);
 }
 
 RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
                                  uint32_t featureSeed, int widthRegions,
-                                 int heightRegions, uint16_t selector) {
+                                 int heightRegions, uint16_t selector,
+                                 const features::Context* context) {
     const int cellStartX =
         int(floorDiv(regionX, RavineCellRegions) * RavineCellRegions);
     const int cellStartZ =
         int(floorDiv(regionZ, RavineCellRegions) * RavineCellRegions);
-    auto strip = ravineStripAtCellStart(cellStartX, cellStartZ, featureSeed,
-                                        widthRegions, heightRegions, selector);
+    auto strip =
+        ravineStripAtCellStart(cellStartX, cellStartZ, featureSeed,
+                               widthRegions, heightRegions, selector, context);
     if (!strip.active || !strip.containsRegion(regionX, regionZ)) return {};
     return strip;
 }
 
 RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
                                        uint32_t featureSeed, int widthRegions,
-                                       int heightRegions, uint16_t selector) {
+                                       int heightRegions, uint16_t selector,
+                                       const features::Context* context) {
     if (widthRegions <= 0 || heightRegions <= 0 || regionX < 0 || regionZ < 0 ||
         regionX >= widthRegions || regionZ >= heightRegions)
         return {};
@@ -1524,8 +1546,9 @@ RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
         int(std::min<int64_t>(RavineCellRegions, widthRegions - cellStartX));
     const int cellSizeZ =
         int(std::min<int64_t>(RavineCellRegions, heightRegions - cellStartZ));
-    auto strip = ravineStripAtCanonicalCell(cellStartX, cellStartZ, featureSeed,
-                                            cellSizeX, cellSizeZ, selector);
+    auto strip =
+        ravineStripAtCanonicalCell(cellStartX, cellStartZ, featureSeed,
+                                   cellSizeX, cellSizeZ, selector, context);
     if (!strip.active || !strip.containsRegion(regionX, regionZ)) return {};
     return strip;
 }
@@ -1632,11 +1655,12 @@ void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
             for (uint16_t selector = 1; selector <= RavineSelectorMax;
                  ++selector) {
                 const auto strip =
-                    sphere ? ravineStripAtCanonicalCell(cx, cz, featureSeed,
-                                                        cellSizeX, cellSizeZ,
-                                                        selector)
+                    sphere ? ravineStripAtCanonicalCell(
+                                 cx, cz, featureSeed, cellSizeX, cellSizeZ,
+                                 selector, world.featureContext.get())
                            : ravineStripAtCellStart(cx, cz, featureSeed, w, h,
-                                                    selector);
+                                                    selector,
+                                                    world.featureContext.get());
                 if (!strip.active || !ravineStripEligible(world, strip))
                     continue;
                 const Region& end =
@@ -1692,10 +1716,12 @@ void RavineField::build(const TerrainNeighborhood& data) {
                 data.isSphere()
                     ? sphereRavineStripForRegion(region.coord.x, region.coord.y,
                                                  data.feature_seed, data.width,
-                                                 data.height, region.ravine)
+                                                 data.height, region.ravine,
+                                                 data.featureContext.get())
                     : ravineStripForRegion(region.coord.x, region.coord.y,
                                            data.feature_seed, data.width,
-                                           data.height, region.ravine);
+                                           data.height, region.ravine,
+                                           data.featureContext.get());
             if (!strip.active) continue;
             const bool duplicate = std::any_of(
                 strips_.begin(), strips_.end(),
@@ -1832,7 +1858,7 @@ double RavineField::shape(double x, double z, double terrain) const {
                          periodZ_) -
              .5) *
             .8;
-        const double floor = terrain - RavineDepth * envelope * crossDepth +
+        const double floor = terrain - depth_ * envelope * crossDepth +
                              roughness * envelope * crossDepth;
         result = std::min(result, std::max(double(SEA_LEVEL_Y + 1), floor));
     }
@@ -3301,17 +3327,18 @@ bool LandmarkField::mayContainBody(uint32_t body, int x0, int z0, int x1,
            (periodX_ > 0 && (intersects(periodX_) || intersects(-periodX_)));
 }
 
-int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled) {
+int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled,
+                  const features::Context* context) {
     int ceiling = TerrainTuning::surfaceCeiling(region.land_height_m);
     if (!enabled) return ceiling;
     if (region.hasFeature(FeatureMask::VOLCANO)) {
         VolcanoOwner owner;
-        if (ownerAt(region, featureSeed, owner))
+        if (ownerAt(region, featureSeed, owner, context))
             ceiling = std::max(ceiling, owner.peakY);
     }
     LandmarkOwner landmark;
     if (landmarkOwnerAt(region, featureSeed, 1, -1, WorldMeta::GeneratorVersion,
-                        landmark)) {
+                        landmark, nullptr, context)) {
         ceiling = std::max({ceiling, landmark.rimY, landmark.baseY + 8});
         for (int i = 0; i < landmark.pocketCount; ++i)
             ceiling = std::max(ceiling, landmark.pockets[i].levelY);
@@ -3352,7 +3379,9 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                     continue;
                 if (region->hasFeature(FeatureMask::VOLCANO)) {
                     VolcanoOwner owner;
-                    if (!ownerAt(*region, seed, owner)) continue;
+                    if (!ownerAt(*region, seed, owner,
+                                 world.featureContext.get()))
+                        continue;
                     // A cone footprint may cross the seam. Test every required
                     // image of its canonical centre against this region square.
                     const double reach = owner.outerRadius + 2.0;
@@ -3444,7 +3473,8 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 continue;
             }
             VolcanoOwner owner;
-            if (!ownerAt(*region, world.genSettings.feature_seed, owner))
+            if (!ownerAt(*region, world.genSettings.feature_seed, owner,
+                         world.featureContext.get()))
                 continue;
             // The owner's canonical centre may lie across a wrapped seam.
             const double cx =
@@ -3679,7 +3709,8 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
             if (!region || !region->hasFeature(FeatureMask::VOLCANO))
                 return false;
             VolcanoOwner owner;
-            if (!ownerAt(*region, world.genSettings.feature_seed, owner))
+            if (!ownerAt(*region, world.genSettings.feature_seed, owner,
+                         world.featureContext.get()))
                 return false;
             return seam::ownerDistance(topology, owner.centerX, owner.centerZ,
                                        double(cx),
@@ -3717,7 +3748,8 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
             const auto& region = world.regions[size_t(oz) * world.width + ox];
             if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
             VolcanoOwner owner;
-            if (!ownerAt(region, world.genSettings.feature_seed, owner))
+            if (!ownerAt(region, world.genSettings.feature_seed, owner,
+                         world.featureContext.get()))
                 continue;
             const double offsetX =
                 WorldWrap::deltaf(double(cx), owner.centerX, periodX);

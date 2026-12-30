@@ -234,8 +234,8 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
               "invalid ravine selector or membership");
         auto resolve = world.isSphere() ? landforms::sphereRavineStripForRegion
                                         : landforms::ravineStripForRegion;
-        auto body =
-            resolve(x, z, seed, world.width, world.height, uint16_t(parameter));
+        auto body = resolve(x, z, seed, world.width, world.height,
+                            uint16_t(parameter), world.featureContext.get());
         check(body.active, "invalid ravine footprint");
         for (int dz = std::min(body.startRegionZ, body.endRegionZ);
              dz <= std::max(body.startRegionZ, body.endRegionZ); ++dz)
@@ -253,9 +253,12 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
     if (r.land == LandType::DEPRESSION && !world.isSphere())
         return {"base:salt_flats", index};
     constexpr auto family = landforms::ClusterFamily::SaltFlats;
-    auto body = world.isSphere() ? landforms::clusterAtSphere(
-                                       family, x, z, seed, world.topology())
-                                 : landforms::clusterAt(family, x, z, seed);
+    auto body =
+        world.isSphere()
+            ? landforms::clusterAtSphere(family, x, z, seed, world.topology(),
+                                         world.featureContext.get())
+            : landforms::clusterAt(family, x, z, seed,
+                                   world.featureContext.get());
     check(
         body.active && body.coversRegionCenter(x, z) &&
             body.referenceRegionX >= 0 && body.referenceRegionX < world.width &&

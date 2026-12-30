@@ -396,7 +396,8 @@ bool glacierIntersects(const World& world, int x, int z, int side) {
             const auto& owner = world.regions[size_t(row) * world.width + col];
             if (!owner.hasFeature(FeatureMask::GLACIER)) continue;
             const auto ice =
-                landforms::glacierAt(col, row, world.genSettings.feature_seed);
+                landforms::glacierAt(col, row, world.genSettings.feature_seed,
+                                     world.featureContext.get());
             const double dx = ice.centerX - std::clamp(ice.centerX, double(x),
                                                        double(x + side));
             const double dz = ice.centerZ - std::clamp(ice.centerZ, double(z),

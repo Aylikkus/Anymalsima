@@ -559,7 +559,9 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
             const uint32_t featureSeed = terrainWorld.genSettings.feature_seed;
             int ceiling =
                 terrainWorld.regions.empty()
-                    ? landforms::regionCeiling(*region, featureSeed, landmarks)
+                    ? landforms::regionCeiling(
+                          *region, featureSeed, landmarks,
+                          terrainWorld.featureContext.get())
                     : landforms::regionCeiling(terrainWorld, region->coord.x,
                                                region->coord.y, landmarks);
             if (!terrainWorld.regions.empty()) {

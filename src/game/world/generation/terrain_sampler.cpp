@@ -296,7 +296,8 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
                 const auto& r = entry.region;
                 if (r.hasFeature(FeatureMask::GLACIER))
                     glaciers.push_back(landforms::glacierAt(
-                        r.coord.x, r.coord.y, data.feature_seed));
+                        r.coord.x, r.coord.y, data.feature_seed,
+                        data.featureContext.get()));
             }
     }
     if (!repeatedCenterSamples) return;

@@ -1205,9 +1205,9 @@ void drawVolcanoes(Image& image, const Request& request,
             const PreviewCell cell = request.cellAt(int(cx), int(cz));
             if (!cell.hasFeature(FeatureMask::VOLCANO)) continue;
             landforms::VolcanoOwner owner;
-            if (!landforms::volcanoOwnerForCell(int(cx), int(cz),
-                                                cell.landHeightM,
-                                                request.featureSeed, owner))
+            if (!landforms::volcanoOwnerForCell(
+                    int(cx), int(cz), cell.landHeightM, request.featureSeed,
+                    owner, request.featureContext.get()))
                 continue;
             volcanoes.push_back(owner);
         }

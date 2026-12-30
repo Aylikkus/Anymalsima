@@ -111,6 +111,9 @@ struct WorldMaterials {
 struct LandformProgram;
 struct Catalog {
     std::shared_ptr<const LandformProgram> landforms;
+    // A replacement definition can own a native geometry slot. Habitat
+    // filters are compiled independently and carry only its stable token.
+    std::vector<Reference> landformAliases;
     static constexpr auto TypeName = "features";
     std::vector<std::string> snapshot;
     std::vector<std::pair<std::string, uint64_t>> dependencies;

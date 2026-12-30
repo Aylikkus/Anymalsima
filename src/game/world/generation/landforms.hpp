@@ -42,7 +42,8 @@ struct Glacier {
     int heightAt(double x, double z) const;
 };
 
-Glacier glacierAt(int rx, int rz, uint32_t featureSeed);
+Glacier glacierAt(int rx, int rz, uint32_t featureSeed,
+                  const features::Context* context = nullptr);
 void selectGlaciers(World& world,
                     const std::function<bool()>& shouldCancel = {});
 
@@ -54,17 +55,19 @@ inline constexpr int VolcanoProvinceSize = 6;
 enum class VolcanoSize { Low, Medium, High };
 
 // True when this region's province is an active volcano cluster.
-bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed);
+bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed,
+                           const features::Context* context = nullptr);
 // Cluster cores are high; their outer sites are medium or low. A background
 // site outside a province gets a random size class.
-VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed);
+VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed,
+                          const features::Context* context = nullptr);
 
 // Canonical volcano selection roll for the sphere feature pass. It uses the
 // shared province layout and a stable per-region hash, so a footprint that
 // crosses an atlas seam resolves to the same owner key and size from either
 // image. A Torus keeps its row-major random stream and does not call this.
-bool volcanoSiteSelected(int64_t regionX, int64_t regionZ,
-                         uint32_t featureSeed);
+bool volcanoSiteSelected(int64_t regionX, int64_t regionZ, uint32_t featureSeed,
+                         const features::Context* context = nullptr);
 
 // A point sample of the active landmark family.
 struct VolcanoSample {
@@ -103,7 +106,8 @@ struct VolcanoOwner {
 // the map preview, so an atlas cone sits on the generated edifice. `baseY` is
 // the region's land height in metres.
 bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
-                         uint32_t featureSeed, VolcanoOwner& out);
+                         uint32_t featureSeed, VolcanoOwner& out,
+                         const features::Context* context = nullptr);
 
 class VolcanoField {
     friend struct FeatureGeometryProbe;
@@ -123,6 +127,7 @@ class VolcanoField {
    private:
     static constexpr int MaxOwners = 9;
     const VolcanoOwner* nearest(double x, double z, double* distance) const;
+    double flankPower_ = 2.2;
     bool fillBowl = false;
     std::array<VolcanoOwner, MaxOwners> owners_{};
     int count_ = 0;
@@ -184,12 +189,14 @@ struct RavineStrip {
 // clustered landmarks.
 RavineStrip ravineStripAtCellStart(int cellStartX, int cellStartZ,
                                    uint32_t featureSeed, int widthRegions,
-                                   int heightRegions, uint16_t selector);
+                                   int heightRegions, uint16_t selector,
+                                   const features::Context* context = nullptr);
 // Recover the same candidate from any member region. Returns an inactive strip
 // for regions outside the candidate row.
 RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
                                  uint32_t featureSeed, int widthRegions,
-                                 int heightRegions, uint16_t selector);
+                                 int heightRegions, uint16_t selector,
+                                 const features::Context* context = nullptr);
 
 // Canonical sphere ravine cell. Cells are anchored at canonical multiples of
 // RavineCellRegions; the final cell on each axis is clipped to the atlas, so
@@ -198,15 +205,17 @@ RavineStrip ravineStripForRegion(int64_t regionX, int64_t regionZ,
 // a signed seam image; the sampler resolves that through SurfaceTopology. The
 // owner key and seed use the canonical cell anchor, so both aliases of a
 // clipped edge cell reconstruct the same strip.
-RavineStrip ravineStripAtCanonicalCell(int64_t cellStartX, int64_t cellStartZ,
-                                       uint32_t featureSeed, int cellSizeX,
-                                       int cellSizeZ, uint16_t selector);
+RavineStrip ravineStripAtCanonicalCell(
+    int64_t cellStartX, int64_t cellStartZ, uint32_t featureSeed, int cellSizeX,
+    int cellSizeZ, uint16_t selector,
+    const features::Context* context = nullptr);
 // Recover the canonical sphere candidate from any member region. The atlas
 // width and height select the clipped final cell; a region outside the atlas
 // returns an inactive strip.
-RavineStrip sphereRavineStripForRegion(int64_t regionX, int64_t regionZ,
-                                       uint32_t featureSeed, int widthRegions,
-                                       int heightRegions, uint16_t selector);
+RavineStrip sphereRavineStripForRegion(
+    int64_t regionX, int64_t regionZ, uint32_t featureSeed, int widthRegions,
+    int heightRegions, uint16_t selector,
+    const features::Context* context = nullptr);
 
 // Shared ravine eligibility. A member must be dry continental upland with no
 // river, lake, wetland or lifted landmark. The strip must start on
@@ -247,6 +256,7 @@ class RavineField {
     // One image of the strip evaluated in the caller's signed chart.
     bool hitFrame(const RavineStrip& strip, double dx, double dz, double dirX,
                   double dirZ, Hit& out) const;
+    double depth_ = RavineDepth;
     std::vector<RavineStrip> strips_;
     int periodX_ = 0;
     int periodZ_ = 0;
@@ -363,10 +373,12 @@ struct LandformCluster {
 // the canonical clipped cell and the seam kernel, so both atlas images of a
 // region reconstruct the same owner.
 LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
-                          int64_t regionZ, uint32_t featureSeed);
+                          int64_t regionZ, uint32_t featureSeed,
+                          const features::Context* context = nullptr);
 LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
                                 int64_t regionZ, uint32_t featureSeed,
-                                const SurfaceTopology& topology);
+                                const SurfaceTopology& topology,
+                                const features::Context* context = nullptr);
 
 namespace wetland_cluster {
 // Wetlands are rare, coherent provinces rather than every wet shoreline. A
@@ -439,7 +451,8 @@ CliffCell cliffCellAt(int regionX, int regionZ, int width, int height);
 // canonical cell anchor, so both atlas images of a seam-crossing cell agree.
 inline constexpr double CliffCellChance = .010;
 bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
-                       uint32_t featureSeed);
+                       uint32_t featureSeed,
+                       const features::Context* context = nullptr);
 
 // A point sample of the bounded landform family.
 struct LandmarkSample {
@@ -615,7 +628,8 @@ bool selectMissingCrater(World& world,
 
 // Conservative top bound of one region's volcano family, used before a
 // column has been sampled. `enabled` gates old saved generators.
-int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled);
+int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled,
+                  const features::Context* context = nullptr);
 // The same bound for a region that a nearby volcano's wide footprint reaches.
 int regionCeiling(const World& world, int regionX, int regionZ, bool enabled);
 

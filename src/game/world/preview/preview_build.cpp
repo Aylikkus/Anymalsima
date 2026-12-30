@@ -201,6 +201,7 @@ bool buildRegionalTile(RegionalInput& input,
     request.overheadSymbols = true;
     request.minimumRiverPixels = 1.25;
     request.featureSeed = input.featureSeed;
+    request.featureContext = input.featureContext;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
     return rasterizeDetail(input, request, false, out);
@@ -244,6 +245,7 @@ bool buildSiteImage(RegionalInput& input,
     request.individualTrees = true;
     request.minimumRiverPixels = 1.25;
     request.featureSeed = input.featureSeed;
+    request.featureContext = input.featureContext;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
     return rasterizeDetail(input, request, true, out);
@@ -284,6 +286,7 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     request.refineSamplesPerAxis = 3;
     request.drawSymbols = true;
     request.featureSeed = input.featureSeed;
+    request.featureContext = input.featureContext;
     request.cancelled = cancelled;
     // A sphere atlas square is not a periodic texture. Its opposite edges are
     // different points of the sphere, so do not repeat a stamp that crosses

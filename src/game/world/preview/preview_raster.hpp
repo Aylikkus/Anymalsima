@@ -118,6 +118,7 @@ struct Request {
     // trees). Volcanoes are derived from cells and `featureSeed`.
     const preview_symbols::Data* symbols = nullptr;
     uint32_t featureSeed = 0;
+    std::shared_ptr<const features::Context> featureContext;
 
     // Canonical region lookups (already wrapped/clamped by the rasterizer).
     std::function<PreviewCell(int, int)> cellAt;

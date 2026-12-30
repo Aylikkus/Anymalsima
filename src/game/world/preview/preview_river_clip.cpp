@@ -557,6 +557,7 @@ Clip bake(const Inputs& inputs, size_t index) {
     request.samplesPerRegion = SiteSamplesPerRegion;
     request.surfaceColorSmoothing = .35f;
     request.featureSeed = inputs.seed;
+    request.featureContext = inputs.featureContext;
     request.cancelled = [&] { return inputs.stopped(); };
     // The clip is the site view without the tree and shrub symbols. The
     // surface itself still shows material albedo, bare soil and the grass

@@ -693,6 +693,11 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         result->keys.push_back(d.key);
     }
     auto program = std::make_shared<LandformProgram>();
+    // Partial headless catalogs without any landform pass retain the
+    // context-free geometry defaults. A world catalog only selects installed
+    // operations.
+    program->bench.chance = program->bowl.chance = 0;
+    program->bowl.fallback = false;
     std::set<FeatureMask> slots;
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
@@ -706,7 +711,9 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                  NativeKeys[std::countr_zero(uint32_t(slot))])) ||
             !slots.insert(slot).second)
             error(d, "landform", "conflicting landform owner");
+        const bool replacement = ref.flag == FeatureMask::None;
         ref.flag = slot;
+        if (replacement) result->landformAliases.push_back(ref);
         switch (slot) {
             case FeatureMask::PLATEAU:
                 program->bench = std::get<Bench>(d.landform->parameters);
@@ -718,7 +725,8 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 error(d, "landform", "unsupported operation");
         }
     }
-    if (!slots.empty()) result->landforms = std::move(program);
+    if (!slots.empty() || !worldMaterials.empty())
+        result->landforms = std::move(program);
     std::set<std::string> uniqueTags;
     for (const auto& d : features)
         for (const auto& tag : d.tags) uniqueTags.insert(tag);

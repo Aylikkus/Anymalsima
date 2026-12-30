@@ -117,8 +117,8 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
             if (!cell.valid()) continue;
             const int64_t repX = cell.startX + cell.sizeX / 2;
             const int64_t repZ = cell.startZ + cell.sizeZ / 2;
-            const auto cluster =
-                landforms::clusterAtSphere(family, repX, repZ, seed, topology);
+            const auto cluster = landforms::clusterAtSphere(
+                family, repX, repZ, seed, topology, world.featureContext.get());
             if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
             const Region& centre =
                 world.regions[size_t(repZ) * size_t(w) + size_t(repX)];
@@ -138,7 +138,7 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
                 // meeting across an atlas edge still resolves once.
                 const auto badlands = landforms::clusterAtSphere(
                     landforms::ClusterFamily::Badlands, repX, repZ, seed,
-                    topology);
+                    topology, world.featureContext.get());
                 if (badlands.active && badlands.fitsSphere(w, h)) {
                     const double gap = landforms::seam::ownerDistance(
                         topology, cluster.centerX, cluster.centerZ,
@@ -222,7 +222,8 @@ void resolveSphereSaltPanLevels(World& world,
             if (!world.regions[index].hasFeature(FeatureMask::SALT_FLATS))
                 continue;
             const auto cluster = landforms::clusterAtSphere(
-                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
+                world.featureContext.get());
             if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
             for (int z = cluster.cellStartZ;
                  z < cluster.cellStartZ + cluster.cellSizeZ; ++z)
@@ -269,7 +270,8 @@ void resolveSphereSaltPanLevels(World& world,
             Region& member = world.regions[size_t(rz) * size_t(w) + size_t(rx)];
             if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
             const auto cluster = landforms::clusterAtSphere(
-                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology);
+                landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
+                world.featureContext.get());
             if (!cluster.active || !cluster.fitsSphere(w, h)) continue;
             const int level = levels[size_t(cluster.cellStartZ) * size_t(w) +
                                      size_t(cluster.cellStartX)];
@@ -780,7 +782,9 @@ void WorldGenerator::generateSphereLandmarks(
             if (!landforms::siteEligible(region) ||
                 region.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU))
                 continue;
-            if (!landforms::volcanoSiteSelected(x, z, seed)) continue;
+            if (!landforms::volcanoSiteSelected(x, z, seed,
+                                                world.featureContext.get()))
+                continue;
             region.addFeature(FeatureMask::VOLCANO);
         }
     });
@@ -856,7 +860,8 @@ void WorldGenerator::generateSphereLandmarks(
                               member.hasFeature(FeatureMask::GLACIER);
                 }
             if (blocked) continue;
-            if (!landforms::cliffSiteSelected(cell.startX, cell.startZ, seed))
+            if (!landforms::cliffSiteSelected(cell.startX, cell.startZ, seed,
+                                              world.featureContext.get()))
                 continue;
             world
                 .regions[size_t(cell.centerZ) * size_t(w) +
