@@ -1790,6 +1790,17 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(game.world.feature_variation_S8 PROPERTIES
         LABELS "integration;gameplay;world" TIMEOUT 60
         ENVIRONMENT "ANYM_FEATURE_WORKERS=4;ANYM_FEATURE_REVERSE=1")
+    foreach(case T8 S8)
+        add_test(NAME game.world.feature_artwork_${case}
+            COMMAND Python3::Interpreter
+                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
+                --quick --case ${case}
+                --candidate $<TARGET_FILE:feature_export>
+                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-artwork")
+        set_tests_properties(game.world.feature_artwork_${case} PROPERTIES
+            LABELS "integration;gameplay;world" TIMEOUT 60
+            ENVIRONMENT "ANYM_FEATURE_ARTWORK=1")
+    endforeach()
     add_test(NAME game.world.feature_cancel_restart_T8
         COMMAND Python3::Interpreter
             "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"

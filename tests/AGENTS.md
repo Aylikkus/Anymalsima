@@ -146,3 +146,9 @@ and the current chunk codec round trip. `ANYM_FEATURE_CANCEL_CHECK` first runs
 a canceled WorldGenerator and verifies it publishes no world before the normal
 restart. `ANYM_FEATURE_ALLOCATIONS` prints the operator-new allocation count;
 `ANYM_MEASURE=1` enables the production phase/RSS recorder.
+
+The candidate also runs `game.world.feature_artwork_T8` and
+`game.world.feature_artwork_S8`. Setting `ANYM_FEATURE_ARTWORK=1` replaces
+the albedo and normal texture keys of each material in memory. Both runs
+check the same frozen streams, including reload and adjacent generation.
+No original file or reference binary changes.

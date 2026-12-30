@@ -13,6 +13,7 @@
 #include "feature_detail_stream.hpp"
 #include "feature_owner_stream.hpp"
 #include "flora_assets.hpp"
+#include "serialization/file_io.hpp"
 #include "sphere_fingerprint.hpp"
 #include "world/flora/flora_generator.hpp"
 #include "world/generation/feature_trace.hpp"
@@ -389,6 +390,18 @@ int main(int argc, char** argv) try {
             for (const auto& entry : group.at("files")) {
                 auto path = entry.get<std::string>();
                 CHECK(path.starts_with("assets/data/"));
+                if constexpr (std::is_same_v<T, Material>) {
+                    if (std::getenv("ANYM_FEATURE_ARTWORK")) {
+                        auto materials = FileIO::readJson(
+                            std::string(ASSET_ROOT) + "/" + path);
+                        for (auto& item : materials) {
+                            item["texture_albedo"] = "alternate.albedo";
+                            item["texture_normal"] = "alternate.normal";
+                        }
+                        assets.load<Material>(materials);
+                        continue;
+                    }
+                }
                 assets.loadContent<T>(path.substr(12));
             }
         };
