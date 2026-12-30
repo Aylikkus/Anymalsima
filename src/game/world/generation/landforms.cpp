@@ -18,7 +18,6 @@
 namespace landforms {
 namespace {
 
-constexpr uint32_t CliffSelectSalt = 0x434c4946u;  // "CLIF"
 constexpr double RegionSize = WorldWrap::RegionSize;
 
 int64_t floorDiv(int64_t value, int divisor) {
@@ -484,8 +483,10 @@ bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
                        uint32_t featureSeed, const features::Context* context) {
     // Same roll as the Torus feature pass. The canonical anchor is the hash
     // key, so an atlas image of a clipping edge cell cannot roll differently.
-    return SoilGenerator::unit(int(cellStartX), int(cellStartZ),
-                               featureSeed ^ CliffSelectSalt) < CliffCellChance;
+    return SoilGenerator::unit(
+               int(cellStartX), int(cellStartZ),
+               featureSeed ^ features::profiles(context).ridge.site_salt) <
+           features::profiles(context).ridge.chance;
 }
 
 LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,

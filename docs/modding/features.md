@@ -553,3 +553,11 @@ choice salt selects among eligible layouts. Bend, floor half-width and
 wall width each add a seeded fraction of the corresponding span in tiles.
 Their maxima are 26, 5 and 7 tiles respectively. The selector is stored on
 every member, including in clipped Sphere cells.
+
+A `ridge` rolls once per clipped 3×3 cell. `exclude_snowfields` adds ice
+sheets and glaciers to cell conflicts. Wet cells are rejected after the
+water survey. Jitter and half-length are in regions. Width is a fraction
+of the smaller cell dimension. The taper exponent also controls the LOD
+intersection test. Rise is capped at 24–256 metres. The underside starts
+lifting at `overhang_start` along the ridge. Zero clearance gives a solid
+ridge and the maximum clearance fraction is 0.93.

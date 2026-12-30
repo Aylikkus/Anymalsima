@@ -715,6 +715,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         program->dome.chance = 0;
     program->cone.cluster_gt = program->cone.background_gt = 1;
     program->strip.chance = 0;
+    program->ridge.chance = 0;
     std::set<FeatureMask> slots;
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
@@ -749,6 +750,9 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 break;
             case FeatureMask::RAVINE:
                 program->strip = std::get<Strip>(d.landform->parameters);
+                break;
+            case FeatureMask::CLIFF:
+                program->ridge = std::get<Ridge>(d.landform->parameters);
                 break;
             default:
                 error(d, "landform", "unsupported operation");

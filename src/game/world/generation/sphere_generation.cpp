@@ -859,14 +859,9 @@ void WorldGenerator::generateSphereLandmarks(
                                   FeatureMask::SWAMP | FeatureMask::MARSH |
                                   FeatureMask::OASIS | FeatureMask::LAKE |
                                   FeatureMask::DELTA) ||
-                              member.hasFeature(FeatureMask::BADLANDS) ||
-                              member.hasFeature(FeatureMask::SALT_FLATS) ||
-                              member.hasFeature(FeatureMask::PLATEAU) ||
-                              member.hasFeature(FeatureMask::CRATER) ||
-                              member.hasFeature(FeatureMask::VOLCANO) ||
-                              member.hasFeature(FeatureMask::RAVINE) ||
-                              member.hasFeature(FeatureMask::ICE_SHEET) ||
-                              member.hasFeature(FeatureMask::GLACIER);
+                              member.hasFeature(
+                                  features::profiles(world.featureContext.get())
+                                      .ridge.exclusions());
                 }
             if (blocked) continue;
             if (!landforms::cliffSiteSelected(cell.startX, cell.startZ, seed,

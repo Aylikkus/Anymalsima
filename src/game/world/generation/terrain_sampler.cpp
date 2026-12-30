@@ -1132,7 +1132,8 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     if (!center.hasFeature(FeatureMask::CLIFF))
         return cliffOwnerCache.emplace(key, owner).first->second;
     constexpr double Region = WorldWrap::RegionSize;
-    const uint32_t seed = data.feature_seed ^ 0x434c4c46u;  // "CLCF"
+    const auto& ridge = features::profiles(data.featureContext.get()).ridge;
+    const uint32_t seed = data.feature_seed ^ ridge.salt;  // "CLCF"
     const double centerRoll =
         SoilGenerator::unit(cellStartX, cellStartZ, seed ^ 0x11u);
     const double centerRollZ =
@@ -1148,21 +1149,22 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     const double extentX = double(cell.endX - cell.startX) * Region;
     const double extentZ = double(cell.endZ - cell.startZ) * Region;
     owner.centerX = (double(cell.startX + cell.endX) * .5 * Region) +
-                    (centerRoll - .5) * .25 * Region;
+                    (centerRoll - .5) * ridge.jitter * Region;
     owner.centerZ = (double(cell.startZ + cell.endZ) * .5 * Region) +
-                    (centerRollZ - .5) * .25 * Region;
+                    (centerRollZ - .5) * ridge.jitter * Region;
     const double angle = angleRoll * 6.283185307179586;
     owner.dirX = std::cos(angle);
     owner.dirZ = std::sin(angle);
     owner.halfLength = std::min((.45 + .80 * sizeRoll) * Region,
                                 .40 * std::min(extentX, extentZ));
     if (data.generatorVersion >= WorldMeta::CliffArrowVersion)
-        owner.halfLength = std::min((.92 + .28 * sizeRoll) * Region,
-                                    .40 * std::min(extentX, extentZ));
-    const double maxHalfWidth = .47 * std::min(extentX, extentZ);
+        owner.halfLength = std::min(
+            (ridge.half_length + ridge.length_span * sizeRoll) * Region,
+            .40 * std::min(extentX, extentZ));
+    const double maxHalfWidth = ridge.width * std::min(extentX, extentZ);
     owner.halfWidth = maxHalfWidth * (.85 + .15 * widthRoll);
     double maxRise =
-        std::min(TerrainTuning::CliffMaxRise,
+        std::min(double(ridge.max_rise_m),
                  double(WORLD_HEIGHT_Y - 1 - center.land_height_m));
     if (maxRise < 24.0) maxRise = 0;
     double rise = 0;
@@ -1221,9 +1223,10 @@ bool TerrainSampler::cliffIntersects(int x, int z, int size) const {
     if (std::abs(along) - projection >= owner.halfLength) return false;
     const double start =
         std::max(0.0, .5 * (1.0 + (along - projection) / owner.halfLength));
-    const double width = data.generatorVersion >= WorldMeta::CliffArrowVersion
-                             ? .035 + .965 * std::pow(1.0 - start, 1.25)
-                             : std::max(.02, 1.0 - .98 * start);
+    const double width =
+        data.generatorVersion >= WorldMeta::CliffArrowVersion
+            ? features::profiles(data.featureContext.get()).ridge.widthAt(start)
+            : std::max(.02, 1.0 - .98 * start);
     const double across = -dx * owner.dirZ + dz * owner.dirX;
     return std::abs(across) - projection <= owner.halfWidth * width;
 }
@@ -1322,9 +1325,12 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
     if (data.generatorVersion >= WorldMeta::CliffArrowVersion) {
         if (std::abs(u) >= 1.0) return normal;
         const double t = (u + 1.0) * .5;
-        const double width = .035 + .965 * std::pow(1.0 - t, 1.25);
-        const double shoulder = smooth((1.0 - std::abs(v) / width) / .24);
-        const double crest = owner.rise * std::pow(t, 1.35) * cellFade;
+        const auto& ridge = features::profiles(data.featureContext.get()).ridge;
+        const double width = ridge.widthAt(t);
+        const double shoulder =
+            smooth((1.0 - std::abs(v) / width) / ridge.shoulder);
+        const double crest =
+            owner.rise * std::pow(t, ridge.crest_power) * cellFade;
         const double top = std::min(double(WORLD_HEIGHT_Y - 1),
                                     normal.ground + crest * shoulder);
         if (int(top) <= int(normal.ground)) return normal;
@@ -1332,7 +1338,9 @@ TerrainSampler::Heights TerrainSampler::cliffLandmarkAt(
         // Lift the whole underside across the width of the ridge. Where
         // the shoulder drops below that plane the rock ends, so thin sides
         // cannot turn into columns reaching back down to the ground.
-        const double clearance = crest * .93 * smooth((t - .47) / .53);
+        const double clearance =
+            crest * ridge.clearance *
+            smooth((t - ridge.overhang_start) / (1. - ridge.overhang_start));
         const double under = normal.ground + clearance;
         if (clearance >= TerrainTuning::CliffMinGap && top - under < 2)
             return normal;

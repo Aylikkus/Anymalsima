@@ -1,4 +1,6 @@
 #pragma once
+#include <cmath>
+
 #include "context.hpp"
 namespace features {
 struct Bench {
@@ -89,12 +91,40 @@ struct Strip {
     double wall_span = 3.0;
     bool prefer_plains = true;
 };
+struct Ridge {
+    uint32_t salt = 0x434c4c46u;
+    uint32_t site_salt = 0x434c4946u;
+    double chance = 0.01;
+    double jitter = 0.25;
+    double half_length = 0.92;
+    double length_span = 0.28;
+    double width = 0.47;
+    int max_rise_m = 256;
+    double taper = 1.25;
+    double crest_power = 1.35;
+    double shoulder = 0.24;
+    double clearance = 0.93;
+    double overhang_start = 0.47;
+    bool exclude_snowfields = true;
+    double widthAt(double t) const {
+        return .035 + .965 * std::pow(1. - t, taper);
+    }
+    FeatureMask exclusions() const {
+        auto mask = FeatureMask::BADLANDS | FeatureMask::SALT_FLATS |
+                    FeatureMask::PLATEAU | FeatureMask::CRATER |
+                    FeatureMask::VOLCANO | FeatureMask::RAVINE;
+        return exclude_snowfields
+                   ? mask | FeatureMask::ICE_SHEET | FeatureMask::GLACIER
+                   : mask;
+    }
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Strip, Cone, Dome, Pan, Bowl, Bench, std::monostate>
+    std::variant<Ridge, Strip, Cone, Dome, Pan, Bowl, Bench, std::monostate>
         parameters;
 };
 struct LandformProgram {
+    Ridge ridge;
     Strip strip;
     Cone cone;
     Dome dome;

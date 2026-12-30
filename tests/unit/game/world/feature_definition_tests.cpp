@@ -1950,3 +1950,41 @@ TEST(feature_landform_strip) {
     p["max_members"] = 6;
     rejects(doc.dump(), "max_members");
 }
+
+TEST(feature_landform_ridge) {
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/cliff.json");
+    auto& p = doc["landform"];
+    p["chance"] = 1.;
+    p["clearance"] = 0.;
+    p["max_rise_m"] = 24;
+    World world;
+    world.width = world.height = 6;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.featureContext = features::bindContext(
+        features::compile({features::parse("ridge", doc.dump())}),
+        WorldShape::Torus, 0);
+    CHECK(landforms::cliffSiteSelected(0, 0, 0, world.featureContext.get()));
+    world.regions.resize(36);
+    for (unsigned z = 0; z < 6; ++z)
+        for (unsigned x = 0; x < 6; ++x) {
+            auto& r = world.regions[z * 6 + x];
+            r = test::regionAt(420);
+            r.coord = {x, z};
+            r.land = LandType::HILLS;
+        }
+    world.regions[7].addFeature(FeatureMask::CLIFF);
+    test::Assets assets;
+    auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
+    TerrainSampler sampler(data);
+    bool shaped = false;
+    for (int z = 0; z < 3 * WorldWrap::RegionSize; z += 4)
+        for (int x = 0; x < 3 * WorldWrap::RegionSize; x += 4) {
+            auto cliff = sampler.cliff(x, z);
+            CHECK(!cliff.present);
+            shaped |= cliff.shaped;
+        }
+    CHECK(shaped);
+    p["max_rise_m"] = 257;
+    rejects(doc.dump(), "max_rise_m");
+}

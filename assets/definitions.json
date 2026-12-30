@@ -224,6 +224,7 @@
       "type": "features",
       "files": [
         "assets/data/features/landforms/badlands.json",
+        "assets/data/features/landforms/cliff.json",
         "assets/data/features/landforms/crater.json",
         "assets/data/features/landforms/glacier.json",
         "assets/data/features/landforms/plateau.json",

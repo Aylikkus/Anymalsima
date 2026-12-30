@@ -1586,14 +1586,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
                     for (int x = cell.startX; x < cell.endX && !blocked; ++x) {
                         const Region &region = world.regions[idx(x, z)];
-                        blocked = region.hasFeature(FeatureMask::BADLANDS) ||
-                                  region.hasFeature(FeatureMask::SALT_FLATS) ||
-                                  region.hasFeature(FeatureMask::PLATEAU) ||
-                                  region.hasFeature(FeatureMask::CRATER) ||
-                                  region.hasFeature(FeatureMask::VOLCANO) ||
-                                  region.hasFeature(FeatureMask::RAVINE) ||
-                                  region.hasFeature(FeatureMask::ICE_SHEET) ||
-                                  region.hasFeature(FeatureMask::GLACIER);
+                        blocked = region.hasFeature(
+                            features::profiles(world.featureContext.get())
+                                .ridge.exclusions());
                     }
                 if (blocked) continue;
                 if (landforms::cliffSiteSelected(

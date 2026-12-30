@@ -867,6 +867,29 @@ std::shared_ptr<const Landform> landform(Field field) {
             fail(field.path, "invalid strip length");
         return std::make_shared<const Landform>(FeatureMask::RAVINE, p);
     }
+    if (op == "ridge") {
+        Ridge p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.site_salt = field.get("site_salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.jitter = field.get("jitter").number(0, 0.25);
+        p.half_length = field.get("half_length").number(0.25, 0.92);
+        p.length_span = field.get("length_span").number(0, 0.28);
+        p.width = field.get("width").number(0.15, 0.47);
+        p.max_rise_m = field.get("max_rise_m").integer(24, 256);
+        p.taper = field.get("taper").number(1, 4);
+        p.crest_power = field.get("crest_power").number(1, 4);
+        p.shoulder = field.get("shoulder").number(0.05, 1);
+        p.clearance = field.get("clearance").number(0, 0.93);
+        p.overhang_start = field.get("overhang_start").number(0.25, 0.9);
+        p.exclude_snowfields = field.get("exclude_snowfields").boolean();
+        field.object({"op", "salt", "site_salt", "chance", "jitter",
+                      "half_length", "length_span", "width", "max_rise_m",
+                      "taper", "crest_power", "shoulder", "clearance",
+                      "overhang_start", "exclude_snowfields"});
+
+        return std::make_shared<const Landform>(FeatureMask::CLIFF, p);
+    }
     fail(field.path + ".op", "unknown landform operation");
 }
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {

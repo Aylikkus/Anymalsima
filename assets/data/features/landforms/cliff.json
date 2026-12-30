@@ -1,0 +1,21 @@
+{
+    "schema_version": 1,
+    "id": "base:cliff",
+    "landform": {
+        "op": "ridge",
+        "salt": 1129073734,
+        "site_salt": 1129072966,
+        "chance": 0.01,
+        "jitter": 0.25,
+        "half_length": 0.92,
+        "length_span": 0.28,
+        "width": 0.47,
+        "max_rise_m": 256,
+        "taper": 1.25,
+        "crest_power": 1.35,
+        "shoulder": 0.24,
+        "clearance": 0.93,
+        "overhang_start": 0.47,
+        "exclude_snowfields": true
+    }
+}
