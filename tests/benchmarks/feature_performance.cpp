@@ -367,18 +367,27 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         const auto halo =
             TerrainNeighborhood::capture(world, region, loaded.assets);
         ChunkColumnInputs columns;
-        const auto coldAlloc = allocations();
-        const auto coldStart = Clock::now();
-        {
+        for (int repeat = 0; repeat < 3; ++repeat) {
+            const auto coldAlloc = allocations();
+            const auto coldStart = Clock::now();
             TerrainSampler sampler(halo);
+            const auto afterCtor = Clock::now();
             columns = sampler.columns(chunk.x, chunk.z);
-            const auto after = allocations();
-            columnsCold.push_back({std::chrono::duration<double, std::milli>(
-                                       Clock::now() - coldStart)
-                                       .count(),
-                                   after.delta(coldAlloc)});
-            // Recreate a sampler to measure the steady-state call on the same
-            // halo, not the memoized second call on one instance.
+            const auto after = Clock::now();
+            const auto delta = allocations().delta(coldAlloc);
+            columnsCold.push_back(
+                {std::chrono::duration<double, std::milli>(after - coldStart)
+                     .count(),
+                 delta});
+            if (std::getenv("ANYM_BENCH_VERBOSE") && repeat == 0)
+                std::printf(
+                    "ctor call chunk=%u,%u,%u ctor_ms=%.3f call_ms=%.3f\n",
+                    chunk.x, chunk.y, chunk.z,
+                    std::chrono::duration<double, std::milli>(afterCtor -
+                                                              coldStart)
+                        .count(),
+                    std::chrono::duration<double, std::milli>(after - afterCtor)
+                        .count());
         }
         {
             const auto warmAlloc = allocations();
@@ -392,6 +401,11 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
             CHECK(again.columns[0].surface_y == columns.columns[0].surface_y);
         }
     }
+    if (std::getenv("ANYM_BENCH_VERBOSE"))
+        for (size_t i = 0; i < columnsCold.size(); ++i)
+            std::printf("detail %s columns chunk=%zu ms=%.3f alloc=%llu\n",
+                        workload.name, i / 3, columnsCold[i].ms,
+                        (unsigned long long)columnsCold[i].allocation.count);
     reportSeries(std::string(workload.name) + "/columns/chunk", columnsCold,
                  "ms", 256);
     reportSeries(std::string(workload.name) + "/columns/chunk+warm",
