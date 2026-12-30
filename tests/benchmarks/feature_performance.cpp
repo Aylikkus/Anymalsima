@@ -392,16 +392,18 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         ChunkColumnInputs columns;
         for (int repeat = 0; repeat < 3; ++repeat) {
             const auto coldAlloc = allocations();
+            const auto cpuStart = processCpuNanos();
             const auto coldStart = Clock::now();
             TerrainSampler sampler(halo);
             const auto afterCtor = Clock::now();
             columns = sampler.columns(chunk.x, chunk.z);
             const auto after = Clock::now();
+            const auto cpuEnd = processCpuNanos();
             const auto delta = allocations().delta(coldAlloc);
             columnsCold.push_back(
                 {std::chrono::duration<double, std::milli>(after - coldStart)
                      .count(),
-                 0, delta});
+                 double(cpuEnd - cpuStart) / 1e6, delta});
             if (std::getenv("ANYM_BENCH_VERBOSE") && repeat == 0)
                 std::printf(
                     "ctor call chunk=%u,%u,%u ctor_ms=%.3f call_ms=%.3f\n",
@@ -414,13 +416,17 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         }
         {
             const auto warmAlloc = allocations();
+            const auto cpuStart = processCpuNanos();
             const auto warmStart = Clock::now();
             TerrainSampler sampler(halo);
             const auto again = sampler.columns(chunk.x, chunk.z);
-            columnsWarm.push_back({std::chrono::duration<double, std::milli>(
-                                       Clock::now() - warmStart)
-                                       .count(),
-                                   0, allocations().delta(warmAlloc)});
+            const auto warmEnd = Clock::now();
+            const auto cpuEnd = processCpuNanos();
+            columnsWarm.push_back(
+                {std::chrono::duration<double, std::milli>(warmEnd - warmStart)
+                     .count(),
+                 double(cpuEnd - cpuStart) / 1e6,
+                 allocations().delta(warmAlloc)});
             CHECK(again.columns[0].surface_y == columns.columns[0].surface_y);
         }
     }
