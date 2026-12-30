@@ -147,11 +147,12 @@ letters, digits or underscores:
 ```
 
 Tags compile into immutable catalog queries for consumers that group features
-by role, such as vegetation modifiers or water exclusion. On Torus, `standing_water` marks a feature as wet
-for cliff and salt-pan exclusion. It creates no liquid. Duplicate or
-malformed tags are errors. The shipped definitions tag burned and dead regions with `disturbance`,
-dense forest, clearing and the rare vegetation features with `vegetation`, and
-the marine features with `water`.
+by role, such as vegetation modifiers or water exclusion. On both maps,
+`standing_water` marks a feature as wet for cliff and salt-pan exclusion.
+It creates no liquid. Duplicate or malformed tags are errors. The shipped
+definitions tag burned and dead regions with `disturbance`, dense forest,
+clearing and the rare vegetation features with `vegetation`, and marine
+features with `water`.
 
 ## Shared noise
 

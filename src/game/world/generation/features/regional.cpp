@@ -7,6 +7,25 @@
 #include "world/generation/soil_generator.hpp"
 
 namespace features {
+StandingWater::StandingWater(const World& world)
+    : context(world.featureContext) {
+    if (context)
+        if (auto tag = context->catalog->findTag("standing_water"))
+            taggedIds = context->catalog->taggedFeatures(*tag);
+}
+bool StandingWater::tagged(const Region& region) const {
+    return std::ranges::any_of(taggedIds, [&](Id id) {
+        return region.hasFeature(context->catalog->references[id],
+                                 context.get());
+    });
+}
+bool StandingWater::contains(const Region& region) const {
+    return region.hasFeature(FeatureMask::SWAMP | FeatureMask::MARSH |
+                             FeatureMask::OASIS | FeatureMask::LAKE |
+                             FeatureMask::DELTA) ||
+           tagged(region);
+}
+
 RegionalNoise::RegionalNoise(const World& world)
     : context(world.featureContext),
       width(world.width),

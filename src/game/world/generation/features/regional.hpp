@@ -7,6 +7,19 @@
 #include "world/topology/surface_field.hpp"
 
 namespace features {
+// Bound once for a regional pass. Tags extend the native water exclusions
+// without treating marine decoration or surface ice as standing bodies.
+class StandingWater {
+   public:
+    explicit StandingWater(const World& world);
+    bool tagged(const Region& region) const;
+    bool contains(const Region& region) const;
+
+   private:
+    std::shared_ptr<const Context> context;
+    std::span<const Id> taggedIds;
+};
+
 // Create one per worker for a regional pass. Reuse the same field value
 // across rules without clearing a table for every new coordinate.
 class RegionalNoise {

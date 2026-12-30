@@ -98,22 +98,8 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
     };
     const auto pocketFeatures =
         FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::OASIS;
-    const auto wetFeatures =
-        pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
+    const features::StandingWater water(world);
     constexpr int Side = WorldWrap::RegionSize;
-    const auto water =
-        world.featureContext
-            ? world.featureContext->catalog->findTag("standing_water")
-            : std::nullopt;
-    const auto taggedWater = [&](const Region &region) {
-        if (!water) return false;
-        const auto &catalog = *world.featureContext->catalog;
-        return std::ranges::any_of(
-            catalog.taggedFeatures(*water), [&](auto id) {
-                return region.hasFeature(catalog.references[id],
-                                         world.featureContext.get());
-            });
-    };
     constexpr int Clearance = 16;
     std::vector<int8_t> wet(world.regions.size(), -1);
     const bool continental =
@@ -128,7 +114,7 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         const int tx = x * Side, tz = z * Side;
         cached = region.land_height_m < SEA_LEVEL_Y ||
                  region.river.flow != RiverFlowDirection::NO ||
-                 region.hasFeature(wetFeatures) || taggedWater(region) ||
+                 water.contains(region) ||
                  (continental && world.hydrology &&
                   world.hydrology->mayHaveStandingWater(int(i))) ||
                  (!continental && !lakeCoverage.empty() &&

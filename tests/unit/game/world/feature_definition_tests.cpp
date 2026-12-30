@@ -10,6 +10,7 @@
 #include "world/generation/features/context.hpp"
 #include "world/generation/features/definition.hpp"
 #include "world/generation/features/load.hpp"
+#include "world/generation/features/regional.hpp"
 #include "world/generation/features/soil_effects.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -852,6 +853,7 @@ TEST(feature_extension_barriers) {
         auto name = "mod:f" + std::to_string(i);
         auto doc = Json::parse(valid);
         doc["id"] = name;
+        if (i == 0) doc["tags"] = {"standing_water"};
         auto rule = doc["placement"][0];
         rule["when"]["all"] =
             Json::array({{{"field", "temperature_c"}, {"gt", -1000}}});
@@ -892,6 +894,11 @@ TEST(feature_extension_barriers) {
         CHECK(world_map_codec::encode(other) == bytes);
         auto loaded = world_map_codec::decode(bytes);
         CHECK(loaded.featureContext->catalog->keys == catalog->keys);
+        features::StandingWater water(loaded);
+        CHECK(water.tagged(loaded.regions.front()) == world.isSphere());
+        Region lake{};
+        lake.addFeature(FeatureMask::LAKE);
+        CHECK(water.contains(lake));
         CHECK(world_map_codec::encode(loaded) == bytes);
         CHECK(world.featureContext->pool.sets.size() == 2);
         for (size_t i = 0; i < 16; ++i) {

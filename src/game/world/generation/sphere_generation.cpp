@@ -57,10 +57,7 @@ void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
     const size_t count = size_t(std::max(w, 0)) * size_t(std::max(h, 0));
     if (w <= 0 || h <= 0 || lakeCoverage.size() != count) return;
     constexpr int Side = WorldWrap::RegionSize;
-    const auto pocketFeatures =
-        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::OASIS;
-    const auto wetFeatures =
-        pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
+    const features::StandingWater water(world);
     const bool continental =
         world.generatorVersion >= WorldMeta::WideRiverVersion &&
         std::max(w, h) > 512;
@@ -72,7 +69,7 @@ void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
         const int tz = int(region.coord.y) * Side;
         if (region.land_height_m < SEA_LEVEL_Y ||
             region.river.flow != RiverFlowDirection::NO ||
-            region.hasFeature(wetFeatures) || lakeCoverage[i] != 0)
+            water.contains(region) || lakeCoverage[i] != 0)
             return true;
         if (!world.hydrology) return false;
         if (continental)
@@ -107,6 +104,7 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
     if (!topology.isSphere()) return;
     const SurfaceField field = SurfaceField::fromWorld(world);
     const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    const features::StandingWater water(world);
     const bool salt = family == landforms::ClusterFamily::SaltFlats;
     const int cellRegions =
         salt ? landforms::SaltFlatsCellRegions : landforms::BadlandsCellRegions;
@@ -161,7 +159,8 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
                         if (!cluster.coversRegionCenter(x, z)) continue;
                         const Region& member =
                             world.regions[size_t(z) * size_t(w) + size_t(x)];
-                        blocked = member.river.flow != RiverFlowDirection::NO ||
+                        blocked = water.tagged(member) ||
+                                  member.river.flow != RiverFlowDirection::NO ||
                                   member.land == LandType::DEEP_WATER ||
                                   member.land == LandType::WATER ||
                                   member.land == LandType::SHORE;
