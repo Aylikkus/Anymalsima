@@ -1,0 +1,30 @@
+# Gate C implementation log
+
+Started clean at 372c6fcfe80eebbb5e1b8d134dc2fde851ec9d16, assets tree
+1e9a9e86e99c910bb5f28a18c7b96265fbcb5894. Gates A and B added the frozen
+comparison suite and an immutable compiler. Native placement still runs.
+Generator 92, Torus projection 0, sphere projection 1, input format 5.
+Clang 22.1.8, CMake 4.4.0, Ninja, C++20 Release (-O3 -DNDEBUG),
+DEV_BUILD and BUILD_TESTING on.
+
+## 1. Compare storage layouts
+
+Run `clang++ -std=c++20 -O3 tests/integration/feature_set_bench.cpp -o build/feature_set_bench && build/feature_set_bench`.
+The 2048² synthetic grid cycles through 256 combinations. Dense adds
+three words of mod membership. Times in ms for a cached edit, a query
+sweep and 5×5 captures at stride four include a query of each captured
+value. Bytes count membership arrays and lookup payload, excluding common
+region data and builder scratch.
+
+| Layout | Fixture | Bytes | Edit | Query | Capture |
+|---|---|---:|---:|---:|---:|
+| interned | base | 16785408 | 1.32 | 2.50 | 3.46 |
+| hybrid | base | 33554432 | 4.15 | 2.77 | 1.53 |
+| interned | dense | 16785408 | 1.05 | 2.39 | 3.14 |
+| hybrid | dense | 33562624 | 3.98 | 3.77 | 3.49 |
+
+Checksums matched (53611705 and 75056333). Choose hybrid for fast base
+capture and independent native edits. The interned best case assumes all
+transitions known up front. Native generation has many in-place changes
+across row workers and after reload. Keeping these edits local avoids
+synchronizing a mutable set table or enumerating all possible transitions.
