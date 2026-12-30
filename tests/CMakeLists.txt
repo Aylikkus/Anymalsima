@@ -142,6 +142,7 @@ add_executable(world_logic_tests
     support/test_main.cpp
     unit/game/world/feature_definition_tests.cpp
     unit/game/world/feature_atlas_tests.cpp
+    unit/game/world/feature_mod_tests.cpp
     unit/game/world/feature_regional_tests.cpp
     unit/game/world/tile_shape_tests.cpp
     unit/game/world/tile_piece_tests.cpp
@@ -296,6 +297,7 @@ set(world_cases
     feature_atlas_spatial_scan_and_cancellation
     feature_atlas_preview_build_stage_world_and_save_roundtrip
     feature_atlas_inspection_labels_keep_legacy_order
+    feature_mod_roundtrip
     feature_landform_relief
     feature_landform_clusters
     feature_landform_cone

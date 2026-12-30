@@ -1,0 +1,105 @@
+{
+    "schema_version": 1,
+    "id": "mod:terraced_ash",
+    "tags": ["vegetation", "disturbance"],
+    "materials": {
+        "ash": "blocks.sand"
+    },
+    "effects": [
+        {
+            "op": "region_weight",
+            "priority": 4,
+            "channel": "mod:terraced_ash",
+            "fade": 30,
+            "warp": 7,
+            "salt": 20261230
+        },
+        {
+            "op": "quality_cap",
+            "priority": 4,
+            "channel": "mod:terraced_ash",
+            "cap": 35
+        },
+        {
+            "op": "tree_density",
+            "priority": 4,
+            "channel": "mod:terraced_ash",
+            "value": 0.35
+        },
+        {
+            "op": "flora_density",
+            "priority": 4,
+            "channel": "mod:terraced_ash",
+            "woody": 0.5,
+            "herbaceous": 0.8
+        },
+        {
+            "op": "surface_patch",
+            "priority": 4,
+            "channel": "mod:terraced_ash",
+            "role": "ash",
+            "min_weight": 0.0,
+            "noise": {"scale": 9, "salt": 77123, "weight": 0.7},
+            "detail": {"salt": 88123, "weight": 0.3},
+            "threshold": {"base": 0.0, "span": 0.0}
+        }
+    ],
+    "atlas": {
+        "anchor": "region",
+        "priority": 5,
+        "layer": 1,
+        "top_down": {
+            "texture": "features.mod_top",
+            "pivot": [0.25, 0.75],
+            "min_px": 6,
+            "max_px": 24
+        },
+        "side": {
+            "texture": "features.mod_side",
+            "pivot": [0.5, 0.9],
+            "min_px": 8,
+            "max_px": 28
+        }
+    },
+    "placement": [{
+        "topology": "torus",
+        "stage": "regional",
+        "strategy": "per_region",
+        "priority": 3,
+        "when": {"all": [
+            {"field": "land", "in": ["plains", "hills"]},
+            {"field": "temperature_c", "gt": 0}
+        ]}
+    }, {
+        "topology": "sphere",
+        "stage": "regional",
+        "strategy": "per_region",
+        "priority": 3,
+        "when": {"all": [
+            {"field": "ocean", "eq": false},
+            {"field": "land", "in": ["plains", "hills"]},
+            {"field": "temperature_c", "gt": 0}
+        ]}
+    }],
+    "landform": {
+        "op": "local_relief",
+        "layers": [{
+            "op": "bench",
+            "radius_m": 48,
+            "salt": 401,
+            "offset_m": -4,
+            "core": 0.72,
+            "warp": 0.16
+        }, {
+            "op": "bowl",
+            "radius_m": 28,
+            "salt": 402,
+            "min_depth_m": 10,
+            "max_depth_m": 10,
+            "rim_m": 4,
+            "floor_fraction": 0.46,
+            "rim_start": 0.58,
+            "rim_end": 0.72
+        }]
+    }
+}
