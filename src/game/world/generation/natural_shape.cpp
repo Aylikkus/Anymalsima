@@ -9,7 +9,6 @@ constexpr std::array<int, 4> dx{0, 1, 0, -1};
 constexpr std::array<int, 4> dz{1, 0, -1, 0};
 constexpr unsigned opposite(unsigned dir) { return (dir + 2) & 3; }
 uint64_t key(int64_t x, int64_t z) { return (uint64_t(x) << 32) ^ uint32_t(z); }
-constexpr size_t MaxCachedInputs = 1 << 16;
 
 // Top height at the two endpoints of one cell boundary, in local units and
 // in ascending world X (for +Z/-Z) or Z (for +X/-X) order. A cube reports a
@@ -54,21 +53,18 @@ bool sameWorldEdge(const EdgeTops& a, float abase, const EdgeTops& b,
 
 int Field::heightAt(int64_t x, int64_t z) {
     const uint64_t k = key(x, z);
-    if (const auto found = heightCache.find(k); found != heightCache.end())
-        return found->second;
-    if (heightCache.size() >= MaxCachedInputs) heightCache.clear();
+    if (const auto* found = heightCache.find(k)) return *found;
     const int value = height(x, z);
-    heightCache.emplace(k, value);
+    heightCache.insert(k, value);
     return value;
 }
 
 int Field::top(int64_t x, int64_t z) { return heightAt(x, z) + 1; }
 
 bool Field::canCut(int64_t x, int64_t z) {
-    const auto found = eligibleCache.find(key(x, z));
-    if (found != eligibleCache.end()) return found->second;
+    if (const auto* found = eligibleCache.find(key(x, z))) return *found;
     const bool value = eligible(x, z);
-    eligibleCache.emplace(key(x, z), value);
+    eligibleCache.insert(key(x, z), value);
     return value;
 }
 
@@ -92,8 +88,7 @@ bool Field::rawStraight(int64_t x, int64_t z, unsigned low, unsigned facing,
 }
 
 Field::Proposal Field::raw(int64_t x, int64_t z) {
-    const auto cached = rawCache.find(key(x, z));
-    if (cached != rawCache.end()) return cached->second;
+    if (const auto* cached = rawCache.find(key(x, z))) return *cached;
 
     Proposal result;
     if (canCut(x, z)) {
@@ -176,8 +171,7 @@ Field::Proposal Field::raw(int64_t x, int64_t z) {
             }
         }
     }
-    rawCache.emplace(key(x, z), result);
-    return result;
+    return rawCache.insert(key(x, z), result);
 }
 
 bool Field::edgeMatches(const Proposal& proposal, int64_t x, int64_t z,
@@ -215,8 +209,7 @@ bool Field::acceptedStraight(int64_t x, int64_t z, unsigned low,
 }
 
 Field::Proposal Field::accepted(int64_t x, int64_t z) {
-    const auto cached = acceptedCache.find(key(x, z));
-    if (cached != acceptedCache.end()) return cached->second;
+    if (const auto* cached = acceptedCache.find(key(x, z))) return *cached;
     auto result = raw(x, z);
     const unsigned turn = unsigned(result.shape.facing());
     const unsigned facing = turn;
@@ -273,8 +266,7 @@ Field::Proposal Field::accepted(int64_t x, int64_t z) {
             ok = ok && edgeMatches(result, x, z, dir);
         if (!ok) result = {};
     }
-    acceptedCache.emplace(key(x, z), result);
-    return result;
+    return acceptedCache.insert(key(x, z), result);
 }
 
 TileShape Field::at(int64_t x, int64_t z) { return accepted(x, z).shape; }

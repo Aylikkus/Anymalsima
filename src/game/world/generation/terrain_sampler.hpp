@@ -4,10 +4,10 @@
 #include <cmath>
 #include <functional>
 #include <memory>
-#include <unordered_map>
 
 #include "world/chunk/chunk.hpp"
 #include "world/generation/features/ice_profile.hpp"
+#include "world/generation/flat_cache.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
@@ -659,9 +659,9 @@ class TerrainSampler {
     double cliffLift(int rx, int rz, double x, double z) const;
     double coastDistance(int rx, int rz, double x, double z) const;
 
-    mutable std::unordered_map<uint64_t, Heights> shapeHeightCache;
-    mutable std::unordered_map<uint64_t, bool> shapeEligibleCache;
-    mutable std::unordered_map<uint64_t, CliffOwner> cliffOwnerCache;
+    mutable FlatCache<Heights> shapeHeightCache{16};
+    mutable FlatCache<bool> shapeEligibleCache{16};
+    mutable FlatCache<CliffOwner> cliffOwnerCache{16};
     mutable std::unique_ptr<natural_shape::Field> shapeField;
     landforms::VolcanoField volcanoes;
     landforms::LandmarkField landmarks;

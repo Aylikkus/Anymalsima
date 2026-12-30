@@ -288,6 +288,13 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
                                bool repeatedCenterSamples, bool baseOnly)
     : data(data) {
+    if (data.naturalShapes())
+        shapeField = std::make_unique<natural_shape::Field>(
+            [this](int64_t px, int64_t pz) {
+                return int(std::floor(shapeHeights(px, pz).ground));
+            },
+            [this](int64_t px, int64_t pz) { return shapeEligible(px, pz); },
+            data.ridgeShapes(), data.diagonalShapes());
     volcanoes.build(data);
     if (!baseOnly) {
         landmarks.build(data);
@@ -1121,20 +1128,17 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     int cellStartX, int cellStartZ) const {
     const uint64_t key =
         (uint64_t(uint32_t(cellStartX)) << 32) | uint32_t(cellStartZ);
-    if (const auto found = cliffOwnerCache.find(key);
-        found != cliffOwnerCache.end())
-        return found->second;
-    if (cliffOwnerCache.size() >= (1u << 10)) cliffOwnerCache.clear();
+    if (const auto* found = cliffOwnerCache.find(key)) return *found;
     CliffOwner owner;
     const auto cell =
         landforms::cliffCellAt(cellStartX, cellStartZ, data.width, data.height);
-    if (!cell.valid()) return cliffOwnerCache.emplace(key, owner).first->second;
+    if (!cell.valid()) return cliffOwnerCache.insert(key, owner);
     const auto& center = (data.isSphere() && data.naturalShapes()
                               ? data.sphereRegionAt(cell.centerX, cell.centerZ)
                               : data.at(cell.centerX, cell.centerZ))
                              .region;
     if (!center.hasFeature(FeatureMask::CLIFF))
-        return cliffOwnerCache.emplace(key, owner).first->second;
+        return cliffOwnerCache.insert(key, owner);
     constexpr double Region = WorldWrap::RegionSize;
     const auto& ridge = features::profiles(data.featureContext.get()).ridge;
     const uint32_t seed = data.feature_seed ^ ridge.salt;  // "CLCF"
@@ -1194,7 +1198,7 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
     owner.centerRegionZ = cell.centerZ;
     owner.active = owner.rise >= 24.0 && owner.halfLength > Region * .2 &&
                    owner.halfWidth > Region * .12;
-    return cliffOwnerCache.emplace(key, owner).first->second;
+    return cliffOwnerCache.insert(key, owner);
 }
 
 bool TerrainSampler::fineSurfaceIntersects(int x, int z, int size) const {
@@ -1449,9 +1453,7 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
         z = tile.z;
     }
     const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
-    if (const auto found = shapeEligibleCache.find(key);
-        found != shapeEligibleCache.end())
-        return found->second;
+    if (const auto* found = shapeEligibleCache.find(key)) return *found;
     const auto center = shapeHeights(x, z);
     const int ground = int(std::floor(center.ground));
     if (center.glacierDepth) return false;
@@ -1531,8 +1533,7 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
             region.hasFeature(FeatureMask::RAVINE);
         eligible = !region.hasFeature(FeatureMask::CLIFF) && !legacyRavine;
     }
-    if (shapeEligibleCache.size() >= (1u << 16)) shapeEligibleCache.clear();
-    shapeEligibleCache.emplace(key, eligible);
+    shapeEligibleCache.insert(key, eligible);
     return eligible;
 }
 
@@ -1546,24 +1547,12 @@ TerrainSampler::Heights TerrainSampler::shapeHeights(int64_t x,
         z = tile.z;
     }
     const uint64_t key = (uint64_t(x) << 32) ^ uint32_t(z);
-    if (const auto found = shapeHeightCache.find(key);
-        found != shapeHeightCache.end())
-        return found->second;
-    if (shapeHeightCache.size() >= (1u << 16)) shapeHeightCache.clear();
-    return shapeHeightCache.emplace(key, heightsAt(double(x), double(z)))
-        .first->second;
+    if (const auto* found = shapeHeightCache.find(key)) return *found;
+    return shapeHeightCache.insert(key, heightsAt(double(x), double(z)));
 }
 
 TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
-    if (!data.naturalShapes()) return {};
-    if (!shapeField) {
-        shapeField = std::make_unique<natural_shape::Field>(
-            [this](int64_t px, int64_t pz) {
-                return int(std::floor(shapeHeights(px, pz).ground));
-            },
-            [this](int64_t px, int64_t pz) { return shapeEligible(px, pz); },
-            data.ridgeShapes(), data.diagonalShapes());
-    }
+    if (!shapeField) return {};
     if (data.isSphere()) {
         // Resolve corner choices once in the owning frame. The field reads
         // signed neighbours around that cell and the result faces the caller.

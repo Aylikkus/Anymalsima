@@ -2,8 +2,8 @@
 
 #include <cstdint>
 #include <functional>
-#include <unordered_map>
 
+#include "world/generation/flat_cache.hpp"
 #include "world/voxels/tile_shape.hpp"
 
 // Deterministic surface profiles over a cube-only height field. A column's
@@ -55,10 +55,10 @@ class Field {
     Eligible eligible;
     bool edgeCompatibility = false;
     bool diagonalCorners = false;
-    std::unordered_map<uint64_t, int> heightCache;
-    std::unordered_map<uint64_t, Proposal> rawCache;
-    std::unordered_map<uint64_t, Proposal> acceptedCache;
-    std::unordered_map<uint64_t, bool> eligibleCache;
+    FlatCache<int> heightCache{16};
+    FlatCache<Proposal> rawCache{16};
+    FlatCache<Proposal> acceptedCache{16};
+    FlatCache<bool> eligibleCache{16};
 };
 
 }  // namespace natural_shape
