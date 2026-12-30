@@ -1,11 +1,16 @@
 # Regional feature definitions (work in progress)
 
-New namespaced features can add regional membership, change vegetation
-and clear earlier memberships. The shipped definitions now control Beach,
-Coral Reef, Permafrost, Desert Dunes, Clearing and Dense Forest on both
-maps, plus Burned Area and Dead Zone on Torus. Edit an existing definition
-to change its placement. Duplicate keys are rejected. Sea Ice and Ice Sheet
-still use native placement. Leave the other native keys reserved.
+New namespaced features can add regional membership, change vegetation,
+clear earlier memberships and supply ordered vegetation, ground-cover, soil
+and flora effects. The shipped definitions control Beach, Coral Reef,
+Permafrost, Desert Dunes, Clearing and Dense Forest on both maps, plus
+Burned Area and Dead Zone on Torus. Their effects reproduce the native
+regional blending, fertility, density, ash surface patches and pile bumps.
+Material-only definitions also bind the material roles consumed by the
+remaining native landforms (`volcano`, `salt_flats` and `glacier`). Edit an
+existing definition to change its placement, effects or materials. Duplicate
+keys are rejected. Sea Ice and Ice Sheet still use native placement. Leave
+the other native keys reserved until their landform placement is migrated.
 
 Regional rules run after baseline vegetation and before dry landmarks and
 the aquifer survey. Dunes can suppress vegetation before forest tests.
@@ -20,8 +25,11 @@ exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Keep block, rock, soil,
-ground cover, flora and tree definitions in their original ID order.
+including when generating an unexplored chunk. Feature operation suite 2 adds
+ordered effects and material-role identities; older suite-1 maps are rejected
+before loading or writing instead of silently regenerating differently. Keep
+block, rock, soil, ground cover, flora and tree definitions in their original
+ID order.
 Changes to those dependencies can prevent loading. Restore the original
 data if the loader reports a mismatch. Texture images and translations can
 change independently.
@@ -285,6 +293,79 @@ features have separate fields.
 [Dense forest](../../assets/data/features/regional/dense_forest.json)
 excludes clearings on both maps.
 
+## Feature effects
+
+The optional top-level `effects` array holds ordered operations for a
+feature. Each operation has an `op` name, an optional `priority` integer
+(-32768 through 32767, default 0) and an optional namespaced `channel`
+(default: the owning feature ID). Lower priorities run first; ties use the
+feature ID text and then the authored array order. Operations from different
+features may reference a channel declared by one shared `region_weight`.
+A definition may have up to 32 operations and the catalog up to 32 weight
+channels and 8 surface patches. Unknown fields, duplicate weight channels,
+missing channels, non-finite values and out-of-range parameters are errors.
+
+`region_weight` turns the feature's regional membership into the smooth local
+weight used by the other operations:
+
+```json
+{"op":"region_weight","fade":40,"warp":11,"salt":1454578289}
+```
+
+`fade` is the border blend half-width in tiles (positive, stored as a float),
+`warp` is the noise amplitude in tiles (nonnegative, stored as a float) and
+`salt` is an explicit unsigned 32-bit integer. Each channel is sampled from
+the 3x3 region neighbourhood and the shared tileable column noise, so it
+blends across region borders instead of stepping at them.
+
+The remaining operations consume one channel and apply only while its weight
+is positive:
+
+- `quality_floor` (`floor`, `fraction`, optional `ceiling`) raises soil
+  quality toward `floor + round(quality * fraction)`, capped at `ceiling`
+  (default 100).
+- `quality_cap` (`cap`) lowers quality toward `min(quality, cap)`.
+- `quality_sparse` (`salt`, `survivor_gt`, optional `divisor` default 2,
+  optional `minimum` default 1) collapses quality to zero except for an
+  independent per-tile draw strictly above `survivor_gt`, which keeps
+  `max(minimum, quality / divisor)`.
+- `tree_density` and `cover_density` (`value`) multiply tree or ground-cover
+  density by `1 + (value - 1) * weight`. `flora_density` (`woody`,
+  `herbaceous`) does the same with a separate value for large/woody and small
+  plants. The final multipliers are clamped to 0..4 for trees and flora and
+  0..2 for cover.
+- `surface_patch` replaces the exposed topsoil material and can raise one
+  block of pile height. It selects a material with exactly one of `role` (a
+  role bound in this feature's `materials`) or `block`; the block must be an
+  inert opaque Terrain Soil or a rock-tagged Terrain Rock. `min_weight` is in
+  `[0, 1)`. `noise` (`scale` in metres, `salt`, `weight`) and `detail`
+  (`salt`, `weight`) combine a shared column field with an independent
+  per-tile hash roll; weights are fractions in `[0, 1]` summing to at most 1.
+  `threshold` (`base`, `span` in `[0, 1]`) gives
+  `base - span * clamp((weight - min_weight) / (1 - min_weight), 0, 1)`.
+  Optional `bump` (`scale`, `salt`, `gt`) raises a matching column by one
+  block when the pile field is strictly above `gt` (the bump roll keeps the
+  original Torus lattice for compatibility). Patches apply only on dry,
+  non-salt ground outside floor columns; their noise weights remain double
+  precision.
+
+For example, the shipped clearing uses a flat cap and woody suppression:
+
+```json
+"effects": [
+  {"op":"region_weight","priority":1,"channel":"base:clearing",
+   "fade":38,"warp":10,"salt":748572435},
+  {"op":"quality_cap","priority":1,"channel":"base:clearing","cap":50},
+  {"op":"tree_density","priority":1,"channel":"base:clearing","value":0.10},
+  {"op":"flora_density","priority":1,"channel":"base:clearing",
+   "woody":0.18,"herbaceous":1.0}
+]
+```
+
+Effect and material definitions are captured in the world generation
+snapshot. A change affects new worlds only; existing worlds keep the saved
+operations.
+
 ## Material roles
 
 A feature can bind reusable material slots with a top-level `materials`
@@ -334,7 +415,20 @@ Shared world roles live in a separate world material definition,
 Both `frozen_water` (opaque ice with `ice_strength`) and `snow_deposit` (inert
 opaque terrain solid) are required. The manifest must contain exactly one
 `world_materials` definition; feature files omit `kind` or use
-`"kind":"feature"`. Material bindings do not affect generation yet.
+`"kind":"feature"`.
+
+Bindings resolve once against the loaded block and material registries when
+the catalog is built. Generation, chunk filling, distant terrain/LOD,
+collision, edit baselines, snow cover and surface ice use the resolved roles:
+`ash` for surface patches, `basalt` for lava cooling and volcano rock,
+`volcanic_vent` for the crater vent tile (its block must carry the thermal
+emission contract), `salt_crust` and `permafrost` for landmark layers,
+`glacier` for glacier columns, and the shared `frozen_water`/`snow_deposit`
+roles for frozen surfaces, weather snow and snow caps. Inert roles cannot
+select a thermal or light source, so changing a visual layer never creates a
+heat source. A material-only definition without `placement` is valid while a
+native pass still owns selection; `assets/data/features/landforms/` contains
+these role files for Volcano, Salt Flats and Glacier.
 
 ## Soil effects
 
@@ -354,7 +448,11 @@ An optional `topology` field limits it to `torus` or `sphere`, which must
 also have a placement rule. For example, permafrost has a regional label
 on both maps but replaces the substrate only on Torus.
 The landmark weight must strictly exceed `weight_gt`, a double-precision
-fraction from 0 inclusive to 1 exclusive. The fields `op`, `block` and `weight_gt` are required.
+fraction from 0 inclusive to 1 exclusive. The fields `op`, `weight_gt` and
+exactly one of `block` or `role` are required. `role` names a material slot
+bound by the same feature, for example
+`{"op":"replace_substrate","role":"permafrost","weight_gt":0.35}`. A direct
+`block` is also accepted.
 
 - `replace_substrate` preserves the surface layer and replaces the layers
   below it. A single layer thicker than one metre splits after one metre.
@@ -372,10 +470,12 @@ array order.
 Choose a registered Terrain Rock block tagged `rock` with a known material
 and opacity 15. Living wood, flammable blocks, emitters of light or heat,
 and blocks with ice strength are incompatible. These effects do not create
-thermal sources or simulate freezing. See [permafrost](../../assets/data/features/regional/permafrost.json).
-The current generator still applies its original effects. Feature material
-role slots and the shared world material definition are already validated;
-native readers will switch to them in Gate E.
+thermal sources or simulate freezing. See [permafrost](../../assets/data/features/regional/permafrost.json)
+and [salt flats](../../assets/data/features/landforms/salt_flats.json).
+The compiled operations run in array order after soil clipping and before
+ground cover, using the owning landmark's weight; surface patch operations
+replace exposed topsoil and apply their pile bumps through the shared height
+field.
 
 ## Loading a definition
 
@@ -384,7 +484,10 @@ family folder organizes files and has no effect on priority. Keep the one
 world material definition under `assets/data/features/materials/`. See
 [the shipped beach rules](../../assets/data/features/regional/beach.json)
 for both topologies. The sphere rule excludes ocean regions because the
-sphere generator exits the regional pass early there.
+sphere generator exits the regional pass early there. Definitions with only
+`materials`, `effects` or `soil_effects` may omit `placement`; they bind
+data for a native pass until its placement rules are migrated. A definition
+with no placement and no materials, effects or soil effects is rejected.
 
 After adding, moving or deleting files, run `python3 generate_assets.py`
 from the repository root with the built shader compiler available. Check

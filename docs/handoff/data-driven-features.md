@@ -1,11 +1,12 @@
 # Data-driven region features
 
 **Status** — Approved design, [Gate A complete](feature-reference.md),
-[Gate B complete](feature-compiler.md), [Gate C complete](feature-sets.md)
-and [Gate D complete](regional-selectors.md). Gate E is next. This is a
-handoff for the
-implementing agent. Work through the gates in order. Record the commit, cases,
-coverage counts, timings and outstanding gaps for each completed slice.
+[Gate B complete](feature-compiler.md), [Gate C complete](feature-sets.md),
+[Gate D complete](regional-selectors.md) and
+[Gate E complete](effects-materials.md). Gate F is next. This is a handoff
+for the implementing agent. Work through the gates in order. Record the
+commit, cases, coverage counts, timings and outstanding gaps for each
+completed slice.
 
 ## 1. Contract
 
