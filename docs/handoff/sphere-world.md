@@ -1021,7 +1021,8 @@ Done:
   and validates them. `readWorldMap` installs shape/projection from `world.json`
   before `GeneratedHydrology::build` or any terrain query, so an absent `GENS`
   v1 shape cannot revert a sphere save to Torus. `GENS` remains v1 and
-  `world.json` stays the sole shape authority.
+  `world.json` was the sole shape authority at that step. [Format 6](feature-sets.md)
+  also pins the shape in `FGEN` and checks agreement on load.
 - `GameplayState::writeMeta` saves a sphere camera position and chart-relative
   yaw through the canonical topology image together; torus saves keep the
   existing values. Load restores the canonical frame directly.

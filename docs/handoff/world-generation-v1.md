@@ -770,8 +770,9 @@ generated chunks; generator 48 ignores that lift and never adds the old
 - The chosen layout is stored as a compact selector in the new `Region::ravine`
   field on every member region, next to `FeatureMask::RAVINE`. The sampler
   decodes the same selector from any member in its halo; no world-wide owner
-  list is needed. `world_map.dat` `RGNS` v3 appends the selector, and v1/v2
-  still load with no ravine code.
+  list is needed. [Format 6](feature-sets.md) stores one selector and its
+  member indices in `FINS` and restores them before terrain sampling.
+  The old `RGNS` v3 layout is retired.
 - The dent is 20 m deep below the *local* ground, so it keeps roughly the same
   depth while the strip descends from upland into the plains. A cross-section
   is a flat floor (3–5 tiles half-width), a steep wall band (4–7 tiles) and an

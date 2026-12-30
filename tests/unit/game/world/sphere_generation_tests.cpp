@@ -2216,11 +2216,9 @@ TEST(sphere_landmark_relief_map_round_trip) {
 
     const auto bytes = world_map_codec::encode(world);
     World decoded = world_map_codec::decode(bytes);
-    // The map codec stores GENS/RGNS/RIVR only. Shape and generator version
-    // come from world.json through save_catalog::readWorldMap, so install the
-    // same authority here before sampling terrain.
-    decoded.setShape(world.shape);
-    decoded.generatorVersion = world.generatorVersion;
+    // The generation snapshot restores topology before terrain queries.
+    CHECK(decoded.shape == world.shape);
+    CHECK(decoded.generatorVersion == world.generatorVersion);
     EQUAL(decoded.regions.size(), world.regions.size(), "region count");
     for (size_t i = 0; i < world.regions.size(); ++i) {
         EQUAL(reliefFlags(decoded.regions[i]), reliefFlags(world.regions[i]),

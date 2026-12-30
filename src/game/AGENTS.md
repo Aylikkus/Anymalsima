@@ -69,10 +69,11 @@ the original unwrapped cell, not `floor(canonicalPoint)`.
 runtime authority. Torus delegates to `WorldWrap`, including legacy bounded Z;
 `wrap()` remains a compatibility shim. `WorldGenSettings` carries the same
 shape/projection pair and `applyShape()` forces a square atlas and the shape's
-projection version. `world.json` is the sole shape authority: format 5 records
-`shape` and `projectionVersion`, and
-`save_catalog::readWorldMap` installs both into `World` before any hydrology or
-terrain query. `WorldGenerator` also stores the shape before its first pass.
+projection version. Format 6 records `shape` and `projectionVersion` in
+both `world.json` and the generation snapshot. The map codec installs them
+from the snapshot. `save_catalog::readWorldMap` verifies agreement with
+metadata before any hydrology or terrain query. `WorldGenerator` also stores
+the shape before its first pass.
 
 `ChunkManager::topology()` is the streaming authority; it is recomputed from
 the live `World` so fixtures and loaders may install dimensions after the
