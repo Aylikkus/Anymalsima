@@ -18,6 +18,7 @@
 #include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/landform_conflicts.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -1577,8 +1578,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
     feature_trace::capture(world, "coarse_veto");
     landforms::selectGlaciers(world, shouldCancel);
-    feature_trace::capture(world, "glaciers");
     if (shouldCancel()) return;
+    landforms::enforceLandformExclusion(world, shouldCancel);
+    if (shouldCancel()) return;
+    feature_trace::capture(world, "glaciers");
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for
     // each province from the lowest actual base height in its cell (not the

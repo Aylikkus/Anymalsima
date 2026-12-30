@@ -15,6 +15,7 @@
 #include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
+#include "world/generation/landform_conflicts.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -870,8 +871,10 @@ void WorldGenerator::generateSphereLandmarks(
 
     feature_trace::capture(world, "cliffs");
     landforms::selectGlaciers(world, shouldCancel);
-    feature_trace::capture(world, "glaciers");
     if (shouldCancel()) return;
+    landforms::enforceLandformExclusion(world, shouldCancel);
+    if (shouldCancel()) return;
+    feature_trace::capture(world, "glaciers");
 
     // One shared flat datum per salt province, from the lowest base ground in
     // the cell. The level is persisted on every member and also lowers fully

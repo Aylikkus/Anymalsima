@@ -221,8 +221,13 @@ struct WorldMeta : ISerializable {
     // submerged state, so exposed ground inside a water region can grow land
     // cover while submerged columns can select allow_underwater covers.
     static constexpr int GroundCoverWaterColumnVersion = 92;
-    static constexpr int TorusGeneratorVersion = GroundCoverWaterColumnVersion;
-    static constexpr int GeneratorVersion = GroundCoverWaterColumnVersion;
+    // 93 enforces one global landform rule: distinct terrain landform
+    // instances never intersect. The fixed family admission order keeps the
+    // earlier family and removes any intersecting later family whole, along
+    // with local-relief compositions that touch an admitted landform.
+    static constexpr int LandformExclusionVersion = 93;
+    static constexpr int TorusGeneratorVersion = LandformExclusionVersion;
+    static constexpr int GeneratorVersion = LandformExclusionVersion;
     // First generator that selects natural surface shapes. Kept separate from
     // the codec versions: shape payloads are understood by every format that
     // can read the current chunk data.

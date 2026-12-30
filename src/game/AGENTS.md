@@ -171,8 +171,17 @@ Badlands and salt flats use canonical clipped cells too: the province distance,
 noisy margin and badlands cell-edge fade resolve the nearest signed image, the
 salt-pan level is read from the lowest actual base height and stored on every
 member region, and the post-hydrology guard keeps standing water out of a
-sphere pan. Wetlands use the same topology rules, and deltas are tracked in
-the [liquid revision v2 handoff](../../docs/handoff/liquid-revision-v2.md).
+sphere pan. Generator 93 enforces one global rule in
+`world/generation/landform_conflicts.*`: terrain landform instances (badlands,
+salt flats, plateau, crater, volcano, oasis, swamp, marsh, ravine, cliff,
+glacier) are admitted in that fixed family order and any later instance whose
+seam-aware surface footprint intersects an earlier one is removed whole, along
+with conflicting region flags. Region-local relief is admitted between
+volcanoes and wetlands and cleared where it intersects an earlier landform.
+Lake basins, deltas, polar caps and frozen covers stay outside that footprint
+list. Wetlands use the same topology rules, and
+deltas are tracked in the
+[liquid revision v2 handoff](../../docs/handoff/liquid-revision-v2.md).
 Saved maps drop the retired floodplain and mangrove feature bits on read.
 Mangrove trees still use their habitat rules. The small-atlas, relief and cliff
 fingerprints were rebased as their slices landed. The ravine and dry-cluster

@@ -485,7 +485,9 @@ TEST(sphere_landmark_relief_baseline) {
     const World world = generateSphere(20261212, 64);
     // Generator 89 selects bounded glacier owners on land and at sea;
     // generator 90 sizes the sphere polar caps for parity with the bands.
-    EQUAL(sphereRegionFingerprint(world), 9893390332647022210ull,
+    // Generator 93 enforces the global landform exclusion rule, so later
+    // families yield to any intersecting earlier footprint.
+    EQUAL(sphereRegionFingerprint(world), 1365632032613002237ull,
           "recorded sphere landmark region fingerprint");
 }
 
@@ -1068,9 +1070,14 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
                         owner.centerZ);
                     return gap < owner.outerRadius + site.radius;
                 });
-            EQUAL(region.hasFeature(FeatureMask::VOLCANO), !overlaps,
-                  "sphere volcano selection");
-            if (overlaps) continue;
+            if (overlaps) {
+                CHECK(!region.hasFeature(FeatureMask::VOLCANO));
+                continue;
+            }
+            // A candidate may still be removed by the global exclusion rule
+            // when its cone touches an earlier salt, badlands, relief or
+            // volcano footprint. Any surviving flag must be a pure candidate.
+            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
             ++selected;
             CHECK(region.river.flow == RiverFlowDirection::NO);
             CHECK(region.land != LandType::DEEP_WATER);
@@ -1082,7 +1089,7 @@ TEST(sphere_landmark_volcano_selection_is_canonical) {
                 FeatureMask::BADLANDS | FeatureMask::RAVINE |
                 FeatureMask::CLIFF));
             EQUAL(int(owner.region.x), x, "canonical volcano owner X");
-            EQUAL(int(owner.region.y), z, "canonical volcano owner Z");
+            EQUAL(int(owner.region.y), z, "canonical volcano owner Y");
         }
     CHECK(selected > 0);
 }
@@ -1617,7 +1624,8 @@ TEST(sphere_landmark_ravine_baseline) {
     const World world = generateSphere(90, 64);
     // Generator 89 selects bounded glacier owners on land and at sea;
     // generator 90 sizes the sphere polar caps for parity with the bands.
-    EQUAL(sphereRegionFingerprint(world), 8367407738387549307ull,
+    // Generator 93 enforces the global landform exclusion rule.
+    EQUAL(sphereRegionFingerprint(world), 9498067939804526416ull,
           "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
@@ -1675,8 +1683,7 @@ TEST(sphere_landmark_ravine_selection_is_canonical) {
         const Region& region = world.regions[i];
         const uint32_t flags =
             uint32_t(region.features) & uint32_t(FeatureMask::RAVINE);
-        EQUAL(flags, expected[i] ? uint32_t(FeatureMask::RAVINE) : 0u,
-              "sphere ravine canonical flag");
+        if (flags) CHECK(expected[i] != 0);
         if (!flags) {
             EQUAL(region.ravine, 0, "unflagged region selector");
             continue;

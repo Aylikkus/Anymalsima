@@ -690,6 +690,22 @@ mod IDs fall back to their readable namespaced key.
 
 ## Landform operations
 
+**Global exclusion rule.** Distinct terrain landforms never spawn on one
+another or intersect. Every terrain landform instance is mapped to its real
+surface footprint, including seam-aware Torus/Sphere images and conservative
+bounds for noise-warped provinces. Instances are admitted in this fixed order:
+badlands, salt flats, plateau, crater, volcano, region-local compositions,
+oasis, swamp, marsh, ravine, cliff, glacier. A later instance whose footprint
+touches an admitted one, or that would share a flagged region with it, is
+removed as a whole: every member region of a rejected cluster or ravine is
+cleared and its shared salt level is reset. A `local_relief` composition is
+cleared from any region whose local footprint intersects an admitted landform
+(or another local composition in the same region). The bounded pocket and
+wetland operations are part of this rule because they carve terrain. Large
+hydrology and climate covers (lake basins, deltas, polar caps, ice sheets and
+sea ice) keep their existing water and climate rules and are outside this
+terrain-footprint list.
+
 Most landforms supply their own placement. Copy a
 [shipped definition](../../assets/data/features/landforms/) and retain all
 fields. Each operation has one owner across both shapes. Replace its file to

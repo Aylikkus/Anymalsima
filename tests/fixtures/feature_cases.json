@@ -1,5 +1,5 @@
 {
-  "generator": 92,
+  "generator": 93,
   "settings": [
     -520077889,
     -506726319,
@@ -36,22 +36,22 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "a439d281c4492ba962283a28d821a7082c07ec1eafc2fb2a6f2d1d14c4a4367a",
-      "owner_sha256": "54025c05262000827685f310a036c0f8d533593275c19f4cd2b3988515faa1e1",
+      "placement_sha256": "50dd3575acd33bf9b33bd68f516ce0c5e4bdbebce5e42936ca70c2a603b5c90d",
+      "owner_sha256": "4c3c671d15d0553593e419fbb9b8e44ad5994bf17aa088f85d859dead01cf16c",
       "owner_counts": {
         "owners-v1": {
           "region": 64,
           "landmark": 10,
-          "pocket": 7
+          "pocket": 6
         },
         "published": {
           "region": 64,
           "landmark": 10,
-          "pocket": 14,
-          "water": 7
+          "pocket": 12,
+          "water": 6
         }
       },
-      "sha256": "4f2807ab5bd0e77c171e3b73f450c171bfa2bf41431e3686f805d1e460521284",
+      "sha256": "9350221550303098e7e924d67f374e1acdddade7ceb0dc4426fcc2d303e084c4",
       "shape": "torus",
       "projection": 0,
       "seed": 20261212,
@@ -70,12 +70,12 @@
         "dense_forest": 1,
         "ice_grave": 16,
         "ice_sheet": 12,
-        "marsh": 4,
+        "marsh": 3,
         "permafrost": 6,
         "sea_ice": 17,
         "swamp": 3
       },
-      "veto_sha256": "017cb9b3360c6791ba190193b7829077bb70bd22ff2a3c7be2b44c3df04f33f1",
+      "veto_sha256": "7d0673e9c66da31308b0162ad5da3ad67cbdc9aee57dafd75ddfe1652b4b61bf",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -99,13 +99,13 @@
           "counts": {
             "region": 64,
             "landmark": 10,
-            "pocket": 7
+            "pocket": 6
           }
         }
       ],
-      "full_sha256": "a92b2ac548bc628e412804f64d02e7a952eff7b74b8e18e37c9c09872c8a4730",
-      "queries_sha256": "242cf3cd7a521479206ac50cd99c019ea1795c5efacf7916d32fd6f63b114fe8",
-      "reload_sha256": "46729f21f7f5366cad43addb152992c055a1b5d8c0ccc89115edb533d69f7034"
+      "full_sha256": "bbe6ee7e9d04630d78022245575c8c6699780ab4d0df37fbbe462407b32b053d",
+      "queries_sha256": "df98b285ba190bb735a9196cae80f4916ba9d9f34e392d695cd29bb7a563b740",
+      "reload_sha256": "aec36aef4a80121eca14f9a802a89f7528e29251f7300242aeab3da32ac1b53f"
     },
     "S8": {
       "stages": [
@@ -127,8 +127,8 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "a03599fdc3a364a112917d015e62b174e70d1a95bf6e052af0a0bdc1a3ede109",
-      "owner_sha256": "5843eb6d15ce588bd66b0d849c5d2ff8d8d7e239af18a8abf253952d70a67e71",
+      "placement_sha256": "19b7a237ac9193bf3ee2900f4e7aa909f62240ee3d90e9faf357569859548af2",
+      "owner_sha256": "e0773351d406f6e653ab25a122ca1ab872e4e365cb79641774288e49d0e114df",
       "owner_counts": {
         "owners-v1": {
           "region": 64,
@@ -142,7 +142,7 @@
           "water": 5
         }
       },
-      "sha256": "5f68c13f004f25e89589a5dd24f2a7e0304d6597fea9a68ce94c0e8ed622b8a4",
+      "sha256": "07d93a4fca1ea5ccec993e0442011c380d9958f0b78819e832f3e65a388c9558",
       "shape": "sphere",
       "projection": 1,
       "seed": 20261212,
@@ -167,7 +167,7 @@
         "permafrost": 7,
         "sea_ice": 7
       },
-      "veto_sha256": "bca5a57fc576581685e6c3c379a4ee66cdceb6cd962aeb5fce9c41ce2235429e",
+      "veto_sha256": "dd3e6e75517736c6115fa0874213b047d3e5cd25f3b7348af5b7c75cb8169602",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -194,9 +194,9 @@
           }
         }
       ],
-      "full_sha256": "a5e9bfa34119a8a011185f63c1c588dc4cee85ad39ace3cc5782612c126e2330",
-      "queries_sha256": "06a456a4495c9cf29a32fcccdc156f821ad39f0d50802ffa815fca0d35eb100a",
-      "reload_sha256": "83694bf782588dce13be92ec2d017bd8becb2d29b0691d500254a343c827ac90"
+      "full_sha256": "9b6db23a5152ee159d3fb528a38c1648eb3913288bf76646e816612ea8483c15",
+      "queries_sha256": "493a23ba9faea56d4c8229aa25aa58aaa1fd108d6547d621344237a498c98abe",
+      "reload_sha256": "2691005fcae797bc34eecf98b381b8fdf324c2445e81dd94031f2453a1b98fa2"
     },
     "T64": {
       "stages": [
@@ -219,8 +219,8 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "263ef257515b00e10bc74d95f290ba2f263f7ebc607a977a5bf993a26eba2e85",
-      "owner_sha256": "497e13a13f4f8107039f656084d2b020535716f725a7ba76b84ef13027329202",
+      "placement_sha256": "c171c775f2df16832f6b00a00ad4bfbcf1d3635390ec2e96655b9136c1e034fa",
+      "owner_sha256": "4a808d462d1c5c062be980e3d2434d529ce6c08ca190014195ef6f32edaeeb60",
       "owner_counts": {
         "owners-v1": {
           "region": 4096,
@@ -241,7 +241,7 @@
           "outlet": 3
         }
       },
-      "sha256": "79fe232792564d4d35182646a2470ab2a7a6d00227708d8347da0b13250c4a84",
+      "sha256": "c51af3f106f2bd7b58767b390f2681000cd2ea737a00349587af2c2274f2d528",
       "shape": "torus",
       "projection": 0,
       "seed": 20261212,
@@ -334,7 +334,7 @@
         "ravine": 19,
         "sea_ice": 781
       },
-      "veto_sha256": "2f6eb550e5147833a3bc11c3b69f36e435e8175dae33d0a9f066806c00f45234",
+      "veto_sha256": "422b772d847f9f61a6c0e5d9c58f153a466f0b2e5944fc8a371cf0170928d298",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -376,9 +376,9 @@
           }
         }
       ],
-      "full_sha256": "d62304059f789f1b2c145951bea6b1135d9242613d7cda667793d347e0a89ded",
-      "queries_sha256": "9ec0ec5c248d1d2c32031ec7f8c4dc43e48e6d8f941a8ac5462c1e2eb459ce1d",
-      "reload_sha256": "6a35ddd394c21e0ddd29c1b3b61c3540aa31468c6f206ffe7d64019741a086be"
+      "full_sha256": "ae8b5c04b19659cd3f543e9ca4fcfc35b6040b5073fcc05a97aa61d437c420cb",
+      "queries_sha256": "362c1a396890f19100013790631ea957213741f6ce7363b305860c2c485afcba",
+      "reload_sha256": "9b2eeafb6fc930339028fe469db7c9bbd344f18989e1a2250702732bed065159"
     },
     "S64": {
       "stages": [
@@ -400,30 +400,30 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "801bb00ebd24b11cd2fbac678cfce0a0c28488e204b9bb3132ca93dd1ae7c772",
-      "owner_sha256": "e45dcea32b4c107567cb97329fe9705277fb653ea6159f1ab280c63a620513c7",
+      "placement_sha256": "f1862b929fb6ed346199ab10bdb46ca118bb7c38079b82ca3c7cff26303a9b6b",
+      "owner_sha256": "bb27e6594baa955a1f5181649e7980cc3ff5c6cdc30f36ca89b5a42a1b314094",
       "owner_counts": {
         "owners-v1": {
           "region": 4096,
-          "volcano": 2,
-          "landmark": 88,
-          "pocket": 29,
+          "volcano": 1,
+          "landmark": 85,
+          "pocket": 26,
           "glacier": 4,
           "province": 58,
           "ravine": 27
         },
         "published": {
           "region": 4096,
-          "volcano": 2,
-          "landmark": 88,
-          "pocket": 58,
+          "volcano": 1,
+          "landmark": 85,
+          "pocket": 52,
           "glacier": 4,
           "province": 58,
           "ravine": 27,
-          "water": 29
+          "water": 26
         }
       },
-      "sha256": "3bd12975f3b356c67ee2a9d6515de1794345a24136e0e73409967a16adaaa4fa",
+      "sha256": "7f9dd51e0cdef3a74a53a4c6278430ab7d77936070b484a4bd9646de3a8a47b7",
       "shape": "sphere",
       "projection": 1,
       "seed": 20261212,
@@ -509,14 +509,14 @@
         "ice_grave": 72,
         "ice_sheet": 155,
         "lake": 331,
-        "marsh": 25,
+        "marsh": 22,
         "permafrost": 524,
         "ravine": 27,
         "sea_ice": 297,
         "swamp": 4,
-        "volcano": 2
+        "volcano": 1
       },
-      "veto_sha256": "28e62f6dce872ec079ce853c5aaa0957e88d8b2a10d2cd3283ebedd12d8840cf",
+      "veto_sha256": "9327f53a632303ed700adee1d91aff6e999a118da91657eb26c387905417e809",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -543,18 +543,18 @@
           "stage": "hydrology",
           "counts": {
             "region": 4096,
-            "volcano": 2,
-            "landmark": 88,
-            "pocket": 29,
+            "volcano": 1,
+            "landmark": 85,
+            "pocket": 26,
             "glacier": 4,
             "province": 58,
             "ravine": 27
           }
         }
       ],
-      "full_sha256": "861201f506ca821b9e6d877760430aab18ffe3e4d2fcb2b7dda589ead4d0f481",
-      "queries_sha256": "182bef902eb27a43cd0f7eefc016bff97a844de58967dd57bb0149b2405d0f3b",
-      "reload_sha256": "90951723a8801b770d6f7761c989e5b1d46b10fd14b82e448d3afbfec0d4d459"
+      "full_sha256": "fb2fb76b53e50657354b896aecbefad083fc5ae35855fe53cf14f05814b8379e",
+      "queries_sha256": "312927e6262e3aabe36b92b03d7db9409ab68469f5cc142a4980041b8f09337f",
+      "reload_sha256": "b7a04ba4c93e235321f727c304468119299efb1fc34c82beb7b792f31c716a64"
     },
     "T96_42": {
       "shape": "torus",
@@ -577,9 +577,9 @@
         0,
         0
       ],
-      "sha256": "502b6ba3611851fc14987a7afa2a7cc4a98648da347bbec2915cd24e734e01d6",
-      "placement_sha256": "78d6437557d704e4a387488333d6701ca2fa1d2e253751476b4b1fde8c872542",
-      "owner_sha256": "e10dad2612e1770676db9b7d95c00e4c8cb250b65bcf70f45481958fdcdc706c",
+      "sha256": "5e973c7fab6f8c171ca1f8c23a5af6abed75fa2163a9bc50dd45e491bfdafb0c",
+      "placement_sha256": "8abce54474a8b52376e695e7d3ad60e8098b9ed4d2e4edf50678a434318da801",
+      "owner_sha256": "c8af3ab3e71703822a022ee496dfa0a61329bae7f55b11cdd17939f5cda31100",
       "stages": [
         "rivers",
         "regional",
@@ -606,9 +606,9 @@
           "landmark": 904,
           "pocket": 107,
           "glacier": 18,
-          "volcano": 11,
+          "volcano": 7,
           "province": 193,
-          "ravine": 18,
+          "ravine": 10,
           "cliff": 9
         },
         "published": {
@@ -616,9 +616,9 @@
           "landmark": 879,
           "pocket": 214,
           "glacier": 18,
-          "volcano": 11,
+          "volcano": 7,
           "province": 168,
-          "ravine": 18,
+          "ravine": 10,
           "cliff": 9,
           "water": 107,
           "fan": 1,
@@ -626,29 +626,29 @@
         }
       },
       "features": {
-        "ice_sheet": 230,
-        "sea_ice": 1543,
-        "ice_grave": 150,
-        "permafrost": 612,
-        "lake": 184,
-        "marsh": 90,
-        "crater": 15,
-        "glacier": 18,
-        "volcano": 11,
-        "swamp": 16,
-        "dense_forest": 474,
-        "delta": 1,
+        "badlands": 168,
         "beach": 784,
         "burned_area": 10,
-        "badlands": 168,
         "clearing": 144,
+        "cliff": 1,
         "coral_reef": 1980,
-        "ravine": 18,
-        "desert_dunes": 131,
+        "crater": 15,
         "dead_zone": 11,
-        "salt_flats": 2,
+        "delta": 1,
+        "dense_forest": 474,
+        "desert_dunes": 131,
+        "glacier": 18,
+        "ice_grave": 150,
+        "ice_sheet": 230,
+        "lake": 184,
+        "marsh": 90,
         "oasis": 1,
-        "cliff": 1
+        "permafrost": 612,
+        "ravine": 10,
+        "salt_flats": 2,
+        "sea_ice": 1543,
+        "swamp": 16,
+        "volcano": 7
       },
       "chunks": [
         [147, 45, 27],
@@ -664,7 +664,7 @@
         [59, 38, 755],
         [59, 39, 755]
       ],
-      "veto_sha256": "133e55953f2fea69a2767f7e6997997a855253fdbe5abbfcb537290ba8fa8276",
+      "veto_sha256": "edf19dfe2b9a9785d03cfc627d0e40285d9c069479a0045cea1aebe3b1a11df8",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -695,9 +695,9 @@
             "landmark": 904,
             "pocket": 107,
             "glacier": 18,
-            "volcano": 11,
+            "volcano": 7,
             "province": 193,
-            "ravine": 18,
+            "ravine": 10,
             "cliff": 9
           }
         },
@@ -708,16 +708,16 @@
             "landmark": 879,
             "pocket": 107,
             "glacier": 18,
-            "volcano": 11,
+            "volcano": 7,
             "province": 168,
-            "ravine": 18,
+            "ravine": 10,
             "cliff": 9
           }
         }
       ],
-      "full_sha256": "0d58a0bf18396dabddaf665b00066d9a1a93111f234169fd345248d8ffd0c7d8",
-      "queries_sha256": "77add9c9564c7309c8eb8cb4ae012fa34503ac0a548e937b1453456b22ddfd7d",
-      "reload_sha256": "e836abe1057ab2d12dbe05791ee6066a427ae8c125fc02e32967722f8bfc6e5c"
+      "full_sha256": "88fa0e2ab113f82281d7011d364521aef9b88cb1ce1465e3919d85bd604bb558",
+      "queries_sha256": "52bb88eaff4803320da00bee5f53eced060780b23f5afbfa4d279708aefd2d4d",
+      "reload_sha256": "1cd693d70f7510520c06cae7637cb4974dc8bdd8a20605053855129d516acebc"
     },
     "T96_39": {
       "shape": "torus",
@@ -738,9 +738,9 @@
         0,
         0
       ],
-      "sha256": "e7e59e4be67a4d7cdf4dd91bf3667f73948ba06913acad01835e49497fed6a37",
-      "placement_sha256": "2c12a4f8ee5f3d73ed172bb8cb6aad7844ea73b475f06a6a3cb178a3c02b3a3c",
-      "owner_sha256": "3cf6df93dbcf02c02f12f1d56c438067bb10ceba6be4b0125e4adba75ee7172c",
+      "sha256": "b1d2639e869e9e5727f1043648ba18cde753a0effa0e26538249acddb8795e6d",
+      "placement_sha256": "7cafa64e73004b03f3370160af92999df50a5040da47b2ba93454c8de539da46",
+      "owner_sha256": "7960752a6f315b2ee94465a26b7f6e35c07f900c616a8262bb1f890f7c0fbfba",
       "stages": [
         "rivers",
         "regional",
@@ -764,9 +764,9 @@
           "region": 9216,
           "landmark": 1742,
           "glacier": 27,
-          "pocket": 60,
+          "pocket": 59,
           "volcano": 2,
-          "ravine": 22,
+          "ravine": 17,
           "province": 25,
           "cliff": 9
         },
@@ -774,35 +774,35 @@
           "region": 9216,
           "landmark": 1742,
           "glacier": 27,
-          "pocket": 120,
+          "pocket": 118,
           "volcano": 2,
-          "ravine": 22,
+          "ravine": 17,
           "province": 25,
           "cliff": 9,
-          "water": 60
+          "water": 59
         }
       },
       "features": {
-        "ice_sheet": 156,
-        "sea_ice": 879,
-        "ice_grave": 170,
-        "permafrost": 1698,
-        "glacier": 27,
-        "lake": 87,
-        "marsh": 60,
-        "crater": 12,
-        "plateau": 6,
-        "dense_forest": 285,
-        "volcano": 2,
-        "clearing": 55,
-        "ravine": 22,
-        "burned_area": 14,
         "beach": 579,
-        "dead_zone": 9,
+        "burned_area": 14,
+        "clearing": 55,
+        "cliff": 1,
         "coral_reef": 2605,
-        "salt_flats": 25,
+        "crater": 12,
+        "dead_zone": 9,
+        "dense_forest": 285,
         "desert_dunes": 138,
-        "cliff": 1
+        "glacier": 27,
+        "ice_grave": 170,
+        "ice_sheet": 156,
+        "lake": 87,
+        "marsh": 59,
+        "permafrost": 1698,
+        "plateau": 6,
+        "ravine": 17,
+        "salt_flats": 25,
+        "sea_ice": 879,
+        "volcano": 2
       },
       "chunks": [
         [140, 30, 52],
@@ -812,7 +812,7 @@
         [60, 26, 260],
         [60, 27, 260]
       ],
-      "veto_sha256": "cc2361a60a2915db804939bc8d76c7400ae18acac3977ca51f1cb929fe95efed",
+      "veto_sha256": "f5f31aa6a9bf10a2c06ae0c4fa032928fe87e1683598b54ecf41616a58fecb03",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -842,17 +842,17 @@
             "region": 9216,
             "landmark": 1742,
             "glacier": 27,
-            "pocket": 60,
+            "pocket": 59,
             "volcano": 2,
-            "ravine": 22,
+            "ravine": 17,
             "province": 25,
             "cliff": 9
           }
         }
       ],
-      "full_sha256": "e636200dd40c3856f68cc9caf90a4013fe23f89e95e228d40c19308130e0036f",
-      "queries_sha256": "6528d0ce6a5a3f6ba972ee24f90831172c1f41b23bcd8b7182fdc605b71b19a8",
-      "reload_sha256": "ded5e51df4c5b8da351b6023ab3bb9ee45e7521e5e1da50015106fabc33f3ca3"
+      "full_sha256": "b37d71e3575e09cc4024444dabb39fe190e5fbf02a9cf5bf96d40a15971ca094",
+      "queries_sha256": "963fa61739f2c0197399279eef7d89b3ebc19cd24902553be67a92ed359d26ef",
+      "reload_sha256": "af6cc880d92241e11a6cf65b3269a021d59dac637e08e32646366036d26ff405"
     },
     "S128_2": {
       "shape": "sphere",
@@ -876,9 +876,9 @@
         0,
         0
       ],
-      "sha256": "d251ffb1199cc0ace639e64f43a29a9e9e7c6e4d821b13b591397495ecdea880",
-      "placement_sha256": "50ab35d1502ae93f45376752bd593e7272551dd70a612415c9292805323edfbd",
-      "owner_sha256": "e3c9b285d96def2ed8212f16bdc3abf3afeb3a776d6671bd5a5b13a50bebfa45",
+      "sha256": "859bd9b5d54820dd252bc558f3a60d9c99ea854fed71e883f8d448db8ddff66e",
+      "placement_sha256": "6ad1746a997cc6ef6fe524a721f11ce3049f1147eaf5ced5db32d142e79485db",
+      "owner_sha256": "c5f890b88eb7e13d4d4937f71a04a604da55474e723846015b03702538a6e907",
       "stages": [
         "rivers",
         "climate",
@@ -903,9 +903,9 @@
           "region": 16384,
           "landmark": 183,
           "pocket": 129,
-          "glacier": 31,
-          "ravine": 41,
-          "cliff": 63,
+          "glacier": 30,
+          "ravine": 33,
+          "cliff": 45,
           "province": 25,
           "volcano": 2
         },
@@ -913,10 +913,10 @@
           "region": 16384,
           "landmark": 183,
           "pocket": 258,
-          "glacier": 31,
-          "ravine": 41,
+          "glacier": 30,
+          "ravine": 33,
           "province": 25,
-          "cliff": 36,
+          "cliff": 27,
           "volcano": 2,
           "water": 129,
           "fan": 7,
@@ -924,26 +924,26 @@
         }
       },
       "features": {
-        "ice_sheet": 2139,
-        "sea_ice": 2878,
-        "ice_grave": 200,
-        "dense_forest": 1393,
         "beach": 815,
         "clearing": 385,
-        "marsh": 116,
+        "cliff": 3,
         "coral_reef": 5005,
-        "swamp": 12,
-        "glacier": 31,
         "crater": 25,
-        "ravine": 41,
-        "permafrost": 444,
-        "lake": 433,
-        "plateau": 4,
         "delta": 10,
-        "salt_flats": 25,
+        "dense_forest": 1393,
         "desert_dunes": 252,
-        "cliff": 4,
+        "glacier": 30,
+        "ice_grave": 200,
+        "ice_sheet": 2139,
+        "lake": 434,
+        "marsh": 116,
         "oasis": 1,
+        "permafrost": 444,
+        "plateau": 4,
+        "ravine": 33,
+        "salt_flats": 25,
+        "sea_ice": 2878,
+        "swamp": 12,
         "volcano": 2
       },
       "chunks": [
@@ -963,7 +963,7 @@
         [267, 27, 748],
         [267, 28, 748]
       ],
-      "veto_sha256": "05c03cd41478459091531aead85830c2008fc988f053ca1bed2ecca7655f0877",
+      "veto_sha256": "1954671155ee8ac9d1255c06a9daae86af267d108ecb449ffdaef9462ad248af",
       "veto_counts": [
         {
           "stage": "fallback",
@@ -993,17 +993,17 @@
             "region": 16384,
             "landmark": 183,
             "pocket": 129,
-            "glacier": 31,
-            "ravine": 41,
-            "cliff": 63,
+            "glacier": 30,
+            "ravine": 33,
+            "cliff": 45,
             "province": 25,
             "volcano": 2
           }
         }
       ],
-      "full_sha256": "f9f70749de60115e31dd740da55534cfaa69e5b7ce1104bcc2eacc8ea030e238",
-      "queries_sha256": "6feeea0b4eed10f953144f1a4c53abf64dd799f77f03834bfba3381c0e570a4a",
-      "reload_sha256": "865ade6b2ff675fa942ef6352af9d73cfb6ef5dfbf9de708dde2f9f520ad1a30"
+      "full_sha256": "c86238ec9504b0bbc3d009a0fb78bd70121efea707cbccdd11c8bc76c5267ecb",
+      "queries_sha256": "ab98429b2c6d491cada386619044da2ffc918ee24c274d877d6e1f321e989626",
+      "reload_sha256": "3ff58127a2cac40821952aa0b8e6b9d8a3baeebf7690d187ed148920d5c82a2e"
     },
     "T64_flora": {
       "shape": "torus",
@@ -1040,31 +1040,31 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "263ef257515b00e10bc74d95f290ba2f263f7ebc607a977a5bf993a26eba2e85",
-      "owner_sha256": "497e13a13f4f8107039f656084d2b020535716f725a7ba76b84ef13027329202",
-      "veto_sha256": "2f6eb550e5147833a3bc11c3b69f36e435e8175dae33d0a9f066806c00f45234",
-      "sha256": "5538ac769a82c928e59463e65a895799e658d41c618cf147024b9ea807eabc56",
-      "full_sha256": "6696eeed6cee47f33fff2826f7760fc604e8428e8c535d013d742be116fb19cd",
-      "queries_sha256": "c774cc89a2bb6f7631dc44d57efbda1bc0bef944f0ec2444a48598dda2bba59c",
-      "reload_sha256": "beef2564905dbf8ce8c0bd3c443d74c14e4206031e732c2b9db8615558546434",
+      "placement_sha256": "c171c775f2df16832f6b00a00ad4bfbcf1d3635390ec2e96655b9136c1e034fa",
+      "owner_sha256": "4a808d462d1c5c062be980e3d2434d529ce6c08ca190014195ef6f32edaeeb60",
+      "veto_sha256": "422b772d847f9f61a6c0e5d9c58f153a466f0b2e5944fc8a371cf0170928d298",
+      "sha256": "ef3fd799c94b9e58a1329673e6672112399d631deb462d31526f4c557396d82e",
+      "full_sha256": "f5cb2fcccb5cd5d46e7ee267f2a1a90076a46e23da1f4b9b11561d8e6eb5b1e3",
+      "queries_sha256": "1d60e9ec09159f243d7f4dab45e93e1abca2e80e63d7cab08f875024e1dbb487",
+      "reload_sha256": "c086118f0d22250ddec9c80a02d5d787b164f5565dd74b5337067c0ed16d837b",
       "features": {
-        "ice_sheet": 227,
-        "sea_ice": 781,
+        "beach": 300,
+        "burned_area": 1,
+        "clearing": 6,
+        "coral_reef": 1100,
+        "crater": 5,
+        "dead_zone": 4,
+        "delta": 1,
+        "dense_forest": 189,
+        "desert_dunes": 12,
+        "glacier": 6,
         "ice_grave": 105,
+        "ice_sheet": 227,
         "lake": 22,
+        "marsh": 24,
         "permafrost": 329,
         "ravine": 19,
-        "marsh": 24,
-        "glacier": 6,
-        "crater": 5,
-        "dense_forest": 189,
-        "beach": 300,
-        "delta": 1,
-        "clearing": 6,
-        "burned_area": 1,
-        "dead_zone": 4,
-        "coral_reef": 1100,
-        "desert_dunes": 12
+        "sea_ice": 781
       },
       "owner_counts": {
         "owners-v1": {
@@ -1162,51 +1162,51 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "801bb00ebd24b11cd2fbac678cfce0a0c28488e204b9bb3132ca93dd1ae7c772",
-      "owner_sha256": "e45dcea32b4c107567cb97329fe9705277fb653ea6159f1ab280c63a620513c7",
-      "veto_sha256": "28e62f6dce872ec079ce853c5aaa0957e88d8b2a10d2cd3283ebedd12d8840cf",
-      "sha256": "f34fff48831093528fc778f47759eb8056323afd435f22f176259f18ae6d4125",
-      "full_sha256": "d35830f5ba8d0bc916308737df223dacabe7c43100d2573b7d08a2294171cc33",
-      "queries_sha256": "b42a9bbfb0da6fa130858f6747c82f095c1d58a949355cb533f83a0e26249989",
-      "reload_sha256": "97d82bd1fcb316ab80e34f59587f5dba808b4d1df5aafa45a59e1cc347242556",
+      "placement_sha256": "f1862b929fb6ed346199ab10bdb46ca118bb7c38079b82ca3c7cff26303a9b6b",
+      "owner_sha256": "bb27e6594baa955a1f5181649e7980cc3ff5c6cdc30f36ca89b5a42a1b314094",
+      "veto_sha256": "9327f53a632303ed700adee1d91aff6e999a118da91657eb26c387905417e809",
+      "sha256": "e2fd0f63422b0db381ca09150b378c11b4721412cd0250fefee8e4af8484335f",
+      "full_sha256": "f46ed9f830f4b3863dbb3e0235c7afb27ec4794ae75b8af106662491a95a5ce1",
+      "queries_sha256": "6a47f7dd1f30978f2b7fec0be13aef023ad67637a8de6c4ed9cbd075859a08d6",
+      "reload_sha256": "13f888ae49ff1c771cb7ae068780999bd9b23a91f04608d029095809ff9cbfdb",
       "features": {
-        "permafrost": 524,
-        "ice_grave": 72,
-        "lake": 331,
-        "sea_ice": 297,
-        "dense_forest": 443,
-        "coral_reef": 394,
+        "badlands": 58,
         "beach": 240,
-        "ice_sheet": 155,
-        "volcano": 2,
         "clearing": 142,
-        "swamp": 4,
-        "marsh": 25,
+        "coral_reef": 394,
+        "crater": 1,
+        "dense_forest": 443,
         "desert_dunes": 32,
         "glacier": 4,
-        "badlands": 58,
+        "ice_grave": 72,
+        "ice_sheet": 155,
+        "lake": 331,
+        "marsh": 22,
+        "permafrost": 524,
         "ravine": 27,
-        "crater": 1
+        "sea_ice": 297,
+        "swamp": 4,
+        "volcano": 1
       },
       "owner_counts": {
         "owners-v1": {
           "region": 4096,
-          "volcano": 2,
-          "landmark": 88,
-          "pocket": 29,
+          "volcano": 1,
+          "landmark": 85,
+          "pocket": 26,
           "glacier": 4,
           "province": 58,
           "ravine": 27
         },
         "published": {
           "region": 4096,
-          "volcano": 2,
-          "landmark": 88,
-          "pocket": 58,
+          "volcano": 1,
+          "landmark": 85,
+          "pocket": 52,
           "glacier": 4,
           "province": 58,
           "ravine": 27,
-          "water": 29
+          "water": 26
         }
       },
       "veto_counts": [
@@ -1235,9 +1235,9 @@
           "stage": "hydrology",
           "counts": {
             "region": 4096,
-            "volcano": 2,
-            "landmark": 88,
-            "pocket": 29,
+            "volcano": 1,
+            "landmark": 85,
+            "pocket": 26,
             "glacier": 4,
             "province": 58,
             "ravine": 27
@@ -1277,30 +1277,30 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "39bfa5bf503d98fb5ceec47a3e81e431bceaa978de84e53de8a7ec404f9af392",
-      "owner_sha256": "e3e7007ce36fa3f16cbd1e98c8873afae88fc8407e9714c250bd720bd7e4b0ae",
-      "veto_sha256": "fb387c0d7ab6b289680af5a150f1110013510b278265427119d0891ecc10fb02",
-      "sha256": "36a296dbf8a8bd1ccaaa21673824b98afed3d8a0c3e63018a4d2b7e62f97a239",
-      "full_sha256": "e057c0c3efb2313d0fe930fa60b1d8cf020b86110bbca8fdbc31efb96272cf8e",
-      "queries_sha256": "04357e6c74006b5c1bd3454806107d3345ba626a108fbfba7721b7202d7fd0d9",
-      "reload_sha256": "d6141b1b4631d6f5661384be13d7436844a05947c41b5b4f4bd53449bca849ed",
+      "placement_sha256": "9a052bf1204568492964efed8ce68335486432f3a5ea221fee3ee37adf4dbc06",
+      "owner_sha256": "175f122f3e71d8a2f8b76e6beec4c332190df1fd6cd769c9d7b3b9aac89e7d47",
+      "veto_sha256": "5e5b382b36b577dd6a0a9fe0d33fe7d1f5299cf885a8e4e9f26bc179f9dea23a",
+      "sha256": "53980488aa365a5930d0c153b9663e66c12f5ac2d9549ca3dd79177bdb27a5c3",
+      "full_sha256": "1c0e2871fc28f5e6bf615f50045e93d5b3d46fa164f166546c30a0490c5c8995",
+      "queries_sha256": "d54dc47152b75bb35b171ca9038915944285e45ef5f3386e853b6c798616ebdf",
+      "reload_sha256": "560a8638ad03ea2c1e7f61aa1aa7f304f6bd787707a75ac29597f9b7acd0b327",
       "features": {
-        "sea_ice": 368,
-        "crater": 3,
-        "ice_grave": 294,
-        "permafrost": 197,
-        "marsh": 28,
-        "lake": 12,
-        "coral_reef": 704,
         "beach": 228,
-        "dense_forest": 71,
-        "dead_zone": 2,
-        "desert_dunes": 27,
         "burned_area": 2,
         "clearing": 9,
-        "swamp": 1,
+        "coral_reef": 704,
+        "crater": 3,
+        "dead_zone": 2,
+        "dense_forest": 71,
+        "desert_dunes": 27,
+        "ice_grave": 294,
+        "lake": 12,
+        "marsh": 28,
         "oasis": 1,
-        "salt_flats": 1
+        "permafrost": 197,
+        "salt_flats": 1,
+        "sea_ice": 368,
+        "swamp": 1
       },
       "owner_counts": {
         "owners-v1": {
@@ -1379,17 +1379,17 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "97fa4ee593814cf1fcd27e75a0b80779b1b675c63f459cb38285540fe05ce844",
-      "owner_sha256": "3c5f3875d1a27d83bc013e9d5fb513b6c4a27b1d78114c34fa109c7afffb6c34",
-      "veto_sha256": "885ed042c3446224bf1d8f4e1567131cee45fc07a5a459652df3db2b6caddffd",
-      "sha256": "85560fd610f97539ed2f7a8b86acf10754a78bbfec1204d3225b670738f22c71",
-      "full_sha256": "7ee684929d0b3290ed1cb993f1bb5c6cb130a62ee0a1adc25c7ab2644047c361",
-      "queries_sha256": "a3dc0ef16f323053e1fecc07be456048c7bc14495a74e8f810bdea3249cd7fbc",
-      "reload_sha256": "2bb3aba3fcfa482ca990feff7abb8b2e5a08f6cef5d489e7d843e8f3c93bca42",
+      "placement_sha256": "e9886f12c247768bc9691be9d089fee43674633347c26c99e4aa60270785e155",
+      "owner_sha256": "b0f627dda86a6116d72d52e392bc7094639b4ced135d86550ecaf0fdef3cbe2b",
+      "veto_sha256": "ebceea8c54e14568281698880bbd0946fbaef3623d4f062df17c74a07012cc3d",
+      "sha256": "9cfbfff60cf1ccad4eda9d7445cedd1e29bea87a160647b0f978597a946dfc54",
+      "full_sha256": "c24398484307fb4b95195349b5887d75dcf0aa3dfc7dc9f8c3942adda3863d82",
+      "queries_sha256": "8f49b87a92889416827137e6a4c9fdcc028939fb3cc3dfe025454962287e626b",
+      "reload_sha256": "951f66de29b30a2de6523ed81cbe00849ca990190d47bd8ddb14b2d1b1d3f31a",
       "features": {
+        "ice_grave": 1,
         "ice_sheet": 1,
-        "sea_ice": 1,
-        "ice_grave": 1
+        "sea_ice": 1
       },
       "owner_counts": {
         "owners-v1": {
@@ -1450,17 +1450,17 @@
         "deltas",
         "standing_water"
       ],
-      "placement_sha256": "88ed058817de85ccc2cdf2980c4ad63488dccc252bde734edaa43eaf3ab5e7d1",
-      "owner_sha256": "35c57ba2b6a5907328b9bc7ff163bec6909fa71108cd9fb1ad2d1482e117fdfd",
-      "veto_sha256": "886574bbe8ab88a467011c04be197b7caff1331191ea48e531d417eac7bd7b26",
-      "sha256": "a18c3e908f016c3a701d84d22d40763a87c319f748e8f81e09e45dc97a05cb5a",
-      "full_sha256": "9760daf30e51d2f4c5b1f76438b6ed90c0030a8a628d856180781db439735bf3",
-      "queries_sha256": "acb0fe898346060bb1f27dea1cf6d4be5ecae96ffdafe5b0e2718429469872dc",
-      "reload_sha256": "c8ab8b6b5a49f8f9279185c0c41669b86e2f82ba18fe1a8a4ef450aeea0f3040",
+      "placement_sha256": "cf0712eed6e567ba0685877391666515bc2790125d64a6c178541f73a90e2d92",
+      "owner_sha256": "0e597692e92c2db476cee7fadc81c71339a223f9996480f30bc9a9f215ba2fa4",
+      "veto_sha256": "cc6b37156c69c44153eb082621eb87b581b5113b40199782a5ac0dc7c38ac5da",
+      "sha256": "d8188cdeb32f2c3dfad8d84b2604beabeb18b6b36108441d4d07ba9b40587f89",
+      "full_sha256": "31a98b152fa77c7f06690236b09ffeaa733d8be02367341538638bf921fe0f14",
+      "queries_sha256": "7f14ec167b0c7f81376197c230bef3bff15c301fd6131176229790fa89e9ab54",
+      "reload_sha256": "5137fa9cf578a9ed3f9d11a76b791c606a9a4c052f4610771cceb4b734162eb6",
       "features": {
+        "ice_grave": 1,
         "ice_sheet": 1,
-        "sea_ice": 1,
-        "ice_grave": 1
+        "sea_ice": 1
       },
       "owner_counts": {
         "owners-v1": {

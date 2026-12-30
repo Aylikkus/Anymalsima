@@ -130,3 +130,21 @@ in 102.42 seconds, including the worker, cancellation, cache and artwork
 variants. An earlier concurrent run used the old climate executable and
 timed out waiting for an S64 reload worker. The sequential rerun used the
 rebuilt executables and the original timeouts and expected digests.
+
+## Generator 93 global exclusion
+
+Generator 93 adds one generation-wide invariant: distinct terrain landforms
+never overlap or intersect. `world/generation/landform_conflicts.*` collects
+every selected badlands, salt flat, plateau, crater, volcano, oasis, swamp,
+marsh, ravine, cliff and glacier instance, maps it to a seam-aware
+Torus/Sphere footprint (with conservative bounds for noise-warped clusters),
+and admits instances in the fixed order badlands, salt flats, plateau, crater,
+volcano, region-local compositions, oasis, swamp, marsh, ravine, cliff,
+glacier. A later instance that intersects an admitted one or shares a flagged
+region with it is removed as a whole; ravine selectors and rejected salt
+levels are cleared with the flags. Local-relief compositions are removed from
+regions whose local footprint touches an admitted native landform. Large
+hydrology and climate covers (lake basins, deltas, polar caps, ice sheets and
+sea ice) remain governed by their existing water/climate exclusions and are
+not terrain-footprint claims. Both generation paths run the pass before salt
+pan levels and hydrology.

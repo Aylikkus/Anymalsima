@@ -17,6 +17,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/terrain_sampler.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/soil_quality.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landforms.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/landform_conflicts.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/landmark_topology.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/natural_shape.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/hydrology/lava_flow.cpp
@@ -551,6 +552,8 @@ set(world_cases
     landform_badlands_cluster_meets_its_shore_smoothly
     landform_salt_clusters_form_a_flat_dent
     landform_delta_spreads_distributaries
+    landform_global_exclusion_removes_later_footprints
+    landform_global_exclusion_generated_worlds
     chunk_lookup_boundaries
     chunk_missing
     chunk_unregister_lifetime

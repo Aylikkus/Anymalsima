@@ -1233,10 +1233,9 @@ void excludeVolcanoesOnRelief(World& world) {
             region.removeFeature(FeatureMask::VOLCANO);
             continue;
         }
-        // Only a surviving cone displaces other features at its summit.
-        region.removeFeature(FeatureMask::DESERT_DUNES |
-                             FeatureMask::SALT_FLATS | FeatureMask::BADLANDS |
-                             FeatureMask::RAVINE | FeatureMask::CLIFF);
+        // Dunes are a climate modifier, not a landform. Other landforms are
+        // resolved as whole instances by the global exclusion pass.
+        region.removeFeature(FeatureMask::DESERT_DUNES);
     }
 }
 

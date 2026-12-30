@@ -13,6 +13,7 @@
 #include "world/editing/world_editor.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/soil_effects.hpp"
+#include "world/generation/landform_conflicts.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
@@ -3174,5 +3175,68 @@ TEST(feature_permafrost_columns) {
         else
             EQUAL(unchanged, 256, "no sphere substrate");
         CHECK(unchanged > 0);
+    }
+}
+
+TEST(landform_global_exclusion_removes_later_footprints) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const uint32_t coreLandforms = uint32_t(
+        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::PLATEAU |
+        FeatureMask::CRATER | FeatureMask::VOLCANO | FeatureMask::RAVINE |
+        FeatureMask::CLIFF | FeatureMask::GLACIER);
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto world =
+            landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70, 12, 12);
+        world.setShape(shape);
+        world.genSettings.setShape(shape);
+        bindSelector(world);
+        auto& salt = world.regions[size_t(2) * 12 + 2];
+        salt.addFeature(FeatureMask::SALT_FLATS);
+        salt.addFeature(FeatureMask::VOLCANO);
+        salt.addFeature(FeatureMask::OASIS | FeatureMask::SWAMP |
+                        FeatureMask::MARSH);
+        auto& cliff = world.regions[size_t(1) * 12 + 1];
+        cliff.addFeature(FeatureMask::CLIFF);
+        auto& glacier = world.regions[size_t(2) * 12 + 2];
+        glacier.addFeature(FeatureMask::GLACIER);
+
+        landforms::enforceLandformExclusion(world);
+        CHECK(salt.hasFeature(FeatureMask::SALT_FLATS));
+        CHECK(!salt.hasFeature(FeatureMask::VOLCANO));
+        CHECK(!salt.hasFeature(FeatureMask::OASIS | FeatureMask::SWAMP |
+                               FeatureMask::MARSH));
+        CHECK(!cliff.hasFeature(FeatureMask::CLIFF));
+        CHECK(!glacier.hasFeature(FeatureMask::GLACIER));
+        for (const auto& region : world.regions) {
+            const uint32_t count =
+                std::popcount(uint32_t(region.features) & coreLandforms);
+            CHECK(count <= 1);
+        }
+    }
+}
+
+TEST(landform_global_exclusion_generated_worlds) {
+    test::FloraAssets assets;
+    test::loadAllContent(assets);
+    const uint32_t coreLandforms = uint32_t(
+        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::PLATEAU |
+        FeatureMask::CRATER | FeatureMask::VOLCANO | FeatureMask::RAVINE |
+        FeatureMask::CLIFF | FeatureMask::GLACIER);
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto settings = WorldGenSettings::fromSeed(90);
+        settings.width = settings.height = 24;
+        settings.setShape(shape);
+        const World world =
+            WorldGenerator{}.generate(settings, &assets, [] { return false; });
+        CHECK(world.hydrology != nullptr);
+        int landforms = 0;
+        for (const auto& region : world.regions) {
+            const uint32_t count =
+                std::popcount(uint32_t(region.features) & coreLandforms);
+            CHECK(count <= 1);
+            landforms += count;
+        }
+        CHECK(landforms > 0);
     }
 }
