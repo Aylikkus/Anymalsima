@@ -711,6 +711,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     // Partial headless catalogs without any landform pass retain the
     // context-free geometry defaults. A world catalog only selects installed
     // operations.
+    program->basin.enabled = program->fan.enabled = false;
     program->pocket.enabled = program->core.enabled = program->fringe.enabled =
         false;
     program->bench.chance = program->bowl.chance = 0;
@@ -740,6 +741,12 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         program->owners[std::countr_zero(uint32_t(slot))] = Id(i);
         if (replacement) result->landformAliases.push_back(ref);
         switch (slot) {
+            case FeatureMask::LAKE:
+                program->basin = std::get<Basin>(d.landform->parameters);
+                break;
+            case FeatureMask::DELTA:
+                program->fan = std::get<Distributary>(d.landform->parameters);
+                break;
             case FeatureMask::OASIS:
                 program->pocket = std::get<Pocket>(d.landform->parameters);
                 break;

@@ -12,6 +12,7 @@
 #include "landform_program.hpp"
 #include "serialization/serializable_api.hpp"
 #include "spatial.hpp"
+#include "world/world_wrap.hpp"
 
 namespace features {
 namespace {
@@ -714,6 +715,41 @@ EffectDefinition effect(Field item, const std::string& owner) {
 
 std::shared_ptr<const Landform> landform(Field field) {
     auto op = field.get("op").text();
+    if (op == "basin") {
+        Basin p;
+        field.object({"op", "coverage_min", "desert_temperature_gte_c",
+                      "desert_humidity_lt", "desert_salt", "desert_chance",
+                      "keep_sphere_pocket"});
+        p.coverage_min =
+            field.get("coverage_min")
+                .integer(1, WorldWrap::RegionSize * WorldWrap::RegionSize);
+        p.desert_temperature_gte_c =
+            field.get("desert_temperature_gte_c").number(-100, 100);
+        p.desert_humidity_lt = field.get("desert_humidity_lt").number(0, 1);
+        p.desert_salt = field.get("desert_salt").uinteger(UINT32_MAX);
+        p.desert_chance = field.get("desert_chance").number(0, 1);
+        p.keep_sphere_pocket = field.get("keep_sphere_pocket").boolean();
+        return std::make_shared<const Landform>(FeatureMask::LAKE, p);
+    }
+    if (op == "distributary") {
+        Distributary p;
+        field.object({"op", "salt", "chance", "strength_min", "wide_min",
+                      "guaranteed_min", "half_width_min", "outlets_min",
+                      "mark_fork", "mark_inlets", "mark_mouths"});
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.strength_min = field.get("strength_min").number(0, 512);
+        p.wide_min = field.get("wide_min").number(0, 512);
+        p.guaranteed_min = field.get("guaranteed_min").number(p.wide_min, 512);
+        p.half_width_min = field.get("half_width_min").number(6, 128);
+        p.outlets_min = field.get("outlets_min").integer(0, 5);
+        p.mark_fork = field.get("mark_fork").boolean();
+        p.mark_inlets = field.get("mark_inlets").boolean();
+        p.mark_mouths = field.get("mark_mouths").boolean();
+        if (!p.mark_fork && !p.mark_inlets && !p.mark_mouths)
+            fail(field.path, "missing fan label target");
+        return std::make_shared<const Landform>(FeatureMask::DELTA, p);
+    }
     if (op == "pocket") {
         Pocket p;
         field.object({"op", "salt", "chance", "saturation_gt", "min_radius",

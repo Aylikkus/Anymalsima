@@ -163,10 +163,39 @@ struct Mosaic {
         return enabled && strength >= strength_min && strength > strength_gt;
     }
 };
+struct Basin {
+    bool enabled = true;
+    int coverage_min = 2048;
+    float desert_temperature_gte_c = 18, desert_humidity_lt = .3f;
+    uint32_t desert_salt = 0x4c414b45;
+    double desert_chance = .04;
+    bool keep_sphere_pocket = true;
+    bool covers(bool sea, int tiles) const {
+        return enabled && !sea && tiles >= coverage_min;
+    }
+};
+struct Distributary {
+    bool enabled = true;
+    uint32_t salt = 0x44454c54;
+    double chance = .65;
+    float strength_min = 18, wide_min = 28, guaranteed_min = 128;
+    double half_width_min = 6;
+    int outlets_min = 0;
+    bool mark_fork = true, mark_inlets = true, mark_mouths = true;
+    bool qualifies(bool wide, float strength, double roll) const {
+        return enabled &&
+               (wide ? strength >= wide_min &&
+                           (strength >= guaranteed_min || roll < chance)
+                     : strength >= strength_min && roll < chance);
+    }
+    bool labels(size_t outlets) const {
+        return enabled && outlets >= size_t(outlets_min);
+    }
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Pocket, Mosaic, IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl,
-                 Bench>
+    std::variant<Basin, Distributary, Pocket, Mosaic, IceMass, Ridge, Strip,
+                 Cone, Dome, Pan, Bowl, Bench>
         parameters;
 };
 struct LandformProgram {
@@ -174,6 +203,8 @@ struct LandformProgram {
     // catalog for every instance in a world map.
     std::array<std::optional<Id>, NativeKeys.size()> owners{};
 
+    Basin basin;
+    Distributary fan;
     Pocket pocket;
     Mosaic core;
     Mosaic fringe{true, 0x4d415253, .18f, -1, .05, -1, .65, .32, 1};

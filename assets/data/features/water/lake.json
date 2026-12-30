@@ -1,0 +1,16 @@
+{
+    "schema_version": 1,
+    "id": "base:lake",
+    "tags": [
+        "standing_water"
+    ],
+    "landform": {
+        "op": "basin",
+        "coverage_min": 2048,
+        "desert_temperature_gte_c": 18,
+        "desert_humidity_lt": 0.3,
+        "desert_salt": 1279347525,
+        "desert_chance": 0.04,
+        "keep_sphere_pocket": true
+    }
+}

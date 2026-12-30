@@ -11,6 +11,7 @@
 #include <utility>
 
 #include "core/measurement.hpp"
+#include "world/generation/features/landform_program.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
@@ -19,7 +20,6 @@ constexpr float BankWidth = 3;
 constexpr int RiverFillAllowance = 2;
 constexpr int ProfileWindow = 32;
 constexpr unsigned SpringUnits = 8;
-constexpr uint32_t DeltaSalt = 0x44454c54u;
 
 uint64_t bucketKey(int x, int z) {
     return (uint64_t(unsigned(z)) << 32) | unsigned(x);
@@ -787,6 +787,7 @@ void GeneratedHydrology::finalizeSpansForSphere() {
 bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                                       bool naturalRivers,
                                       bool connectLakeOutlets) {
+    const auto& distributary = features::profiles(featureContext.get()).fan;
     const auto discharge = [](float strength) {
         return std::isfinite(strength) ? std::clamp(strength, 0.f, 512.f) : 0.f;
     };
@@ -1022,7 +1023,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         // out in the bay.
         const Vec2i shore = profile[landEnd].tile;
         const uint32_t seed =
-            featureSeed ^ (DeltaSalt + reach.id * 0x9e3779b9u);  // DELT
+            featureSeed ^ (distributary.salt + reach.id * 0x9e3779b9u);  // DELT
         const double roll = SoilGenerator::unit(0, 0, seed);
         const double desiredLength = std::lerp(34.0, 54.0, roll);
         size_t fork = landEnd - 1;
@@ -1174,7 +1175,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         // rounded end of a full-width trunk.
         const auto shore = profile.back().tile;
         const double halfWidth = profile.back().radius;
-        if (halfWidth < 6.0) return {};
+        if (halfWidth < distributary.half_width_min) return {};
         const double desiredLength = 36.0 + 2.0 * halfWidth;
         size_t fork = profile.size() - 1;
         double dx = 0, dz = 0, length = 0;
@@ -1188,7 +1189,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         const auto start = profile[fork].tile;
         const double dirX = dx / length, dirZ = dz / length;
         const uint32_t seed =
-            featureSeed ^ (DeltaSalt + reach.id * 0x9e3779b9u);
+            featureSeed ^ (distributary.salt + reach.id * 0x9e3779b9u);
         WideDelta plan{fork,
                        {double(start.x),
                         double(start.y),
@@ -1575,11 +1576,9 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
         const auto& mouth = candidate[candidate.size() - 2];
         const int mx = mouth.tile.x / Side, mz = mouth.tile.y / Side;
         const double deltaRoll =
-            SoilGenerator::unit(mx, mz, featureSeed ^ DeltaSalt);
+            SoilGenerator::unit(mx, mz, featureSeed ^ distributary.salt);
         const bool qualifyingMouth =
-            wideRivers ? mouth.strength >= 28.f &&
-                             (mouth.strength >= 128.f || deltaRoll < .65)
-                       : mouth.strength >= 18.f && deltaRoll < .65;
+            distributary.qualifies(wideRivers, mouth.strength, deltaRoll);
         bool ended = false;
         sample([&](const Sample& point, bool newSegment) {
             if (ended && newSegment) return false;
@@ -1762,6 +1761,8 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
 
 bool GeneratedHydrology::buildCertifiedDeltas(
     const std::function<bool()>& cancelled) {
+    const auto& distributary = features::profiles(featureContext.get()).fan;
+    if (!distributary.enabled) return true;
     const bool shoals = generatorVersion >= WorldMeta::DeltaShoalVersion;
     const auto tileAt = [&](Vec2i tile) {
         return topology.canonicalTile(tile.x, tile.y).canonical;
@@ -1805,7 +1806,7 @@ bool GeneratedHydrology::buildCertifiedDeltas(
             return topology.nearestTileImage(tileAt(tile), shore.x, shore.y);
         };
         const double halfWidth = spans[tail->second].radius0();
-        if (halfWidth < 6) continue;
+        if (halfWidth < distributary.half_width_min) continue;
         size_t cut = tail->second;
         double dx = 0, dz = 0, length = 0;
         Vec2i fork{};
@@ -1837,7 +1838,7 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                         meetsTributary))
             continue;
         const uint32_t seed =
-            featureSeed ^ (DeltaSalt + reach.id * 0x9e3779b9u);
+            featureSeed ^ (distributary.salt + reach.id * 0x9e3779b9u);
         Fan plan{{double(fork.x),
                   double(fork.y),
                   dirX,

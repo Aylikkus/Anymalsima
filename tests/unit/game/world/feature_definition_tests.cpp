@@ -2159,3 +2159,31 @@ TEST(feature_water_wetlands) {
     doc["landform"]["min_radius"] = 4;
     rejects(doc.dump(), "invalid pocket range");
 }
+
+TEST(feature_water_results) {
+    const auto path =
+        std::filesystem::path(ASSET_ROOT) / "assets/data/features/water";
+    auto lake = FileIO::readJson(path / "lake.json");
+    auto delta = FileIO::readJson(path / "delta.json");
+    lake["id"] = "mod:tarn";
+    lake["landform"]["coverage_min"] = 17;
+    delta["id"] = "mod:estuary";
+    delta["landform"]["outlets_min"] = 4;
+    delta["landform"]["chance"] = .25;
+    auto catalog = features::compile({features::parse("lake", lake.dump()),
+                                      features::parse("delta", delta.dump())});
+    const auto& p = *catalog->landforms;
+    CHECK(!p.basin.covers(false, 16));
+    CHECK(p.basin.covers(false, 17));
+    CHECK(!p.basin.covers(true, 16384));
+    CHECK(!p.fan.labels(3));
+    CHECK(p.fan.labels(4));
+    CHECK(!p.fan.qualifies(false, 18, .25));
+    CHECK(p.fan.qualifies(false, 18, std::nextafter(.25, 0.)));
+    CHECK(!p.fan.qualifies(true, 27, 0));
+    CHECK(p.fan.qualifies(true, 128, .9));
+    lake["landform"]["coverage_min"] = 0;
+    rejects(lake.dump(), "coverage_min");
+    delta["landform"]["guaranteed_min"] = 10;
+    rejects(delta.dump(), "guaranteed_min");
+}

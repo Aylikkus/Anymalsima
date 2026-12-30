@@ -467,6 +467,7 @@ void WorldGenerator::classifyStandingWater(
     // Candidate basins often refine to a smaller lake or none at all.
     // Label the regions holding a meaningful part of an actual lake.
     constexpr int RegionArea = WorldWrap::RegionSize * WorldWrap::RegionSize;
+    const auto &basin = features::profiles(world.featureContext.get()).basin;
     world.previewWater.resize(world.regions.size());
     parallelRows(0, world.height, shouldCancel, [&](int z) {
         for (int x = 0; x < world.width; ++x) {
@@ -485,11 +486,11 @@ void WorldGenerator::classifyStandingWater(
             } else if (region.land == LandType::DEPRESSION) {
                 region.land = elevationLandType(region.height);
             }
-            if (!sea && lakeCoverage[i] >= RegionArea / 8) {
+            if (basin.covers(sea, lakeCoverage[i])) {
                 // An aquifer oasis already shaped the basin in this build.
                 // Keep its pond flag on replay; the lake coverage still
                 // supplies the actual standing-water footprint.
-                if (!world.isSphere() ||
+                if (!world.isSphere() || !basin.keep_sphere_pocket ||
                     world.generatorVersion < WorldMeta::SphereWetlandVersion ||
                     !region.hasFeature(FeatureMask::OASIS))
                     region.addFeature(FeatureMask::LAKE);

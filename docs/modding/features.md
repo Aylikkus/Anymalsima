@@ -9,7 +9,7 @@ regional blending, fertility, density, ash surface patches and pile bumps.
 [Landform definitions](#landform-operations) control relief, dry
 provinces, volcanoes, ravines, cliffs, glaciers and aquifer wetlands. Edit an existing
 definition to change its placement, effects or materials. Duplicate keys
-are rejected. Sea Ice, Ice Sheet, Lake and Delta still use native
+are rejected. Sea Ice, Ice Sheet and Ice Grave still use native
 placement.
 
 Regional rules run after baseline vegetation and before dry landmarks and
@@ -596,3 +596,23 @@ leaves the dune dry.
   the fringe). Torus uses the owner's seed for the mosaic. Sphere shares
   one continuous field across owners. Editing a shallow pool still hands
   it to local flow.
+
+### Basins and distributaries
+
+The `basin` operation labels non-sea regions with at least `coverage_min`
+surveyed lake tiles (1–16384). The preview still uses half a region.
+`keep_sphere_pocket` preserves an existing aquifer pond during Sphere
+replay. On dry land, temperatures at or above `desert_temperature_gte_c`
+(−100 to 100) and humidity below `desert_humidity_lt` identify arid ground.
+`desert_chance` and `desert_salt` govern admission to the flood fill.
+An admitted region still needs a physical basin to hold water.
+
+The `distributary` operation reads actual river mouths. Strength limits
+are inclusive (0–512). The wide route uses `wide_min` and bypasses the
+chance roll at `guaranteed_min`. The narrow route uses `strength_min`.
+The certified route checks `half_width_min` (6–128 metres) and keeps the
+native slope, clearance and branch checks. `salt` seeds the mouth and
+branch rolls. After routing, `outlets_min` (0–5) filters labels only.
+Enable at least one of `mark_fork`, `mark_inlets` and `mark_mouths`.
+Older unsplit fans use the midpoint for the inlet. Torus reload repeats
+the labeling pass against reconstructed fans.

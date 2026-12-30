@@ -13,6 +13,7 @@
 #include <thread>
 
 #include "core/measurement.hpp"
+#include "world/generation/features/landform_program.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/save/world_meta.hpp"
 
@@ -22,12 +23,6 @@ constexpr int SeaY = WaterSurface::SeaBoundary;
 // bounded flood room to reach the shore before clipping the water level.
 constexpr size_t MaxSubseaLakeRegions = 96;
 constexpr std::array<Vec2i, 4> Directions{{{-1, 0}, {1, 0}, {0, -1}, {0, 1}}};
-// Standing water in a hot, dry region is a landmark, not a routine basin.
-// Only a small deterministic fraction of candidate desert lakes survives, so
-// most deserts are dry and a real lake inside one is worth travelling to.
-constexpr double DesertLakeChance = .04;
-constexpr uint32_t DesertLakeSalt = 0x4c414b45u;  // "LAKE"
-
 int groundAt(const TerrainNeighborhood& terrain, Vec2i tile) {
     return int(std::floor(TerrainSampler(terrain).surface(tile.x, tile.y)));
 }
@@ -102,6 +97,7 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
         world.generatorVersion >= WorldMeta::SphereLandmarksVersion;
     if (!world.isSphere() || sphereLandmarks)
         result->landmarks.buildWater(world);
+    const auto& basin = features::profiles(world.featureContext.get()).basin;
     result->ground.reserve(world.regions.size());
     result->regions.resize(world.regions.size());
     {
@@ -129,8 +125,10 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                 region.hasFeature(FeatureMask::SALT_FLATS) &&
                 region.landform_level_m > 0;
             const bool desert =
-                sphereSaltPan || (dryLand && region.temperature_c >= 18.f &&
-                                  region.humidity < .3f);
+                sphereSaltPan ||
+                (dryLand &&
+                 region.temperature_c >= basin.desert_temperature_gte_c &&
+                 region.humidity < basin.desert_humidity_lt);
             result->ground.push_back(
                 {region.features,
                  int16_t(
@@ -144,13 +142,14 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
                  // admitted region can hold a landmark lake; the flood fill
                  // treats a refused region as a spill boundary, so water never
                  // enters it and the lake surface stays below its bank.
-                 !sphereSaltPan && (!desert ||
-                                    result->generatorVersion <
-                                        WorldMeta::SparseDesertWaterVersion ||
-                                    SoilGenerator::unit(
-                                        region.coord.x, region.coord.y,
-                                        result->featureSeed ^ DesertLakeSalt) <
-                                        DesertLakeChance),
+                 !sphereSaltPan &&
+                     (!desert ||
+                      result->generatorVersion <
+                          WorldMeta::SparseDesertWaterVersion ||
+                      SoilGenerator::unit(
+                          region.coord.x, region.coord.y,
+                          result->featureSeed ^ basin.desert_salt) <
+                          basin.desert_chance),
                  world.generatorVersion >= WorldMeta::GroundedSpringVersion
                      ? region.ravine
                      : uint16_t(0)});

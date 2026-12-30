@@ -3542,24 +3542,28 @@ void relabelDeltas(World& world) {
         auto& region = world.regions[size_t(rz) * world.width + rx];
         region.addFeature(FeatureMask::DELTA);
     };
+    const auto& rule = features::profiles(world.featureContext.get()).fan;
     for (const auto& fan : world.hydrology->deltaFans()) {
+        if (!rule.labels(fan.outlets.size())) continue;
         if (!fan.outlets.empty()) {
             const auto fork = world.topology()
                                   .canonicalTile(int64_t(fan.x), int64_t(fan.z))
                                   .canonical;
-            mark(fork.x, fork.z);
+            if (rule.mark_fork) mark(fork.x, fork.z);
             for (const auto& outlet : fan.outlets) {
-                mark(outlet.inlet.x, outlet.inlet.y);
-                mark(outlet.mouth.x, outlet.mouth.y);
+                if (rule.mark_inlets) mark(outlet.inlet.x, outlet.inlet.y);
+                if (rule.mark_mouths) mark(outlet.mouth.x, outlet.mouth.y);
             }
             continue;
         }
         // Mark the fork and the shore end, plus the middle so a fan crossing
         // a region border labels the whole mouth rather than one side.
-        mark(fan.x, fan.z);
-        mark(fan.x + fan.dirX * fan.length * .5,
-             fan.z + fan.dirZ * fan.length * .5);
-        mark(fan.x + fan.dirX * fan.length, fan.z + fan.dirZ * fan.length);
+        if (rule.mark_fork) mark(fan.x, fan.z);
+        if (rule.mark_inlets)
+            mark(fan.x + fan.dirX * fan.length * .5,
+                 fan.z + fan.dirZ * fan.length * .5);
+        if (rule.mark_mouths)
+            mark(fan.x + fan.dirX * fan.length, fan.z + fan.dirZ * fan.length);
     }
 }
 
