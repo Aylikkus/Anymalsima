@@ -25,6 +25,10 @@
 #include "world/preview/preview_river_clip.hpp"
 #include "world/save/world_meta.hpp"
 
+#ifdef ANYM_SELECTOR_FIXTURE
+#include "selector_fixture.hpp"
+#endif
+
 namespace {
 double featureRoll(int x, int z, uint32_t seed, uint32_t salt) {
     return SoilGenerator::unit(x, z, seed ^ salt);
@@ -69,11 +73,6 @@ bool oasisSelected(const Region &region, int version, uint32_t seed) {
 }
 
 constexpr uint32_t DepressionSalt = 0x4453414cu;  // DSAL
-constexpr double BurnedAreaChance = .005;
-constexpr double DeadZoneChance = .005;
-constexpr uint32_t BurnedAreaSalt = 0x4255524eu;  // "BURN"
-constexpr uint32_t DeadZoneSalt = 0x44454144u;    // "DEAD"
-
 // A small pan stays inside its depression region. Keep mapped water and
 // even the dry banks of refined channels out of that footprint.
 bool depressionPanIsDry(const World &world,
@@ -239,6 +238,11 @@ World WorldGenerator::generate(
     world.height = resolved.height;
     world.genSettings = resolved;
     world.setShape(resolved.shape);
+#ifdef ANYM_SELECTOR_FIXTURE
+    if (!catalog) catalog = test::selectorFixture();
+#endif
+    if (!catalog)
+        throw std::invalid_argument("generation needs a feature catalog");
     world.featureContext = features::bindContext(
         std::move(catalog), resolved.shape, resolved.feature_seed);
     progress.featureContext = world.featureContext;
@@ -1241,7 +1245,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
     if (w <= 0 || h <= 0) return;
 
-    const PerlinNoise noise(settings.feature_seed);
+    std::vector<uint8_t> eligible(world.regions.size());
     std::mt19937 gen(settings.feature_seed);
     std::uniform_real_distribution<float> dis(0.0f, 1.0f);
 
@@ -1266,7 +1270,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         const int64_t cz = cluster.referenceRegionZ;
         if (cx < 0 || cz < 0 || cx >= w || cz >= h) return false;
         const Region &centre = world.regions[idx(int(cx), int(cz))];
-        if (!landforms::siteEligible(centre)) return false;
+        if (!eligible[idx(int(cx), int(cz))]) return false;
         if (centre.land != LandType::PLAINS && centre.land != LandType::HILLS)
             return false;
         if (family == landforms::ClusterFamily::SaltFlats) {
@@ -1326,7 +1330,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         };
 
     parallelRows(0, h, shouldCancel, [&](int y) {
-        LayersGenerator lg(settings, assets, world.featureContext.get());
         for (int x = 0; x < w; ++x) {
             Region &r = world.regions[idx(x, y)];
 
@@ -1366,14 +1369,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 r.vegetation = VegetationType::RAINFOREST;
             }
 
-            // =========================
-            // 4. FEATURES
-            // =========================
-
-            float nx = (float)x / 80.0f;
-            float ny = (float)y / 80.0f;
-            float n = noise.fbmTileable(nx, ny, w / 80.0f, h / 80.0f);
-
             // --- ICE / COLD ---
             if (is_water(r) && r.temperature_c < -5)
                 r.addFeature(FeatureMask::SEA_ICE);
@@ -1381,30 +1376,19 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             if (is_water(r) && r.temperature_c < -15)
                 r.addFeature(FeatureMask::ICE_SHEET);
 
-            // --- PERMAFROST ---
-            if (!is_water(r) && r.temperature_c < -5 && r.humidity < 0.6f) {
-                r.addFeature(FeatureMask::PERMAFROST);
-            }
-
-            // --- BEACH ---
-            if (r.land == LandType::PLAINS && r.water_distance == 1 &&
-                r.temperature_c > -5) {
-                r.addFeature(FeatureMask::BEACH);
-            }
-
-            // --- DESERT DUNES ---
+            // Cluster selectors read neighboring centres while the next
+            // pass writes flags. Only Ice Grave affects site eligibility.
+            eligible[idx(x, y)] = landforms::siteEligible(r);
+        }
+    });
+    if (shouldCancel()) return;
+    features::publishRegional(world, features::Stage::Regional, shouldCancel);
+    if (shouldCancel()) return;
+    parallelRows(0, h, shouldCancel, [&](int y) {
+        LayersGenerator lg(settings, assets, world.featureContext.get());
+        for (int x = 0; x < w; ++x) {
+            Region &r = world.regions[idx(x, y)];
             const bool riverRegion = r.river.flow != RiverFlowDirection::NO;
-            if (r.temperature_c >= 18.f && r.humidity < .3f &&
-                (r.land == LandType::PLAINS || r.land == LandType::HILLS)) {
-                const float sx = x + settings.feature_seed * 13.37f;
-                const float sy = y + settings.feature_seed * 7.91f;
-                if (noise.fbmTileable(sx / 320.f, sy / 320.f, w / 320.f,
-                                      h / 320.f) > .35f) {
-                    r.addFeature(FeatureMask::DESERT_DUNES);
-                    r.vegetation = VegetationType::NONE;
-                }
-            }
-
             // --- SALT FLATS ---
             // Dry landmark provinces, not a per-region sprinkle. A
             // five-region cell may own a connected pan; its members share one
@@ -1454,7 +1438,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // Before generator 48 a ravine lifted a region edge. New worlds
             // select a bounded dent-line landmark after this pass.
             if (world.generatorVersion < WorldMeta::RavineLandmarkVersion &&
-                !is_water(r) && r.land != LandType::PLAINS) {
+                clusterLand && r.land != LandType::PLAINS) {
                 float minNeighbor = r.height;
 
                 for (int dy = -1; dy <= 1; ++dy)
@@ -1483,30 +1467,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 !r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) {
                 r.addFeature(FeatureMask::VOLCANO);
             }
-            // --- FOREST CLEARING ---
-            if (r.vegetation == VegetationType::FOREST && n > 0.6f &&
-                n < 0.7f) {
-                r.addFeature(FeatureMask::CLEARING);
-            }
-
-            // --- CORAL REEF ---
-            // The reef flag describes warm water shelves. Final sea
-            // connectivity, temperature and depth are still decided per
-            // column during flora placement; dry low ground must not carry
-            // the map label or its candidate family.
-            if (r.temperature_c > 20 && is_water(r)) {
-                r.addFeature(FeatureMask::CORAL_REEF);
-            }
-
-            // --- CLIFF ---
-            // Selected after this pass; see below.
-
-            // --- FOREST DENSITY ---
-            if (r.vegetation == VegetationType::FOREST && r.humidity > 0.7f &&
-                !r.hasFeature(FeatureMask::CLEARING)) {
-                r.addFeature(FeatureMask::DENSE_FOREST);
-            }
-
             // OASIS, SWAMP, MARSH
 
             if (r.land == LandType::DEEP_WATER || r.land == LandType::WATER ||
@@ -1567,7 +1527,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // among eligible unused sites when the feature pass left no viable crater.
     // The shared helper keeps the sphere pass on the same rule and resolves a
     // seam-crossing candidate through the atlas topology.
-    features::publishExtensions(world, features::Stage::Regional, shouldCancel);
     feature_trace::capture(world, "regional");
     landforms::selectMissingCrater(world, shouldCancel);
     feature_trace::capture(world, "fallback");
@@ -1575,25 +1534,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     landforms::excludeVolcanoesOnRelief(world);
     feature_trace::capture(world, "volcano_veto");
 
-    const uint32_t vegetationSeed = settings.feature_seed;
-    for (int z = 0; z < h; ++z) {
-        if (shouldCancel()) return;
-        for (int x = 0; x < w; ++x) {
-            Region &anchor = world.regions[idx(x, z)];
-            if (anchor.vegetation == VegetationType::NONE) continue;
-
-            if (featureRoll(x, z, vegetationSeed, BurnedAreaSalt) <
-                BurnedAreaChance) {
-                anchor.addFeature(FeatureMask::BURNED_AREA);
-                anchor.removeFeature(FeatureMask::DENSE_FOREST);
-            }
-            if (featureRoll(x, z, vegetationSeed, DeadZoneSalt) <
-                DeadZoneChance) {
-                anchor.addFeature(FeatureMask::DEAD_ZONE);
-                anchor.removeFeature(FeatureMask::DENSE_FOREST);
-            }
-        }
-    }
+    features::publishRegional(world, features::Stage::RareVegetation,
+                              shouldCancel);
+    if (shouldCancel()) return;
+    feature_trace::capture(world, "rare_vegetation");
 
     // Ravines are bounded dent lines, not lifted region edges. One candidate
     // occupies a six-region cell and crosses two to five of its regions in a
@@ -1601,9 +1545,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // is eligible; one is chosen deterministically and its selector is stored
     // on every member region. The sampler recovers the same strip from that
     // code, so a hill-and-plain transition is not missed by a fixed roll.
-    features::publishExtensions(world, features::Stage::RareVegetation,
-                                shouldCancel);
-    feature_trace::capture(world, "rare_vegetation");
     landforms::selectRavines(world, shouldCancel);
     feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;

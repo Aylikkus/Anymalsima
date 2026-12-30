@@ -49,9 +49,9 @@ class RegionalEvaluator {
                             Stage through = LastStage);
     bool contains(Id id) const { return membership.at(id) != 0; }
 
-    // Read native memberships already written at this barrier and execute
-    // only additional definitions. Never replay a native effect.
-    void extend(Region& region, bool ocean, Stage stage, Members& result);
+    // Seed scratch membership from the previous barrier, then publish the
+    // compatibility flags and collect the extra keys for this region.
+    void place(Region& region, bool ocean, Stage stage, Members& result);
 
    private:
     void apply(const Rule& rule, Region& region, bool ocean);
@@ -61,7 +61,7 @@ class RegionalEvaluator {
     std::shared_ptr<const Context> context;
     std::vector<uint8_t> membership;
 };
-void publishExtensions(World& world, Stage stage,
-                       const std::function<bool()>& cancelled,
-                       const std::vector<bool>& ocean = {});
+void publishRegional(World& world, Stage stage,
+                     const std::function<bool()>& cancelled,
+                     const std::vector<bool>& ocean = {});
 }  // namespace features

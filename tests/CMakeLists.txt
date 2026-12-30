@@ -229,6 +229,12 @@ add_executable(falling_benchmark benchmarks/falling_benchmark.cpp)
 option(ANYMALSIMA_TEST_SANITIZERS "Instrument logic tests with ASan and UBSan" OFF)
 # Compile only the two placement units with trace hooks. Their ordinary
 # static-library definitions remain available to all other headless targets.
+# Asset-free geometry probes still execute the shipped placement rules.
+set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
+    APPEND PROPERTY COMPILE_DEFINITIONS ANYM_SELECTOR_FIXTURE
+    SELECTOR_ROOT="${PROJECT_SOURCE_DIR}")
+set_property(SOURCE ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
+    APPEND PROPERTY INCLUDE_DIRECTORIES "${CMAKE_CURRENT_SOURCE_DIR}/support")
 add_library(feature_trace_units OBJECT
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/sphere_generation.cpp)
@@ -279,6 +285,8 @@ set(world_cases
     feature_tag_errors
     feature_regional_evaluation
     feature_selector_tree
+    feature_shipped_thresholds
+    feature_shipped_override
     feature_regional_errors
     feature_stage_rolls
     feature_effect_writes

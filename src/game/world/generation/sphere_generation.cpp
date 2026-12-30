@@ -618,10 +618,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
         parallelRows(0, h, shouldCancel, [&](int z) {
             for (int x = 0; x < w; ++x) {
                 Region& r = world.regions[size_t(z) * w + x];
-                const auto direction = sphere_octahedral::directionFromAtlas(
-                    (x + .5) * RegionTiles, (z + .5) * RegionTiles, int(atlas));
-                const double feature = field.sphereValue(
-                    direction, 11.5, uint32_t(settings.feature_seed));
                 const bool iceGraveCandidate =
                     ice_grave::candidateSphereRegion(x, z, w) &&
                     ice_grave::eligible(r.temperature_c);
@@ -632,17 +628,9 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                         r.addFeature(FeatureMask::SEA_ICE);
                     if (r.temperature_c < -15.f)
                         r.addFeature(FeatureMask::ICE_SHEET);
-                    if (r.temperature_c > 20.f)
-                        r.addFeature(FeatureMask::CORAL_REEF);
                     r.vegetation = VegetationType::NONE;
                     continue;
                 }
-                if (r.temperature_c < -5.f && r.humidity < .6f)
-                    r.addFeature(FeatureMask::PERMAFROST);
-                if (r.land == LandType::PLAINS && r.water_distance == 1 &&
-                    r.temperature_c > -5.f)
-                    r.addFeature(FeatureMask::BEACH);
-
                 if (iceGraveCandidate || r.water_distance == 0 ||
                     r.temperature_c < -10.f || r.humidity < .2f)
                     r.vegetation = VegetationType::NONE;
@@ -654,26 +642,14 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                     r.vegetation = VegetationType::FOREST;
                 else
                     r.vegetation = VegetationType::RAINFOREST;
-
-                if (r.temperature_c >= 18.f && r.humidity < .3f &&
-                    (r.land == LandType::PLAINS || r.land == LandType::HILLS) &&
-                    feature > .35) {
-                    r.addFeature(FeatureMask::DESERT_DUNES);
-                    r.vegetation = VegetationType::NONE;
-                }
-                if (r.vegetation == VegetationType::FOREST) {
-                    if (feature > .6f && feature < .7f)
-                        r.addFeature(FeatureMask::CLEARING);
-                    else if (r.humidity > .7f)
-                        r.addFeature(FeatureMask::DENSE_FOREST);
-                }
             }
         });
     }
     if (shouldCancel()) return {};
 
-    features::publishExtensions(world, features::Stage::Regional, shouldCancel,
-                                ocean);
+    features::publishRegional(world, features::Stage::Regional, shouldCancel,
+                              ocean);
+    if (shouldCancel()) return {};
     feature_trace::capture(world, "climate");
     // 5b) Shared landmark selection. This runs after the baseline biome and
     // river passes and before hydrology, exactly like the Torus feature pass.

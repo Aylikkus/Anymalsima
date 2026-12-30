@@ -327,7 +327,6 @@ TEST(feature_catalog_replacement) {
     EQUAL(first->keys.at(1), "mod:z", "retained old snapshot");
 }
 
-// The generation path remains independent of the new catalog throughout B.
 // Compare the first shipped predicate with actual T64 and S64 memberships.
 TEST(feature_beach_parity) {
     test::FloraAssets assets;
@@ -340,7 +339,8 @@ TEST(feature_beach_parity) {
         settings.width = settings.height = 64;
         settings.setShape(shape);
         auto neverCancel = [] { return false; };
-        auto world = WorldGenerator{}.generate(settings, &assets, neverCancel);
+        auto world = WorldGenerator{}.generate(settings, &assets, neverCancel,
+                                               {}, catalog);
         EQUAL(world.regions.size(), 4096u, "generated region count");
         const bool sphere = shape == WorldShape::SphereOctahedral;
         const auto& rules = sphere ? catalog->sphere[0] : catalog->torus[0];
@@ -998,4 +998,91 @@ TEST(feature_snapshot_reload) {
     CHECK(bytes == FileIO::readBytes(map));
     CHECK(meta == FileIO::readBytes(slot.directory / "world.json"));
     std::filesystem::remove_all(root);
+}
+
+TEST(feature_shipped_thresholds) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto catalog = assets.getCatalog<features::Catalog>();
+    for (bool sphere : {false, true}) {
+        const auto& schedule = sphere ? catalog->sphere : catalog->torus;
+        auto rule = [&](std::string key,
+                        size_t stage = 0) -> const features::Rule& {
+            for (const auto& r : schedule[stage])
+                if (catalog->keys.at(r.writer) == "base:" + key) return r;
+            throw std::runtime_error("missing rule " + key);
+        };
+        Region r{};
+        r.land = LandType::WATER;
+        r.temperature_c = 20;
+        CHECK(!rule("coral_reef").matchesFields(r, true));
+        r.temperature_c = std::nextafter(20.f, 21.f);
+        CHECK(rule("coral_reef").matchesFields(r, true));
+        r.land = LandType::PLAINS;
+        r.temperature_c = -5;
+        r.humidity = .5f;
+        CHECK(!rule("permafrost").matchesFields(r, false));
+        r.temperature_c = std::nextafter(-5.f, -6.f);
+        CHECK(rule("permafrost").matchesFields(r, false));
+        r.humidity = .6f;
+        CHECK(!rule("permafrost").matchesFields(r, false));
+        r.temperature_c = 18;
+        r.humidity = .3f;
+        auto& dunes = rule("desert_dunes");
+        CHECK(!dunes.matchesFields(r, false));
+        r.humidity = std::nextafter(.3f, 0.f);
+        CHECK(dunes.matchesFields(r, false));
+        r.temperature_c = std::nextafter(18.f, 0.f);
+        CHECK(!dunes.matchesFields(r, false));
+        const double limit = sphere ? .35 : double(.35f);
+        CHECK(!dunes.noise->range.contains(limit));
+        CHECK(dunes.noise->range.contains(std::nextafter(limit, 1.)));
+        auto clearing = rule("clearing").noise->range;
+        CHECK(!clearing.contains(.6f));
+        CHECK(clearing.contains(.65f));
+        CHECK(!clearing.contains(.7f));
+        r.vegetation = VegetationType::FOREST;
+        r.humidity = .7f;
+        CHECK(!rule("dense_forest").matchesFields(r, false));
+        r.humidity = std::nextafter(.7f, 1.f);
+        CHECK(rule("dense_forest").matchesFields(r, false));
+        if (sphere) {
+            CHECK(schedule[1].empty());
+        } else {
+            const auto& burn = rule("burned_area", 1);
+            const auto& dead = rule("dead_zone", 1);
+            CHECK(&schedule[1].front() == &burn);
+            CHECK(burn.roll->salt == 0x4255524eu);
+            CHECK(dead.roll->salt == 0x44454144u);
+            CHECK(burn.roll->below == .005 && dead.roll->below == .005);
+        }
+    }
+}
+
+TEST(feature_shipped_override) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    std::vector<features::Definition> definitions;
+    for (const auto& text : assets.getCatalog<features::Catalog>()->snapshot) {
+        auto doc = Json::parse(text);
+        if (doc.at("id") == "base:beach")
+            for (auto& rule : doc.at("placement"))
+                rule["when"] = {{"field", "temperature_c"}, {"gt", -1000}};
+        definitions.push_back(features::parse("override", doc.dump()));
+    }
+    auto catalog = features::compile(std::move(definitions), &assets);
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto settings = WorldGenSettings::fromSeed(20261212);
+        settings.width = settings.height = 8;
+        settings.setShape(shape);
+        auto world = WorldGenerator{}.generate(
+            settings, &assets, [] { return false; }, {}, catalog);
+        CHECK(world.regions.size() == 64);
+        for (const auto& r : world.regions)
+            CHECK(r.hasFeature(FeatureMask::BEACH));
+    }
 }

@@ -1,9 +1,15 @@
 # Regional feature definitions (work in progress)
 
 New namespaced features can add regional membership, change vegetation
-and clear earlier memberships. The 24 original features still use native
-placement. Additional rules run after the original rules at each barrier.
-A new file cannot override native placement by reusing its key.
+and clear earlier memberships. The shipped definitions now control Beach,
+Coral Reef, Permafrost, Desert Dunes, Clearing and Dense Forest on both
+maps, plus Burned Area and Dead Zone on Torus. Edit an existing definition
+to change its placement. Duplicate keys are rejected. Sea Ice and Ice Sheet
+still use native placement. Leave the other native keys reserved.
+
+Regional rules run after baseline vegetation and before dry landmarks and
+the aquifer survey. Dunes can suppress vegetation before forest tests.
+Later hydrology can remove marine flags on dry depressions.
 
 Rock and soil placement, including climate rules shared by ground cover,
 plants and trees, accepts namespaced keys in `required_features` and
@@ -47,7 +53,7 @@ underscores. Supply one or two rules, at most one per topology
 one currently supported. The `regional` stage is the first barrier.
 The `rare_vegetation` stage runs after `regional`, after crater fallback and
 volcano exclusions, and is currently Torus only.
-Each rule writes its own membership and reads only the candidate region.
+Each rule writes its own membership and defaults to local reads.
 Add `"set_vegetation":"none"` alongside `when` to write vegetation on a match.
 The value may be `none`, `grass`, `shrub`, `forest` or `rainforest`. Later
 rules see the change. When any rule in a stage writes vegetation, every rule

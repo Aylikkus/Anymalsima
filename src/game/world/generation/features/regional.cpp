@@ -211,34 +211,33 @@ void RegionalEvaluator::apply(const Rule& rule, Region& region, bool ocean) {
     }
 }
 
-void RegionalEvaluator::extend(Region& region, bool ocean, Stage stage,
-                               Members& result) {
+void RegionalEvaluator::place(Region& region, bool ocean, Stage stage,
+                              Members& result) {
     const auto& refs = context->catalog->references;
     for (size_t i = 0; i < refs.size(); ++i)
         membership[i] = context->pool.contains(region.features, refs[i]);
     for (const auto& rule : context->rules(stage)) {
-        if (refs[rule.writer].flag != FeatureMask::None) continue;
+        // Marine ice stays native until the water and climate migration.
+        const auto flag = refs[rule.writer].flag;
+        if (flag == FeatureMask::SEA_ICE || flag == FeatureMask::ICE_SHEET)
+            continue;
         apply(rule, region, ocean);
-        if (contains(rule.writer))
-            for (auto id : rule.clearFeatures)
-                region.removeFeature(refs[id].flag);
     }
     result.clear();
     for (size_t i = 0; i < refs.size(); ++i)
-        if (membership[i] && refs[i].flag == FeatureMask::None)
-            result.push_back(refs[i].key);
+        if (refs[i].flag == FeatureMask::None) {
+            if (membership[i]) result.push_back(refs[i].key);
+        } else if (membership[i])
+            region.addFeature(refs[i].flag);
+        else
+            region.removeFeature(refs[i].flag);
 }
 
-void publishExtensions(World& world, Stage stage,
-                       const std::function<bool()>& cancelled,
-                       const std::vector<bool>& ocean) {
+void publishRegional(World& world, Stage stage,
+                     const std::function<bool()>& cancelled,
+                     const std::vector<bool>& ocean) {
     const auto& context = world.featureContext;
-    if (!context ||
-        std::ranges::none_of(context->rules(stage), [&](const Rule& rule) {
-            return context->catalog->references[rule.writer].flag ==
-                   FeatureMask::None;
-        }))
-        return;
+    if (!context || context->rules(stage).empty()) return;
     // A cancelled stage never invalidates earlier preview or halo handles.
     struct Candidate {
         Set set;
@@ -252,13 +251,15 @@ void publishExtensions(World& world, Stage stage,
     for (size_t i = 0; i < world.regions.size(); ++i) {
         if (i % world.width == 0 && cancelled && cancelled()) return;
         auto r = world.regions[i];
-        evaluator.extend(r, !ocean.empty() && ocean.at(i), stage, members);
+        evaluator.place(r, !ocean.empty() && ocean.at(i), stage, members);
         r.features.overflow = builder.intern(members);
         candidates.push_back({r.features, r.vegetation});
     }
-    auto next =
-        std::make_shared<const Context>(context->catalog, context->shape,
-                                        context->seed, std::move(builder.pool));
+    auto next = context;
+    if (context->pool.sets.size() > 1 || builder.pool.sets.size() > 1)
+        next = std::make_shared<const Context>(context->catalog, context->shape,
+                                               context->seed,
+                                               std::move(builder.pool));
     for (size_t i = 0; i < candidates.size(); ++i) {
         world.regions[i].features = candidates[i].set;
         world.regions[i].vegetation = candidates[i].vegetation;
