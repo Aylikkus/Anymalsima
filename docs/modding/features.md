@@ -6,11 +6,11 @@ and flora effects. The shipped definitions control Beach, Coral Reef,
 Permafrost, Desert Dunes, Clearing and Dense Forest on both maps, plus
 Burned Area and Dead Zone on Torus. Their effects reproduce the native
 regional blending, fertility, density, ash surface patches and pile bumps.
-Material-only definitions also bind the material roles consumed by the
-remaining native landforms (`volcano`, `salt_flats` and `glacier`). Edit an
-existing definition to change its placement, effects or materials. Duplicate
-keys are rejected. Sea Ice and Ice Sheet still use native placement. Leave
-the other native keys reserved until their landform placement is migrated.
+Eight [landform definitions](#landform-operations) control relief, dry
+provinces, volcanoes, ravines, cliffs and glaciers. Edit an existing
+definition to change its placement, effects or materials. Duplicate keys
+are rejected. Sea Ice, Ice Sheet and the water features still use native
+placement.
 
 Regional rules run after baseline vegetation and before dry landmarks and
 the aquifer survey. Dunes can suppress vegetation before forest tests.
@@ -25,7 +25,8 @@ exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Feature operation suite 3 includes landform profiles. Older maps are rejected
+including when generating an unexplored chunk. Feature operation suite 3
+includes landform profiles. Older operation snapshots are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
 ID order.
@@ -425,9 +426,9 @@ emission contract), `salt_crust` and `permafrost` for landmark layers,
 `glacier` for glacier columns, and the shared `frozen_water`/`snow_deposit`
 roles for frozen surfaces, weather snow and snow caps. Inert roles cannot
 select a thermal or light source, so changing a visual layer never creates a
-heat source. A material-only definition without `placement` is valid while a
-native pass still owns selection; `assets/data/features/landforms/` contains
-these role files for Volcano, Salt Flats and Glacier.
+heat source. The Volcano, Salt Flats and Glacier files under
+`assets/data/features/landforms/` bind roles alongside their landform
+operations. A material-only file by itself does not select sites.
 
 ## Soil effects
 
@@ -529,6 +530,8 @@ humidity cutoffs are strict fractions. A pan needs a warmer centre than
 `temperature_gt_c`. Its level is the cell minimum minus `drop_m` (0–16),
 clamped to at least one metre. Torus uses regional heights and Sphere
 samples the underlying terrain. Torus depressions roll separately.
+The shipped depression chance preserves the exact double value of three
+times 0.05.
 The dome half axes span 3–10 regions, clipped at sphere edges. Lift is
 0–30 metres. Ribs and erosion are amplitudes up to 3.2 and 4.8 metres.
 Shore fade spans 0.1–7 regions. Edge fade is a radius fraction from 0.05

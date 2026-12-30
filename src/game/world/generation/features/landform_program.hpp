@@ -3,6 +3,9 @@
 
 #include "context.hpp"
 namespace features {
+// Defaults support context-free terrain probes. Parsed profiles require
+// every field and are installed once, before publishing the world.
+
 struct Bench {
     uint32_t salt = 0x504c4154u;
     double chance = 0.005;
@@ -35,7 +38,7 @@ struct Pan {
     int drop_m = 4;
     double edge_fade = 0.05;
     double warp = 0.06;
-    double depression_chance = 0.15;
+    double depression_chance = 3 * .05;
 };
 struct Dome {
     uint32_t salt = 0x4241444cu;
@@ -139,11 +142,14 @@ struct IceMass {
 };
 struct Landform {
     FeatureMask slot;
-    std::variant<IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench,
-                 std::monostate>
+    std::variant<IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench>
         parameters;
 };
 struct LandformProgram {
+    // Resolve compatibility slots to persistent keys without scanning the
+    // catalog for every instance in a world map.
+    std::array<std::optional<Id>, NativeKeys.size()> owners{};
+
     IceMass ice_mass;
     Ridge ridge;
     Strip strip;

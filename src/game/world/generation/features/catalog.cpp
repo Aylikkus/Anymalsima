@@ -735,6 +735,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
             error(d, "landform", "conflicting landform owner");
         const bool replacement = ref.flag == FeatureMask::None;
         ref.flag = slot;
+        program->owners[std::countr_zero(uint32_t(slot))] = Id(i);
         if (replacement) result->landformAliases.push_back(ref);
         switch (slot) {
             case FeatureMask::PLATEAU:

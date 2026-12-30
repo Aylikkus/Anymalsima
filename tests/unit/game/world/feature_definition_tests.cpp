@@ -21,6 +21,7 @@
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/feature_codec.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_map_codec.hpp"
 
@@ -1817,7 +1818,7 @@ TEST(feature_landform_relief) {
     doc["landform"]["max_radius"] = 1.;
     doc["landform"]["chance"] = 1.;
     auto d = features::parse("impact.json", doc.dump());
-    World world;
+    World world{};
     world.width = world.height = 1;
     world.regions.resize(1);
     world.regions.front().land = LandType::PLAINS;
@@ -1846,7 +1847,7 @@ TEST(feature_landform_clusters) {
     auto context = features::bindContext(
         features::compile({features::parse("dome", doc.dump())}),
         WorldShape::SphereOctahedral, 0);
-    World world;
+    World world{};
     world.width = world.height = 32;
     world.setShape(WorldShape::SphereOctahedral);
     for (int z = 20; z < 32; ++z)
@@ -1876,7 +1877,7 @@ TEST(feature_landform_cone) {
     p["vent_heat"] = false;
     p["salt"] = 45;
     for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
-        World world;
+        World world{};
         world.width = world.height = 8;
         world.setShape(shape);
         world.generatorVersion = WorldMeta::GeneratorVersion;
@@ -1958,7 +1959,7 @@ TEST(feature_landform_ridge) {
     p["chance"] = 1.;
     p["clearance"] = 0.;
     p["max_rise_m"] = 24;
-    World world;
+    World world{};
     world.width = world.height = 6;
     world.generatorVersion = WorldMeta::GeneratorVersion;
     world.featureContext = features::bindContext(
@@ -2000,7 +2001,7 @@ TEST(feature_landform_ice) {
     p["pointed_chance"] = p["mound_chance"] = 1.;
     p["land_chance"] = 1.;
     p["relief_bonus"] = 0.;
-    World world;
+    World world{};
     world.width = world.height = 5;
     world.generatorVersion = WorldMeta::GeneratorVersion;
     world.featureContext = features::bindContext(
@@ -2036,4 +2037,57 @@ TEST(feature_landform_ice) {
     CHECK(crosses);
     p["max_rise_m"] = 31;
     rejects(doc.dump(), "max_rise_m");
+}
+
+TEST(feature_landform_snapshot) {
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/ravine.json");
+    doc["id"] = "mod:gully";
+    doc["landform"]["chance"] = 1.;
+    doc["landform"]["salt"] = 123;
+    auto definition = features::parse("strip", doc.dump());
+    doc["id"] = "mod:second";
+    bool rejected = false;
+    try {
+        features::compile({definition, features::parse("second", doc.dump())});
+    } catch (const std::runtime_error& e) {
+        rejected = std::string(e.what()).find("conflicting landform owner") !=
+                   std::string::npos;
+    }
+    CHECK(rejected);
+    World world{};
+    world.width = world.height = 8;
+    world.regions.resize(64);
+    world.featureContext = features::bindContext(
+        features::compile({definition}), WorldShape::Torus, 0);
+    feature_codec::Table table;
+    for (int i = 0; i < 2; ++i) {
+        auto& r = world.regions[i];
+        r.addFeature(FeatureMask::RAVINE);
+        r.ravine = 3;
+        table.intern(r.features);
+    }
+    auto snapshot = feature_codec::snapshot(world);
+    auto memberships = feature_codec::memberships(world, table);
+    auto instances = feature_codec::instances(world);
+    BinaryReader body(instances);
+    CHECK(body.read<uint32_t>() == 1);
+    EQUAL(body.readString(128), std::string("mod:gully"), "saved strip owner");
+    World restored{};
+    restored.width = restored.height = 8;
+    restored.regions.resize(64);
+    auto sets =
+        feature_codec::restore(restored, snapshot, memberships, nullptr);
+    for (int i = 0; i < 2; ++i) restored.regions[i].features = sets.sets.at(0);
+    feature_codec::restoreInstances(restored, instances);
+    for (int i = 0; i < 2; ++i) {
+        auto& r = restored.regions[i];
+        CHECK(r.hasFeature(features::Reference("mod:gully"),
+                           restored.featureContext.get()));
+        auto strip = landforms::ravineStripForRegion(
+            i, 0, 0, 8, 8, r.ravine, restored.featureContext.get());
+        CHECK(strip.active && strip.seed == 123 && strip.regionCount == 2);
+    }
+    CHECK(feature_codec::snapshot(restored) == snapshot);
+    CHECK(feature_codec::instances(restored) == instances);
 }

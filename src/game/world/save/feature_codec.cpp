@@ -4,7 +4,7 @@
 #include <set>
 
 #include "world/consts.hpp"
-#include "world/generation/features/context.hpp"
+#include "world/generation/features/landform_program.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/save/world_meta.hpp"
 
@@ -18,9 +18,10 @@ void check(bool ok, const char* message) {
     if (!ok) throw SerializationError(message);
 }
 std::string_view slotKey(const Catalog& catalog, FeatureMask flag) {
-    for (size_t i = 0; i < catalog.references.size(); ++i)
-        if (catalog.references[i].flag == flag) return catalog.keys[i];
-    return NativeKeys[std::countr_zero(uint32_t(flag))];
+    const auto slot = std::countr_zero(uint32_t(flag));
+    if (catalog.landforms)
+        if (auto id = catalog.landforms->owners[slot]) return catalog.keys[*id];
+    return NativeKeys[slot];
 }
 std::vector<std::string> dictionary(const Catalog& catalog) {
     std::vector<std::string> keys;
