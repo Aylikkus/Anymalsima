@@ -15,6 +15,7 @@
 #include "world/save/world_meta.hpp"
 #include "world/world.hpp"
 
+class IAssets;
 // One world folder on disk.
 struct SaveSlot {
     std::filesystem::path directory;
@@ -59,11 +60,10 @@ void writeWorldMap(const SaveSlot& slot, const World& world);
 // The map must already be on disk and correspond to this hydrology.
 void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro);
 // Loads the world map. Throws on missing or corrupt data.
-// Pass the owning thread's snapshot for gameplay. Tools that only inspect
-// the native map format may omit the catalog.
-std::unique_ptr<World> readWorldMap(
-    const SaveSlot& slot,
-    std::shared_ptr<const features::Catalog> catalog = {});
+// Pass the loaded ordinary assets for gameplay. Only dependency-free
+// headless fixtures can be restored without them.
+std::unique_ptr<World> readWorldMap(const SaveSlot& slot,
+                                    const IAssets* assets = nullptr);
 // terrain_edits.dat: empty when the file does not exist yet. Throws on
 // corrupt data.
 terrain_edits_codec::File readTerrainEdits(const SaveSlot& slot);

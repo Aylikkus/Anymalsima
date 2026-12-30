@@ -7,7 +7,6 @@
 #include "create_or_load_state.hpp"
 #include "gameplay_state.hpp"
 #include "gettext_wrapper.hpp"
-#include "world/generation/features/catalog.hpp"
 
 namespace {
 constexpr float RowHeight = 56.f;
@@ -127,14 +126,12 @@ void LoadWorldState::startLoading() {
     if (loading.valid() || !selected) return;
     if (!slots[*selected].meta.supportsWorldLoad()) return;
     status->setText(_("Loading..."));
-    loading = std::async(
-        std::launch::async,
-        [slot = slots[*selected], assets = context.assets,
-         catalog = context.assets->getCatalog<features::Catalog>()]() {
-            auto world = save_catalog::readWorldMap(slot, catalog);
-            auto entry = prepareWorldEntry(*world, *assets, slot.meta);
-            return LoadedWorld{std::move(world), std::move(entry)};
-        });
+    loading = std::async(std::launch::async, [slot = slots[*selected],
+                                              assets = context.assets]() {
+        auto world = save_catalog::readWorldMap(slot, assets);
+        auto entry = prepareWorldEntry(*world, *assets, slot.meta);
+        return LoadedWorld{std::move(world), std::move(entry)};
+    });
 }
 
 void LoadWorldState::handleInput(Game& game, const InputEvent& e,
@@ -153,7 +150,8 @@ void LoadWorldState::update(Game& game, float dt) {
                                         std::move(ready.entry));
     } catch (const std::exception& e) {
         std::cerr << "Loading world failed: " << e.what() << '\n';
-        status->setText(_("This world could not be loaded"));
+        status->setText(std::string(_("This world could not be loaded")) +
+                        "\n" + e.what());
     }
 }
 

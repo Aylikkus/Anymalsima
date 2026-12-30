@@ -11,7 +11,7 @@
 
 // A save is tied to the current generator and layout on both topologies.
 struct WorldMeta : ISerializable {
-    static constexpr int FormatVersion = 5;
+    static constexpr int FormatVersion = 6;
     bool supportsWorldLoad() const {
         return formatVersion == FormatVersion &&
                generatorVersion == GeneratorVersion;

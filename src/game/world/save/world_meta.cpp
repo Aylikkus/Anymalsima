@@ -1,5 +1,6 @@
 #include "world/save/world_meta.hpp"
 
+#include <charconv>
 #include <chrono>
 #include <cmath>
 #include <ctime>
@@ -87,9 +88,13 @@ void WorldMeta::deserialize(const Json& j) {
     };
     formatVersion = version("formatVersion");
     generatorVersion = version("generatorVersion");
-    seed = std::stoull(j.at("seed").get<std::string>());
-    width = j.at("width").get<int>();
-    height = j.at("height").get<int>();
+    const auto text = j.at("seed").get<std::string>();
+    const auto end = text.data() + text.size();
+    auto result = std::from_chars(text.data(), end, seed);
+    if (result.ec != std::errc{} || result.ptr != end)
+        throw std::runtime_error("invalid world seed");
+    width = version("width");
+    height = version("height");
 
     shape = readShape(j.at("shape"));
     projectionVersion = readProjectionVersion(j.at("projectionVersion"));

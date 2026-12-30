@@ -302,8 +302,9 @@ TEST(sphere_world_save_catalog_shape_authority) {
     CHECK(slot.meta.supportsWorldLoad());
 
     const auto catalog = features::compile({});
-    const auto loaded = save_catalog::readWorldMap(slot, catalog);
-    CHECK(loaded->featureContext && loaded->featureContext->catalog == catalog);
+    const auto loaded = save_catalog::readWorldMap(slot);
+    CHECK(loaded->featureContext &&
+          loaded->featureContext->catalog->keys == catalog->keys);
     CHECK(loaded->featureContext->shape == WorldShape::SphereOctahedral);
     EQUAL(loaded->featureContext->seed,
           uint32_t(world.genSettings.feature_seed),

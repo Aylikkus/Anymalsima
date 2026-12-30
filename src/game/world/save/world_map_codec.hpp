@@ -5,19 +5,22 @@
 
 // Binary world map (world_map.dat), a SectionContainer with:
 //   "GENS" v1: WorldGenSettings
-//   "RGNS" v3: u32 width, u32 height, then every Region field in row order.
+//   "FGEN" v1: versioned generation snapshot and dependencies
+//   "FSET" v1: stable keys and region membership sets
+//   "FINS" v1: canonical owners, footprints and sparse parameters
+//   "RGNS" v4: dimensions, region fields and set indices in row order
 //   "RIVR" v1 for unframed paths, v2 for oriented paths
 // The compact previewWater mask and per-visit map rasters are derived and are
 // not stored; a decoded world leaves previewWater empty.
 //
-// GENS v1 predates the horizontal world shape. world.json is the sole shape
-// and projection authority; save_catalog::readWorldMap installs both into the
-// decoded World before any hydrology or terrain query. A decoded map therefore
-// starts as Torus and must not be treated as a standalone save identity.
+// FGEN pins the shape and projection. The catalog checks them against
+// world.json before hydrology replay. Supply the ordinary asset registries
+// to recompile saved material bindings and verify generation dependencies.
+class IAssets;
 namespace world_map_codec {
 
 Bytes encode(const World& world);
 // Throws SerializationError on malformed or unsupported data.
-World decode(ByteView bytes);
+World decode(ByteView bytes, const IAssets* assets = nullptr);
 
 }  // namespace world_map_codec

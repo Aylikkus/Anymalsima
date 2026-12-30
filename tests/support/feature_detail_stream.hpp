@@ -450,9 +450,9 @@ class FeatureDetailStream {
         }
         save_catalog::writeSnow(slot, liveSnow);
         const auto catalog = assets.getCatalog<features::Catalog>();
-        auto loaded = save_catalog::readWorldMap(slot, catalog);
+        auto loaded = save_catalog::readWorldMap(slot, &assets);
         CHECK(loaded->featureContext &&
-              loaded->featureContext->catalog == catalog);
+              loaded->featureContext->catalog->snapshot == catalog->snapshot);
         CHECK(loaded->featureContext != world.featureContext);
         CHECK(loaded->featureContext->seed == world.featureContext->seed);
         CHECK(loaded->featureContext->shape == world.featureContext->shape);

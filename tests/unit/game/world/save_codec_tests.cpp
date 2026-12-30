@@ -70,8 +70,6 @@ World smallWorld() {
         r.features = FeatureMask(1 << i);
         r.river = {RiverFlowDirection::SE, 0.4f};
         r.crust = CrustType::CONTINENTAL;
-        r.landform_level_m = 300 + i;
-        r.ravine = uint16_t(100 + i);
     }
     world.entitiesFor(4).push_back({12, 3.5f, -1.f});
     RiverPolyline river;
@@ -316,7 +314,7 @@ TEST(world_map_roundtrip) {
 
     auto bytes = world_map_codec::encode(world);
     auto container = SectionContainer::decode(bytes);
-    for (int version : {1, 2, 4}) {
+    for (int version : {1, 2, 3, 5}) {
         auto invalid = container;
         invalid.put("RGNS", version, container.find("RGNS")->data);
         CHECK(throwsSerialization(
@@ -328,7 +326,7 @@ TEST(world_map_roundtrip) {
     BinaryWriter truncatedRegions;
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
-    container.put("RGNS", 3, truncatedRegions.take());
+    container.put("RGNS", 4, truncatedRegions.take());
     CHECK(throwsSerialization(
         [&] { world_map_codec::decode(container.encode()); }));
     bytes.resize(bytes.size() / 2);
@@ -375,8 +373,9 @@ TEST(feature_context_reload) {
     CHECK(before == world_map_codec::encode(world));
     auto slot = save_catalog::create(world, {1, 1}, root);
     auto catalog = features::compile({});
-    auto loaded = save_catalog::readWorldMap(slot, catalog);
-    CHECK(loaded->featureContext && loaded->featureContext->catalog == catalog);
+    auto loaded = save_catalog::readWorldMap(slot);
+    CHECK(loaded->featureContext &&
+          loaded->featureContext->catalog->keys == catalog->keys);
     CHECK(loaded->featureContext->shape == WorldShape::Torus);
     CHECK(loaded->featureContext != world.featureContext);
     EQUAL(loaded->featureContext->seed, uint32_t(-1234),
@@ -864,4 +863,55 @@ TEST(structure_override_codec_versions) {
             [&] { structures_codec::decode(payload(version)); }));
     }
     CHECK(throwsSerialization([&] { structures_codec::decode(payload(3)); }));
+}
+
+TEST(feature_map_validation) {
+    auto world = smallWorld();
+    for (int i : {1, 4}) {
+        auto& r = world.regions[i];
+        r.land = LandType::DEPRESSION;
+        r.addFeature(FeatureMask::SALT_FLATS);
+        r.landform_level_m = 300 + i;
+    }
+    const auto bytes = world_map_codec::encode(world);
+    auto restored = world_map_codec::decode(bytes);
+    CHECK(restored.regions[1].landform_level_m == 301);
+    CHECK(restored.regions[4].landform_level_m == 304);
+    auto original = SectionContainer::decode(bytes);
+    auto rejects = [](const SectionContainer& bad) {
+        CHECK(throwsSerialization(
+            [&] { world_map_codec::decode(bad.encode()); }));
+    };
+    for (auto tag : {"FGEN", "FINS", "FSET", "RGNS", "GENS", "RIVR"}) {
+        auto bad = original;
+        bad.remove(tag);
+        rejects(bad);
+        bad = original;
+        bad.sections.push_back(*original.find(tag));
+        rejects(bad);
+        bad = original;
+        auto section = *original.find(tag);
+        section.data.pop_back();
+        bad.put(tag, section.version, section.data);
+        rejects(bad);
+        bad.put(tag, 99, original.find(tag)->data);
+        rejects(bad);
+    }
+    auto corrupt = [&](std::string tag, size_t offset) {
+        auto bad = original;
+        auto section = *original.find(tag);
+        section.data.at(offset) = std::byte{255};
+        bad.put(tag, section.version, section.data);
+        rejects(bad);
+    };
+    corrupt("FGEN", 0);
+    corrupt("RGNS", 8 + 11 * 4);
+    corrupt("FSET", 4);
+    auto& instances = original.find("FINS")->data;
+    BinaryReader in(instances);
+    CHECK(in.read<uint32_t>() == 2);
+    CHECK(in.readString() == "base:salt_flats");
+    corrupt("FINS", in.position());
+    corrupt("FINS", in.position() + 8);
+    corrupt("FINS", in.position() + 12);
 }

@@ -605,13 +605,16 @@ Trees follow `docs/handoff/trees.md` (its Progress section lists what exists); m
 Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/save_catalog.hpp`):
 
 - `world.json`: `WorldMeta` (format/generator versions, master seed,
-  dimensions, world shape/projection, timestamps, camera). Require the current format (5)
+  dimensions, world shape/projection, timestamps, camera). Require the current format (6)
   and generator (92), explicit shape and projection. Sphere requires square
   dimensions and projection 1. Torus requires projection 0. Reject other
   versions before loading the map or ledger and before publishing metadata.
   Camera positions and chart-relative yaw are saved in the canonical
   frame.
-- `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS`, `RIVR`. `RIVR`
+- `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS` v4, `RIVR`, and required
+  `FGEN`, `FSET`, `FINS` v1. Recompile the saved generation rules against
+  verified dependencies and check the shape, seed and dimensions before
+  replaying hydrology. See [Gate C](../../docs/handoff/feature-sets.md). `RIVR`
   v2 appends one per-point image-frame byte for oriented sphere river paths;
   v1 stores unframed paths. Both topologies rebuild hydrology on load.
   Preview meshes are not stored.

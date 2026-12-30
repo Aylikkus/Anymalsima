@@ -100,6 +100,7 @@ add_library(game
     world/trees/tree_simulation.cpp
     world/save/region_file.cpp
     world/save/region_store.cpp
+    world/save/feature_codec.cpp
     world/save/world_map_codec.cpp
     world/save/world_meta.cpp
     world/save/save_catalog.cpp

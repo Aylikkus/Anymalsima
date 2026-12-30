@@ -114,7 +114,7 @@ struct WorldGenSettings {
 
 class World {
    public:
-    // Runtime only. Rebound from the loaded catalog before hydrology replay.
+    // Recompiled from the world snapshot before hydrology replay.
     std::shared_ptr<const features::Context> featureContext;
     std::vector<Region> regions;
     // Entities are rare, so they live outside the dense per-region array.

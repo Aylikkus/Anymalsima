@@ -132,6 +132,7 @@ SaveSlot create(const World& world, Vec2u startRegion,
     if (startTile) slot.meta.setStartTile(*startTile);
     slot.meta.worldDays = NewWorldStartDay;
 
+    auto map = world_map_codec::encode(world);
     const auto base = folderName(slot.meta.seed, slot.meta.createdAt);
     FileIO::ensureDirectory(root);
     for (int attempt = 1;; ++attempt) {
@@ -144,7 +145,7 @@ SaveSlot create(const World& world, Vec2u startRegion,
         }
     }
     FileIO::ensureDirectory(slot.directory / "regions");
-    writeWorldMap(slot, world);
+    FileIO::writeBytesAtomic(slot.directory / MapFile, map);
     writeMeta(slot);
     return slot;
 }
@@ -156,8 +157,21 @@ void writeMeta(const SaveSlot& slot) {
 
 void writeWorldMap(const SaveSlot& slot, const World& world) {
     requireSupported(slot);
-    FileIO::writeBytesAtomic(slot.directory / MapFile,
-                             world_map_codec::encode(world));
+    if (slot.meta.seed != world.genSettings.seed ||
+        slot.meta.shape != world.shape ||
+        slot.meta.projectionVersion != world.projectionVersion ||
+        slot.meta.width != world.width || slot.meta.height != world.height ||
+        slot.meta.generatorVersion != world.generatorVersion)
+        throw SerializationError("world map identity mismatch");
+    const auto path = slot.directory / MapFile;
+    auto bytes = world_map_codec::encode(world);
+    if (std::filesystem::exists(path)) {
+        if (FileIO::readBytes(path) != bytes)
+            throw SerializationError(
+                "cannot replace saved generation snapshot");
+        return;
+    }
+    FileIO::writeBytesAtomic(path, bytes);
 }
 
 void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
@@ -184,29 +198,23 @@ void writeRiverProfiles(const SaveSlot& slot, const GeneratedHydrology& hydro) {
     }
 }
 
-std::unique_ptr<World> readWorldMap(
-    const SaveSlot& slot, std::shared_ptr<const features::Catalog> catalog) {
+std::unique_ptr<World> readWorldMap(const SaveSlot& slot,
+                                    const IAssets* assets) {
     requireSupported(slot);
     std::unique_ptr<World> world;
     Bytes profiles;
     {
         const auto bytes = FileIO::readBytes(slot.directory / MapFile);
-        world = std::make_unique<World>(world_map_codec::decode(bytes));
+        world = std::make_unique<World>(world_map_codec::decode(bytes, assets));
         profiles = readRiverProfiles(slot, bytes);
     }
-    // world.json is the shape authority. Install the topology before any
-    // hydrology or terrain query reads the map; GENS v1 carries no shape, so
-    // an absent field must never silently revert a sphere world to Torus.
-    world->shape = slot.meta.shape;
-    world->projectionVersion = slot.meta.projectionVersion;
-    world->genSettings.shape = slot.meta.shape;
-    world->genSettings.projectionVersion = slot.meta.projectionVersion;
-    if (!validWorldDimensions(world->shape, world->width, world->height) ||
-        world->projectionVersion != defaultProjectionVersion(world->shape))
-        throw std::runtime_error("saved world shape and dimensions disagree");
+    if (world->shape != slot.meta.shape ||
+        world->projectionVersion != slot.meta.projectionVersion ||
+        world->width != slot.meta.width || world->height != slot.meta.height ||
+        world->genSettings.seed != slot.meta.seed)
+        throw SerializationError(
+            "saved feature snapshot and world metadata disagree");
     world->generatorVersion = slot.meta.generatorVersion;
-    world->featureContext = features::bindContext(
-        std::move(catalog), world->shape, world->genSettings.feature_seed);
     world->hydrology =
         GeneratedHydrology::build(*world, {}, true, true, true, true, true,
                                   true, true, nullptr, profiles);
@@ -224,6 +232,7 @@ terrain_edits_codec::File readTerrainEdits(const SaveSlot& slot) {
 
 void writeTerrainEdits(const SaveSlot& slot, const EditMap& columns,
                        const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / EditsFile,
                              terrain_edits_codec::encode(columns, extra));
 }
@@ -238,6 +247,7 @@ light_sources_codec::File readLightSources(const SaveSlot& slot) {
 void writeLightSources(const SaveSlot& slot,
                        std::vector<light_sources_codec::Record> lights,
                        const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(
         slot.directory / LightsFile,
         light_sources_codec::encode(std::move(lights), extra));
@@ -253,6 +263,7 @@ thermal_sources_codec::File readThermalSources(const SaveSlot& slot) {
 void writeThermalSources(const SaveSlot& slot,
                          std::vector<thermal_sources_codec::Record> records,
                          const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(
         slot.directory / ThermalFile,
         thermal_sources_codec::encode(std::move(records), extra));
@@ -262,6 +273,7 @@ void writeThermalSources(const SaveSlot& slot,
                          std::vector<thermal_sources_codec::Record> records,
                          std::vector<thermal_sources_codec::RoomRecord> rooms,
                          const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / ThermalFile,
                              thermal_sources_codec::encode(
                                  std::move(records), std::move(rooms), extra));
@@ -281,11 +293,13 @@ void readSnow(const SaveSlot& slot, snow::SnowSettlement& snow) {
 }
 
 void writeSnow(const SaveSlot& slot, const snow::SnowSettlement& snow) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / SnowFile, snow.encode());
 }
 
 void writeSky(const SaveSlot& slot, const sky::Overrides& overrides,
               const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / SkyFile,
                              sky_codec::encode(overrides, extra));
 }
@@ -300,6 +314,7 @@ items_codec::File readItems(const SaveSlot& slot) {
 void writeItems(const SaveSlot& slot,
                 const anym::items::ItemStoreSnapshot& snapshot,
                 const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / ItemsFile,
                              items_codec::encode(snapshot, extra));
 }
@@ -308,6 +323,7 @@ void writeItems(const SaveSlot& slot,
                 const anym::items::ItemStoreSnapshot& snapshot,
                 const anym::placeables::PlacedItemSnapshot& placed,
                 const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / ItemsFile,
                              items_codec::encode(snapshot, placed, extra));
 }
@@ -317,6 +333,7 @@ void writeItems(const SaveSlot& slot,
                 const anym::placeables::PlacedItemSnapshot& placed,
                 const anym::placeables::LooseDropSnapshot& drops,
                 const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(
         slot.directory / ItemsFile,
         items_codec::encode(snapshot, placed, drops, extra));
@@ -332,6 +349,7 @@ actions_codec::File readActions(const SaveSlot& slot) {
 void writeActions(const SaveSlot& slot,
                   const anym::actions::ActionSnapshot& snapshot,
                   const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / ActionsFile,
                              actions_codec::encode(snapshot, extra));
 }
@@ -346,6 +364,7 @@ structures_codec::File readStructures(const SaveSlot& slot) {
 void writeStructures(const SaveSlot& slot, const TreeOverrideMap& trees,
                      const structure_voxels::Overrides& voxels,
                      const SectionContainer& extra) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / StructuresFile,
                              structures_codec::encode(trees, voxels, extra));
 }
@@ -358,6 +377,7 @@ void readReservoirs(const SaveSlot& slot, Reservoirs& reservoirs) {
 }
 
 void writeReservoirs(const SaveSlot& slot, const Reservoirs& reservoirs) {
+    requireSupported(slot);
     FileIO::writeBytesAtomic(slot.directory / "water.dat", reservoirs.encode());
 }
 

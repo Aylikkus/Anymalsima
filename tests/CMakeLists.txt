@@ -86,6 +86,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/trees/tree_simulation.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/region_file.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/region_store.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/save/feature_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/world_map_codec.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/world_meta.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/save/save_catalog.cpp
@@ -292,6 +293,7 @@ set(world_cases
     feature_world_context
     feature_snapshot_defaults
     feature_context_reload
+    feature_map_validation
     feature_permafrost_columns
     feature_schema_errors
     feature_compile_order

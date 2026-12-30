@@ -53,3 +53,22 @@ footprint and noise defaults made explicit. Capture ordered dependency
 fingerprints as definitions enter storage. Block order matters because
 existing chunk and terrain records use numeric block IDs. Rendering assets,
 translations and the material image library are outside these hashes.
+
+## 5. Version the map and restore its context
+
+Step 4 landed in f9fef82. Format 6 requires generator 92. RGNS v4 stores
+row-ordered set indices. FSET v1 stores a sorted dictionary of stable keys
+and sorted member lists. FGEN v1 pins the generator, operation suite,
+topology, projection, seeds, ordered dependencies and normalized feature
+definitions. FINS v1 groups canonical members by kind and owner. It stores
+one selector per ravine and one level per pan. Reconstruct the remaining
+geometry from the saved seed and generator, including clipped sphere cells.
+Restore the compact per-member fields before building terrain halos.
+The catalog checks world.json before hydrology replay and retains Torus
+delta relabeling. Existing chunk files keep their generated baselines.
+The old format cannot be opened for gameplay and the world map cannot
+be replaced with a different generation snapshot.
+
+The first combined Release run passed 94 feature, save and landmark cases
+in 23.24 s with four workers, including lifetime release, two distinct
+salt owners, shared ravine selectors, corruption and missing sections.

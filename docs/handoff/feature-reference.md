@@ -61,7 +61,7 @@ The two terrain paths to check are TerrainSampler and SurfaceSampler.
 
 ## Supported save contract
 
-The candidate loads only format 5, generator 92, with explicit shape
+The Gate C candidate loads only format 6, generator 92, with explicit shape
 and projection. The frozen reference includes older generator paths.
 They are outside the comparison. Unsupported save and ledger versions are
 rejected before payloads are decoded; current saves on both topologies use
