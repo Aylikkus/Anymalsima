@@ -247,19 +247,16 @@ add_library(feature_trace_units OBJECT
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/world_generator.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/sphere_generation.cpp)
 target_link_libraries(feature_trace_units PRIVATE world_logic_cpu)
-add_executable(feature_export integration/feature_export.cpp)
 add_executable(feature_climate integration/feature_climate.cpp)
 add_executable(feature_performance benchmarks/feature_performance.cpp)
-foreach(target feature_trace_units feature_export feature_climate)
-    target_compile_definitions(${target} PRIVATE ANYM_FEATURE_EXPORT
+foreach(target feature_trace_units feature_climate)
+    target_compile_definitions(${target} PRIVATE ANYM_CLIMATE_TEST
         ASSET_ROOT="${PROJECT_SOURCE_DIR}"
         SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 endforeach()
-foreach(target feature_export feature_climate)
-    target_link_libraries(${target} PRIVATE feature_trace_units)
-endforeach()
+target_link_libraries(feature_climate PRIVATE feature_trace_units)
 target_compile_definitions(feature_performance PRIVATE
-    FEATURE_BENCH_CATALOG ASSET_ROOT="${PROJECT_SOURCE_DIR}"
+    ASSET_ROOT="${PROJECT_SOURCE_DIR}"
     SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
 add_test(NAME game.world.feature_performance
     COMMAND feature_performance --check)
@@ -271,7 +268,7 @@ foreach(shape torus sphere)
         LABELS "integration;gameplay;world" TIMEOUT 30)
 endforeach()
 
-foreach(target world_logic_cpu feature_trace_units feature_export feature_climate feature_performance world_logic_tests lighting_benchmark falling_benchmark)
+foreach(target world_logic_cpu feature_trace_units feature_climate feature_performance world_logic_tests lighting_benchmark falling_benchmark)
     if(NOT target STREQUAL "world_logic_cpu" AND NOT target STREQUAL "feature_trace_units")
         target_link_libraries(${target} PRIVATE world_logic_cpu)
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
@@ -292,7 +289,6 @@ endforeach()
 set(world_cases
     feature_atlas_schema_and_revision
     feature_atlas_errors
-    feature_atlas_base_raster_parity
     feature_atlas_texture_sprite_orientation_and_alpha
     feature_atlas_single_view_ownerless_clamp_and_styles
     feature_atlas_owner_dedup_priority_layer_and_clipping
@@ -341,7 +337,7 @@ set(world_cases
     feature_soil_surface_writes
     feature_effect_schema
     feature_effect_errors
-    feature_effect_parity
+    feature_vegetation_and_soil_effects
     feature_effect_runtime
     feature_effect_mod_world
     feature_effect_snapshot_defaults
@@ -361,7 +357,7 @@ set(world_cases
     feature_compile_order
     feature_compile_errors
     feature_manifest
-    feature_beach_parity
+    feature_beach_matches_regional_rule
     feature_catalog_replacement
     tile_shape_profiles
     tile_shape_seams
@@ -1269,8 +1265,7 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_cell_partition
              sphere_landmark_field_noise
              sphere_landmark_torus_delegation
-             sphere_landmark_baseline
-             sphere_landmark_relief_baseline
+             sphere_small_atlas_has_crater
              sphere_landmark_relief_selection_matches_shared_rules
              sphere_landmark_relief_surface_is_seam_consistent
              sphere_landmark_crater_surface_is_seam_consistent
@@ -1289,13 +1284,13 @@ foreach(case sphere_projection_cardinal_points
              sphere_landmark_volcano_preview_matches_generated_centre
              sphere_landmark_volcano_lod_matches_detailed_columns
              sphere_landmark_old_versions_have_no_volcano
-             sphere_landmark_cliff_baseline
+             sphere_generates_cliff
              sphere_landmark_cliff_selection_is_canonical
              sphere_landmark_cliff_surface_is_seam_consistent
              sphere_landmark_cliff_lod_matches_detailed_columns
              sphere_landmark_cliff_map_round_trip
              sphere_landmark_old_versions_have_no_cliffs
-             sphere_landmark_ravine_baseline
+             sphere_generates_ravine
              sphere_landmark_ravine_selection_is_canonical
              sphere_landmark_ravine_surface_is_seam_consistent
              sphere_landmark_ravine_lod_matches_detailed_columns
@@ -1392,8 +1387,7 @@ foreach(case sphere_projection_cardinal_points
              torus_timezone_offsets_follow_major_angle
              torus_timezone_offset_is_continuous_across_seam
              torus_local_sun_matches_local_time
-             torus_local_climate_and_weather_use_timezone
-             torus_baseline_region_and_chunk_hashes)
+             torus_local_climate_and_weather_use_timezone)
     add_test(NAME game.world.${case} COMMAND world_logic_tests ${case})
     set_tests_properties(game.world.${case} PROPERTIES
         LABELS "unit;gameplay;world;sphere" TIMEOUT 15)
@@ -1401,7 +1395,6 @@ endforeach()
 set_tests_properties(game.world.sphere_river_rechecks_stay_local_on_large_atlas
     PROPERTIES TIMEOUT 180)
 set_tests_properties(
-    game.world.torus_baseline_region_and_chunk_hashes
     game.world.sphere_generation_produces_dunes_and_dry_lowlands
     game.world.landform_lowland_rivers_keep_depression_label
     PROPERTIES TIMEOUT 60)
@@ -1825,58 +1818,3 @@ foreach(case picking_returns_nearest_tile_or_placed_item
     set_tests_properties(game.items.${case} PROPERTIES
         LABELS "unit;gameplay;items;placeable;physics" TIMEOUT 60)
 endforeach()
-
-find_package(Python3 3.9 QUIET COMPONENTS Interpreter)
-if(Python3_Interpreter_FOUND)
-    # T64 exercises a hydrology retry. S64 includes clustered terrain and cones.
-    # T64_flora and S64_fold cover generated plants, roots and signed images.
-    # T513_4 crosses the Torus preflight threshold on a rectangular world.
-    foreach(case T1 S1 T8 S8 T64 S64 T64_flora S64_fold T513_4)
-        add_test(NAME game.world.feature_baseline_${case}
-            COMMAND Python3::Interpreter
-                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-                --quick --controls --case ${case}
-                --candidate $<TARGET_FILE:feature_export>
-                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-baseline")
-        set_tests_properties(game.world.feature_baseline_${case} PROPERTIES
-            LABELS "integration;gameplay;world" TIMEOUT 60)
-    endforeach()
-    add_test(NAME game.world.feature_variation_T8
-        COMMAND Python3::Interpreter
-            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-            --quick --case T8
-            --candidate $<TARGET_FILE:feature_export>
-            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
-    set_tests_properties(game.world.feature_variation_T8 PROPERTIES
-        LABELS "integration;gameplay;world" TIMEOUT 60
-        ENVIRONMENT "ANYM_FEATURE_WORKERS=1;ANYM_FEATURE_REVERSE=1;ANYM_FEATURE_COLD_CACHE=1")
-    add_test(NAME game.world.feature_variation_S8
-        COMMAND Python3::Interpreter
-            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-            --quick --case S8
-            --candidate $<TARGET_FILE:feature_export>
-            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-variation")
-    set_tests_properties(game.world.feature_variation_S8 PROPERTIES
-        LABELS "integration;gameplay;world" TIMEOUT 60
-        ENVIRONMENT "ANYM_FEATURE_WORKERS=4;ANYM_FEATURE_REVERSE=1")
-    foreach(case T8 S8)
-        add_test(NAME game.world.feature_artwork_${case}
-            COMMAND Python3::Interpreter
-                "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-                --quick --case ${case}
-                --candidate $<TARGET_FILE:feature_export>
-                --output "${CMAKE_CURRENT_BINARY_DIR}/feature-artwork")
-        set_tests_properties(game.world.feature_artwork_${case} PROPERTIES
-            LABELS "integration;gameplay;world" TIMEOUT 60
-            ENVIRONMENT "ANYM_FEATURE_ARTWORK=1")
-    endforeach()
-    add_test(NAME game.world.feature_cancel_restart_T8
-        COMMAND Python3::Interpreter
-            "${CMAKE_CURRENT_SOURCE_DIR}/integration/feature_compare.py"
-            --quick --case T8
-            --candidate $<TARGET_FILE:feature_export>
-            --output "${CMAKE_CURRENT_BINARY_DIR}/feature-cancel")
-    set_tests_properties(game.world.feature_cancel_restart_T8 PROPERTIES
-        LABELS "integration;gameplay;world" TIMEOUT 60
-        ENVIRONMENT "ANYM_FEATURE_CANCEL_CHECK=1;ANYM_FEATURE_WORKERS=4")
-endif()

@@ -54,6 +54,7 @@ bool waterLand(LandType land) {
 bool stopped(const std::function<bool()>& cancelled) {
     return cancelled && cancelled();
 }
+
 }  // namespace
 
 std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
@@ -1192,14 +1193,13 @@ uint64_t GeneratedHydrology::oceanKey(int region, int level) const {
            (uint64_t(region) << 1);
 }
 
-namespace {
-// A survey copies a few KiB of connectivity per region it touches; this caps
-// that transient copy without changing any answer.
-constexpr size_t MaxLocalSurveyRegions = 512;
-}  // namespace
-
 GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
-    int region, int level, std::optional<Vec2i> point, bool anyWet) const {
+    int region, int level, std::optional<Vec2i> point, bool anyWet,
+    size_t tileBudget, bool* aborted) const {
+    size_t groundChecks = 0;
+    const auto budgetStopped = [&] {
+        return tileBudget && aborted && *aborted;
+    };
     Footprint result;
     auto& mask = result.masks[region];
     if (!regions[region].possibleOcean) return result;
@@ -1232,37 +1232,33 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     // back once at the end. Concurrent surveys may redo a few tiles, never
     // wait for each other.
     struct LocalRegion {
-        Mask wet, dry;
+        // Deep regions are traversed as graph nodes; allocating 6 KiB of
+        // masks for every submerged region in a large sea made one survey
+        // retain hundreds of megabytes. Only coastal tile regions need masks.
+        struct Masks {
+            Mask wet, dry, visiting;
+        };
+        std::unique_ptr<Masks> masks;
         DeepOcean deep = DeepOcean::Unknown;
-        bool loaded = false;
-        bool dirty = false;  // this survey added knowledge to it
+        bool dirty = false;
     };
     std::unordered_map<int, LocalRegion> local;
     const auto localFor = [&](int i) -> LocalRegion& {
-        auto it = local.find(i);
-        if (it != local.end() && it->second.loaded) return it->second;
-        if (it == local.end()) {
-            // A long ocean search can touch a whole sea. Past this many
-            // regions the copy stops paying: keep the result correct and let
-            // a later survey re-derive it instead of holding megabytes.
-            if (local.size() >= MaxLocalSurveyRegions) {
-                it = local.try_emplace(i).first;
-                it->second.loaded = true;
-                return it->second;
-            }
-            it = local.try_emplace(i).first;
-        }
+        auto [it, inserted] = local.try_emplace(i);
+        if (!inserted) return it->second;
         auto& shard = oceanShardFor(i);
         std::lock_guard guard(shard.mutex);
         oceanShardAtLevel(shard, level);
-        if (const auto known = shard.members.find(i);
-            known != shard.members.end()) {
-            it->second.wet = known->second.wet;
-            it->second.dry = known->second.dry;
+        if ((lowered || !regions[i].deep)) {
+            it->second.masks = std::make_unique<LocalRegion::Masks>();
+            if (const auto known = shard.members.find(i);
+                known != shard.members.end()) {
+                it->second.masks->wet = known->second.wet;
+                it->second.masks->dry = known->second.dry;
+            }
         }
         if (const auto deep = shard.deep.find(i); deep != shard.deep.end())
             it->second.deep = deep->second;
-        it->second.loaded = true;
         return it->second;
     };
     struct Visit {
@@ -1270,10 +1266,18 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         int region;
         bool deep;
     };
-    std::vector<Visit> pending;
-    std::unordered_map<int, Mask> discovered;
+    // Retain only the active wavefront. A long search used to keep one
+    // Visit for every submerged tile until it found the sea. Remember the
+    // component as bits and record only the words that need committing.
+    std::deque<Visit> pending;
+    struct ChangedWord {
+        int region;
+        int word;
+    };
+    std::vector<ChangedWord> changed;
     std::unordered_set<int> discoveredDeep;
     const auto enqueue = [&](Vec2i tile, int i) {
+        if (budgetStopped()) return false;
         if (i < 0 || !regions[i].possibleOcean) return false;
         const auto& r = regions[i];
         const bool edge =
@@ -1289,23 +1293,31 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                 pending.push_back({tile, i, true});
             return false;
         }
+        auto& masks = *known.masks;
         const auto cell = index(tile);
-        if (known.wet.test(cell)) return true;
-        if (known.dry.test(cell)) return false;
-        auto& seen = discovered[i];
-        if (seen.test(cell)) return false;
+        if (masks.wet.test(cell)) return true;
+        if (masks.dry.test(cell)) return false;
+        if (masks.visiting.test(cell)) return false;
         if (!lowered || (*thresholds)[i] > level) {
             auto it = neighborhoods.find(i);
-            if (it == neighborhoods.end())
+            if (it == neighborhoods.end()) {
+                // The terrain sampler is pure. Keep only a small working set
+                // even when the wavefront crosses a whole inland sea.
+                if (neighborhoods.size() >= 32) neighborhoods.clear();
                 it = neighborhoods.try_emplace(i, terrain(i)).first;
+            }
+            if (tileBudget && aborted && ++groundChecks > tileBudget)
+                *aborted = true;
             if (it->second.ground(tile) + shore > level) {
-                known.dry.set(cell);
+                masks.dry.set(cell);
                 known.dirty = true;
                 return false;
             }
         }
         pending.push_back({tile, i, false});
-        seen.set(cell);
+        const int word = cell / Mask::WordSize;
+        if (!masks.visiting.bits[word]) changed.push_back({i, word});
+        masks.visiting.set(cell);
         // The sphere ocean is seeded by a submerged regional component.
         // Each wet column inside it can seed the adjacent coastal fringe.
         return edge ||
@@ -1316,9 +1328,12 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
     const auto visit = [&](Vec2i start) {
         pending.clear();
         discoveredDeep.clear();
+        if (tileBudget && aborted && *aborted) return false;
         bool connected = enqueue(start, region);
-        for (size_t k = 0; !connected && k < pending.size(); ++k) {
-            const auto [tile, i, deep] = pending[k];
+        while (!connected && !pending.empty() &&
+               !(tileBudget && aborted && *aborted)) {
+            const auto [tile, i, deep] = pending.front();
+            pending.pop_front();
             const auto adjacent = [&](Vec2i p) {
                 p = canonical(p);
                 const int across = sphere ? p.y / Side * width + p.x / Side
@@ -1331,7 +1346,8 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                 const int x = i % width * Side, z = i / width * Side;
                 connected = hasOpenEdge && (z == 0 || z == (height - 1) * Side);
                 const auto next = neighbors(i);
-                for (size_t side = 0; !connected && side < next.size();
+                for (size_t side = 0; !connected && side < next.size() &&
+                                      !(tileBudget && aborted && *aborted);
                      ++side) {
                     const int across = next[side];
                     if (across < 0 || !regions[across].possibleOcean) continue;
@@ -1340,7 +1356,9 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                         continue;
                     }
                     const auto edge = Directions[side];
-                    for (int d = 0; !connected && d < Side; ++d) {
+                    for (int d = 0; !connected && d < Side &&
+                                    !(tileBudget && aborted && *aborted);
+                         ++d) {
                         Vec2i p{x + (edge.x < 0   ? -1
                                      : edge.x > 0 ? Side
                                                   : d),
@@ -1352,44 +1370,66 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                 }
             } else {
                 for (const auto dir : Directions) {
+                    if (tileBudget && aborted && *aborted) break;
                     if ((connected =
                              adjacent({tile.x + dir.x, tile.y + dir.y})))
                         break;
                 }
             }
         }
+        if (tileBudget && aborted && *aborted) return false;
         // Every queued node shares this visit's verdict. Only an exhausted
         // search certifies isolation. Recording it in the survey-local copy
         // lets the following visits short-circuit exactly as they did when
         // the shared maps were published eagerly.
-        for (const auto& [tile, i, deep] : pending) {
+        for (const auto& [i, word] : changed) {
+            auto& known = local.at(i);
+            auto& masks = *known.masks;
+            auto& verdict = connected ? masks.wet : masks.dry;
+            verdict.bits[word] |= masks.visiting.bits[word];
+            masks.visiting.bits[word] = 0;
+            known.dirty = true;
+        }
+        changed.clear();
+        for (int i : discoveredDeep) {
             auto& known = localFor(i);
             known.dirty = true;
-            if (deep)
-                known.deep = connected ? DeepOcean::Wet : DeepOcean::Dry;
-            else
-                (connected ? known.wet : known.dry).set(index(tile));
+            known.deep = connected ? DeepOcean::Wet : DeepOcean::Dry;
         }
         return connected;
     };
 
-    // Keep the shard maps bounded without discarding a whole sea level.
-    {
-        auto& shard = oceanShardFor(region);
-        std::lock_guard guard(shard.mutex);
-        oceanShardAtLevel(shard, level);
-        if (shard.members.size() > MaxOceanMembership / OceanShards)
-            shard.members.clear();
-    }
     const int x0 = region % width * Side, z0 = region / width * Side;
+    const auto abortedNow = [&] { return tileBudget && aborted && *aborted; };
     if (point) {
         if (visit(*point)) mask.set(index(*point));
     } else if (!lowered && regions[region].deep) {
         if (visit({x0, z0})) mask.bits.fill(UINT64_MAX);
+    } else if (anyWet && !lowered && !regions[region].oceanSource) {
+        // A region that is not an ocean source can only reach the sea
+        // through a tile on its boundary. Checking that ring is exact and
+        // avoids sampling all 16K tiles of each dry coastal region.
+        bool found = false;
+        const auto probe = [&](int lx, int lz) {
+            if (abortedNow()) return;
+            const Vec2i tile{x0 + lx, z0 + lz};
+            if (visit(tile)) {
+                mask.set(index(tile));
+                found = true;
+            }
+        };
+        for (int lx = 0; lx < Side && !found && !abortedNow(); ++lx) {
+            probe(lx, 0);
+            if (!found) probe(lx, Side - 1);
+        }
+        for (int lz = 1; lz < Side - 1 && !found && !abortedNow(); ++lz) {
+            probe(0, lz);
+            if (!found) probe(Side - 1, lz);
+        }
     } else {
         bool found = false;
-        for (int z = z0; z < z0 + Side && !found; ++z)
-            for (int x = x0; x < x0 + Side; ++x)
+        for (int z = z0; z < z0 + Side && !found && !abortedNow(); ++z)
+            for (int x = x0; x < x0 + Side && !abortedNow(); ++x)
                 if (visit({x, z})) {
                     mask.set(index({x, z}));
                     if (anyWet) {
@@ -1398,7 +1438,7 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
                     }
                 }
     }
-
+    if (abortedNow()) return {};
     // Publish once, one lock per region. A proven wet path always wins over a
     // dry verdict, which keeps concurrent surveys consistent without ordering
     // them.
@@ -1407,14 +1447,23 @@ GeneratedHydrology::Footprint GeneratedHydrology::surveyConnectedOcean(
         auto& shard = oceanShardFor(i);
         std::lock_guard guard(shard.mutex);
         oceanShardAtLevel(shard, level);
+        if (known.deep != DeepOcean::Unknown) {
+            if (known.deep == DeepOcean::Wet || !shard.deep.contains(i))
+                shard.deep[i] = known.deep;
+            continue;
+        }
+        const auto& masks = *known.masks;
+        // Enforce the limit on the shard being written, including surveys
+        // that start elsewhere and cross many shards.
+        if (shard.members.size() >= MaxOceanMembership / OceanShards &&
+            !shard.members.contains(i))
+            shard.members.clear();
         auto& target = shard.members[i];
         for (size_t word = 0; word < target.wet.bits.size(); ++word) {
-            target.wet.bits[word] |= known.wet.bits[word];
+            target.wet.bits[word] |= masks.wet.bits[word];
             target.dry.bits[word] |=
-                known.dry.bits[word] & ~target.wet.bits[word];
+                masks.dry.bits[word] & ~target.wet.bits[word];
         }
-        if (known.deep == DeepOcean::Wet || !shard.deep.contains(i))
-            if (known.deep != DeepOcean::Unknown) shard.deep[i] = known.deep;
     }
     return result;
 }
@@ -1791,7 +1840,7 @@ bool GeneratedHydrology::prepareLakes(const std::function<bool()>& cancelled,
         // Refine their existing exact masks on drill-down or world entry.
         const bool continental =
             generatorVersion >= WorldMeta::WideRiverVersion &&
-            std::max(width, height) > 512;
+            std::max(width, height) >= 512;
         for (const auto& [id, basin] : basins)
             if (!continental || basin.regionCount >= 6 || basin.nearLowland ||
                 nearRoutes.contains(id))
@@ -1893,6 +1942,231 @@ bool GeneratedHydrology::mayHaveStandingWater(int region) const {
     return water.shore != -1 || water.oceanSource || canProjectOcean(water);
 }
 
+void GeneratedHydrology::computeOceanRegions() const {
+    // Equivalent to surveyConnectedOcean(region, SeaY, {}, true) for every
+    // region at once, but only the connected sea component is explored.
+    // Deep regions traverse as uniform nodes; non-deep regions are flooded
+    // through their wet tiles. Wetness samples are batched across a worker
+    // pool so a large coastal shelf does not run on one core.
+    const int shore =
+        generatorVersion >= WorldMeta::LandformWetlandVersion ? 1 : 2;
+    regionOcean.assign(regions.size(), 0);
+    const int period = width * Side;
+    const int atlasDepth = height * Side;
+    const auto canonical = [&](Vec2i p) {
+        if (p.x >= 0 && p.x < period && p.y >= 0 && p.y < atlasDepth) return p;
+        return canonicalTile(p);
+    };
+    struct SampleRequest {
+        int region;
+        Vec2i tile;
+    };
+    struct WorkerCache {
+        std::unordered_map<int, std::unique_ptr<SurveyTerrain>> terrains;
+    };
+    const unsigned workerCount =
+        std::clamp<unsigned>(surveyWorkers ? surveyWorkers : 1, 1, 12);
+    BS::thread_pool pool(workerCount);
+    std::vector<WorkerCache> caches(workerCount);
+    std::vector<uint8_t> wetFlags;
+    const auto sampleBatch = [&](const std::vector<SampleRequest>& requests) {
+        wetFlags.assign(requests.size(), 0);
+        if (requests.empty()) return;
+        const size_t parts = std::min<size_t>(workerCount, requests.size());
+        std::vector<std::future<void>> futures;
+        futures.reserve(parts);
+        for (size_t part = 0; part < parts; ++part) {
+            const size_t begin = requests.size() * part / parts;
+            const size_t finish = requests.size() * (part + 1) / parts;
+            futures.push_back(pool.submit_task([&, part, begin, finish] {
+                auto& cache = caches[part].terrains;
+                for (size_t k = begin; k < finish; ++k) {
+                    const auto& request = requests[k];
+                    auto it = cache.find(request.region);
+                    if (it == cache.end()) {
+                        if (cache.size() >= 64) cache.clear();
+                        it = cache
+                                 .try_emplace(request.region,
+                                              std::make_unique<SurveyTerrain>(
+                                                  terrain(request.region)))
+                                 .first;
+                    }
+                    wetFlags[k] =
+                        it->second->ground(canonical(request.tile)) + shore <=
+                        SeaY;
+                }
+            }));
+        }
+        for (auto& future : futures) future.get();
+    };
+    struct WetTile {
+        int region;
+        Vec2i tile;
+    };
+    std::unordered_map<int, Mask> seen;
+    std::deque<WetTile> wetQueue;
+    std::vector<int> deepQueue;
+    std::vector<uint8_t> deepQueued(regions.size(), 0);
+    const auto connectDeep = [&](int region) {
+        if (region < 0 || region >= int(regions.size()) ||
+            !regions[region].deep || !regions[region].possibleOcean)
+            return;
+        regionOcean[region] = 1;
+        if (!deepQueued[region]) {
+            deepQueued[region] = 1;
+            deepQueue.push_back(region);
+        }
+    };
+    const auto markCandidate = [&](int region, Vec2i tile,
+                                   std::vector<SampleRequest>& batch) {
+        if (region < 0 || region >= int(regions.size()) ||
+            !regions[region].possibleOcean || regions[region].deep ||
+            regions[region].oceanSource)
+            return;
+        auto [it, inserted] = seen.try_emplace(region);
+        const Vec2i p = canonical(tile);
+        const int index = p.y % Side * Side + p.x % Side;
+        if (it->second.test(index)) return;
+        it->second.set(index);
+        batch.push_back({region, p});
+    };
+    for (int i = 0; i < int(regions.size()); ++i) {
+        if (!regions[i].oceanSource) continue;
+        regionOcean[i] = 1;
+        if (regions[i].deep) connectDeep(i);
+    }
+    // Seed paths leaving non-deep source regions. A source region acts as a
+    // sink in the survey, so its interior is never flooded; only the shared
+    // boundary needs a wet pair with a non-source neighbor.
+    struct PairCheck {
+        int sourceRegion;
+        Vec2i sourceTile;
+        int across;
+        Vec2i acrossTile;
+        bool acrossDeep;
+    };
+    std::vector<PairCheck> pairs;
+    const int pairBatch = 4096;
+    const auto flushPairs = [&] {
+        if (pairs.empty()) return;
+        std::vector<SampleRequest> requests;
+        requests.reserve(pairs.size() * 2);
+        for (const auto& pair : pairs) {
+            requests.push_back({pair.sourceRegion, pair.sourceTile});
+            if (!pair.acrossDeep)
+                requests.push_back({pair.across, pair.acrossTile});
+        }
+        sampleBatch(requests);
+        size_t at = 0;
+        for (const auto& pair : pairs) {
+            const bool sourceWet = wetFlags[at++];
+            bool acrossWet = true;
+            if (!pair.acrossDeep) acrossWet = wetFlags[at++];
+            if (!sourceWet || !acrossWet) continue;
+            if (pair.acrossDeep) {
+                connectDeep(pair.across);
+                continue;
+            }
+            auto [it, inserted] = seen.try_emplace(pair.across);
+            const int index =
+                pair.acrossTile.y % Side * Side + pair.acrossTile.x % Side;
+            if (it->second.test(index)) continue;
+            it->second.set(index);
+            regionOcean[pair.across] = 1;
+            wetQueue.push_back({pair.across, pair.acrossTile});
+        }
+        pairs.clear();
+    };
+    for (int i = 0; i < int(regions.size()); ++i) {
+        if (!regions[i].oceanSource || regions[i].deep) continue;
+        const int x = i % width * Side, z = i / width * Side;
+        const auto next = neighbors(i);
+        for (size_t side = 0; side < next.size(); ++side) {
+            const int across = next[side];
+            if (across < 0 || !regions[across].possibleOcean) continue;
+            if (regions[across].oceanSource) continue;
+            const auto edge = Directions[side];
+            for (int d = 0; d < Side; ++d) {
+                const Vec2i inside{x + (edge.x < 0   ? 0
+                                        : edge.x > 0 ? Side - 1
+                                                     : d),
+                                   z + (edge.y < 0   ? 0
+                                        : edge.y > 0 ? Side - 1
+                                                     : d)};
+                const Vec2i outside{x + (edge.x < 0   ? -1
+                                         : edge.x > 0 ? Side
+                                                      : d),
+                                    z + (edge.y < 0   ? -1
+                                         : edge.y > 0 ? Side
+                                                      : d)};
+                pairs.push_back({i, inside, across, canonical(outside),
+                                 regions[across].deep});
+                if (int(pairs.size()) >= pairBatch) flushPairs();
+            }
+        }
+    }
+    flushPairs();
+    constexpr size_t ExpandBatch = 4096;
+    for (;;) {
+        std::vector<SampleRequest> batch;
+        while (!deepQueue.empty()) {
+            const int i = deepQueue.back();
+            deepQueue.pop_back();
+            const int x = i % width * Side, z = i / width * Side;
+            const auto next = neighbors(i);
+            for (size_t side = 0; side < next.size(); ++side) {
+                const int across = next[side];
+                if (across < 0 || !regions[across].possibleOcean) continue;
+                if (regions[across].deep) {
+                    connectDeep(across);
+                    continue;
+                }
+                if (regions[across].oceanSource) continue;
+                const auto edge = Directions[side];
+                for (int d = 0; d < Side; ++d) {
+                    const Vec2i p{x + (edge.x < 0   ? -1
+                                       : edge.x > 0 ? Side
+                                                    : d),
+                                  z + (edge.y < 0   ? -1
+                                       : edge.y > 0 ? Side
+                                                    : d)};
+                    markCandidate(across, p, batch);
+                }
+            }
+        }
+        size_t expanded = 0;
+        while (!wetQueue.empty() && expanded < ExpandBatch) {
+            const auto current = wetQueue.front();
+            wetQueue.pop_front();
+            ++expanded;
+            for (const auto dir : Directions) {
+                const auto p =
+                    canonical({current.tile.x + dir.x, current.tile.y + dir.y});
+                const int across = p.y / Side * width + p.x / Side;
+                if (across < 0 || across >= int(regions.size()) ||
+                    !regions[across].possibleOcean)
+                    continue;
+                if (regions[across].deep)
+                    connectDeep(across);
+                else if (!regions[across].oceanSource)
+                    markCandidate(across, p, batch);
+            }
+        }
+        if (batch.empty()) {
+            if (deepQueue.empty() && wetQueue.empty()) break;
+            continue;
+        }
+        sampleBatch(batch);
+        for (size_t k = 0; k < batch.size(); ++k) {
+            if (!wetFlags[k]) continue;
+            const auto& request = batch[k];
+            regionOcean[request.region] = 1;
+            wetQueue.push_back({request.region, request.tile});
+        }
+    }
+    oceanRegionsReady.store(true, std::memory_order_release);
+}
+
 bool GeneratedHydrology::regionHasOcean(int region) const {
     const auto& water = regions[region];
     if (water.oceanSource) return true;
@@ -1906,6 +2180,23 @@ bool GeneratedHydrology::regionHasOcean(int region) const {
                std::any_of(it->second.bits.begin(), it->second.bits.end(),
                            [](uint64_t word) { return word != 0; });
     };
+    if (isSphere() && connectedSphereOcean()) {
+        if (oceanRegionsReady.load(std::memory_order_acquire))
+            return regionOcean[region] != 0;
+        Cached ready;
+        {
+            std::lock_guard lock(cacheMutex);
+            if (const auto it = cache.find(key); it != cache.end())
+                ready = it->second.value;
+        }
+        if (ready.valid()) return containsWater(*ready.get());
+        bool aborted = false;
+        const bool found = containsWater(
+            surveyConnectedOcean(region, SeaY, {}, true, 4000000, &aborted));
+        if (!aborted) return found;
+        std::call_once(oceanRegionsOnce, [this] { computeOceanRegions(); });
+        return regionOcean[region] != 0;
+    }
     if (!oceanAcrossBasins) return containsWater(*footprint(key));
     Cached ready;
     {

@@ -618,7 +618,6 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                                         progress.maxCellsX,
                                         progress.maxCellsY));
 
-    feature_trace::capture(world, "rivers");
     // 5) Ordinary latitude-driven biomes, features and the sphere
     // polar caps. The Torus band layout is replaced by caps around the atlas
     // centre and four corners; eligibility uses each region's own baseline
@@ -709,16 +708,13 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
 
     // Cliffs are a roof-only pass over the carved surface, so removing a cell
     // that touches generated water does not require rebuilding hydrology.
-    feature_trace::capture(world, "hydrology", lakeCoverage);
     removeWetSphereCliffs(world, lakeCoverage, shouldCancel);
-    feature_trace::capture(world, "wet_veto", lakeCoverage);
     if (shouldCancel()) return {};
 
     // 7) Apply the same standing-water and lowland labels as Torus.
     landforms::relabelDeltas(world);
-    feature_trace::capture(world, "deltas", lakeCoverage);
     classifyStandingWater(lakeCoverage, shouldCancel);
-    feature_trace::capture(world, "standing_water", lakeCoverage);
+    feature_trace::capture(world, "standing_water");
     if (shouldCancel()) return {};
 
     if (progress)
@@ -749,12 +745,10 @@ void WorldGenerator::generateSphereLandmarks(
     selectSphereClusterFamily(world, landforms::ClusterFamily::SaltFlats,
                               shouldCancel);
     if (shouldCancel()) return;
-    feature_trace::capture(world, "salt");
     selectSphereClusterFamily(world, landforms::ClusterFamily::Badlands,
                               shouldCancel);
     if (shouldCancel()) return;
 
-    feature_trace::capture(world, "badlands");
     // Broad relief sites span a full 3x3 region square. The shared selector
     // reads only the region's own rolls and the seam-safe river square, so a
     // worker never depends on another row's feature writes. A clustered dry
@@ -775,7 +769,6 @@ void WorldGenerator::generateSphereLandmarks(
     });
     if (shouldCancel()) return;
 
-    feature_trace::capture(world, "relief");
     // Volcanoes are selected after the broad relief families, matching the
     // Torus feature order. The roll and size are stable hashes of the
     // canonical region, so a province footprint that crosses an atlas seam
@@ -794,9 +787,7 @@ void WorldGenerator::generateSphereLandmarks(
     });
     if (shouldCancel()) return;
 
-    feature_trace::capture(world, "volcanoes");
     selectSphereWetlands(settings, assets, shouldCancel);
-    feature_trace::capture(world, "wetlands");
     if (shouldCancel()) return;
 
     // A small atlas can miss every rare crater roll. The shared fallback
@@ -804,17 +795,14 @@ void WorldGenerator::generateSphereLandmarks(
     // seam-aware river and overlap helpers, so the chosen site is the same
     // physical crater a Torus with the same rolls would take.
     landforms::selectMissingCrater(world, shouldCancel);
-    feature_trace::capture(world, "fallback");
     if (shouldCancel()) return;
     landforms::excludeVolcanoesOnRelief(world);
-    feature_trace::capture(world, "volcano_veto");
 
     // Bounded ravine lines run after every other surface family except cliffs,
     // exactly as on a Torus. Canonical six-region cells are clipped at the
     // atlas edge and every member stores one selector; a strip near a seam is
     // sampled through its signed image by the terrain field.
     landforms::selectRavines(world, shouldCancel);
-    feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;
 
     const features::StandingWater cliffWater(world);
@@ -862,17 +850,14 @@ void WorldGenerator::generateSphereLandmarks(
                 .addOperation(TerrainOp::Ridge);
         }
 
-    feature_trace::capture(world, "cliffs");
     landforms::selectGlaciers(world, shouldCancel);
     if (shouldCancel()) return;
     landforms::enforceLandformExclusion(world, shouldCancel);
     if (shouldCancel()) return;
-    feature_trace::capture(world, "glaciers");
 
     // One shared flat datum per salt province, from the lowest base ground in
     // the cell. The level is persisted on every member and also lowers fully
     // internal region heights, so hydrology and distant LOD replay the same
     // pan without re-sampling the reference region.
     resolveSphereSaltPanLevels(world, shouldCancel);
-    feature_trace::capture(world, "salt_heights");
 }

@@ -463,7 +463,7 @@ class GeneratedHydrology {
     // entries scale with bucket area, while a point query still finds the
     // same capsule of spans and scans the same average candidates per bucket.
     // At 1024^2 this quarters the largest hydrology owner.
-    static constexpr int RiverIndexBucket = 32;
+    static constexpr int RiverIndexBucket = 16;
     std::unordered_map<uint64_t, std::vector<uint32_t>> riverIndex;
     // Sphere route construction keeps its beds and spans in one signed
     // unwrapped chart. This parallel index serves those internal probes until
@@ -488,8 +488,10 @@ class GeneratedHydrology {
     Footprint refineOcean(int region, int level) const;
     Footprint surveyConnectedOcean(int region, int level,
                                    std::optional<Vec2i> point = {},
-                                   bool anyWet = false) const;
+                                   bool anyWet = false, size_t tileBudget = 0,
+                                   bool* aborted = nullptr) const;
     bool surveyedOceanAt(int region, Vec2i tile) const;
+    void computeOceanRegions() const;
     uint64_t oceanKey(int region, int level) const;
     static constexpr uint64_t ConnectedOcean = uint64_t{1} << 63;
     struct OceanMembership {
@@ -509,6 +511,12 @@ class GeneratedHydrology {
         mutable std::unordered_map<int, DeepOcean> deep;
     };
     mutable std::array<OceanShard, OceanShards> oceanShards;
+    // Per-region sea connectivity, computed once from the ocean sources on a
+    // connected sphere. Avoids rescanning every coastal region on each label
+    // or cliff query.
+    mutable std::once_flag oceanRegionsOnce;
+    mutable std::atomic<bool> oceanRegionsReady{false};
+    mutable std::vector<uint8_t> regionOcean;
     OceanShard& oceanShardFor(int region) const {
         return oceanShards[size_t(unsigned(region) % OceanShards)];
     }

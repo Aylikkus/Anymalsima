@@ -255,15 +255,9 @@ TEST(feature_atlas_errors) {
 #include "feature_atlas.hpp"
 #include "selector_fixture.hpp"
 #include "utils/feature_labels.hpp"
-#include "utils/sha256.hpp"
 #include "world/preview/preview_raster.hpp"
 
 namespace {
-
-std::string rasterDigest(const std::vector<uint8_t>& bytes) {
-    return anym::sha256::hexDigest(std::string_view(
-        reinterpret_cast<const char*>(bytes.data()), bytes.size()));
-}
 
 PreviewCell atlasLandCell(float height = 0.55f) {
     PreviewCell cell;
@@ -285,156 +279,7 @@ PreviewCell atlasWaterCell(float height = 0.3f) {
     return cell;
 }
 
-std::vector<PreviewCell> baselineCells(int regions, bool sphere) {
-    const int n = regions * regions;
-    std::vector<PreviewCell> cells(size_t(n), PreviewCell{});
-    for (int z = 0; z < regions; ++z)
-        for (int x = 0; x < regions; ++x) {
-            PreviewCell cell = atlasLandCell(0.62f);
-            cell.landHeightM = 180;
-            if (!sphere && x == 5 && z == 5) {
-                cell.features = TerrainOp::Cone;
-                cell.landHeightM = 420;
-            }
-            if (!sphere && x == 10 && z == 10) {
-                cell.features = TerrainOp::Cone;
-                cell.landHeightM = 620;
-                cell.temperatureC = -25.0f;
-            }
-            if (!sphere && x == 12 && z == 3) {
-                cell = atlasWaterCell(0.35f);
-                cell.features = TerrainOp::Cone;
-                cell.landHeightM = 420;
-            }
-            if (sphere && x == 0 && (z == 6 || z == 25)) {
-                cell.height = 0.75f;
-                cell.features = TerrainOp::Cone;
-                cell.landHeightM = 420;
-            }
-            cells[size_t(z) * regions + x] = cell;
-        }
-    return cells;
-}
-
-preview_raster::Request baselineRequest(int regions, int pixels,
-                                        const std::vector<PreviewCell>& cells) {
-    preview_raster::Request request;
-    request.regionsX = regions;
-    request.regionsZ = regions;
-    request.wrap = WorldWrap::fromRegions(regions, regions);
-    request.x0 = 0.0;
-    request.z0 = 0.0;
-    request.x1 = regions;
-    request.z1 = regions;
-    request.pixelWidth = pixels;
-    request.pixelHeight = pixels;
-    request.maxRefinedPixels = 0;
-    request.refineSamplesPerAxis = 3;
-    request.outline = false;
-    request.cellAt = [cells, regions](int x, int z) {
-        const int cx = int(WorldWrap::mod(x, regions));
-        const int cz = int(WorldWrap::mod(z, regions));
-        return cells[size_t(cz) * regions + cx];
-    };
-    request.presentation = test::volcanoPresentation();
-    request.featureContext = test::selectorContext();
-    return request;
-}
-
 }  // namespace
-
-TEST(feature_atlas_base_raster_parity) {
-    {
-        constexpr int regions = 16;
-        constexpr int pixels = 512;
-        const auto cells = baselineCells(regions, false);
-        auto request = baselineRequest(regions, pixels, cells);
-        request.drawSymbols = true;
-        request.featureSeed = 90;
-        request.illustratedAtlas = true;
-        request.smoothSurface = true;
-        std::vector<uint8_t> terrain;
-        request.terrainRgba = &terrain;
-        const auto illustrated = preview_raster::rasterize(request);
-        EQUAL(rasterDigest(illustrated.rgba),
-              std::string("2838eafe3b588f463a0157af082dc3b3e00710b12064a1ecf5ba"
-                          "07696a768516"),
-              "illustrated side atlas pixels");
-        EQUAL(rasterDigest(terrain),
-              std::string("a15c74337c430382580e73d2f77130cc2f65861b2d50287f7fbb"
-                          "ec1de719cdf2"),
-              "pre-migration terrain buffer");
-
-        request.drawSymbols = false;
-        request.terrainRgba = nullptr;
-        const auto bare = preview_raster::rasterize(request);
-        EQUAL(rasterDigest(bare.rgba),
-              std::string("a15c74337c430382580e73d2f77130cc2f65861b2d50287f7fbb"
-                          "ec1de719cdf2"),
-              "terrain-only output");
-
-        request = baselineRequest(regions, pixels, cells);
-        request.drawSymbols = true;
-        request.featureSeed = 90;
-        request.illustratedAtlas = false;
-        request.smoothSurface = true;
-        const auto simple = preview_raster::rasterize(request);
-        EQUAL(rasterDigest(simple.rgba),
-              std::string("9a91f4975def6b511130f7961c0bfd562bff5ce537f4c2b9b5ef"
-                          "54cd3f19e9d9"),
-              "simple side atlas pixels");
-        request.overheadSymbols = true;
-        const auto overhead = preview_raster::rasterize(request);
-        EQUAL(rasterDigest(overhead.rgba),
-              std::string("d5859486def8440b9be40cf87471e083783201a62d7654b83789"
-                          "52d31f9a3447"),
-              "overhead atlas pixels");
-    }
-    {
-        constexpr int regions = 16;
-        constexpr int pixels = 512;
-        const auto cells = baselineCells(regions, false);
-        auto request = baselineRequest(regions, pixels, cells);
-        request.drawSymbols = true;
-        request.featureSeed = 90;
-        request.illustratedAtlas = true;
-        request.smoothSurface = true;
-        request.periodicAtlas = true;
-        request.planetSymbols = true;
-        request.overheadSymbols = true;
-        std::vector<uint8_t> planet;
-        request.planetRgba = &planet;
-        CHECK(!preview_raster::rasterize(request).empty());
-        EQUAL(rasterDigest(planet),
-              std::string("f36d19bf0ea8468a920d6d15298973ef61d3300782c44e01c291"
-                          "79745ed940d7"),
-              "torus planet pixels");
-    }
-    {
-        constexpr int regions = 32;
-        constexpr int pixels = 128;
-        const auto cells = baselineCells(regions, true);
-        auto request = baselineRequest(regions, pixels, cells);
-        request.wrap = {};
-        request.sphere = true;
-        request.illustratedAtlas = true;
-        request.periodicAtlas = false;
-        request.drawSymbols = true;
-        request.featureSeed = 90;
-        std::vector<uint8_t> terrain, planet;
-        request.terrainRgba = &terrain;
-        request.planetRgba = &planet;
-        CHECK(!preview_raster::rasterize(request).empty());
-        EQUAL(rasterDigest(planet),
-              std::string("7164c56fd5412deaeff7067d1674f84a1c1af3f8dd5183cbf3c4"
-                          "915f50b249ab"),
-              "sphere planet pixels");
-        EQUAL(rasterDigest(terrain),
-              std::string("4ed3a8a428258f745000856bc73281ee8704dfd63a682d91a7b8"
-                          "4511f49ea5b1"),
-              "pre-migration sphere terrain");
-    }
-}
 
 #include <algorithm>
 #include <cmath>

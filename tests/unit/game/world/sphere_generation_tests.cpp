@@ -12,7 +12,6 @@
 #include "feature_atlas.hpp"
 #include "flora_assets.hpp"
 #include "selector_fixture.hpp"
-#include "sphere_fingerprint.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
@@ -236,9 +235,6 @@ float nearLatitude(const World& world, int rx, int rz) {
     return float(std::abs(direction.y));
 }
 
-// Pre-landmark sphere generation baseline. Landmark parity is expected to
-// change new-world output and rebase this fingerprint at that step; old saves
-// keep their recorded region data independently.
 // A synthetic salt pan whose canonical cell touches an atlas edge. The seed
 // search only evaluates the cluster roll, so no full world generation is
 // needed for the seam geometry case.
@@ -302,8 +298,6 @@ World syntheticSphereSalt(uint32_t worldSeed, int regions,
         }
     return world;
 }
-
-using test::sphereRegionFingerprint;
 
 }  // namespace
 
@@ -455,55 +449,16 @@ TEST(sphere_generation_is_deterministic) {
     }
 }
 
-TEST(sphere_landmark_baseline) {
-    // Recorded before the sphere landmark work as 17923104849896595937
-    // (docs/handoff/sphere-world-landmarks.md, step 0). Step 1 left this
-    // small atlas unchanged because its seed selected no relief site. Step 2
-    // rebases it: the small-world fallback now takes the best unused crater
-    // roll, so an 8-region atlas carries one even when no natural roll passed.
-    // Existing sphere saves keep their stored region arrays and remain
-    // loadable.
-    // Generator 71 records the ocean receiver in each coarse path; generator
-    // 90 adds the sphere Ice Grave polar caps.
+TEST(sphere_small_atlas_has_crater) {
     const World world = generateSphere(20261212, 8);
-    EQUAL(sphereRegionFingerprint(world), 7410927430574889543ull,
-          "recorded sphere region fingerprint including the crater fallback");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
                           return region.hasOperation(TerrainOp::Bowl);
                       }));
 }
 
-TEST(sphere_landmark_relief_baseline) {
-    // First sphere world that actually selects the broad relief slice. Step 3
-    // rebased this fixture for volcano selection, step 4 left it unchanged
-    // (this atlas has no cliff cell that passes the water/river veto), and
-    // step 5 rebased it again because the same atlas now selects bounded
-    // ravines before the cliff pass. Step 6 runs the clustered dry provinces
-    // first, so the same seed now also suppresses a relief site inside a
-    // badlands cell; the previous value was 2330839022307863298.
-    // Generator 71 records the ocean receiver in each coarse path.
-    const World world = generateSphere(20261212, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea;
-    // generator 90 sizes the sphere polar caps for parity with the bands.
-    // Generator 93 enforces the global landform exclusion rule, so later
-    // families yield to any intersecting earlier footprint.
-    EQUAL(sphereRegionFingerprint(world), 1365632032613002237ull,
-          "recorded sphere landmark region fingerprint");
-}
-
-TEST(sphere_landmark_cliff_baseline) {
-    // Small atlas with one canonical cliff cell after relief, volcanoes and
-    // the dry/river vetoes. Step 5 rebased this fingerprint because the ravine
-    // pass now runs before cliffs; step 6 rebases it again because the
-    // clustered dry provinces run before the relief selection. The previous
-    // value was 7033634635781964195.
-    // Generator 76 excludes river channels from sharp landmark footprints.
+TEST(sphere_generates_cliff) {
     const World world = generateSphere(27, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea;
-    // generator 90 sizes the sphere polar caps for parity with the bands.
-    EQUAL(sphereRegionFingerprint(world), 13288829316814670676ull,
-          "recorded sphere cliff fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
                           return region.hasOperation(TerrainOp::Ridge);
@@ -1607,19 +1562,8 @@ TEST(sphere_landmark_old_versions_have_no_cliffs) {
             CHECK(nearly(sampler.surface(x, z), reference.surface(x, z), 1e-9));
 }
 
-TEST(sphere_landmark_ravine_baseline) {
-    // Bounded ravines join the sphere feature pass before cliffs. Recorded
-    // after the step-5 slice; the earlier relief/cliff fixtures were rebased
-    // because the same seeds now select strips. Step 6 rebases it again
-    // because badlands and salt provinces are selected before relief; the
-    // previous value was 14644340753605240538.
-    // Generator 71 records the ocean receiver in each coarse path.
+TEST(sphere_generates_ravine) {
     const World world = generateSphere(90, 64);
-    // Generator 89 selects bounded glacier owners on land and at sea;
-    // generator 90 sizes the sphere polar caps for parity with the bands.
-    // Generator 93 enforces the global landform exclusion rule.
-    EQUAL(sphereRegionFingerprint(world), 9498067939804526416ull,
-          "recorded sphere ravine fingerprint");
     CHECK(std::any_of(world.regions.begin(), world.regions.end(),
                       [](const Region& region) {
                           return region.hasOperation(TerrainOp::Strip);

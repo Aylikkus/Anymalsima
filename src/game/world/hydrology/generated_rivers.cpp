@@ -41,7 +41,10 @@ Projection project(double x, double z, Vec2i from, Vec2i to, int periodX,
     const float px = offsetX, pz = offsetZ;
     const float t =
         std::clamp((dx * px + dz * pz) / (dx * dx + dz * dz), 0.f, 1.f);
-    return {t, std::hypot(px - dx * t, pz - dz * t)};
+    // Coordinates are bounded by the atlas, so squared tile distances
+    // cannot overflow. Avoid the general-purpose hypot in this inner loop.
+    const float xGap = px - dx * t, zGap = pz - dz * t;
+    return {t, std::sqrt(xGap * xGap + zGap * zGap)};
 }
 
 double pointSegmentDistanceSq(double px, double pz, double ax, double az,
@@ -228,12 +231,37 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
     const bool wideRivers = generatorVersion >= WorldMeta::WideRiverVersion;
     const bool deltaArea =
         !wideRivers && !deltas.empty() && inDeltaRegion(x, z);
+    // Dense bends can put hundreds of spans in one bucket. Only the
+    // winning projection needs a station, cross section and flow vector.
+    const Span* winner = nullptr;
+    Projection nearest{};
+    const bool sphere = isSphere();
     for (uint32_t i : *candidates) {
         const auto& span = spans[i];
         const Vec2i from = span.from();
         const Vec2i to = span.to();
-        const auto p = project(x, z, from, to, isSphere() ? 0 : width * Side,
-                               isSphere() ? 0 : height * Side);
+        Projection p{};
+        if (sphere) {
+            const float radius0 = span.radius0();
+            const float radius1 = span.radius1();
+            const float pad =
+                std::min(best, std::max(radius0, radius1) + BankWidth);
+            const float dx = float(span.deltaX), dz = float(span.deltaZ);
+            const float px = float(x - from.x), pz = float(z - from.y);
+            if (std::abs(px) > pad + std::abs(dx) ||
+                std::abs(pz) > pad + std::abs(dz))
+                continue;
+            const float t =
+                std::clamp((dx * px + dz * pz) / (dx * dx + dz * dz), 0.f, 1.f);
+            const float gx = px - dx * t, gz = pz - dz * t;
+            const float distance2 = gx * gx + gz * gz;
+            const float radius = std::lerp(radius0, radius1, t);
+            const float limit = radius + BankWidth;
+            if (distance2 > limit * limit) continue;
+            p = {t, std::sqrt(distance2)};
+        } else {
+            p = project(x, z, from, to, width * Side, height * Side);
+        }
         const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
         if (p.distance > radius + BankWidth) continue;
         // Wet channel cores take precedence over another channel's bank.
@@ -243,6 +271,16 @@ std::optional<GeneratedHydrology::Channel> GeneratedHydrology::riverAt(
                 : p.distance + (wideRivers ? MaxRiverWidth : 32);
         if (priority >= best) continue;
         best = priority;
+        winner = &span;
+        nearest = p;
+        if (best == 0.f) break;
+    }
+    if (!winner) return {};
+    {
+        const auto& span = *winner;
+        const Vec2i from = span.from(), to = span.to();
+        const auto p = nearest;
+        const float radius = std::lerp(span.radius0(), span.radius1(), p.t);
         if (station) {
             const int steps = std::max(std::abs(int(span.deltaX)),
                                        std::abs(int(span.deltaZ)));
@@ -2230,14 +2268,64 @@ bool GeneratedHydrology::certifyReaches(const std::function<bool()>& cancelled,
                 return it->second.sampler;
             };
             std::unordered_map<uint64_t, Column> columns;
+            struct CachedChannel {
+                std::optional<Channel> channel;
+                Vec2i station{};
+            };
+            std::unordered_map<uint64_t, CachedChannel> channels;
+            const auto channelAt = [&](Vec2i tile) -> const CachedChannel& {
+                const Vec2i p = canonical(tile);
+                const auto key = bucketKey(p.x, p.y);
+                auto it = channels.find(key);
+                if (it == channels.end()) {
+                    Vec2i station{};
+                    auto channel = riverAt(p.x, p.y, &station);
+                    it = channels
+                             .emplace(key, CachedChannel{std::move(channel),
+                                                         station})
+                             .first;
+                }
+                return it->second;
+            };
+            const auto sphereWater = [&](Vec2i tile, int groundY) {
+                const Vec2i p = canonical(tile);
+                const auto& cached = channelAt(p);
+                auto standing = standingWaterAt(p.x, p.y, groundY);
+                if (cached.channel) {
+                    const auto& channel = *cached.channel;
+                    if (channel.distance <= channel.radius &&
+                        (!boundedBanks || !standing.wet()) &&
+                        channel.water.surfaceY > standing.surfaceY &&
+                        channel.water.surfaceY > groundY + 1 &&
+                        (generatorVersion < WorldMeta::GroundedSpringVersion ||
+                         groundY >= channel.bedY - 2) &&
+                        channel.water.depth(groundY) <= MaxRiverDepth)
+                        return channel.water;
+                }
+                return standing;
+            };
             const auto sample = [&](Vec2i tile) -> Column {
                 const auto key = bucketKey(tile.x, tile.y);
                 if (const auto it = columns.find(key); it != columns.end())
                     return it->second;
                 const auto& terrain = terrainAt(tile);
                 const int floor = terrain.floorSurface(tile.x, tile.y);
-                const Column column{floor,
-                                    terrain.water(tile.x, tile.y, floor)};
+                WaterSurface water;
+                if (isSphere()) {
+                    if (terrain.volcanoDry(tile.x, tile.y)) {
+                        water = {};
+                    } else {
+                        water = sphereWater(tile, floor);
+                        if (generatorVersion >=
+                                WorldMeta::SphereNaturalShapeVersion &&
+                            water.wet() && water.surfaceY <= floor + 1 &&
+                            !terrain.surfaceShape(tile.x, tile.y).code())
+                            water = {};
+                    }
+                } else {
+                    water = terrain.water(tile.x, tile.y, floor);
+                }
+                const Column column{floor, water};
                 if (contained) columns.emplace(key, column);
                 return column;
             };
@@ -2289,6 +2377,13 @@ bool GeneratedHydrology::certifyReaches(const std::function<bool()>& cancelled,
                     return bucketKey(p.x, p.y);
                 };
                 if (!scanChannel([&](Vec2i tile, uint64_t key) {
+                        // Reject the empty corners of padded span rectangles
+                        // before sampling terrain, water and bank neighbours.
+                        const auto& cached = channelAt(tile);
+                        if (!cached.channel ||
+                            cached.channel->water.reach != reach.id ||
+                            cached.channel->distance > cached.channel->radius)
+                            return true;
                         const auto column = sample(tile);
                         if (column.water.reach != reach.id) return true;
                         int level = column.water.surfaceY;
@@ -2300,12 +2395,8 @@ bool GeneratedHydrology::certifyReaches(const std::function<bool()>& cancelled,
                         }
                         grade.emplace(key, level);
                         if (levelSections) {
-                            Vec2i station{};
-                            const auto channel =
-                                riverAt(tile.x, tile.y, &station);
-                            if (!channel || channel->water.reach != reach.id)
-                                return true;
-                            sections[stationKey(station)].tiles.push_back(key);
+                            sections[stationKey(cached.station)]
+                                .tiles.push_back(key);
                         }
                         return true;
                     }))
@@ -2433,9 +2524,10 @@ bool GeneratedHydrology::certifyReaches(const std::function<bool()>& cancelled,
                     if (!stitch()) return false;
                 }
                 for (const auto [key, level] : grade) {
-                    const auto original =
-                        riverAt(int(uint32_t(key)), int(uint32_t(key >> 32)));
-                    if (original && level < original->water.surfaceY)
+                    const auto& original = channelAt(
+                        {int(uint32_t(key)), int(uint32_t(key >> 32))});
+                    if (original.channel &&
+                        level < original.channel->water.surfaceY)
                         result.grades.emplace_back(key, uint16_t(level));
                 }
                 return true;

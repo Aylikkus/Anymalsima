@@ -323,9 +323,7 @@ World WorldGenerator::generate(
     {
         anym::measure::ScopedPhase phase("World generation/features",
                                          world.regions.size());
-        feature_trace::capture(world, "rivers");
         generateFeatures(settings, assets, shouldCancel);
-        feature_trace::capture(world, "salt_heights");
     }
 
     if (shouldCancel()) return {};
@@ -368,9 +366,7 @@ World WorldGenerator::generate(
             world.hydrology = GeneratedHydrology::build(
                 world, shouldCancel, false, true, true, true, true, true, true);
             if (!world.hydrology || shouldCancel()) return {};
-            feature_trace::capture(world, "preflight");
             removeWetLandmarks(world, {}, shouldCancel);
-            feature_trace::capture(world, "preflight_veto");
             if (shouldCancel()) return {};
         }
         // Restoring a salt pan's original heights can move a shoreline or
@@ -387,16 +383,12 @@ World WorldGenerator::generate(
                 &lakeCoverage);
             if (!world.hydrology || lakeCoverage.empty() || shouldCancel())
                 return {};
-            feature_trace::capture(world, "hydrology", lakeCoverage);
             if (!removeWetLandmarks(world, lakeCoverage, shouldCancel)) break;
             if (shouldCancel()) return {};
-            feature_trace::capture(world, "retry_veto", lakeCoverage);
             anym::measure::count("hydrology rebuilds");
         }
         anym::measure::count("hydrology rebuilds total", rebuilds);
-        feature_trace::capture(world, "wet_veto", lakeCoverage);
         addDepressionSaltPans(world, lakeCoverage, shouldCancel);
-        feature_trace::capture(world, "depression_pans", lakeCoverage);
     }
     if (shouldCancel()) return {};
     anym::measure::snapshot(
@@ -409,9 +401,7 @@ World WorldGenerator::generate(
         // The river trace can touch the coast in several regions. Only a
         // region with a real fan may carry the Delta label on the map.
         landforms::relabelDeltas(world);
-        feature_trace::capture(world, "deltas", lakeCoverage);
         classifyStandingWater(lakeCoverage, shouldCancel);
-        feature_trace::capture(world, "standing_water", lakeCoverage);
     }
     if (shouldCancel()) return {};
     {
@@ -1510,10 +1500,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // seam-crossing candidate through the atlas topology.
     feature_trace::capture(world, "regional");
     landforms::selectMissingCrater(world, shouldCancel);
-    feature_trace::capture(world, "fallback");
     if (shouldCancel()) return;
     landforms::excludeVolcanoesOnRelief(world);
-    feature_trace::capture(world, "volcano_veto");
 
     features::publishRegional(world, features::Stage::RareVegetation,
                               shouldCancel);
@@ -1527,7 +1515,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // on every member region. The sampler recovers the same strip from that
     // code, so a hill-and-plain transition is not missed by a fixed roll.
     landforms::selectRavines(world, shouldCancel);
-    feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;
 
     const features::StandingWater cliffWater(world);
@@ -1567,16 +1554,13 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         if (shouldCancel()) return;
     }
 
-    feature_trace::capture(world, "cliffs");
     removeWetLandmarks(world, {}, shouldCancel);
     if (shouldCancel()) return;
 
-    feature_trace::capture(world, "coarse_veto");
     landforms::selectGlaciers(world, shouldCancel);
     if (shouldCancel()) return;
     landforms::enforceLandformExclusion(world, shouldCancel);
     if (shouldCancel()) return;
-    feature_trace::capture(world, "glaciers");
 
     // A clustered salt pan is a dent, not a bench. Resolve one flat level for
     // each province from the lowest actual base height in its cell (not the
@@ -1616,7 +1600,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         }
         region.landform_level_m = level;
     }
-    feature_trace::capture(world, "salt_levels");
     // Only after every pan level is fixed, lower the interior region heights.
     // Region height describes the highest ground in the region. A region
     // wholly inside the flat disc takes the pan level; a boundary region

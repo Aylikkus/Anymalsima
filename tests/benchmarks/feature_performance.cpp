@@ -1,9 +1,7 @@
-// Reproducible CPU performance, allocation and stress harness for the
-// data-driven feature pipeline (Gate I). It links production code only; the
-// same source can be built against the frozen Gate A tree when
-// FEATURE_BENCH_CATALOG is not defined (the pre-migration API has no catalog
-// argument).
-//
+// CPU performance, allocation and stress harness for data-driven features.
+// Set ANYM_MEASURE=1 to report generation and hydrology phase timings.
+//   feature_performance --sphere [side] [seed]
+//   feature_performance --creation [side] [seed] [runs]
 //   feature_performance --check
 //   feature_performance --report [repeats] [--stress-only]
 #include <algorithm>
@@ -34,15 +32,14 @@
 #include "serialization/file_io.hpp"
 #include "test.hpp"
 #include "world/chunk/chunk.hpp"
-#ifdef FEATURE_BENCH_CATALOG
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/features/load.hpp"
-#endif
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/surface_sampler.hpp"
 #include "world/generation/terrain_sampler.hpp"
+#include "world/generation/world_generation_task.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/lod/terrain_lod.hpp"
 #include "world/preview/preview_build.hpp"
@@ -101,9 +98,7 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
 
 namespace {
 using Clock = std::chrono::steady_clock;
-#ifdef FEATURE_BENCH_CATALOG
 constexpr const char* Root = ASSET_ROOT;
-#endif
 
 struct Allocation {
     uint64_t count = 0;
@@ -271,9 +266,7 @@ WorldGenSettings settingsFor(const Workload& workload) {
 
 struct Loaded {
     test::FloraAssets assets;
-#ifdef FEATURE_BENCH_CATALOG
     std::shared_ptr<const features::Catalog> catalog;
-#endif
 };
 
 void loadContent(test::FloraAssets& assets) {
@@ -282,7 +275,6 @@ void loadContent(test::FloraAssets& assets) {
     assets.loadContent<Block>("blocks/weather.json");
 }
 
-#ifdef FEATURE_BENCH_CATALOG
 void loadCatalog(Loaded& loaded) {
     features::loadCatalog(
         loaded.assets,
@@ -291,20 +283,13 @@ void loadCatalog(Loaded& loaded) {
         Root);
     loaded.catalog = loaded.assets.getCatalog<features::Catalog>();
 }
-#endif
 
 World generateWorld(const Loaded& loaded, const Workload& workload) {
     const auto settings = settingsFor(workload);
     const auto never = [] { return false; };
-#ifdef FEATURE_BENCH_CATALOG
     return WorldGenerator{}.generate(
         settings, const_cast<test::FloraAssets*>(&loaded.assets), never, {},
         loaded.catalog);
-#else
-    (void)loaded;
-    return WorldGenerator{}.generate(
-        settings, const_cast<test::FloraAssets*>(&loaded.assets), never);
-#endif
 }
 
 uint8_t materialBlock(const Loaded& loaded, const char* key) {
@@ -321,21 +306,6 @@ struct ChunkInputs {
     ChunkColumnInputs columns;
 };
 
-#ifndef FEATURE_BENCH_CATALOG
-ChunkInputs chunkInputs(const World& world, const Loaded& loaded,
-                        const ChunkCoord& chunk) {
-    const Vec2u region{chunk.x / CHUNKS_PER_REGION,
-                       chunk.z / CHUNKS_PER_REGION};
-    auto halo = TerrainNeighborhood::capture(world, region, loaded.assets);
-    const auto columns = TerrainSampler(halo).columns(chunk.x, chunk.z);
-    const auto& r = world.regions.at(size_t(region.y) * world.width + region.x);
-    LayersGenerator layers(world.genSettings, &loaded.assets);
-    auto stack = layers.get(r);
-    auto soil =
-        SoilGenerator::select(r, loaded.assets, world.genSettings.feature_seed);
-    return {std::move(halo), std::move(stack), soil, columns};
-}
-#else
 ChunkInputs chunkInputs(const World& world, const Loaded& loaded,
                         const ChunkCoord& chunk) {
     const Vec2u region{chunk.x / CHUNKS_PER_REGION,
@@ -351,7 +321,6 @@ ChunkInputs chunkInputs(const World& world, const Loaded& loaded,
                               world.featureContext.get());
     return {std::move(halo), std::move(stack), soil, columns};
 }
-#endif
 
 void generateChunk(const World& world, const Loaded& loaded,
                    const ChunkInputs& inputs, const ChunkCoord& chunk,
@@ -361,12 +330,10 @@ void generateChunk(const World& world, const Loaded& loaded,
     const auto& r = world.regions.at(size_t(region.y) * world.width + region.x);
     uint8_t ice = materialBlock(loaded, "blocks.ice");
     uint8_t snow = materialBlock(loaded, "blocks.snow");
-#ifdef FEATURE_BENCH_CATALOG
     if (loaded.catalog && loaded.catalog->worldMaterials) {
         ice = loaded.catalog->worldMaterials->frozenWaterBlock;
         snow = loaded.catalog->worldMaterials->snowDepositBlock;
     }
-#endif
     LocationGenerator{}.generateChunk(
         result, chunk,
         {region.x * CHUNKS_PER_REGION, 0, region.y * CHUNKS_PER_REGION}, r,
@@ -517,9 +484,7 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         input.world = &world;
         input.assets = const_cast<test::FloraAssets*>(&loaded.assets);
         input.featureSeed = uint32_t(world.genSettings.feature_seed);
-#ifdef FEATURE_BENCH_CATALOG
         input.featureContext = world.featureContext;
-#endif
         preview_atlas::Input request;
         const int longSide = std::max(world.width, world.height);
         request.pixelWidth = 256 * world.width / longSide;
@@ -539,7 +504,6 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
     }
 }
 
-#ifdef FEATURE_BENCH_CATALOG
 std::shared_ptr<const features::Catalog> addInactiveFeatures(
     const Loaded& loaded, int count) {
     std::vector<features::Definition> definitions;
@@ -614,10 +578,8 @@ std::shared_ptr<const features::Catalog> addDenseEffects(const Loaded& loaded,
     }
     return features::compile(std::move(definitions), &loaded.assets);
 }
-#endif
 
 void runStress(Loaded& loaded, int repeats) {
-#ifdef FEATURE_BENCH_CATALOG
     const auto startAlloc = allocations();
     std::shared_ptr<const features::Catalog> inactive;
     const auto inactiveLoad =
@@ -700,11 +662,6 @@ void runStress(Loaded& loaded, int repeats) {
     std::printf("stress allocations=%llu bytes=%llu\n",
                 (unsigned long long)stressAlloc.count,
                 (unsigned long long)stressAlloc.bytes);
-#else
-    (void)loaded;
-    (void)repeats;
-    std::printf("stress unavailable without the feature catalog\n");
-#endif
 }
 
 int checkMode() {
@@ -712,7 +669,6 @@ int checkMode() {
     const auto contentLoad = measure([&] { loadContent(loaded.assets); });
     std::printf("loaded content_ms=%.3f alloc=%llu\n", contentLoad.ms,
                 (unsigned long long)contentLoad.allocation.count);
-#ifdef FEATURE_BENCH_CATALOG
     const auto catalogLoad = measure([&] { loadCatalog(loaded); });
     std::printf("loaded catalog_ms=%.3f alloc=%llu features=%zu\n",
                 catalogLoad.ms,
@@ -722,7 +678,6 @@ int checkMode() {
     CHECK(loaded.catalog->keys.size() == 24);
     const auto& regional = loaded.catalog->torus[0];
     CHECK(!regional.empty());
-#endif
     for (const Workload& workload : Workloads) {
         auto world = generateWorld(loaded, workload);
         CHECK(world.regions.size() == size_t(workload.size) * workload.size);
@@ -761,9 +716,7 @@ int checkMode() {
         CHECK(afterSecond.count == 0);
         (void)inputs;
     }
-#ifdef FEATURE_BENCH_CATALOG
     runStress(loaded, 1);
-#endif
     return 0;
 }
 
@@ -776,11 +729,9 @@ int reportMode(int repeats, bool stressOnly) {
         SphereOctahedralProjectionVersion, std::thread::hardware_concurrency());
     const auto contentLoad = measure([&] { loadContent(loaded.assets); });
     if (!stressOnly) reportSeries("loading/content", {contentLoad});
-#ifdef FEATURE_BENCH_CATALOG
     const auto catalogLoad = measure([&] { loadCatalog(loaded); });
     if (!stressOnly) reportSeries("loading/features", {catalogLoad});
     CHECK(loaded.catalog != nullptr);
-#endif
     if (!stressOnly) {
         for (const Workload& workload : Workloads) {
             std::vector<Sample> samples;
@@ -792,13 +743,8 @@ int reportMode(int repeats, bool stressOnly) {
                 const auto before = allocations();
                 const auto cpuStart = processCpuNanos();
                 const auto start = Clock::now();
-#ifdef FEATURE_BENCH_CATALOG
                 auto world = WorldGenerator{}.generate(
                     settings, &loaded.assets, never, {}, loaded.catalog);
-#else
-                auto world =
-                    WorldGenerator{}.generate(settings, &loaded.assets, never);
-#endif
                 const auto end = Clock::now();
                 const auto cpuEnd = processCpuNanos();
                 sample.ms =
@@ -828,10 +774,98 @@ int reportMode(int repeats, bool stressOnly) {
                 (unsigned long long)currentRssBytes());
     return 0;
 }
+// Drive the creation screen's CPU workers, including cancellation of stale
+// atlas builds and retention of the preceding world until the next succeeds.
+void measureCreation(Loaded& loaded, const WorldGenSettings& settings,
+                     int runs) {
+    WorldGenTask task;
+    std::unique_ptr<World> world;
+    preview_atlas::Streamer atlas;
+    preview_river_clip::Baker clips;
+    uint64_t revision = 0;
+    bool done = false;
+    task.onStage.connect([&](std::shared_ptr<const PreviewStage> stage) {
+        std::cout << "stage=" << int(stage->kind)
+                  << " rss=" << currentRssBytes() << std::endl;
+        if (!stage->hasCells()) return;
+        atlas.invalidate(++revision);
+        auto input = std::make_shared<preview_build::AtlasInput>();
+        input->capture(nullptr, stage);
+        input->assets = &loaded.assets;
+        atlas.setBuilder([input](const auto& request, const auto& cancelled) {
+            return preview_build::buildAtlasFrame(*input, request, cancelled);
+        });
+        atlas.request(revision, 1024, 1024,
+                      loaded.catalog->presentationRevision);
+    });
+    task.onRiverClips.connect(
+        [&](auto input) { clips.start(std::move(input)); });
+    task.onFailed.connect(
+        [&] { throw std::runtime_error(task.failureMessage()); });
+    task.onFinished.connect([&] { done = true; });
+    for (int i = 0; i < runs; ++i) {
+        done = false;
+        int baked = 0;
+        auto start = Clock::now();
+        auto next = start;
+        task.start(settings, &loaded.assets, 1024, 1024, true, loaded.catalog);
+        while (!done) {
+            task.update();
+            if (Clock::now() >= next && clips.take()) {
+                ++baked;
+                clips.request();
+                next = Clock::now() +
+                       std::chrono::seconds(preview_river_clip::ClipSeconds);
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(16));
+        }
+        clips.stop();
+        atlas.clear();
+        world = task.takeResult();
+        CHECK(world && world->hydrology);
+        std::cout << "run=" << i + 1 << " seed=" << settings.seed
+                  << " clips=" << baked << " wall_ms="
+                  << std::chrono::duration<double, std::milli>(Clock::now() -
+                                                               start)
+                         .count()
+                  << " rss=" << currentRssBytes()
+                  << " peak_rss_bytes=" << peakRssBytes() << std::endl;
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
     std::string mode = argc > 1 ? argv[1] : "--check";
+    if (mode == "--sphere" || mode == "--creation") {
+        const int side = argc > 2 ? std::stoi(argv[2]) : 512;
+        const uint64_t seed = argc > 3 ? std::stoull(argv[3]) : 20261212;
+        if (side < 1 || side > WorldGenSettings::MaxRegions)
+            throw std::invalid_argument("invalid world side");
+        Loaded loaded;
+        loadContent(loaded.assets);
+        loadCatalog(loaded);
+        if (mode == "--creation") {
+            measureCreation(
+                loaded,
+                settingsFor(
+                    {"sphere", WorldShape::SphereOctahedral, seed, side, {}}),
+                argc > 4 ? std::max(1, std::stoi(argv[4])) : 2);
+            return 0;
+        }
+        World world;
+        const auto sample = measure([&] {
+            world = generateWorld(
+                loaded,
+                {"sphere", WorldShape::SphereOctahedral, seed, side, {}});
+        });
+        CHECK(world.regions.size() == size_t(side) * side);
+        std::cout << "sphere side=" << side << " seed=" << seed
+                  << " rivers=" << world.rivers.size()
+                  << " wall_ms=" << sample.ms << " cpu_ms=" << sample.cpuMs
+                  << " peak_rss_bytes=" << peakRssBytes()
+                  << " world_bytes=" << world.memoryUsage().total() << '\n';
+        return 0;
+    }
     int repeats = 3;
     if (mode == "--report" && argc > 2) repeats = std::atoi(argv[2]);
     if (repeats < 1) repeats = 1;
@@ -840,7 +874,9 @@ int main(int argc, char** argv) try {
         return reportMode(
             repeats, argc > 3 && std::string_view(argv[3]) == "--stress-only");
     std::fprintf(stderr,
-                 "usage: %s --check | --report [repeats] [--stress-only]\n",
+                 "usage: %s --creation [side] [seed] [runs] | --sphere [side] "
+                 "[seed] | --check | --report "
+                 "[repeats] [--stress-only]\n",
                  argv[0]);
     return 2;
 } catch (const std::exception& error) {

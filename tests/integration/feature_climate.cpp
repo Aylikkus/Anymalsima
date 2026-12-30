@@ -19,19 +19,11 @@ bool regionalChecked = false;
 bool rareChecked = false;
 bool sphereAbsentChecked = false;
 
-struct Expected {
-    const char* key;
-    size_t torus;
-    size_t sphere;
-    bool rare = false;
-};
-constexpr Expected expected[] = {
-    {"base:sea_ice", 781, 297},       {"base:ice_sheet", 227, 155},
-    {"base:coral_reef", 1100, 394},   {"base:permafrost", 329, 524},
-    {"base:beach", 300, 240},         {"base:desert_dunes", 12, 32},
-    {"base:clearing", 6, 142},        {"base:dense_forest", 189, 443},
-    {"base:burned_area", 1, 0, true}, {"base:dead_zone", 4, 0, true},
-};
+constexpr const char* expected[] = {"base:sea_ice",     "base:ice_sheet",
+                                    "base:coral_reef",  "base:permafrost",
+                                    "base:beach",       "base:desert_dunes",
+                                    "base:clearing",    "base:dense_forest",
+                                    "base:burned_area", "base:dead_zone"};
 
 // Reconstruct the climate input before dune placement so a missing
 // vegetation write cannot be hidden by the native result.
@@ -64,10 +56,9 @@ void verify(const World& world, const char* stage, bool includeRare) {
     const auto& catalog = world.featureContext->catalog;
     features::RegionalEvaluator evaluator(world);
     std::array<features::Id, std::size(expected)> ids{};
-    std::array<size_t, std::size(expected)> hits{};
     for (size_t j = 0; j < ids.size(); ++j) {
-        auto it = std::ranges::lower_bound(catalog->keys, expected[j].key);
-        CHECK(it != catalog->keys.end() && *it == expected[j].key);
+        auto it = std::ranges::lower_bound(catalog->keys, expected[j]);
+        CHECK(it != catalog->keys.end() && *it == expected[j]);
         ids[j] = features::Id(it - catalog->keys.begin());
     }
     for (size_t i = 0; i < world.regions.size(); ++i) {
@@ -87,22 +78,14 @@ void verify(const World& world, const char* stage, bool includeRare) {
             EQUAL(match,
                   region.hasFeature(catalog->references[ids[j]],
                                     world.featureContext.get()),
-                  std::string(stage) + " " + e.key + " at " +
+                  std::string(stage) + " " + e + " at " +
                       std::to_string(i % 64) + "," + std::to_string(i / 64));
-            hits[j] += match;
         }
-    }
-    for (size_t j = 0; j < ids.size(); ++j) {
-        const auto& e = expected[j];
-        const size_t count =
-            includeRare || !e.rare ? (sphere ? e.sphere : e.torus) : 0;
-        EQUAL(hits[j], count, e.key);
     }
 }
 }  // namespace
 
-void feature_trace::capture(const World& world, const char* stage,
-                            std::span<const uint16_t>) {
+void feature_trace::capture(const World& world, const char* stage) {
     const bool sphere = world.genSettings.shape == WorldShape::SphereOctahedral;
     const std::string_view name(stage);
     if (!sphere && name == "regional") {

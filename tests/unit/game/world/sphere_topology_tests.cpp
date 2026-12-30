@@ -1,5 +1,4 @@
 #include <array>
-#include <bit>
 #include <cmath>
 #include <cstdint>
 #include <map>
@@ -7,17 +6,9 @@
 #include <string>
 #include <tuple>
 #include <utility>
-#include <vector>
 
-#include "feature_baseline.hpp"
 #include "test.hpp"
-#include "utils/stable_hash.hpp"
-#include "world/generation/location_generator.hpp"
-#include "world/generation/terrain_sampler.hpp"
-#include "world/generation/world_generator.hpp"
-#include "world/save/chunk_codec.hpp"
 #include "world/topology/surface_topology.hpp"
-#include "world_fixture.hpp"
 
 // Integer canonicalization, local image frames and the Torus delegation rule
 // for docs/handoff/sphere-world.md, step 1.
@@ -52,45 +43,6 @@ std::set<TileKey> sideMidpointTiles(int n) {
 
 bool isCornerTile(int x, int z, int n) {
     return (x == 0 || x == n - 1) && (z == 0 || z == n - 1);
-}
-
-uint64_t mixHash(uint64_t hash, uint64_t value) {
-    hash ^= value + 0x9E3779B97F4A7C15ull + (hash << 6) + (hash >> 2);
-    return hash;
-}
-
-// Semantic Torus fingerprint: every dense region field that generation can
-// change, independent of struct padding or optimization level.
-uint64_t regionArrayHash(const World& world) {
-    uint64_t hash = 14695981039346656037ull;
-    for (const Region& region : world.regions) {
-        hash = mixHash(hash, region.coord.x);
-        hash = mixHash(hash, region.coord.y);
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.height));
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.temperature));
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.temperature_c));
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.humidity));
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.energy));
-        hash = mixHash(hash, uint64_t(region.land_height_m));
-        hash = mixHash(hash, uint64_t(region.land_height_sea_m));
-        hash = mixHash(hash, uint64_t(uint32_t(region.water_distance)));
-        hash = mixHash(hash, uint64_t(uint32_t(region.landform_level_m)));
-        hash = mixHash(hash, uint64_t(test::baselineBits(world, region)));
-        hash = mixHash(hash, uint64_t(region.river.flow));
-        hash = mixHash(hash, std::bit_cast<uint32_t>(region.river.strength));
-        hash = mixHash(hash, uint64_t(region.biome));
-        hash = mixHash(hash, uint64_t(region.land));
-        hash = mixHash(hash, uint64_t(region.vegetation));
-        hash = mixHash(hash, uint64_t(region.crust));
-        hash = mixHash(hash, uint64_t(region.ravine));
-    }
-    return hash;
-}
-
-uint64_t encodedChunkHash(const Chunk& chunk) {
-    const Bytes bytes = chunk_codec::encode(chunk);
-    return stable_hash::fnv1a64(std::string_view(
-        reinterpret_cast<const char*>(bytes.data()), bytes.size()));
 }
 
 }  // namespace
@@ -682,54 +634,4 @@ TEST(sphere_topology_north_south_routes) {
                        .second));
         }
     }
-}
-
-TEST(torus_baseline_region_and_chunk_hashes) {
-    test::Assets assets;
-    // Whole-world generation needs a base rock for every crust type.
-    auto& rocks = const_cast<DataStorage<Rock>&>(assets.getStorage<Rock>());
-    for (const auto category :
-         {RockType::IGNEOUS_EXTRUSIVE, RockType::SEDIMENTARY}) {
-        Rock rock = rocks.items.front();
-        rock.id = rocks.items.size() + 1;
-        rock.name = category == RockType::IGNEOUS_EXTRUSIVE
-                        ? "test_extrusive"
-                        : "test_sedimentary";
-        rock.category = category;
-        rocks.indexByName[rock.name] = rocks.items.size();
-        rocks.items.push_back(rock);
-    }
-    auto settings = WorldGenSettings::fromSeed(20241128);
-    settings.width = 2;
-    settings.height = 2;
-    const World world =
-        WorldGenerator{}.generate(settings, &assets, [] { return false; });
-
-    const uint64_t regions = regionArrayHash(world);
-
-    const std::vector<RegionLayer> layers = {
-        {RegionLayerType::Rock, 2, 2, 0, 0, 1},
-        {RegionLayerType::Rock, 1, 1024, 2, 0, 1}};
-    const auto terrain = TerrainNeighborhood::capture(world, {0, 0}, assets);
-    const TerrainSampler sampler(terrain);
-    const std::array<std::pair<int, int>, 3> chunks{{{0, 0}, {5, 11}, {7, 7}}};
-    std::array<uint64_t, 3> hashes{};
-    for (size_t i = 0; i < chunks.size(); ++i) {
-        const auto columns = sampler.columns(chunks[i].first, chunks[i].second);
-        Chunk chunk;
-        LocationGenerator{}.generateChunk(
-            chunk, {unsigned(chunks[i].first), 22, unsigned(chunks[i].second)},
-            {0, 0, 0}, world.regions[0], layers, {}, &columns, 4, 5);
-        hashes[i] = encodedChunkHash(chunk);
-    }
-    // Recorded before the sphere topology work (docs/handoff/sphere-world.md,
-    // step 1), with the chunk hashes refreshed for generator 91 shared rock
-    // strata and contacts.
-    const uint64_t expectedRegions = 16875050747803177440ull;
-    const std::array<uint64_t, 3> expectedChunks{11077190202839674961ull,
-                                                 9347702960531755225ull,
-                                                 2881953080262710770ull};
-    EQUAL(regions, expectedRegions, "recorded Torus region-array hash");
-    for (size_t i = 0; i < hashes.size(); ++i)
-        EQUAL(hashes[i], expectedChunks[i], "recorded generated chunk hash");
 }

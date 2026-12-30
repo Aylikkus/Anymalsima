@@ -1,17 +1,12 @@
 #pragma once
 
-#include <cstdint>
-#include <span>
-
 class World;
 
-// Only the headless exporter records completed passes. Never inspect a row
-// while another worker may still be writing it.
+// Climate tests replay regional rules before hydrology reclassifies land.
 namespace feature_trace {
-#ifdef ANYM_FEATURE_EXPORT
-void capture(const World&, const char*, std::span<const uint16_t> lakes = {});
+#ifdef ANYM_CLIMATE_TEST
+void capture(const World&, const char*);
 #else
-inline void capture(const World&, const char*, std::span<const uint16_t> = {}) {
-}
+inline void capture(const World&, const char*) {}
 #endif
 }  // namespace feature_trace
