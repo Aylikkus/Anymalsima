@@ -15,6 +15,9 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#if defined(__linux__)
+#include <ctime>
+#endif
 #include <fstream>
 #include <iostream>
 #include <limits>
@@ -148,18 +151,31 @@ uint64_t currentRssBytes() {
 
 struct Sample {
     double ms = 0;
+    double cpuMs = 0;
     Allocation allocation;
 };
+
+uint64_t processCpuNanos() {
+#if defined(__linux__)
+    timespec ts{};
+    if (clock_gettime(CLOCK_PROCESS_CPUTIME_ID, &ts) == 0)
+        return uint64_t(ts.tv_sec) * 1000000000ull + uint64_t(ts.tv_nsec);
+#endif
+    return 0;
+}
 
 template <typename F>
 Sample measure(F&& function) {
     const auto before = allocations();
+    const auto cpuStart = processCpuNanos();
     const auto start = Clock::now();
     function();
     const auto end = Clock::now();
+    const auto cpuEnd = processCpuNanos();
     const auto after = allocations();
     return {
         std::chrono::duration<double, std::milli>(end - start).count(),
+        double(cpuEnd - cpuStart) / 1e6,
         after.delta(before),
     };
 }
@@ -184,11 +200,12 @@ double standardDeviation(const std::vector<double>& values) {
 
 void reportSeries(const std::string& name, const std::vector<Sample>& samples,
                   const std::string& unit = "ms", uint64_t work = 0) {
-    std::vector<double> values;
+    std::vector<double> values, cpuValues;
     uint64_t allocationsMin = UINT64_MAX, allocationsMax = 0;
     uint64_t bytesMin = UINT64_MAX, bytesMax = 0;
     for (const auto& sample : samples) {
         values.push_back(sample.ms);
+        cpuValues.push_back(sample.cpuMs);
         allocationsMin = std::min(allocationsMin, sample.allocation.count);
         allocationsMax = std::max(allocationsMax, sample.allocation.count);
         bytesMin = std::min(bytesMin, sample.allocation.bytes);
@@ -198,14 +215,20 @@ void reportSeries(const std::string& name, const std::vector<Sample>& samples,
     double mean = 0;
     for (double value : values) mean += value;
     mean /= double(values.size());
+    double cpuMean = 0;
+    for (double value : cpuValues) cpuMean += value;
+    cpuMean /= double(cpuValues.size());
+    const double cpuMedian = median(cpuValues);
+    const double cpuSd = standardDeviation(cpuValues);
     std::printf(
         "metric %-34s n=%zu median=%.3f mean=%.3f sd=%.3f min=%.3f "
-        "max=%.3f unit=%s work=%llu alloc=[%llu..%llu] bytes=[%llu..%llu]\n",
+        "max=%.3f cpu_median=%.3f cpu_mean=%.3f cpu_sd=%.3f unit=%s work=%llu "
+        "alloc=[%llu..%llu] bytes=[%llu..%llu]\n",
         name.c_str(), samples.size(), median(values), mean,
-        standardDeviation(values), values.front(), values.back(), unit.c_str(),
-        (unsigned long long)work, (unsigned long long)allocationsMin,
-        (unsigned long long)allocationsMax, (unsigned long long)bytesMin,
-        (unsigned long long)bytesMax);
+        standardDeviation(values), values.front(), values.back(), cpuMedian,
+        cpuMean, cpuSd, unit.c_str(), (unsigned long long)work,
+        (unsigned long long)allocationsMin, (unsigned long long)allocationsMax,
+        (unsigned long long)bytesMin, (unsigned long long)bytesMax);
 }
 
 struct Workload {
@@ -378,7 +401,7 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
             columnsCold.push_back(
                 {std::chrono::duration<double, std::milli>(after - coldStart)
                      .count(),
-                 delta});
+                 0, delta});
             if (std::getenv("ANYM_BENCH_VERBOSE") && repeat == 0)
                 std::printf(
                     "ctor call chunk=%u,%u,%u ctor_ms=%.3f call_ms=%.3f\n",
@@ -397,7 +420,7 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
             columnsWarm.push_back({std::chrono::duration<double, std::milli>(
                                        Clock::now() - warmStart)
                                        .count(),
-                                   allocations().delta(warmAlloc)});
+                                   0, allocations().delta(warmAlloc)});
             CHECK(again.columns[0].surface_y == columns.columns[0].surface_y);
         }
     }
@@ -761,6 +784,7 @@ int reportMode(int repeats, bool stressOnly) {
                 const auto settings = settingsFor(workload);
                 const auto never = [] { return false; };
                 const auto before = allocations();
+                const auto cpuStart = processCpuNanos();
                 const auto start = Clock::now();
 #ifdef FEATURE_BENCH_CATALOG
                 auto world = WorldGenerator{}.generate(
@@ -770,9 +794,11 @@ int reportMode(int repeats, bool stressOnly) {
                     WorldGenerator{}.generate(settings, &loaded.assets, never);
 #endif
                 const auto end = Clock::now();
+                const auto cpuEnd = processCpuNanos();
                 sample.ms =
                     std::chrono::duration<double, std::milli>(end - start)
                         .count();
+                sample.cpuMs = double(cpuEnd - cpuStart) / 1e6;
                 sample.allocation = allocations().delta(before);
                 samples.push_back(sample);
                 std::printf(
