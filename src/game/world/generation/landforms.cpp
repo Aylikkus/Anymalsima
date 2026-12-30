@@ -1385,7 +1385,6 @@ bool VolcanoField::dryAt(double x, double z) const {
 }
 
 namespace {
-constexpr uint32_t RavineSalt = 0x52415649u;  // "RAVI"
 
 // Curved centreline offset from the straight strip axis. The sine window keeps
 // both ends exactly on the axis, so the head and mouth never lean into a
@@ -1431,15 +1430,17 @@ RavineStrip makeRavineStrip(int cellStartX, int cellStartZ,
     out.cellX = cellX;
     out.cellZ = cellZ;
     out.key = (uint64_t(uint32_t(cellX)) << 32) | uint32_t(cellZ);
-    out.seed = featureSeed ^ RavineSalt;
+    const auto& profile = features::profiles(context).strip;
+    out.seed = featureSeed ^ profile.salt;
     const auto roll = [&](uint32_t salt) {
         return unit(cellX, cellZ, out.seed ^ salt);
     };
-    if (roll(0x11u) >= RavineCellChance) return out;
+    if (roll(0x11u) >= profile.chance) return out;
     uint16_t code = uint16_t(selector - 1);
     out.axis = code & 1;
     const bool positive = (code >> 1) & 1;
     const int count = 2 + ((code >> 2) & 3);
+    if (count < profile.min_members || count > profile.max_members) return out;
     const int offset = (code >> 4) & 7;
     const int row = (code >> 7) & 7;
     const int span = out.axis == 0 ? cellSizeX : cellSizeZ;
@@ -1447,10 +1448,10 @@ RavineStrip makeRavineStrip(int cellStartX, int cellStartZ,
     if (offset > span - count || row >= across) return out;
     out.selector = selector;
     out.regionCount = count;
-    out.curveAmplitude = 12.0 + 14.0 * roll(0x7du);
+    out.curveAmplitude = profile.bend + profile.bend_span * roll(0x7du);
     out.curvePhase = roll(0x8fu) * 6.28318530717958647692;
-    out.floorHalfWidth = 3.0 + 2.0 * roll(0xa1u);
-    out.wallWidth = 4.0 + 3.0 * roll(0xb3u);
+    out.floorHalfWidth = profile.floor_half + profile.floor_span * roll(0xa1u);
+    out.wallWidth = profile.wall + profile.wall_span * roll(0xb3u);
     out.rimHalfWidth = out.floorHalfWidth + out.wallWidth;
     if (out.axis == 0) {
         const int lowX = cellStartX + offset;
@@ -1614,7 +1615,9 @@ bool ravineStripEligible(const World& world, const RavineStrip& strip) {
         return false;
     if (end->land != LandType::PLAINS && end->land != LandType::HILLS)
         return false;
-    if (start->land_height_m - end->land_height_m < 24) return false;
+    if (start->land_height_m - end->land_height_m <
+        features::profiles(world.featureContext.get()).strip.min_drop_m)
+        return false;
     const int x0 = std::min(strip.startRegionX, strip.endRegionX);
     const int x1 = std::max(strip.startRegionX, strip.endRegionX);
     const int z0 = std::min(strip.startRegionZ, strip.endRegionZ);
@@ -1633,6 +1636,7 @@ void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
         return;
     const uint32_t featureSeed = uint32_t(world.genSettings.feature_seed);
     const bool sphere = world.isSphere();
+    const auto& profile = features::profiles(world.featureContext.get()).strip;
     for (int cz = 0; cz < h; cz += RavineCellRegions) {
         if (shouldCancel && shouldCancel()) return;
         for (int cx = 0; cx < w; cx += RavineCellRegions) {
@@ -1663,13 +1667,14 @@ void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
                 const Region& end =
                     world.regions[size_t(strip.endRegionZ) * size_t(w) +
                                   size_t(strip.endRegionX)];
-                (end.land == LandType::PLAINS ? plains : lower)
+                (profile.prefer_plains && end.land == LandType::PLAINS ? plains
+                                                                       : lower)
                     .push_back(strip);
             }
             const auto& choices = !plains.empty() ? plains : lower;
             if (choices.empty()) continue;
             const double roll =
-                SoilGenerator::unit(cx, cz, featureSeed ^ RavineSelectSalt);
+                SoilGenerator::unit(cx, cz, featureSeed ^ profile.choice_salt);
             const size_t chosen = std::min(
                 choices.size() - 1, size_t(roll * double(choices.size())));
             const auto& strip = choices[chosen];
@@ -1689,6 +1694,7 @@ void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
 }
 
 void RavineField::build(const TerrainNeighborhood& data) {
+    depth_ = features::profiles(data.featureContext.get()).strip.depth_m;
     strips_.clear();
     topology_ = data.topology;
     periodX_ = data.periodX();

@@ -1,0 +1,21 @@
+{
+    "schema_version": 1,
+    "id": "base:ravine",
+    "landform": {
+        "op": "strip",
+        "salt": 1380013641,
+        "choice_salt": 1380013651,
+        "chance": 0.22,
+        "min_members": 2,
+        "max_members": 5,
+        "min_drop_m": 24,
+        "depth_m": 20,
+        "bend": 12.0,
+        "bend_span": 14.0,
+        "floor_half": 3.0,
+        "floor_span": 2.0,
+        "wall": 4.0,
+        "wall_span": 3.0,
+        "prefer_plains": true
+    }
+}

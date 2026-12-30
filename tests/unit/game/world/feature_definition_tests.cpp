@@ -1918,3 +1918,35 @@ TEST(feature_landform_cone) {
     p["max_radius"] = 191;
     rejects(doc.dump(), "max_radius");
 }
+
+TEST(feature_landform_strip) {
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/ravine.json");
+    doc["id"] = "mod:gully";
+    auto& p = doc["landform"];
+    p["chance"] = 1.;
+    p["salt"] = 123;
+    p["bend"] = p["bend_span"] = 0;
+    for (int n = 2; n <= 5; ++n) {
+        p["min_members"] = p["max_members"] = n;
+        auto context = features::bindContext(
+            features::compile({features::parse("strip", doc.dump())}),
+            WorldShape::SphereOctahedral, 0);
+        const int code = 1 + 4 * (n - 2) + 2;
+        for (int x = 0; x < n; ++x) {
+            auto strip = landforms::sphereRavineStripForRegion(
+                x, 0, 0, n, n, code, context.get());
+            CHECK(strip.active && strip.regionCount == n &&
+                  strip.selector == code);
+            CHECK(strip.curveAmplitude == 0 && strip.seed == 123);
+        }
+        CHECK(!landforms::ravineStripAtCanonicalCell(0, 0, 0, n - 1, n, code,
+                                                     context.get())
+                   .active);
+        CHECK(!landforms::ravineStripAtCellStart(0, 0, 0, 5, 5, code,
+                                                 context.get())
+                   .active);
+    }
+    p["max_members"] = 6;
+    rejects(doc.dump(), "max_members");
+}

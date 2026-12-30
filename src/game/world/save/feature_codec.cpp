@@ -244,7 +244,9 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
                 check(world.regions.at(size_t(dz) * world.width + dx)
                           .hasFeature(FeatureMask::RAVINE),
                       "partial ravine footprint");
-        return {"base:ravine",
+        return {world.featureContext ? slotKey(*world.featureContext->catalog,
+                                               FeatureMask::RAVINE)
+                                     : "base:ravine",
                 uint32_t(body.startRegionZ * world.width + body.startRegionX)};
     }
     check(parameter > 0 && parameter < WORLD_HEIGHT_Y &&
@@ -306,7 +308,8 @@ void restoreInstances(World& world, ByteView data) {
           "invalid instance count");
     for (unsigned i = 0; i < count; ++i) {
         auto key = in.readString(128);
-        bool strip = key == "base:ravine";
+        bool strip =
+            key == slotKey(*world.featureContext->catalog, FeatureMask::RAVINE);
         check(strip || key == slotKey(*world.featureContext->catalog,
                                       FeatureMask::SALT_FLATS),
               "unknown feature instance");

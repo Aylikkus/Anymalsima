@@ -545,3 +545,11 @@ extending it beyond the vent. Turning off `vent_heat` omits the thermal
 vent block. Lava retains its own heat. Supply basalt and volcanic vent
 material roles. `basalt_fraction` is the relative rise above which bare
 rock replaces flank soil.
+
+A `strip` selects one directed downhill layout per six-region cell.
+Choose 2–5 members, a minimum end-to-end drop of 1–256 metres and a depth
+of 1–20 metres. `prefer_plains` gives plains outlets first choice. The
+choice salt selects among eligible layouts. Bend, floor half-width and
+wall width each add a seeded fraction of the corresponding span in tiles.
+Their maxima are 26, 5 and 7 tiles respectively. The selector is stored on
+every member, including in clipped Sphere cells.

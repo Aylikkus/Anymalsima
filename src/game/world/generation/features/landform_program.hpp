@@ -73,11 +73,29 @@ struct Cone {
     bool fill_bowl = true;
     bool vent_heat = true;
 };
+struct Strip {
+    uint32_t salt = 0x52415649u;
+    uint32_t choice_salt = 0x52415653u;
+    double chance = 0.22;
+    int min_members = 2;
+    int max_members = 5;
+    int min_drop_m = 24;
+    int depth_m = 20;
+    double bend = 12.0;
+    double bend_span = 14.0;
+    double floor_half = 3.0;
+    double floor_span = 2.0;
+    double wall = 4.0;
+    double wall_span = 3.0;
+    bool prefer_plains = true;
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Cone, Dome, Pan, Bowl, Bench, std::monostate> parameters;
+    std::variant<Strip, Cone, Dome, Pan, Bowl, Bench, std::monostate>
+        parameters;
 };
 struct LandformProgram {
+    Strip strip;
     Cone cone;
     Dome dome;
     Pan pan;

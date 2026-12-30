@@ -843,6 +843,30 @@ std::shared_ptr<const Landform> landform(Field field) {
             fail(field.path, "invalid cone range");
         return std::make_shared<const Landform>(FeatureMask::VOLCANO, p);
     }
+    if (op == "strip") {
+        Strip p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.choice_salt = field.get("choice_salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.min_members = field.get("min_members").integer(2, 5);
+        p.max_members = field.get("max_members").integer(2, 5);
+        p.min_drop_m = field.get("min_drop_m").integer(1, 256);
+        p.depth_m = field.get("depth_m").integer(1, 20);
+        p.bend = field.get("bend").number(0, 12);
+        p.bend_span = field.get("bend_span").number(0, 14);
+        p.floor_half = field.get("floor_half").number(1, 3);
+        p.floor_span = field.get("floor_span").number(0, 2);
+        p.wall = field.get("wall").number(1, 4);
+        p.wall_span = field.get("wall_span").number(0, 3);
+        p.prefer_plains = field.get("prefer_plains").boolean();
+        field.object({"op", "salt", "choice_salt", "chance", "min_members",
+                      "max_members", "min_drop_m", "depth_m", "bend",
+                      "bend_span", "floor_half", "floor_span", "wall",
+                      "wall_span", "prefer_plains"});
+        if (p.min_members > p.max_members)
+            fail(field.path, "invalid strip length");
+        return std::make_shared<const Landform>(FeatureMask::RAVINE, p);
+    }
     fail(field.path + ".op", "unknown landform operation");
 }
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {
