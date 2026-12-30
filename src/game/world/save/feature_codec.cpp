@@ -10,7 +10,7 @@
 namespace feature_codec {
 namespace {
 using namespace features;
-constexpr uint32_t OperationsVersion = 5;
+constexpr uint32_t OperationsVersion = 6;
 constexpr size_t MaxDefinition = 1 << 20;
 
 void check(bool ok, const char* message) {

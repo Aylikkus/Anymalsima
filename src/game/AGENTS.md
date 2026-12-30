@@ -331,16 +331,20 @@ map edges.
 
 ### Ice Grave
 
-The saved `polar_cap` profile selects Ice Grave before vegetation. The base
+The saved `polar_cap` profile selects Ice Grave before vegetation. Keep
+selection and effect parameters in `assets/data/features/regional/ice_grave.json`.
+The shared `features/ice_profile.*` sampler serves both world and worker
+queries. See [feature authoring](../../docs/modding/features.md) for bounds.
+The base
 asset selects Torus candidate rows `H/100` at each pole whose generated
 annual mean is below −15 °C. Generator 90 adds sphere worlds: candidate regions form a square cap
 around the atlas centre (north pole) and the four atlas corners (south pole),
-with a width of `ice_grave::sphereCoreRegions(side)` (39 at a 512-region world,
+with a width of `PolarCap::sphereWidth(side)` (39 at a 512-region world,
 matching the Torus polar-band area share, scaling with world size, rounded to
 an even region count because both poles sit on region-grid vertices). Only
 regions below the threshold are flagged.
 The ordinary biome and features stay untouched. The flag raises a continuous
-`ice_grave::weightAt` column weight (full inside the flagged footprint,
+`features::polarWeight` column weight (full inside the flagged footprint,
 tapering over one region outside it, using the shape's topology at seams). The
 weight cools the final outdoor temperature toward `world.min_temp_c` on both
 shapes, fades vegetation, flora and ground cover, freezes every occupied water

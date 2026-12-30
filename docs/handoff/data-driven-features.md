@@ -1,6 +1,6 @@
 # Data-driven region features
 
-**Current implementation.** Operation suite 5 resolves membership, habitat
+**Current implementation.** Operation suite 6 resolves membership, habitat
 filters, labels and save keys from the compiled JSON catalog. Native terrain
 operations have a single owner selected by the definition. Ordinary features
 share interned key sets. The historical bit order exists only in the frozen
@@ -333,7 +333,7 @@ queries, including just outside influence.
   invalidation. Never approximate a generated water body with a climate roll.
 - **Sea Ice, Ice Sheet, Ice Grave.** Preserve overlapping flags, interpolation,
   freeze depths, snow, climate modification and suppression rules. Keep Torus
-  bands distinct from Sphere caps. Verify `ice_grave.hpp`, `surface_ice.*`,
+  bands distinct from Sphere caps. Verify `features/ice_profile.*`, `surface_ice.*`,
   `polar_snow.hpp`, reservoir initialization and weather updates. Check zero,
   partial and full-depth ice, deep water, seams and older versions.
 

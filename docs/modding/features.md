@@ -26,7 +26,7 @@ exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Feature operation suite 5
+including when generating an unexplored chunk. Feature operation suite 6
 uses the saved catalog as the entire membership dictionary. Older operation snapshots are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
@@ -876,12 +876,24 @@ Sphere the sheet also forms where the continuous temperature field over
 water falls below `sphere_temperature_lt_c`. This can include a bay whose
 region centre lies on land. Dry depressions lose both marine labels.
 
-The `polar_cap` operation compares the baseline annual mean strictly below
-`temperature_lt_c`. Both temperature limits accept −100 to 100 °C.
-`torus_rows_per_100` (1–50) scales the bands at both edges with a one-row
-minimum. `sphere_width_per_512` (1–512) scales the square polar caps.
-Sphere rounds the width to the nearest region with a minimum of three
-then rounds up to an even width around the pole vertices. Inside the cap,
-outdoor temperature reaches the world minimum, vegetation is suppressed,
-water freezes to the bed and snow reaches `snow_m` (1–16 metres). These
-effects taper over one surrounding region.
+The [Ice Grave definition](../../assets/data/features/regional/ice_grave.json)
+uses `polar_cap`. It selects regions before vegetation placement and keeps
+their underlying biome. The operation takes the following required fields.
+
+| Field | Range | Meaning |
+| --- | --- | --- |
+| `temperature_lt_c` | −100 to 100 | The baseline annual mean must be strictly below this temperature in °C. |
+| `torus_rows_per_100` | 1–50 | Rows per 100 rows of map height at each pole, rounded down. |
+| `min_torus_rows` | 1–50 | Minimum candidate rows at each pole. |
+| `sphere_width_per_512` | 1–512 | Width of each square cap in a 512-region atlas, scaled to the world size and rounded to the nearest region. |
+| `min_sphere_width` | 1–512 | Minimum requested width before rounding up to an even width around the pole vertices. |
+| `fade_regions` | 0–1 | Distance outside selected regions over which the effects fade linearly. Zero gives a sharp boundary. |
+| `cooling_fraction` | 0–1 | How far the final outdoor temperature moves toward the world minimum at full strength. |
+| `suppress_vegetation` | boolean | Suppress baseline vegetation in the core and fade tree, flora and cover density near its edge. Ordinary climate limits still apply when false. |
+| `freeze_to_bed` | boolean | Freeze the water column and support polar snow on it. When false, ordinary ice rules remain active and the cap adds snow only on dry ground. |
+| `snow_m` | 1–16 | Snow depth in metres at full strength. |
+
+For example, setting `fade_regions` to 0.5 and `cooling_fraction` to 0.25
+moves the core temperature one quarter of the way toward the world minimum.
+A quarter of a region beyond the core edge, that cooling is halved.
+Removing the definition disables the operation for new worlds.

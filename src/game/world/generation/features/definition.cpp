@@ -761,7 +761,15 @@ std::shared_ptr<const Landform> landform(Field field) {
         PolarCap p;
         p.enabled = true;
         field.object({"op", "temperature_lt_c", "torus_rows_per_100",
-                      "sphere_width_per_512", "snow_m"});
+                      "sphere_width_per_512", "snow_m", "min_torus_rows",
+                      "min_sphere_width", "fade_regions", "cooling_fraction",
+                      "suppress_vegetation", "freeze_to_bed"});
+        p.min_torus_rows = field.get("min_torus_rows").integer(1, 50);
+        p.min_sphere_width = field.get("min_sphere_width").integer(1, 512);
+        p.fade_regions = field.get("fade_regions").number(0, 1);
+        p.cooling_fraction = field.get("cooling_fraction").number(0, 1);
+        p.suppress_vegetation = field.get("suppress_vegetation").boolean();
+        p.freeze_to_bed = field.get("freeze_to_bed").boolean();
         p.temperature_lt_c = field.get("temperature_lt_c").number(-100, 100);
         p.torus_rows_per_100 = field.get("torus_rows_per_100").integer(1, 50);
         p.sphere_width_per_512 =

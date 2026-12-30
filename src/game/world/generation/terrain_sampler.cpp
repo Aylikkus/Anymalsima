@@ -3,8 +3,8 @@
 #include <limits>
 
 #include "features/landform_program.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/soil_effects.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/natural_shape.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -265,24 +265,15 @@ TerrainNeighborhood TerrainNeighborhood::baseCapture(const World& world,
     });
 }
 
-float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
+float TerrainNeighborhood::polarWeight(double x, double z) const {
     constexpr double size = TerrainTuning::RegionX;
     const double rx = x / size, rz = z / size;
-    const int cx = int(std::floor(rx)), cz = int(std::floor(rz));
-    double best = 2.0;
-    for (int dz = -1; dz <= 1; ++dz)
-        for (int dx = -1; dx <= 1; ++dx) {
-            const auto& region = at(cx + dx, cz + dz).region;
-            if (!region.hasOperation(TerrainOp::PolarCap)) continue;
-            // `at` resolves a signed sphere neighbor through the captured
-            // halo image, so the local rectangle stays in one unwrapped frame.
-            const double x0 = double(cx + dx), x1 = x0 + 1;
-            const double z0 = double(cz + dz), z1 = z0 + 1;
-            const double ddx = std::max({x0 - rx, 0.0, rx - x1});
-            const double ddz = std::max({z0 - rz, 0.0, rz - z1});
-            best = std::min(best, std::hypot(ddx, ddz));
-        }
-    return float(std::clamp(1.0 - best, 0.0, 1.0));
+    return features::iceProfile(featureContext.get())
+        .polar.weight(
+            rx, rz, int(std::floor(rx)), int(std::floor(rz)),
+            [&](int lx, int lz) {
+                return at(lx, lz).region.hasOperation(TerrainOp::PolarCap);
+            });
 }
 
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
@@ -2167,8 +2158,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     if (result.count > 0 && result.layers[0].topsoil &&
         result.layers[0].depth_from_surface_m == 0 && coveredHere &&
         !landmark.salt) {
-        const float grave = data.iceGraveWeight(double(x), double(z));
-        if (grave < 1.f) {
+        const float polarWeight =
+            data.vegetationSuppression(double(x), double(z));
+        if (polarWeight < 1.f) {
             result.cover = groundCover.cover_id;
             if (volcano.present && !volcano.crater)
                 coverSlope = std::min(coverSlope, 1.0);
@@ -2183,7 +2175,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                           data.wrapsZ() ? data.periodZ() : 0));
             const float coverScale = float(data.coverFactor(flags));
             result.coverDensity = uint8_t(std::clamp(
-                int(std::lround(density * (1.f - grave) * coverScale)), 0, 15));
+                int(std::lround(density * (1.f - polarWeight) * coverScale)), 0,
+                15));
             if (!result.coverDensity) result.cover = 0;
         }
     }
@@ -2246,26 +2239,27 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                           !surfaceWater.reach &&
                               surfaceWater.body <= GeneratedHydrology::Sea)
                     : 0;
-            const float grave =
-                data.iceGraveWeight(double(originX + x), double(originZ + z));
+            const auto& cap =
+                features::iceProfile(data.featureContext.get()).polar;
+            const float polarWeight =
+                surfaceWater.wet() && !cap.freeze_to_bed
+                    ? 0.f
+                    : data.polarWeight(double(originX + x),
+                                       double(originZ + z));
             int ice = ordinaryIce;
             int snow = 0;
-            if (grave > 0.f) {
+            if (polarWeight > 0.f) {
                 // The available water column reaches from the first free
                 // cell above the bed to the waterline. Freeze all of it in
                 // the core and blend the ordinary feature thickness in.
                 if (surfaceWater.wet() && surfaceWater.topTile() > floorY) {
                     const int available = surfaceWater.topTile() - floorY;
-                    ice = int(std::lround(ordinaryIce +
-                                          (available - ordinaryIce) * grave));
+                    ice = int(std::lround(
+                        ordinaryIce + (available - ordinaryIce) * polarWeight));
                 }
                 const int ordinarySnow = ordinaryIce ? 1 : 0;
-                snow = int(
-                    std::lround(ordinarySnow +
-                                (features::iceProfile(data.featureContext.get())
-                                     .polar.snow_m -
-                                 ordinarySnow) *
-                                    grave));
+                snow = int(std::lround(
+                    ordinarySnow + (cap.snow_m - ordinarySnow) * polarWeight));
             }
             out.columns[z * Chunk::SIZE_X + x] = {
                 terrain.surface_y,
@@ -2300,7 +2294,7 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
             if (column.lavaTopY >= 0) column.lavaOwner = volcano.owner;
             // In a bed-fast column, the saturated surface ramp is solid
             // too, including shallows that only occupy the ramp cell.
-            if (grave == 1.f && surfaceWater.wet())
+            if (polarWeight == 1.f && surfaceWater.wet())
                 column.iceDepth = std::max<int16_t>(column.iceDepth, 1);
             if (column.bedFast()) column.groundShape = {};
             column.roofUnderY =

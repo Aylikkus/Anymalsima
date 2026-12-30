@@ -11,6 +11,12 @@
         "temperature_lt_c": -15,
         "torus_rows_per_100": 1,
         "sphere_width_per_512": 39,
+        "min_torus_rows": 1,
+        "min_sphere_width": 3,
+        "fade_regions": 1,
+        "cooling_fraction": 1,
+        "suppress_vegetation": true,
+        "freeze_to_bed": true,
         "snow_m": 16
     }
 }

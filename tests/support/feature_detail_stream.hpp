@@ -120,7 +120,7 @@ class FeatureDetailStream {
         int maxY() const override { return WORLD_HEIGHT_Y; }
         bool mayHaveInitialPack(int x, int z) const override {
             return snow::polar::supported(world) &&
-                   (ice_grave::weightAt(world, x, z) > 0.f ||
+                   (features::polarWeight(world, x, z) > 0.f ||
                     polar.depth(x, z, season) > 0.);
         }
         std::optional<snow::PackRun> initialPack(int x, int z) const override {

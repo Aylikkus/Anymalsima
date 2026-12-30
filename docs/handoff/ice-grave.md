@@ -4,7 +4,7 @@ Crossing either pole in gameplay continues at the opposite pole, at the same X, 
 
 Sphere worlds use the same feature with generator 90: a square polar cap in
 atlas regions around the centre (north pole) and four corners (south pole),
-scaled by `ice_grave::sphereCoreRegions(side)` (39x39 requested at 512, for
+scaled by `PolarCap::sphereWidth(side)` (39x39 requested at 512, for
 area parity with the Torus bands) and rounded to an even region count because
 both poles lie on region-grid vertices. The continuous weight uses the
 octahedral topology so its margin crosses every fold and seam.
@@ -13,7 +13,7 @@ octahedral topology so its margin crosses every fold and seam.
 
 2. **Generate a periodic world first.** In `world_generator.cpp`, `generated_hydrology.cpp` and `generated_rivers.cpp`, wrap region/tile neighbours, flow directions, moisture transport and distance searches. Remove the assumption that reaching a Z edge drains to sea. Check the periods of height, humidity, temperature and feature noise at their actual sampling scales. In `terrain_sampler.*`, `surface_sampler.*` and `soil_generator.hpp`, wrap captured neighbourhoods and make height, warp, soil and ice-margin fields periodic in Z. Apply the same rule to vegetation placement, `world_climate.hpp`, `world_weather.hpp`, weather history and ground-cover sampling. Blend the opposite seasonal phases across the join while preserving them inland. Even on a warm, bare shoreline, the last and first tiles must behave like adjacent samples of one world.
 
-3. **Select Ice Grave as a regional feature.** Define `base:ice_grave` and its label in `assets/data/features/regional/ice_grave.json`. Preserve the ordinary biome. In `WorldGenerator::generateFeatures`, test the region's baseline `temperature_c` after `generateTemperature` has mapped it into the player's configured range. Use the existing ice-sheet threshold of below −15 °C as the proposed cutoff. Make this a named constant and decide eligibility once during generation, before applying any Ice Grave cooling.
+3. **Select Ice Grave as a regional feature.** Define `base:ice_grave` and its label in `assets/data/features/regional/ice_grave.json`. Preserve the ordinary biome. In `WorldGenerator::generateFeatures`, test the region's baseline `temperature_c` after `generateTemperature` has mapped it into the player's configured range. Read the strict cutoff from the saved `polar_cap` profile and decide eligibility once before applying any cooling. The following values describe the shipped definition.
 
    Use H/100 regions per pole as the candidate core width. At H = 300, test rows 0–2 and 297–299. Only qualifying regions gain the flag. A +10 to +30 °C world therefore generates ordinary biomes and features right across the seam. Derive one continuous column weight from the flagged footprints, using wrapped neighbours on both axes. Keep full strength inside the frozen core and taper its influence over one region at its margins, including where a cold stretch meets a warmer one. For complete bands the inland transition rows are 3 and 296. Use that weight to blend final outdoor temperature toward the configured minimum (default −40 °C), including seasonal, daily and weather offsets, and to fade vegetation and ground cover to zero. At zero weight use ordinary generation throughout.
 

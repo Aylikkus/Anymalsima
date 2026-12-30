@@ -3,8 +3,8 @@
 #include <limits>
 
 #include "items/ground_cover.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/ground_cover_climate.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/hydrology/fluid_cell.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -133,21 +133,22 @@ float SurfaceSampler::iceTop(int x, int z) {
                        : regionalIceAt(x, z).top;
     // The Ice Grave freezes every occupied water cell to the bed, so distant
     // water is covered even when no runtime feature or ledger record names it.
-    const float grave = ice_grave::weightAt(world, x, z);
-    if (grave > 0.f) {
+    const float polarWeight = features::polarFreezeWeight(world, x, z);
+    if (polarWeight > 0.f) {
         const auto& terrain = samplerFor(x, z);
         const int bed = terrain.floorSurface(x, z);
         const auto water = generatedWater(x, z, bed);
         if (water.wet()) {
             int top = water.topTile();
             const int ordinary =
-                grave == 1.f ? 0
-                             : terrain.featureIceDepth(
-                                   x, z,
-                                   !water.reach &&
-                                       water.body <= GeneratedHydrology::Sea);
-            const int thickness =
-                int(std::lround(ordinary + (top - bed - ordinary) * grave));
+                polarWeight == 1.f
+                    ? 0
+                    : terrain.featureIceDepth(
+                          x, z,
+                          !water.reach &&
+                              water.body <= GeneratedHydrology::Sea);
+            const int thickness = int(
+                std::lround(ordinary + (top - bed - ordinary) * polarWeight));
             const int bottom = top - thickness + 1;
             if (const auto* edit = editAt(x, z))
                 while (top >= bottom && edit->suppresses(x % Chunk::SIZE_X, top,
@@ -200,11 +201,13 @@ bool SurfaceSampler::weatherAffectsWater(int x0, int z0, int x1, int z1,
             if (snow->iceBlock &&
                 ((snow->iceFeature && i < snow->iceFeature->size() &&
                   (*snow->iceFeature)[i]) ||
-                 (i < world.regions.size() &&
-                  ice_grave::flagged(world.regions[i]))))
+                 (features::polarCap(world).freeze_to_bed &&
+                  i < world.regions.size() &&
+                  world.regions[i].hasOperation(TerrainOp::PolarCap))))
                 return true;
             if (includeSnow && snow->initialPacks &&
-                (ice_grave::regionWeight(world, rx, rz) > 0 ||
+                (features::polarWeight(world, (rx + .5) * size,
+                                       (rz + .5) * size) > 0 ||
                  polar.depth(rx * size + size / 2, rz * size + size / 2,
                              snow->day) > 0))
                 return true;
@@ -245,18 +248,20 @@ float SurfaceSampler::seasonalTop(int x, int z) {
     const uint64_t key = (uint64_t(x) << 32) | unsigned(z);
     if (const auto cached = packHeights.find(key); cached != packHeights.end())
         return cached->second;
-    const float grave = ice_grave::weightAt(world, x, z);
-    const double ordinary = grave == 1.f ? 0. : polar.depth(x, z, snow->day);
+    const float polarWeight = features::polarWeight(world, x, z);
+    const double ordinary =
+        polarWeight == 1.f ? 0. : polar.depth(x, z, snow->day);
     const double depth =
-        ordinary + (ice_grave::snowDepth(world) - ordinary) * grave;
+        ordinary + (features::polarCap(world).snow_m - ordinary) * polarWeight;
     std::optional<snow::PackRun> pack;
-    if (grave == 1.f) {
+    if (polarWeight == 1.f) {
         // The core adds a fixed depth to the generated land or waterline.
         // Height-only LOD vertices need no slope, shape or soil sampling.
         const int ground = groundBed(x, z);
         const auto water = generatedWater(x, z, ground);
-        pack = snow::polar::Baselines::runAbove(
-            (water.wet() ? water.topTile() : ground) + 1, depth);
+        if (!water.wet() || features::polarCap(world).freeze_to_bed)
+            pack = snow::polar::Baselines::runAbove(
+                (water.wet() ? water.topTile() : ground) + 1, depth);
     } else if (depth > 0) {
         auto& sampler = samplerFor(x, z);
         const auto ground = sampler.sample(x, z);
@@ -270,21 +275,21 @@ float SurfaceSampler::seasonalTop(int x, int z) {
             water.height() <= ground.surface_y + 1)
             water = sampler.water(x, z, ground.surface_y);
         if (water.wet()) {
-            if (grave > 0.f)
+            if (polarWeight > 0.f && features::polarCap(world).freeze_to_bed)
                 pack = snow::polar::Baselines::runAbove(
                     water.topTile() + 1,
-                    double(ice_grave::snowDepth(world)) * grave);
+                    double(features::polarCap(world).snow_m) * polarWeight);
         } else {
             const auto shape = sampler.surfaceShape(x, z);
             if (ground.glacier != GlacierSurface::None || shape.code() ||
-                ground.slope < 1 || grave > 0.f) {
+                ground.slope < 1 || polarWeight > 0.f) {
                 ColumnGenerationInput stock;
                 stock.surface_y = ground.surface_y;
                 stock.glacier = ground.glacier;
                 stock.slope = ground.slope;
                 if (ground.slope < 1) stock.snowSlope = sampler.snowSlope(x, z);
                 stock.groundShape = shape;
-                pack = snow::polar::Baselines::run(stock, depth, grave);
+                pack = snow::polar::Baselines::run(stock, depth, polarWeight);
             }
         }
     }
@@ -620,7 +625,8 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
                    : water.body == GeneratedHydrology::Sea;
         const auto ice = terrain.featureIce(x, z, sea);
         const int feature = ice.depth;
-        sample.ice = feature > 0 || ice_grave::weightAt(world, x, z) > 0.f ||
+        sample.ice = feature > 0 ||
+                     features::polarFreezeWeight(world, x, z) > 0.f ||
                      surface_ice::regionalThickness(
                          water, surface_ice::seasonalTargetAt(
                                     world, snow::polar::StartingDay, x, z)) > 0;
@@ -665,7 +671,7 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
             support.slope = std::hypot(dx, dz) / (2 * radius);
             sample.snowDepth =
                 float(std::lerp(stock * snow::polar::retention(support), stock,
-                                double(ice_grave::weightAt(world, x, z))));
+                                double(features::polarWeight(world, x, z))));
             return sample;
         }
         support.surface_y = ground.surface_y;
@@ -888,7 +894,7 @@ WaterSurface SurfaceSampler::projectedWater(int x, int z, bool preview) {
     // The map preview uses generated water to colour frozen coastal
     // artwork. Gameplay projection exposes only the mobile surface.
     const bool frozenCore = !preview && waterDetail != WaterDetail::Preview &&
-                            ice_grave::weightAt(world, x, z) >= 1.f;
+                            features::polarFreezeWeight(world, x, z) >= 1.f;
     if (frozenCore) result = {};
     if (reservoirs &&
         (reservoirs->levels.contains(result.body) ||

@@ -8,9 +8,9 @@
 #include "flora_assets.hpp"
 #include "serialization/file_io.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/regional.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 
@@ -35,16 +35,17 @@ constexpr Expected expected[] = {
 
 // Reconstruct the climate input before dune placement so a missing
 // vegetation write cannot be hidden by the native result.
-VegetationType baseline(const Region& r, bool sphere, bool ocean) {
+VegetationType baseline(const Region& r, bool sphere, bool ocean,
+                        const features::PolarCap& cap) {
     const auto [x, z] = r.coord;
-    bool polar = sphere ? ice_grave::candidateSphereRegion(x, z, 64)
-                        : ice_grave::candidateRow(z, 64);
+    bool polar =
+        sphere ? cap.candidateSphereRegion(x, z, 64) : cap.candidateRow(z, 64);
     bool water = sphere ? ocean
                         : r.land == LandType::WATER ||
                               r.land == LandType::DEEP_WATER ||
                               r.land == LandType::SHORE;
-    if ((polar && ice_grave::eligible(r.temperature_c)) || water ||
-        r.temperature_c < -10.f || r.humidity < .2f)
+    if ((polar && cap.suppress_vegetation && cap.eligible(r.temperature_c)) ||
+        water || r.temperature_c < -10.f || r.humidity < .2f)
         return VegetationType::NONE;
     if (r.humidity < .4f) return VegetationType::GRASS;
     if (r.humidity < .6f) return VegetationType::SHRUB;
@@ -74,7 +75,8 @@ void verify(const World& world, const char* stage, bool includeRare) {
         const bool wet = sphere && ocean.at(i);
         auto input = region;
         input.features = TerrainOp::None;
-        input.vegetation = baseline(input, sphere, wet);
+        input.vegetation =
+            baseline(input, sphere, wet, features::polarCap(world));
         CHECK(evaluator.evaluate(input, wet,
                                  includeRare ? features::LastStage
                                              : features::Stage::Regional) ==

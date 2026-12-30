@@ -19,8 +19,8 @@
 #include "world/flora/flora_generator.hpp"
 #include "world/generation/feature_trace.hpp"
 #include "world/generation/features/context.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/load.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -235,8 +235,9 @@ void controlled(std::ostream& out, const IAssets& assets) {
         add(label + "_above", std::nextafter(value, INFINITY),
             test(std::nextafter(value, INFINITY)));
     };
-    around("ice_cutoff", ice_grave::ThresholdC,
-           [](float v) { return ice_grave::eligible(v); });
+    const auto& cap = features::iceProfile(context.get()).polar;
+    around("ice_cutoff", cap.temperature_lt_c,
+           [&](float v) { return cap.eligible(v); });
     const FloraSpeciesTable flora(assets);
     for (const auto& species : flora.species()) {
         for (size_t ruleIndex = 0; ruleIndex < species.climate.size();

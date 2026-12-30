@@ -9,9 +9,9 @@
 #include "core/profiling.hpp"
 #include "world/editing/terrain_edits.hpp"
 #include "world/editing/world_editor.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/ground_cover_climate.hpp"
 #include "world/generation/ground_cover_generator.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/placeables/full_cell_overlay.hpp"
@@ -3487,7 +3487,7 @@ bool ChunkManager::waterIntakeCandidate(TilePos p) {
                   source->water.height() > q.y)))
                 return true;
         } else if (q.y < hydrology->waterCeilingAt(q.x, q.z) &&
-                   ice_grave::weightAt(terrainWorld, q.x, q.z) < 1.f) {
+                   features::polarFreezeWeight(terrainWorld, q.x, q.z) < 1.f) {
             const auto [ground, water] = hydrology->sampleColumn(q.x, q.z);
             if ((water.body || water.reach) && water.height() > p.y &&
                 (water.fills(q.y, ground) ||
@@ -3979,7 +3979,7 @@ void ChunkManager::updateWaterTopology(Reservoirs& water) {
             const auto* inlet = waterColumnAt(q);
             const auto source =
                 inlet ? std::pair{inlet->waterBedY(), inlet->mobileWater()}
-                : ice_grave::weightAt(terrainWorld, q.x, q.z) < 1.f
+                : features::polarFreezeWeight(terrainWorld, q.x, q.z) < 1.f
                     ? hydro.sampleColumn(q.x, q.z)
                     : std::pair<int, WaterSurface>{};
             if (!source.second.fills(p.y, source.first)) continue;

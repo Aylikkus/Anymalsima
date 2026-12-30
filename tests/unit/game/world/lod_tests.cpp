@@ -483,8 +483,7 @@ TEST(lod_ice_grave_refines_clipped_polar_root) {
     const auto mesh = build(*near, sampler, running, 16, false, false, true);
     CHECK(!mesh.vertices.empty());
     for (int dz : {4, 12, 24}) {
-        const float top =
-            sampler.height(x + 4, z + dz) + 1 + ice_grave::SnowDepth;
+        const float top = sampler.height(x + 4, z + dz) + 1 + 16;
         EQUAL(sampler.packTop(x + 4, z + dz), top, "fixed depth above relief");
         CHECK(std::ranges::any_of(mesh.vertices, [&](const auto& vertex) {
             return vertex.x == x + 4 && vertex.z == z + dz && vertex.y == top &&

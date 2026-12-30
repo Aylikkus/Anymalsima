@@ -15,9 +15,9 @@
 #include "serialization/data_storage_api.hpp"
 #include "world/generation/feature_trace.hpp"
 #include "world/generation/features/context.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/landform_conflicts.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -1328,19 +1328,20 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                                                      checkSelected);
         };
 
+    const auto &polar = features::polarCap(world);
     parallelRows(0, h, shouldCancel, [&](int y) {
         for (int x = 0; x < w; ++x) {
             Region &r = world.regions[idx(x, y)];
 
             // =========================
-            // 3. ICE GRAVE (baseline)
+            // 3. POLAR CAP (baseline)
             // =========================
             // Eligibility is decided from the final baseline temperature,
             // once per region, before any cooling is applied at sample time.
             // The ordinary biome and features are preserved.
-            const bool iceGraveCandidate =
-                ice_grave::selected(world, x, y, r.temperature_c);
-            if (iceGraveCandidate) r.addOperation(TerrainOp::PolarCap);
+            const bool polarCandidate =
+                polar.selects(world, x, y, r.temperature_c);
+            if (polarCandidate) r.addOperation(TerrainOp::PolarCap);
 
             // =========================
             // 3. VEGETATION
@@ -1354,7 +1355,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
 
             float hmd = r.humidity;
 
-            if (iceGraveCandidate) {
+            if (polarCandidate && polar.suppress_vegetation) {
                 r.vegetation = VegetationType::NONE;
             } else if (is_water(r) || r.temperature_c < -10.0f || hmd < 0.2f) {
                 r.vegetation = VegetationType::NONE;

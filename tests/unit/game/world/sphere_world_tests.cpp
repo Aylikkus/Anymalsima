@@ -6,7 +6,7 @@
 #include "serialization/file_io.hpp"
 #include "test.hpp"
 #include "world/generation/features/context.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/save/save_catalog.hpp"
@@ -267,8 +267,9 @@ TEST(sphere_world_generation_produces_a_map) {
         for (int x = 0; x < world.width; ++x) {
             const auto& region = world.regions[size_t(z) * world.width + x];
             if (region.hasOperation(TerrainOp::PolarCap)) {
-                CHECK(ice_grave::candidateSphereRegion(x, z, world.width));
-                CHECK(ice_grave::eligible(region.temperature_c));
+                CHECK(features::polarCap(world).candidateSphereRegion(
+                    x, z, world.width));
+                CHECK(features::polarCap(world).eligible(region.temperature_c));
             }
         }
 }

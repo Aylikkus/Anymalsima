@@ -7,7 +7,7 @@
 
 #include "generation/noise_3d.hpp"
 #include "world/climate/world_climate.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/region.hpp"
 #include "world/sky/day_night.hpp"
 #include "world/topology/surface_topology.hpp"
@@ -323,10 +323,10 @@ inline Sample at(const World& world, double x, double z, double worldDays,
         sample.windX = float(chart.x) * sample.windSpeed;
         sample.windZ = float(chart.z) * sample.windSpeed;
         sample = derive(sample);
-        const float grave = ice_grave::weightAt(world, x, z);
-        if (grave > 0) {
-            sample.temperatureC = ice_grave::blendTemperature(
-                sample.temperatureC, world.min_temp_c, grave);
+        const float polarWeight = features::polarWeight(world, x, z);
+        if (polarWeight > 0) {
+            sample.temperatureC = features::polarCap(world).temperature(
+                sample.temperatureC, world.min_temp_c, polarWeight);
             sample.snowFraction = snowFractionAt(sample.temperatureC);
             if (sample.precipitationRate >= DryPrecipitationRate)
                 sample.condition = sample.snowFraction >= .5f ? Condition::Snow
@@ -409,10 +409,10 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     sample = derive(sample);
     // The Ice Grave cools the final outdoor temperature, after the seasonal,
     // daily and weather offsets, toward the configured world minimum.
-    const float grave = ice_grave::weightAt(world, x, z);
-    if (grave > 0) {
-        sample.temperatureC = ice_grave::blendTemperature(
-            sample.temperatureC, world.min_temp_c, grave);
+    const float polarWeight = features::polarWeight(world, x, z);
+    if (polarWeight > 0) {
+        sample.temperatureC = features::polarCap(world).temperature(
+            sample.temperatureC, world.min_temp_c, polarWeight);
         sample.snowFraction = snowFractionAt(sample.temperatureC);
         if (sample.precipitationRate >= DryPrecipitationRate)
             sample.condition =

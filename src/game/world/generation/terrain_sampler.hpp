@@ -330,10 +330,14 @@ struct TerrainNeighborhood {
     double growthRate(int64_t x, int64_t z) const {
         return soil_quality::growthRate(soilQuality(x, z));
     }
-    // Continuous Ice Grave weight at a tile (see
-    // world/generation/ice_grave.hpp). The captured flags are enough; no live
-    // World is needed on workers.
-    float iceGraveWeight(double x, double z) const;
+    // Uses the immutable catalog and signed regions captured for this job.
+    float polarWeight(double x, double z) const;
+    float vegetationSuppression(double x, double z) const {
+        return features::iceProfile(featureContext.get())
+                       .polar.suppress_vegetation
+                   ? polarWeight(x, z)
+                   : 0.f;
+    }
     // X wraps around the world; Z wraps for new worlds and clamps to its edge
     // rows for older saved worlds. A sphere resolves the signed offset through
     // its joint parity rule so an oriented neighbour image is selected.

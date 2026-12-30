@@ -8,6 +8,7 @@ add_library(world_logic_cpu STATIC
     ${PROJECT_SOURCE_DIR}/src/game/world/topology/surface_field.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/definition.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/catalog.cpp
+    ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/ice_profile.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/regional.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/spatial.cpp
     ${PROJECT_SOURCE_DIR}/src/game/world/generation/features/load.cpp
@@ -308,6 +309,7 @@ set(world_cases
     feature_water_wetlands
     feature_water_results
     feature_water_climate
+    feature_polar_profile
     feature_water_composite
     feature_landform_snapshot
     feature_schema

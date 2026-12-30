@@ -1090,7 +1090,7 @@ Done:
   sphere `at()` branch. Latitude comes from `direction.y`, so seasonal
   amplitude vanishes at the equator and both poles are symmetric. Step 3 kept
   Ice Grave disabled for a sphere; generator 90 now selects sphere polar caps
-  and `ice_grave::weightAt` resolves their folded neighbors through the
+  and `features::polarWeight` resolves their folded neighbors through the
   topology.
 - Added the shared CPU daylight helper
   `daylightFactor(sunDirection, surfaceDirection)` in `world/sky/day_night.hpp`.

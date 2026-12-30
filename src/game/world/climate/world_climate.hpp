@@ -7,7 +7,7 @@
 
 #include "world/climate/local_time.hpp"
 #include "world/climate/world_calendar.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/region.hpp"
 #include "world/topology/surface_field.hpp"
 #include "world/world.hpp"
@@ -164,7 +164,7 @@ inline Sample sampleSphereRegion(const Region& region, double sinLatitude,
 // map-less fallback matches the mild default of that function.
 inline Sample at(const World& world, double x, double z, double worldDays,
                  std::optional<double> localY = std::nullopt,
-                 bool applyIceGrave = true) {
+                 bool applyPolarCooling = true) {
     Sample sample;
     // The daily curve peaks at local afternoon, not at one global meridian.
     // The torus shifts by major angle (X only), matching its local solar time.
@@ -188,11 +188,11 @@ inline Sample at(const World& world, double x, double z, double worldDays,
                 elevationOffsetC(*localY, field.surfaceY(direction));
         sample.temperatureC =
             sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
-        if (applyIceGrave) {
-            const float grave = ice_grave::weightAt(world, x, z);
-            if (grave > 0)
-                sample.temperatureC = ice_grave::blendTemperature(
-                    sample.temperatureC, world.min_temp_c, grave);
+        if (applyPolarCooling) {
+            const float polarWeight = features::polarWeight(world, x, z);
+            if (polarWeight > 0)
+                sample.temperatureC = features::polarCap(world).temperature(
+                    sample.temperatureC, world.min_temp_c, polarWeight);
         }
         return sample;
     }
@@ -223,11 +223,11 @@ inline Sample at(const World& world, double x, double z, double worldDays,
     if (localY) sample.elevationC = elevationOffsetC(*localY, regionalY);
     sample.temperatureC =
         sample.meanC + sample.seasonalC + sample.dailyC + sample.elevationC;
-    if (applyIceGrave) {
-        const float grave = ice_grave::weightAt(world, x, z);
-        if (grave > 0)
-            sample.temperatureC = ice_grave::blendTemperature(
-                sample.temperatureC, world.min_temp_c, grave);
+    if (applyPolarCooling) {
+        const float polarWeight = features::polarWeight(world, x, z);
+        if (polarWeight > 0)
+            sample.temperatureC = features::polarCap(world).temperature(
+                sample.temperatureC, world.min_temp_c, polarWeight);
     }
     return sample;
 }

@@ -4,7 +4,7 @@
 
 #include "world/chunk/chunk.hpp"
 #include "world/climate/world_climate.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/save/world_meta.hpp"
@@ -50,7 +50,7 @@ inline bool seasonChanges(const World& world, int x0, int z0, int x1, int z1,
                                     : std::clamp(rz, 0, world.height - 1);
         for (int rx = regionAt(x0); rx <= regionAt(x1); ++rx) {
             const auto i = size_t(z) * world.width + wrap.wrapRegion(rx);
-            if (!ice_grave::flagged(world.regions[i])) {
+            if (!world.regions[i].hasOperation(TerrainOp::PolarCap)) {
                 fixed = false;
                 break;
             }
@@ -189,7 +189,7 @@ class Baselines {
                 world.topology().canonicalPoint(double(x), double(z));
             const auto direction = world.topology().directionAt(canopy);
             const SurfaceField field = SurfaceField::fromWorld(world);
-            // Keep the ordinary baseline; ice_grave::weightAt blends the
+            // Keep the ordinary baseline; features::polarWeight blends the
             // starting pack to the full frozen stock below.
             const auto sample = world_climate::at(
                 world, canopy.x, canopy.z, double(day), std::nullopt, false);
@@ -286,32 +286,38 @@ class Baselines {
     // Snow stock including the Ice Grave contribution, for callers that need
     // the blended depth rather than a pack run.
     double stock(int x, int z, int day) const {
-        const float grave = ice_grave::weightAt(world, x, z);
-        if (grave == 1.f) return ice_grave::snowDepth(world);
+        const float polarWeight = features::polarWeight(world, x, z);
+        if (polarWeight == 1.f) return features::polarCap(world).snow_m;
         const double ordinary = depth(x, z, day);
         return ordinary +
-               (double(ice_grave::snowDepth(world)) - ordinary) * grave;
+               (double(features::polarCap(world).snow_m) - ordinary) *
+                   polarWeight;
     }
 
     std::optional<PackRun> at(int x, int z, const ColumnGenerationInput& ground,
                               int day = 0) const {
-        const float grave = ice_grave::weightAt(world, x, z);
-        if (grave == 1.f)
+        const float polarWeight = features::polarWeight(world, x, z);
+        if (ground.generatedWet && !features::polarCap(world).freeze_to_bed)
+            return std::nullopt;
+        if (polarWeight == 1.f)
             return runAbove(ground.generatedWet ? ground.water.topTile() + 1
                                                 : ground.surface_y + 1,
-                            ice_grave::snowDepth(world));
+                            features::polarCap(world).snow_m);
         if (ground.generatedWet) {
-            if (grave <= 0.f || !ground.water.wet()) return std::nullopt;
-            return runAbove(ground.water.topTile() + 1,
-                            double(ice_grave::snowDepth(world)) * grave);
+            if (polarWeight <= 0.f || !ground.water.wet()) return std::nullopt;
+            return runAbove(
+                ground.water.topTile() + 1,
+                double(features::polarCap(world).snow_m) * polarWeight);
         }
         if (ground.glacier == GlacierSurface::None &&
-            !ground.groundShape.code() && ground.slope >= 1 && grave <= 0.f)
+            !ground.groundShape.code() && ground.slope >= 1 &&
+            polarWeight <= 0.f)
             return std::nullopt;
         const double ordinary = depth(x, z, day);
         return run(ground,
-                   ordinary + (ice_grave::snowDepth(world) - ordinary) * grave,
-                   grave);
+                   ordinary + (features::polarCap(world).snow_m - ordinary) *
+                                  polarWeight,
+                   polarWeight);
     }
 
     // Deep snow fills the space above a ramp up to the ramp's own cell top.

@@ -12,9 +12,9 @@
 #include "core/profiling.hpp"
 #include "features/landform_program.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/landform_conflicts.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/landmark_topology.hpp"
@@ -619,26 +619,28 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                                         progress.maxCellsY));
 
     feature_trace::capture(world, "rivers");
-    // 5) Ordinary latitude-driven biomes, features and the sphere Ice Grave
+    // 5) Ordinary latitude-driven biomes, features and the sphere
     // polar caps. The Torus band layout is replaced by caps around the atlas
     // centre and four corners; eligibility uses each region's own baseline
     // temperature, and the ordinary biome and features stay untouched.
     {
         anym::measure::ScopedPhase phase("World generation/sphere features",
                                          size_t(count));
+        const auto& polar = features::polarCap(world);
         parallelRows(0, h, shouldCancel, [&](int z) {
             for (int x = 0; x < w; ++x) {
                 Region& r = world.regions[size_t(z) * w + x];
-                const bool iceGraveCandidate =
-                    ice_grave::selected(world, x, z, r.temperature_c);
-                if (iceGraveCandidate) r.addOperation(TerrainOp::PolarCap);
+                const bool polarCandidate =
+                    polar.selects(world, x, z, r.temperature_c);
+                if (polarCandidate) r.addOperation(TerrainOp::PolarCap);
                 const bool water = ocean[size_t(z) * w + x];
                 if (water) {
                     r.vegetation = VegetationType::NONE;
                     continue;
                 }
-                if (iceGraveCandidate || r.water_distance == 0 ||
-                    r.temperature_c < -10.f || r.humidity < .2f)
+                if ((polarCandidate && polar.suppress_vegetation) ||
+                    r.water_distance == 0 || r.temperature_c < -10.f ||
+                    r.humidity < .2f)
                     r.vegetation = VegetationType::NONE;
                 else if (r.humidity < .4f)
                     r.vegetation = VegetationType::GRASS;

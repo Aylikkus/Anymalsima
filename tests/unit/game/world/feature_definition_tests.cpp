@@ -13,11 +13,11 @@
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/features/definition.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/features/landform_program.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/features/soil_effects.hpp"
-#include "world/generation/ice_grave.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
@@ -2259,10 +2259,11 @@ TEST(feature_water_climate) {
             r.land = LandType::WATER;
             r.temperature_c = -13;
         }
-        CHECK(!ice_grave::selected(world, 0, 0, -20));
-        CHECK(
-            ice_grave::selected(world, 0, 0, std::nextafter(-20.f, -INFINITY)));
-        CHECK(ice_grave::selected(world, 4, 4, -21) == world.isSphere());
+        CHECK(!features::polarCap(world).selects(world, 0, 0, -20));
+        CHECK(features::polarCap(world).selects(
+            world, 0, 0, std::nextafter(-20.f, -INFINITY)));
+        CHECK(features::polarCap(world).selects(world, 4, 4, -21) ==
+              world.isSphere());
         world.regions[0].temperature_c = -12;
         world.regions[1].temperature_c = -5;
         features::publishRegional(world, features::Stage::Regional, {},
@@ -2302,6 +2303,102 @@ TEST(feature_water_climate) {
     }
     cap["landform"]["snow_m"] = 17;
     rejects(cap.dump(), "snow_m");
+}
+
+TEST(feature_polar_profile) {
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/regional/ice_grave.json");
+    doc["id"] = "mod:high_latitudes";
+    auto& profile = doc["landform"];
+    profile["min_torus_rows"] = 2;
+    profile["min_sphere_width"] = 6;
+    profile["fade_regions"] = .5;
+    profile["cooling_fraction"] = .25;
+    profile["suppress_vegetation"] = false;
+    profile["freeze_to_bed"] = false;
+    auto catalog = features::compile({features::parse("cap", doc.dump())});
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        World world{};
+        world.genSettings = WorldGenSettings::fromSeed(90);
+        world.width = world.height = 16;
+        world.setShape(shape);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.min_temp_c = -40;
+        world.regions.resize(256);
+        world.featureContext = features::bindContext(
+            catalog, shape, world.genSettings.feature_seed);
+        const auto& cap = features::polarCap(world);
+        CHECK(cap.selects(world, 0, 1, -20));
+        CHECK(cap.selects(world, 0, 2, -20) == world.isSphere());
+        CHECK(!cap.selects(world, 0, 3, -20));
+        auto& r = world.regions[0];
+        r.addOperation(TerrainOp::PolarCap);
+        CHECK(r.hasFeature(features::Reference("mod:high_latitudes"),
+                           world.featureContext.get()));
+        CHECK(!r.hasFeature(features::Reference("base:ice_grave"),
+                            world.featureContext.get()));
+        const auto halo = TerrainNeighborhood::baseCapture(world, {0, 0});
+        EQUAL(features::polarWeight(world, 160, 64), .5f,
+              "half strength in shortened fade");
+        EQUAL(halo.polarWeight(160, 64), .5f, "captured fade");
+        EQUAL(halo.polarWeight(192, 64), 0.f, "outside fade");
+        EQUAL(halo.vegetationSuppression(64, 64), 0.f, "vegetation retained");
+        EQUAL(features::polarFreezeWeight(world, 64, 64), 0.f,
+              "no bed freezing");
+        const float ordinary =
+            world_climate::at(world, 64, 64, 0, {}, false).temperatureC;
+        EQUAL(world_climate::at(world, 64, 64, 0).temperatureC,
+              ordinary + (-40.f - ordinary) * .25f, "partial cooling");
+        feature_codec::Table table;
+        table.intern(r.features);
+        auto snapshot = feature_codec::snapshot(world);
+        auto membership = feature_codec::memberships(world, table);
+        auto restored =
+            feature_codec::restore(world, snapshot, membership, nullptr);
+        r.features = restored.sets.front();
+        EQUAL(features::polarWeight(world, 160, 64), .5f, "saved fade");
+        CHECK(!features::polarCap(world).freeze_to_bed);
+        world.featureContext =
+            features::bindContext(features::compile({}), shape, 0);
+        EQUAL(features::polarWeight(world, 64, 64), 0.f,
+              "missing operation is inactive");
+    }
+    // Compare both settings on the same deep-water column.
+    test::Assets assets;
+    World sea{};
+    sea.width = sea.height = 1;
+    sea.generatorVersion = WorldWrap::ZWrapGeneratorVersion;
+    sea.genSettings = WorldGenSettings::fromSeed(77);
+    sea.regions.push_back(test::regionAt(40));
+    sea.regions.front().coord = {0, 0};
+    sea.regions.front().land = LandType::DEEP_WATER;
+    sea.regions.front().addOperation(TerrainOp::PolarCap);
+    for (bool freeze : {true, false}) {
+        profile["freeze_to_bed"] = freeze;
+        sea.featureContext = features::bindContext(
+            features::compile({features::parse("cap", doc.dump())}),
+            WorldShape::Torus, sea.genSettings.feature_seed);
+        const auto terrain = TerrainNeighborhood::capture(sea, {0, 0}, assets);
+        const auto columns = TerrainSampler(terrain).columns(0, 0);
+        for (const auto& column : columns.columns) {
+            CHECK(column.generatedWet);
+            const int depth = column.water.topTile() - column.surface_y;
+            EQUAL(int(column.iceDepth), freeze ? depth : 0, "polar ice");
+            EQUAL(int(column.snowDepth), freeze ? 16 : 0, "polar snow");
+        }
+    }
+    for (auto [field, value] :
+         std::initializer_list<std::pair<const char*, Json>>{
+             {"min_torus_rows", 0},
+             {"min_sphere_width", 513},
+             {"fade_regions", 1.1},
+             {"cooling_fraction", -.1},
+             {"suppress_vegetation", 1},
+             {"freeze_to_bed", "yes"}}) {
+        auto invalid = doc;
+        invalid["landform"][field] = value;
+        rejects(invalid.dump(), field);
+    }
 }
 
 TEST(feature_water_composite) {

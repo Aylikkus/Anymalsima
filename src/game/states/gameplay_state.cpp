@@ -18,7 +18,7 @@
 #include "gettext_wrapper.hpp"
 #include "ui_manager.hpp"
 #include "widgets/text.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/precipitation.hpp"
 #include "world/placeables/chunk_placement_terrain.hpp"
@@ -190,7 +190,7 @@ class ChunkSnowTerrain final : public snow::SnowTerrain {
     bool mayHaveInitialPack(int x, int z) const override {
         // Chunk projection tests both edge rows. The fixture is positioned
         // on a chunk's first row in Z.
-        return inFixture(x, z) || ice_grave::weightAt(world, x, z) > 0.f ||
+        return inFixture(x, z) || features::polarWeight(world, x, z) > 0.f ||
                polar.depth(x, z, season) > 0.;
     }
     std::optional<snow::PackRun> initialPack(int x, int z) const override {

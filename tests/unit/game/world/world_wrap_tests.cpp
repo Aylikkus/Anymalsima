@@ -7,7 +7,7 @@
 #include "test_assets.hpp"
 #include "world/climate/world_climate.hpp"
 #include "world/editing/world_editor.hpp"
-#include "world/generation/ice_grave.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/location_generator.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/grounded_probe.hpp"
@@ -435,8 +435,8 @@ TEST(wrap_z_surface_and_climate_continuous) {
             grave.regions[3 * 2 + gx].addOperation(TerrainOp::PolarCap);
         }
         const int gDepth = grave.wrap().depth;
-        CHECK(std::abs(ice_grave::weightAt(grave, x % 128, gDepth - 1) -
-                       ice_grave::weightAt(grave, x % 128, 0)) < .01f);
+        CHECK(std::abs(features::polarWeight(grave, x % 128, gDepth - 1) -
+                       features::polarWeight(grave, x % 128, 0)) < .01f);
     }
     for (int x : {0, 64, 128}) {
         CHECK(std::abs(world_climate::at(world, x + .3, .001, 90.0).seasonalC -
@@ -463,7 +463,7 @@ TEST(ice_grave_weight_margin) {
     world.regions[3 * 8 + 3].addOperation(TerrainOp::PolarCap);
     const double size = WorldWrap::RegionSize;
     const auto at = [&](int x, int z) {
-        return ice_grave::weightAt(world, (x + .5) * size, (z + .5) * size);
+        return features::polarWeight(world, (x + .5) * size, (z + .5) * size);
     };
     EQUAL(at(0, 0), 1.f, "core is full strength");
     EQUAL(at(6, 5), 0.f, "far interior stays ordinary");
@@ -472,16 +472,16 @@ TEST(ice_grave_weight_margin) {
     // The taper runs over one region: row 1 is warm, but its northern edge
     // touches row 0 and its southern edge does not.
     const float northEdge =
-        ice_grave::weightAt(world, 1.5 * size, 1 * size + .01);
+        features::polarWeight(world, 1.5 * size, 1 * size + .01);
     const float southEdge =
-        ice_grave::weightAt(world, 1.5 * size, 2 * size - .01);
+        features::polarWeight(world, 1.5 * size, 2 * size - .01);
     CHECK(northEdge > .9f);
     CHECK(southEdge < .1f);
     CHECK(northEdge > southEdge);
     // The middle stretch ends sideways with the same continuous margin.
-    const float inside = ice_grave::weightAt(world, 3.5 * size, 3.5 * size);
-    const float outside = ice_grave::weightAt(world, 4.5 * size, 3.5 * size);
-    const float farther = ice_grave::weightAt(world, 5.5 * size, 3.5 * size);
+    const float inside = features::polarWeight(world, 3.5 * size, 3.5 * size);
+    const float outside = features::polarWeight(world, 4.5 * size, 3.5 * size);
+    const float farther = features::polarWeight(world, 5.5 * size, 3.5 * size);
     EQUAL(inside, 1.f, "flagged cell");
     CHECK(outside > 0.f && outside < 1.f);
     EQUAL(farther, 0.f, "taper ends after one region");
@@ -528,7 +528,7 @@ TEST(ice_grave_deep_water_column) {
     const ChunkCoord above{0, 25, 0};
     CHECK(!LocationGenerator{}.isAirChunk(above, columns));
     for (const auto& column : columns.columns)
-        EQUAL(int(column.snowDepth), ice_grave::SnowDepth, "core snow stock");
+        EQUAL(int(column.snowDepth), 16, "core snow stock");
     // Generate the containing slab: the deepest column is solid ice from the
     // first free cell above the bed to the waterline, with no water left.
     const auto& deepestColumn = *std::max_element(
@@ -605,7 +605,7 @@ TEST(ice_grave_feature_and_warm_world) {
         for (int x = 0; x < 4; ++x) {
             const auto& r = cold.regions[z * 4 + x];
             if (r.hasOperation(TerrainOp::PolarCap))
-                CHECK(ice_grave::eligible(r.temperature_c));
+                CHECK(features::polarCap(cold).eligible(r.temperature_c));
         }
     // The same tile samples repeat at Z + world depth even in the warm
     // world, and the Ice Grave is the only difference.
@@ -618,7 +618,7 @@ TEST(ice_grave_feature_and_warm_world) {
               "ordinary terrain is unchanged");
     }
     // A zero Ice Grave weight leaves the vegetation and feature rules alone.
-    CHECK(ice_grave::weightAt(warm, 64, 64) == 0.f);
+    CHECK(features::polarWeight(warm, 64, 64) == 0.f);
 }
 
 TEST(ice_grave_transition_strips_and_seasons) {
@@ -635,7 +635,7 @@ TEST(ice_grave_transition_strips_and_seasons) {
         }
     const double size = WorldWrap::RegionSize;
     const auto weight = [&](int rz, double edge) {
-        return ice_grave::weightAt(world, .5 * size, (rz + edge) * size);
+        return features::polarWeight(world, .5 * size, (rz + edge) * size);
     };
     // Complete bands: the inland transition rows are 3 and 296.
     CHECK(weight(3, .01) > .98f);
@@ -661,7 +661,7 @@ TEST(ice_grave_transition_strips_and_seasons) {
     const auto core = TerrainSampler(coreTerrain).columns(0, 1);
     for (const auto& column : core.columns)
         if (!column.generatedWet)
-            EQUAL(int(column.snowDepth), ice_grave::SnowDepth, "core dry snow");
+            EQUAL(int(column.snowDepth), 16, "core dry snow");
 }
 
 TEST(wrap_z_edit_save_reload) {
@@ -722,10 +722,8 @@ TEST(ice_grave_h300_core) {
             warmFlags += w.hasOperation(TerrainOp::PolarCap) ? 1 : 0;
             if (r.hasOperation(TerrainOp::PolarCap)) {
                 ++coldFlags;
-                const bool candidate = z < ice_grave::coreRegions(300) ||
-                                       z >= 300 - ice_grave::coreRegions(300);
-                CHECK(candidate);
-                CHECK(ice_grave::eligible(r.temperature_c));
+                CHECK(features::polarCap(cold).candidateRow(z, 300));
+                CHECK(features::polarCap(cold).eligible(r.temperature_c));
             }
         }
     EQUAL(warmFlags, 0, "no Ice Grave in a warm 300-row world");
@@ -736,7 +734,7 @@ TEST(ice_grave_h300_core) {
     for (int x : {0, 64, 255, 400}) {
         EQUAL(warmSurface.height(x, 0), warmSurface.height(x, depth),
               "warm pole repeats");
-        CHECK(ice_grave::weightAt(warm, x, 0) == 0.f);
+        CHECK(features::polarWeight(warm, x, 0) == 0.f);
     }
 }
 
