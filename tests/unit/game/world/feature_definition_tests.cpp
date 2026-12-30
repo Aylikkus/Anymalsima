@@ -1153,6 +1153,24 @@ TEST(feature_effect_schema) {
     }
 }
 
+TEST(feature_effect_snapshot_defaults) {
+    auto parsed = effectFeature("mod:a", R"([
+      {"op":"region_weight","fade":12,"warp":3,"salt":99},
+      {"op":"quality_floor","floor":60,"fraction":0.2},
+      {"op":"quality_sparse","salt":7,"survivor_gt":0.9}
+    ])");
+    auto doc = Json::parse(parsed.snapshot);
+    const auto& ops = doc.at("effects");
+    EQUAL(ops.at(0).at("priority").get<int>(), 0, "default priority");
+    EQUAL(ops.at(0).at("channel").get<std::string>(), "mod:a",
+          "default channel");
+    EQUAL(ops.at(1).at("ceiling").get<int>(), 100, "default ceiling");
+    EQUAL(ops.at(2).at("divisor").get<int>(), 2, "default divisor");
+    EQUAL(ops.at(2).at("minimum").get<int>(), 1, "default minimum");
+    auto copy = features::parse("copy.json", parsed.snapshot);
+    EQUAL(copy.snapshot, parsed.snapshot, "canonical effect snapshot");
+}
+
 TEST(feature_effect_errors) {
     auto rejectParse = [&](std::string effects, std::string reason) {
         try {
@@ -1672,4 +1690,117 @@ TEST(feature_effect_runtime) {
     CHECK(originalTree > 1.0);
     CHECK(weakerTree < originalTree);
     EQUAL(weakerTree < 1.0, true, "changed density factor");
+}
+
+TEST(feature_effect_material_errors) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    auto rejects = [&](features::Definition d, std::string reason) {
+        try {
+            features::compile({std::move(d)}, &assets);
+        } catch (const std::runtime_error& e) {
+            CHECK(std::string(e.what()).find(reason) != std::string::npos);
+            return;
+        }
+        throw std::runtime_error("accepted invalid effect material");
+    };
+    const auto patch = [](std::string material) {
+        return effectFeature("mod:a",
+                             R"([
+          {"op":"region_weight","fade":4,"warp":1,"salt":1},
+          {"op":"surface_patch",)" +
+                                 material +
+                                 R"(,"min_weight":0.3,
+           "noise":{"scale":7,"salt":1,"weight":0.5},
+           "detail":{"salt":2,"weight":0.5},
+           "threshold":{"base":0.6,"span":0.1}}])");
+    };
+    rejects(patch(R"("role":"ash")"), "material role is not bound");
+    rejects(patch(R"("block":"blocks.heater")"),
+            "expected inert opaque terrain solid");
+    auto withMaterials =
+        effectFeature("mod:a",
+                      R"([
+          {"op":"region_weight","fade":4,"warp":1,"salt":1},
+          {"op":"surface_patch","role":"ash","min_weight":0.3,
+           "noise":{"scale":7,"salt":1,"weight":0.5},
+           "detail":{"salt":2,"weight":0.5},
+           "threshold":{"base":0.6,"span":0.1}}])",
+                      R"("materials":{"ash":"blocks.salt_crust"})");
+    rejects(withMaterials, "expected inert opaque terrain soil");
+    auto soil = features::parse("soil.json",
+                                R"({"schema_version":1,"id":"mod:soil",
+            "materials":{"permafrost":"blocks.shale"},
+            "soil_effects":[{"op":"replace_substrate","role":"salt_crust",
+                             "weight_gt":0.2}]})");
+    rejects(soil, "material role is not bound");
+}
+
+TEST(feature_effect_mod_world) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    features::loadCatalog(
+        assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
+    auto shipped = assets.getCatalog<features::Catalog>();
+    std::vector<features::Definition> definitions;
+    for (const auto& text : shipped->snapshot)
+        definitions.push_back(features::parse("shipped.json", text));
+    definitions.push_back(features::parse(
+        "mod_scorched.json",
+        R"({"schema_version":1,"id":"mod:scorched","tags":["vegetation"],
+            "materials":{"ash":"blocks.loam"},
+            "effects":[
+              {"op":"region_weight","fade":32,"warp":8,"salt":12345},
+              {"op":"quality_cap","cap":20},
+              {"op":"tree_density","value":0.25},
+              {"op":"surface_patch","role":"ash","min_weight":0.2,
+               "noise":{"scale":7,"salt":11,"weight":0.68},
+               "detail":{"salt":12,"weight":0.32},
+               "threshold":{"base":0.0,"span":0.0}}
+            ],
+            "placement":[{
+              "topology":"torus","stage":"regional","strategy":"per_region",
+              "priority":2,
+              "when":{"all":[
+                {"field":"land","in":["plains","hills"]},
+                {"field":"vegetation","in":["grass","shrub","forest","rainforest"]}
+              ]}
+            }]})"));
+    auto catalog = features::compile(definitions, &assets);
+    auto settings = WorldGenSettings::fromSeed(20261212);
+    settings.width = settings.height = 8;
+    settings.setShape(WorldShape::Torus);
+    auto world = WorldGenerator{}.generate(
+        settings, &assets, [] { return false; }, {}, catalog);
+    CHECK(world.featureContext);
+    features::Reference ref("mod:scorched");
+    std::vector<size_t> regions;
+    for (size_t i = 0; i < world.regions.size(); ++i)
+        if (world.regions[i].hasFeature(ref, world.featureContext.get()))
+            regions.push_back(i);
+    CHECK(!regions.empty());
+    const auto& region = world.regions[regions.front()];
+    const int64_t cx = int64_t(region.coord.x) * TerrainTuning::RegionX +
+                       TerrainTuning::RegionX / 2;
+    const int64_t cz = int64_t(region.coord.y) * TerrainTuning::RegionZ +
+                       TerrainTuning::RegionZ / 2;
+    const auto weights = world.vegetationAt(cx, cz);
+    CHECK(world.treeFactor(weights) < 0.5);
+    CHECK(world.soilQualityAt(cx, cz) <= 20);
+    const auto loam = assets.getStorage<Block>().get("blocks.loam").id;
+    bool surfaced = false;
+    for (const size_t index : regions) {
+        const auto coord = world.regions[index].coord;
+        const auto halo = TerrainNeighborhood::capture(world, coord, assets);
+        const TerrainSampler sampler(halo);
+        const auto columns = sampler.columns(
+            coord.x * CHUNKS_PER_REGION + CHUNKS_PER_REGION / 2,
+            coord.y * CHUNKS_PER_REGION + CHUNKS_PER_REGION / 2);
+        const auto& soil = columns.columns[0].soil;
+        if (soil.count > 0 && soil.layers[0].block_id == loam) {
+            surfaced = true;
+            break;
+        }
+    }
+    CHECK(surfaced);
 }

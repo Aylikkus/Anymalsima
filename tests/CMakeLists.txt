@@ -306,6 +306,9 @@ set(world_cases
     feature_effect_errors
     feature_effect_parity
     feature_effect_runtime
+    feature_effect_mod_world
+    feature_effect_snapshot_defaults
+    feature_effect_material_errors
     feature_material_roles
     feature_material_errors
     feature_material_runtime
