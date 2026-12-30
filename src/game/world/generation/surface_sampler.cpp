@@ -618,12 +618,13 @@ GeneratedSurfaceSample SurfaceSampler::initialSurface(int x, int z,
         const bool sea =
             sphere ? !water.reach && water.body <= GeneratedHydrology::Sea
                    : water.body == GeneratedHydrology::Sea;
-        const int feature = terrain.featureIceDepth(x, z, sea);
+        const auto ice = terrain.featureIce(x, z, sea);
+        const int feature = ice.depth;
         sample.ice = feature > 0 || ice_grave::weightAt(world, x, z) > 0.f ||
                      surface_ice::regionalThickness(
                          water, surface_ice::seasonalTargetAt(
                                     world, snow::polar::StartingDay, x, z)) > 0;
-        sample.iceSheet = feature >= 16;
+        sample.iceSheet = ice.sheet;
         if (sphere && feature > 0 && water.topTile() > surfaceY)
             sample.snowDepth = 1.f;
     }

@@ -2237,6 +2237,14 @@ TEST(feature_water_climate) {
         const auto halo = TerrainNeighborhood::baseCapture(world, {2, 0});
         const TerrainSampler terrain(halo);
         EQUAL(terrain.featureIceDepth(320, 64), 12, "custom sheet");
+        const auto sheetIce = terrain.featureIce(320, 64);
+        EQUAL(sheetIce.depth, 12, "custom sheet pair");
+        CHECK(sheetIce.sheet);
+        if (!world.isSphere()) {
+            const auto thinIce = terrain.featureIce(64, 64);
+            EQUAL(thinIce.depth, 2, "custom thin pair");
+            CHECK(!thinIce.sheet);
+        }
         EQUAL(ice.featureDepthAt(320, 64), 12, "weather sheet");
         ice.update(10);
         EQUAL(ice.featureDepthAt(320, 64), 12,

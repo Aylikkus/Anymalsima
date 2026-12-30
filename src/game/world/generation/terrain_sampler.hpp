@@ -414,10 +414,8 @@ inline int iceFeatureForWater(int depth, bool sea) {
 }
 
 template <typename DepthAt>
-int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
-                      DepthAt depthAt,
-                      const features::Context* context = nullptr) {
-    const auto& profile = features::iceProfile(context);
+int featureIceCoverAt(int x, int z, int periodX, int periodZ, uint32_t seed,
+                      DepthAt depthAt) {
     constexpr double size = WorldWrap::RegionSize;
     const double fx = (x + .5) / size - .5;
     const double fz = (z + .5) / size - .5;
@@ -425,7 +423,7 @@ int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
     const std::array depth{depthAt(rx, rz), depthAt(rx + 1, rz),
                            depthAt(rx, rz + 1), depthAt(rx + 1, rz + 1)};
     if (depth[0] == depth[1] && depth[0] == depth[2] && depth[0] == depth[3])
-        return profile.depth(depth[0]);
+        return depth[0];
     const auto blend = [&](int minimum) {
         return std::lerp(std::lerp(double(depth[0] >= minimum),
                                    double(depth[1] >= minimum), fx - rx),
@@ -444,7 +442,15 @@ int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
             (SoilGenerator::field(x, z, 21, seed ^ 0x7861bu, periodX, periodZ) -
              .5);
     if (blend(1) < edge) return 0;
-    return profile.depth(blend(16) >= edge ? 16 : 1);
+    return blend(16) >= edge ? 16 : 1;
+}
+
+template <typename DepthAt>
+int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
+                      DepthAt depthAt,
+                      const features::Context* context = nullptr) {
+    return features::iceProfile(context).depth(
+        featureIceCoverAt(x, z, periodX, periodZ, seed, std::move(depthAt)));
 }
 
 struct ColumnGenerationInput {
@@ -561,6 +567,12 @@ class TerrainSampler {
                                : landforms::VolcanoSample{};
     }
     landforms::LandmarkSample landmarkAt(int64_t x, int64_t z) const;
+    struct FeatureIce {
+        int depth = 0;
+        bool sheet = false;
+    };
+    // Physical depth and sheet class from the same interpolated cover.
+    FeatureIce featureIce(int x, int z, bool sea = true) const;
     int featureIceDepth(int x, int z, bool sea = true) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain) const;
     SoilColumn soil(int64_t x, int64_t z, const TerrainSample& terrain,
