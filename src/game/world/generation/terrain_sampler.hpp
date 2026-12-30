@@ -164,6 +164,7 @@ struct TerrainNeighborhood {
     uint32_t height_seed = 0;
     uint32_t feature_seed = 0;
     std::shared_ptr<const features::Context> featureContext;
+    mutable int8_t featureWeightCache = -1;
     std::shared_ptr<const GeneratedHydrology> hydrology;
     // Shape-aware seam kernel and the one continuous field entry point. A
     // Torus delegates to the original periodic fields; a sphere evaluates
@@ -230,9 +231,32 @@ struct TerrainNeighborhood {
             return generatorVersion >= WorldMeta::SphereLandmarksVersion;
         return generatorVersion >= WorldMeta::CliffLandmarkVersion;
     }
+    // True when any captured region carries a feature that feeds a compiled
+    // weight channel. Most chunks have none of the sparse density features;
+    // callers can skip the 3x3 weight sample entirely in that case.
+    bool hasFeatureWeights() const {
+        if (featureWeightCache >= 0) return featureWeightCache != 0;
+        bool present = false;
+        if (featureContext) {
+            const auto& catalog = *featureContext->catalog;
+            for (const auto& weight : catalog.weights) {
+                const auto& ref = catalog.references[weight.feature];
+                for (const auto& region : regions)
+                    if (region.region.hasFeature(ref, featureContext.get())) {
+                        present = true;
+                        break;
+                    }
+                if (present) break;
+            }
+        }
+        featureWeightCache = present ? 1 : 0;
+        return present;
+    }
     // Local density-flag strengths at a canonical column.
     vegetation::Weights vegetationAt(int64_t x, int64_t z) const {
-        if (generatorVersion < WorldMeta::VegetationFlagsVersion) return {};
+        if (generatorVersion < WorldMeta::VegetationFlagsVersion ||
+            !hasFeatureWeights())
+            return {};
         if (isSphere()) {
             const auto cell = topology.canonicalTile(x, z).canonical;
             x = cell.x;
@@ -644,6 +668,7 @@ class TerrainSampler {
     std::optional<CenterControls> centerControls;
     mutable std::array<GradientCell, TerrainTuning::RidgeOctaves.size()>
         gradients;
+    void ensureShapeField() const;
     double gradientField(double x, double z, size_t octave,
                          uint32_t seed) const;
     double control(int gx, int gz, bool amplitude) const;

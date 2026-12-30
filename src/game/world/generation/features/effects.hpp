@@ -24,40 +24,48 @@ inline vegetation::Weights sampleWeights(const Catalog& catalog,
                                          double z, int periodX, int periodZ,
                                          uint32_t seed, bool sphere) {
     vegetation::Weights out;
-    if (catalog.weights.empty()) return out;
+    const size_t count = catalog.weights.size();
+    if (count == 0) return out;
     constexpr double regionSize = 128.0;
     const int cx = int(std::floor(x / regionSize));
     const int cz = int(std::floor(z / regionSize));
     const double offset = sphere ? .5 : 0.;
     const double rx = (x + offset) / regionSize;
     const double rz = (z + offset) / regionSize;
-    for (size_t i = 0; i < catalog.weights.size(); ++i) {
-        const auto& weight = catalog.weights[i];
-        const auto& ref = catalog.references[weight.feature];
-        bool centre = false;
-        double inside = 1.0;
-        double outside = std::numeric_limits<double>::infinity();
-        for (int dz = -1; dz <= 1; ++dz)
-            for (int dx = -1; dx <= 1; ++dx) {
-                const Region& region = regionAt(cx + dx, cz + dz);
-                const double x0 = double(cx + dx), x1 = x0 + 1;
-                const double z0 = double(cz + dz), z1 = z0 + 1;
-                const double ddx = std::max({x0 - rx, 0.0, rx - x1});
-                const double ddz = std::max({z0 - rz, 0.0, rz - z1});
-                const double distance = std::hypot(ddx, ddz);
-                const bool present = region.hasFeature(ref, context);
-                if (dx == 0 && dz == 0 && present) centre = true;
+    std::array<bool, MaxWeightChannels> centre{};
+    std::array<double, MaxWeightChannels> inside;
+    std::array<double, MaxWeightChannels> outside;
+    inside.fill(1.0);
+    outside.fill(std::numeric_limits<double>::infinity());
+    // Visit the 3x3 neighbourhood once and test every channel against the
+    // same region. This preserves each channel's distance definition while
+    // avoiding repeated region fetches and rectangle distances.
+    for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx) {
+            const Region& region = regionAt(cx + dx, cz + dz);
+            const double x0 = double(cx + dx), x1 = x0 + 1;
+            const double z0 = double(cz + dz), z1 = z0 + 1;
+            const double ddx = std::max({x0 - rx, 0.0, rx - x1});
+            const double ddz = std::max({z0 - rz, 0.0, rz - z1});
+            const double distance = std::hypot(ddx, ddz);
+            for (size_t i = 0; i < count; ++i) {
+                const bool present = region.hasFeature(
+                    catalog.references[catalog.weights[i].feature], context);
+                if (dx == 0 && dz == 0 && present) centre[i] = true;
                 if (present)
-                    outside = std::min(outside, distance);
+                    outside[i] = std::min(outside[i], distance);
                 else
-                    inside = std::min(inside, distance);
+                    inside[i] = std::min(inside[i], distance);
             }
+        }
+    for (size_t i = 0; i < count; ++i) {
+        const auto& weight = catalog.weights[i];
         double signedDistance = 0;
-        if (centre) {
-            signedDistance = -inside;
+        if (centre[i]) {
+            signedDistance = -inside[i];
         } else {
-            if (!std::isfinite(outside)) continue;
-            signedDistance = outside;
+            if (!std::isfinite(outside[i])) continue;
+            signedDistance = outside[i];
         }
         signedDistance *= regionSize;
         const double warp =
@@ -73,7 +81,6 @@ inline vegetation::Weights sampleWeights(const Catalog& catalog,
     }
     return out;
 }
-
 // Ground-cover, flora, tree and soil effects compiled from feature JSON.
 double treeFactor(const Catalog& catalog, const vegetation::Weights& weights);
 double floraFactor(const Catalog& catalog, const vegetation::Weights& weights,

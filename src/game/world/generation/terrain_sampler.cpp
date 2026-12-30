@@ -288,13 +288,6 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
 TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
                                bool repeatedCenterSamples, bool baseOnly)
     : data(data) {
-    if (data.naturalShapes())
-        shapeField = std::make_unique<natural_shape::Field>(
-            [this](int64_t px, int64_t pz) {
-                return int(std::floor(shapeHeights(px, pz).ground));
-            },
-            [this](int64_t px, int64_t pz) { return shapeEligible(px, pz); },
-            data.ridgeShapes(), data.diagonalShapes());
     volcanoes.build(data);
     if (!baseOnly) {
         landmarks.build(data);
@@ -1547,8 +1540,19 @@ TerrainSampler::Heights TerrainSampler::shapeHeights(int64_t x,
     return shapeHeightCache.insert(key, heightsAt(double(x), double(z)));
 }
 
+void TerrainSampler::ensureShapeField() const {
+    if (shapeField || !data.naturalShapes()) return;
+    shapeField = std::make_unique<natural_shape::Field>(
+        [this](int64_t px, int64_t pz) {
+            return int(std::floor(shapeHeights(px, pz).ground));
+        },
+        [this](int64_t px, int64_t pz) { return shapeEligible(px, pz); },
+        data.ridgeShapes(), data.diagonalShapes());
+}
+
 TileShape TerrainSampler::surfaceShape(int64_t x, int64_t z) const {
-    if (!shapeField) return {};
+    if (!data.naturalShapes()) return {};
+    if (!shapeField) ensureShapeField();
     if (data.isSphere()) {
         // Resolve corner choices once in the owning frame. The field reads
         // signed neighbours around that cell and the result faces the caller.
@@ -2197,7 +2201,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
     shapeHeightCache.reserve(1024);
     shapeEligibleCache.reserve(1024);
     cliffOwnerCache.reserve(32);
-    if (shapeField) shapeField->reserve(1024);
+    if (data.naturalShapes()) {
+        ensureShapeField();
+        shapeField->reserve(1024);
+    }
     std::array<Heights, pitch*(Chunk::SIZE_Z + margin * 2)> heights{};
     const int64_t originX = int64_t(chunkX) * Chunk::SIZE_X;
     const int64_t originZ = int64_t(chunkZ) * Chunk::SIZE_Z;
