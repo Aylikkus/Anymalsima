@@ -11,6 +11,7 @@
 #include <unordered_set>
 #include <vector>
 
+#include "feature_atlas.hpp"
 #include "test.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/preview/preview_build.hpp"
@@ -657,6 +658,7 @@ TEST(preview_regional_overhead_marks_center_on_terrain) {
         request.overheadSymbols = overhead;
         request.featureSeed = 90;
         request.cellAt = cellAt;
+        request.presentation = test::volcanoPresentation();
         return preview_raster::rasterize(request);
     };
     const Image angled = render(false);

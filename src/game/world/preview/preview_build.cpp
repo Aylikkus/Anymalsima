@@ -4,6 +4,7 @@
 #include <bit>
 #include <cmath>
 
+#include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/hydrology/surface_ice.hpp"
@@ -46,6 +47,20 @@ static WorldWrap previewWrap(const RegionalInput& input) {
 static bool previewSphere(const RegionalInput& input) {
     return input.stage ? input.stage->isSphere()
                        : (input.world && input.world->isSphere());
+}
+
+static const features::Catalog* presentationCatalog(
+    const IAssets* assets,
+    const std::shared_ptr<const features::Context>& featureContext) {
+    if (assets) {
+        if (auto catalog = assets->findCatalog<features::Catalog>())
+            if (catalog->presentationRevision != 0) return catalog.get();
+    }
+    if (featureContext) return featureContext->catalog.get();
+    if (assets)
+        if (auto catalog = assets->findCatalog<features::Catalog>())
+            return catalog.get();
+    return nullptr;
 }
 
 static void configureCellSource(preview_raster::Request& request,
@@ -120,6 +135,8 @@ bool buildRegionalBackdrop(const RegionalInput& input,
     request.illustratedAtlas = true;
     request.regionalView = true;
     request.cancelled = build.cancelled;
+    request.presentation =
+        presentationCatalog(input.assets, input.featureContext);
     configureCellSource(request, input);
     out = preview_raster::rasterize(request);
     return !out.empty();
@@ -204,6 +221,8 @@ bool buildRegionalTile(RegionalInput& input,
     request.featureContext = input.featureContext;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
+    request.presentation =
+        presentationCatalog(input.assets, input.featureContext);
     return rasterizeDetail(input, request, false, out);
 }
 
@@ -248,6 +267,8 @@ bool buildSiteImage(RegionalInput& input,
     request.featureContext = input.featureContext;
     request.symbols = input.symbols.get();
     request.spatialSymbols = true;
+    request.presentation =
+        presentationCatalog(input.assets, input.featureContext);
     return rasterizeDetail(input, request, true, out);
 }
 
@@ -287,6 +308,8 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
     request.drawSymbols = true;
     request.featureSeed = input.featureSeed;
     request.featureContext = input.featureContext;
+    request.presentation =
+        presentationCatalog(input.assets, input.featureContext);
     request.cancelled = cancelled;
     // A sphere atlas square is not a periodic texture. Its opposite edges are
     // different points of the sphere, so do not repeat a stamp that crosses
@@ -367,6 +390,14 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
                 anym::measure::count("preview river spans", stitch.spans);
                 anym::measure::count("preview river paths",
                                      data->rivers.size());
+                if (stop()) return output;
+            }
+            if (const auto* presentation =
+                    presentationCatalog(input.assets, input.featureContext)) {
+                data->featureSymbols = preview_symbols::collectFeatureSymbols(
+                    *input.world, presentation, stop);
+                data->featureSymbolMaxExtentPx =
+                    preview_symbols::symbolMaxExtentPx(*presentation);
                 if (stop()) return output;
             }
             {

@@ -279,6 +279,7 @@ endforeach()
 set(world_cases
     feature_atlas_schema_and_revision
     feature_atlas_errors
+    feature_atlas_base_raster_parity
     feature_landform_relief
     feature_landform_clusters
     feature_landform_cone

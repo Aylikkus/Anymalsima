@@ -8,6 +8,7 @@
 #include <string>
 #include <vector>
 
+#include "feature_atlas.hpp"
 #include "flora_assets.hpp"
 #include "items/rock.hpp"
 #include "test.hpp"
@@ -676,6 +677,7 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
     request.outline = false;
     request.drawSymbols = true;
     request.featureSeed = 90;
+    request.presentation = test::volcanoPresentation();
     const Image image = preview_raster::rasterize(request);
     CHECK(!image.empty());
 
@@ -1166,6 +1168,7 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     request.drawSymbols = true;
     request.featureSeed = seed;
     request.outline = false;
+    request.presentation = test::volcanoPresentation();
     std::vector<uint8_t> terrainRgba;
     request.terrainRgba = &terrainRgba;
     const Image image = preview_raster::rasterize(request);
@@ -1753,6 +1756,7 @@ TEST(preview_sphere_planet_thins_symbols_across_folds) {
     request.wrap = {};
     request.sphere = request.illustratedAtlas = true;
     request.periodicAtlas = false;
+    request.presentation = test::volcanoPresentation();
     std::vector<uint8_t> terrain, planet;
     request.terrainRgba = &terrain;
     request.planetRgba = &planet;

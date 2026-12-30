@@ -14,6 +14,9 @@ class World;
 namespace preview_surface {
 struct Source;
 }
+namespace features {
+struct Catalog;
+}
 
 // CPU rasterizer for the world-creation map.
 //
@@ -119,6 +122,9 @@ struct Request {
     const preview_symbols::Data* symbols = nullptr;
     uint32_t featureSeed = 0;
     std::shared_ptr<const features::Context> featureContext;
+    // Installed presentation metadata for feature atlas icons. Falls back to
+    // the generation context catalog when omitted.
+    const features::Catalog* presentation = nullptr;
 
     // Canonical region lookups (already wrapped/clamped by the rasterizer).
     std::function<PreviewCell(int, int)> cellAt;

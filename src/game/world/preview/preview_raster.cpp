@@ -11,6 +11,8 @@
 #include <vector>
 
 #include "core/measurement.hpp"
+#include "world/generation/features/catalog.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
@@ -1185,126 +1187,247 @@ bool planetClear(const Image& image, const Request& request,
     return free;
 }
 
-void drawVolcanoes(Image& image, const Request& request,
-                   const Projection& projection,
-                   std::vector<uint8_t>& occupied) {
-    if (request.regionsX <= 0 || request.regionsZ <= 0) return;
-    const int margin = request.planetSymbols ? 0 : 2;
-    const int64_t firstX = int64_t(std::floor(request.x0)) - margin;
-    const int64_t lastX = int64_t(std::ceil(request.x1)) + margin;
-    const int64_t firstZ = int64_t(std::floor(request.z0)) - margin;
-    const int64_t lastZ = int64_t(std::ceil(request.z1)) + margin;
-    std::vector<landforms::VolcanoOwner> volcanoes;
-    for (int64_t rz = firstZ; rz < lastZ; ++rz) {
-        if (request.cancelled && request.cancelled()) return;
-        const int64_t cz = canonicalSymbolZ(request, rz);
-        if (cz < 0) continue;
-        for (int64_t rx = firstX; rx < lastX; ++rx) {
-            const int64_t cx = canonicalSymbolX(request, rx);
-            if (cx < 0) continue;
-            const PreviewCell cell = request.cellAt(int(cx), int(cz));
-            if (!cell.hasFeature(FeatureMask::VOLCANO)) continue;
-            landforms::VolcanoOwner owner;
-            if (!landforms::volcanoOwnerForCell(
-                    int(cx), int(cz), cell.landHeightM, request.featureSeed,
-                    owner, request.featureContext.get()))
-                continue;
-            volcanoes.push_back(owner);
-        }
+void drawSimpleMountainSide(Image& image, std::vector<uint8_t>& occupied,
+                            double cx, double cy, double half,
+                            double heightPixels, const PreviewCell& cell) {
+    const double apexX = cx;
+    const double apexY = cy - heightPixels * 0.62;
+    const double baseY = cy + heightPixels * 0.38;
+    const Color rock = {92, 84, 77, 255};
+    const Color shade = {58, 50, 46, 255};
+    fillTriangle(image, &occupied, apexX, apexY, cx - half, baseY, cx, baseY,
+                 shade, 0.96f);
+    fillTriangle(image, &occupied, apexX, apexY, cx, baseY, cx + half, baseY,
+                 rock, 0.96f);
+    const Color caldera = {42, 34, 32, 255};
+    fillEllipse(image, &occupied, cx, apexY + heightPixels * 0.12,
+                std::max(1.0, (half * 2.0) * 0.11),
+                std::max(0.7, heightPixels * 0.07), caldera, 0.95f);
+    if (snowCover(cell) > 0.12f) {
+        const Color snow = {232, 239, 244, 255};
+        fillTriangle(image, &occupied, apexX, apexY - 0.5, cx - half * 0.34,
+                     apexY + heightPixels * 0.28, cx,
+                     apexY + heightPixels * 0.24, snow, 0.85f);
+        fillTriangle(image, &occupied, apexX, apexY - 0.5, cx,
+                     apexY + heightPixels * 0.24, cx + half * 0.34,
+                     apexY + heightPixels * 0.28, snow, 0.8f);
     }
-    std::sort(volcanoes.begin(), volcanoes.end(),
-              [](const auto& a, const auto& b) {
-                  if (a.peakY != b.peakY) return a.peakY > b.peakY;
-                  if (a.centerX != b.centerX) return a.centerX < b.centerX;
-                  return a.centerZ < b.centerZ;
-              });
-    const double scale = projection.tileScale();
-    for (const auto& volcano : volcanoes) {
-        const double projectedWidth = volcano.outerRadius * 2.0 * scale;
-        if (request.planetSymbols) {
-            const double x = projection.screenX(volcano.centerX);
-            const double y = projection.screenZ(volcano.centerZ);
-            const double radius = std::clamp(projectedWidth * .5, 5.0, 15.0);
-            if (!planetClear(image, request, occupied, x, y, radius * 1.35))
-                continue;
-            const PreviewCell cell = symbolCell(
-                request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
-                int64_t(volcano.centerZ) / WorldWrap::RegionSize);
-            drawPeriodicStamp(
-                image, x, y, radius + 2,
-                [&](double cx, double cy) {
-                    drawVolcanoOverhead(image, occupied, cx, cy, radius, cell,
-                                        true);
-                },
-                request.periodicAtlas);
-            continue;
-        }
-        if (request.overheadSymbols && projectedWidth < 2.5) continue;
-        // A planetary atlas projects a real cone to a fraction of a pixel.
-        // The fitted map keeps a legible screen-pixel icon at the generated
-        // summit instead of dropping the volcano entirely.
-        const double minimumWidth = request.overheadSymbols ? 6.0 : 11.0;
-        const double widthPixels =
-            std::clamp(projectedWidth, minimumWidth, 30.0);
-        const double heightPixels = std::clamp(
-            double(volcano.peakY - volcano.baseY) * scale,
-            request.overheadSymbols ? 4.0 : 6.0, widthPixels * 0.85 + 6.0);
-        const double cx = projection.screenX(volcano.centerX);
-        const double cy = projection.screenZ(volcano.centerZ);
-        const double half = widthPixels * 0.5;
-        const int x0 = int(std::floor(cx - half)) - 1;
-        const int x1 = int(std::ceil(cx + half)) + 1;
-        const int y0 = int(std::floor(cy - heightPixels * 0.7)) - 1;
-        const int y1 = int(std::ceil(cy + heightPixels * 0.45)) + 1;
-        if (request.overheadSymbols) {
-            if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) continue;
-        } else {
-            // The atlas icon may overhang a bank, but its base must remain on
-            // the generated summit so the mark stays anchored to real terrain.
-            const int baseX0 = int(std::floor(cx - half * 0.45));
-            const int baseX1 = int(std::ceil(cx + half * 0.45));
-            const int baseY0 = int(std::floor(cy - 1.0));
-            const int baseY1 = int(std::ceil(cy + 1.0));
-            if (!bboxFits(image, occupied, baseX0, baseY0, baseX1, baseY1,
-                          true))
-                continue;
-        }
+}
 
-        const PreviewCell cell = symbolCell(
-            request, int64_t(volcano.centerX) / WorldWrap::RegionSize,
-            int64_t(volcano.centerZ) / WorldWrap::RegionSize);
-        if (request.overheadSymbols) {
-            drawVolcanoOverhead(image, occupied, cx, cy,
-                                std::clamp(projectedWidth * 0.5, 4.0, 15.0),
-                                cell);
-            continue;
+void drawFeatureSymbols(Image& image, const Request& request,
+                        const Projection& projection,
+                        std::vector<uint8_t>& occupied) {
+    if (request.regionsX <= 0 || request.regionsZ <= 0) return;
+    const features::Catalog* presentation = request.presentation;
+    if (!presentation && request.featureContext)
+        presentation = request.featureContext->catalog.get();
+    if (!presentation) return;
+
+    const bool topDown = request.overheadSymbols || request.planetSymbols;
+    std::vector<preview_symbols::FeatureSymbol> local;
+    std::vector<uint32_t> queried;
+    const preview_symbols::FeatureSymbol* marks = nullptr;
+    size_t markCount = 0;
+    if (request.symbols && !request.symbols->featureSymbols.empty()) {
+        if (request.spatialSymbols &&
+            request.symbols->featureSymbolIndex.valid()) {
+            const double scale = std::max(projection.tileScale(), 1e-9);
+            const double margin =
+                double(request.symbols->featureSymbolMaxExtentPx) / scale + 1.0;
+            request.symbols->featureSymbolIndex.query(
+                request.x0 * double(WorldWrap::RegionSize),
+                request.z0 * double(WorldWrap::RegionSize),
+                request.x1 * double(WorldWrap::RegionSize),
+                request.z1 * double(WorldWrap::RegionSize), margin, queried);
+        } else {
+            marks = request.symbols->featureSymbols.data();
+            markCount = request.symbols->featureSymbols.size();
         }
-        if (request.illustratedAtlas) {
-            drawMountainProfile(image, occupied, cx, cy, half, heightPixels,
-                                true, snowCover(cell) > .12f);
-            continue;
+    } else if (request.cellAt) {
+        const int extent = preview_symbols::symbolMaxExtentPx(*presentation);
+        const double scale = std::max(projection.tileScale(), 1e-9);
+        const int margin =
+            std::max(2, int(std::ceil(double(extent) / scale /
+                                      double(WorldWrap::RegionSize))) +
+                            1);
+        local = preview_symbols::scanFeatureSymbols(
+            presentation, request.featureContext.get(), request.featureSeed,
+            request.regionsX, request.regionsZ, request.sphere, request.wrap,
+            request.cellAt, request.x0, request.z0, request.x1, request.z1,
+            margin, request.cancelled);
+        marks = local.data();
+        markCount = local.size();
+    }
+
+    struct Candidate {
+        const preview_symbols::FeatureSymbol* mark = nullptr;
+        const preview_symbols::SymbolView* view = nullptr;
+    };
+    std::vector<Candidate> candidates;
+    auto addIndex = [&](uint32_t index) {
+        const preview_symbols::FeatureSymbol* mark = nullptr;
+        if (request.symbols && !request.symbols->featureSymbols.empty() &&
+            marks == nullptr) {
+            if (index >= request.symbols->featureSymbols.size()) return;
+            mark = &request.symbols->featureSymbols[index];
+        } else {
+            const preview_symbols::FeatureSymbol* base =
+                marks
+                    ? marks
+                    : (request.symbols ? request.symbols->featureSymbols.data()
+                                       : nullptr);
+            if (!base || index >= markCount) return;
+            mark = &base[index];
         }
-        const double apexX = cx;
-        const double apexY = cy - heightPixels * 0.62;
-        const double baseY = cy + heightPixels * 0.38;
-        const Color rock = {92, 84, 77, 255};
-        const Color shade = {58, 50, 46, 255};
-        fillTriangle(image, &occupied, apexX, apexY, cx - half, baseY, cx,
-                     baseY, shade, 0.96f);
-        fillTriangle(image, &occupied, apexX, apexY, cx, baseY, cx + half,
-                     baseY, rock, 0.96f);
-        const Color caldera = {42, 34, 32, 255};
-        fillEllipse(image, &occupied, cx, apexY + heightPixels * 0.12,
-                    std::max(1.0, widthPixels * 0.11),
-                    std::max(0.7, heightPixels * 0.07), caldera, 0.95f);
-        if (snowCover(cell) > 0.12f) {
-            const Color snow = {232, 239, 244, 255};
-            fillTriangle(image, &occupied, apexX, apexY - 0.5, cx - half * 0.34,
-                         apexY + heightPixels * 0.28, cx,
-                         apexY + heightPixels * 0.24, snow, 0.85f);
-            fillTriangle(image, &occupied, apexX, apexY - 0.5, cx,
-                         apexY + heightPixels * 0.24, cx + half * 0.34,
-                         apexY + heightPixels * 0.28, snow, 0.8f);
+        const preview_symbols::SymbolView* view = nullptr;
+        if (topDown) {
+            if (!mark->hasTopDown) return;
+            view = &mark->topDown;
+        } else {
+            if (!mark->hasSide) return;
+            view = &mark->side;
+        }
+        candidates.push_back({mark, view});
+    };
+    if (request.symbols && !request.symbols->featureSymbols.empty()) {
+        if (request.spatialSymbols &&
+            request.symbols->featureSymbolIndex.valid()) {
+            for (uint32_t index : queried) addIndex(index);
+        } else {
+            marks = request.symbols->featureSymbols.data();
+            markCount = request.symbols->featureSymbols.size();
+            for (uint32_t i = 0; i < markCount; ++i) addIndex(i);
+        }
+    } else {
+        for (uint32_t i = 0; i < markCount; ++i) addIndex(i);
+    }
+    if (candidates.empty()) return;
+    std::sort(candidates.begin(), candidates.end(),
+              [](const Candidate& a, const Candidate& b) {
+                  const auto& x = *a.mark;
+                  const auto& y = *b.mark;
+                  if (x.layer != y.layer) return x.layer < y.layer;
+                  if (x.priority != y.priority) return x.priority > y.priority;
+                  if (x.peak != y.peak) return x.peak > y.peak;
+                  if (x.x != y.x) return x.x < y.x;
+                  if (x.z != y.z) return x.z < y.z;
+                  if (x.featureKey != y.featureKey)
+                      return x.featureKey < y.featureKey;
+                  return x.owner < y.owner;
+              });
+
+    const double scale = projection.tileScale();
+    const double referenceX =
+        0.5 * (request.x0 + request.x1) * double(WorldWrap::RegionSize);
+    const double referenceZ =
+        0.5 * (request.z0 + request.z1) * double(WorldWrap::RegionSize);
+    const double periodX =
+        request.periodicAtlas && request.wrap.enabled()
+            ? double(request.wrap.tiles) * projection.pixelsPerTileX
+            : 0.0;
+    const double periodZ =
+        request.periodicAtlas && request.wrap.wrapsZ()
+            ? double(request.wrap.depth) * projection.pixelsPerTileZ
+            : 0.0;
+
+    for (const Candidate& candidate : candidates) {
+        if (request.cancelled && request.cancelled()) return;
+        const auto& mark = *candidate.mark;
+        const auto& view = *candidate.view;
+        double worldX = mark.x;
+        double worldZ = mark.z;
+        if (request.wrap.enabled())
+            worldX = request.wrap.imageX(worldX, referenceX);
+        if (request.wrap.wrapsZ())
+            worldZ = request.wrap.imageZ(worldZ, referenceZ);
+        const double anchorX = projection.screenX(worldX);
+        const double anchorY = projection.screenZ(worldZ);
+        const double projectedWidth = mark.footprint * 2.0 * scale;
+
+        const int intrinsicExtent =
+            preview_symbols::symbolViewMaxExtentPx(view);
+        const double reach = double(intrinsicExtent) + 4.0;
+        const int copiesX = periodX > 0.0 ? 1 : 0;
+        const int copiesZ = periodZ > 0.0 ? 1 : 0;
+        for (int dz = -copiesZ; dz <= copiesZ; ++dz) {
+            const double baseY = anchorY + double(dz) * periodZ;
+            if (baseY + reach < 0.0 || baseY - reach > image.height) continue;
+            for (int dx = -copiesX; dx <= copiesX; ++dx) {
+                const double baseX = anchorX + double(dx) * periodX;
+                if (baseX + reach < 0.0 || baseX - reach > image.width)
+                    continue;
+                const PreviewCell cell =
+                    symbolCell(request, int64_t(mark.x) / WorldWrap::RegionSize,
+                               int64_t(mark.z) / WorldWrap::RegionSize);
+                if (view.style == preview_symbols::SymbolStyle::Caldera) {
+                    if (request.planetSymbols) {
+                        const double minRadius =
+                            std::max(5.0, double(view.minPx) * 0.5);
+                        const double maxRadius = double(view.maxPx) * 0.5;
+                        const double radius = std::clamp(projectedWidth * 0.5,
+                                                         minRadius, maxRadius);
+                        const double cx =
+                            baseX + (0.5 - view.pivotX) * 2.0 * radius;
+                        const double cy =
+                            baseY + (0.5 - view.pivotY) * 2.0 * radius;
+                        if (!planetClear(image, request, occupied, cx, cy,
+                                         radius * 1.35))
+                            continue;
+                        drawVolcanoOverhead(image, occupied, cx, cy, radius,
+                                            cell, true);
+                        continue;
+                    }
+                    if (projectedWidth < 2.5) continue;
+                    const double widthPixels = std::clamp(
+                        projectedWidth, double(view.minPx), double(view.maxPx));
+                    const double minRadius =
+                        std::max(4.0, double(view.minPx) * 0.5);
+                    const double maxRadius = double(view.maxPx) * 0.5;
+                    const double radius =
+                        std::clamp(projectedWidth * 0.5, minRadius, maxRadius);
+                    const double heightPixels = std::clamp(
+                        mark.relief * scale, 4.0, widthPixels * 0.85 + 6.0);
+                    const double cx = baseX + (0.5 - view.pivotX) * widthPixels;
+                    const double cy =
+                        baseY + (0.5 - view.pivotY) * heightPixels;
+                    const double half = widthPixels * 0.5;
+                    const int x0 = int(std::floor(cx - half)) - 1;
+                    const int x1 = int(std::ceil(cx + half)) + 1;
+                    const int y0 = int(std::floor(cy - heightPixels * 0.7)) - 1;
+                    const int y1 = int(std::ceil(cy + heightPixels * 0.45)) + 1;
+                    if (!bboxFits(image, occupied, x0, y0, x1, y1, true))
+                        continue;
+                    drawVolcanoOverhead(image, occupied, cx, cy, radius, cell,
+                                        false);
+                    continue;
+                }
+                if (view.style ==
+                    preview_symbols::SymbolStyle::MountainProfile) {
+                    const double widthPixels = std::clamp(
+                        projectedWidth, double(view.minPx), double(view.maxPx));
+                    const double heightPixels = std::clamp(
+                        mark.relief * scale, 6.0, widthPixels * 0.85 + 6.0);
+                    const double cx = baseX + (0.5 - view.pivotX) * widthPixels;
+                    const double cy =
+                        baseY + (0.66 - view.pivotY) * heightPixels;
+                    const double half = widthPixels * 0.5;
+                    const int baseX0 = int(std::floor(baseX - half * 0.45));
+                    const int baseX1 = int(std::ceil(baseX + half * 0.45));
+                    const int baseY0 = int(std::floor(baseY - 1.0));
+                    const int baseY1 = int(std::ceil(baseY + 1.0));
+                    if (!bboxFits(image, occupied, baseX0, baseY0, baseX1,
+                                  baseY1, true))
+                        continue;
+                    if (request.illustratedAtlas) {
+                        drawMountainProfile(image, occupied, cx, cy, half,
+                                            heightPixels, true,
+                                            snowCover(cell) > .12f);
+                    } else {
+                        drawSimpleMountainSide(image, occupied, cx, cy, half,
+                                               heightPixels, cell);
+                    }
+                }
+            }
         }
     }
 }
@@ -1924,7 +2047,7 @@ void drawSymbols(Image& image, const Request& request,
     }
     if (request.illustratedAtlas) {
         drawRivers(image, request, projection, occupied);
-        drawVolcanoes(image, request, projection, occupied);
+        drawFeatureSymbols(image, request, projection, occupied);
         drawPeaks(image, request, projection, occupied);
         if (!request.planetSymbols) drawBillboards(image, request, projection);
         drawLandmarkTrees(image, request, projection, occupied);
@@ -1933,7 +2056,7 @@ void drawSymbols(Image& image, const Request& request,
     if (!request.smoothSurface) drawIceSheetEdges(image);
     drawSeaIceCracks(image, request, projection);
     drawRivers(image, request, projection, occupied);
-    drawVolcanoes(image, request, projection, occupied);
+    drawFeatureSymbols(image, request, projection, occupied);
     drawPeaks(image, request, projection, occupied);
     drawIndividualTrees(image, request, projection, occupied);
     drawForestAndWetlands(image, request, projection, occupied);

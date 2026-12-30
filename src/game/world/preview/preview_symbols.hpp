@@ -2,11 +2,21 @@
 
 #include <cstdint>
 #include <functional>
+#include <memory>
 #include <span>
+#include <string>
 #include <unordered_map>
 #include <vector>
 
+#include "world/preview/preview_stage.hpp"
 #include "world/world_wrap.hpp"
+
+class World;
+namespace features {
+struct AtlasImage;
+struct Catalog;
+struct Context;
+}  // namespace features
 
 // World-anchored decorations for the world-creation atlas.
 //
@@ -45,6 +55,39 @@ struct LandmarkCrown {
 // A species-representative reduced projection of a massive tree: the real
 // major limbs and foliage masses, without voxelizing the tree. One shape is
 // shared by every landmark with the same species, variant and rotation.
+enum class SymbolStyle : uint8_t { Texture, Caldera, MountainProfile };
+
+// One orientation of a feature icon. Procedural styles keep their intrinsic
+// anchor and use pivot as the normalized placement point inside their box.
+struct SymbolView {
+    SymbolStyle style = SymbolStyle::Texture;
+    std::shared_ptr<const features::AtlasImage> image;
+    double pivotX = 0.5;
+    double pivotY = 0.5;
+    int minPx = 6;
+    int maxPx = 30;
+};
+
+// One canonical feature instance on the creation map. Coordinates and
+// footprint are in world tiles, relief in metres. The presentation fields are
+// copied so workers never consult mutable asset registries.
+struct FeatureSymbol {
+    std::string featureKey;
+    uint64_t featureToken = 0;
+    uint64_t owner = 0;
+    double x = 0.0;
+    double z = 0.0;
+    double footprint = 0.0;
+    double relief = 0.0;
+    double peak = 0.0;
+    int16_t layer = 0;
+    int16_t priority = 0;
+    bool hasTopDown = false;
+    bool hasSide = false;
+    SymbolView topDown;
+    SymbolView side;
+};
+
 struct LandmarkShape {
     std::vector<LandmarkLimb> limbs;
     // Merged canopy masses for the atlas silhouette. The closer maps omit
@@ -155,17 +198,65 @@ class LandmarkIndex {
     std::unordered_map<uint64_t, std::vector<Entry>> buckets_;
 };
 
+// Feature atlas icons indexed by their world anchor. Callers expand the
+// query by the largest projected icon reach so stamps from just outside a
+// viewport still enter the same composition.
+class FeatureSymbolIndex {
+   public:
+    void build(std::span<const FeatureSymbol> marks, WorldWrap wrap);
+    void query(double x0, double z0, double x1, double z1, double marginTiles,
+               std::vector<uint32_t>& out) const;
+    bool valid() const { return valid_; }
+    size_t bytes() const;
+
+   private:
+    struct Entry {
+        uint32_t mark = 0;
+        double x = 0.0;
+        double z = 0.0;
+    };
+
+    bool valid_ = false;
+    WorldWrap wrap_{};
+    std::unordered_map<uint64_t, std::vector<Entry>> buckets_;
+};
+
+// Largest screen-space extent an atlas view may occupy in pixels for this
+// catalog. Used to bound spatial index and fallback scan margins.
+int symbolMaxExtentPx(const features::Catalog& presentation);
+int symbolViewMaxExtentPx(const SymbolView& view);
+
+// Collect canonical feature symbol instances from an already finished world.
+// `presentation` supplies atlas metadata; generation membership comes from
+// the world's saved catalog, falling back to native keys when absent.
+std::vector<FeatureSymbol> collectFeatureSymbols(
+    const World& world, const features::Catalog* presentation,
+    const std::function<bool()>& cancelled = {});
+
+// Collect canonical feature symbol instances from a bounded preview stage by
+// scanning the requested region window plus `marginRegions`. The result is
+// deduplicated per feature and canonical owner, matching the finished world.
+std::vector<FeatureSymbol> scanFeatureSymbols(
+    const features::Catalog* presentation, const features::Context* context,
+    uint32_t featureSeed, int regionsX, int regionsZ, bool sphere,
+    WorldWrap wrap, const std::function<PreviewCell(int, int)>& cellAt,
+    double x0, double z0, double x1, double z1, int marginRegions,
+    const std::function<bool()>& cancelled = {});
+
 struct Data {
     std::vector<RiverPath> rivers;
     std::vector<LandmarkTree> landmarkTrees;
     std::vector<LandmarkShape> landmarkShapes;
     std::vector<TreeMark> trees;
+    std::vector<FeatureSymbol> featureSymbols;
+    int featureSymbolMaxExtentPx = 0;
 
     // Built once for the finished world's geometry and read by closer views.
     // Locally assembled Data (the start site) leaves them empty and draws its
     // already-small collections directly.
     RiverIndex riverIndex;
     LandmarkIndex landmarkIndex;
+    FeatureSymbolIndex featureSymbolIndex;
     WorldWrap spatialWrap{};
 
     // Exact segment filter over the bucket candidates: a bucket can hold a
@@ -181,6 +272,8 @@ struct Data {
         riverIndex.build(rivers, wrap, cancelled);
         if (cancelled && cancelled()) return;
         landmarkIndex.build(landmarkTrees, wrap);
+        if (cancelled && cancelled()) return;
+        featureSymbolIndex.build(featureSymbols, wrap);
     }
 };
 

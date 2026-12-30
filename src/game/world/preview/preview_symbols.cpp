@@ -4,8 +4,14 @@
 #include <cmath>
 #include <limits>
 #include <memory>
+#include <unordered_set>
 
 #include "core/measurement.hpp"
+#include "world/generation/features/catalog.hpp"
+#include "world/generation/features/context.hpp"
+#include "world/generation/landforms.hpp"
+#include "world/topology/surface_topology.hpp"
+#include "world/world.hpp"
 
 namespace preview_symbols {
 namespace {
@@ -230,6 +236,370 @@ size_t LandmarkIndex::bytes() const {
             sizeof(key) + sizeof(entries) + entries.capacity() * sizeof(Entry);
     }
     return total;
+}
+
+void FeatureSymbolIndex::build(std::span<const FeatureSymbol> marks,
+                               WorldWrap wrap) {
+    buckets_.clear();
+    wrap_ = wrap;
+    const int64_t countX =
+        wrap.enabled() ? bucketCount(wrap.tiles) : int64_t(0);
+    const int64_t countZ = wrap.wrapsZ() ? bucketCount(wrap.depth) : int64_t(0);
+    for (uint32_t index = 0; index < marks.size(); ++index) {
+        const FeatureSymbol& mark = marks[index];
+        int64_t bx = floorDiv(mark.x, IndexBucketTiles);
+        int64_t bz = floorDiv(mark.z, IndexBucketTiles);
+        if (countX > 0) bx = WorldWrap::mod(bx, countX);
+        if (countZ > 0) bz = WorldWrap::mod(bz, countZ);
+        buckets_[bucketKey(bx, bz)].push_back({index, mark.x, mark.z});
+    }
+    valid_ = !buckets_.empty();
+}
+
+void FeatureSymbolIndex::query(double x0, double z0, double x1, double z1,
+                               double marginTiles,
+                               std::vector<uint32_t>& out) const {
+    out.clear();
+    if (!valid_) return;
+    int64_t bx0 = floorDiv(x0 - marginTiles, IndexBucketTiles);
+    int64_t bx1 = floorDiv(x1 + marginTiles, IndexBucketTiles);
+    int64_t bz0 = floorDiv(z0 - marginTiles, IndexBucketTiles);
+    int64_t bz1 = floorDiv(z1 + marginTiles, IndexBucketTiles);
+    const int64_t countX =
+        wrap_.enabled() ? bucketCount(wrap_.tiles) : int64_t(0);
+    const int64_t countZ =
+        wrap_.wrapsZ() ? bucketCount(wrap_.depth) : int64_t(0);
+    if (countX > 0 && bx1 - bx0 + 1 > countX) {
+        bx0 = 0;
+        bx1 = countX - 1;
+    }
+    if (countZ > 0 && bz1 - bz0 + 1 > countZ) {
+        bz0 = 0;
+        bz1 = countZ - 1;
+    }
+    const double centerX = 0.5 * (x0 + x1);
+    const double centerZ = 0.5 * (z0 + z1);
+    for (int64_t bz = bz0; bz <= bz1; ++bz) {
+        const int64_t cz = wrap_.wrapsZ() ? WorldWrap::mod(bz, countZ) : bz;
+        for (int64_t bx = bx0; bx <= bx1; ++bx) {
+            const int64_t cx =
+                wrap_.enabled() ? WorldWrap::mod(bx, countX) : bx;
+            const auto found = buckets_.find(bucketKey(cx, cz));
+            if (found == buckets_.end()) continue;
+            for (const Entry& entry : found->second) {
+                const double x =
+                    wrap_.enabled() ? wrap_.imageX(entry.x, centerX) : entry.x;
+                const double z =
+                    wrap_.wrapsZ() ? wrap_.imageZ(entry.z, centerZ) : entry.z;
+                if (x < x0 - marginTiles || x > x1 + marginTiles ||
+                    z < z0 - marginTiles || z > z1 + marginTiles)
+                    continue;
+                out.push_back(entry.mark);
+            }
+        }
+    }
+    std::sort(out.begin(), out.end());
+    out.erase(std::unique(out.begin(), out.end()), out.end());
+}
+
+size_t FeatureSymbolIndex::bytes() const {
+    size_t total = 0;
+    for (const auto& [key, entries] : buckets_) {
+        (void)key;
+        total +=
+            sizeof(key) + sizeof(entries) + entries.capacity() * sizeof(Entry);
+    }
+    return total;
+}
+
+namespace {
+SymbolView symbolView(const features::AtlasView& view) {
+    SymbolView out;
+    out.image = view.image;
+    out.pivotX = view.pivotX;
+    out.pivotY = view.pivotY;
+    out.minPx = view.minPx;
+    out.maxPx = view.maxPx;
+    if (view.source == features::AtlasViewSource::Texture)
+        out.style = SymbolStyle::Texture;
+    else if (view.style == features::ProceduralStyle::Caldera)
+        out.style = SymbolStyle::Caldera;
+    else
+        out.style = SymbolStyle::MountainProfile;
+    return out;
+}
+
+uint64_t packRegion(int x, int z) {
+    return (uint64_t(uint32_t(x)) << 32) | uint64_t(uint32_t(z));
+}
+
+struct ResolvedOwner {
+    bool valid = false;
+    uint64_t key = 0;
+    double x = 0.0;
+    double z = 0.0;
+    double footprint = 0.0;
+    double relief = 0.0;
+    double peak = 0.0;
+};
+
+ResolvedOwner regionCentre(int rx, int rz) {
+    ResolvedOwner out;
+    out.valid = true;
+    out.key = packRegion(rx, rz);
+    out.x = (double(rx) + 0.5) * WorldWrap::RegionSize;
+    out.z = (double(rz) + 0.5) * WorldWrap::RegionSize;
+    out.footprint = WorldWrap::RegionSize * 0.5;
+    return out;
+}
+
+ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
+                           int rx, int rz, int baseY, uint32_t featureSeed,
+                           int width, int height, bool sphere,
+                           const SurfaceTopology& topology,
+                           const features::Context* context) {
+    if (anchor == features::AtlasAnchor::Region || slot == FeatureMask::None)
+        return regionCentre(rx, rz);
+    if (slot == FeatureMask::VOLCANO) {
+        landforms::VolcanoOwner owner;
+        if (!landforms::volcanoOwnerForCell(rx, rz, baseY, featureSeed, owner,
+                                            context))
+            return {};
+        ResolvedOwner out;
+        out.valid = true;
+        out.key = owner.key;
+        out.x = owner.centerX;
+        out.z = owner.centerZ;
+        out.footprint = owner.outerRadius;
+        out.relief = double(owner.peakY - owner.baseY);
+        out.peak = double(owner.peakY);
+        return out;
+    }
+    if (slot == FeatureMask::CLIFF) {
+        const auto cell = landforms::cliffCellAt(rx, rz, width, height);
+        if (!cell.valid()) return {};
+        ResolvedOwner out;
+        out.valid = true;
+        out.key = packRegion(cell.startX, cell.startZ);
+        out.x = (double(cell.centerX) + 0.5) * WorldWrap::RegionSize;
+        out.z = (double(cell.centerZ) + 0.5) * WorldWrap::RegionSize;
+        out.footprint = WorldWrap::RegionSize * 1.5;
+        return out;
+    }
+    if (slot == FeatureMask::BADLANDS || slot == FeatureMask::SALT_FLATS) {
+        const auto family = slot == FeatureMask::BADLANDS
+                                ? landforms::ClusterFamily::Badlands
+                                : landforms::ClusterFamily::SaltFlats;
+        const auto cluster =
+            sphere ? landforms::clusterAtSphere(family, rx, rz, featureSeed,
+                                                topology, context)
+                   : landforms::clusterAt(family, rx, rz, featureSeed, context);
+        if (!cluster.active) return regionCentre(rx, rz);
+        ResolvedOwner out;
+        out.valid = true;
+        out.key =
+            packRegion(cluster.referenceRegionX, cluster.referenceRegionZ);
+        out.x = cluster.centerX;
+        out.z = cluster.centerZ;
+        out.footprint = std::max(cluster.radiusX, cluster.radiusZ);
+        out.relief = cluster.maxLift;
+        return out;
+    }
+    if (slot == FeatureMask::GLACIER) {
+        const auto glacier = landforms::glacierAt(rx, rz, featureSeed, context);
+        ResolvedOwner out;
+        out.valid = true;
+        out.key = packRegion(rx, rz);
+        out.x = glacier.centerX;
+        out.z = glacier.centerZ;
+        out.footprint = glacier.extent;
+        out.relief = double(glacier.rise);
+        return out;
+    }
+    return regionCentre(rx, rz);
+}
+
+bool symbolMember(const PreviewCell& cell, std::string_view key,
+                  const features::Catalog* generation,
+                  const features::Context* context) {
+    if (generation)
+        if (auto id = generation->findFeature(key)) {
+            const auto& ref = generation->references[*id];
+            if (context) return context->pool.contains(cell.features, ref);
+            return ref.flag != FeatureMask::None && cell.hasFeature(ref.flag);
+        }
+    features::Reference ref(key);
+    if (ref.flag != FeatureMask::None) return cell.hasFeature(ref.flag);
+    return context && context->pool.contains(cell.features, ref);
+}
+
+void appendSymbol(std::vector<FeatureSymbol>& result,
+                  std::unordered_set<uint64_t>& seen,
+                  const features::Catalog& presentation, features::Id feature,
+                  const features::FeatureAtlas& atlas,
+                  const ResolvedOwner& owner) {
+    if (!owner.valid || !seen.insert(owner.key).second) return;
+    FeatureSymbol symbol;
+    symbol.featureKey = presentation.keys[feature];
+    symbol.featureToken = presentation.references[feature].key;
+    symbol.owner = owner.key;
+    symbol.x = owner.x;
+    symbol.z = owner.z;
+    symbol.footprint = owner.footprint;
+    symbol.relief = owner.relief;
+    symbol.peak = owner.peak;
+    symbol.layer = atlas.layer;
+    symbol.priority = atlas.priority;
+    if (atlas.topDown) {
+        symbol.hasTopDown = true;
+        symbol.topDown = symbolView(*atlas.topDown);
+    }
+    if (atlas.side) {
+        symbol.hasSide = true;
+        symbol.side = symbolView(*atlas.side);
+    }
+    result.push_back(std::move(symbol));
+}
+
+int viewExtentPx(const features::AtlasView& view) {
+    if (view.source == features::AtlasViewSource::Procedural) {
+        if (view.style == features::ProceduralStyle::Caldera)
+            return int(std::ceil(double(view.maxPx) * 1.5));
+        return std::max(view.maxPx,
+                        int(std::ceil(double(view.maxPx) * 0.85 + 6.0)));
+    }
+    double aspect = 1.0;
+    if (view.image && view.image->width > 0)
+        aspect = double(view.image->height) / double(view.image->width);
+    return int(std::ceil(double(view.maxPx) * std::max(1.0, aspect)));
+}
+
+int viewExtentPx(const SymbolView& view) {
+    if (view.style == SymbolStyle::Caldera)
+        return int(std::ceil(double(view.maxPx) * 1.5));
+    if (view.style == SymbolStyle::MountainProfile)
+        return std::max(view.maxPx,
+                        int(std::ceil(double(view.maxPx) * 0.85 + 6.0)));
+    double aspect = 1.0;
+    if (view.image && view.image->width > 0)
+        aspect = double(view.image->height) / double(view.image->width);
+    return int(std::ceil(double(view.maxPx) * std::max(1.0, aspect)));
+}
+}  // namespace
+
+int symbolViewMaxExtentPx(const SymbolView& view) { return viewExtentPx(view); }
+
+int symbolMaxExtentPx(const features::Catalog& presentation) {
+    int result = 0;
+    for (const auto& atlas : presentation.atlases) {
+        if (!atlas) continue;
+        if (atlas->topDown)
+            result = std::max(result, viewExtentPx(*atlas->topDown));
+        if (atlas->side) result = std::max(result, viewExtentPx(*atlas->side));
+    }
+    return result;
+}
+
+std::vector<FeatureSymbol> collectFeatureSymbols(
+    const World& world, const features::Catalog* presentation,
+    const std::function<bool()>& cancelled) {
+    std::vector<FeatureSymbol> result;
+    if (!presentation || world.width <= 0 || world.height <= 0 ||
+        world.regions.size() != size_t(world.width) * size_t(world.height))
+        return result;
+    const auto generation =
+        world.featureContext ? world.featureContext->catalog.get() : nullptr;
+    const auto* context = world.featureContext.get();
+    const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    const bool sphere = world.isSphere();
+    const SurfaceTopology topology =
+        sphere ? SurfaceTopology::forSphere(world.width * WorldWrap::RegionSize)
+               : SurfaceTopology::forTorus(world.wrap());
+    for (size_t feature = 0; feature < presentation->atlases.size();
+         ++feature) {
+        const auto& atlas = presentation->atlases[feature];
+        if (!atlas) continue;
+        features::Reference ref(presentation->keys[feature]);
+        if (generation)
+            if (auto id = generation->findFeature(presentation->keys[feature]))
+                ref = generation->references[*id];
+        std::unordered_set<uint64_t> seen;
+        for (int rz = 0; rz < world.height; ++rz) {
+            if (cancelled && (rz & 7) == 0 && cancelled()) return result;
+            for (int rx = 0; rx < world.width; ++rx) {
+                const Region& region =
+                    world.regions[size_t(rz) * world.width + size_t(rx)];
+                if (!region.hasFeature(ref, context)) continue;
+                PreviewCell cell;
+                cell.features = region.features;
+                cell.landHeightM = region.land_height_m;
+                const auto slot = ref.flag;
+                const auto owner = resolveOwner(
+                    atlas->anchor, slot, rx, rz, cell.landHeightM, seed,
+                    world.width, world.height, sphere, topology, context);
+                appendSymbol(result, seen, *presentation, features::Id(feature),
+                             *atlas, owner);
+            }
+        }
+    }
+    return result;
+}
+
+std::vector<FeatureSymbol> scanFeatureSymbols(
+    const features::Catalog* presentation, const features::Context* context,
+    uint32_t featureSeed, int regionsX, int regionsZ, bool sphere,
+    WorldWrap wrap, const std::function<PreviewCell(int, int)>& cellAt,
+    double x0, double z0, double x1, double z1, int marginRegions,
+    const std::function<bool()>& cancelled) {
+    std::vector<FeatureSymbol> result;
+    if (!presentation || regionsX <= 0 || regionsZ <= 0 || !cellAt)
+        return result;
+    const auto generation = context ? context->catalog.get() : nullptr;
+    const SurfaceTopology topology =
+        sphere ? SurfaceTopology::forSphere(regionsX * WorldWrap::RegionSize)
+               : SurfaceTopology{};
+    const int firstX = int(std::floor(x0)) - marginRegions;
+    const int lastX = int(std::ceil(x1)) + marginRegions;
+    const int firstZ = int(std::floor(z0)) - marginRegions;
+    const int lastZ = int(std::ceil(z1)) + marginRegions;
+    const auto canonicalX = [&](int raw) -> int {
+        if (wrap.enabled()) return int(WorldWrap::mod(raw, regionsX));
+        return raw < 0 || raw >= regionsX ? -1 : raw;
+    };
+    const auto canonicalZ = [&](int raw) -> int {
+        if (wrap.wrapsZ()) return int(WorldWrap::mod(raw, regionsZ));
+        return raw < 0 || raw >= regionsZ ? -1 : raw;
+    };
+    uint64_t processed = 0;
+    for (size_t feature = 0; feature < presentation->atlases.size();
+         ++feature) {
+        const auto& atlas = presentation->atlases[feature];
+        if (!atlas) continue;
+        const auto& key = presentation->keys[feature];
+        features::Reference ref(key);
+        if (generation)
+            if (auto id = generation->findFeature(key))
+                ref = generation->references[*id];
+        std::unordered_set<uint64_t> seen;
+        for (int rz = firstZ; rz <= lastZ; ++rz) {
+            const int cz = canonicalZ(rz);
+            if (cz < 0) continue;
+            for (int rx = firstX; rx <= lastX; ++rx) {
+                if (cancelled && (++processed & 255u) == 0 && cancelled())
+                    return result;
+                const int cx = canonicalX(rx);
+                if (cx < 0) continue;
+                const PreviewCell cell = cellAt(cx, cz);
+                if (!symbolMember(cell, key, generation, context)) continue;
+                const auto owner = resolveOwner(
+                    atlas->anchor, ref.flag, cx, cz, cell.landHeightM,
+                    featureSeed, regionsX, regionsZ, sphere, topology, context);
+                appendSymbol(result, seen, *presentation, features::Id(feature),
+                             *atlas, owner);
+            }
+        }
+    }
+    return result;
 }
 
 void Data::queryRivers(double x0, double z0, double x1, double z1,
