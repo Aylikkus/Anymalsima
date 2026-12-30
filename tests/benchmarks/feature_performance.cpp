@@ -98,7 +98,9 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
 
 namespace {
 using Clock = std::chrono::steady_clock;
+#ifdef FEATURE_BENCH_CATALOG
 constexpr const char* Root = ASSET_ROOT;
+#endif
 
 struct Allocation {
     uint64_t count = 0;
@@ -471,6 +473,9 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         input.world = &world;
         input.assets = const_cast<test::FloraAssets*>(&loaded.assets);
         input.featureSeed = uint32_t(world.genSettings.feature_seed);
+#ifdef FEATURE_BENCH_CATALOG
+        input.featureContext = world.featureContext;
+#endif
         preview_atlas::Input request;
         const int longSide = std::max(world.width, world.height);
         request.pixelWidth = 256 * world.width / longSide;
