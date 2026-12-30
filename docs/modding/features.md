@@ -1,4 +1,4 @@
-# Regional feature definitions (work in progress)
+# Regional feature definitions
 
 New namespaced features can add regional membership, change vegetation,
 clear earlier memberships and supply ordered vegetation, ground-cover, soil
@@ -7,7 +7,8 @@ Permafrost, Desert Dunes, Clearing and Dense Forest on both maps, plus
 Burned Area and Dead Zone on Torus. Their effects reproduce the native
 regional blending, fertility, density, ash surface patches and pile bumps.
 [Landform definitions](#landform-operations) control relief, dry
-provinces, volcanoes, ravines, cliffs, glaciers and aquifer wetlands. Edit an existing
+provinces, volcanoes, ravines, cliffs, glaciers, region-local compositions
+and aquifer wetlands. Edit an existing
 definition to change its placement, effects or materials. Duplicate keys
 are rejected. The [water and climate operations](#aquifer-wetlands) cover
 lakes, deltas, permanent ice and polar caps.

@@ -612,7 +612,8 @@ Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/sa
   Camera positions and chart-relative yaw are saved in the canonical
   frame.
 - `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS` v4, `RIVR`, and required
-  `FGEN`, `FSET`, `FINS` v1. FGEN requires operation suite 4. Recompile the saved generation rules against
+  `FGEN`, `FSET`, `FINS` v1. FGEN requires operation suite 4 (water, climate
+  and regional composition profiles). Recompile the saved generation rules against
   verified dependencies and check the shape, seed and dimensions before
   replaying hydrology. See [Gate C](../../docs/handoff/feature-sets.md). `RIVR`
   v2 appends one per-point image-frame byte for oriented sphere river paths;
