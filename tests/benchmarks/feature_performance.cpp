@@ -440,10 +440,11 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         prepared.push_back(chunkInputs(world, loaded, chunk));
     std::vector<Sample> chunkSamples;
     Chunk result;
-    for (size_t i = 0; i < chunks.size(); ++i)
-        chunkSamples.push_back(measure([&] {
-            generateChunk(world, loaded, prepared[i], chunks[i], result);
-        }));
+    for (int repeat = 0; repeat < 3; ++repeat)
+        for (size_t i = 0; i < chunks.size(); ++i)
+            chunkSamples.push_back(measure([&] {
+                generateChunk(world, loaded, prepared[i], chunks[i], result);
+            }));
     reportSeries(std::string(workload.name) + "/chunk/generate", chunkSamples,
                  "ms", 4096);
 
