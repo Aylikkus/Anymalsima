@@ -10,6 +10,7 @@
 #include "core/geometry.hpp"
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
+#include "features/landform_program.hpp"
 #include "generation/perlin_noise.hpp"
 #include "serialization/data_storage_api.hpp"
 #include "world/generation/feature_trace.hpp"
@@ -203,8 +204,9 @@ void addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
             region.hasFeature(FeatureMask::ICE_GRAVE | FeatureMask::SEA_ICE |
                               FeatureMask::ICE_SHEET | FeatureMask::GLACIER) ||
             featureRoll(region.coord.x, region.coord.y,
-                        world.genSettings.feature_seed,
-                        DepressionSalt) >= 3 * landforms::SaltFlatsChance)
+                        world.genSettings.feature_seed, DepressionSalt) >=
+                features::profiles(world.featureContext.get())
+                    .pan.depression_chance)
             continue;
         if (!depressionPanIsDry(world, lakeCoverage, region.coord.x,
                                 region.coord.y))
@@ -1276,7 +1278,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         if (centre.land != LandType::PLAINS && centre.land != LandType::HILLS)
             return false;
         if (family == landforms::ClusterFamily::SaltFlats) {
-            if (centre.temperature_c <= 10 || centre.humidity >= .50f)
+            const auto &pan =
+                features::profiles(world.featureContext.get()).pan;
+            if (centre.temperature_c <= pan.temperature_gt_c ||
+                centre.humidity >= pan.humidity_lt)
                 return false;
             // A salt pan never opens on top of a badlands province.
             const auto badlands = landforms::clusterAt(
@@ -1301,7 +1306,9 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                         member.land == LandType::SHORE)
                         return false;
                 }
-        } else if (centre.humidity >= .50f) {
+        } else if (centre.humidity >=
+                   features::profiles(world.featureContext.get())
+                       .dome.humidity_lt) {
             return false;
         }
         return true;
@@ -1636,7 +1643,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                 for (int x = x0; x < x1; ++x)
                     lowest = std::min(
                         lowest, world.regions[size_t(z) * w + x].land_height_m);
-            level = std::max(1, lowest - 4);
+            level = std::max(
+                1,
+                lowest -
+                    features::profiles(world.featureContext.get()).pan.drop_m);
         }
         region.landform_level_m = level;
     }

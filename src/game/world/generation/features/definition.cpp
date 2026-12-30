@@ -754,6 +754,42 @@ std::shared_ptr<const Landform> landform(Field field) {
             fail(field.path, "invalid bowl range");
         return std::make_shared<const Landform>(FeatureMask::CRATER, p);
     }
+    if (op == "pan") {
+        Pan p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.humidity_lt = field.get("humidity_lt").number(0, 1);
+        p.temperature_gt_c = field.get("temperature_gt_c").integer(-100, 100);
+        p.drop_m = field.get("drop_m").integer(0, 16);
+        p.edge_fade = field.get("edge_fade").number(0.05, 1);
+        p.warp = field.get("warp").number(0, 0.06);
+        p.depression_chance = field.get("depression_chance").number(0, 1);
+        field.object({"op", "salt", "chance", "humidity_lt", "temperature_gt_c",
+                      "drop_m", "edge_fade", "warp", "depression_chance"});
+
+        return std::make_shared<const Landform>(FeatureMask::SALT_FLATS, p);
+    }
+    if (op == "dome") {
+        Dome p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.humidity_lt = field.get("humidity_lt").number(0, 1);
+        p.min_half = field.get("min_half").number(3, 10);
+        p.max_half = field.get("max_half").number(3, 10);
+        p.edge_fade = field.get("edge_fade").number(0.05, 1);
+        p.warp = field.get("warp").number(0, 0.14);
+        p.min_lift_m = field.get("min_lift_m").integer(0, 30);
+        p.max_lift_m = field.get("max_lift_m").integer(0, 30);
+        p.ribs = field.get("ribs").number(0, 3.2);
+        p.erosion = field.get("erosion").number(0, 4.8);
+        p.shore_span = field.get("shore_span").number(0.1, 7);
+        field.object({"op", "salt", "chance", "humidity_lt", "min_half",
+                      "max_half", "edge_fade", "warp", "min_lift_m",
+                      "max_lift_m", "ribs", "erosion", "shore_span"});
+        if (p.min_half > p.max_half || p.min_lift_m > p.max_lift_m)
+            fail(field.path, "invalid dome range");
+        return std::make_shared<const Landform>(FeatureMask::BADLANDS, p);
+    }
     fail(field.path + ".op", "unknown landform operation");
 }
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {

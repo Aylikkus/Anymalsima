@@ -10,6 +10,7 @@
 
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
+#include "features/landform_program.hpp"
 #include "world/generation/feature_trace.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
@@ -130,9 +131,14 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
             const double z = (repZ + .5) * WorldWrap::RegionSize;
             // Dry provinces use the prevailing climate before local
             // proximity to water raises the regional humidity.
-            if (field.humidity(topology.directionAt(x, z)) >= .50f) continue;
+            const auto& profiles =
+                features::profiles(world.featureContext.get());
+            if (field.humidity(topology.directionAt(x, z)) >=
+                (salt ? profiles.pan.humidity_lt : profiles.dome.humidity_lt))
+                continue;
             if (salt) {
-                if (centre.temperature_c <= 10) continue;
+                if (centre.temperature_c <= profiles.pan.temperature_gt_c)
+                    continue;
                 // A salt pan never opens on top of a badlands province. Both
                 // footprints are compared through the seam kernel so a pair
                 // meeting across an atlas edge still resolves once.
@@ -258,7 +264,10 @@ void resolveSphereSaltPanLevels(World& world,
                 }
             if (lowest == std::numeric_limits<int>::max()) continue;
             levels[size_t(cluster.cellStartZ) * size_t(w) +
-                   size_t(cluster.cellStartX)] = std::max(1, lowest - 4);
+                   size_t(cluster.cellStartX)] =
+                std::max(1,
+                         lowest - features::profiles(world.featureContext.get())
+                                      .pan.drop_m);
         }
     }
     // Apply the stored datum to every member and lower fully internal region

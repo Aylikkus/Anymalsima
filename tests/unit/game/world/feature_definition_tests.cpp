@@ -1807,8 +1807,9 @@ TEST(feature_effect_mod_world) {
 }
 
 TEST(feature_landform_relief) {
-    auto source = FileIO::readBytes(std::filesystem::path(ASSET_ROOT) /
-                                    "assets/data/features/landforms/crater.json");
+    auto source =
+        FileIO::readBytes(std::filesystem::path(ASSET_ROOT) /
+                          "assets/data/features/landforms/crater.json");
     auto doc = Json::parse(source);
     doc["id"] = "mod:impact";
     doc["landform"]["fallback"] = false;
@@ -1834,4 +1835,31 @@ TEST(feature_landform_relief) {
     doc["landform"]["max_radius"] = 1.;
     doc["landform"]["rim_end"] = .58;
     rejects(doc.dump(), "invalid bowl range");
+}
+
+TEST(feature_landform_clusters) {
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/badlands.json");
+    auto& p = doc["landform"];
+    p["chance"] = 1.;
+    p["min_lift_m"] = p["max_lift_m"] = 7;
+    auto context = features::bindContext(
+        features::compile({features::parse("dome", doc.dump())}),
+        WorldShape::SphereOctahedral, 0);
+    World world;
+    world.width = world.height = 32;
+    world.setShape(WorldShape::SphereOctahedral);
+    for (int z = 20; z < 32; ++z)
+        for (int x = 20; x < 32; ++x) {
+            auto cluster = landforms::clusterAtSphere(
+                landforms::ClusterFamily::Badlands, x, z, 0, world.topology(),
+                context.get());
+            CHECK(cluster.active && cluster.cellSizeX == 12 &&
+                  cluster.cellSizeZ == 12);
+            EQUAL(cluster.maxLift, 7., "shared clipped dome");
+            CHECK(cluster.weightAt(cluster.centerX, cluster.centerZ, 0, 0) ==
+                  1.);
+        }
+    p["max_half"] = 10.1;
+    rejects(doc.dump(), "max_half");
 }

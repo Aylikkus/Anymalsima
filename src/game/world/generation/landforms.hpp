@@ -315,7 +315,6 @@ struct LandmarkPocket {
 // use a five-region cell; badlands may fill up to a twenty-region square.
 inline constexpr int SaltFlatsCellRegions = 5;
 inline constexpr int BadlandsCellRegions = 20;
-inline constexpr double SaltFlatsChance = .05;
 
 enum class ClusterFamily : uint8_t { Badlands, SaltFlats };
 
@@ -335,8 +334,9 @@ struct LandformCluster {
     double centerZ = 0;
     double radiusX = 0;  // half extent in tiles
     double radiusZ = 0;
-    double exponent = 2;    // superellipse shape: 2 = ellipse, higher = boxier
-    double maxLift = 0;     // badlands summit rise in metres
+    double exponent = 2;  // superellipse shape: 2 = ellipse, higher = boxier
+    double maxLift = 0;   // badlands summit rise in metres
+    double warpScale = .14;
     double edgeFade = .22;  // fraction of the radius used by the outer fade
     uint32_t seed = 0;
     // Sphere geometry resolves the nearest required image through the joint

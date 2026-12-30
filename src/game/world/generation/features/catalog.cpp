@@ -698,6 +698,8 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     // operations.
     program->bench.chance = program->bowl.chance = 0;
     program->bowl.fallback = false;
+    program->pan.chance = program->pan.depression_chance =
+        program->dome.chance = 0;
     std::set<FeatureMask> slots;
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
@@ -720,6 +722,12 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 break;
             case FeatureMask::CRATER:
                 program->bowl = std::get<Bowl>(d.landform->parameters);
+                break;
+            case FeatureMask::SALT_FLATS:
+                program->pan = std::get<Pan>(d.landform->parameters);
+                break;
+            case FeatureMask::BADLANDS:
+                program->dome = std::get<Dome>(d.landform->parameters);
                 break;
             default:
                 error(d, "landform", "unsupported operation");

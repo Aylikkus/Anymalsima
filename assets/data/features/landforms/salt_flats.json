@@ -10,5 +10,16 @@
             "role": "salt_crust",
             "weight_gt": 0.5
         }
-    ]
+    ],
+    "landform": {
+        "op": "pan",
+        "salt": 1396788308,
+        "chance": 0.05,
+        "humidity_lt": 0.5,
+        "temperature_gt_c": 10,
+        "drop_m": 4,
+        "edge_fade": 0.05,
+        "warp": 0.06,
+        "depression_chance": 0.15000000000000002
+    }
 }

@@ -523,3 +523,13 @@ integers. Chances are fractions from zero to one.
   Overlapping candidates use the lower canonical key. With `fallback`
   enabled, the lowest eligible original roll supplies a missing bowl even
   when chance is zero. Molten pools belong to volcanic summits.
+
+The `pan` and `dome` operations use five and twenty region cells. The
+humidity cutoffs are strict fractions. A pan needs a warmer centre than
+`temperature_gt_c`. Its level is the cell minimum minus `drop_m` (0–16),
+clamped to at least one metre. Torus uses regional heights and Sphere
+samples the underlying terrain. Torus depressions roll separately.
+The dome half axes span 3–10 regions, clipped at sphere edges. Lift is
+0–30 metres. Ribs and erosion are amplitudes up to 3.2 and 4.8 metres.
+Shore fade spans 0.1–7 regions. Edge fade is a radius fraction from 0.05
+to 1. Warp is capped at 0.06 for pans and 0.14 for domes.

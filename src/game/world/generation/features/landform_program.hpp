@@ -25,11 +25,37 @@ struct Bowl {
     double rim_start = 0.58;
     double rim_end = 0.72;
 };
+struct Pan {
+    uint32_t salt = 0x53414c54u;
+    double chance = 0.05;
+    float humidity_lt = 0.5f;
+    int temperature_gt_c = 10;
+    int drop_m = 4;
+    double edge_fade = 0.05;
+    double warp = 0.06;
+    double depression_chance = 0.15;
+};
+struct Dome {
+    uint32_t salt = 0x4241444cu;
+    double chance = 0.2;
+    float humidity_lt = 0.5f;
+    double min_half = 3.0;
+    double max_half = 10.0;
+    double edge_fade = 0.22;
+    double warp = 0.14;
+    int min_lift_m = 20;
+    int max_lift_m = 30;
+    double ribs = 3.2;
+    double erosion = 4.8;
+    double shore_span = 2.65;
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Bowl, Bench, std::monostate> parameters;
+    std::variant<Dome, Pan, Bowl, Bench, std::monostate> parameters;
 };
 struct LandformProgram {
+    Dome dome;
+    Pan pan;
     Bowl bowl;
     Bench bench;
 };

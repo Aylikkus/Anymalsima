@@ -1,0 +1,19 @@
+{
+    "schema_version": 1,
+    "id": "base:badlands",
+    "landform": {
+        "op": "dome",
+        "salt": 1111573580,
+        "chance": 0.2,
+        "humidity_lt": 0.5,
+        "min_half": 3.0,
+        "max_half": 10.0,
+        "edge_fade": 0.22,
+        "warp": 0.14,
+        "min_lift_m": 20,
+        "max_lift_m": 30,
+        "ribs": 3.2,
+        "erosion": 4.8,
+        "shore_span": 2.65
+    }
+}

@@ -250,8 +250,12 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
     check(parameter > 0 && parameter < WORLD_HEIGHT_Y &&
               r.hasFeature(FeatureMask::SALT_FLATS),
           "invalid salt level or membership");
+    const auto pan =
+        world.featureContext
+            ? slotKey(*world.featureContext->catalog, FeatureMask::SALT_FLATS)
+            : "base:salt_flats";
     if (r.land == LandType::DEPRESSION && !world.isSphere())
-        return {"base:salt_flats", index};
+        return {pan, index};
     constexpr auto family = landforms::ClusterFamily::SaltFlats;
     auto body =
         world.isSphere()
@@ -264,8 +268,8 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
             body.referenceRegionX >= 0 && body.referenceRegionX < world.width &&
             body.referenceRegionZ >= 0 && body.referenceRegionZ < world.height,
         "invalid salt pan owner");
-    return {"base:salt_flats", uint32_t(body.referenceRegionZ * world.width +
-                                        body.referenceRegionX)};
+    return {pan, uint32_t(body.referenceRegionZ * world.width +
+                          body.referenceRegionX)};
 }
 }  // namespace
 Bytes instances(const World& world) {
@@ -303,7 +307,9 @@ void restoreInstances(World& world, ByteView data) {
     for (unsigned i = 0; i < count; ++i) {
         auto key = in.readString(128);
         bool strip = key == "base:ravine";
-        check(strip || key == "base:salt_flats", "unknown feature instance");
+        check(strip || key == slotKey(*world.featureContext->catalog,
+                                      FeatureMask::SALT_FLATS),
+              "unknown feature instance");
         auto owner = in.read<uint32_t>();
         auto value = in.read<int32_t>();
         auto size = in.read<uint32_t>();

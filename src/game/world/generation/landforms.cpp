@@ -23,14 +23,6 @@ constexpr uint32_t VolcanoSelectSalt = 0x564c4353u;  // "VLCS"
 constexpr uint32_t CliffSelectSalt = 0x434c4946u;    // "CLIF"
 constexpr double RegionSize = WorldWrap::RegionSize;
 
-// Clustered dry landmarks. A cell owns at most one cluster and the cluster is
-// contained in the cell, so any region can recover its cluster from its own
-// canonical coordinate. Salt flats are five-region pans; badlands may reach
-// the full twenty-region square, with the summit near the middle.
-constexpr double BadlandsChance = .20;
-constexpr double BadlandsMinHalfRegions = 3.0;
-constexpr double BadlandsMaxHalfRegions = 10.0;
-
 int64_t floorDiv(int64_t value, int divisor) {
     const int64_t q = value / divisor;
     return (value % divisor != 0 && (value < 0) != (divisor < 0)) ? q - 1 : q;
@@ -57,14 +49,14 @@ double unit(int64_t x, int64_t z, uint32_t seed) {
 // macro height. Estimate the local floor from the reference region's land
 // relief and cut a few metres below it so surrounding high ground steps down
 // into the pan instead of the pan sitting on top of it.
-constexpr int SaltPanDrop = 4;
-int saltPanLevel(const Region& reference) {
+
+int saltPanLevel(const Region& reference, int drop) {
     const int relief = reference.land == LandType::PLAINS
                            ? int(TerrainTuning::PlainRelief)
                        : reference.land == LandType::HILLS
                            ? int(TerrainTuning::HillRelief)
                            : int(TerrainTuning::MountainRelief);
-    return std::max(1, reference.land_height_m - relief - SaltPanDrop);
+    return std::max(1, reference.land_height_m - relief - drop);
 }
 
 bool dryLand(const Region& region) {
@@ -241,9 +233,9 @@ uint32_t landmarkSalt(LandmarkKind kind, const features::LandformProgram& p) {
         case LandmarkKind::Crater:
             return p.bowl.salt;  // CRAT
         case LandmarkKind::Badlands:
-            return 0x4241444cu;  // BADL
+            return p.dome.salt;  // BADL
         case LandmarkKind::SaltFlats:
-            return 0x53414c54u;  // SALT
+            return p.pan.salt;  // SALT
         case LandmarkKind::Permafrost:
             return 0x5045524du;  // PERM
     }
@@ -525,13 +517,14 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
     cluster.family = family;
     const bool salt = family == ClusterFamily::SaltFlats;
     const int cellRegions = salt ? SaltFlatsCellRegions : BadlandsCellRegions;
-    const uint32_t saltHash = salt ? 0x53414c54u : 0x4241444cu;  // SALT / BADL
+    const auto& p = features::profiles(context);
+    const uint32_t saltHash = salt ? p.pan.salt : p.dome.salt;  // SALT / BADL
     const uint32_t seed = featureSeed ^ saltHash;
     const int64_t cellX = floorDiv(regionX, cellRegions);
     const int64_t cellZ = floorDiv(regionZ, cellRegions);
     cluster.seed = seed;
 
-    const double chance = salt ? SaltFlatsChance : BadlandsChance;
+    const double chance = salt ? p.pan.chance : p.dome.chance;
     if (unit(cellX, cellZ, seed ^ 0x7153u) >= chance) return cluster;
 
     double halfX = 0;
@@ -540,9 +533,9 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
         // A five-region pan: a radial disc that fills the cell side to side.
         halfX = halfZ = SaltFlatsCellRegions * .5;
     } else {
-        halfX = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+        halfX = std::lerp(p.dome.min_half, p.dome.max_half,
                           unit(cellX, cellZ, seed ^ 0x1a31u));
-        halfZ = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+        halfZ = std::lerp(p.dome.min_half, p.dome.max_half,
                           unit(cellX, cellZ, seed ^ 0x2b47u));
     }
     // Keep the whole footprint in its cell. A smaller cluster may drift
@@ -570,9 +563,12 @@ LandformCluster clusterAt(ClusterFamily family, int64_t regionX,
     // edge where the surrounding high ground steps up. Badlands keep the
     // broader outer fade so their dome returns to the local terrain.
     cluster.exponent = 2.0;
-    cluster.edgeFade = salt ? .05 : .22;
+    cluster.edgeFade = salt ? p.pan.edge_fade : p.dome.edge_fade;
+    cluster.warpScale = salt ? p.pan.warp : p.dome.warp;
     cluster.maxLift =
-        salt ? 0.0 : std::lerp(20.0, 30.0, unit(cellX, cellZ, seed ^ 0x5e7du));
+        salt ? 0.0
+             : std::lerp(double(p.dome.min_lift_m), double(p.dome.max_lift_m),
+                         unit(cellX, cellZ, seed ^ 0x5e7du));
     return cluster;
 }
 
@@ -592,7 +588,8 @@ LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
         return cluster;
     const bool salt = family == ClusterFamily::SaltFlats;
     const int cellRegions = salt ? SaltFlatsCellRegions : BadlandsCellRegions;
-    const uint32_t saltHash = salt ? 0x53414c54u : 0x4241444cu;  // SALT / BADL
+    const auto& p = features::profiles(context);
+    const uint32_t saltHash = salt ? p.pan.salt : p.dome.salt;  // SALT / BADL
     const uint32_t seed = featureSeed ^ saltHash;
     // The canonical clipped cell owns the region; the final partial cell at
     // the atlas edge keeps its own anchor instead of wrapping.
@@ -602,7 +599,7 @@ LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
     const int64_t cellX = cell.startX / cellRegions;
     const int64_t cellZ = cell.startZ / cellRegions;
     cluster.seed = seed;
-    const double chance = salt ? SaltFlatsChance : BadlandsChance;
+    const double chance = salt ? p.pan.chance : p.dome.chance;
     if (unit(cellX, cellZ, seed ^ 0x7153u) >= chance) return cluster;
 
     double halfX = 0;
@@ -612,9 +609,9 @@ LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
         // drawing a five-region disc beyond the atlas.
         halfX = halfZ = std::min(cell.sizeX, cell.sizeZ) * .5;
     } else {
-        halfX = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+        halfX = std::lerp(p.dome.min_half, p.dome.max_half,
                           unit(cellX, cellZ, seed ^ 0x1a31u));
-        halfZ = std::lerp(BadlandsMinHalfRegions, BadlandsMaxHalfRegions,
+        halfZ = std::lerp(p.dome.min_half, p.dome.max_half,
                           unit(cellX, cellZ, seed ^ 0x2b47u));
         halfX = std::min(halfX, cell.sizeX * .5);
         halfZ = std::min(halfZ, cell.sizeZ * .5);
@@ -643,9 +640,12 @@ LandformCluster clusterAtSphere(ClusterFamily family, int64_t regionX,
     cluster.radiusX = halfX * RegionSize;
     cluster.radiusZ = halfZ * RegionSize;
     cluster.exponent = 2.0;
-    cluster.edgeFade = salt ? .05 : .22;
+    cluster.edgeFade = salt ? p.pan.edge_fade : p.dome.edge_fade;
+    cluster.warpScale = salt ? p.pan.warp : p.dome.warp;
     cluster.maxLift =
-        salt ? 0.0 : std::lerp(20.0, 30.0, unit(cellX, cellZ, seed ^ 0x5e7du));
+        salt ? 0.0
+             : std::lerp(double(p.dome.min_lift_m), double(p.dome.max_lift_m),
+                         unit(cellX, cellZ, seed ^ 0x5e7du));
     return cluster;
 }
 
@@ -673,7 +673,7 @@ double LandformCluster::distanceAt(double x, double z, int periodX,
     // edge; salt flats keep a near-round outline. The same field drives shape
     // and markers. A sphere samples the shared continuous field so both
     // atlas images of an edge point see the same outline.
-    const double warpScale = family == ClusterFamily::SaltFlats ? .06 : .14;
+
     const double warpValue =
         topology.isSphere()
             ? seam::fieldAt(topology, x, z, 120, seed ^ 0x6f91u)
@@ -2018,7 +2018,10 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
                             .region;
                     owner.floorY = reference.landform_level_m;
                     if (owner.floorY == std::numeric_limits<int>::min())
-                        owner.floorY = saltPanLevel(reference);
+                        owner.floorY = saltPanLevel(
+                            reference,
+                            features::profiles(data.featureContext.get())
+                                .pan.drop_m);
                     owner.rimY = std::max(owner.baseY + 8, owner.floorY + 8);
                 }
             // Neighbouring owners only need a centre-level datum for the
@@ -2621,7 +2624,9 @@ double LandmarkField::shoreFadeAt(double x, double z) const {
         std::lerp(valueAt(x0, z0 + 1), valueAt(x0 + 1, z0 + 1), tx);
     const double distance = std::lerp(near, far, tz);
     // Zero on the shoreline, full lift three regions inland.
-    return smooth((distance - .35) / 2.65);
+    return smooth(
+        (distance - .35) /
+        (program_ ? *program_ : features::profiles(nullptr)).dome.shore_span);
 }
 
 double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
@@ -3056,6 +3061,8 @@ double LandmarkField::shape(double x, double z, double terrain,
             break;
         }
         case LandmarkKind::Badlands: {
+            const auto& dome =
+                (program_ ? *program_ : features::profiles(nullptr)).dome;
             const double rib = 1.0 - std::abs(2.0 * noise(17, 0x4c57u) - 1.0);
             const double branch = std::abs(2.0 * noise(6, 0x5d63u) - 1.0);
             const double groove = smooth((.58 - branch) / .26);
@@ -3068,14 +3075,15 @@ double LandmarkField::shape(double x, double z, double terrain,
                 const double core = smooth(1.0 - clusterDistance);
                 const double lift = owner->clusterShape.maxLift * core;
                 const double scale = 1.0 + .9 * core;
-                target = terrain + lift + (rib - .45) * 3.2 * scale -
-                         groove * 4.8 * scale;
+                target = terrain + lift + (rib - .45) * dome.ribs * scale -
+                         groove * dome.erosion * scale;
                 // Badlands fade into shorelines instead of ending at a
                 // region-sized cliff. The coarse water-distance grid is
                 // interpolated, so the transition crosses region borders.
                 target = terrain + (target - terrain) * shoreFadeAt(x, z);
             } else {
-                target = terrain + (rib - .45) * 3.2 - groove * 4.8;
+                target =
+                    terrain + (rib - .45) * dome.ribs - groove * dome.erosion;
             }
             break;
         }
