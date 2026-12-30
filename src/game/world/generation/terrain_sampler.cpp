@@ -966,10 +966,6 @@ TerrainSampler::Heights TerrainSampler::normalHeightsAt(
                     break;
                 }
             }
-        } else {
-            bump = vegetation::ashBumpAt(flags, x, double(az), data.worldSeed,
-                                         data.periodX(),
-                                         data.wrapsZ() ? data.periodZ() : 0);
         }
         if (bump)
             ground = std::min(ground + 1,
@@ -2012,25 +2008,21 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     const auto flags = data.vegetationAt(x, z);
     std::array<uint8_t, features::MaxSurfacePatches> patchBlocks{};
     size_t patchCount = 0;
-    if (!submerged && !landmark.salt && !floorColumn &&
+    bool strongPatch = false;
+    if (data.featureContext &&
         data.generatorVersion >= WorldMeta::VegetationFlagsVersion) {
-        if (data.featureContext) {
-            const auto& patches = data.featureContext->catalog->patches;
-            for (const auto& patch : patches) {
-                if (!features::patchActive(patch, flags, double(x), double(z),
-                                           data.worldSeed, data.periodX(),
-                                           data.wrapsZ() ? data.periodZ() : 0,
-                                           data.isSphere()))
-                    continue;
-                if (patchCount < patchBlocks.size())
-                    patchBlocks[patchCount++] = patch.blockId;
-            }
-        } else if (selected->ash_block_id &&
-                   vegetation::ashAt(flags, double(x), double(z),
-                                     data.worldSeed, data.periodX(),
-                                     data.wrapsZ() ? data.periodZ() : 0,
-                                     data.isSphere())) {
-            patchBlocks[patchCount++] = selected->ash_block_id;
+        const auto& patches = data.featureContext->catalog->patches;
+        for (const auto& patch : patches) {
+            if (flags.channels[patch.channel] > patch.minWeight)
+                strongPatch = true;
+            if (submerged || landmark.salt || floorColumn ||
+                !features::patchActive(patch, flags, double(x), double(z),
+                                       data.worldSeed, data.periodX(),
+                                       data.wrapsZ() ? data.periodZ() : 0,
+                                       data.isSphere()))
+                continue;
+            if (patchCount < patchBlocks.size())
+                patchBlocks[patchCount++] = patch.blockId;
         }
     }
     const bool ash = patchCount > 0;
@@ -2073,7 +2065,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // One-block ash piles must not strip the burned ground bare. Ignore a
     // one-block step in a burned area when computing soil retention; the
     // bump still contributes to slope for ramps and collision elsewhere.
-    if (ash || (flags.burned > .45f && slope <= 1.0 + 1e-6)) retention = 1.0;
+    if (ash || (strongPatch && slope <= 1.0 + 1e-6)) retention = 1.0;
     // Real stratovolcano foot slopes carry forest even on fairly steep
     // ground. Keep the regional soil on the lower apron instead of stripping
     // it at the generic terrain slope limit.

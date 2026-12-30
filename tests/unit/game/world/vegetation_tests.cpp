@@ -3,8 +3,11 @@
 #include <string>
 
 #include "flora_assets.hpp"
+#include "serialization/file_io.hpp"
 #include "test_assets.hpp"
 #include "world/flora/flora_generator.hpp"
+#include "world/generation/features/effects.hpp"
+#include "world/generation/features/load.hpp"
 #include "world/generation/soil_quality.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/vegetation_flags.hpp"
@@ -17,6 +20,31 @@
 namespace {
 constexpr int RegionSize = WorldWrap::RegionSize;
 constexpr int CentreTile = 2 * RegionSize + RegionSize / 2;
+
+struct ShippedFeatures {
+    test::FloraAssets assets;
+    std::shared_ptr<const features::Catalog> catalog;
+
+    ShippedFeatures() {
+        test::loadFeatureContent(assets);
+        features::loadCatalog(assets,
+                              FileIO::readJson(ITEM_MANIFEST_PATH).at("data"),
+                              ASSET_ROOT);
+        catalog = assets.getCatalog<features::Catalog>();
+    }
+};
+
+const ShippedFeatures& shippedFeatures() {
+    static const ShippedFeatures value;
+    return value;
+}
+
+float channelOf(const vegetation::Weights& weights, std::string_view key) {
+    const auto& catalog = *shippedFeatures().catalog;
+    const auto found = std::ranges::find(catalog.weightKeys, key);
+    CHECK(found != catalog.weightKeys.end());
+    return weights.channels[size_t(found - catalog.weightKeys.begin())];
+}
 
 World flagWorld(FeatureMask flag,
                 int generatorVersion = WorldMeta::GeneratorVersion) {
@@ -40,6 +68,8 @@ World flagWorld(FeatureMask flag,
         }
     if (flag != FeatureMask::None)
         world.regions[size_t(2) * 5 + 2].addFeature(flag);
+    world.featureContext = features::bindContext(shippedFeatures().catalog,
+                                                 WorldShape::Torus, 5678);
     return world;
 }
 
@@ -58,35 +88,35 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
 
     World dense = flagWorld(FeatureMask::DENSE_FOREST);
     const auto denseWeights = dense.vegetationAt(CentreTile, CentreTile);
-    CHECK(denseWeights.dense > .9f);
+    CHECK(channelOf(denseWeights, "base:dense_forest") > .9f);
     CHECK(dense.soilQualityAt(CentreTile, CentreTile) >= 75);
-    CHECK(vegetation::treeFactor(denseWeights) > 1);
-    CHECK(vegetation::floraFactor(denseWeights, false) > 1);
+    CHECK(dense.treeFactor(denseWeights) > 1);
+    CHECK(dense.floraFactor(denseWeights, false) > 1);
 
     World clearing = flagWorld(FeatureMask::CLEARING);
     const auto clearingWeights = clearing.vegetationAt(CentreTile, CentreTile);
-    CHECK(clearingWeights.clearing > .9f);
+    CHECK(channelOf(clearingWeights, "base:clearing") > .9f);
     CHECK(clearing.soilQualityAt(CentreTile, CentreTile) <= 50);
-    CHECK(vegetation::treeFactor(clearingWeights) < .5);
-    CHECK(vegetation::floraFactor(clearingWeights, false) >
-          vegetation::floraFactor(clearingWeights, true));
+    CHECK(clearing.treeFactor(clearingWeights) < .5);
+    CHECK(clearing.floraFactor(clearingWeights, false) >
+          clearing.floraFactor(clearingWeights, true));
 
     World burned = flagWorld(FeatureMask::BURNED_AREA);
     const auto burnedWeights = burned.vegetationAt(CentreTile, CentreTile);
-    CHECK(burnedWeights.burned > .9f);
+    CHECK(channelOf(burnedWeights, "base:burned_area") > .9f);
     // Ash is a surface change, not a fertility change.
     EQUAL(burned.soilQualityAt(CentreTile, CentreTile), base,
           "burned quality is unchanged");
-    CHECK(vegetation::treeFactor(burnedWeights) < .2);
-    CHECK(vegetation::floraFactor(burnedWeights, false) < .2);
+    CHECK(burned.treeFactor(burnedWeights) < .2);
+    CHECK(burned.floraFactor(burnedWeights, false) < .2);
 
     World dead = flagWorld(FeatureMask::DEAD_ZONE);
     const auto deadWeights = dead.vegetationAt(CentreTile, CentreTile);
-    CHECK(deadWeights.dead > .9f);
-    CHECK(vegetation::treeFactor(deadWeights) == 0);
-    CHECK(vegetation::floraFactor(deadWeights, false) == 0);
-    CHECK(vegetation::floraFactor(deadWeights, true) == 0);
-    CHECK(vegetation::coverFactor(deadWeights) == 0);
+    CHECK(channelOf(deadWeights, "base:dead_zone") > .9f);
+    CHECK(dead.treeFactor(deadWeights) == 0);
+    CHECK(dead.floraFactor(deadWeights, false) == 0);
+    CHECK(dead.floraFactor(deadWeights, true) == 0);
+    CHECK(dead.coverFactor(deadWeights) == 0);
     int zero = 0, total = 0;
     for (int z = -RegionSize / 3; z <= RegionSize / 3; ++z)
         for (int x = -RegionSize / 3; x <= RegionSize / 3; ++x) {
@@ -98,7 +128,8 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
     // A dead core fades toward the perimeter instead of ending at a region
     // border, and the isolated quality survivors never re-enable planting.
     const auto edge = dead.vegetationAt(2 * RegionSize + 1, CentreTile);
-    CHECK(edge.dead > 0 && edge.dead < .9f);
+    CHECK(channelOf(edge, "base:dead_zone") > 0 &&
+          channelOf(edge, "base:dead_zone") < .9f);
 
     World legacy = flagWorld(FeatureMask::DEAD_ZONE,
                              WorldMeta::VegetationFlagsVersion - 1);
@@ -211,10 +242,13 @@ TEST(vegetation_flags_burned_area_places_sparse_ash_and_bumps) {
             const int wx = 16 * Chunk::SIZE_X + x;
             const int wz = 16 * Chunk::SIZE_Z + z;
             const auto weights = burned.vegetationAt(wx, wz);
-            if (!vegetation::ashBumpAt(weights, wx, wz, burned.genSettings.seed,
-                                       burned.wrap().tiles,
-                                       burned.wrap().depth))
-                continue;
+            const auto& patches = shippedFeatures().catalog->patches;
+            const bool bump = std::ranges::any_of(patches, [&](const auto& p) {
+                return features::patchBumpActive(
+                    p, weights, wx, wz, burned.genSettings.seed,
+                    burned.wrap().tiles, burned.wrap().depth);
+            });
+            if (!bump) continue;
             ++bumpCoords;
             const int b =
                 int(std::floor(burnedSampler.surface(wx + .5, wz + .5)));

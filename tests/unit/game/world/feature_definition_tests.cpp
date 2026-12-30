@@ -1231,102 +1231,96 @@ TEST(feature_effect_parity) {
     features::loadCatalog(
         assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
     auto catalog = assets.getCatalog<features::Catalog>();
-    const auto flagWorld =
-        [](FeatureMask flag, bool compiled,
-           const std::shared_ptr<const features::Catalog>& c) {
-            World world;
-            world.genSettings.seed = 424242;
-            world.genSettings.height_seed = 1234;
-            world.genSettings.feature_seed = 5678;
-            world.width = world.height = 5;
-            world.generatorVersion = WorldMeta::GeneratorVersion;
-            world.regions.resize(25);
-            for (int z = 0; z < 5; ++z)
-                for (int x = 0; x < 5; ++x) {
-                    auto& region = world.regions[size_t(z) * 5 + x];
-                    region = test::regionAt(SEA_LEVEL_Y + 30);
-                    region.coord = {unsigned(x), unsigned(z)};
-                    region.land = LandType::PLAINS;
-                    region.vegetation = VegetationType::FOREST;
-                    region.humidity = .75f;
-                    region.temperature_c = 18;
-                    region.biome = BiomeType::TEMPERATE;
-                }
-            if (flag != FeatureMask::None)
-                world.regions[size_t(2) * 5 + 2].addFeature(flag);
-            if (compiled)
-                world.featureContext =
-                    features::bindContext(c, WorldShape::Torus, 5678);
-            return world;
-        };
+    const auto makeWorld = [&](FeatureMask flag) {
+        World world;
+        world.genSettings.seed = 424242;
+        world.genSettings.height_seed = 1234;
+        world.genSettings.feature_seed = 5678;
+        world.width = world.height = 5;
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.regions.resize(25);
+        for (int z = 0; z < 5; ++z)
+            for (int x = 0; x < 5; ++x) {
+                auto& region = world.regions[size_t(z) * 5 + x];
+                region = test::regionAt(SEA_LEVEL_Y + 30);
+                region.coord = {unsigned(x), unsigned(z)};
+                region.land = LandType::PLAINS;
+                region.vegetation = VegetationType::FOREST;
+                region.humidity = .75f;
+                region.temperature_c = 18;
+                region.biome = BiomeType::TEMPERATE;
+            }
+        if (flag != FeatureMask::None)
+            world.regions[size_t(2) * 5 + 2].addFeature(flag);
+        world.featureContext =
+            features::bindContext(catalog, WorldShape::Torus, 5678);
+        return world;
+    };
     constexpr int R = WorldWrap::RegionSize;
     constexpr int centre = 2 * R + R / 2;
+    const auto baseline = soil_quality::baseline(
+        424242, WorldMeta::GeneratorVersion, centre, centre,
+        WorldWrap::fromRegions(5, 5).tiles, WorldWrap::fromRegions(5, 5).depth);
+    const auto channel = [&](const vegetation::Weights& weights,
+                             std::string_view key) {
+        const auto found = std::ranges::find(catalog->weightKeys, key);
+        CHECK(found != catalog->weightKeys.end());
+        return weights.channels[size_t(found - catalog->weightKeys.begin())];
+    };
     const std::array<FeatureMask, 4> flags{
         FeatureMask::DENSE_FOREST, FeatureMask::CLEARING,
         FeatureMask::BURNED_AREA, FeatureMask::DEAD_ZONE};
     const std::array<std::string, 4> keys{"base:dense_forest", "base:clearing",
                                           "base:burned_area", "base:dead_zone"};
     for (size_t i = 0; i < flags.size(); ++i) {
-        auto compiled = flagWorld(flags[i], true, catalog);
-        auto legacy = flagWorld(flags[i], false, catalog);
-        for (int dz = -R; dz <= R; dz += 37)
-            for (int dx = -R; dx <= R; dx += 41) {
-                const int x = centre + dx, z = centre + dz;
-                const auto cw = compiled.vegetationAt(x, z);
-                const auto lw = legacy.vegetationAt(x, z);
-                const auto it = std::ranges::find(catalog->weightKeys, keys[i]);
-                CHECK(it != catalog->weightKeys.end());
-                const float c =
-                    cw.channels[size_t(it - catalog->weightKeys.begin())];
-                const float l = i == 0   ? lw.dense
-                                : i == 1 ? lw.clearing
-                                : i == 2 ? lw.burned
-                                         : lw.dead;
-                EQUAL(c, l, "weight parity");
-                EQUAL(compiled.soilQualityAt(x, z), legacy.soilQualityAt(x, z),
-                      "quality parity");
-                EQUAL(compiled.treeFactor(cw), legacy.treeFactor(lw),
-                      "tree parity");
-                EQUAL(compiled.floraFactor(cw, false),
-                      legacy.floraFactor(lw, false), "flora parity");
-                EQUAL(compiled.floraFactor(cw, true),
-                      legacy.floraFactor(lw, true), "woody parity");
-                EQUAL(compiled.coverFactor(cw), legacy.coverFactor(lw),
-                      "cover parity");
-            }
+        auto world = makeWorld(flags[i]);
+        const auto weights = world.vegetationAt(centre, centre);
+        CHECK(channel(weights, keys[i]) > .9f);
+        if (i == 0) {
+            CHECK(world.soilQualityAt(centre, centre) >= 75);
+            CHECK(world.treeFactor(weights) > 1.5);
+            CHECK(world.floraFactor(weights, false) > 1.2);
+            CHECK(world.coverFactor(weights) > 1.05);
+        } else if (i == 1) {
+            CHECK(world.soilQualityAt(centre, centre) <= 50);
+            CHECK(world.treeFactor(weights) < .2);
+            CHECK(world.floraFactor(weights, false) >
+                  world.floraFactor(weights, true));
+        } else if (i == 2) {
+            EQUAL(world.soilQualityAt(centre, centre), baseline,
+                  "burned quality is unchanged");
+            CHECK(world.treeFactor(weights) < .2);
+            CHECK(world.floraFactor(weights, false) < .2);
+            CHECK(world.coverFactor(weights) < .2);
+        } else {
+            CHECK(world.treeFactor(weights) == 0);
+            CHECK(world.floraFactor(weights, false) == 0);
+            CHECK(world.coverFactor(weights) == 0);
+        }
     }
-    // The shipped surface patch reproduces the native ash and bump decisions
-    // including independent detail and bump fields.
-    auto burned = flagWorld(FeatureMask::BURNED_AREA, true, catalog);
-    auto legacy = flagWorld(FeatureMask::BURNED_AREA, false, catalog);
+    // The shipped surface patch combines its broad field, independent detail
+    // roll and bump field through the compiled catalog alone.
+    auto burned = makeWorld(FeatureMask::BURNED_AREA);
     CHECK(!catalog->patches.empty());
-    const auto& patch = catalog->patches.front();
     bool anyAsh = false, anyBump = false;
     for (int z = centre - 64; z <= centre + 64; z += 5)
         for (int x = centre - 64; x <= centre + 64; x += 5) {
-            const auto cw = burned.vegetationAt(x, z);
-            const auto lw = legacy.vegetationAt(x, z);
-            const bool legacyAsh =
-                vegetation::ashAt(lw, x, z, burned.genSettings.seed,
-                                  burned.wrap().tiles, burned.wrap().depth);
-            EQUAL(features::patchActive(
-                      patch, cw, x, z, burned.genSettings.seed,
-                      burned.wrap().tiles, burned.wrap().depth, false),
-                  legacyAsh, "patch parity");
-            const bool legacyBump =
-                vegetation::ashBumpAt(lw, x, z, burned.genSettings.seed,
-                                      burned.wrap().tiles, burned.wrap().depth);
-            EQUAL(features::patchBumpActive(
-                      patch, cw, x, z, burned.genSettings.seed,
-                      burned.wrap().tiles, burned.wrap().depth),
-                  legacyBump, "bump parity");
-            anyAsh |= legacyAsh;
-            anyBump |= legacyBump;
+            const auto weights = burned.vegetationAt(x, z);
+            for (const auto& patch : catalog->patches) {
+                const bool ash = features::patchActive(
+                    patch, weights, x, z, burned.genSettings.seed,
+                    burned.wrap().tiles, burned.wrap().depth, false);
+                const bool bump = features::patchBumpActive(
+                    patch, weights, x, z, burned.genSettings.seed,
+                    burned.wrap().tiles, burned.wrap().depth);
+                if (bump) CHECK(ash);
+                anyAsh |= ash;
+                anyBump |= bump;
+            }
         }
     CHECK(anyAsh);
     CHECK(anyBump);
 }
-
 TEST(feature_material_runtime) {
     test::FloraAssets assets;
     test::loadFeatureContent(assets);

@@ -261,28 +261,22 @@ struct TerrainNeighborhood {
             dz = std::clamp<int64_t>(dz, -2, 2);
             return at(int64_t(center.x) + dx, int64_t(center.y) + dz).region;
         };
-        if (featureContext)
-            return features::sampleWeights(
-                *featureContext->catalog, featureContext.get(), regionAt,
-                double(wx), double(wz), px, pz, worldSeed, isSphere());
-        return vegetation::weightsAt(regionAt, double(wx), double(wz), px, pz,
-                                     worldSeed, generatorVersion, isSphere());
+        if (!featureContext) return {};
+        return features::sampleWeights(
+            *featureContext->catalog, featureContext.get(), regionAt,
+            double(wx), double(wz), px, pz, worldSeed, isSphere());
     }
     double treeFactor(const vegetation::Weights& weights) const {
-        if (featureContext)
-            return features::treeFactor(*featureContext->catalog, weights);
-        return vegetation::treeFactor(weights);
+        if (!featureContext) return 1;
+        return features::treeFactor(*featureContext->catalog, weights);
     }
     double floraFactor(const vegetation::Weights& weights, bool woody) const {
-        if (featureContext)
-            return features::floraFactor(*featureContext->catalog, weights,
-                                         woody);
-        return vegetation::floraFactor(weights, woody);
+        if (!featureContext) return 1;
+        return features::floraFactor(*featureContext->catalog, weights, woody);
     }
     double coverFactor(const vegetation::Weights& weights) const {
-        if (featureContext)
-            return features::coverFactor(*featureContext->catalog, weights);
-        return vegetation::coverFactor(weights);
+        if (!featureContext) return 1;
+        return features::coverFactor(*featureContext->catalog, weights);
     }
     // Effective 0-100 quality: the baseline field with local flag rules.
     int soilQuality(int64_t x, int64_t z) const {
@@ -304,13 +298,10 @@ struct TerrainNeighborhood {
         const int base = soil_quality::baseline(worldSeed, generatorVersion, wx,
                                                 wz, px, pz, isSphere());
         if (generatorVersion < WorldMeta::VegetationFlagsVersion) return base;
-        const auto weights = vegetationAt(x, z);
-        if (featureContext)
-            return features::applyQuality(*featureContext->catalog, base,
-                                          weights, double(wx), double(wz),
-                                          worldSeed);
-        return vegetation::applyQuality(base, weights, double(wx), double(wz),
-                                        worldSeed, px, pz);
+        if (!featureContext) return base;
+        return features::applyQuality(*featureContext->catalog, base,
+                                      vegetationAt(x, z), double(wx),
+                                      double(wz), worldSeed);
     }
     double growthRate(int64_t x, int64_t z) const {
         return soil_quality::growthRate(soilQuality(x, z));
