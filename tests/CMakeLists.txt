@@ -244,6 +244,7 @@ add_library(feature_trace_units OBJECT
 target_link_libraries(feature_trace_units PRIVATE world_logic_cpu)
 add_executable(feature_export integration/feature_export.cpp)
 add_executable(feature_climate integration/feature_climate.cpp)
+add_executable(feature_performance benchmarks/feature_performance.cpp)
 foreach(target feature_trace_units feature_export feature_climate)
     target_compile_definitions(${target} PRIVATE ANYM_FEATURE_EXPORT
         ASSET_ROOT="${PROJECT_SOURCE_DIR}"
@@ -252,13 +253,20 @@ endforeach()
 foreach(target feature_export feature_climate)
     target_link_libraries(${target} PRIVATE feature_trace_units)
 endforeach()
+target_compile_definitions(feature_performance PRIVATE
+    FEATURE_BENCH_CATALOG ASSET_ROOT="${PROJECT_SOURCE_DIR}"
+    SOIL_CONTENT_DIR="${PROJECT_SOURCE_DIR}/assets/data")
+add_test(NAME game.world.feature_performance
+    COMMAND feature_performance --check)
+set_tests_properties(game.world.feature_performance PROPERTIES
+    LABELS "unit;gameplay;world" TIMEOUT 120)
 foreach(shape torus sphere)
     add_test(NAME game.world.feature_climate_${shape} COMMAND feature_climate ${shape})
     set_tests_properties(game.world.feature_climate_${shape} PROPERTIES
         LABELS "integration;gameplay;world" TIMEOUT 30)
 endforeach()
 
-foreach(target world_logic_cpu feature_trace_units feature_export feature_climate world_logic_tests lighting_benchmark falling_benchmark)
+foreach(target world_logic_cpu feature_trace_units feature_export feature_climate feature_performance world_logic_tests lighting_benchmark falling_benchmark)
     if(NOT target STREQUAL "world_logic_cpu" AND NOT target STREQUAL "feature_trace_units")
         target_link_libraries(${target} PRIVATE world_logic_cpu)
         target_include_directories(${target} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/support)
