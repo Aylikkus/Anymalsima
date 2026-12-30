@@ -180,7 +180,7 @@ void ResourceManager::loadFromJson(const Json& j) {
             throw std::runtime_error(block.name + ": missing material " +
                                      block.material);
     }
-    features::loadCatalog(*this, j.at("data"));
+    features::loadForCreation(*this, j.at("data"));
 }
 
 void ResourceManager::clear() {

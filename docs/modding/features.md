@@ -312,3 +312,8 @@ The loader validates the complete group before publishing it. For example,
 `shore.json [example:coast] $.placement[0].requires_feature: unknown feature example:bay`
 means the first rule reads an ID missing from the manifest's definitions.
 Check spelling and regenerate the manifest after adding the missing file.
+
+If a feature file is missing or fails validation, Generate displays the
+loading error. Load World remains available for worlds whose saved rules
+and required dependencies are intact. Fix the source and manifest, rebuild
+and restart to enable creation again.

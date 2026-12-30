@@ -1,6 +1,7 @@
 #include "load.hpp"
 
 #include <algorithm>
+#include <iostream>
 
 #include "catalog.hpp"
 #include "core/assets_api.hpp"
@@ -45,5 +46,19 @@ void loadCatalog(IAssets& assets, const Json& data,
         throw std::runtime_error(
             "manifest: expected one world_materials definition");
     assets.registerCatalog(compile(std::move(definitions), &assets));
+}
+
+void loadForCreation(IAssets& assets, const Json& data,
+                     const std::filesystem::path& root) {
+    CreationStatus status;
+    try {
+        loadCatalog(assets, data, root);
+    } catch (const std::exception& e) {
+        status.error = e.what();
+        std::cerr << "Feature definitions unavailable for new worlds: "
+                  << status.error << '\n';
+    }
+    assets.registerCatalog(
+        std::make_shared<const CreationStatus>(std::move(status)));
 }
 }  // namespace features

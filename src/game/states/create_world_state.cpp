@@ -14,6 +14,7 @@
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
 #include "world/generation/features/context.hpp"
+#include "world/generation/features/load.hpp"
 #include "world/generation/world_seed.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_stage.hpp"
@@ -185,6 +186,12 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
     generate_btn->setGridPlacement({5, 14, 3, 1});
     generate_btn->onClick.connect([&context, this]() {
         if (generating || entering.valid()) return;
+        const auto creation =
+            context.assets->getCatalog<features::CreationStatus>();
+        if (!creation->error.empty()) {
+            status->setText(creation->error);
+            return;
+        }
         const auto enteredSeed = world_seed::fromText(seedBox->getText());
         const uint64_t seed = enteredSeed ? *enteredSeed : randomSeed();
         currentSeed->setText(world_seed::format(seed));

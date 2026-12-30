@@ -914,3 +914,81 @@ TEST(feature_extension_barriers) {
             halo.at(0, 0).region.features, features::Reference("mod:f75")));
     }
 }
+
+TEST(feature_snapshot_reload) {
+    const auto root =
+        std::filesystem::path(TEST_SCRATCH_DIR) / "feature_snapshot_reload";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    Json files = Json::parse(
+        R"([{"type":"features","files":["site.json","world.json"]}])");
+    auto source = Json::parse(valid);
+    source["placement"][0]["when"]["all"] =
+        Json::array({{{"field", "temperature_c"}, {"gt", -1000}}});
+    FileIO::writeJsonAtomic(root / "site.json", source);
+    FileIO::writeJsonAtomic(
+        root / "world.json",
+        Json::parse(
+            R"({"schema_version":1,"kind":"world_materials","id":"base:world_materials","materials":{"frozen_water":"blocks.ice","snow_deposit":"blocks.snow"}})"));
+    auto generate = [&] {
+        features::loadForCreation(assets, files, root);
+        CHECK(assets.getCatalog<features::CreationStatus>()->error.empty());
+        auto settings = WorldGenSettings::fromSeed(123456);
+        settings.width = settings.height = 4;
+        return WorldGenerator{}.generate(
+            settings, &assets, [] { return false; }, {},
+            assets.getCatalog<features::Catalog>());
+    };
+    auto first = generate();
+    auto key = features::Reference("mod:shore");
+    CHECK(first.regions.front().hasFeature(key, first.featureContext.get()));
+    auto slot = save_catalog::create(first, {0, 0}, root / "saves");
+    auto map = slot.directory / "world_map.dat";
+    auto bytes = FileIO::readBytes(map);
+    auto meta = FileIO::readBytes(slot.directory / "world.json");
+    std::reverse(files[0]["files"].begin(), files[0]["files"].end());
+    CHECK(world_map_codec::encode(generate()) == bytes);
+    source["placement"][0]["when"]["all"][0]["gt"] = 1000;
+    FileIO::writeJsonAtomic(root / "site.json", source);
+    auto changed = generate();
+    CHECK(
+        !changed.regions.front().hasFeature(key, changed.featureContext.get()));
+    auto verify = [&](const IAssets& current) {
+        auto old = save_catalog::readWorldMap(slot, &current);
+        CHECK(old->featureContext->catalog != first.featureContext->catalog);
+        CHECK(old->featureContext->catalog->snapshot ==
+              first.featureContext->catalog->snapshot);
+        auto halo = TerrainNeighborhood::capture(*old, {0, 0}, current);
+        CHECK(halo.at(0, 0).region.hasFeature(key, halo.featureContext.get()));
+        CHECK(halo.featureContext->catalog->worldMaterials->frozenWaterBlock ==
+              current.getStorage<Block>().get("blocks.ice").id);
+    };
+    verify(assets);
+    std::filesystem::remove(root / "site.json");
+    test::FloraAssets removed;
+    test::loadFeatureContent(removed);
+    features::loadForCreation(removed, files, root);
+    CHECK(!removed.getCatalog<features::CreationStatus>()->error.empty());
+    verify(removed);
+    test::FloraAssets incompatible;
+    incompatible.loadContent<Block>("blocks/weather.json");
+    test::expectThrows([&] { save_catalog::readWorldMap(slot, &incompatible); },
+                       "incompatible blocks");
+    test::expectThrows([&] { save_catalog::writeWorldMap(slot, changed); },
+                       "immutable snapshot");
+    auto wrong = slot;
+    wrong.meta.seed++;
+    test::expectThrows([&] { save_catalog::readWorldMap(wrong, &assets); },
+                       "seed mismatch");
+    wrong = slot;
+    wrong.meta.formatVersion = 5;
+    test::expectThrows([&] { save_catalog::readWorldMap(wrong, &assets); },
+                       "retired format");
+    test::expectThrows([&] { save_catalog::writeMeta(wrong); },
+                       "retired metadata");
+    CHECK(bytes == FileIO::readBytes(map));
+    CHECK(meta == FileIO::readBytes(slot.directory / "world.json"));
+    std::filesystem::remove_all(root);
+}

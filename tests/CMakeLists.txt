@@ -295,6 +295,7 @@ set(world_cases
     feature_extension_barriers
     feature_context_reload
     feature_map_validation
+    feature_snapshot_reload
     feature_permafrost_columns
     feature_schema_errors
     feature_compile_order
