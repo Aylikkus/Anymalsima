@@ -445,18 +445,18 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
     const auto [dz, wz] = axis(lz, sz);
     if (wx <= 0.0 && wz <= 0.0) return owner.rock;
 
-    std::vector<RockBlendSource> sources;
-    sources.reserve(4);
+    std::array<RockBlendSource, 4> sources{};
+    size_t sourceCount = 0;
     const auto add = [&](const TerrainRegion& region, double weight) {
         if (weight <= 1e-6 || !region.rock.layers ||
             region.rock.layers->empty())
             return;
-        for (auto& source : sources)
-            if (source.region == &region) {
-                source.weight += weight;
+        for (size_t i = 0; i < sourceCount; ++i)
+            if (sources[i].region == &region) {
+                sources[i].weight += weight;
                 return;
             }
-        sources.push_back({&region, weight});
+        sources[sourceCount++] = {&region, weight};
     };
     for (int iz = 0; iz < 2; ++iz)
         for (int ix = 0; ix < 2; ++ix) {
@@ -464,10 +464,10 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
             if (weight <= 0) continue;
             add(regionAt(ix ? dx : 0, iz ? dz : 0), weight);
         }
-    if (sources.empty()) return {};
-    if (sources.size() == 1) return sources.front().region->rock;
+    if (sourceCount == 0) return {};
+    if (sourceCount == 1) return sources[0].region->rock;
 
-    std::sort(sources.begin(), sources.end(),
+    std::sort(sources.begin(), sources.begin() + sourceCount,
               [](const RockBlendSource& a, const RockBlendSource& b) {
                   const auto& ca = a.region->region.coord;
                   const auto& cb = b.region->region.coord;
@@ -479,7 +479,7 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
                   return a.region->rock.ceiling < b.region->rock.ceiling;
               });
     double total = 0.0;
-    for (const auto& source : sources) total += source.weight;
+    for (size_t i = 0; i < sourceCount; ++i) total += sources[i].weight;
 
     // Same rotated value-noise pattern and seam blend as soil blending, so
     // contacts interlock in organic patches instead of cell-sized squares.
@@ -513,11 +513,11 @@ RockColumn TerrainNeighborhood::rockAt(int64_t x, int64_t z) const {
         }
     }
     double choice = pattern * total;
-    const TerrainRegion* selected = sources.back().region;
-    for (const auto& source : sources) {
-        choice -= source.weight;
+    const TerrainRegion* selected = sources[sourceCount - 1].region;
+    for (size_t i = 0; i < sourceCount; ++i) {
+        choice -= sources[i].weight;
         if (choice < 0) {
-            selected = source.region;
+            selected = sources[i].region;
             break;
         }
     }
