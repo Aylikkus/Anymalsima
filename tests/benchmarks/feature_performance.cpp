@@ -589,15 +589,31 @@ void runStress(Loaded& loaded, int repeats) {
     const auto never = [] { return false; };
     {
         std::vector<Sample> samples;
+        World generated;
         for (int i = 0; i < repeats; ++i)
             samples.push_back(measure([&] {
-                auto world = WorldGenerator{}.generate(settings, &loaded.assets,
-                                                       never, {}, inactive);
-                CHECK(world.regions.size() ==
+                generated = WorldGenerator{}.generate(settings, &loaded.assets,
+                                                      never, {}, inactive);
+                CHECK(generated.regions.size() ==
                       size_t(workload.size) * workload.size);
             }));
         reportSeries("stress/inactive/T8/generate", samples, "ms",
                      size_t(workload.size) * workload.size);
+        const auto halo =
+            TerrainNeighborhood::capture(generated, {0, 0}, loaded.assets);
+        TerrainSampler sampler(halo);
+        const auto first = allocations();
+        const auto columns = sampler.columns(0, 0);
+        const auto cold = allocations().delta(first);
+        const auto second = allocations();
+        const auto again = sampler.columns(0, 0);
+        const auto warm = allocations().delta(second);
+        CHECK(columns.columns[0].surface_y == again.columns[0].surface_y);
+        CHECK(cold.count <= 16);
+        CHECK(warm.count == 0);
+        std::printf("stress inactive_columns cold=%llu warm=%llu\n",
+                    (unsigned long long)cold.count,
+                    (unsigned long long)warm.count);
     }
     std::shared_ptr<const features::Catalog> dense;
     const auto denseLoad =
@@ -610,15 +626,31 @@ void runStress(Loaded& loaded, int repeats) {
         (unsigned long long)denseLoad.allocation.count);
     {
         std::vector<Sample> samples;
+        World generated;
         for (int i = 0; i < repeats; ++i)
             samples.push_back(measure([&] {
-                auto world = WorldGenerator{}.generate(settings, &loaded.assets,
-                                                       never, {}, dense);
-                CHECK(world.regions.size() ==
+                generated = WorldGenerator{}.generate(settings, &loaded.assets,
+                                                      never, {}, dense);
+                CHECK(generated.regions.size() ==
                       size_t(workload.size) * workload.size);
             }));
         reportSeries("stress/dense/T8/generate", samples, "ms",
                      size_t(workload.size) * workload.size);
+        const auto halo =
+            TerrainNeighborhood::capture(generated, {0, 0}, loaded.assets);
+        TerrainSampler sampler(halo);
+        const auto first = allocations();
+        const auto columns = sampler.columns(0, 0);
+        const auto cold = allocations().delta(first);
+        const auto second = allocations();
+        const auto again = sampler.columns(0, 0);
+        const auto warm = allocations().delta(second);
+        CHECK(columns.columns[0].surface_y == again.columns[0].surface_y);
+        CHECK(cold.count <= 16);
+        CHECK(warm.count == 0);
+        std::printf("stress dense_columns cold=%llu warm=%llu\n",
+                    (unsigned long long)cold.count,
+                    (unsigned long long)warm.count);
     }
     const auto stressAlloc = allocations().delta(startAlloc);
     std::printf("stress allocations=%llu bytes=%llu\n",
@@ -681,7 +713,7 @@ int checkMode() {
                     (unsigned long long)afterFirst.count,
                     (unsigned long long)afterSecond.count,
                     columns.columns[0].surface_y);
-        CHECK(afterFirst.count <= 96);
+        CHECK(afterFirst.count <= 16);
         CHECK(afterSecond.count == 0);
         (void)inputs;
     }
