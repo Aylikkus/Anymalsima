@@ -455,7 +455,7 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
             (tileZ / TerrainLod::Cells) * TerrainLod::Cells, 1, 0};
         const std::atomic_bool cancelled{false};
         std::vector<Sample> lodSamples;
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 4; ++i) {
             TerrainLod::Mesh mesh;
             lodSamples.push_back(measure([&] {
                 mesh = TerrainLod::build(patch, sampler, cancelled,
@@ -482,7 +482,7 @@ void measureSampling(const Loaded& loaded, const Workload& workload,
         request.pixelHeight = 256 * world.height / longSide;
         const auto never = [] { return false; };
         std::vector<Sample> previewSamples;
-        for (int i = 0; i < 2; ++i)
+        for (int i = 0; i < 3; ++i)
             previewSamples.push_back(measure([&] {
                 preview_build::AtlasInput copy = input;
                 copy.world = &world;
