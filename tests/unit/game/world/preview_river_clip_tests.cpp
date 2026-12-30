@@ -169,7 +169,7 @@ TEST(preview_river_clip_uses_distance_keeps_the_dry_base_and_curves) {
     const auto lake = size_t(13 * 32 + 13);
     constexpr auto sea = size_t(13 * 32 + 12);
     world.regions[lake].land = LandType::WATER;
-    world.regions[lake].features = FeatureMask::LAKE;
+    world.regions[lake].features = TerrainOp::Basin;
     world.regions[sea].land = LandType::WATER;
     world.previewWater.assign(world.regions.size(), 0);
     world.previewWater[lake] = world.previewWater[sea] = 1;

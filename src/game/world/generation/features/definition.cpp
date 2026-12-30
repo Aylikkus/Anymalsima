@@ -754,7 +754,7 @@ std::shared_ptr<const Landform> landform(Field field) {
             } else
                 fail(layer.path + ".op", "expected bench or bowl");
         }
-        return std::make_shared<const Landform>(FeatureMask::None,
+        return std::make_shared<const Landform>(TerrainOp::None,
                                                 std::move(relief));
     }
     if (op == "polar_cap") {
@@ -767,7 +767,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.sphere_width_per_512 =
             field.get("sphere_width_per_512").integer(1, 512);
         p.snow_m = field.get("snow_m").integer(1, 16);
-        return std::make_shared<const Landform>(FeatureMask::ICE_GRAVE, p);
+        return std::make_shared<const Landform>(TerrainOp::PolarCap, p);
     }
     if (op == "frozen_cover") {
         FrozenCover p;
@@ -782,8 +782,7 @@ std::shared_ptr<const Landform> landform(Field field) {
             fail(field.path + ".layer", "expected thin or sheet");
         p.depth_m = field.get("depth_m").integer(1, 16);
         return std::make_shared<const Landform>(
-            layer == "sheet" ? FeatureMask::ICE_SHEET : FeatureMask::SEA_ICE,
-            p);
+            layer == "sheet" ? TerrainOp::Sheet : TerrainOp::ThinIce, p);
     }
     if (op == "basin") {
         Basin p;
@@ -800,7 +799,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.desert_salt = field.get("desert_salt").uinteger(UINT32_MAX);
         p.desert_chance = field.get("desert_chance").number(0, 1);
         p.keep_sphere_pocket = field.get("keep_sphere_pocket").boolean();
-        return std::make_shared<const Landform>(FeatureMask::LAKE, p);
+        return std::make_shared<const Landform>(TerrainOp::Basin, p);
     }
     if (op == "distributary") {
         Distributary p;
@@ -820,7 +819,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.mark_mouths = field.get("mark_mouths").boolean();
         if (!p.mark_fork && !p.mark_inlets && !p.mark_mouths)
             fail(field.path, "missing fan label target");
-        return std::make_shared<const Landform>(FeatureMask::DELTA, p);
+        return std::make_shared<const Landform>(TerrainOp::Distributary, p);
     }
     if (op == "pocket") {
         Pocket p;
@@ -839,7 +838,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.lake_bank = field.get("lake_bank").boolean();
         if (p.min_radius > p.max_radius || p.min_depth_m > p.max_depth_m)
             fail(field.path, "invalid pocket range");
-        return std::make_shared<const Landform>(FeatureMask::OASIS, p);
+        return std::make_shared<const Landform>(TerrainOp::Pocket, p);
     }
     if (op == "mosaic") {
         Mosaic p;
@@ -860,7 +859,8 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.max_depth_m =
             field.get("max_depth_m").integer(1, zone == "core" ? 5 : 1);
         return std::make_shared<const Landform>(
-            zone == "core" ? FeatureMask::SWAMP : FeatureMask::MARSH, p);
+            zone == "core" ? TerrainOp::MosaicCore : TerrainOp::MosaicFringe,
+            p);
     }
     if (op == "bench") {
         Bench p;
@@ -880,7 +880,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         if (p.height_gt >= p.height_lt || p.min_radius > p.max_radius ||
             p.core > .9)
             fail(field.path, "invalid bench range");
-        return std::make_shared<const Landform>(FeatureMask::PLATEAU, p);
+        return std::make_shared<const Landform>(TerrainOp::Bench, p);
     }
     if (op == "bowl") {
         Bowl p;
@@ -903,7 +903,7 @@ std::shared_ptr<const Landform> landform(Field field) {
             !(p.floor_fraction < p.rim_start && p.rim_start < p.rim_end &&
               p.rim_end < 1))
             fail(field.path, "invalid bowl range");
-        return std::make_shared<const Landform>(FeatureMask::CRATER, p);
+        return std::make_shared<const Landform>(TerrainOp::Bowl, p);
     }
     if (op == "pan") {
         Pan p;
@@ -918,7 +918,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         field.object({"op", "salt", "chance", "humidity_lt", "temperature_gt_c",
                       "drop_m", "edge_fade", "warp", "depression_chance"});
 
-        return std::make_shared<const Landform>(FeatureMask::SALT_FLATS, p);
+        return std::make_shared<const Landform>(TerrainOp::Pan, p);
     }
     if (op == "dome") {
         Dome p;
@@ -939,7 +939,7 @@ std::shared_ptr<const Landform> landform(Field field) {
                       "max_lift_m", "ribs", "erosion", "shore_span"});
         if (p.min_half > p.max_half || p.min_lift_m > p.max_lift_m)
             fail(field.path, "invalid dome range");
-        return std::make_shared<const Landform>(FeatureMask::BADLANDS, p);
+        return std::make_shared<const Landform>(TerrainOp::Dome, p);
     }
     if (op == "cone") {
         Cone p;
@@ -992,7 +992,7 @@ std::shared_ptr<const Landform> landform(Field field) {
             p.low_m > p.low_max_m || p.medium_m > p.medium_max_m ||
             p.high_m > p.high_max_m)
             fail(field.path, "invalid cone range");
-        return std::make_shared<const Landform>(FeatureMask::VOLCANO, p);
+        return std::make_shared<const Landform>(TerrainOp::Cone, p);
     }
     if (op == "strip") {
         Strip p;
@@ -1016,7 +1016,7 @@ std::shared_ptr<const Landform> landform(Field field) {
                       "wall_span", "prefer_plains"});
         if (p.min_members > p.max_members)
             fail(field.path, "invalid strip length");
-        return std::make_shared<const Landform>(FeatureMask::RAVINE, p);
+        return std::make_shared<const Landform>(TerrainOp::Strip, p);
     }
     if (op == "ridge") {
         Ridge p;
@@ -1039,7 +1039,7 @@ std::shared_ptr<const Landform> landform(Field field) {
                       "taper", "crest_power", "shoulder", "clearance",
                       "overhang_start", "exclude_snowfields"});
 
-        return std::make_shared<const Landform>(FeatureMask::CLIFF, p);
+        return std::make_shared<const Landform>(TerrainOp::Ridge, p);
     }
     if (op == "ice_mass") {
         IceMass p;
@@ -1068,7 +1068,7 @@ std::shared_ptr<const Landform> landform(Field field) {
         if (p.min_extent > p.max_extent || p.min_rise_m > p.max_rise_m ||
             p.min_bend > p.max_bend || p.land_chance + p.relief_bonus > 1)
             fail(field.path, "invalid ice mass range");
-        return std::make_shared<const Landform>(FeatureMask::GLACIER, p);
+        return std::make_shared<const Landform>(TerrainOp::IceMass, p);
     }
     fail(field.path + ".op", "unknown landform operation");
 }
@@ -1257,12 +1257,34 @@ Definition parse(std::string file, std::string_view source) {
             return d;
         }
         doc.object({"schema_version", "id", "kind", "tags", "materials",
-                    "placement", "soil_effects", "effects", "noise_fields",
-                    "landform", "atlas"});
+                    "terrain_role", "label", "display_order", "placement",
+                    "soil_effects", "effects", "noise_fields", "landform",
+                    "atlas"});
         if (root.contains("landform"))
             d.landform = landform(doc.get("landform"));
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
+        if (root.contains("label")) d.label = doc.get("label").text();
+        if (root.contains("display_order"))
+            d.displayOrder = doc.get("display_order").integer(0, 32767);
+        if (root.contains("terrain_role")) {
+            auto role = doc.get("terrain_role").text();
+            if (root.contains("landform"))
+                fail("$.terrain_role",
+                     "landform already supplies an operation");
+            if (role == "dunes")
+                d.terrainRole = TerrainOp::Dunes;
+            else if (role == "reef")
+                d.terrainRole = TerrainOp::Reef;
+            else if (role == "sandy_coast")
+                d.terrainRole = TerrainOp::SandyCoast;
+            else if (role == "forest_canopy")
+                d.terrainRole = TerrainOp::ForestCanopy;
+            else if (role == "frozen_ground")
+                d.terrainRole = TerrainOp::FrozenGround;
+            else
+                fail("$.terrain_role", "unknown terrain role");
+        }
         if (root.contains("tags")) d.tags = tags(doc.get("tags"));
         if (root.contains("materials"))
             d.materialSlots = materialSlots(doc.get("materials"));

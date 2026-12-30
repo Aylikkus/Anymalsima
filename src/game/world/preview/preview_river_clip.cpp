@@ -454,10 +454,11 @@ void captureTerrain(Inputs& inputs, const World& world, const IAssets& assets) {
                 cell.flags = marine ? PreviewCell::Wet : 0;
                 cell.riverFlow = 0;
                 cell.riverStrength = 0.f;
-                cell.features &=
-                    ~uint32_t(FeatureMask::LAKE | FeatureMask::OASIS |
-                              FeatureMask::DELTA);
-                if (!marine) cell.features &= ~uint32_t(FeatureMask::SEA_ICE);
+                cell.features.operations.remove(TerrainOp::Basin |
+                                                TerrainOp::Pocket |
+                                                TerrainOp::Distributary);
+                if (!marine)
+                    cell.features.operations.remove(TerrainOp::ThinIce);
             }
         }
 

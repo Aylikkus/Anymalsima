@@ -431,8 +431,8 @@ TEST(wrap_z_surface_and_climate_continuous) {
         // The Ice Grave's margin is continuous across the same step.
         auto grave = rectangularWorld(2, 4);
         for (int gx = 0; gx < 2; ++gx) {
-            grave.regions[gx].addFeature(FeatureMask::ICE_GRAVE);
-            grave.regions[3 * 2 + gx].addFeature(FeatureMask::ICE_GRAVE);
+            grave.regions[gx].addOperation(TerrainOp::PolarCap);
+            grave.regions[3 * 2 + gx].addOperation(TerrainOp::PolarCap);
         }
         const int gDepth = grave.wrap().depth;
         CHECK(std::abs(ice_grave::weightAt(grave, x % 128, gDepth - 1) -
@@ -459,8 +459,8 @@ TEST(ice_grave_weight_margin) {
     // A cold stretch on the north pole, with one warm neighbour in the
     // middle so the taper also follows an X boundary.
     for (int x = 0; x < 8; ++x)
-        world.regions[x].addFeature(FeatureMask::ICE_GRAVE);
-    world.regions[3 * 8 + 3].addFeature(FeatureMask::ICE_GRAVE);
+        world.regions[x].addOperation(TerrainOp::PolarCap);
+    world.regions[3 * 8 + 3].addOperation(TerrainOp::PolarCap);
     const double size = WorldWrap::RegionSize;
     const auto at = [&](int x, int z) {
         return ice_grave::weightAt(world, (x + .5) * size, (z + .5) * size);
@@ -509,7 +509,7 @@ TEST(ice_grave_deep_water_column) {
     region = test::regionAt(40);  // well below sea level
     region.coord = {0, 0};
     region.land = LandType::DEEP_WATER;
-    region.addFeature(FeatureMask::ICE_GRAVE);
+    region.addOperation(TerrainOp::PolarCap);
     test::bindSelector(world);
     const auto terrain = TerrainNeighborhood::capture(world, {0, 0}, assets);
     const auto columns = TerrainSampler(terrain).columns(0, 0);
@@ -589,12 +589,12 @@ TEST(ice_grave_feature_and_warm_world) {
     int coldFlags = 0, warmFlags = 0;
     for (int z = 0; z < warm.height; ++z)
         for (int x = 0; x < warm.width; ++x) {
-            coldFlags += cold.regions[z * cold.width + x].hasFeature(
-                             FeatureMask::ICE_GRAVE)
+            coldFlags += cold.regions[z * cold.width + x].hasOperation(
+                             TerrainOp::PolarCap)
                              ? 1
                              : 0;
-            warmFlags += warm.regions[z * warm.width + x].hasFeature(
-                             FeatureMask::ICE_GRAVE)
+            warmFlags += warm.regions[z * warm.width + x].hasOperation(
+                             TerrainOp::PolarCap)
                              ? 1
                              : 0;
         }
@@ -604,7 +604,7 @@ TEST(ice_grave_feature_and_warm_world) {
     for (int z = 0; z < 8; ++z)
         for (int x = 0; x < 4; ++x) {
             const auto& r = cold.regions[z * 4 + x];
-            if (r.hasFeature(FeatureMask::ICE_GRAVE))
+            if (r.hasOperation(TerrainOp::PolarCap))
                 CHECK(ice_grave::eligible(r.temperature_c));
         }
     // The same tile samples repeat at Z + world depth even in the warm
@@ -628,7 +628,7 @@ TEST(ice_grave_transition_strips_and_seasons) {
     for (int x = 0; x < 2; ++x)
         for (const int z : {0, 1, 2, 297, 298, 299}) {
             auto& r = world.regions[size_t(z) * 2 + x];
-            r.addFeature(FeatureMask::ICE_GRAVE);
+            r.addOperation(TerrainOp::PolarCap);
             r.temperature_c = -30.f;
             r.land = LandType::PLAINS;
             r.vegetation = VegetationType::NONE;
@@ -719,8 +719,8 @@ TEST(ice_grave_h300_core) {
         for (int x = 0; x < 4; ++x) {
             const auto& r = cold.regions[size_t(z) * 4 + x];
             const auto& w = warm.regions[size_t(z) * 4 + x];
-            warmFlags += w.hasFeature(FeatureMask::ICE_GRAVE) ? 1 : 0;
-            if (r.hasFeature(FeatureMask::ICE_GRAVE)) {
+            warmFlags += w.hasOperation(TerrainOp::PolarCap) ? 1 : 0;
+            if (r.hasOperation(TerrainOp::PolarCap)) {
                 ++coldFlags;
                 const bool candidate = z < ice_grave::coreRegions(300) ||
                                        z >= 300 - ice_grave::coreRegions(300);

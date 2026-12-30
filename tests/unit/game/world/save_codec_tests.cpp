@@ -4,6 +4,7 @@
 #include <stdexcept>
 #include <string_view>
 
+#include "selector_fixture.hpp"
 #include "serialization/file_io.hpp"
 #include "serialization/section_container.hpp"
 #include "test.hpp"
@@ -67,7 +68,6 @@ World smallWorld() {
         r.biome = BiomeType(i % 3);
         r.land = LandType(i % 2);
         r.vegetation = VegetationType(1);
-        r.features = FeatureMask(1 << i);
         r.river = {RiverFlowDirection::SE, 0.4f};
         r.crust = CrustType::CONTINENTAL;
     }
@@ -276,6 +276,9 @@ TEST(world_seed_derivation) {
 
 TEST(world_map_roundtrip) {
     auto world = smallWorld();
+    test::bindSelector(world);
+    world.regions[1].addOperation(TerrainOp::Basin);
+    world.regions[2].addOperation(TerrainOp::Dunes | TerrainOp::Pocket);
     world.regions.front().land = LandType::DEPRESSION;
     const auto decoded =
         world_map_codec::decode(world_map_codec::encode(world));
@@ -320,9 +323,9 @@ TEST(world_map_roundtrip) {
         CHECK(throwsSerialization(
             [&] { world_map_codec::decode(invalid.encode()); }));
     }
-    world.regions.front().addFeature(FeatureMask(1u << 14));
-    CHECK(throwsSerialization(
-        [&] { world_map_codec::decode(world_map_codec::encode(world)); }));
+    auto unbound = smallWorld();
+    unbound.regions.front().addOperation(TerrainOp::Basin);
+    CHECK(throwsSerialization([&] { world_map_codec::encode(unbound); }));
     BinaryWriter truncatedRegions;
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
     truncatedRegions.write(uint32_t(WorldGenSettings::MaxRegions));
@@ -867,10 +870,11 @@ TEST(structure_override_codec_versions) {
 
 TEST(feature_map_validation) {
     auto world = smallWorld();
+    test::bindSelector(world);
     for (int i : {1, 4}) {
         auto& r = world.regions[i];
         r.land = LandType::DEPRESSION;
-        r.addFeature(FeatureMask::SALT_FLATS);
+        r.addOperation(TerrainOp::Pan);
         r.landform_level_m = 300 + i;
     }
     const auto bytes = world_map_codec::encode(world);

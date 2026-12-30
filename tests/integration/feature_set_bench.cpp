@@ -32,7 +32,8 @@ struct Fixture {
             auto handle = builder.intern(members);
             for (unsigned lake = 0; lake <= 1; ++lake) {
                 unsigned i = 2 * profile + lake;
-                combinations[i] = Set(i);
+                if (lake) combinations[i].operations.add(TerrainOp::Basin);
+                if (i & 8u) combinations[i].operations.add(TerrainOp::Sheet);
                 combinations[i].overflow = handle;
             }
         }
@@ -66,7 +67,12 @@ uint64_t run(const Fixture& fixture) {
         start = now;
         return ms;
     };
-    for (auto& cell : cells) cell |= uint32_t(FeatureMask::LAKE);
+    for (auto& cell : cells) {
+        if constexpr (hybrid)
+            cell.operations.add(TerrainOp::Basin);
+        else
+            cell |= 1u;
+    }
     auto edit = elapsed();
     auto query = [&](T cell) {
         Set set;
@@ -74,7 +80,9 @@ uint64_t run(const Fixture& fixture) {
             set = cell;
         else
             set = fixture.combinations[cell];
-        return (uint32_t(set) & 9u) + fixture.pool.contains(set, fixture.probe);
+        return (set.operations.any(TerrainOp::Basin) +
+                8u * set.operations.any(TerrainOp::Sheet)) +
+               fixture.pool.contains(set, fixture.probe);
     };
     uint64_t sum = 0;
     for (auto c : cells) sum += query(c);

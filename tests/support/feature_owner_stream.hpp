@@ -88,7 +88,7 @@ class FeatureOwnerStream {
         const auto c = Probe::cliff(sampler, cell);
         if (c.active ||
             world.regions.at(size_t(cell.centerZ) * world.width + cell.centerX)
-                .hasFeature(FeatureMask::CLIFF))
+                .hasOperation(TerrainOp::Ridge))
             row("cliff", x, z, cell.startX, cell.startZ, cell.endX, cell.endZ,
                 c.centerRegionX, c.centerRegionZ, c.active, c.centerX,
                 c.centerZ, c.dirX, c.dirZ, c.halfLength, c.halfWidth, c.rise);

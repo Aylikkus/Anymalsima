@@ -3,6 +3,7 @@
 #include <string>
 
 #include "flora_assets.hpp"
+#include "selector_fixture.hpp"
 #include "serialization/file_io.hpp"
 #include "test_assets.hpp"
 #include "world/flora/flora_generator.hpp"
@@ -46,7 +47,7 @@ float channelOf(const vegetation::Weights& weights, std::string_view key) {
     return weights.channels[size_t(found - catalog.weightKeys.begin())];
 }
 
-World flagWorld(FeatureMask flag,
+World flagWorld(std::string_view flag,
                 int generatorVersion = WorldMeta::GeneratorVersion) {
     World world;
     world.genSettings.seed = 424242;
@@ -66,10 +67,7 @@ World flagWorld(FeatureMask flag,
             region.temperature_c = 18;
             region.biome = BiomeType::TEMPERATE;
         }
-    if (flag != FeatureMask::None)
-        world.regions[size_t(2) * 5 + 2].addFeature(flag);
-    world.featureContext = features::bindContext(shippedFeatures().catalog,
-                                                 WorldShape::Torus, 5678);
+    test::markCentre(world, shippedFeatures().catalog, flag);
     return world;
 }
 
@@ -86,14 +84,14 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
         424242, WorldMeta::GeneratorVersion, CentreTile, CentreTile,
         WorldWrap::fromRegions(5, 5).tiles, WorldWrap::fromRegions(5, 5).depth);
 
-    World dense = flagWorld(FeatureMask::DENSE_FOREST);
+    World dense = flagWorld("base:dense_forest");
     const auto denseWeights = dense.vegetationAt(CentreTile, CentreTile);
     CHECK(channelOf(denseWeights, "base:dense_forest") > .9f);
     CHECK(dense.soilQualityAt(CentreTile, CentreTile) >= 75);
     CHECK(dense.treeFactor(denseWeights) > 1);
     CHECK(dense.floraFactor(denseWeights, false) > 1);
 
-    World clearing = flagWorld(FeatureMask::CLEARING);
+    World clearing = flagWorld("base:clearing");
     const auto clearingWeights = clearing.vegetationAt(CentreTile, CentreTile);
     CHECK(channelOf(clearingWeights, "base:clearing") > .9f);
     CHECK(clearing.soilQualityAt(CentreTile, CentreTile) <= 50);
@@ -101,7 +99,7 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
     CHECK(clearing.floraFactor(clearingWeights, false) >
           clearing.floraFactor(clearingWeights, true));
 
-    World burned = flagWorld(FeatureMask::BURNED_AREA);
+    World burned = flagWorld("base:burned_area");
     const auto burnedWeights = burned.vegetationAt(CentreTile, CentreTile);
     CHECK(channelOf(burnedWeights, "base:burned_area") > .9f);
     // Ash is a surface change, not a fertility change.
@@ -110,7 +108,7 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
     CHECK(burned.treeFactor(burnedWeights) < .2);
     CHECK(burned.floraFactor(burnedWeights, false) < .2);
 
-    World dead = flagWorld(FeatureMask::DEAD_ZONE);
+    World dead = flagWorld("base:dead_zone");
     const auto deadWeights = dead.vegetationAt(CentreTile, CentreTile);
     CHECK(channelOf(deadWeights, "base:dead_zone") > .9f);
     CHECK(dead.treeFactor(deadWeights) == 0);
@@ -131,8 +129,8 @@ TEST(vegetation_flags_quality_cap_floor_and_dead_core) {
     CHECK(channelOf(edge, "base:dead_zone") > 0 &&
           channelOf(edge, "base:dead_zone") < .9f);
 
-    World legacy = flagWorld(FeatureMask::DEAD_ZONE,
-                             WorldMeta::VegetationFlagsVersion - 1);
+    World legacy =
+        flagWorld("base:dead_zone", WorldMeta::VegetationFlagsVersion - 1);
     CHECK(!legacy.vegetationAt(CentreTile, CentreTile).any());
     EQUAL(legacy.soilQualityAt(CentreTile, CentreTile),
           soil_quality::baseline(
@@ -209,8 +207,8 @@ TEST(vegetation_flags_burned_area_places_sparse_ash_and_bumps) {
     const auto& blocks = assets.getStorage<Block>();
     const uint8_t ash = blocks.items[blocks.indexByName.at("blocks.ash")].id;
 
-    World burned = flagWorld(FeatureMask::BURNED_AREA);
-    World control = flagWorld(FeatureMask::None);
+    World burned = flagWorld("base:burned_area");
+    World control = flagWorld("");
     const auto burnedTerrain =
         TerrainNeighborhood::capture(burned, {2, 2}, assets);
     const auto controlTerrain =
@@ -267,7 +265,7 @@ TEST(vegetation_flags_change_tree_candidate_counts) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const TreeSpeciesTable table(assets);
-    const auto count = [&](FeatureMask flag) {
+    const auto count = [&](std::string_view flag) {
         World world = flagWorld(flag);
         const auto terrain =
             TerrainNeighborhood::capture(world, {2, 2}, assets);
@@ -281,14 +279,14 @@ TEST(vegetation_flags_change_tree_candidate_counts) {
         }
         return total;
     };
-    const int ordinary = count(FeatureMask::None);
+    const int ordinary = count("");
     CHECK(ordinary > 0);
-    CHECK(count(FeatureMask::DEAD_ZONE) == 0);
-    const int burned = count(FeatureMask::BURNED_AREA);
+    CHECK(count("base:dead_zone") == 0);
+    const int burned = count("base:burned_area");
     CHECK(burned < ordinary);
-    const int dense = count(FeatureMask::DENSE_FOREST);
+    const int dense = count("base:dense_forest");
     CHECK(dense >= ordinary);
-    const int clearing = count(FeatureMask::CLEARING);
+    const int clearing = count("base:clearing");
     CHECK(clearing <= ordinary / 3);
 }
 
@@ -324,7 +322,6 @@ TEST(liquid_revision_no_retired_features) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     CHECK(findTree(assets, "trees.mangrove"));
-    constexpr auto retired = FeatureMask((1u << 14) | (1u << 15));
     for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
         auto settings = WorldGenSettings::fromSeed(90);
         settings.width = settings.height = 24;
@@ -333,8 +330,8 @@ TEST(liquid_revision_no_retired_features) {
             WorldGenerator{}.generate(settings, &assets, [] { return false; });
         CHECK(world.shape == shape);
         CHECK(world.hydrology);
-        CHECK(std::ranges::none_of(world.regions, [](const Region& region) {
-            return region.hasFeature(retired);
-        }));
+        CHECK(world.featureContext);
+        CHECK(!world.featureContext->catalog->findFeature("base:mangrove"));
+        CHECK(!world.featureContext->catalog->findFeature("base:floodplain"));
     }
 }

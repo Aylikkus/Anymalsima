@@ -255,7 +255,7 @@ both exist.
 
 **Work**
 
-1. Select `FeatureMask::PLATEAU` and `FeatureMask::CRATER` from sphere
+1. Select `base:plateau` and `base:crater` from sphere
    regions with the same land, height, river and climate rules as Torus.
 2. Resolve two nearby wide relief sites by stable owner key using
    topology-aware distance, including pairs whose footprints meet across a
@@ -344,7 +344,7 @@ both exist.
 1. Define canonical 3x3 cliff cells on the square atlas. Every region belongs
    to exactly one cell; a cell crossing the seam is still one owner, and its
    ridge is reconstructed from the caller's signed image.
-2. Select `FeatureMask::CLIFF` after other surface families, exactly as Torus
+2. Select `base:cliff` after other surface families, exactly as Torus
    does, and reject cells whose centre is water, river, lake, delta, wetland,
    volcano, ravine or other landmark.
 3. Apply the cliff landmark in the sphere `heightsAt` path after normal
@@ -691,7 +691,7 @@ Done:
   region/chunk baseline hash is unchanged. The sphere pass
   (`WorldGenerator::generateSphereLandmarks`) runs after the baseline biome and
   river passes and before hydrology.
-- Enabled `FeatureMask::PLATEAU` and `FeatureMask::CRATER` as the step-1
+- Enabled `base:plateau` and `base:crater` as the step-1
   vertical slice. They share one relief selection and one `LandmarkField`
   profile path; no other family is selectable on a sphere yet. Ice Grave stays
   Torus-only.
@@ -905,7 +905,7 @@ Done:
   Torus and the sphere feature pass now use the same chance/salt and the same
   canonical cell anchor, so a clipped atlas-edge cell cannot roll differently
   from its signed image.
-- The sphere landmark pass selects `FeatureMask::CLIFF` after relief, volcano
+- The sphere landmark pass selects `base:cliff` after relief, volcano
   and the small-world crater fallback. Cells are canonical 3x3 regions; the
   final partial cell is clipped, never wrapped, and only the cell centre
   carries the flag. A cell is rejected when its centre or any member region is

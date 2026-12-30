@@ -1,6 +1,9 @@
 {
     "schema_version": 1,
     "id": "base:coral_reef",
+    "label": "Coral Reef",
+    "display_order": 22,
+    "terrain_role": "reef",
     "tags": ["water", "warm"],
     "placement": [
         {

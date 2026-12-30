@@ -39,17 +39,17 @@ float smoothstep(float edge0, float edge1, float x) {
     return t * t * (3.0f - 2.0f * t);
 }
 
-bool cellHas(const PreviewCell& cell, FeatureMask feature) {
-    return cell.hasFeature(feature);
+bool cellHas(const PreviewCell& cell, TerrainOp feature) {
+    return cell.hasOperation(feature);
 }
 
 bool landIce(const PreviewCell& cell) {
     return (cell.snowDepth < 0.f || cell.wet()) &&
-           cellHas(cell, FeatureMask::ICE_SHEET);
+           cellHas(cell, TerrainOp::Sheet);
 }
 
 bool isIce(const PreviewCell& cell) {
-    return landIce(cell) || cellHas(cell, FeatureMask::SEA_ICE);
+    return landIce(cell) || cellHas(cell, TerrainOp::ThinIce);
 }
 
 float frozenWaterCover(const PreviewCell& cell) {
@@ -67,7 +67,7 @@ bool frameCancelled(const Request& request) {
 
 SurfaceFamily classifySurface(const PreviewCell& cell) {
     if (landIce(cell)) return SurfaceFamily::IceSheet;
-    if (cellHas(cell, FeatureMask::SEA_ICE)) return SurfaceFamily::SeaIce;
+    if (cellHas(cell, TerrainOp::ThinIce)) return SurfaceFamily::SeaIce;
 
     if (cell.wet()) {
         if (cell.land == int8_t(LandType::DEEP_WATER) || cell.height < 0.34f)
@@ -79,8 +79,7 @@ SurfaceFamily classifySurface(const PreviewCell& cell) {
 
     if (cell.land == int8_t(LandType::DEPRESSION))
         return SurfaceFamily::DryBasin;
-    if (cellHas(cell, FeatureMask::DESERT_DUNES) ||
-        cellHas(cell, FeatureMask::SALT_FLATS))
+    if (cellHas(cell, TerrainOp::Dunes) || cellHas(cell, TerrainOp::Pan))
         return SurfaceFamily::Sand;
     if (cell.land == int8_t(LandType::PEAK) || cell.height >= 0.86f)
         return SurfaceFamily::Peak;
@@ -953,7 +952,7 @@ void drawSeaIceCracks(Image& image, const Request& request,
             const int64_t cx = canonicalSymbolX(request, rx);
             if (cx < 0) continue;
             const PreviewCell cell = request.cellAt(int(cx), int(cz));
-            if (!cell.hasFeature(FeatureMask::SEA_ICE)) continue;
+            if (!cell.hasOperation(TerrainOp::ThinIce)) continue;
             const double left =
                 projection.screenX(double(rx) * WorldWrap::RegionSize);
             const double top =
@@ -1029,7 +1028,7 @@ void drawRivers(Image& image, const Request& request,
         else if (rz < 0 || rz >= request.regionsZ)
             return false;
         const PreviewCell cell = request.cellAt(int(rx), int(rz));
-        return cell.hasFeature(FeatureMask::ICE_SHEET) ||
+        return cell.hasOperation(TerrainOp::Sheet) ||
                (cell.wet() && cell.temperatureC < 0.0f);
     };
     const auto drawSpan = [&](const preview_symbols::RiverPoint& a,
@@ -1727,12 +1726,12 @@ void drawForestAndWetlands(Image& image, const Request& request,
             const int64_t cx = canonicalSymbolX(request, rx);
             if (cx < 0) continue;
             const PreviewCell cell = request.cellAt(int(cx), int(cz));
-            const bool marsh = cell.hasFeature(FeatureMask::MARSH);
-            const bool swamp = cell.hasFeature(FeatureMask::SWAMP);
+            const bool marsh = cell.hasOperation(TerrainOp::MosaicFringe);
+            const bool swamp = cell.hasOperation(TerrainOp::MosaicCore);
             const bool forest =
                 cell.vegetation == int8_t(VegetationType::FOREST) ||
                 cell.vegetation == int8_t(VegetationType::RAINFOREST) ||
-                cell.hasFeature(FeatureMask::DENSE_FOREST);
+                cell.hasOperation(TerrainOp::ForestCanopy);
             if (!marsh && !swamp && !forest) continue;
             // The start site already has the generated tree billboards, so
             // only keep the open-water wetland marks here. Generation stages
@@ -1832,7 +1831,7 @@ void drawLandmarkTrees(Image& image, const Request& request,
         // Published shapes have already passed the gameplay footing test.
         // Screen-space water and tile edges only clip the projection.
         if (!shape &&
-            (projectedRadius < 2.5 || cell.hasFeature(FeatureMask::ICE_SHEET) ||
+            (projectedRadius < 2.5 || cell.hasOperation(TerrainOp::Sheet) ||
              (cell.wet() && cell.temperatureC < 0.0f)))
             return;
         if (shape && request.planetSymbols && !shape->crowns.empty() &&
@@ -1918,7 +1917,7 @@ void drawIndividualTrees(Image& image, const Request& request,
             request, int64_t(std::floor(mark.x / WorldWrap::RegionSize)),
             int64_t(std::floor(mark.z / WorldWrap::RegionSize)));
         // Never stamp a tree crown on a land ice sheet or frozen water.
-        if (cell.hasFeature(FeatureMask::ICE_SHEET) ||
+        if (cell.hasOperation(TerrainOp::Sheet) ||
             (cell.wet() && cell.temperatureC < 0.0f))
             return;
         if (mark.conifer) {
@@ -1985,7 +1984,7 @@ void drawBillboards(Image& image, const Request& request,
             const PreviewCell anchor =
                 symbolCell(request, int64_t(std::floor(x / size)),
                            int64_t(std::floor(z / size)));
-            if (anchor.hasFeature(FeatureMask::ICE_SHEET) ||
+            if (anchor.hasOperation(TerrainOp::Sheet) ||
                 (anchor.wet() && anchor.temperatureC < 0.0f))
                 return;
         }
@@ -2042,8 +2041,7 @@ void buildPlanetRelief(const Request& request, const Image& image,
     const double stepZ = (request.z1 - request.z0) / height;
     const auto sample = [&](int x, int z) {
         const auto cell = symbolCell(request, x, z);
-        if (cell.wet() || isIce(cell) ||
-            cell.hasFeature(FeatureMask::ICE_GRAVE))
+        if (cell.wet() || isIce(cell) || cell.hasOperation(TerrainOp::PolarCap))
             return 0.f;
         return smoothstep(48.f, 430.f, float(cell.landHeightSeaM));
     };
@@ -2065,8 +2063,7 @@ void buildPlanetRelief(const Request& request, const Image& image,
             const float fx = float(at - x0);
             const auto cell = symbolCell(request, int(std::floor(at + .5)),
                                          int(std::floor(z + .5)));
-            if (isIce(cell) || cell.hasFeature(FeatureMask::ICE_GRAVE))
-                continue;
+            if (isIce(cell) || cell.hasOperation(TerrainOp::PolarCap)) continue;
             const float top = std::lerp(sample(x0, z0), sample(x0 + 1, z0), fx);
             const float bottom =
                 std::lerp(sample(x0, z0 + 1), sample(x0 + 1, z0 + 1), fx);
@@ -2764,10 +2761,10 @@ Image rasterize(const Request& request) {
                     target.water = water;
                 }
                 target.coast = cell.land == int8_t(LandType::SHORE) ||
-                               cell.hasFeature(FeatureMask::LAKE) ||
-                               cell.hasFeature(FeatureMask::OASIS) ||
-                               cell.hasFeature(FeatureMask::SWAMP) ||
-                               cell.hasFeature(FeatureMask::MARSH);
+                               cell.hasOperation(TerrainOp::Basin) ||
+                               cell.hasOperation(TerrainOp::Pocket) ||
+                               cell.hasOperation(TerrainOp::MosaicCore) ||
+                               cell.hasOperation(TerrainOp::MosaicFringe);
             }
         }
 
@@ -3192,12 +3189,12 @@ Image rasterize(const Request& request) {
                 const float wetFraction = target.wet / target.weight;
                 const bool mixed = wetFraction > 0.02f && wetFraction < 0.98f;
                 const bool knownWater =
-                    cellHas(centerCell, FeatureMask::LAKE) ||
-                    cellHas(centerCell, FeatureMask::OASIS) ||
-                    cellHas(centerCell, FeatureMask::SWAMP) ||
-                    cellHas(centerCell, FeatureMask::MARSH);
+                    cellHas(centerCell, TerrainOp::Basin) ||
+                    cellHas(centerCell, TerrainOp::Pocket) ||
+                    cellHas(centerCell, TerrainOp::MosaicCore) ||
+                    cellHas(centerCell, TerrainOp::MosaicFringe);
                 const bool feature =
-                    knownWater || cellHas(centerCell, FeatureMask::BEACH);
+                    knownWater || cellHas(centerCell, TerrainOp::SandyCoast);
                 const bool coastal = request.refineBoundaries &&
                                      regionIsCoast(rawRegionX, rawRegionZ);
 

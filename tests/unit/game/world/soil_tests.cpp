@@ -1,6 +1,7 @@
 #include <fstream>
 
 #include "items/soil_validation.hpp"
+#include "selector_fixture.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world_fixture.hpp"
 
@@ -138,20 +139,23 @@ TEST(soil_placement_priority) {
     loadBlocks(assets);
     auto ordinary = soilJson("soils.ordinary");
     auto special = soilJson("soils.special");
-    special["placement"] =
-        Json::array({{{"priority", 10}, {"required_features", {"Marsh"}}}});
+    special["placement"] = Json::array(
+        {{{"priority", 10}, {"required_features", {"base:marsh"}}}});
     assets.load<Soil>(Json::array({ordinary, special}));
     auto r = soilRegion();
-    EQUAL(int(SoilGenerator::select(r, assets, 42).soil_id), 1,
-          "ordinary terrain");
-    r.addFeature(FeatureMask::MARSH);
-    EQUAL(int(SoilGenerator::select(r, assets, 42).soil_id), 2, "deposit wins");
+    EQUAL(int(SoilGenerator::select(r, assets, 42, test::selectorProbe())
+                  .soil_id),
+          1, "ordinary terrain");
+    r.addOperation(TerrainOp::MosaicFringe);
+    EQUAL(int(SoilGenerator::select(r, assets, 42, test::selectorProbe())
+                  .soil_id),
+          2, "deposit wins");
     r.land_height_m = SEA_LEVEL_Y - 1;
     CHECK(SoilGenerator::select(r, assets, 42).block_id == 0);
     SoilPlacement p{};
     p.allow_underwater = true;
     CHECK(SoilGenerator::allowed(p, r));
-    p.forbidden_features = {FeatureMask::MARSH};
+    p.forbidden_features = {TerrainOp::MosaicFringe};
     CHECK(!SoilGenerator::allowed(p, r));
     p.forbidden_features.clear();
     p.humidity_range = {.6, 1};
@@ -190,8 +194,7 @@ TEST(soil_selection_order_topsoil) {
 
 TEST(soil_horizons_exposure) {
     auto r = soilRegion();
-    r.addFeature(
-        FeatureMask::DESERT_DUNES);  // Exclude outcrops for exact boundaries.
+    r.addOperation(TerrainOp::Dunes);  // Exclude outcrops for exact boundaries.
     auto p = profile();
     auto column = SoilGenerator::sample(p, r, 5, 7);
     EQUAL(column.count, 2, "two horizons");
@@ -209,7 +212,7 @@ TEST(soil_horizons_exposure) {
     CHECK(SoilGenerator::sample({}, r, 5, 7).count == 0);
     p.depth_m = {0, 0};
     CHECK(SoilGenerator::sample(p, r, 5, 7).count == 0);
-    r.removeFeature(FeatureMask::DESERT_DUNES);
+    r.removeOperation(TerrainOp::Dunes);
     int bare = 0, covered = 0;
     p = profile();
     r.land = LandType::MOUNTAINS;
@@ -291,7 +294,7 @@ TEST(soil_streaming_profile) {
     World world{};
     world.genSettings.feature_seed = 42;
     auto region = soilRegion(SEA_LEVEL_Y + 16);
-    region.addFeature(FeatureMask::DESERT_DUNES);
+    region.addOperation(TerrainOp::Dunes);
     LocationGenerator generator;
     ThreadPool pool(2);
     ChunkMesher mesher(assets);

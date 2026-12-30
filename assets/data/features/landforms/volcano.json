@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:volcano",
+    "label": "Volcano",
+    "display_order": 10,
     "materials": {
         "basalt": "blocks.basalt",
         "volcanic_vent": "blocks.volcanic_vent"

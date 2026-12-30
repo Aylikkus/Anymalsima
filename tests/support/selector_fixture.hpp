@@ -60,4 +60,24 @@ inline void bindSelector(World& world) {
     world.featureContext =
         selectorContext(world.shape, uint32_t(world.genSettings.feature_seed));
 }
+// Seed a synthetic world through the same binding used by generation.
+inline void markCentre(World& world,
+                       std::shared_ptr<const features::Catalog> catalog,
+                       std::string_view key) {
+    features::Builder builder;
+    if (!key.empty()) {
+        const auto ref =
+            catalog->references.at(catalog->findFeature(key).value());
+        auto& region = world.regions.at(world.regions.size() / 2);
+        if (ref.operation != TerrainOp::None)
+            region.addOperation(ref.operation);
+        else {
+            features::Members members{ref.key};
+            region.features.overflow = builder.intern(members);
+        }
+    }
+    world.featureContext = std::make_shared<const features::Context>(
+        catalog, world.shape, uint32_t(world.genSettings.feature_seed),
+        std::move(builder.pool));
+}
 }  // namespace test

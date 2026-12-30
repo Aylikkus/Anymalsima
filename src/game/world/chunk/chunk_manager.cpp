@@ -582,7 +582,7 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                         const auto& neighbour =
                             terrainWorld
                                 .regions[size_t(z) * terrainWorld.width + x];
-                        glacier |= neighbour.hasFeature(FeatureMask::GLACIER);
+                        glacier |= neighbour.hasOperation(TerrainOp::IceMass);
                         const int neighbourCeiling =
                             TerrainTuning::surfaceCeiling(
                                 neighbour.land_height_m);
@@ -591,7 +591,7 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
                         // height; keep the slab bound above the tip.
                         if (terrainWorld.generatorVersion >=
                                 WorldMeta::CliffLandmarkVersion &&
-                            neighbour.hasFeature(FeatureMask::CLIFF))
+                            neighbour.hasOperation(TerrainOp::Ridge))
                             ceiling = std::max(
                                 ceiling,
                                 std::min(WORLD_HEIGHT_Y - 1,

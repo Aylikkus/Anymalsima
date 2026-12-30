@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:oasis",
+    "label": "Oasis",
+    "display_order": 2,
     "tags": [
         "standing_water"
     ],

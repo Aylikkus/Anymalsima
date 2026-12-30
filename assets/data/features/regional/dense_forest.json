@@ -1,6 +1,9 @@
 {
     "schema_version": 1,
     "id": "base:dense_forest",
+    "label": "Dense Forest",
+    "display_order": 14,
+    "terrain_role": "forest_canopy",
     "tags": ["vegetation"],
     "effects": [
         {"op": "region_weight", "priority": 0, "channel": "base:dense_forest", "fade": 40, "warp": 11, "salt": 1454578289},

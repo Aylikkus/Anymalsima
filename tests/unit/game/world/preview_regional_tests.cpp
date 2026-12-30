@@ -635,7 +635,7 @@ TEST(preview_regional_overhead_marks_center_on_terrain) {
     constexpr int pixels = 288;
     std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.6f));
     PreviewCell volcano = landCell(0.6f);
-    volcano.features = uint32_t(FeatureMask::VOLCANO);
+    volcano.features = TerrainOp::Cone;
     volcano.landHeightM = 420;
     cells[size_t(6) * regions + 6] = volcano;
     const auto cellAt = [&](int x, int z) {
@@ -777,7 +777,7 @@ TEST(preview_regional_blurs_biome_boundaries) {
         for (int x = 4; x < regions; ++x) {
             PreviewCell& sand = cells[size_t(z) * regions + size_t(x)];
             sand.vegetation = int8_t(VegetationType::NONE);
-            sand.features = uint32_t(FeatureMask::DESERT_DUNES);
+            sand.features = TerrainOp::Dunes;
         }
     }
     const auto cellAt = [&](int x, int z) {

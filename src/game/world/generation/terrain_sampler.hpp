@@ -376,8 +376,8 @@ struct TerrainNeighborhood {
 };
 
 inline int permanentIceDepth(const Region& region) {
-    if (region.hasFeature(FeatureMask::ICE_SHEET)) return 16;
-    return region.hasFeature(FeatureMask::SEA_ICE) ? 1 : 0;
+    if (region.hasOperation(TerrainOp::Sheet)) return 16;
+    return region.hasOperation(TerrainOp::ThinIce) ? 1 : 0;
 }
 
 // Coarse region flags cannot classify every bay or inland water column.

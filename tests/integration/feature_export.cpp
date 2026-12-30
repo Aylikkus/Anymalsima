@@ -10,6 +10,7 @@
 #include <string_view>
 #include <vector>
 
+#include "feature_baseline.hpp"
 #include "feature_detail_stream.hpp"
 #include "feature_owner_stream.hpp"
 #include "flora_assets.hpp"
@@ -73,15 +74,8 @@ void operator delete[](void* p, std::size_t, std::align_val_t) noexcept {
 
 namespace {
 // Fixed bit positions in fb08e70, including the two retired slots.
-std::string keys(FeatureMask flags) {
-    static constexpr std::string_view names[] = {
-        "lake",         "delta",      "oasis",     "ice_sheet",
-        "glacier",      "permafrost", "sea_ice",   "ravine",
-        "cliff",        "plateau",    "volcano",   "crater",
-        "swamp",        "marsh",      "",          "",
-        "dense_forest", "clearing",   "dead_zone", "burned_area",
-        "desert_dunes", "salt_flats", "badlands",  "beach",
-        "coral_reef",   "ice_grave"};
+std::string keys(uint32_t flags) {
+    const auto& names = test::baselineNames;
     std::string result;
     for (auto mask = uint32_t(flags); mask; mask &= mask - 1) {
         const auto bit = size_t(std::countr_zero(mask));
@@ -147,7 +141,7 @@ void writeRegions(std::ostream& out, const World& w, const char* stage,
     for (size_t i = 0; i < w.regions.size(); ++i) {
         const auto& r = w.regions[i];
         CHECK(r.coord.x == i % w.width && r.coord.y == i / w.width);
-        row(out, stage, r.coord.x, r.coord.y, keys(r.features.native),
+        row(out, stage, r.coord.x, r.coord.y, keys(test::baselineBits(w, r)),
             bits(r.height), bits(r.temperature), bits(r.temperature_c),
             bits(r.humidity), bits(r.energy), r.land_height_m,
             r.land_height_sea_m, r.water_distance, r.landform_level_m,
@@ -183,7 +177,9 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
     gen.generateChunk(
         result, pos,
         {region.x * CHUNKS_PER_REGION, 0, region.y * CHUNKS_PER_REGION}, r,
-        stack, SoilGenerator::select(r, assets, w.genSettings.feature_seed),
+        stack,
+        SoilGenerator::select(r, assets, w.genSettings.feature_seed,
+                              w.featureContext.get()),
         &inputs, ice, snow);
     CHECK(!result.hasCompounds());
     row(out, "chunk", pos.x, pos.y, pos.z,
@@ -220,6 +216,8 @@ void chunk(std::ostream& out, const World& w, test::FloraAssets& assets,
             }
 }
 void controlled(std::ostream& out, const IAssets& assets) {
+    const auto context = features::bindContext(
+        assets.getCatalog<features::Catalog>(), WorldShape::Torus, 0);
     std::vector<std::string> rows;
     const auto addBits = [&](std::string label, uint32_t value, bool result) {
         std::ostringstream line;
@@ -263,31 +261,33 @@ void controlled(std::ostream& out, const IAssets& assets) {
                           2
                     : 15.f;
             for (const auto feature : rule.required_features)
-                region.addFeature(feature.flag);
+                for (auto ref : context->catalog->references)
+                    if (ref.key == feature.key)
+                        region.addOperation(ref.operation);
             const std::string prefix = "s" + std::to_string(+species.id) +
                                        "_r" + std::to_string(ruleIndex);
             around(prefix + "_tmin", rule.temperature_range_c[0], [&](float v) {
                 auto r = region;
                 r.temperature_c = v;
-                return SoilGenerator::allowed(rule, r, false);
+                return SoilGenerator::allowed(rule, r, false, context.get());
             });
             around(prefix + "_tmax", rule.temperature_range_c[1], [&](float v) {
                 auto r = region;
                 r.temperature_c = v;
-                return SoilGenerator::allowed(rule, r, false);
+                return SoilGenerator::allowed(rule, r, false, context.get());
             });
             around(prefix + "_hmin", rule.humidity_range[0], [&](float v) {
                 auto r = region;
                 r.humidity = v;
-                return SoilGenerator::allowed(rule, r, false);
+                return SoilGenerator::allowed(rule, r, false, context.get());
             });
             around(prefix + "_hmax", rule.humidity_range[1], [&](float v) {
                 auto r = region;
                 r.humidity = v;
-                return SoilGenerator::allowed(rule, r, false);
+                return SoilGenerator::allowed(rule, r, false, context.get());
             });
             add(prefix + "_underwater", 0.f,
-                SoilGenerator::allowed(rule, region, true));
+                SoilGenerator::allowed(rule, region, true, context.get()));
         }
     }
     // Controlled compound chunk path: production piece storage, geometry

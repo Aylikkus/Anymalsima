@@ -218,7 +218,7 @@ TEST(preview_raster_refines_feature_areas) {
     std::vector<PreviewCell> cells(size_t(width) * height, landCell());
     for (int z = 0; z < height; ++z) {
         PreviewCell& lake = cells[size_t(z) * width + 2];
-        lake.features = uint32_t(FeatureMask::LAKE);
+        lake.features = TerrainOp::Basin;
     }
     const auto cellAt = [&](int x, int z) {
         return cellAtCanonical(cells, width, height, x, z);
@@ -342,7 +342,7 @@ TEST(preview_raster_keeps_published_water_when_exact_mask_is_missing) {
     std::vector<PreviewCell> cells(size_t(width) * height);
     for (auto& cell : cells) {
         cell = waterCell(0.3f);
-        cell.features = uint32_t(FeatureMask::LAKE);
+        cell.features = TerrainOp::Basin;
     }
     const auto cellAt = [&](int x, int z) {
         return cellAtCanonical(cells, width, height, x, z);
@@ -437,10 +437,10 @@ TEST(preview_raster_generated_shores_match_exact_columns) {
         for (int x = 0; x < world.width; ++x) {
             const Region& region =
                 world.regions[size_t(z) * size_t(world.width) + size_t(x)];
-            const bool feature = region.hasFeature(FeatureMask::LAKE) ||
-                                 region.hasFeature(FeatureMask::OASIS) ||
-                                 region.hasFeature(FeatureMask::SWAMP) ||
-                                 region.hasFeature(FeatureMask::MARSH);
+            const bool feature = region.hasOperation(TerrainOp::Basin) ||
+                                 region.hasOperation(TerrainOp::Pocket) ||
+                                 region.hasOperation(TerrainOp::MosaicCore) ||
+                                 region.hasOperation(TerrainOp::MosaicFringe);
             if (!feature) continue;
             if (fallbackX < 0) {
                 fallbackX = x;
@@ -496,7 +496,7 @@ TEST(preview_raster_generated_shores_match_exact_columns) {
         cell.humidity = region.humidity;
         cell.temperatureC = region.temperature_c;
         cell.landHeightSeaM = region.land_height_sea_m;
-        cell.features = uint32_t(region.features);
+        cell.features = region.features;
         cell.biome = int8_t(region.biome);
         cell.land = int8_t(region.land);
         cell.vegetation = int8_t(region.vegetation);
@@ -662,11 +662,11 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
         // One dry volcano and one strait that also carries the flag: the
         // strait's cone must be suppressed instead of bridging the water.
         PreviewCell& dryVolcano = cells[size_t(z) * regions + 6];
-        dryVolcano.features = uint32_t(FeatureMask::VOLCANO);
+        dryVolcano.features = TerrainOp::Cone;
         dryVolcano.landHeightM = 420;
         PreviewCell& wet = cells[size_t(z) * regions + 10];
         wet = waterCell(0.35f);
-        wet.features = uint32_t(FeatureMask::VOLCANO);
+        wet.features = TerrainOp::Cone;
         wet.landHeightM = 420;
     }
     const auto cellAt = [&](int x, int z) {
@@ -679,6 +679,9 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
     request.drawSymbols = true;
     request.featureSeed = 90;
     request.presentation = test::volcanoPresentation();
+    request.featureContext = test::selectorContext(
+        request.sphere ? WorldShape::SphereOctahedral : WorldShape::Torus,
+        request.featureSeed);
     const Image image = preview_raster::rasterize(request);
     CHECK(!image.empty());
 
@@ -690,7 +693,9 @@ TEST(preview_symbols_anchor_to_terrain_and_avoid_water) {
     const int cy =
         int(std::lround(owner.centerZ / WorldWrap::RegionSize * scale));
     auto unpresented = request;
-    unpresented.presentation = nullptr;
+    // A null presentation falls back to the generation catalog.
+    const auto noArtwork = features::compile({});
+    unpresented.presentation = noArtwork.get();
     request.drawSymbols = false;
     const auto bare = preview_raster::rasterize(request);
     request.drawSymbols = true;
@@ -889,16 +894,16 @@ TEST(preview_wetlands_and_ice_draw_readable_marks) {
     constexpr int pixels = 512;
     std::vector<PreviewCell> cells(size_t(regions) * regions, landCell(0.6f));
     PreviewCell marsh = landCell(0.55f);
-    marsh.features = uint32_t(FeatureMask::MARSH);
+    marsh.features = TerrainOp::MosaicFringe;
     cells[size_t(2) * regions + 2] = marsh;
     PreviewCell swamp = landCell(0.55f);
-    swamp.features = uint32_t(FeatureMask::SWAMP);
+    swamp.features = TerrainOp::MosaicCore;
     cells[size_t(2) * regions + 4] = swamp;
     PreviewCell seaIce = waterCell(0.3f);
-    seaIce.features = uint32_t(FeatureMask::SEA_ICE);
+    seaIce.features = TerrainOp::ThinIce;
     cells[size_t(1) * regions + 1] = seaIce;
     PreviewCell iceSheet = landCell(0.55f);
-    iceSheet.features = uint32_t(FeatureMask::ICE_SHEET);
+    iceSheet.features = TerrainOp::Sheet;
     iceSheet.temperatureC = -20.0f;
     cells[size_t(1) * regions + 5] = iceSheet;
     PreviewCell snowyPeak = landCell(0.92f);
@@ -1121,9 +1126,9 @@ TEST(preview_planet_relief_keeps_water_and_ice_level) {
             if (x == 0) return waterCell();
             PreviewCell cell = landCell();
             cell.landHeightSeaM = x == 1 ? 25 : 400;
-            if (x == 5) cell.features = uint32_t(FeatureMask::ICE_SHEET);
-            if (x == 3) cell.features = uint32_t(FeatureMask::GLACIER);
-            if (x == 6) cell.features = uint32_t(FeatureMask::ICE_GRAVE);
+            if (x == 5) cell.features = TerrainOp::Sheet;
+            if (x == 3) cell.features = TerrainOp::IceMass;
+            if (x == 6) cell.features = TerrainOp::PolarCap;
             return cell;
         });
     request.wrap = WorldWrap::fromRegions(8, 8);
@@ -1161,7 +1166,7 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
             PreviewCell cell = grass;
             cell.landHeightM = 420;
             cell.landHeightSeaM = 0;
-            cell.features = uint32_t(FeatureMask::VOLCANO);
+            cell.features = TerrainOp::Cone;
             return cell;
         }
         return grass;
@@ -1176,12 +1181,17 @@ TEST(preview_atlas_keeps_planetary_volcano_icons_visible) {
     request.featureSeed = seed;
     request.outline = false;
     request.presentation = test::volcanoPresentation();
+    request.featureContext = test::selectorContext(
+        request.sphere ? WorldShape::SphereOctahedral : WorldShape::Torus,
+        request.featureSeed);
     std::vector<uint8_t> terrainRgba;
     request.terrainRgba = &terrainRgba;
     const Image image = preview_raster::rasterize(request);
     CHECK(!image.empty());
     auto unpresented = request;
-    unpresented.presentation = nullptr;
+    // A null presentation falls back to the generation catalog.
+    const auto noArtwork = features::compile({});
+    unpresented.presentation = noArtwork.get();
     CHECK(preview_raster::rasterize(unpresented).rgba == terrainRgba);
     request.drawSymbols = false;
     request.terrainRgba = nullptr;
@@ -1380,7 +1390,7 @@ TEST(preview_regional_palette_uses_terrain_and_climate_over_column_swatches) {
         cell.landHeightM = 480 + int(15 * z);
         cell.temperatureC = z < 2 ? 20.f : -18.f;
         cell.humidity = x < 2 ? .1f : .68f;
-        if (x < 2) cell.features = uint32_t(FeatureMask::DESERT_DUNES);
+        if (x < 2) cell.features = TerrainOp::Dunes;
         return cell;
     });
     request.surface = &source;
@@ -1453,7 +1463,7 @@ TEST(preview_overhead_uses_generated_columns_across_a_region_seam) {
             region.temperature_c = z < 3 ? -30 : 27;
             region.vegetation = VegetationType::GRASS;
         }
-    world.regions[4 * 6 + 3].addFeature(FeatureMask::VOLCANO);
+    world.regions[4 * 6 + 3].addOperation(TerrainOp::Cone);
     test::bindSelector(world);
 
     preview_surface::Sampler map(world, assets,
@@ -1545,7 +1555,7 @@ TEST(preview_illustrated_atlas_uses_relief_and_omits_sea_ice) {
     auto request = makeRequest(8, 8, 0, 0, 8, 8, 192, 192, [&](int x, int) {
         if (x < 4) {
             auto cell = waterCell();
-            if (ice) cell.features = uint32_t(FeatureMask::SEA_ICE);
+            if (ice) cell.features = TerrainOp::ThinIce;
             return cell;
         }
         auto cell = landCell(.56f + float(x - 4) * .06f);
@@ -1687,7 +1697,7 @@ TEST(preview_sphere_atlas_uses_sampled_snow) {
     const auto cellAt = [](int x, int) {
         auto cell = landCell(.65f);
         cell.temperatureC = -20.f;
-        cell.features = uint32_t(FeatureMask::GLACIER);
+        cell.features = TerrainOp::IceMass;
         cell.snowDepth = x < 2 ? 0.f : .5f;
         return cell;
     };
@@ -1715,7 +1725,7 @@ TEST(preview_atlas_only_depressions_use_basin_paint) {
                 cell.humidity = .85f;
                 if (x == 3 && z == 3) cell.flags |= PreviewCell::Wet;
                 if (x >= 2 && x <= 4 && z >= 2 && z <= 4)
-                    cell.features = uint32_t(FeatureMask::LAKE);
+                    cell.features = TerrainOp::Basin;
                 if (x >= 5 && z >= 5) cell.land = int8_t(LandType::DEPRESSION);
                 return cell;
             });
@@ -1761,13 +1771,16 @@ TEST(preview_sphere_planet_thins_symbols_across_folds) {
             auto cell = landCell(.75f);
             cell.landHeightM = 420;
             if (volcanoes && x == 0 && (z == 6 || z == 25))
-                cell.features = uint32_t(FeatureMask::VOLCANO);
+                cell.features = TerrainOp::Cone;
             return cell;
         });
     request.wrap = {};
     request.sphere = request.illustratedAtlas = true;
     request.periodicAtlas = false;
     request.presentation = test::volcanoPresentation();
+    request.featureContext = test::selectorContext(
+        request.sphere ? WorldShape::SphereOctahedral : WorldShape::Torus,
+        request.featureSeed);
     std::vector<uint8_t> terrain, planet;
     request.terrainRgba = &terrain;
     request.planetRgba = &planet;
@@ -1891,14 +1904,13 @@ TEST(preview_atlas_ice_sheet_stays_white_and_interpolates) {
             // ice-sheet feature, not from the snow temperature field.
             cell.temperatureC = 18.0f;
             cell.landHeightM = 60;
-            if (x >= regions / 2)
-                cell.features = uint32_t(FeatureMask::ICE_SHEET);
+            if (x >= regions / 2) cell.features = TerrainOp::Sheet;
             // Water inside the ice sheet must freeze to the white surface,
             // not punch a blue hole through it. The generator may leave both
             // SEA_ICE and ICE_SHEET on the same cold water region.
             if ((x == 4 || x == 6) && z == 4) {
                 cell.flags |= PreviewCell::Wet;
-                cell.features |= uint32_t(FeatureMask::SEA_ICE);
+                cell.features.operations.add(TerrainOp::ThinIce);
             }
             // A lake beside the ice keeps its normal blue water.
             if (x == 1 && z == 4) {

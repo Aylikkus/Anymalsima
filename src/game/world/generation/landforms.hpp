@@ -102,7 +102,7 @@ struct VolcanoOwner {
 };
 
 // Deterministic centre, extent and summit form for a region that already
-// carries FeatureMask::VOLCANO. Shared by terrain shaping, column sampling and
+// carries TerrainOp::Cone. Shared by terrain shaping, column sampling and
 // the map preview, so an atlas cone sits on the generated edifice. `baseY` is
 // the region's land height in metres.
 bool volcanoOwnerForCell(int regionX, int regionZ, int baseY,
@@ -640,9 +640,9 @@ bool oasisBankAt(const World& world, double x, double z);
 // excluded from these columns after LandformWetlandVersion.
 bool saltFlatAt(const World& world, double x, double z);
 
-// Move FeatureMask::DELTA from the river's traced coast cells to the regions
-// that actually carry a generated fan. Generation and load both call it after
-// hydrology exists, so a map label only promises a branching mouth.
+// Move TerrainOp::Distributary from the river's traced coast cells to the
+// regions that actually carry a generated fan. Generation and load both call it
+// after hydrology exists, so a map label only promises a branching mouth.
 void relabelDeltas(World& world);
 
 }  // namespace landforms

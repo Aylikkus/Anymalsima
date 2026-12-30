@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:lake",
+    "label": "Lake",
+    "display_order": 0,
     "tags": [
         "standing_water"
     ],

@@ -3,6 +3,7 @@
 #include <vector>
 
 #include "generation/noise_3d.hpp"
+#include "selector_fixture.hpp"
 #include "test.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -638,10 +639,10 @@ TEST(feature_set_capture) {
     region.features.overflow = builder.intern(members);
     std::ranges::reverse(members);
     CHECK(builder.intern(members) == region.features.overflow);
-    region.addFeature(FeatureMask::BEACH | FeatureMask::LAKE);
-    region.removeFeature(FeatureMask::BEACH);
-    CHECK(region.hasFeature(FeatureMask::BEACH | FeatureMask::LAKE));
-    CHECK(!region.hasFeature(FeatureMask::BEACH));
+    region.addOperation(TerrainOp::SandyCoast | TerrainOp::Basin);
+    region.removeOperation(TerrainOp::SandyCoast);
+    CHECK(region.hasOperation(TerrainOp::SandyCoast | TerrainOp::Basin));
+    CHECK(!region.hasOperation(TerrainOp::SandyCoast));
     for (int i = 0; i < 96; ++i)
         CHECK(builder.pool.contains(
             region.features,
@@ -649,7 +650,7 @@ TEST(feature_set_capture) {
     CHECK(!builder.pool.contains(region.features,
                                  features::Reference("test:absent")));
     CHECK(builder.pool.contains(region.features,
-                                features::Reference("base:lake")));
+                                features::Reference(TerrainOp::Basin)));
     CHECK(sizeof(Region) <= 64);
 }
 
@@ -659,18 +660,18 @@ TEST(feature_key_filters) {
     Region r{};
     r.land_height_m = SEA_LEVEL_Y;
     r.features.overflow = builder.intern(members);
-    features::Context context{features::compile({}), WorldShape::Torus, 0,
+    features::Context context{test::selectorFixture(), WorldShape::Torus, 0,
                               std::move(builder.pool)};
-    Json filter = {{"required_features", {"Beach", "mod:shore"}},
-                   {"forbidden_features", {"mod:absent", "Lake"}}};
+    Json filter = {{"required_features", {"base:beach", "mod:shore"}},
+                   {"forbidden_features", {"mod:absent", "base:lake"}}};
     auto soil = filter.get<SoilPlacement>();
     auto rock = filter.get<RockPlacement>();
     CHECK(!SoilGenerator::allowed(soil, r, false, &context));
-    r.addFeature(FeatureMask::BEACH);
+    r.addOperation(TerrainOp::SandyCoast);
     CHECK(SoilGenerator::allowed(soil, r, false, &context));
     CHECK(!SoilGenerator::allowed(soil, r, false));
     CHECK(r.hasFeature(rock.required_features.at(1), &context));
-    r.addFeature(FeatureMask::LAKE);
+    r.addOperation(TerrainOp::Basin);
     CHECK(!SoilGenerator::allowed(soil, r, false, &context));
 }
 

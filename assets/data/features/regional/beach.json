@@ -1,6 +1,9 @@
 {
     "schema_version": 1,
     "id": "base:beach",
+    "label": "Beach",
+    "display_order": 21,
+    "terrain_role": "sandy_coast",
     "tags": ["coast"],
     "placement": [
         {

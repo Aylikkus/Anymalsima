@@ -51,13 +51,13 @@ void selectWetland(LayersGenerator &layers, Region &region, const World &world,
     bool core = false, fringe = false;
     for (const auto &layer : layers.get(region, SurveyDepth)) {
         const auto saturation = layer.aquifer_saturation;
-        if (p.pocket.enabled && region.hasFeature(FeatureMask::DESERT_DUNES) &&
+        if (p.pocket.enabled && region.hasOperation(TerrainOp::Dunes) &&
             saturation > p.pocket.saturation_gt) {
             if (world.generatorVersion < WorldMeta::SparseDesertWaterVersion ||
                 featureRoll(region.coord.x, region.coord.y,
                             world.genSettings.feature_seed,
                             p.pocket.salt) < p.pocket.chance)
-                region.addFeature(FeatureMask::OASIS);
+                region.addOperation(TerrainOp::Pocket);
             return;
         }
         core |= saturation > p.core.saturation_gt &&
@@ -68,9 +68,9 @@ void selectWetland(LayersGenerator &layers, Region &region, const World &world,
     if (!core && !fringe) return;
     const double weight = strength();
     if (core && p.core.accepts(weight))
-        region.addFeature(FeatureMask::SWAMP);
+        region.addOperation(TerrainOp::MosaicCore);
     else if (fringe && p.fringe.accepts(weight))
-        region.addFeature(FeatureMask::MARSH);
+        region.addOperation(TerrainOp::MosaicFringe);
 }
 
 constexpr uint32_t DepressionSalt = 0x4453414cu;  // DSAL
@@ -97,7 +97,7 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         return size_t(wrap.wrapRegionZ(z)) * w + wrap.wrapRegion(x);
     };
     const auto pocketFeatures =
-        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::OASIS;
+        TerrainOp::MosaicCore | TerrainOp::MosaicFringe | TerrainOp::Pocket;
     const features::StandingWater water(world);
     constexpr int Side = WorldWrap::RegionSize;
     constexpr int Clearance = 16;
@@ -146,7 +146,7 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
                 if (!world.hydrology->uniformWater(left, top, right, bottom,
                                                    0) ||
                     world.hydrology->hasChannel(left, top, right, bottom) ||
-                    (region.hasFeature(pocketFeatures) &&
+                    (region.hasOperation(pocketFeatures) &&
                      world.hydrology->hasLandmarkWater(left, top, right,
                                                        bottom)))
                     return true;
@@ -158,17 +158,17 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
     for (auto &region : world.regions) {
         if (shouldCancel()) break;
         const int x = int(region.coord.x), z = int(region.coord.y);
-        if (region.hasFeature(FeatureMask::CLIFF)) {
+        if (region.hasOperation(TerrainOp::Ridge)) {
             const auto cell = landforms::cliffCellAt(x, z, w, h);
             if (nearWater(cell.startX, cell.startZ, cell.endX, cell.endZ)) {
-                region.removeFeature(FeatureMask::CLIFF);
+                region.removeOperation(TerrainOp::Ridge);
                 removed = true;
             }
         }
-        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        if (!region.hasOperation(TerrainOp::Pan)) continue;
         if (region.land == LandType::DEPRESSION) {
             if (!depressionPanIsDry(world, lakeCoverage, x, z)) {
-                region.removeFeature(FeatureMask::SALT_FLATS);
+                region.removeOperation(TerrainOp::Pan);
                 region.landform_level_m = INT_MIN;
                 removed = true;
             }
@@ -185,8 +185,8 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         for (int rz = z0; rz < z1; ++rz)
             for (int rx = x0; rx < x1; ++rx) {
                 auto &member = world.regions[index(rx, rz)];
-                if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
-                member.removeFeature(FeatureMask::SALT_FLATS);
+                if (!member.hasOperation(TerrainOp::Pan)) continue;
+                member.removeOperation(TerrainOp::Pan);
                 member.landform_level_m = INT_MIN;
                 member.land_height_m = HeightProfile::heightToY(member.height);
                 member.land_height_sea_m = member.land_height_m - SEA_LEVEL_Y;
@@ -201,8 +201,8 @@ void addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
     for (auto &region : world.regions) {
         if (shouldCancel()) return;
         if (region.land_height_m >= SEA_LEVEL_Y ||
-            region.hasFeature(FeatureMask::ICE_GRAVE | FeatureMask::SEA_ICE |
-                              FeatureMask::ICE_SHEET | FeatureMask::GLACIER) ||
+            region.hasOperation(TerrainOp::PolarCap | TerrainOp::ThinIce |
+                                TerrainOp::Sheet | TerrainOp::IceMass) ||
             featureRoll(region.coord.x, region.coord.y,
                         world.genSettings.feature_seed, DepressionSalt) >=
                 features::profiles(world.featureContext.get())
@@ -215,7 +215,7 @@ void addDepressionSaltPans(World &world, std::span<const uint16_t> lakeCoverage,
         // A salt crust follows the existing dry ground. The final lake
         // surveys and channel stages stay valid when this material is added.
         region.land = LandType::DEPRESSION;
-        region.addFeature(FeatureMask::SALT_FLATS);
+        region.addOperation(TerrainOp::Pan);
         region.landform_level_m = std::max(1, region.land_height_m);
     }
 }
@@ -436,10 +436,9 @@ void WorldGenerator::selectSphereWetlands(
         return;
     const auto topology = world.topology();
     constexpr int Side = WorldWrap::RegionSize;
-    const auto Excluded = FeatureMask::VOLCANO | FeatureMask::BADLANDS |
-                          FeatureMask::SALT_FLATS | FeatureMask::SEA_ICE |
-                          FeatureMask::ICE_SHEET | FeatureMask::GLACIER |
-                          FeatureMask::ICE_GRAVE;
+    const auto Excluded = TerrainOp::Cone | TerrainOp::Dome | TerrainOp::Pan |
+                          TerrainOp::ThinIce | TerrainOp::Sheet |
+                          TerrainOp::IceMass | TerrainOp::PolarCap;
     parallelRows(0, world.height, shouldCancel, [&](int z) {
         LayersGenerator layers(settings, assets, world.featureContext.get());
         for (int x = 0; x < world.width; ++x) {
@@ -448,7 +447,7 @@ void WorldGenerator::selectSphereWetlands(
                 region.land == LandType::WATER ||
                 region.land == LandType::SHORE ||
                 region.land_height_m <= SEA_LEVEL_Y ||
-                region.hasFeature(Excluded))
+                region.hasOperation(Excluded))
                 continue;
             selectWetland(layers, region, world, [&] {
                 return landforms::wetland_cluster::clusterAt(
@@ -481,9 +480,8 @@ void WorldGenerator::classifyStandingWater(
                 !world.hydrology->regionHasOcean(i)) {
                 region.land = LandType::DEPRESSION;
                 region.vegetation = VegetationType::NONE;
-                region.removeFeature(FeatureMask::CORAL_REEF |
-                                     FeatureMask::SEA_ICE |
-                                     FeatureMask::ICE_SHEET);
+                region.removeOperation(TerrainOp::Reef | TerrainOp::ThinIce |
+                                       TerrainOp::Sheet);
             } else if (region.land == LandType::DEPRESSION) {
                 region.land = elevationLandType(region.height);
             }
@@ -493,17 +491,17 @@ void WorldGenerator::classifyStandingWater(
                 // supplies the actual standing-water footprint.
                 if (!world.isSphere() || !basin.keep_sphere_pocket ||
                     world.generatorVersion < WorldMeta::SphereWetlandVersion ||
-                    !region.hasFeature(FeatureMask::OASIS))
-                    region.addFeature(FeatureMask::LAKE);
+                    !region.hasOperation(TerrainOp::Pocket))
+                    region.addOperation(TerrainOp::Basin);
                 // A real lake inside desert dunes is an oasis even when
                 // the regional dune mask would have hidden its bank
                 // vegetation.
                 const auto &pocket =
                     features::profiles(world.featureContext.get()).pocket;
                 if (pocket.enabled && pocket.lake_bank &&
-                    region.hasFeature(FeatureMask::DESERT_DUNES) &&
-                    !region.hasFeature(FeatureMask::OASIS))
-                    region.addFeature(FeatureMask::OASIS);
+                    region.hasOperation(TerrainOp::Dunes) &&
+                    !region.hasOperation(TerrainOp::Pocket))
+                    region.addOperation(TerrainOp::Pocket);
             }
             world.previewWater[i] = sea || lakeCoverage[i] >= RegionArea / 2;
         }
@@ -558,7 +556,7 @@ void WorldGenerator::generateHeight(const WorldGenSettings &settings,
             r.land_height_sea_m = r.land_height_m - SEA_LEVEL_Y;
             r.energy = 0.0f;
 
-            r.features = FeatureMask::None;
+            r.features = TerrainOp::None;
         }
     });
     if (shouldCancel()) return;
@@ -1342,7 +1340,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // The ordinary biome and features are preserved.
             const bool iceGraveCandidate =
                 ice_grave::selected(world, x, y, r.temperature_c);
-            if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
+            if (iceGraveCandidate) r.addOperation(TerrainOp::PolarCap);
 
             // =========================
             // 3. VEGETATION
@@ -1394,13 +1392,13 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             const bool clusterLand = r.land != LandType::DEEP_WATER &&
                                      r.land != LandType::WATER &&
                                      r.land != LandType::SHORE;
-            const bool clusterClimate = !r.hasFeature(FeatureMask::ICE_GRAVE) &&
-                                        !r.hasFeature(FeatureMask::ICE_SHEET) &&
-                                        !r.hasFeature(FeatureMask::GLACIER);
+            const bool clusterClimate = !r.hasOperation(TerrainOp::PolarCap) &&
+                                        !r.hasOperation(TerrainOp::Sheet) &&
+                                        !r.hasOperation(TerrainOp::IceMass);
             if (!riverRegion && clusterLand && clusterClimate &&
-                !r.hasFeature(FeatureMask::BADLANDS) &&
+                !r.hasOperation(TerrainOp::Dome) &&
                 clusterMember(landforms::ClusterFamily::SaltFlats, x, y)) {
-                r.addFeature(FeatureMask::SALT_FLATS);
+                r.addOperation(TerrainOp::Pan);
             }
 
             // --- BADLANDS ---
@@ -1408,7 +1406,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // erodes into canyons; the edge fades back into ordinary land.
             if (!riverRegion && clusterLand && clusterClimate &&
                 clusterMember(landforms::ClusterFamily::Badlands, x, y)) {
-                r.addFeature(FeatureMask::BADLANDS);
+                r.addOperation(TerrainOp::Dome);
             }
 
             // --- PLATEAU / CRATER ---
@@ -1416,16 +1414,16 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // field. A site may span a 3x3 region square; overlapping sites
             // are resolved in reliefCandidate/overlapsReliefSite so the two
             // families never merge into one another.
-            if (!r.hasFeature(FeatureMask::BADLANDS) &&
-                !r.hasFeature(FeatureMask::SALT_FLATS)) {
+            if (!r.hasOperation(TerrainOp::Dome) &&
+                !r.hasOperation(TerrainOp::Pan)) {
                 landforms::LandmarkKind relief =
                     landforms::LandmarkKind::Plateau;
                 landforms::LandmarkFootprint footprint;
                 if (reliefCandidate(x, y, relief, footprint) &&
                     !overlapsReliefSite(x, y, footprint))
-                    r.addFeature(relief == landforms::LandmarkKind::Plateau
-                                     ? FeatureMask::PLATEAU
-                                     : FeatureMask::CRATER);
+                    r.addOperation(relief == landforms::LandmarkKind::Plateau
+                                       ? TerrainOp::Bench
+                                       : TerrainOp::Bowl);
             }
 
             // --- RAVINE (legacy) ---
@@ -1445,7 +1443,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     }
 
                 if (r.height - minNeighbor > 0.15f)
-                    r.addFeature(FeatureMask::RAVINE);
+                    r.addOperation(TerrainOp::Strip);
             }
 
             // --- VOLCANO ---
@@ -1461,14 +1459,13 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             const double chance =
                 clustered ? cone.cluster_gt : cone.background_gt;
             if (volcano > chance && landforms::siteEligible(r) &&
-                !r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) {
-                r.addFeature(FeatureMask::VOLCANO);
+                !r.hasOperation(TerrainOp::Bowl | TerrainOp::Bench)) {
+                r.addOperation(TerrainOp::Cone);
             }
             // OASIS, SWAMP, MARSH
 
             if (r.land == LandType::DEEP_WATER || r.land == LandType::WATER ||
-                r.land == LandType::SHORE ||
-                r.hasFeature(FeatureMask::VOLCANO)) {
+                r.land == LandType::SHORE || r.hasOperation(TerrainOp::Cone)) {
                 continue;
             }
 
@@ -1476,8 +1473,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // wetland and oasis families would win in the landmark
             // ordering and cut a green or wet hole out of the badlands or
             // salt disc.
-            if (r.hasFeature(FeatureMask::BADLANDS) ||
-                r.hasFeature(FeatureMask::SALT_FLATS))
+            if (r.hasOperation(TerrainOp::Dome) ||
+                r.hasOperation(TerrainOp::Pan))
                 continue;
 
             selectWetland(lg, r, world, [&] {
@@ -1532,6 +1529,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;
 
+    const features::StandingWater cliffWater(world);
     // One cliff landmark per 3x3 region cell. The pass runs after every other
     // surface family, so a ridge never cuts a badlands dome, salt pan, bench,
     // cone, river, wetland or ravine. A cell is either empty or owns the
@@ -1547,17 +1545,13 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                     center.land == LandType::WATER ||
                     center.land == LandType::SHORE ||
                     center.river.flow != RiverFlowDirection::NO ||
-                    center.hasFeature(FeatureMask::SWAMP) ||
-                    center.hasFeature(FeatureMask::MARSH) ||
-                    center.hasFeature(FeatureMask::OASIS) ||
-                    center.hasFeature(FeatureMask::LAKE) ||
-                    center.hasFeature(FeatureMask::DELTA))
+                    cliffWater.contains(center))
                     continue;
                 bool blocked = false;
                 for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
                     for (int x = cell.startX; x < cell.endX && !blocked; ++x) {
                         const Region &region = world.regions[idx(x, z)];
-                        blocked = region.hasFeature(
+                        blocked = region.hasOperation(
                             features::profiles(world.featureContext.get())
                                 .ridge.exclusions());
                     }
@@ -1566,8 +1560,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
                         cell.startX, cell.startZ,
                         uint32_t(settings.feature_seed),
                         world.featureContext.get()))
-                    world.regions[idx(cell.centerX, cell.centerZ)].addFeature(
-                        FeatureMask::CLIFF);
+                    world.regions[idx(cell.centerX, cell.centerZ)].addOperation(
+                        TerrainOp::Ridge);
             }
         if (shouldCancel()) return;
     }
@@ -1594,7 +1588,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     const int periodX = wrap.enabled() ? int(wrap.tiles) : 0;
     const int periodZ = wrap.wrapsZ() ? int(wrap.depth) : 0;
     for (auto &region : world.regions) {
-        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        if (!region.hasOperation(TerrainOp::Pan)) continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
             uint32_t(settings.feature_seed), world.featureContext.get());
@@ -1629,7 +1623,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // real maximum and the rim can be a cliff.
     std::vector<uint8_t> saltHeightsDone(world.regions.size(), 0);
     for (auto &region : world.regions) {
-        if (!region.hasFeature(FeatureMask::SALT_FLATS)) continue;
+        if (!region.hasOperation(TerrainOp::Pan)) continue;
         const auto cluster = landforms::clusterAt(
             landforms::ClusterFamily::SaltFlats, region.coord.x, region.coord.y,
             uint32_t(settings.feature_seed), world.featureContext.get());
@@ -1649,7 +1643,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         for (int z = z0; z < z1; ++z)
             for (int x = x0; x < x1; ++x) {
                 auto &member = world.regions[size_t(z) * w + x];
-                if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+                if (!member.hasOperation(TerrainOp::Pan)) continue;
                 const double tx0 = double(x) * WorldWrap::RegionSize;
                 const double tz0 = double(z) * WorldWrap::RegionSize;
                 const double tx1 = tx0 + WorldWrap::RegionSize;

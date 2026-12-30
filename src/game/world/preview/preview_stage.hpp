@@ -56,8 +56,8 @@ struct PreviewCell {
     float snowDepth = -1.f;
 
     bool wet() const { return (flags & Wet) != 0; }
-    bool hasFeature(FeatureMask feature) const {
-        return (features & feature) != FeatureMask::None;
+    bool hasOperation(TerrainOps ops) const {
+        return features.operations.any(ops);
     }
 };
 

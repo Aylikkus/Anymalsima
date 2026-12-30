@@ -279,8 +279,7 @@ TEST(preview_stage_generation_matches_without_sink) {
         EQUAL(a.humidity, b.humidity, cellContext(i, "humidity parity"));
         EQUAL(a.temperature_c, b.temperature_c,
               cellContext(i, "temperature parity"));
-        EQUAL(uint32_t(a.features), uint32_t(b.features),
-              cellContext(i, "features parity"));
+        CHECK(a.features == b.features);
         EQUAL(int(a.land), int(b.land), cellContext(i, "land parity"));
     }
     CHECK(!stages.empty());

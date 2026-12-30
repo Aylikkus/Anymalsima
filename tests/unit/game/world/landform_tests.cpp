@@ -56,10 +56,10 @@ void checkDryLandmarkCell(const World& world,
                 const auto& region = world.regions[i];
                 CHECK(region.land_height_m >= SEA_LEVEL_Y);
                 CHECK(region.river.flow == RiverFlowDirection::NO);
-                CHECK(
-                    !region.hasFeature(FeatureMask::LAKE | FeatureMask::OASIS |
-                                       FeatureMask::SWAMP | FeatureMask::MARSH |
-                                       FeatureMask::DELTA));
+                CHECK(!region.hasOperation(
+                    TerrainOp::Basin | TerrainOp::Pocket |
+                    TerrainOp::MosaicCore | TerrainOp::MosaicFringe |
+                    TerrainOp::Distributary));
                 CHECK(lakeCoverage[i] == 0);
                 CHECK(!world.hydrology->regionHasOcean(i));
             }
@@ -104,7 +104,7 @@ World volcanoWorld(bool flagged, int width = 5, int height = 5,
             region.river.flow = RiverFlowDirection::NO;
         }
     if (flagged)
-        world.regions[size_t(2) * width + 2].addFeature(FeatureMask::VOLCANO);
+        world.regions[size_t(2) * width + 2].addOperation(TerrainOp::Cone);
     bindSelector(world);
     return world;
 }
@@ -132,7 +132,7 @@ int columnsAt(const ChunkColumnInputs& columns, int lx, int lz) {
     return columns.columns[lz * Chunk::SIZE_X + lx].surface_y;
 }
 
-World landmarkWorld(FeatureMask feature, int baseY = SEA_LEVEL_Y + 70,
+World landmarkWorld(TerrainOp feature, int baseY = SEA_LEVEL_Y + 70,
                     int width = 5, int height = 5,
                     uint32_t featureSeed = 5678) {
     World world{};
@@ -159,8 +159,8 @@ World landmarkWorld(FeatureMask feature, int baseY = SEA_LEVEL_Y + 70,
             region.crust = CrustType::CONTINENTAL;
             region.river.flow = RiverFlowDirection::NO;
         }
-    if (feature != FeatureMask::None)
-        world.regions[size_t(2) * width + 2].addFeature(feature);
+    if (feature != TerrainOp::None)
+        world.regions[size_t(2) * width + 2].addOperation(feature);
     bindSelector(world);
     return world;
 }
@@ -304,14 +304,14 @@ TEST(glacier_layout_and_selection) {
         if (sphere) world.setShape(WorldShape::SphereOctahedral);
         auto& owner = world.regions[4];
         landforms::selectGlaciers(world);
-        CHECK(!owner.hasFeature(FeatureMask::GLACIER));
+        CHECK(!owner.hasOperation(TerrainOp::IceMass));
         owner.temperature_c = -10;
-        world.regions[0].addFeature(FeatureMask::CRATER);
+        world.regions[0].addOperation(TerrainOp::Bowl);
         landforms::selectGlaciers(world);
-        CHECK(!owner.hasFeature(FeatureMask::GLACIER));
-        world.regions[0].removeFeature(FeatureMask::CRATER);
+        CHECK(!owner.hasOperation(TerrainOp::IceMass));
+        world.regions[0].removeOperation(TerrainOp::Bowl);
         landforms::selectGlaciers(world);
-        CHECK(owner.hasFeature(FeatureMask::GLACIER));
+        CHECK(owner.hasOperation(TerrainOp::IceMass));
         CHECK(!permanentIceDepth(owner));
     }
 }
@@ -324,15 +324,15 @@ TEST(glacier_spacing_and_coastal_preference) {
             if (!coast || r.coord.x % 4 < 2) {
                 r.land = LandType::DEEP_WATER;
                 r.land_height_m = SEA_LEVEL_Y - 96;
-                r.addFeature(FeatureMask::ICE_SHEET);
+                r.addOperation(TerrainOp::Sheet);
             }
         }
         landforms::selectGlaciers(world);
         int count = 0;
         for (int z = 0; z < world.height; ++z)
             for (int x = 0; x < world.width; ++x) {
-                if (!world.regions[z * world.width + x].hasFeature(
-                        FeatureMask::GLACIER))
+                if (!world.regions[z * world.width + x].hasOperation(
+                        TerrainOp::IceMass))
                     continue;
                 ++count;
                 for (int dz = -3; dz <= 3; ++dz)
@@ -341,7 +341,7 @@ TEST(glacier_spacing_and_coastal_preference) {
                             x + dx >= world.width || z + dz >= world.height)
                             continue;
                         CHECK(!world.regions[(z + dz) * world.width + x + dx]
-                                   .hasFeature(FeatureMask::GLACIER));
+                                   .hasOperation(TerrainOp::IceMass));
                     }
             }
         return count;
@@ -364,7 +364,7 @@ TEST(glacier_natural_seed_sites) {
     const auto ice = blocks.items.at(blocks.indexByName.at("blocks.ice")).id;
     int land = 0, sea = 0;
     for (const auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::GLACIER)) continue;
+        if (!region.hasOperation(TerrainOp::IceMass)) continue;
         CHECK(region.temperature_c < -5);
         const auto wall = landforms::glacierAt(
             region.coord.x, region.coord.y, settings.feature_seed, selector());
@@ -405,13 +405,13 @@ TEST(glacier_columns_and_snow) {
             if (sea) {
                 r.land = LandType::WATER;
                 r.land_height_m = SEA_LEVEL_Y - 40;
-                r.addFeature(FeatureMask::SEA_ICE);
+                r.addOperation(TerrainOp::ThinIce);
             }
         }
         const auto bareData =
             TerrainNeighborhood::capture(world, {1, 1}, assets);
         TerrainSampler bare(bareData);
-        world.regions[4].addFeature(FeatureMask::GLACIER);
+        world.regions[4].addOperation(TerrainOp::IceMass);
         const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
         const auto next = TerrainNeighborhood::capture(world, {2, 1}, assets);
         TerrainSampler sampler(data), neighbor(next);
@@ -490,7 +490,7 @@ TEST(glacier_snow_and_lod_edges) {
     auto world = volcanoWorld(false, 3, 3, 20);
     for (auto& region : world.regions) region.temperature_c = -40;
     const auto plain = TerrainNeighborhood::capture(world, {1, 1}, assets);
-    world.regions[4].addFeature(FeatureMask::GLACIER);
+    world.regions[4].addOperation(TerrainOp::IceMass);
     const auto raised = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler bare(plain), ice(raised);
     const snow::polar::Baselines polar(world);
@@ -555,22 +555,22 @@ TEST(volcano_avoids_wide_relief) {
         auto at = [&](int x, int z) -> Region& {
             return world.regions[z * side + x];
         };
-        at(4, 5).addFeature(FeatureMask::CRATER);
-        at(5, 5).addFeature(FeatureMask::VOLCANO);
-        at(8, 5).addFeature(FeatureMask::VOLCANO);
+        at(4, 5).addOperation(TerrainOp::Bowl);
+        at(5, 5).addOperation(TerrainOp::Cone);
+        at(8, 5).addOperation(TerrainOp::Cone);
 
         // The west edge wraps on a torus and reflects on a sphere.
-        at(0, 1).addFeature(FeatureMask::VOLCANO);
+        at(0, 1).addOperation(TerrainOp::Cone);
         const auto across = world.topology().canonicalRegion(-1, 1);
         auto& bench = at(across.canonicalX, across.canonicalZ);
-        bench.addFeature(FeatureMask::PLATEAU);
+        bench.addOperation(TerrainOp::Bench);
 
         landforms::excludeVolcanoesOnRelief(world);
-        CHECK(at(4, 5).hasFeature(FeatureMask::CRATER));
-        CHECK(!at(5, 5).hasFeature(FeatureMask::VOLCANO));
-        CHECK(at(8, 5).hasFeature(FeatureMask::VOLCANO));
-        CHECK(bench.hasFeature(FeatureMask::PLATEAU));
-        CHECK(!at(0, 1).hasFeature(FeatureMask::VOLCANO));
+        CHECK(at(4, 5).hasOperation(TerrainOp::Bowl));
+        CHECK(!at(5, 5).hasOperation(TerrainOp::Cone));
+        CHECK(at(8, 5).hasOperation(TerrainOp::Cone));
+        CHECK(bench.hasOperation(TerrainOp::Bench));
+        CHECK(!at(0, 1).hasOperation(TerrainOp::Cone));
     }
 }
 
@@ -721,8 +721,8 @@ TEST(volcano_height_classes_and_cluster_core) {
     // The actual peak order follows the class for a synthetic cluster.
     test::Assets assets;
     auto world = volcanoWorld(true);
-    world.regions[size_t(2) * world.width + 1].addFeature(FeatureMask::VOLCANO);
-    world.regions[size_t(2) * world.width + 0].addFeature(FeatureMask::VOLCANO);
+    world.regions[size_t(2) * world.width + 1].addOperation(TerrainOp::Cone);
+    world.regions[size_t(2) * world.width + 0].addOperation(TerrainOp::Cone);
     const auto peak = [&](int x, int z) {
         return landforms::regionCeiling(
             world.regions[size_t(z) * world.width + x], clustered, true,
@@ -766,7 +766,7 @@ TEST(volcano_natural_seed_sites) {
     for (int z = 0; z < world.height; ++z)
         for (int x = 0; x < world.width; ++x) {
             const auto& region = world.regions[size_t(z) * world.width + x];
-            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            if (!region.hasOperation(TerrainOp::Cone)) continue;
             ++flagged;
             if (!landforms::siteEligible(region)) continue;
             ++active;
@@ -1056,9 +1056,9 @@ TEST(volcano_vent_registers_and_removes_thermal_source) {
 TEST(landform_oasis_pocket_water_bank_and_ledger) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::OASIS, SEA_LEVEL_Y + 80);
+    auto world = landmarkWorld(TerrainOp::Pocket, SEA_LEVEL_Y + 80);
     auto& dune = world.regions[size_t(2) * world.width + 2];
-    dune.addFeature(FeatureMask::DESERT_DUNES);
+    dune.addOperation(TerrainOp::Dunes);
     dune.vegetation = VegetationType::NONE;
     dune.humidity = .1f;
     dune.temperature_c = 25;
@@ -1150,7 +1150,8 @@ TEST(landform_oasis_pocket_water_bank_and_ledger) {
 TEST(landform_swamp_and_marsh_have_open_water) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    for (const auto feature : {FeatureMask::SWAMP, FeatureMask::MARSH}) {
+    for (const auto feature :
+         {TerrainOp::MosaicCore, TerrainOp::MosaicFringe}) {
         auto world = landmarkWorld(feature, SEA_LEVEL_Y + 60);
         world.hydrology = GeneratedHydrology::build(world);
         CHECK(world.hydrology != nullptr);
@@ -1159,7 +1160,7 @@ TEST(landform_swamp_and_marsh_have_open_water) {
         field.build(data);
         TerrainSampler sampler(data);
         int wetPocket = 0, dryPocket = 0, maxDepth = 0;
-        const int design = feature == FeatureMask::SWAMP ? 5 : 1;
+        const int design = feature == TerrainOp::MosaicCore ? 5 : 1;
         const int x0 = 2 * TerrainTuning::RegionX;
         const int z0 = 2 * TerrainTuning::RegionZ;
         for (int z = z0; z < z0 + TerrainTuning::RegionZ; ++z)
@@ -1218,7 +1219,7 @@ TEST(landform_swamp_and_marsh_have_open_water) {
 TEST(landform_salt_crust_rejects_ordinary_trees) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70);
+    auto world = landmarkWorld(TerrainOp::Pan, SEA_LEVEL_Y + 70);
     world.hydrology = GeneratedHydrology::build(world);
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
     landforms::LandmarkField field;
@@ -1265,7 +1266,8 @@ TEST(landform_salt_crust_rejects_ordinary_trees) {
 TEST(landform_wetland_edges_keep_soil) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    for (const auto feature : {FeatureMask::MARSH, FeatureMask::SWAMP}) {
+    for (const auto feature :
+         {TerrainOp::MosaicFringe, TerrainOp::MosaicCore}) {
         auto world = landmarkWorld(feature, SEA_LEVEL_Y + 60);
         world.hydrology = GeneratedHydrology::build(world);
         const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
@@ -1307,7 +1309,7 @@ TEST(landform_wetland_edges_keep_soil) {
 TEST(landform_wetland_break_adopts_local_water) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+    auto world = landmarkWorld(TerrainOp::MosaicFringe, SEA_LEVEL_Y + 60);
     world.hydrology = GeneratedHydrology::build(world);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
@@ -1364,7 +1366,7 @@ TEST(landform_wetland_break_adopts_local_water) {
 TEST(landform_wetland_ice_adopts_a_local_cell) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+    auto world = landmarkWorld(TerrainOp::MosaicFringe, SEA_LEVEL_Y + 60);
     world.hydrology = GeneratedHydrology::build(world);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
@@ -1409,15 +1411,15 @@ TEST(landform_wetland_ice_adopts_a_local_cell) {
 TEST(landform_wetland_mosaic_and_adjacent_regions) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    const auto make = [&](FeatureMask feature) {
+    const auto make = [&](TerrainOp feature) {
         auto world = landmarkWorld(feature, SEA_LEVEL_Y + 60);
         // Two adjacent flagged regions: their patterns must join.
-        world.regions[size_t(2) * world.width + 3].addFeature(feature);
+        world.regions[size_t(2) * world.width + 3].addOperation(feature);
         world.hydrology = GeneratedHydrology::build(world);
         return world;
     };
-    auto swamp = make(FeatureMask::SWAMP);
-    auto marsh = make(FeatureMask::MARSH);
+    auto swamp = make(TerrainOp::MosaicCore);
+    auto marsh = make(TerrainOp::MosaicFringe);
     const auto analyze = [&](World& world) {
         const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
         landforms::LandmarkField field;
@@ -1521,7 +1523,7 @@ TEST(landform_wetland_mosaic_and_adjacent_regions) {
 TEST(landform_wetland_pools_yield_to_the_river) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+    auto world = landmarkWorld(TerrainOp::MosaicFringe, SEA_LEVEL_Y + 60);
     // This isolated fixture has no receiving body.
     world.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     auto& river = world.rivers.emplace_back();
@@ -1558,7 +1560,7 @@ TEST(landform_wetland_version_gate_keeps_legacy_water) {
     test::loadAllContent(assets);
 
     const auto makeMarsh = [&](int version) {
-        auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+        auto world = landmarkWorld(TerrainOp::MosaicFringe, SEA_LEVEL_Y + 60);
         world.generatorVersion = version;
         world.hydrology = GeneratedHydrology::build(world);
         return world;
@@ -1580,7 +1582,7 @@ TEST(landform_wetland_version_gate_keeps_legacy_water) {
 
     // Salt flats existed before 36; their ordinary trees stay until a world
     // is regenerated with the wetland baseline.
-    auto salt = landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70);
+    auto salt = landmarkWorld(TerrainOp::Pan, SEA_LEVEL_Y + 70);
     salt.hydrology = GeneratedHydrology::build(salt);
     auto& region = salt.regions[size_t(2) * salt.width + 2];
     FloraSite site;
@@ -1615,8 +1617,8 @@ TEST(landform_surface_profiles_and_materials) {
     const int z1 = z0 + TerrainTuning::RegionZ;
 
     {
-        auto flagged = landmarkWorld(FeatureMask::PLATEAU, SEA_LEVEL_Y + 80);
-        auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 80);
+        auto flagged = landmarkWorld(TerrainOp::Bench, SEA_LEVEL_Y + 80);
+        auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 80);
         varyHills(flagged, SEA_LEVEL_Y + 80);
         varyHills(control, SEA_LEVEL_Y + 80);
         const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
@@ -1641,9 +1643,8 @@ TEST(landform_surface_profiles_and_materials) {
         CHECK(stepped < reference);
     }
     {
-        const auto flagged =
-            landmarkWorld(FeatureMask::CRATER, SEA_LEVEL_Y + 90);
-        const auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 90);
+        const auto flagged = landmarkWorld(TerrainOp::Bowl, SEA_LEVEL_Y + 90);
+        const auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 90);
         const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
         const auto cold = TerrainNeighborhood::capture(control, {2, 2}, assets);
         TerrainSampler crater(hot), plain(cold);
@@ -1663,9 +1664,8 @@ TEST(landform_surface_profiles_and_materials) {
         CHECK(right > floorY + 6);
     }
     {
-        const auto flagged =
-            landmarkWorld(FeatureMask::BADLANDS, SEA_LEVEL_Y + 95);
-        const auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 95);
+        const auto flagged = landmarkWorld(TerrainOp::Dome, SEA_LEVEL_Y + 95);
+        const auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 95);
         const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
         const auto cold = TerrainNeighborhood::capture(control, {2, 2}, assets);
         TerrainSampler gullies(hot), plain(cold);
@@ -1676,9 +1676,8 @@ TEST(landform_surface_profiles_and_materials) {
         CHECK(stepped > reference);
     }
     {
-        const auto flagged =
-            landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70);
-        const auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 70);
+        const auto flagged = landmarkWorld(TerrainOp::Pan, SEA_LEVEL_Y + 70);
+        const auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 70);
         const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
         const auto cold = TerrainNeighborhood::capture(control, {2, 2}, assets);
         landforms::LandmarkField field;
@@ -1723,8 +1722,8 @@ TEST(landform_surface_profiles_and_materials) {
     }
     {
         const auto flagged =
-            landmarkWorld(FeatureMask::PERMAFROST, SEA_LEVEL_Y + 45);
-        const auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 45);
+            landmarkWorld(TerrainOp::FrozenGround, SEA_LEVEL_Y + 45);
+        const auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 45);
         const auto hot = TerrainNeighborhood::capture(flagged, {2, 2}, assets);
         const auto cold = TerrainNeighborhood::capture(control, {2, 2}, assets);
         landforms::LandmarkField field;
@@ -1754,9 +1753,9 @@ TEST(landform_surface_profiles_and_materials) {
 TEST(landform_version_gate_keeps_legacy_surface) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto legacy = landmarkWorld(FeatureMask::PLATEAU, SEA_LEVEL_Y + 80);
+    auto legacy = landmarkWorld(TerrainOp::Bench, SEA_LEVEL_Y + 80);
     legacy.generatorVersion = WorldMeta::LandformsVersion - 1;
-    const auto control = landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 80);
+    const auto control = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 80);
     const auto oldData = TerrainNeighborhood::capture(legacy, {2, 2}, assets);
     const auto plainData =
         TerrainNeighborhood::capture(control, {2, 2}, assets);
@@ -1817,13 +1816,13 @@ TEST(landform_dry_lowlands_clear_coral) {
         const auto& region = world.regions[i];
         if (region.land != LandType::DEPRESSION) continue;
         CHECK(region.vegetation == VegetationType::NONE);
-        if (region.hasFeature(FeatureMask::SALT_FLATS)) {
+        if (region.hasOperation(TerrainOp::Pan)) {
             ++saltPans;
             CHECK(region.landform_level_m > 0);
             CHECK(!world.hydrology->regionHasRiverWater(int(i)));
         }
         CHECK(region.land_height_m < SEA_LEVEL_Y);
-        CHECK(!region.hasFeature(FeatureMask::CORAL_REEF));
+        CHECK(!region.hasOperation(TerrainOp::Reef));
         CHECK(!world.previewWater[i]);
         CHECK(lakeCoverage[i] == 0);
         CHECK(!world.hydrology->regionHasOcean(int(i)));
@@ -1867,7 +1866,7 @@ TEST(landform_depression_salt_pan_replays_as_bare_crust) {
     region.height = .42f;
     region.land_height_m = HeightProfile::heightToY(region.height);
     region.landform_level_m = region.land_height_m - 20;
-    region.addFeature(FeatureMask::SALT_FLATS);
+    region.addOperation(TerrainOp::Pan);
 
     const auto data = TerrainNeighborhood::capture(world, region.coord, assets);
     TerrainSampler terrain(data);
@@ -1905,7 +1904,7 @@ TEST(landform_depression_shoulders_mix_soil_and_rock) {
     constexpr int side = WorldWrap::RegionSize;
     constexpr int boundary = 2 * side;
     for (const auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
-        auto world = landmarkWorld(FeatureMask::None);
+        auto world = landmarkWorld(TerrainOp::None);
         world.setShape(shape);
         for (int z = 0; z < world.height; ++z)
             for (int x = 0; x < 2; ++x)
@@ -1957,7 +1956,7 @@ TEST(landform_cliff_natural_seed_probe) {
     int cliffs = 0;
     std::optional<Vec2u> first;
     for (const auto& region : world.regions)
-        if (region.hasFeature(FeatureMask::CLIFF)) {
+        if (region.hasOperation(TerrainOp::Ridge)) {
             const auto cell =
                 landforms::cliffCellAt(int(region.coord.x), int(region.coord.y),
                                        world.width, world.height);
@@ -2007,7 +2006,7 @@ TEST(landform_ravine_natural_seed_probe) {
     int regions = 0;
     std::optional<Vec2u> first;
     for (const auto& region : world.regions)
-        if (region.hasFeature(FeatureMask::RAVINE)) {
+        if (region.hasOperation(TerrainOp::Strip)) {
             ++regions;
             if (!first) first = region.coord;
         }
@@ -2041,7 +2040,7 @@ TEST(landform_ravine_natural_seed_probe) {
                     ++members;
                     const auto& region =
                         world.regions[size_t(z) * world.width + x];
-                    CHECK(region.hasFeature(FeatureMask::RAVINE));
+                    CHECK(region.hasOperation(TerrainOp::Strip));
                     EQUAL(region.ravine, strip.selector, "ravine selector");
                     CHECK(region.river.flow == RiverFlowDirection::NO);
                     CHECK(region.land != LandType::WATER &&
@@ -2059,7 +2058,7 @@ TEST(landform_ravine_natural_seed_probe) {
             // flags, and the surrounding ground is untouched.
             World control = world;
             for (auto& region : control.regions)
-                region.removeFeature(FeatureMask::RAVINE);
+                region.removeOperation(TerrainOp::Strip);
             const double midX = strip.startX + strip.dirX * strip.length * .5;
             const double midZ = strip.startZ + strip.dirZ * strip.length * .5;
             const unsigned rx = unsigned(midX) / TerrainTuning::RegionX;
@@ -2108,7 +2107,7 @@ TEST(landform_natural_seed_probe) {
     Vec2u marshRegion{};
     bool haveMarsh = false;
     for (const auto& region : world.regions) {
-        if (region.hasFeature(FeatureMask::MARSH) && !haveMarsh) {
+        if (region.hasOperation(TerrainOp::MosaicFringe) && !haveMarsh) {
             marshRegion = region.coord;
             haveMarsh = true;
         }
@@ -2117,21 +2116,21 @@ TEST(landform_natural_seed_probe) {
             region.land != LandType::DEEP_WATER &&
             region.land != LandType::WATER && region.land != LandType::SHORE;
         desert += dry;
-        dune += region.hasFeature(FeatureMask::DESERT_DUNES);
-        lake += region.hasFeature(FeatureMask::LAKE);
-        duneLake += region.hasFeature(FeatureMask::DESERT_DUNES) &&
-                    region.hasFeature(FeatureMask::LAKE);
-        desertLake += dry && region.hasFeature(FeatureMask::LAKE);
-        duneOasis += region.hasFeature(FeatureMask::DESERT_DUNES) &&
-                     region.hasFeature(FeatureMask::OASIS);
-        oasis += region.hasFeature(FeatureMask::OASIS);
-        swamp += region.hasFeature(FeatureMask::SWAMP);
-        marsh += region.hasFeature(FeatureMask::MARSH);
-        plateau += region.hasFeature(FeatureMask::PLATEAU);
-        crater += region.hasFeature(FeatureMask::CRATER);
-        badlands += region.hasFeature(FeatureMask::BADLANDS);
-        salt += region.hasFeature(FeatureMask::SALT_FLATS);
-        permafrost += region.hasFeature(FeatureMask::PERMAFROST);
+        dune += region.hasOperation(TerrainOp::Dunes);
+        lake += region.hasOperation(TerrainOp::Basin);
+        duneLake += region.hasOperation(TerrainOp::Dunes) &&
+                    region.hasOperation(TerrainOp::Basin);
+        desertLake += dry && region.hasOperation(TerrainOp::Basin);
+        duneOasis += region.hasOperation(TerrainOp::Dunes) &&
+                     region.hasOperation(TerrainOp::Pocket);
+        oasis += region.hasOperation(TerrainOp::Pocket);
+        swamp += region.hasOperation(TerrainOp::MosaicCore);
+        marsh += region.hasOperation(TerrainOp::MosaicFringe);
+        plateau += region.hasOperation(TerrainOp::Bench);
+        crater += region.hasOperation(TerrainOp::Bowl);
+        badlands += region.hasOperation(TerrainOp::Dome);
+        salt += region.hasOperation(TerrainOp::Pan);
+        permafrost += region.hasOperation(TerrainOp::FrozenGround);
     }
     std::cout << "landform seed 90: oasis=" << oasis << " swamp=" << swamp
               << " marsh=" << marsh << " plateau=" << plateau
@@ -2190,8 +2189,8 @@ TEST(landform_wetland_pools_stay_shallow_on_relief) {
         generator.generate(settings, &assets, [] { return false; });
     int checked = 0, wetRegions = 0, worstCut = 0, worstRaise = 0;
     for (const auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::SWAMP) &&
-            !region.hasFeature(FeatureMask::MARSH))
+        if (!region.hasOperation(TerrainOp::MosaicCore) &&
+            !region.hasOperation(TerrainOp::MosaicFringe))
             continue;
         if (checked >= 8) break;
         ++checked;
@@ -2300,9 +2299,9 @@ TEST(landform_wet_ground_generates_ramps_with_water) {
 TEST(landform_oasis_bank_supports_palms) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::OASIS, SEA_LEVEL_Y + 80);
+    auto world = landmarkWorld(TerrainOp::Pocket, SEA_LEVEL_Y + 80);
     auto& dune = world.regions[size_t(2) * world.width + 2];
-    dune.addFeature(FeatureMask::DESERT_DUNES);
+    dune.addOperation(TerrainOp::Dunes);
     dune.vegetation = VegetationType::NONE;
     dune.humidity = .1f;
     dune.temperature_c = 25;
@@ -2323,7 +2322,7 @@ TEST(landform_oasis_bank_supports_palms) {
 TEST(landform_global_water_lookup_matches_halo) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::MARSH, SEA_LEVEL_Y + 60);
+    auto world = landmarkWorld(TerrainOp::MosaicFringe, SEA_LEVEL_Y + 60);
     world.hydrology = GeneratedHydrology::build(world);
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
     landforms::LandmarkField halo;
@@ -2349,17 +2348,15 @@ TEST(landform_global_water_lookup_matches_halo) {
 TEST(volcano_overlapping_cones_merge_by_max) {
     test::Assets assets;
     auto both = volcanoWorld(false, 5, 5, 5681);
-    both.regions[size_t(2) * both.width + 2].addFeature(FeatureMask::VOLCANO);
-    both.regions[size_t(2) * both.width + 3].addFeature(FeatureMask::VOLCANO);
+    both.regions[size_t(2) * both.width + 2].addOperation(TerrainOp::Cone);
+    both.regions[size_t(2) * both.width + 3].addOperation(TerrainOp::Cone);
     // The eastern cone sits on a much higher datum; a nearest-owner switch
     // used to replace one cone with the other across a vertical seam.
     both.regions[size_t(2) * both.width + 3].land_height_m += 90;
     auto left = both;
-    left.regions[size_t(2) * left.width + 3].removeFeature(
-        FeatureMask::VOLCANO);
+    left.regions[size_t(2) * left.width + 3].removeOperation(TerrainOp::Cone);
     auto right = both;
-    right.regions[size_t(2) * right.width + 2].removeFeature(
-        FeatureMask::VOLCANO);
+    right.regions[size_t(2) * right.width + 2].removeOperation(TerrainOp::Cone);
     const auto data = TerrainNeighborhood::capture(both, {2, 2}, assets);
     const auto leftData = TerrainNeighborhood::capture(left, {2, 2}, assets);
     const auto rightData = TerrainNeighborhood::capture(right, {2, 2}, assets);
@@ -2375,10 +2372,10 @@ TEST(volcano_overlapping_cones_merge_by_max) {
 TEST(landform_dune_lake_is_an_oasis_bank) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    auto world = landmarkWorld(FeatureMask::OASIS, SEA_LEVEL_Y + 80);
+    auto world = landmarkWorld(TerrainOp::Pocket, SEA_LEVEL_Y + 80);
     auto& dune = world.regions[size_t(2) * world.width + 2];
-    dune.addFeature(FeatureMask::DESERT_DUNES);
-    dune.addFeature(FeatureMask::LAKE);
+    dune.addOperation(TerrainOp::Dunes);
+    dune.addOperation(TerrainOp::Basin);
     dune.vegetation = VegetationType::NONE;
     const auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
     landforms::LandmarkField field;
@@ -2407,7 +2404,7 @@ landforms::LandformCluster findCluster(landforms::ClusterFamily family,
 }
 
 void stampCluster(World& world, const landforms::LandformCluster& cluster,
-                  FeatureMask feature, LandType land) {
+                  TerrainOp feature, LandType land) {
     for (auto& region : world.regions) {
         const auto candidate = landforms::clusterAt(
             cluster.family, region.coord.x, region.coord.y,
@@ -2419,7 +2416,7 @@ void stampCluster(World& world, const landforms::LandformCluster& cluster,
         if (!candidate.coversRegionCenter(region.coord.x, region.coord.y))
             continue;
         region.land = land;
-        region.addFeature(feature);
+        region.addOperation(feature);
     }
 }
 }  // namespace
@@ -2429,7 +2426,7 @@ TEST(landform_badlands_clusters_raise_and_join) {
     test::loadAllContent(assets);
     const uint32_t seed = 5678;
     auto world =
-        landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 70, 200, 200, seed);
+        landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 70, 200, 200, seed);
     const auto cluster =
         findCluster(landforms::ClusterFamily::Badlands, 200, seed);
     CHECK(cluster.active);
@@ -2437,12 +2434,12 @@ TEST(landform_badlands_clusters_raise_and_join) {
     CHECK(cluster.radiusZ <= 10.0 * WorldWrap::RegionSize);
     CHECK(cluster.maxLift >= 20.0);
     CHECK(cluster.maxLift <= 30.0);
-    stampCluster(world, cluster, FeatureMask::BADLANDS, LandType::HILLS);
+    stampCluster(world, cluster, TerrainOp::Dome, LandType::HILLS);
     // A stale competing family inside the province must not punch a hole.
     world
         .regions[size_t(cluster.referenceRegionZ) * world.width +
                  cluster.referenceRegionX]
-        .addFeature(FeatureMask::SWAMP);
+        .addOperation(TerrainOp::MosaicCore);
 
     const auto data =
         TerrainNeighborhood::capture(world,
@@ -2474,15 +2471,14 @@ TEST(landform_salt_clusters_share_one_pan_level) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
     const uint32_t seed = 5678;
-    auto world =
-        landmarkWorld(FeatureMask::None, SEA_LEVEL_Y + 70, 30, 30, seed);
+    auto world = landmarkWorld(TerrainOp::None, SEA_LEVEL_Y + 70, 30, 30, seed);
     const auto cluster =
         findCluster(landforms::ClusterFamily::SaltFlats, 30, seed);
     CHECK(cluster.active);
     EQUAL(cluster.radiusX, 2.5 * WorldWrap::RegionSize, "salt cluster width");
     EQUAL(cluster.radiusZ, 2.5 * WorldWrap::RegionSize, "salt cluster depth");
     CHECK(cluster.maxLift == 0.0);
-    stampCluster(world, cluster, FeatureMask::SALT_FLATS, LandType::PLAINS);
+    stampCluster(world, cluster, TerrainOp::Pan, LandType::PLAINS);
 
     const auto data =
         TerrainNeighborhood::capture(world,
@@ -2524,12 +2520,12 @@ TEST(landform_badlands_cluster_meets_its_shore_smoothly) {
         generator.generate(settings, &assets, [] { return false; });
     int checked = 0, large = 0, maxStep = 0;
     for (const auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::BADLANDS)) continue;
+        if (!region.hasOperation(TerrainOp::Dome)) continue;
         const Vec2u east{(region.coord.x + 1) % unsigned(world.width),
                          region.coord.y};
         const auto& neighbour =
             world.regions[size_t(east.y) * world.width + east.x];
-        if (neighbour.hasFeature(FeatureMask::BADLANDS)) continue;
+        if (neighbour.hasOperation(TerrainOp::Dome)) continue;
         const auto data =
             TerrainNeighborhood::capture(world, region.coord, assets);
         TerrainSampler sampler(data);
@@ -2562,7 +2558,7 @@ TEST(landform_salt_clusters_form_a_flat_dent) {
     const auto lakeCoverage = world.hydrology->refinedLakeCoverage();
     bool checked = false;
     for (const auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::SALT_FLATS) ||
+        if (!region.hasOperation(TerrainOp::Pan) ||
             region.land == LandType::DEPRESSION)
             continue;
         const auto cluster = landforms::clusterAt(
@@ -2583,7 +2579,7 @@ TEST(landform_salt_clusters_form_a_flat_dent) {
                 if (x < 0 || z < 0 || x >= world.width || z >= world.height)
                     continue;
                 const auto& member = world.regions[size_t(z) * world.width + x];
-                if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+                if (!member.hasOperation(TerrainOp::Pan)) continue;
                 EQUAL(member.landform_level_m, level, "shared salt level");
                 const double tx0 = double(x) * WorldWrap::RegionSize;
                 const double tz0 = double(z) * WorldWrap::RegionSize;
@@ -2635,7 +2631,7 @@ TEST(landform_wide_relief_profiles) {
 
     // The plateau outline is warped, so its half-width varies with direction
     // instead of tracing a circle.
-    auto plateauWorld = landmarkWorld(FeatureMask::PLATEAU, baseY);
+    auto plateauWorld = landmarkWorld(TerrainOp::Bench, baseY);
     const auto plateauData =
         TerrainNeighborhood::capture(plateauWorld, {2, 2}, assets);
     landforms::LandmarkField plateauField;
@@ -2655,7 +2651,7 @@ TEST(landform_wide_relief_profiles) {
     CHECK(widest - narrowest > 4.0);
 
     // A crater rim stands about four metres above the generated ground.
-    auto craterWorld = landmarkWorld(FeatureMask::CRATER, baseY);
+    auto craterWorld = landmarkWorld(TerrainOp::Bowl, baseY);
     const auto craterData =
         TerrainNeighborhood::capture(craterWorld, {2, 2}, assets);
     landforms::LandmarkField craterField;
@@ -2694,8 +2690,8 @@ TEST(landform_wide_relief_sites_do_not_overlap) {
         return false;
     };
     for (const auto& region : world.regions) {
-        const bool plateau = region.hasFeature(FeatureMask::PLATEAU);
-        const bool crater = region.hasFeature(FeatureMask::CRATER);
+        const bool plateau = region.hasOperation(TerrainOp::Bench);
+        const bool crater = region.hasOperation(TerrainOp::Bowl);
         CHECK(!(plateau && crater));
         if (!plateau && !crater) continue;
         const auto kind = plateau ? landforms::LandmarkKind::Plateau
@@ -2769,7 +2765,7 @@ TEST(landform_delta_spreads_distributaries) {
             }
         // The last land region is the coast that owns the delta mouth.
         auto& mouth = regionAt(width - 2, 2);
-        if (delta) mouth.addFeature(FeatureMask::DELTA);
+        if (delta) mouth.addOperation(TerrainOp::Distributary);
         auto& river = world.rivers.emplace_back();
         for (int x = 1; x < width; ++x) {
             const auto p = coord(x, 2);
@@ -2874,7 +2870,7 @@ TEST(landform_delta_spreads_distributaries) {
     CHECK(branches > 2);
     replayProfiles(wrapped);
 
-    auto north = landmarkWorld(FeatureMask::None);
+    auto north = landmarkWorld(TerrainOp::None);
     // Replay a pre-certification wrap fixture with a dry endpoint.
     north.generatorVersion = WorldMeta::RiverOutletVersion - 1;
     north.rivers.emplace_back().path = {{{2, 4}, 8}, {{2, 0}, 8}, {{2, 1}, 8}};
@@ -3126,7 +3122,7 @@ TEST(feature_permafrost_columns) {
     CHECK(key != catalog->keys.end());
     const auto& effects = catalog->soilEffects.at(key - catalog->keys.begin());
     for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
-        auto world = landmarkWorld(FeatureMask::PERMAFROST, SEA_LEVEL_Y + 45);
+        auto world = landmarkWorld(TerrainOp::FrozenGround, SEA_LEVEL_Y + 45);
         world.setShape(shape);
         world.genSettings.setShape(shape);
         world.featureContext = features::bindContext(
@@ -3181,36 +3177,35 @@ TEST(feature_permafrost_columns) {
 TEST(landform_global_exclusion_removes_later_footprints) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    const uint32_t coreLandforms = uint32_t(
-        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::PLATEAU |
-        FeatureMask::CRATER | FeatureMask::VOLCANO | FeatureMask::RAVINE |
-        FeatureMask::CLIFF | FeatureMask::GLACIER);
+    const auto coreLandforms =
+        (TerrainOp::Dome | TerrainOp::Pan | TerrainOp::Bench | TerrainOp::Bowl |
+         TerrainOp::Cone | TerrainOp::Strip | TerrainOp::Ridge |
+         TerrainOp::IceMass);
     for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
-        auto world =
-            landmarkWorld(FeatureMask::SALT_FLATS, SEA_LEVEL_Y + 70, 12, 12);
+        auto world = landmarkWorld(TerrainOp::Pan, SEA_LEVEL_Y + 70, 12, 12);
         world.setShape(shape);
         world.genSettings.setShape(shape);
         bindSelector(world);
         auto& salt = world.regions[size_t(2) * 12 + 2];
-        salt.addFeature(FeatureMask::SALT_FLATS);
-        salt.addFeature(FeatureMask::VOLCANO);
-        salt.addFeature(FeatureMask::OASIS | FeatureMask::SWAMP |
-                        FeatureMask::MARSH);
+        salt.addOperation(TerrainOp::Pan);
+        salt.addOperation(TerrainOp::Cone);
+        salt.addOperation(TerrainOp::Pocket | TerrainOp::MosaicCore |
+                          TerrainOp::MosaicFringe);
         auto& cliff = world.regions[size_t(1) * 12 + 1];
-        cliff.addFeature(FeatureMask::CLIFF);
+        cliff.addOperation(TerrainOp::Ridge);
         auto& glacier = world.regions[size_t(2) * 12 + 2];
-        glacier.addFeature(FeatureMask::GLACIER);
+        glacier.addOperation(TerrainOp::IceMass);
 
         landforms::enforceLandformExclusion(world);
-        CHECK(salt.hasFeature(FeatureMask::SALT_FLATS));
-        CHECK(!salt.hasFeature(FeatureMask::VOLCANO));
-        CHECK(!salt.hasFeature(FeatureMask::OASIS | FeatureMask::SWAMP |
-                               FeatureMask::MARSH));
-        CHECK(!cliff.hasFeature(FeatureMask::CLIFF));
-        CHECK(!glacier.hasFeature(FeatureMask::GLACIER));
+        CHECK(salt.hasOperation(TerrainOp::Pan));
+        CHECK(!salt.hasOperation(TerrainOp::Cone));
+        CHECK(!salt.hasOperation(TerrainOp::Pocket | TerrainOp::MosaicCore |
+                                 TerrainOp::MosaicFringe));
+        CHECK(!cliff.hasOperation(TerrainOp::Ridge));
+        CHECK(!glacier.hasOperation(TerrainOp::IceMass));
         for (const auto& region : world.regions) {
             const uint32_t count =
-                std::popcount(uint32_t(region.features) & coreLandforms);
+                region.features.operations.count(coreLandforms);
             CHECK(count <= 1);
         }
     }
@@ -3219,10 +3214,10 @@ TEST(landform_global_exclusion_removes_later_footprints) {
 TEST(landform_global_exclusion_generated_worlds) {
     test::FloraAssets assets;
     test::loadAllContent(assets);
-    const uint32_t coreLandforms = uint32_t(
-        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::PLATEAU |
-        FeatureMask::CRATER | FeatureMask::VOLCANO | FeatureMask::RAVINE |
-        FeatureMask::CLIFF | FeatureMask::GLACIER);
+    const auto coreLandforms =
+        (TerrainOp::Dome | TerrainOp::Pan | TerrainOp::Bench | TerrainOp::Bowl |
+         TerrainOp::Cone | TerrainOp::Strip | TerrainOp::Ridge |
+         TerrainOp::IceMass);
     for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
         auto settings = WorldGenSettings::fromSeed(90);
         settings.width = settings.height = 24;
@@ -3233,7 +3228,7 @@ TEST(landform_global_exclusion_generated_worlds) {
         int landforms = 0;
         for (const auto& region : world.regions) {
             const uint32_t count =
-                std::popcount(uint32_t(region.features) & coreLandforms);
+                region.features.operations.count(coreLandforms);
             CHECK(count <= 1);
             landforms += count;
         }

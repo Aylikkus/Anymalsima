@@ -125,7 +125,7 @@ void ChunkManager::trackLavaEdit(TilePos pos) {
             if (region.x < unsigned(terrainWorld.width) &&
                 region.y < unsigned(terrainWorld.height) &&
                 terrainWorld.regions[region.y * terrainWorld.width + region.x]
-                    .hasFeature(FeatureMask::VOLCANO)) {
+                    .hasOperation(TerrainOp::Cone)) {
                 const TerrainSampler sampler(terrainNeighborhood(region));
                 const auto shape = sampler.volcanoAt(source.x, source.z);
                 if (shape.lavaTopY >= source.y &&

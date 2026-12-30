@@ -68,8 +68,8 @@ uint8_t Catalog::materialBlockForRegion(const Region& region,
     for (Id id : candidates) {
         const auto& ref = references[id];
         const bool present =
-            ref.flag != FeatureMask::None
-                ? region.hasFeature(ref.flag)
+            ref.operation != TerrainOp::None
+                ? region.hasOperation(ref.operation)
                 : context && context->pool.contains(region.features, ref);
         if (present) return materialBlock(id, role);
     }
@@ -394,13 +394,13 @@ std::vector<FeatureMaterial> bindMaterials(const Definition& d,
                 error(d, "materials." + std::string(materialRoleKey(role)),
                       "required for landform");
         };
-        if (d.landform->slot == FeatureMask::GLACIER)
+        if (d.landform->slot == TerrainOp::IceMass)
             require(MaterialRole::Glacier);
-        if (d.landform->slot == FeatureMask::VOLCANO) {
+        if (d.landform->slot == TerrainOp::Cone) {
             require(MaterialRole::Basalt);
             require(MaterialRole::VolcanicVent);
         }
-        if (d.landform->slot == FeatureMask::SALT_FLATS)
+        if (d.landform->slot == TerrainOp::Pan)
             require(MaterialRole::SaltCrust);
     }
     std::ranges::sort(materials, {}, &FeatureMaterial::role);
@@ -784,7 +784,10 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
             error(d, "id", "feature ID capacity exceeded");
         if (!tokens.insert(token(d.key)).second)
             error(d, "id", "feature token collision");
+        result->displayOrder.push_back(Id(result->keys.size()));
+        result->labels.push_back(d.label);
         result->references.emplace_back(d.key);
+        result->references.back().resolved = true;
         result->keys.push_back(d.key);
     }
     auto program = std::make_shared<LandformProgram>();
@@ -810,15 +813,24 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     program->ridge.chance = 0;
     program->ice_mass.coast_chance = program->ice_mass.sea_chance =
         program->ice_mass.land_chance = program->ice_mass.relief_bonus = 0;
-    std::set<FeatureMask> slots;
+    std::ranges::stable_sort(result->displayOrder, {},
+                             [&](Id i) { return features[i].displayOrder; });
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
-        if (!d.landform) continue;
-        auto slot = d.landform->slot;
+        auto slot = d.landform ? d.landform->slot : d.terrainRole;
         auto& ref = result->references[i];
+        if (slot != TerrainOp::None) {
+            auto& owner = result->owners[size_t(slot)];
+            if (owner)
+                error(d, d.landform ? "landform" : "terrain_role",
+                      "conflicting operation owner");
+            owner = Id(i);
+            ref.operation = slot;
+        }
+        if (!d.landform) continue;
         if (const auto* local =
                 std::get_if<LocalRelief>(&d.landform->parameters)) {
-            if (ref.flag != FeatureMask::None || d.placement.empty())
+            if (d.placement.empty())
                 error(d, "landform",
                       "local relief needs a new key and placement");
             if (program->local.size() >= 32)
@@ -831,72 +843,62 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 error(d, "placement", "frozen cover needs placement");
         } else if (!d.placement.empty())
             error(d, "landform", "ambiguous placement");
-        if ((ref.flag != FeatureMask::None && ref.flag != slot) ||
-            (ref.flag == FeatureMask::None &&
-             result->findFeature(
-                 NativeKeys[std::countr_zero(uint32_t(slot))])) ||
-            !slots.insert(slot).second)
-            error(d, "landform", "conflicting landform owner");
-        const bool replacement = ref.flag == FeatureMask::None;
-        ref.flag = slot;
-        program->owners[std::countr_zero(uint32_t(slot))] = Id(i);
-        if (replacement) result->landformAliases.push_back(ref);
         switch (slot) {
-            case FeatureMask::ICE_GRAVE:
+            case TerrainOp::PolarCap:
                 program->ice.polar = std::get<PolarCap>(d.landform->parameters);
                 break;
-            case FeatureMask::ICE_SHEET:
+            case TerrainOp::Sheet:
                 program->ice.sheet =
                     std::get<FrozenCover>(d.landform->parameters);
                 break;
-            case FeatureMask::SEA_ICE:
+            case TerrainOp::ThinIce:
                 program->ice.thin =
                     std::get<FrozenCover>(d.landform->parameters);
                 break;
-            case FeatureMask::LAKE:
+            case TerrainOp::Basin:
                 program->basin = std::get<Basin>(d.landform->parameters);
                 break;
-            case FeatureMask::DELTA:
+            case TerrainOp::Distributary:
                 program->fan = std::get<Distributary>(d.landform->parameters);
                 break;
-            case FeatureMask::OASIS:
+            case TerrainOp::Pocket:
                 program->pocket = std::get<Pocket>(d.landform->parameters);
                 break;
-            case FeatureMask::SWAMP:
+            case TerrainOp::MosaicCore:
                 program->core = std::get<Mosaic>(d.landform->parameters);
                 break;
-            case FeatureMask::MARSH:
+            case TerrainOp::MosaicFringe:
                 program->fringe = std::get<Mosaic>(d.landform->parameters);
                 break;
-            case FeatureMask::PLATEAU:
+            case TerrainOp::Bench:
                 program->bench = std::get<Bench>(d.landform->parameters);
                 break;
-            case FeatureMask::CRATER:
+            case TerrainOp::Bowl:
                 program->bowl = std::get<Bowl>(d.landform->parameters);
                 break;
-            case FeatureMask::SALT_FLATS:
+            case TerrainOp::Pan:
                 program->pan = std::get<Pan>(d.landform->parameters);
                 break;
-            case FeatureMask::BADLANDS:
+            case TerrainOp::Dome:
                 program->dome = std::get<Dome>(d.landform->parameters);
                 break;
-            case FeatureMask::VOLCANO:
+            case TerrainOp::Cone:
                 program->cone = std::get<Cone>(d.landform->parameters);
                 break;
-            case FeatureMask::RAVINE:
+            case TerrainOp::Strip:
                 program->strip = std::get<Strip>(d.landform->parameters);
                 break;
-            case FeatureMask::CLIFF:
+            case TerrainOp::Ridge:
                 program->ridge = std::get<Ridge>(d.landform->parameters);
                 break;
-            case FeatureMask::GLACIER:
+            case TerrainOp::IceMass:
                 program->ice_mass = std::get<IceMass>(d.landform->parameters);
                 break;
             default:
                 error(d, "landform", "unsupported operation");
         }
     }
-    if (!slots.empty() || !worldMaterials.empty() || !program->local.empty())
+    if (hasLandform || !worldMaterials.empty() || !program->local.empty())
         result->landforms = std::move(program);
     std::set<std::string> uniqueTags;
     for (const auto& d : features)

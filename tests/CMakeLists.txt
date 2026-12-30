@@ -311,6 +311,7 @@ set(world_cases
     feature_water_composite
     feature_landform_snapshot
     feature_schema
+    feature_terrain_role_binding
     feature_footprint_limits
     feature_set_capture
     feature_key_filters

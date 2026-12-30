@@ -27,7 +27,7 @@ inline World lodScene(int side = 96) {
             r.humidity = .5f;
             r.temperature_c = 15;
             r.vegetation = VegetationType::GRASS;
-            if (x % 11 == 0) r.addFeature(FeatureMask::CLIFF);
+            if (x % 11 == 0) r.addOperation(TerrainOp::Ridge);
         }
     test::bindSelector(world);
     return world;

@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:dead_zone",
+    "label": "Dead Zone",
+    "display_order": 16,
     "tags": ["vegetation", "disturbance"],
     "effects": [
         {"op": "region_weight", "priority": 3, "channel": "base:dead_zone", "fade": 46, "warp": 12, "salt": 982278871},

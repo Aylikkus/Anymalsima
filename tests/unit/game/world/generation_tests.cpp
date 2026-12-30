@@ -156,7 +156,7 @@ TEST(layers_missing_rock) {
 
 TEST(generation_feature_ice_and_snow_blocks) {
     auto region = test::regionAt(SEA_LEVEL_Y - 2);
-    region.addFeature(FeatureMask::SEA_ICE);
+    region.addOperation(TerrainOp::ThinIce);
     ChunkColumnInputs columns;
     for (auto& column : columns.columns) {
         column.surface_y = SEA_LEVEL_Y - 10;

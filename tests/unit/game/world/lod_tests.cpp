@@ -57,7 +57,7 @@ std::map<Edge, int> boundary(const TerrainLod::Mesh& mesh, int axis,
 TEST(lod_surface_matches_chunks) {
     test::Assets assets;
     auto world = worldForLod();
-    world.regions[2 * 6 + 2].addFeature(FeatureMask::CLIFF);
+    world.regions[2 * 6 + 2].addOperation(TerrainOp::Ridge);
     for (auto& r : world.regions) r.vegetation = VegetationType::GRASS;
     Soil soil{};
     soil.id = 1;
@@ -141,7 +141,7 @@ TEST(lod_cliff_cap_has_underside) {
     test::Assets assets;
     auto world = worldForLod();
     world.generatorVersion = WorldMeta::CliffFootSoilVersion;
-    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    world.regions[1 * 6 + 1].addOperation(TerrainOp::Ridge);
     for (auto& region : world.regions)
         region.vegetation = VegetationType::GRASS;
     Soil soil{};
@@ -445,9 +445,9 @@ TEST(lod_ice_grave_refines_clipped_polar_root) {
     auto world = worldForLod(16, 17, 690);
     world.generatorVersion = WorldMeta::IceGraveVersion;
     for (int x = 0; x < world.width; ++x) {
-        world.regions[x].addFeature(FeatureMask::ICE_GRAVE);
+        world.regions[x].addOperation(TerrainOp::PolarCap);
         auto& southern = world.regions[(world.height - 1) * world.width + x];
-        southern.addFeature(FeatureMask::ICE_GRAVE);
+        southern.addOperation(TerrainOp::PolarCap);
         southern.land_height_m += 20 * (x % 3);
     }
     SurfaceSampler sampler(world, assets);
@@ -567,7 +567,7 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
     test::Assets assets;
     auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
     for (auto& region : world.regions) region.temperature_c = 30;
-    world.regions.front().addFeature(FeatureMask::ICE_SHEET);
+    world.regions.front().addOperation(TerrainOp::Sheet);
     auto& coast = world.regions[1];
     coast.land_height_m = SEA_LEVEL_Y;
     SurfaceSampler sampler(world, assets);
@@ -602,7 +602,7 @@ TEST(lod_feature_ice_cap_matches_region_and_wrap) {
         return vertex.ny > .999f && vertex.y == sheetTop;
     }));
 
-    CHECK(!coast.hasFeature(FeatureMask::ICE_SHEET));
+    CHECK(!coast.hasOperation(TerrainOp::Sheet));
     CHECK(!sampler.waterAt(shoreX, shoreZ).wet());
     const unsigned shoreCap = unsigned(shoreWater.topTile() + 1);
     EQUAL(sampler.exteriorHeight(shoreX, shoreZ), float(shoreCap + 1),
@@ -653,7 +653,7 @@ TEST(lod_feature_ice_margin_curves_and_matches_generation) {
     test::Assets assets;
     auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
     for (auto& region : world.regions) region.temperature_c = 25;
-    world.regions[0].addFeature(FeatureMask::SEA_ICE);
+    world.regions[0].addOperation(TerrainOp::ThinIce);
     surface_ice::Regional ice(world);
     CHECK(ice.update(0));
     auto snow = std::make_shared<snow::polar::SurfaceSnapshot>();
@@ -689,7 +689,7 @@ TEST(lod_sphere_feature_ice_matches_chunks) {
     world.setShape(WorldShape::SphereOctahedral);
     for (auto& region : world.regions) {
         region.temperature_c = 25;
-        region.addFeature(FeatureMask::SEA_ICE);
+        region.addOperation(TerrainOp::ThinIce);
     }
     surface_ice::Regional regional(world);
     CHECK(regional.update(0));
@@ -746,7 +746,7 @@ TEST(surface_ice_sphere_features_match_generation) {
     }
     // A sheet at the atlas corner; canonical (0, 3) is its west neighbour
     // across the seam and must pick up the thin coastal shelf.
-    world.regions[0].addFeature(FeatureMask::ICE_SHEET);
+    world.regions[0].addOperation(TerrainOp::Sheet);
     world.regions[3 * 4 + 0].land_height_m = SEA_LEVEL_Y + 10;
     surface_ice::Regional regional(world);
     CHECK(regional.update(0));
@@ -826,7 +826,7 @@ TEST(lod_legacy_shelf_migrates_without_overwriting_edits) {
     auto world = worldForLod(6, 6, SEA_LEVEL_Y - 40);
     world.generatorVersion = WorldMeta::FeatureIceVersion;
     auto& region = world.regions.front();
-    region.addFeature(FeatureMask::SEA_ICE);
+    region.addOperation(TerrainOp::ThinIce);
     LocationGenerator generator;
     ThreadPool pool(1);
     ChunkManager chunks(generator, pool, nullptr, world, &assets);
@@ -920,7 +920,7 @@ TEST(lod_stepped_boundary_walls) {
     test::Assets assets;
     auto world = worldForLod();
     world.regions[2 * 6 + 2].land_height_m = 500;
-    world.regions[2 * 6 + 2].addFeature(FeatureMask::CLIFF);
+    world.regions[2 * 6 + 2].addOperation(TerrainOp::Ridge);
     SurfaceSampler generated(world, assets);
     auto edits = std::make_shared<EditMap>();
     for (int cz : {16, 17}) {
@@ -1622,7 +1622,7 @@ TEST(lod_mesh_height_matches_triangles) {
     test::Assets assets;
     auto world = worldForLod();
     world.regions[2 * 6 + 2].land_height_m = 500;
-    world.regions[2 * 6 + 2].addFeature(FeatureMask::CLIFF);
+    world.regions[2 * 6 + 2].addOperation(TerrainOp::Ridge);
     SurfaceSampler sampler(world, assets);
     for (int spacing : {2, 4, 8}) {
         const TerrainLod::Patch patch{256, 256, spacing};
@@ -1739,7 +1739,7 @@ TEST(lod_detail_coarse_joins) {
     test::Assets assets;
     auto world = worldForLod();
     world.regions[2 * 6 + 2].land_height_m = 500;
-    world.regions[2 * 6 + 2].addFeature(FeatureMask::CLIFF);
+    world.regions[2 * 6 + 2].addOperation(TerrainOp::Ridge);
     SurfaceSampler sampler(world, assets);
     const TerrainLod::Patch patch{256, 256, 8};
     const std::array layout{patch};

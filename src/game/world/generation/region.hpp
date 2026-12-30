@@ -81,19 +81,21 @@ struct Region {
 
     bool hasFeature(features::Reference ref,
                     const features::Context* context) const {
-        if (ref.flag != FeatureMask::None) return hasFeature(ref.flag);
+        if (ref.operation != TerrainOp::None)
+            return hasOperation(ref.operation);
         if (!context) return false;
-        for (const auto& alias : context->catalog->landformAliases)
-            if (alias.key == ref.key) return hasFeature(alias.flag);
+        const auto& catalog = *context->catalog;
+        if (!ref.resolved)
+            for (auto id : catalog.owners)
+                if (id && catalog.references[*id].key == ref.key)
+                    return hasOperation(catalog.references[*id].operation);
         return context->pool.contains(features, ref);
     }
-    bool hasFeature(FeatureMask f) const {
-        return (features & f) != FeatureMask::None;
+    bool hasOperation(TerrainOps ops) const {
+        return features.operations.any(ops);
     }
-
-    void addFeature(FeatureMask f) { features |= uint32_t(f); }
-
-    void removeFeature(FeatureMask f) { features &= ~uint32_t(f); }
+    void addOperation(TerrainOps ops) { features.operations.add(ops); }
+    void removeOperation(TerrainOps ops) { features.operations.remove(ops); }
 };
 
 // The dense region array is the largest always-resident owner. Keep its

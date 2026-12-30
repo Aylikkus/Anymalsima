@@ -49,7 +49,7 @@
                 "Transitional"
             ],
             "required_features": [
-                "Volcano"
+                "base:volcano"
             ],
             "forbidden_features": [],
             "weight": 0.8
@@ -79,7 +79,7 @@
                 "Continental"
             ],
             "required_features": [
-                "Volcano"
+                "base:volcano"
             ],
             "forbidden_features": [],
             "weight": 0.5
@@ -109,7 +109,7 @@
                 "Transitional"
             ],
             "required_features": [
-                "Volcano"
+                "base:volcano"
             ],
             "forbidden_features": [],
             "weight": 0.2
@@ -140,7 +140,7 @@
                 "Transitional"
             ],
             "required_features": [
-                "Volcano"
+                "base:volcano"
             ],
             "forbidden_features": [],
             "weight": 0.3
@@ -169,7 +169,7 @@
                 "Oceanic"
             ],
             "required_features": [
-                "Volcano"
+                "base:volcano"
             ],
             "forbidden_features": [],
             "weight": 0.1

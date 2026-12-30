@@ -452,7 +452,7 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
         };
         struct Cover {
             float snowDepth = -1.f;
-            FeatureMask ice = FeatureMask::None;
+            TerrainOp ice = TerrainOp::None;
         };
         auto samples =
             std::make_shared<std::vector<Cover>>(size_t(regionsX) * regionsZ);
@@ -482,14 +482,14 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
                             float(stock * snow::polar::retention(ground));
                     }
                 } else {
-                    const bool sea = !cell.hasFeature(FeatureMask::LAKE) &&
+                    const bool sea = !cell.hasOperation(TerrainOp::Basin) &&
                                      cell.landHeightM < SEA_LEVEL_Y;
                     const int feature = iceFeatureForWater(
                         iceFeatureDepth(rx, rz, regionAt), sea);
                     if (feature >= 16 ||
                         sphereColdWaterIce(field, world.generatorVersion, x, z,
                                            world.featureContext.get()))
-                        cover.ice = FeatureMask::ICE_SHEET;
+                        cover.ice = TerrainOp::Sheet;
                     else if (feature ||
                              surface_ice::regionalThickness(
                                  {WaterSurface::SeaBoundary,
@@ -497,14 +497,14 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
                                  surface_ice::seasonalTargetAt(
                                      world, snow::polar::StartingDay, x, z)) >
                                  0)
-                        cover.ice = FeatureMask::SEA_ICE;
+                        cover.ice = TerrainOp::ThinIce;
                 }
             }
             cell.snowDepth = cover.snowDepth;
             if (cell.wet()) {
-                cell.features &=
-                    ~uint32_t(FeatureMask::ICE_SHEET | FeatureMask::SEA_ICE);
-                cell.features |= uint32_t(cover.ice);
+                cell.features.operations.remove(TerrainOp::Sheet |
+                                                TerrainOp::ThinIce);
+                cell.features.operations.add(cover.ice);
             }
             return cell;
         };

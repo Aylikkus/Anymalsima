@@ -4,6 +4,7 @@
 
 #include "flora_assets.hpp"
 #include "render/ui_context.hpp"
+#include "selector_fixture.hpp"
 #include "serialization/file_io.hpp"
 #include "test.hpp"
 #include "test_assets.hpp"
@@ -176,6 +177,52 @@ std::string failure(features::Definition a, features::Definition b) {
     throw std::runtime_error("accepted invalid feature graph");
 }
 }  // namespace
+TEST(feature_terrain_role_binding) {
+    auto doc = Json::parse(valid);
+    doc["terrain_role"] = "dunes";
+    auto dunes = features::parse("shore.json", doc.dump());
+    doc["id"] = "base:desert_dunes";
+    auto duplicate = features::parse("second.json", doc.dump());
+    CHECK(failure(dunes, duplicate).find("conflicting operation owner") !=
+          std::string::npos);
+    doc["terrain_role"] = "unknown";
+    rejects(doc.dump(), "unknown terrain role");
+    doc.erase("terrain_role");
+    auto ordinary = features::parse("ordinary.json", doc.dump());
+    auto catalog = features::compile({ordinary, dunes});
+    World world{};
+    world.genSettings = WorldGenSettings::fromSeed(20261212);
+    world.width = world.height = 1;
+    world.regions.resize(1);
+    auto& region = world.regions.front();
+    region.land = LandType::PLAINS;
+    region.water_distance = 1;
+    region.temperature_c = 10;
+    world.featureContext = features::bindContext(
+        catalog, world.shape, world.genSettings.feature_seed);
+    features::publishRegional(world, features::Stage::Regional,
+                              [] { return false; });
+    auto has = [&](std::string_view key) {
+        return region.hasFeature(features::Reference(key),
+                                 world.featureContext.get());
+    };
+    CHECK(has("mod:shore"));
+    CHECK(has("base:desert_dunes"));
+    CHECK(region.hasOperation(TerrainOp::Dunes));
+    feature_codec::Table table;
+    table.intern(region.features);
+    auto snapshot = feature_codec::snapshot(world);
+    auto members = feature_codec::memberships(world, table);
+    auto restored = feature_codec::restore(world, snapshot, members, nullptr);
+    region.features = restored.sets.front();
+    CHECK(has("mod:shore"));
+    CHECK(has("base:desert_dunes"));
+    region.removeOperation(TerrainOp::Dunes);
+    CHECK(!has("mod:shore"));
+    CHECK(has("base:desert_dunes"));
+    doc["display_order"] = 32768;
+    rejects(doc.dump(), "integer out of range");
+}
 TEST(feature_compile_order) {
     for (auto c : {features::compile({dependent(), dependency()}),
                    features::compile({dependency(), dependent()})}) {
@@ -364,7 +411,7 @@ TEST(feature_beach_parity) {
             const auto& region = world.regions[i];
             const bool match =
                 beach->matchesFields(region, sphere && ocean.at(i));
-            EQUAL(match, region.hasFeature(FeatureMask::BEACH),
+            EQUAL(match, region.hasOperation(TerrainOp::SandyCoast),
                   std::string(sphere ? "S64" : "T64") + " region " +
                       std::to_string(i));
             hits += match;
@@ -903,10 +950,11 @@ TEST(feature_extension_barriers) {
         auto loaded = world_map_codec::decode(bytes);
         CHECK(loaded.featureContext->catalog->keys == catalog->keys);
         features::StandingWater water(loaded);
-        CHECK(water.tagged(loaded.regions.front()) == world.isSphere());
+        CHECK(water.contains(loaded.regions.front()) == world.isSphere());
         Region lake{};
-        lake.addFeature(FeatureMask::LAKE);
-        CHECK(water.contains(lake));
+        lake.addOperation(TerrainOp::Basin);
+        // A bare operation without a tagged owner does not supply water.
+        CHECK(!water.contains(lake));
         CHECK(world_map_codec::encode(loaded) == bytes);
         CHECK(world.featureContext->pool.sets.size() == 2);
         for (size_t i = 0; i < 16; ++i) {
@@ -1091,7 +1139,7 @@ TEST(feature_shipped_override) {
             settings, &assets, [] { return false; }, {}, catalog);
         CHECK(world.regions.size() == 64);
         for (const auto& r : world.regions)
-            CHECK(r.hasFeature(FeatureMask::BEACH));
+            CHECK(r.hasOperation(TerrainOp::SandyCoast));
     }
 }
 
@@ -1231,7 +1279,7 @@ TEST(feature_effect_parity) {
     features::loadCatalog(
         assets, FileIO::readJson(ITEM_MANIFEST_PATH).at("data"), ASSET_ROOT);
     auto catalog = assets.getCatalog<features::Catalog>();
-    const auto makeWorld = [&](FeatureMask flag) {
+    const auto makeWorld = [&](std::string_view key) {
         World world;
         world.genSettings.seed = 424242;
         world.genSettings.height_seed = 1234;
@@ -1250,10 +1298,7 @@ TEST(feature_effect_parity) {
                 region.temperature_c = 18;
                 region.biome = BiomeType::TEMPERATE;
             }
-        if (flag != FeatureMask::None)
-            world.regions[size_t(2) * 5 + 2].addFeature(flag);
-        world.featureContext =
-            features::bindContext(catalog, WorldShape::Torus, 5678);
+        test::markCentre(world, catalog, key);
         return world;
     };
     constexpr int R = WorldWrap::RegionSize;
@@ -1267,13 +1312,10 @@ TEST(feature_effect_parity) {
         CHECK(found != catalog->weightKeys.end());
         return weights.channels[size_t(found - catalog->weightKeys.begin())];
     };
-    const std::array<FeatureMask, 4> flags{
-        FeatureMask::DENSE_FOREST, FeatureMask::CLEARING,
-        FeatureMask::BURNED_AREA, FeatureMask::DEAD_ZONE};
     const std::array<std::string, 4> keys{"base:dense_forest", "base:clearing",
                                           "base:burned_area", "base:dead_zone"};
-    for (size_t i = 0; i < flags.size(); ++i) {
-        auto world = makeWorld(flags[i]);
+    for (size_t i = 0; i < keys.size(); ++i) {
+        auto world = makeWorld(keys[i]);
         const auto weights = world.vegetationAt(centre, centre);
         CHECK(channel(weights, keys[i]) > .9f);
         if (i == 0) {
@@ -1300,7 +1342,7 @@ TEST(feature_effect_parity) {
     }
     // The shipped surface patch combines its broad field, independent detail
     // roll and bump field through the compiled catalog alone.
-    auto burned = makeWorld(FeatureMask::BURNED_AREA);
+    auto burned = makeWorld("base:burned_area");
     CHECK(!catalog->patches.empty());
     bool anyAsh = false, anyBump = false;
     for (int z = centre - 64; z <= centre + 64; z += 5)
@@ -1379,7 +1421,7 @@ TEST(feature_material_runtime) {
     EQUAL(catalog->worldMaterials->snowDepositBlock, blockId("blocks.loam"),
           "alternate snow deposit");
 
-    const auto makeWorld = [&](FeatureMask flag) {
+    const auto makeWorld = [&](std::string_view key) {
         World world;
         world.width = world.height = 5;
         world.genSettings.width = world.height = 5;
@@ -1403,15 +1445,13 @@ TEST(feature_material_runtime) {
                 region.crust = CrustType::CONTINENTAL;
                 region.river.flow = RiverFlowDirection::NO;
             }
-        if (flag != FeatureMask::None) world.regions[12].addFeature(flag);
-        world.featureContext =
-            features::bindContext(catalog, WorldShape::Torus, 5678);
+        test::markCentre(world, catalog, key);
         return world;
     };
 
     // captureRegion resolves every material slot from the immutable catalog.
     {
-        auto world = makeWorld(FeatureMask::None);
+        auto world = makeWorld("");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const auto& region = halo.at(2, 2);
         EQUAL(int(region.ice_block_id), int(blockId("blocks.mod_ice")),
@@ -1429,7 +1469,7 @@ TEST(feature_material_runtime) {
     }
     // Burned ash patches use the alternate soil block from the compiled slot.
     {
-        auto world = makeWorld(FeatureMask::BURNED_AREA);
+        auto world = makeWorld("base:burned_area");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const TerrainSampler sampler(halo);
         const auto columns = sampler.columns(16, 16);
@@ -1455,7 +1495,7 @@ TEST(feature_material_runtime) {
     }
     // Salt crust and permafrost landform layers use compiled soil effects.
     {
-        auto world = makeWorld(FeatureMask::SALT_FLATS);
+        auto world = makeWorld("base:salt_flats");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const TerrainSampler sampler(halo);
         bool found = false;
@@ -1474,7 +1514,7 @@ TEST(feature_material_runtime) {
         CHECK(found);
     }
     {
-        auto world = makeWorld(FeatureMask::PERMAFROST);
+        auto world = makeWorld("base:permafrost");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const TerrainSampler sampler(halo);
         bool found = false;
@@ -1495,7 +1535,7 @@ TEST(feature_material_runtime) {
     }
     // Volcano basalt and vent blocks follow the feature slots.
     {
-        auto world = makeWorld(FeatureMask::VOLCANO);
+        auto world = makeWorld("base:volcano");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const TerrainSampler sampler(halo);
         const int cx = 2 * TerrainTuning::RegionX + TerrainTuning::RegionX / 2;
@@ -1513,7 +1553,7 @@ TEST(feature_material_runtime) {
     }
     // Glacier columns use the glacier slot.
     {
-        auto world = makeWorld(FeatureMask::GLACIER);
+        auto world = makeWorld("base:glacier");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const TerrainSampler sampler(halo);
         const int cx = 2 * TerrainTuning::RegionX + TerrainTuning::RegionX / 2;
@@ -1582,7 +1622,7 @@ TEST(feature_world_material_runtime) {
     region.biome = BiomeType::POLAR;
     region.crust = CrustType::OCEANIC;
     region.river.flow = RiverFlowDirection::NO;
-    region.addFeature(FeatureMask::SEA_ICE | FeatureMask::ICE_SHEET);
+    region.addOperation(TerrainOp::ThinIce | TerrainOp::Sheet);
 
     LocationGenerator generator;
     ThreadPool pool(1);
@@ -1630,7 +1670,7 @@ TEST(feature_effect_runtime) {
         }
         return features::compile(std::move(defs), &assets);
     };
-    auto makeWorld = [](FeatureMask flag) {
+    auto makeWorld = [&](std::string_view key) {
         World world;
         world.width = world.height = 5;
         world.genSettings.width = world.height = 5;
@@ -1654,14 +1694,13 @@ TEST(feature_effect_runtime) {
                 region.crust = CrustType::CONTINENTAL;
                 region.river.flow = RiverFlowDirection::NO;
             }
-        world.regions[12].addFeature(flag);
+        test::markCentre(world, shipped, key);
         return world;
     };
     const auto ashCount = [&](World world,
                               const std::shared_ptr<const features::Catalog>& c,
                               uint8_t ash) {
-        world.featureContext =
-            features::bindContext(c, WorldShape::Torus, 5678);
+        test::markCentre(world, c, "base:burned_area");
         const auto halo = TerrainNeighborhood::capture(world, {2, 2}, assets);
         const auto columns = TerrainSampler(halo).columns(16, 16);
         int count = 0;
@@ -1671,8 +1710,7 @@ TEST(feature_effect_runtime) {
         return count;
     };
     const auto ash = assets.getStorage<Block>().get("blocks.ash").id;
-    const auto original =
-        ashCount(makeWorld(FeatureMask::BURNED_AREA), shipped, ash);
+    const auto original = ashCount(makeWorld("base:burned_area"), shipped, ash);
     CHECK(original > 0);
     auto noPatch = variant("base:burned_area", [](Json& doc) {
         for (auto& effect : doc.at("effects"))
@@ -1681,10 +1719,10 @@ TEST(feature_effect_runtime) {
                 effect["threshold"]["span"] = 0;
             }
     });
-    EQUAL(ashCount(makeWorld(FeatureMask::BURNED_AREA), noPatch, ash), 0,
+    EQUAL(ashCount(makeWorld("base:burned_area"), noPatch, ash), 0,
           "changed patch definition controls new columns");
 
-    auto forest = makeWorld(FeatureMask::DENSE_FOREST);
+    auto forest = makeWorld("base:dense_forest");
     forest.featureContext =
         features::bindContext(shipped, WorldShape::Torus, 5678);
     const auto weights = forest.vegetationAt(320, 320);
@@ -1837,8 +1875,8 @@ TEST(feature_landform_relief) {
     CHECK(site.candidate);
     EQUAL(site.footprint.radius, double(WorldWrap::RegionSize),
           "custom radius");
-    CHECK(world.featureContext->catalog->references.front().flag ==
-          FeatureMask::CRATER);
+    CHECK(world.featureContext->catalog->references.front().operation ==
+          TerrainOp::Bowl);
     auto bench =
         FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
                          "assets/data/features/landforms/plateau.json");
@@ -1932,7 +1970,7 @@ TEST(feature_landform_cone) {
                 r.water_distance = 10;
             }
         auto& region = world.regions[27];
-        region.addFeature(FeatureMask::VOLCANO);
+        region.addOperation(TerrainOp::Cone);
         landforms::VolcanoOwner owner;
         CHECK(landforms::volcanoOwnerForCell(
             3, 3, region.land_height_m, 42, owner, world.featureContext.get()));
@@ -2010,7 +2048,7 @@ TEST(feature_landform_ridge) {
             r.coord = {x, z};
             r.land = LandType::HILLS;
         }
-    world.regions[7].addFeature(FeatureMask::CLIFF);
+    world.regions[7].addOperation(TerrainOp::Ridge);
     test::Assets assets;
     auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler sampler(data);
@@ -2054,10 +2092,10 @@ TEST(feature_landform_ice) {
             r.temperature_c = -5;
         }
     landforms::selectGlaciers(world);
-    CHECK(!world.regions[12].hasFeature(FeatureMask::GLACIER));
+    CHECK(!world.regions[12].hasOperation(TerrainOp::IceMass));
     world.regions[12].temperature_c = -6;
     landforms::selectGlaciers(world);
-    CHECK(world.regions[12].hasFeature(FeatureMask::GLACIER));
+    CHECK(world.regions[12].hasOperation(TerrainOp::IceMass));
     auto ice = landforms::glacierAt(2, 2, 0, world.featureContext.get());
     CHECK(ice.pointed && ice.rise == 12);
     auto halo = TerrainNeighborhood::capture(world, {3, 2}, assets);
@@ -2087,7 +2125,7 @@ TEST(feature_landform_snapshot) {
     try {
         features::compile({definition, features::parse("second", doc.dump())});
     } catch (const std::runtime_error& e) {
-        rejected = std::string(e.what()).find("conflicting landform owner") !=
+        rejected = std::string(e.what()).find("conflicting operation owner") !=
                    std::string::npos;
     }
     CHECK(rejected);
@@ -2099,7 +2137,7 @@ TEST(feature_landform_snapshot) {
     feature_codec::Table table;
     for (int i = 0; i < 2; ++i) {
         auto& r = world.regions[i];
-        r.addFeature(FeatureMask::RAVINE);
+        r.addOperation(TerrainOp::Strip);
         r.ravine = 3;
         table.intern(r.features);
     }
@@ -2156,13 +2194,13 @@ TEST(feature_water_wetlands) {
     auto& r = world.regions.front();
     r.land = LandType::PLAINS;
     r.land_height_m = 500;
-    r.addFeature(FeatureMask::OASIS);
+    r.addOperation(TerrainOp::Pocket);
     world.featureContext = features::bindContext(catalog, world.shape, 0);
     auto site = landforms::landmarkFootprint(
         landforms::LandmarkKind::Oasis, 0, 0, world.genSettings.feature_seed,
         world.generatorVersion, world.featureContext.get());
     CHECK(!landforms::oasisBankAt(world, site.centerX + 8, site.centerZ));
-    r.addFeature(FeatureMask::LAKE);
+    r.addOperation(TerrainOp::Basin);
     CHECK(landforms::oasisBankAt(world, site.centerX + 8, site.centerZ));
     doc["landform"]["min_radius"] = 4;
     rejects(doc.dump(), "invalid pocket range");
@@ -2229,12 +2267,12 @@ TEST(feature_water_climate) {
         world.regions[1].temperature_c = -5;
         features::publishRegional(world, features::Stage::Regional, {},
                                   std::vector<bool>(64, true));
-        CHECK(world.regions[0].hasFeature(FeatureMask::SEA_ICE));
-        CHECK(!world.regions[0].hasFeature(FeatureMask::ICE_SHEET));
-        CHECK(!world.regions[1].hasFeature(FeatureMask::SEA_ICE));
-        CHECK(world.regions[2].hasFeature(FeatureMask::SEA_ICE));
-        CHECK(world.regions[2].hasFeature(FeatureMask::ICE_SHEET));
-        world.regions[0].addFeature(FeatureMask::ICE_GRAVE);
+        CHECK(world.regions[0].hasOperation(TerrainOp::ThinIce));
+        CHECK(!world.regions[0].hasOperation(TerrainOp::Sheet));
+        CHECK(!world.regions[1].hasOperation(TerrainOp::ThinIce));
+        CHECK(world.regions[2].hasOperation(TerrainOp::ThinIce));
+        CHECK(world.regions[2].hasOperation(TerrainOp::Sheet));
+        world.regions[0].addOperation(TerrainOp::PolarCap);
         snow::polar::Baselines snow(world);
         EQUAL(snow.stock(64, 64, 0), 8., "custom stock");
         surface_ice::Regional ice(world);
@@ -2300,7 +2338,7 @@ TEST(feature_water_composite) {
                 w.featureContext.get()));
             CHECK(w.regions[1].hasFeature(features::Reference("example:impact"),
                                           w.featureContext.get()));
-            CHECK(!w.regions[1].hasFeature(FeatureMask::CRATER));
+            CHECK(!w.regions[1].hasOperation(TerrainOp::Bowl));
             auto data = TerrainNeighborhood::baseCapture(w, {0, 0});
             auto composite = landforms::localRelief(data, 64, 64, 550);
             auto clone = landforms::localRelief(data, 192, 64, 550);

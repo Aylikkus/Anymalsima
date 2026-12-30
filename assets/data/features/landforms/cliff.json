@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:cliff",
+    "label": "Cliff",
+    "display_order": 8,
     "landform": {
         "op": "ridge",
         "salt": 1129073734,

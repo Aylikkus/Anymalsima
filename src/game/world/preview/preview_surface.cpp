@@ -137,9 +137,9 @@ const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
                                                        snow::polar::StartingDay,
                                                        request.wrap.wrapsZ());
     const auto cell = request.cellAt(rx, rz);
-    const bool dune = cell.hasFeature(FeatureMask::DESERT_DUNES);
-    const bool ice = cell.hasFeature(FeatureMask::ICE_SHEET) ||
-                     cell.hasFeature(FeatureMask::ICE_GRAVE);
+    const bool dune = cell.hasOperation(TerrainOp::Dunes);
+    const bool ice = cell.hasOperation(TerrainOp::Sheet) ||
+                     cell.hasOperation(TerrainOp::PolarCap);
     RegionData data;
     data.sample = {float(std::max(SEA_LEVEL_Y, cell.landHeightM)),
                    cell.humidity, cell.temperatureC + seasonal, float(dune),
@@ -147,9 +147,9 @@ const RegionalPalette::RegionData& RegionalPalette::regionData(int rx,
     data.deepSea = cell.wet() && cell.land == int8_t(LandType::DEEP_WATER) &&
                    cell.landHeightM <= SEA_LEVEL_Y - 96 &&
                    cell.temperatureC + seasonal >= 8.f && !ice &&
-                   !cell.hasFeature(FeatureMask::SEA_ICE) &&
-                   !cell.hasFeature(FeatureMask::VOLCANO) &&
-                   !cell.hasFeature(FeatureMask::LAKE);
+                   !cell.hasOperation(TerrainOp::ThinIce) &&
+                   !cell.hasOperation(TerrainOp::Cone) &&
+                   !cell.hasOperation(TerrainOp::Basin);
     return cache.emplace(key, data).first->second;
 }
 

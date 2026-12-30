@@ -1,7 +1,6 @@
 #include "feature_codec.hpp"
 
-#include <bit>
-#include <set>
+#include <algorithm>
 
 #include "world/consts.hpp"
 #include "world/generation/features/landform_program.hpp"
@@ -11,28 +10,16 @@
 namespace feature_codec {
 namespace {
 using namespace features;
-constexpr uint32_t OperationsVersion = 4;
+constexpr uint32_t OperationsVersion = 5;
 constexpr size_t MaxDefinition = 1 << 20;
 
 void check(bool ok, const char* message) {
     if (!ok) throw SerializationError(message);
 }
-std::string_view slotKey(const Catalog& catalog, FeatureMask flag) {
-    const auto slot = std::countr_zero(uint32_t(flag));
-    if (catalog.landforms)
-        if (auto id = catalog.landforms->owners[slot]) return catalog.keys[*id];
-    return NativeKeys[slot];
-}
-std::vector<std::string> dictionary(const Catalog& catalog) {
-    std::vector<std::string> keys;
-    for (auto name : NativeKeys)
-        if (!name.empty())
-            keys.emplace_back(slotKey(catalog, nativeFlag(name)));
-    for (size_t i = 0; i < catalog.keys.size(); ++i)
-        if (catalog.references[i].flag == FeatureMask::None)
-            keys.push_back(catalog.keys[i]);
-    std::ranges::sort(keys);
-    return keys;
+std::string_view operationKey(const Catalog& catalog, TerrainOp operation) {
+    auto id = catalog.owners.at(size_t(operation));
+    check(id.has_value(), "unbound terrain operation");
+    return catalog.keys[*id];
 }
 
 std::shared_ptr<const Catalog> readSnapshot(World& world, ByteView bytes,
@@ -92,8 +79,7 @@ std::shared_ptr<const Catalog> readSnapshot(World& world, ByteView bytes,
 }
 }  // namespace
 uint32_t Table::intern(features::Set set) {
-    auto [it, fresh] = indices.try_emplace(
-        std::pair{uint32_t(set), set.overflow}, uint32_t(sets.size()));
+    auto [it, fresh] = indices.try_emplace(set, uint32_t(sets.size()));
     if (fresh) sets.push_back(set);
     return it->second;
 }
@@ -129,7 +115,7 @@ Bytes snapshot(const World& world) {
 Bytes memberships(const World& world, const Table& table) {
     const auto& context = world.featureContext;
     auto catalog = context ? context->catalog : features::compile({});
-    auto keys = dictionary(*catalog);
+    const auto& keys = catalog->keys;
     BinaryWriter out;
     out.write(uint32_t(keys.size()));
     std::map<Token, uint32_t> ids;
@@ -141,12 +127,11 @@ Bytes memberships(const World& world, const Table& table) {
     std::vector<uint32_t> members;
     for (auto set : table.sets) {
         members.clear();
-        for (uint32_t bits = uint32_t(set); bits; bits &= bits - 1) {
-            size_t i = std::countr_zero(bits);
-            check(i < NativeKeys.size() && !NativeKeys[i].empty(),
-                  "retired or unknown region feature");
-            members.push_back(
-                ids.at(token(slotKey(*catalog, FeatureMask(1u << i)))));
+        for (size_t i = 0; i < catalog->owners.size(); ++i) {
+            if (!set.operations.any(TerrainOp(i))) continue;
+            const auto owner = catalog->owners[i];
+            check(owner.has_value(), "unbound terrain operation");
+            members.push_back(*owner);
         }
         if (set.overflow) {
             check(context && set.overflow < context->pool.sets.size(),
@@ -168,19 +153,13 @@ Bytes memberships(const World& world, const Table& table) {
 Table restore(World& world, ByteView snapshot, ByteView memberships,
               const IAssets* assets) {
     auto catalog = readSnapshot(world, snapshot, assets);
-    auto keys = dictionary(*catalog);
+    const auto& keys = catalog->keys;
     BinaryReader in(memberships);
     check(in.read<uint32_t>() == keys.size(),
           "feature dictionary size mismatch");
-    std::vector<Reference> refs;
-    for (const auto& name : keys) {
+    for (const auto& name : keys)
         check(in.readString(128) == name,
               "duplicate or incompatible feature key");
-        if (auto id = catalog->findFeature(name))
-            refs.push_back(catalog->references[*id]);
-        else
-            refs.emplace_back(name);
-    }
     Builder builder;
     Table table;
     auto count = in.read<uint32_t>();
@@ -197,14 +176,14 @@ Table restore(World& world, ByteView snapshot, ByteView memberships,
         uint32_t previous = 0;
         for (uint32_t j = 0; j < n; ++j) {
             auto id = in.read<uint32_t>();
-            check(id < refs.size() && (!j || id > previous),
+            check(id < catalog->references.size() && (!j || id > previous),
                   "duplicate or invalid feature index");
             previous = id;
-            auto ref = refs[id];
-            if (ref.flag == FeatureMask::None)
+            auto ref = catalog->references[id];
+            if (ref.operation == TerrainOp::None)
                 members.push_back(ref.key);
             else
-                set |= uint32_t(ref.flag);
+                set.operations.add(ref.operation);
         }
         set.overflow = builder.intern(members);
         check(table.intern(set) == i, "duplicate feature set");
@@ -231,7 +210,7 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
     uint32_t seed = world.genSettings.feature_seed;
     if (strip) {
         check(parameter > 0 && parameter <= landforms::RavineSelectorMax &&
-                  r.hasFeature(FeatureMask::RAVINE),
+                  r.hasOperation(TerrainOp::Strip),
               "invalid ravine selector or membership");
         auto resolve = world.isSphere() ? landforms::sphereRavineStripForRegion
                                         : landforms::ravineStripForRegion;
@@ -243,20 +222,18 @@ Owner ownerFor(const World& world, uint32_t index, bool strip, int parameter) {
             for (int dx = std::min(body.startRegionX, body.endRegionX);
                  dx <= std::max(body.startRegionX, body.endRegionX); ++dx)
                 check(world.regions.at(size_t(dz) * world.width + dx)
-                          .hasFeature(FeatureMask::RAVINE),
+                          .hasOperation(TerrainOp::Strip),
                       "partial ravine footprint");
-        return {world.featureContext ? slotKey(*world.featureContext->catalog,
-                                               FeatureMask::RAVINE)
-                                     : "base:ravine",
+        check(bool(world.featureContext), "missing strip catalog");
+        return {operationKey(*world.featureContext->catalog, TerrainOp::Strip),
                 uint32_t(body.startRegionZ * world.width + body.startRegionX)};
     }
     check(parameter > 0 && parameter < WORLD_HEIGHT_Y &&
-              r.hasFeature(FeatureMask::SALT_FLATS),
+              r.hasOperation(TerrainOp::Pan),
           "invalid salt level or membership");
+    check(bool(world.featureContext), "missing pan catalog");
     const auto pan =
-        world.featureContext
-            ? slotKey(*world.featureContext->catalog, FeatureMask::SALT_FLATS)
-            : "base:salt_flats";
+        operationKey(*world.featureContext->catalog, TerrainOp::Pan);
     if (r.land == LandType::DEPRESSION && !world.isSphere())
         return {pan, index};
     constexpr auto family = landforms::ClusterFamily::SaltFlats;
@@ -286,9 +263,8 @@ Bytes instances(const World& world) {
             instance.parameter = value;
             instance.footprint.push_back(i);
         };
-        if (r.ravine || r.hasFeature(FeatureMask::RAVINE)) add(true, r.ravine);
-        if (r.landform_level_m != INT_MIN ||
-            r.hasFeature(FeatureMask::SALT_FLATS))
+        if (r.ravine || r.hasOperation(TerrainOp::Strip)) add(true, r.ravine);
+        if (r.landform_level_m != INT_MIN || r.hasOperation(TerrainOp::Pan))
             add(false, r.landform_level_m);
     }
     BinaryWriter out;
@@ -309,11 +285,12 @@ void restoreInstances(World& world, ByteView data) {
           "invalid instance count");
     for (unsigned i = 0; i < count; ++i) {
         auto key = in.readString(128);
-        bool strip =
-            key == slotKey(*world.featureContext->catalog, FeatureMask::RAVINE);
-        check(strip || key == slotKey(*world.featureContext->catalog,
-                                      FeatureMask::SALT_FLATS),
-              "unknown feature instance");
+        const auto& catalog = *world.featureContext->catalog;
+        auto id = catalog.findFeature(key);
+        check(id.has_value(), "unknown feature instance");
+        const auto op = catalog.references[*id].operation;
+        bool strip = op == TerrainOp::Strip;
+        check(strip || op == TerrainOp::Pan, "invalid instance operation");
         auto owner = in.read<uint32_t>();
         auto value = in.read<int32_t>();
         auto size = in.read<uint32_t>();

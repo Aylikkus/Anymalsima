@@ -60,9 +60,9 @@ bool dryLand(const Region& region) {
     if (region.land == LandType::DEEP_WATER || region.land == LandType::WATER ||
         region.land == LandType::SHORE)
         return false;
-    if (region.hasFeature(FeatureMask::SEA_ICE) ||
-        region.hasFeature(FeatureMask::ICE_SHEET) ||
-        region.hasFeature(FeatureMask::GLACIER))
+    if (region.hasOperation(TerrainOp::ThinIce) ||
+        region.hasOperation(TerrainOp::Sheet) ||
+        region.hasOperation(TerrainOp::IceMass))
         return false;
     return region.land_height_m > SEA_LEVEL_Y + 8;
 }
@@ -86,8 +86,8 @@ bool sphereLandmarkFamilyEnabled(LandmarkKind kind, int version) {
 }
 
 bool wetlandRegion(const Region& region) {
-    return region.hasFeature(FeatureMask::SWAMP) ||
-           region.hasFeature(FeatureMask::MARSH);
+    return region.hasOperation(TerrainOp::MosaicCore) ||
+           region.hasOperation(TerrainOp::MosaicFringe);
 }
 
 bool insideRegionSquare(const LandmarkOwner& owner, double x, double z,
@@ -204,21 +204,21 @@ bool landmarkKind(const Region& region, int generatorVersion,
     const bool skipRelief =
         riverRegion &&
         generatorVersion >= WorldMeta::RiverReliefExclusionVersion;
-    if (region.hasFeature(FeatureMask::OASIS))
+    if (region.hasOperation(TerrainOp::Pocket))
         kind = LandmarkKind::Oasis;
-    else if (region.hasFeature(FeatureMask::SWAMP))
+    else if (region.hasOperation(TerrainOp::MosaicCore))
         kind = LandmarkKind::Swamp;
-    else if (region.hasFeature(FeatureMask::MARSH))
+    else if (region.hasOperation(TerrainOp::MosaicFringe))
         kind = LandmarkKind::Marsh;
-    else if (region.hasFeature(FeatureMask::CRATER) && !skipRelief)
+    else if (region.hasOperation(TerrainOp::Bowl) && !skipRelief)
         kind = LandmarkKind::Crater;
-    else if (region.hasFeature(FeatureMask::PLATEAU) && !skipRelief)
+    else if (region.hasOperation(TerrainOp::Bench) && !skipRelief)
         kind = LandmarkKind::Plateau;
-    else if (region.hasFeature(FeatureMask::BADLANDS) && !skipRelief)
+    else if (region.hasOperation(TerrainOp::Dome) && !skipRelief)
         kind = LandmarkKind::Badlands;
-    else if (region.hasFeature(FeatureMask::SALT_FLATS) && !skipRelief)
+    else if (region.hasOperation(TerrainOp::Pan) && !skipRelief)
         kind = LandmarkKind::SaltFlats;
-    else if (region.hasFeature(FeatureMask::PERMAFROST))
+    else if (region.hasOperation(TerrainOp::FrozenGround))
         kind = LandmarkKind::Permafrost;
     else
         return false;
@@ -295,7 +295,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     if (!width || region.land == LandType::DEEP_WATER ||
         region.land == LandType::WATER || region.land == LandType::SHORE ||
         (region.land == LandType::DEPRESSION && !depressionSalt) ||
-        region.hasFeature(FeatureMask::VOLCANO))
+        region.hasOperation(TerrainOp::Cone))
         return false;
     // Older worlds keep their pre-revision crater guard. New worlds skip every
     // relief family on a river region in landmarkKind above.
@@ -321,15 +321,15 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     // it; the province must win or the cluster develops a region-sized hole.
     if ((!depressionSalt || clusteredDepression) &&
         generatorVersion >= WorldMeta::ClusteredLandformVersion) {
-        const auto clustered = [&](ClusterFamily family, FeatureMask flag) {
-            if (!region.hasFeature(flag)) return false;
+        const auto clustered = [&](ClusterFamily family, TerrainOp flag) {
+            if (!region.hasOperation(flag)) return false;
             const auto candidate = clusterFor(family);
             return candidate.active && candidate.coversRegionCenter(rx, rz) &&
                    fitsCluster(candidate);
         };
-        if (clustered(ClusterFamily::Badlands, FeatureMask::BADLANDS))
+        if (clustered(ClusterFamily::Badlands, TerrainOp::Dome))
             kind = LandmarkKind::Badlands;
-        else if (clustered(ClusterFamily::SaltFlats, FeatureMask::SALT_FLATS))
+        else if (clustered(ClusterFamily::SaltFlats, TerrainOp::Pan))
             kind = LandmarkKind::SaltFlats;
     }
 
@@ -411,7 +411,7 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
     if (kind == LandmarkKind::Oasis) {
         // A real lake in the dunes is already the oasis water. Keep the
         // owner for its palm bank but do not cut a second round pond.
-        if (!region.hasFeature(FeatureMask::LAKE)) {
+        if (!region.hasOperation(TerrainOp::Basin)) {
             const auto& p = features::profiles(context).pocket;
             const double r = std::lerp(p.min_radius, p.max_radius,
                                        unit(rx, rz, salt ^ 0x51u));
@@ -841,11 +841,10 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
     const double upper = std::max(
         {ice.coast_chance, ice.sea_chance, ice.land_chance + ice.relief_bonus});
     const auto conflicts =
-        FeatureMask::VOLCANO | FeatureMask::PLATEAU | FeatureMask::CRATER |
-        FeatureMask::RAVINE | FeatureMask::CLIFF | FeatureMask::BADLANDS |
-        FeatureMask::SALT_FLATS | FeatureMask::LAKE | FeatureMask::OASIS |
-        FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::DELTA |
-        FeatureMask::ICE_GRAVE;
+        TerrainOp::Cone | TerrainOp::Bench | TerrainOp::Bowl |
+        TerrainOp::Strip | TerrainOp::Ridge | TerrainOp::Dome | TerrainOp::Pan |
+        TerrainOp::Basin | TerrainOp::Pocket | TerrainOp::MosaicCore |
+        TerrainOp::MosaicFringe | TerrainOp::Distributary | TerrainOp::PolarCap;
     const uint32_t seed = world.genSettings.feature_seed;
     const auto at = [&](int x, int z) -> Region& {
         return world.regions[size_t(z) * world.width + x];
@@ -864,7 +863,7 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
             for (int dz = -1; dz <= 1; ++dz)
                 for (int dx = -1; dx <= 1; ++dx) {
                     const auto& member = at(x + dx, z + dz);
-                    blocked |= member.hasFeature(conflicts) ||
+                    blocked |= member.hasOperation(conflicts) ||
                                member.river.flow != RiverFlowDirection::NO;
                     low = std::min(low, member.land_height_m);
                     high = std::max(high, member.land_height_m);
@@ -883,11 +882,11 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
             for (int nz = std::max(1, z - 3); nz <= z && !blocked; ++nz)
                 for (int nx = std::max(1, x - 3);
                      nx <= std::min(world.width - 2, x + 3); ++nx)
-                    if (at(nx, nz).hasFeature(FeatureMask::GLACIER)) {
+                    if (at(nx, nz).hasOperation(TerrainOp::IceMass)) {
                         blocked = true;
                         break;
                     }
-            if (!blocked) owner.addFeature(FeatureMask::GLACIER);
+            if (!blocked) owner.addOperation(TerrainOp::IceMass);
         }
     }
 }
@@ -938,7 +937,7 @@ bool siteEligible(const Region& region) {
            region.land_height_m <= HeightProfile::PeakY - 120 &&
            region.water_distance > 0 &&
            region.river.flow == RiverFlowDirection::NO &&
-           !region.hasFeature(FeatureMask::ICE_GRAVE);
+           !region.hasOperation(TerrainOp::PolarCap);
 }
 
 namespace {
@@ -1074,9 +1073,9 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                     world, image.canonicalX, image.canonicalZ);
                 if (!otherRegion) continue;
                 if (checkSelected) {
-                    if (otherRegion->hasFeature(FeatureMask::CRATER))
+                    if (otherRegion->hasOperation(TerrainOp::Bowl))
                         otherKind = LandmarkKind::Crater;
-                    else if (otherRegion->hasFeature(FeatureMask::PLATEAU))
+                    else if (otherRegion->hasOperation(TerrainOp::Bench))
                         otherKind = LandmarkKind::Plateau;
                     else
                         continue;
@@ -1114,9 +1113,9 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
             LandmarkFootprint other;
             if (checkSelected) {
                 const auto& neighbor = world.regions[size_t(ny) * w + nx];
-                if (neighbor.hasFeature(FeatureMask::CRATER))
+                if (neighbor.hasOperation(TerrainOp::Bowl))
                     otherKind = LandmarkKind::Crater;
-                else if (neighbor.hasFeature(FeatureMask::PLATEAU))
+                else if (neighbor.hasOperation(TerrainOp::Bench))
                     otherKind = LandmarkKind::Plateau;
                 else
                     continue;
@@ -1151,12 +1150,12 @@ bool selectMissingCrater(World& world,
         return false;
     const auto& bowl = features::profiles(world.featureContext.get()).bowl;
     if (!bowl.fallback) return false;
-    const FeatureMask conflicts =
-        FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
-        FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
+    const auto conflicts = TerrainOp::Dome | TerrainOp::Pan | TerrainOp::Cone |
+                           TerrainOp::Pocket | TerrainOp::MosaicCore |
+                           TerrainOp::MosaicFringe;
     const auto hasCrater = [&](const Region& region) {
-        return region.hasFeature(FeatureMask::CRATER) &&
-               !region.hasFeature(conflicts);
+        return region.hasOperation(TerrainOp::Bowl) &&
+               !region.hasOperation(conflicts);
     };
     if (std::any_of(world.regions.begin(), world.regions.end(), hasCrater))
         return false;
@@ -1176,7 +1175,7 @@ bool selectMissingCrater(World& world,
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
             if (!craterLand(region) ||
-                region.hasFeature(conflicts | FeatureMask::PLATEAU))
+                region.hasOperation(conflicts | TerrainOp::Bench))
                 continue;
             const double roll = SoilGenerator::unit(x, z, seed ^ bowl.salt);
             if (roll >= bestRoll || riverInLandmarkSquare(world, x, z))
@@ -1190,7 +1189,7 @@ bool selectMissingCrater(World& world,
         }
     }
     if (!best) return false;
-    best->addFeature(FeatureMask::CRATER);
+    best->addOperation(TerrainOp::Bowl);
     return true;
 }
 
@@ -1208,10 +1207,9 @@ void excludeVolcanoesOnRelief(World& world) {
                 const auto& other =
                     world.regions[size_t(image.canonicalZ) * world.width +
                                   image.canonicalX];
-                if (!other.hasFeature(FeatureMask::CRATER |
-                                      FeatureMask::PLATEAU))
+                if (!other.hasOperation(TerrainOp::Bowl | TerrainOp::Bench))
                     continue;
-                const auto kind = other.hasFeature(FeatureMask::CRATER)
+                const auto kind = other.hasOperation(TerrainOp::Bowl)
                                       ? LandmarkKind::Crater
                                       : LandmarkKind::Plateau;
                 const auto relief = landmarkFootprint(
@@ -1226,16 +1224,16 @@ void excludeVolcanoesOnRelief(World& world) {
         return false;
     };
     for (auto& region : world.regions) {
-        if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+        if (!region.hasOperation(TerrainOp::Cone)) continue;
         VolcanoOwner cone;
         if (!ownerAt(region, seed, cone, world.featureContext.get()) ||
             overlaps(cone)) {
-            region.removeFeature(FeatureMask::VOLCANO);
+            region.removeOperation(TerrainOp::Cone);
             continue;
         }
         // Dunes are a climate modifier, not a landform. Other landforms are
         // resolved as whole instances by the global exclusion pass.
-        region.removeFeature(FeatureMask::DESERT_DUNES);
+        region.removeOperation(TerrainOp::Dunes);
     }
 }
 
@@ -1264,7 +1262,7 @@ void VolcanoField::build(const TerrainNeighborhood& data) {
             // owner lies across an atlas seam is still found. Duplicate
             // canonical owners are filtered by key below.
             const auto& captured = data.regions[(dz + 2) * 5 + dx + 2];
-            if (!captured.region.hasFeature(FeatureMask::VOLCANO)) continue;
+            if (!captured.region.hasOperation(TerrainOp::Cone)) continue;
             VolcanoOwner owner = makeOwner(captured, data.feature_seed,
                                            data.featureContext.get());
             if (!owner.key) continue;
@@ -1614,12 +1612,12 @@ double ravineNoise(const SurfaceTopology& topology, double x, double z,
 bool ravineRegionEligible(const Region& region) {
     return siteEligible(region) && region.land_height_m > SEA_LEVEL_Y + 28 &&
            region.water_distance > 1 &&
-           !region.hasFeature(
-               FeatureMask::LAKE | FeatureMask::DELTA | FeatureMask::OASIS |
-               FeatureMask::SWAMP | FeatureMask::MARSH | FeatureMask::PLATEAU |
-               FeatureMask::CRATER | FeatureMask::BADLANDS |
-               FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
-               FeatureMask::PERMAFROST | FeatureMask::DESERT_DUNES);
+           !region.hasOperation(TerrainOp::Basin | TerrainOp::Distributary |
+                                TerrainOp::Pocket | TerrainOp::MosaicCore |
+                                TerrainOp::MosaicFringe | TerrainOp::Bench |
+                                TerrainOp::Bowl | TerrainOp::Dome |
+                                TerrainOp::Pan | TerrainOp::Cone |
+                                TerrainOp::FrozenGround | TerrainOp::Dunes);
 }
 
 bool ravineStripEligible(const World& world, const RavineStrip& strip) {
@@ -1714,7 +1712,7 @@ void selectRavines(World& world, const std::function<bool()>& shouldCancel) {
                     auto& member =
                         world.regions[size_t(z) * size_t(w) + size_t(x)];
                     member.ravine = strip.selector;
-                    member.addFeature(FeatureMask::RAVINE);
+                    member.addOperation(TerrainOp::Strip);
                 }
         }
     }
@@ -1740,7 +1738,7 @@ void RavineField::build(const TerrainNeighborhood& data) {
             // can appear as a rotated image; its stored coord is canonical, so
             // every image reconstructs the same owner.
             const auto& region = data.regions[(dz + 2) * 5 + dx + 2].region;
-            if (!region.hasFeature(FeatureMask::RAVINE) || !region.ravine)
+            if (!region.hasOperation(TerrainOp::Strip) || !region.ravine)
                 continue;
             const auto strip =
                 data.isSphere()
@@ -3432,7 +3430,7 @@ int regionCeiling(const Region& region, uint32_t featureSeed, bool enabled,
                   const features::Context* context) {
     int ceiling = TerrainTuning::surfaceCeiling(region.land_height_m);
     if (!enabled) return ceiling;
-    if (region.hasFeature(FeatureMask::VOLCANO)) {
+    if (region.hasOperation(TerrainOp::Cone)) {
         VolcanoOwner owner;
         if (ownerAt(region, featureSeed, owner, context))
             ceiling = std::max(ceiling, owner.peakY);
@@ -3478,7 +3476,7 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 if (!region) continue;
                 if (world.generatorVersion < WorldMeta::SphereLandmarksVersion)
                     continue;
-                if (region->hasFeature(FeatureMask::VOLCANO)) {
+                if (region->hasOperation(TerrainOp::Cone)) {
                     VolcanoOwner owner;
                     if (!ownerAt(*region, seed, owner,
                                  world.featureContext.get()))
@@ -3553,7 +3551,7 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
         for (int dx = -2; dx <= 2; ++dx) {
             const auto* region = regionAt(regionX + dx, regionZ + dz);
             if (!region) continue;
-            if (!region->hasFeature(FeatureMask::VOLCANO)) {
+            if (!region->hasOperation(TerrainOp::Cone)) {
                 LandmarkOwner landmark;
                 if (landmarkOwnerAt(*region, world.genSettings.feature_seed,
                                     world.width, world.height,
@@ -3594,7 +3592,8 @@ void relabelDeltas(World& world) {
     if (world.generatorVersion < WorldMeta::DeltaVersion || !world.hydrology ||
         world.width <= 0 || world.height <= 0 || world.regions.empty())
         return;
-    for (auto& region : world.regions) region.removeFeature(FeatureMask::DELTA);
+    for (auto& region : world.regions)
+        region.removeOperation(TerrainOp::Distributary);
     const auto mark = [&](double x, double z) {
         int rx = int(std::floor(x / RegionSize));
         int rz = int(std::floor(z / RegionSize));
@@ -3602,7 +3601,7 @@ void relabelDeltas(World& world) {
         if (world.wrap().wrapsZ()) rz = int(world.wrap().wrapRegionZ(rz));
         if (rx < 0 || rz < 0 || rx >= world.width || rz >= world.height) return;
         auto& region = world.regions[size_t(rz) * world.width + rx];
-        region.addFeature(FeatureMask::DELTA);
+        region.addOperation(TerrainOp::Distributary);
     };
     const auto& rule = features::profiles(world.featureContext.get()).fan;
     for (const auto& fan : world.hydrology->deltaFans()) {
@@ -3643,7 +3642,7 @@ bool oasisBankAt(const World& world, double x, double z) {
         const Vec2u region{unsigned(tile.x / RegionSize),
                            unsigned(tile.z / RegionSize)};
         if (!world.regions[size_t(region.y) * world.width + region.x]
-                 .hasFeature(FeatureMask::OASIS))
+                 .hasOperation(TerrainOp::Pocket))
             return false;
         const auto halo = TerrainNeighborhood::baseCapture(world, region);
         const TerrainSampler sampler(halo);
@@ -3814,8 +3813,7 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
             topology.canonicalRegion(cx / RegionSize, cz / RegionSize);
         const auto visit = [&](int rx, int rz) {
             const auto* region = canonicalRegionAt(world, rx, rz);
-            if (!region || !region->hasFeature(FeatureMask::VOLCANO))
-                return false;
+            if (!region || !region->hasOperation(TerrainOp::Cone)) return false;
             VolcanoOwner owner;
             if (!ownerAt(*region, world.genSettings.feature_seed, owner,
                          world.featureContext.get()))
@@ -3854,7 +3852,7 @@ bool dryAt(const World& world, int64_t x, int64_t z) {
             if (ox < 0 || oz < 0 || ox >= world.width || oz >= world.height)
                 continue;
             const auto& region = world.regions[size_t(oz) * world.width + ox];
-            if (!region.hasFeature(FeatureMask::VOLCANO)) continue;
+            if (!region.hasOperation(TerrainOp::Cone)) continue;
             VolcanoOwner owner;
             if (!ownerAt(region, world.genSettings.feature_seed, owner,
                          world.featureContext.get()))

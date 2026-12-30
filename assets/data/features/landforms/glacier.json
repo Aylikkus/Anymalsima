@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:glacier",
+    "label": "Glacier",
+    "display_order": 4,
     "materials": {
         "glacier": "blocks.ice"
     },

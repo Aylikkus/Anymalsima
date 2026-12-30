@@ -9,6 +9,7 @@
 #include <utility>
 #include <vector>
 
+#include "feature_baseline.hpp"
 #include "test.hpp"
 #include "utils/stable_hash.hpp"
 #include "world/generation/location_generator.hpp"
@@ -74,7 +75,7 @@ uint64_t regionArrayHash(const World& world) {
         hash = mixHash(hash, uint64_t(region.land_height_sea_m));
         hash = mixHash(hash, uint64_t(uint32_t(region.water_distance)));
         hash = mixHash(hash, uint64_t(uint32_t(region.landform_level_m)));
-        hash = mixHash(hash, uint64_t(static_cast<uint32_t>(region.features)));
+        hash = mixHash(hash, uint64_t(test::baselineBits(world, region)));
         hash = mixHash(hash, uint64_t(region.river.flow));
         hash = mixHash(hash, std::bit_cast<uint32_t>(region.river.strength));
         hash = mixHash(hash, uint64_t(region.biome));

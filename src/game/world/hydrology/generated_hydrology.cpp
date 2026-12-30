@@ -116,13 +116,13 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
             const bool sphereSaltPan =
                 world.isSphere() &&
                 world.generatorVersion >= WorldMeta::SphereLandmarksVersion &&
-                region.hasFeature(FeatureMask::SALT_FLATS) &&
+                region.hasOperation(TerrainOp::Pan) &&
                 (sphereSea || region.land != LandType::DEPRESSION) &&
                 region.landform_level_m > 0;
             const bool depressionSalt =
                 world.generatorVersion >= WorldMeta::DepressionTerrainVersion &&
                 region.land == LandType::DEPRESSION &&
-                region.hasFeature(FeatureMask::SALT_FLATS) &&
+                region.hasOperation(TerrainOp::Pan) &&
                 region.landform_level_m > 0;
             const bool desert =
                 sphereSaltPan ||

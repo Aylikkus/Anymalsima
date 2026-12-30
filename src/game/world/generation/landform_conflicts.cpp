@@ -267,7 +267,7 @@ std::vector<Piece> boxPieces(const SurfaceTopology& topology, double atlasW,
 struct Claim {
     int priority = 0;
     uint64_t key = 0;
-    FeatureMask flag = FeatureMask::None;
+    TerrainOp flag = TerrainOp::None;
     bool ravine = false;
     std::vector<size_t> regions;
     std::vector<Piece> pieces;
@@ -277,7 +277,7 @@ uint64_t regionKey(int64_t x, int64_t z) {
     return (uint64_t(uint32_t(x)) << 32) | uint32_t(z);
 }
 
-void addRegionClaim(std::vector<Claim>& claims, int priority, FeatureMask flag,
+void addRegionClaim(std::vector<Claim>& claims, int priority, TerrainOp flag,
                     int64_t x, int64_t z, size_t region,
                     std::vector<Piece> pieces) {
     if (pieces.empty()) return;
@@ -292,7 +292,7 @@ void addRegionClaim(std::vector<Claim>& claims, int priority, FeatureMask flag,
 
 void gatherClusters(World& world, const SurfaceTopology& topology,
                     double atlasW, double atlasH, uint32_t seed,
-                    ClusterFamily family, FeatureMask flag, int priority,
+                    ClusterFamily family, TerrainOp flag, int priority,
                     bool sphere, std::vector<Claim>& claims) {
     struct Group {
         Claim claim;
@@ -302,7 +302,7 @@ void gatherClusters(World& world, const SurfaceTopology& topology,
     const bool salt = family == ClusterFamily::SaltFlats;
     for (size_t i = 0; i < world.regions.size(); ++i) {
         const Region& region = world.regions[i];
-        if (!region.hasFeature(flag)) continue;
+        if (!region.hasOperation(flag)) continue;
         const int64_t rx = region.coord.x, rz = region.coord.y;
         auto cluster = sphere ? clusterAtSphere(family, rx, rz, seed, topology,
                                                 world.featureContext.get())
@@ -355,7 +355,7 @@ void gatherRavines(World& world, const SurfaceTopology& topology, uint32_t seed,
     std::map<uint64_t, Claim> strips;
     for (size_t i = 0; i < world.regions.size(); ++i) {
         Region& region = world.regions[i];
-        if (!region.hasFeature(FeatureMask::RAVINE) || !region.ravine) continue;
+        if (!region.hasOperation(TerrainOp::Strip) || !region.ravine) continue;
         const int64_t rx = region.coord.x, rz = region.coord.y;
         const auto strip =
             sphere ? sphereRavineStripForRegion(rx, rz, seed, world.width,
@@ -369,7 +369,7 @@ void gatherRavines(World& world, const SurfaceTopology& topology, uint32_t seed,
         if (claim.regions.empty()) {
             claim.priority = int(Priority::Ravine);
             claim.key = strip.key;
-            claim.flag = FeatureMask::RAVINE;
+            claim.flag = TerrainOp::Strip;
             claim.ravine = true;
             const int64_t x0 = std::min(strip.startRegionX, strip.endRegionX);
             const int64_t x1 = std::max(strip.startRegionX, strip.endRegionX);
@@ -389,7 +389,7 @@ void gatherCliffs(World& world, std::vector<Claim>& claims) {
     std::map<uint64_t, Claim> cells;
     for (size_t i = 0; i < world.regions.size(); ++i) {
         const Region& region = world.regions[i];
-        if (!region.hasFeature(FeatureMask::CLIFF)) continue;
+        if (!region.hasOperation(TerrainOp::Ridge)) continue;
         const auto cell = cliffCellAt(int(region.coord.x), int(region.coord.y),
                                       world.width, world.height);
         if (!cell.valid()) continue;
@@ -399,7 +399,7 @@ void gatherCliffs(World& world, std::vector<Claim>& claims) {
         if (claim.regions.empty()) {
             claim.priority = int(Priority::Cliff);
             claim.key = key;
-            claim.flag = FeatureMask::CLIFF;
+            claim.flag = TerrainOp::Ridge;
             claim.pieces.push_back(Piece::box(double(cell.startX) * RegionSize,
                                               double(cell.startZ) * RegionSize,
                                               double(cell.endX) * RegionSize,
@@ -421,33 +421,32 @@ void gatherLandmarks(World& world, const SurfaceTopology& topology,
             return landmarkFootprint(kind, rx, rz, seed, world.generatorVersion,
                                      world.featureContext.get());
         };
-        if (region.hasFeature(FeatureMask::PLATEAU)) {
+        if (region.hasOperation(TerrainOp::Bench)) {
             const auto shape = footprint(LandmarkKind::Plateau);
-            addRegionClaim(claims, int(Priority::Plateau), FeatureMask::PLATEAU,
-                           rx, rz, i,
+            addRegionClaim(claims, int(Priority::Plateau), TerrainOp::Bench, rx,
+                           rz, i,
                            discPieces(topology, atlasW, atlasH, shape.centerX,
                                       shape.centerZ, shape.radius));
         }
-        if (region.hasFeature(FeatureMask::CRATER)) {
+        if (region.hasOperation(TerrainOp::Bowl)) {
             const auto shape = footprint(LandmarkKind::Crater);
-            addRegionClaim(claims, int(Priority::Crater), FeatureMask::CRATER,
-                           rx, rz, i,
+            addRegionClaim(claims, int(Priority::Crater), TerrainOp::Bowl, rx,
+                           rz, i,
                            discPieces(topology, atlasW, atlasH, shape.centerX,
                                       shape.centerZ, shape.radius));
         }
-        if (region.hasFeature(FeatureMask::VOLCANO)) {
+        if (region.hasOperation(TerrainOp::Cone)) {
             VolcanoOwner owner;
             if (volcanoOwnerForCell(int(rx), int(rz), region.land_height_m,
                                     seed, owner, world.featureContext.get()))
                 addRegionClaim(
-                    claims, int(Priority::Volcano), FeatureMask::VOLCANO, rx,
-                    rz, i,
+                    claims, int(Priority::Volcano), TerrainOp::Cone, rx, rz, i,
                     discPieces(topology, atlasW, atlasH, owner.centerX,
                                owner.centerZ, owner.outerRadius));
         }
-        if (region.hasFeature(FeatureMask::OASIS)) {
+        if (region.hasOperation(TerrainOp::Pocket)) {
             const auto shape = footprint(LandmarkKind::Oasis);
-            addRegionClaim(claims, int(Priority::Oasis), FeatureMask::OASIS, rx,
+            addRegionClaim(claims, int(Priority::Oasis), TerrainOp::Pocket, rx,
                            rz, i,
                            discPieces(topology, atlasW, atlasH, shape.centerX,
                                       shape.centerZ, shape.radius));
@@ -456,16 +455,17 @@ void gatherLandmarks(World& world, const SurfaceTopology& topology,
         const double z0 = double(rz) * RegionSize;
         const double x1 = double(rx + 1) * RegionSize;
         const double z1 = double(rz + 1) * RegionSize;
-        if (region.hasFeature(FeatureMask::SWAMP))
-            addRegionClaim(claims, int(Priority::Swamp), FeatureMask::SWAMP, rx,
-                           rz, i, {Piece::box(x0, z0, x1, z1)});
-        if (region.hasFeature(FeatureMask::MARSH))
-            addRegionClaim(claims, int(Priority::Marsh), FeatureMask::MARSH, rx,
-                           rz, i, {Piece::box(x0, z0, x1, z1)});
-        if (region.hasFeature(FeatureMask::GLACIER)) {
+        if (region.hasOperation(TerrainOp::MosaicCore))
+            addRegionClaim(claims, int(Priority::Swamp), TerrainOp::MosaicCore,
+                           rx, rz, i, {Piece::box(x0, z0, x1, z1)});
+        if (region.hasOperation(TerrainOp::MosaicFringe))
+            addRegionClaim(claims, int(Priority::Marsh),
+                           TerrainOp::MosaicFringe, rx, rz, i,
+                           {Piece::box(x0, z0, x1, z1)});
+        if (region.hasOperation(TerrainOp::IceMass)) {
             const auto ice =
                 glacierAt(rx, rz, seed, world.featureContext.get());
-            addRegionClaim(claims, int(Priority::Glacier), FeatureMask::GLACIER,
+            addRegionClaim(claims, int(Priority::Glacier), TerrainOp::IceMass,
                            rx, rz, i,
                            discPieces(topology, atlasW, atlasH, ice.centerX,
                                       ice.centerZ, ice.extent));
@@ -477,9 +477,9 @@ void removeClaim(World& world, const Claim& claim) {
     for (size_t index : claim.regions) {
         if (index >= world.regions.size()) continue;
         Region& region = world.regions[index];
-        region.removeFeature(claim.flag);
+        region.removeOperation(claim.flag);
         if (claim.ravine) region.ravine = 0;
-        if (claim.flag == FeatureMask::SALT_FLATS)
+        if (claim.flag == TerrainOp::Pan)
             region.landform_level_m = std::numeric_limits<int>::min();
     }
 }
@@ -593,10 +593,10 @@ void enforceLandformExclusion(World& world,
 
     std::vector<Claim> claims;
     gatherClusters(world, topology, atlasW, atlasH, seed,
-                   ClusterFamily::Badlands, FeatureMask::BADLANDS,
+                   ClusterFamily::Badlands, TerrainOp::Dome,
                    int(Priority::Badlands), sphere, claims);
     gatherClusters(world, topology, atlasW, atlasH, seed,
-                   ClusterFamily::SaltFlats, FeatureMask::SALT_FLATS,
+                   ClusterFamily::SaltFlats, TerrainOp::Pan,
                    int(Priority::SaltFlats), sphere, claims);
     gatherLandmarks(world, topology, atlasW, atlasH, seed, claims);
     gatherRavines(world, topology, seed, sphere, claims);

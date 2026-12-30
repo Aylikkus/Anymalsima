@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:delta",
+    "label": "Delta",
+    "display_order": 1,
     "tags": [
         "standing_water"
     ],

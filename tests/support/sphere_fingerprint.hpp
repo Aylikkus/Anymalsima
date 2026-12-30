@@ -2,6 +2,7 @@
 
 #include <bit>
 
+#include "feature_baseline.hpp"
 #include "world/world.hpp"
 
 namespace test {
@@ -21,7 +22,7 @@ inline uint64_t sphereRegionFingerprint(const World& world) {
         hash = mixHash(hash, std::bit_cast<uint32_t>(region.humidity));
         hash = mixHash(hash, uint64_t(region.land_height_m));
         hash = mixHash(hash, uint64_t(uint32_t(region.water_distance)));
-        hash = mixHash(hash, uint64_t(static_cast<uint32_t>(region.features)));
+        hash = mixHash(hash, uint64_t(test::baselineBits(world, region)));
         hash = mixHash(hash, uint64_t(region.land));
         hash = mixHash(hash, uint64_t(region.biome));
         hash = mixHash(hash, uint64_t(region.vegetation));

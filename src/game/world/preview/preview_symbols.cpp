@@ -353,14 +353,14 @@ ResolvedOwner regionCentre(int rx, int rz) {
     return out;
 }
 
-ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
-                           int rx, int rz, int baseY, uint32_t featureSeed,
-                           int width, int height, bool sphere,
+ResolvedOwner resolveOwner(features::AtlasAnchor anchor, TerrainOp slot, int rx,
+                           int rz, int baseY, uint32_t featureSeed, int width,
+                           int height, bool sphere,
                            const SurfaceTopology& topology,
                            const features::Context* context) {
-    if (anchor == features::AtlasAnchor::Region || slot == FeatureMask::None)
+    if (anchor == features::AtlasAnchor::Region || slot == TerrainOp::None)
         return regionCentre(rx, rz);
-    if (slot == FeatureMask::VOLCANO) {
+    if (slot == TerrainOp::Cone) {
         landforms::VolcanoOwner owner;
         if (!landforms::volcanoOwnerForCell(rx, rz, baseY, featureSeed, owner,
                                             context))
@@ -375,7 +375,7 @@ ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
         out.peak = double(owner.peakY);
         return out;
     }
-    if (slot == FeatureMask::CLIFF) {
+    if (slot == TerrainOp::Ridge) {
         const auto cell = landforms::cliffCellAt(rx, rz, width, height);
         if (!cell.valid()) return {};
         ResolvedOwner out;
@@ -386,8 +386,8 @@ ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
         out.footprint = WorldWrap::RegionSize * 1.5;
         return out;
     }
-    if (slot == FeatureMask::BADLANDS || slot == FeatureMask::SALT_FLATS) {
-        const auto family = slot == FeatureMask::BADLANDS
+    if (slot == TerrainOp::Dome || slot == TerrainOp::Pan) {
+        const auto family = slot == TerrainOp::Dome
                                 ? landforms::ClusterFamily::Badlands
                                 : landforms::ClusterFamily::SaltFlats;
         const auto cluster =
@@ -405,7 +405,7 @@ ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
         out.relief = cluster.maxLift;
         return out;
     }
-    if (slot == FeatureMask::GLACIER) {
+    if (slot == TerrainOp::IceMass) {
         const auto glacier = landforms::glacierAt(rx, rz, featureSeed, context);
         ResolvedOwner out;
         out.valid = true;
@@ -417,20 +417,6 @@ ResolvedOwner resolveOwner(features::AtlasAnchor anchor, FeatureMask slot,
         return out;
     }
     return regionCentre(rx, rz);
-}
-
-bool symbolMember(const PreviewCell& cell, std::string_view key,
-                  const features::Catalog* generation,
-                  const features::Context* context) {
-    if (generation)
-        if (auto id = generation->findFeature(key)) {
-            const auto& ref = generation->references[*id];
-            if (context) return context->pool.contains(cell.features, ref);
-            return ref.flag != FeatureMask::None && cell.hasFeature(ref.flag);
-        }
-    features::Reference ref(key);
-    if (ref.flag != FeatureMask::None) return cell.hasFeature(ref.flag);
-    return context && context->pool.contains(cell.features, ref);
 }
 
 void appendSymbol(std::vector<FeatureSymbol>& result,
@@ -507,9 +493,8 @@ std::vector<FeatureSymbol> collectFeatureSymbols(
     if (!presentation || world.width <= 0 || world.height <= 0 ||
         world.regions.size() != size_t(world.width) * size_t(world.height))
         return result;
-    const auto generation =
-        world.featureContext ? world.featureContext->catalog.get() : nullptr;
     const auto* context = world.featureContext.get();
+    if (!context) return result;
     const uint32_t seed = uint32_t(world.genSettings.feature_seed);
     const bool sphere = world.isSphere();
     const SurfaceTopology topology =
@@ -520,21 +505,20 @@ std::vector<FeatureSymbol> collectFeatureSymbols(
          ++feature) {
         const auto& atlas = presentation->atlases[feature];
         if (!atlas) continue;
-        features::Reference ref(presentation->keys[feature]);
-        if (generation)
-            if (auto id = generation->findFeature(presentation->keys[feature]))
-                ref = generation->references[*id];
+        auto id = context->catalog->findFeature(presentation->keys[feature]);
+        if (!id) continue;
+        const auto& ref = context->catalog->references[*id];
         std::unordered_set<uint64_t> seen;
         for (int rz = 0; rz < world.height; ++rz) {
             if (cancelled && cancelled()) return result;
             for (int rx = 0; rx < world.width; ++rx) {
                 const Region& region =
                     world.regions[size_t(rz) * world.width + size_t(rx)];
-                if (!region.hasFeature(ref, context)) continue;
+                if (!context->pool.contains(region.features, ref)) continue;
                 PreviewCell cell;
                 cell.features = region.features;
                 cell.landHeightM = region.land_height_m;
-                const auto slot = ref.flag;
+                const auto slot = ref.operation;
                 const auto owner = resolveOwner(
                     atlas->anchor, slot, rx, rz, cell.landHeightM, seed,
                     world.width, world.height, sphere, topology, context);
@@ -555,7 +539,7 @@ std::vector<FeatureSymbol> scanFeatureSymbols(
     std::vector<FeatureSymbol> result;
     if (!presentation || regionsX <= 0 || regionsZ <= 0 || !cellAt)
         return result;
-    const auto generation = context ? context->catalog.get() : nullptr;
+    if (!context) return result;
     const SurfaceTopology topology =
         sphere ? SurfaceTopology::forSphere(regionsX * WorldWrap::RegionSize)
                : SurfaceTopology{};
@@ -576,11 +560,9 @@ std::vector<FeatureSymbol> scanFeatureSymbols(
          ++feature) {
         const auto& atlas = presentation->atlases[feature];
         if (!atlas) continue;
-        const auto& key = presentation->keys[feature];
-        features::Reference ref(key);
-        if (generation)
-            if (auto id = generation->findFeature(key))
-                ref = generation->references[*id];
+        auto id = context->catalog->findFeature(presentation->keys[feature]);
+        if (!id) continue;
+        const auto& ref = context->catalog->references[*id];
         std::unordered_set<uint64_t> seen;
         for (int rz = firstZ; rz <= lastZ; ++rz) {
             if (cancelled && cancelled()) return result;
@@ -590,9 +572,9 @@ std::vector<FeatureSymbol> scanFeatureSymbols(
                 const int cx = canonicalX(rx);
                 if (cx < 0) continue;
                 const PreviewCell cell = cellAt(cx, cz);
-                if (!symbolMember(cell, key, generation, context)) continue;
+                if (!context->pool.contains(cell.features, ref)) continue;
                 const auto owner = resolveOwner(
-                    atlas->anchor, ref.flag, cx, cz, cell.landHeightM,
+                    atlas->anchor, ref.operation, cx, cz, cell.landHeightM,
                     featureSeed, regionsX, regionsZ, sphere, topology, context);
                 appendSymbol(result, seen, *presentation, features::Id(feature),
                              *atlas, owner);

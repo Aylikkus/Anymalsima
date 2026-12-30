@@ -19,21 +19,50 @@ Later hydrology can remove marine flags on dry depressions.
 
 Rock and soil placement, including climate rules shared by ground cover,
 plants and trees, accepts namespaced keys in `required_features` and
-`forbidden_features`. Existing names like `"Dense Forest"` still work.
+`forbidden_features`. Use `"base:dense_forest"` instead of a translated display name.
 All required entries must be present and any forbidden match blocks the
 placement. An absent namespaced key fails a requirement and passes an
 exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Feature operation suite 4
-includes water and climate profiles. Older operation snapshots are rejected
+including when generating an unexplored chunk. Feature operation suite 5
+uses the saved catalog as the entire membership dictionary. Older operation snapshots are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
 ID order.
 Changes to those dependencies can prevent loading. Restore the original
 data if the loader reports a mismatch. Texture images and translations can
 change independently.
+
+## Identity and terrain roles
+
+The namespaced `id` identifies the feature in rules, filters and saves.
+Renaming an ID requires updating every reference to it. Reusing a shipped
+ID gives a new definition no special behavior.
+
+The optional `label` is a gettext message used by the region inspector.
+Without a label the inspector shows the ID. Lower `display_order` values
+come first (0 through 32767, default 32767), with ties sorted by ID.
+Run `bash update_i18n.sh` to extract labels for translation.
+
+Most regional features only need placement and effects. When a regional
+feature also supplies one of the following terrain behaviors, give it the
+corresponding top-level `terrain_role`. Each role accepts one owner.
+A `landform` already supplies its operation and cannot also claim a role.
+
+| Role | Used for |
+| --- | --- |
+| `dunes` | Dune relief, outcrop suppression, oasis eligibility and sandy preview |
+| `reef` | Marine membership cleared when a depression dries |
+| `frozen_ground` | Frozen ground landforms and exclusions |
+| `forest_canopy` | Dense canopy decoration on the map |
+| `sandy_coast` | Beach refinement on the map |
+
+The engine implements these operations. You can change the owner, placement
+and effects in JSON. A new algorithm still requires engine support.
+
+## Regional placement
 
 Each file contains one object. For example, this marks temperate or warm
 plains one region from water on Torus.
@@ -596,8 +625,7 @@ Texture images, atlas metadata, translations and UI styling are cosmetic and
 are excluded from the generation snapshot: swapping artwork changes new
 previews without changing terrain or saved map bytes, and a missing cosmetic
 asset falls back to no icon (or the readable key) instead of invalidating
-terrain. Base feature labels and inspection order remain the legacy localized
-names; mod features fall back to their stable key.
+terrain. The saved definition includes its label and display order.
 
 ## Atlas icons
 
@@ -684,9 +712,7 @@ snapshot (`FGEN`). Changing or removing an icon affects new previews only;
 existing worlds keep their saved placement and terrain rules. Loading a save
 uses the currently installed presentation catalog when available and falls
 back to no icon when a cosmetic asset or feature presentation is missing, so
-a missing icon never invalidates usable terrain. Base feature labels keep
-their localized legacy names and ordering in the region inspection panel;
-mod IDs fall back to their readable namespaced key.
+a missing icon never invalidates usable terrain.
 
 ## Landform operations
 

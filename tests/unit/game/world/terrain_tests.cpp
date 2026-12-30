@@ -44,7 +44,7 @@ void close(double a, double b, double tolerance = 1e-6) {
 void addProfiles(TerrainNeighborhood& data, bool restrictSecond = false) {
     for (auto& value : data.regions) {
         const bool second = value.region.coord.x >= 2;
-        value.region.addFeature(FeatureMask::DESERT_DUNES);
+        value.region.addOperation(TerrainOp::Dunes);
         value.soil = {uint8_t(second ? 2 : 1),
                       uint8_t(second ? 3 : 2),
                       uint8_t(second ? 2 : 3),
@@ -53,7 +53,7 @@ void addProfiles(TerrainNeighborhood& data, bool restrictSecond = false) {
                       42};
         value.soil_rules = {SoilPlacement{}};
         if (second && restrictSecond) {
-            value.soil_rules[0].required_features = {FeatureMask::SWAMP};
+            value.soil_rules[0].required_features = {TerrainOp::MosaicCore};
             value.soil_rules[0].priority = 10;
         }
     }
@@ -110,7 +110,7 @@ World ravineWorld(const landforms::RavineStrip& strip, uint32_t seed,
             for (int x = x0; x <= x1; ++x) {
                 auto& region = world.regions[z * 18 + x];
                 region.ravine = strip.selector;
-                region.addFeature(FeatureMask::RAVINE);
+                region.addOperation(TerrainOp::Strip);
             }
     }
     test::bindSelector(world);
@@ -532,7 +532,7 @@ TEST(terrain_cliff_version_gate_keeps_legacy_surface) {
     for (auto& r : legacyWorld.regions) r.land_height_m = 420;
     auto& legacyHigh = legacyWorld.regions[1 * 5 + 2];
     legacyHigh.land_height_m = 620;
-    legacyHigh.addFeature(FeatureMask::CLIFF);
+    legacyHigh.addOperation(TerrainOp::Ridge);
     legacyWorld.generatorVersion = WorldMeta::CliffVersion - 1;
     auto legacyData = TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
     TerrainSampler legacy(legacyData);
@@ -555,7 +555,7 @@ TEST(terrain_cliff_landmark_ridge) {
     test::Assets assets;
     auto world = terrainWorld(6, 6, 420, LandType::HILLS);
     world.generatorVersion = WorldMeta::CliffLandmarkVersion;
-    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    world.regions[1 * 6 + 1].addOperation(TerrainOp::Ridge);
     auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler sampler(data);
     int shaped = 0, roofs = 0, supports = 0;
@@ -601,7 +601,7 @@ TEST(terrain_cliff_arrow_attached) {
     test::Assets assets;
     auto world = terrainWorld(6, 6, 420, LandType::HILLS);
     world.generatorVersion = WorldMeta::CliffArrowVersion;
-    world.regions[1 * 6 + 1].addFeature(FeatureMask::CLIFF);
+    world.regions[1 * 6 + 1].addOperation(TerrainOp::Ridge);
     const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler sampler(data);
     constexpr int side = 3 * TerrainTuning::RegionX;
@@ -661,7 +661,7 @@ TEST(terrain_cliff_overhang_recess) {
     for (auto& r : world.regions) r.land_height_m = 420;
     auto& high = world.regions[1 * 5 + 2];
     high.land_height_m = 620;
-    high.addFeature(FeatureMask::CLIFF);
+    high.addOperation(TerrainOp::Ridge);
     auto data = TerrainNeighborhood::capture(world, {2, 2}, assets);
     TerrainSampler sampler(data);
     const int64_t z = 192;
@@ -748,7 +748,7 @@ TEST(terrain_cliff_segments) {
     auto world = terrainWorld();
     for (auto& r : world.regions) r.land_height_m = r.coord.x < 2 ? 400 : 448;
     auto smoothData = TerrainNeighborhood::capture(world, {2, 2}, assets);
-    world.regions[12].addFeature(FeatureMask::CLIFF);
+    world.regions[12].addOperation(TerrainOp::Ridge);
     auto cliffData = TerrainNeighborhood::capture(world, {2, 2}, assets);
     auto neighbor = TerrainNeighborhood::capture(world, {1, 2}, assets);
     TerrainSampler smoothSurface(smoothData), cliffs(cliffData),
@@ -763,7 +763,7 @@ TEST(terrain_cliff_segments) {
     }
     CHECK(drops > 0);
     close(cliffs.surface(256, 256), smoothSurface.surface(256, 256));
-    world.regions[12].features = FeatureMask::RAVINE;
+    world.regions[12].features = TerrainOp::Strip;
     auto ravine = TerrainNeighborhood::capture(world, {2, 2}, assets);
     CHECK(TerrainSampler(ravine).surface(256, 320) >=
           smoothSurface.surface(256, 320));
@@ -774,11 +774,11 @@ TEST(terrain_ravine_version_gate_drops_legacy_lift) {
     auto legacyWorld = terrainWorld(5, 5, 420);
     for (auto& region : legacyWorld.regions)
         region.land_height_m = region.coord.x < 2 ? 400 : 448;
-    legacyWorld.regions[12].addFeature(FeatureMask::RAVINE);
+    legacyWorld.regions[12].addOperation(TerrainOp::Strip);
     legacyWorld.generatorVersion = WorldMeta::RavineLandmarkVersion - 1;
     auto controlWorld = legacyWorld;
     for (auto& region : controlWorld.regions)
-        region.removeFeature(FeatureMask::RAVINE);
+        region.removeOperation(TerrainOp::Strip);
     const auto legacyData =
         TerrainNeighborhood::capture(legacyWorld, {2, 2}, assets);
     const auto controlData =
@@ -1154,7 +1154,7 @@ TEST(terrain_soil_transition) {
     // priority) still blends across the border instead of stopping at it.
     for (auto& value : left.regions)
         if (value.region.coord.x >= 2)
-            value.region.addFeature(FeatureMask::SWAMP);
+            value.region.addOperation(TerrainOp::MosaicCore);
     const TerrainSampler wetland(left);
     int dry = 0, wetBand = 0;
     for (int z = 256; z < 384; z += 2) {
@@ -1533,12 +1533,12 @@ TEST(terrain_rock_contacts_blend_general_underground) {
     rocks[0].placement.allow_underwater = true;
     rocks[0].placement.allowed_land = {LandType::PLAINS, LandType::HILLS};
     rocks[0].placement.allowed_crust = {CrustType::CONTINENTAL};
-    rocks[0].placement.forbidden_features = {FeatureMask::VOLCANO};
+    rocks[0].placement.forbidden_features = {TerrainOp::Cone};
     rocks[1] = rocks[0];
     rocks[1].id = 2;
     rocks[1].name = "rocks.volcano_rock";
     rocks[1].block_name = "block3";
-    rocks[1].placement.required_features = {FeatureMask::VOLCANO};
+    rocks[1].placement.required_features = {TerrainOp::Cone};
     rocks[1].placement.forbidden_features.clear();
     assets.setData<Rock>(rocks);
 
@@ -1546,7 +1546,7 @@ TEST(terrain_rock_contacts_blend_general_underground) {
     world.generatorVersion = WorldMeta::GeneratorVersion;
     world.genSettings.width = world.width;
     world.genSettings.height = world.height;
-    world.regions[1].addFeature(FeatureMask::VOLCANO);
+    world.regions[1].addOperation(TerrainOp::Cone);
     const auto data = TerrainNeighborhood::capture(world, {0, 0}, assets);
 
     const auto blockAt = [&](int x, int y) {

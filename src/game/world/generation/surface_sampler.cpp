@@ -396,7 +396,7 @@ bool glacierIntersects(const World& world, int x, int z, int side) {
         for (int col = std::max(0, rx - 1);
              col <= std::min(world.width - 1, rx + 1); ++col) {
             const auto& owner = world.regions[size_t(row) * world.width + col];
-            if (!owner.hasFeature(FeatureMask::GLACIER)) continue;
+            if (!owner.hasOperation(TerrainOp::IceMass)) continue;
             const auto ice =
                 landforms::glacierAt(col, row, world.genSettings.feature_seed,
                                      world.featureContext.get());
@@ -420,7 +420,7 @@ bool SurfaceSampler::hasCliffCell(int x, int z) const {
                                              world.width, world.height);
     return cell.valid() &&
            world.regions[size_t(cell.centerZ) * world.width + cell.centerX]
-               .hasFeature(FeatureMask::CLIFF);
+               .hasOperation(TerrainOp::Ridge);
 }
 
 bool SurfaceSampler::hasCliffRoof(int x, int z) {
@@ -773,8 +773,8 @@ bool SurfaceSampler::hasMolten(int x0, int z0, int x1, int z1) const {
              rx < world.width && rx * side < x1; ++rx) {
             int x = rx * side + side / 2, z = rz * side + side / 2;
             if (x + 12 >= x0 && x - 12 < x1 && z + 12 >= z0 && z - 12 < z1 &&
-                world.regions[rz * world.width + rx].hasFeature(
-                    FeatureMask::VOLCANO))
+                world.regions[rz * world.width + rx].hasOperation(
+                    TerrainOp::Cone))
                 return true;
         }
     return false;

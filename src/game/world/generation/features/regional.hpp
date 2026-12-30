@@ -7,12 +7,10 @@
 #include "world/topology/surface_field.hpp"
 
 namespace features {
-// Bound once for a regional pass. Tags extend the native water exclusions
-// without treating marine decoration or surface ice as standing bodies.
+// Bind the standing_water tag once per pass, including custom features.
 class StandingWater {
    public:
     explicit StandingWater(const World& world);
-    bool tagged(const Region& region) const;
     bool contains(const Region& region) const;
 
    private:

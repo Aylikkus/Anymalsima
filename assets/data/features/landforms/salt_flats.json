@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:salt_flats",
+    "label": "Salt Flats",
+    "display_order": 19,
     "materials": {
         "salt_crust": "blocks.salt_crust"
     },

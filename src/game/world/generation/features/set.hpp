@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
-#include <array>
+#include <bit>
+#include <compare>
 #include <cstdint>
 #include <map>
 #include <stdexcept>
@@ -9,43 +10,60 @@
 
 #include "world/enums.hpp"
 
-namespace features {
-// Compatibility slots for native passes. The two tombstones stay empty.
-inline constexpr std::array<std::string_view, 26> NativeKeys{
-    "base:lake",
-    "base:delta",
-    "base:oasis",
-    "base:ice_sheet",
-    "base:glacier",
-    "base:permafrost",
-    "base:sea_ice",
-    "base:ravine",
-    "base:cliff",
-    "base:plateau",
-    "base:volcano",
-    "base:crater",
-    "base:swamp",
-    "base:marsh",
-    "",
-    "",
-    "base:dense_forest",
-    "base:clearing",
-    "base:dead_zone",
-    "base:burned_area",
-    "base:desert_dunes",
-    "base:salt_flats",
-    "base:badlands",
-    "base:beach",
-    "base:coral_reef",
-    "base:ice_grave"};
+// These are native algorithms and consumer roles, never feature identities.
+// Only the catalog knows which key (if any) supplies each operation.
+enum class TerrainOp : uint8_t {
+    Basin,
+    Bench,
+    Bowl,
+    Cone,
+    Distributary,
+    Dome,
+    Dunes,
+    ForestCanopy,
+    FrozenGround,
+    IceMass,
+    MosaicCore,
+    MosaicFringe,
+    Pan,
+    Pocket,
+    PolarCap,
+    Reef,
+    Ridge,
+    SandyCoast,
+    Sheet,
+    Strip,
+    ThinIce,
+    None
+};
 
-inline FeatureMask nativeFlag(std::string_view key) {
-    if (!key.empty())
-        for (size_t i = 0; i < NativeKeys.size(); ++i)
-            if (key == NativeKeys[i]) return FeatureMask(1u << i);
-    return FeatureMask::None;
+// Keep per-region edits local during parallel generation. This storage is
+// private to the runtime and independent of the catalog's feature count.
+class TerrainOps {
+    uint32_t bits = 0;
+    static_assert(unsigned(TerrainOp::None) <= 32);
+
+   public:
+    constexpr TerrainOps() = default;
+    constexpr TerrainOps(TerrainOp op)
+        : bits(op == TerrainOp::None ? 0 : 1u << unsigned(op)) {}
+    auto operator<=>(const TerrainOps&) const = default;
+    bool any(TerrainOps selection) const { return bits & selection.bits; }
+    int count(TerrainOps selection) const {
+        return std::popcount(bits & selection.bits);
+    }
+    void add(TerrainOps other) { bits |= other.bits; }
+    void remove(TerrainOps other) { bits &= ~other.bits; }
+    friend constexpr TerrainOps operator|(TerrainOps a, TerrainOps b) {
+        a.bits |= b.bits;
+        return a;
+    }
+};
+inline constexpr TerrainOps operator|(TerrainOp a, TerrainOp b) {
+    return TerrainOps(a) | TerrainOps(b);
 }
 
+namespace features {
 // A compact, precomputed lookup token for asset filters. Never persisted.
 // The compiler checks collisions before publishing the catalog.
 using Token = uint64_t;
@@ -55,31 +73,29 @@ inline Token token(std::string_view key) {
     return value;
 }
 struct Reference {
-    FeatureMask flag;
+    TerrainOp operation = TerrainOp::None;
+    // Catalog entries are resolved once. Standalone habitat filters resolve
+    // against the world being sampled, which can use a saved catalog.
+    bool resolved = false;
     Token key = 0;
-    Reference(FeatureMask f) : flag(f) {}
-    explicit Reference(std::string_view name)
-        : flag(nativeFlag(name)), key(token(name)) {}
+    Reference(TerrainOp op) : operation(op), resolved(true) {}
+    explicit Reference(std::string_view name) : key(token(name)) {}
 };
 
 struct Set {
-    FeatureMask native = FeatureMask::None;
+    TerrainOps operations;
     uint32_t overflow = 0;
     Set() = default;
-    Set(FeatureMask f) : native(f) {}
-    Set(uint32_t bits) : native(FeatureMask(bits)) {}
-    explicit operator uint32_t() const { return uint32_t(native); }
-    bool operator==(const Set&) const = default;
-    FeatureMask operator&(FeatureMask f) const { return native & f; }
-    void operator|=(uint32_t bits) { native = native | FeatureMask(bits); }
-    void operator&=(uint32_t bits) { native = native & FeatureMask(bits); }
+    Set(TerrainOp op) : operations(op) {}
+    Set(TerrainOps ops) : operations(ops) {}
+    auto operator<=>(const Set&) const = default;
 };
 using Members = std::vector<Token>;
 struct Pool {
     std::vector<Members> sets{{}};
     bool contains(Set set, Reference ref) const {
-        if (ref.flag != FeatureMask::None)
-            return (set & ref.flag) != FeatureMask::None;
+        if (ref.operation != TerrainOp::None)
+            return set.operations.any(ref.operation);
         return set.overflow &&
                std::ranges::binary_search(sets.at(set.overflow), ref.key);
     }

@@ -266,7 +266,7 @@ TEST(sphere_world_generation_produces_a_map) {
     for (int z = 0; z < world.height; ++z)
         for (int x = 0; x < world.width; ++x) {
             const auto& region = world.regions[size_t(z) * world.width + x];
-            if (region.hasFeature(FeatureMask::ICE_GRAVE)) {
+            if (region.hasOperation(TerrainOp::PolarCap)) {
                 CHECK(ice_grave::candidateSphereRegion(x, z, world.width));
                 CHECK(ice_grave::eligible(region.temperature_c));
             }

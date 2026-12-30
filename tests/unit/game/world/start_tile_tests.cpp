@@ -90,7 +90,7 @@ std::optional<Vec2u> findVolcanoColumn(const World& world) {
         for (int x = 0; x < world.width; ++x) {
             const Region& region =
                 world.regions[size_t(z) * size_t(world.width) + size_t(x)];
-            if (!region.hasFeature(FeatureMask::VOLCANO) ||
+            if (!region.hasOperation(TerrainOp::Cone) ||
                 !landforms::siteEligible(region))
                 continue;
             return Vec2u{

@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:clearing",
+    "label": "Clearing",
+    "display_order": 15,
     "tags": ["vegetation"],
     "noise_fields": [
         {

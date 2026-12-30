@@ -201,7 +201,7 @@ mangrove.
   Death/lifespan timers, saved birth days and cut dates stay chronological.
   Cut ages are stored in growth-age units and converted back with the
   anchor's rate, so legacy records (rate 1) replay unchanged.
-- `FeatureMask::CORAL_REEF` is now a broad warm-coast candidate (water or a
+- `base:coral_reef` is now a broad warm-coast candidate (water or a
   region next to water) with no regional noise veto. `flora.coral` decides
   from final water: salt water only, depth 1–6 tiles above the supporting
   bed, temperature above 20 °C, not frozen, and the whole colony below the
@@ -600,7 +600,7 @@ same broad footprint as volcanoes while keeping them distinct features.
 instead of one straight outlet. Worlds saved at 41 keep their single channel,
 floodplain flags and saved river profiles.
 
-- The existing `FeatureMask::DELTA` label is now the delta's site marker. A
+- The existing `base:delta` label is now the delta's site marker. A
   coastal river region (`water_distance == 1`) with any traced flow above the
   source threshold gets a strength-weighted deterministic roll; stronger
   trunks are more likely to build a fan. The former fixed 20-unit strength
@@ -672,7 +672,7 @@ reshapes the cell landmark. Worlds saved at 45 keep their original cliff
 spans and use the updated distant mesh.
 
 - Cliff sites are chosen one per 3×3 region cell. The cell's centre region
-  carries `FeatureMask::CLIFF`; a 22% deterministic roll activates a cell. A
+  carries `base:cliff`; a 22% deterministic roll activates a cell. A
   cell is skipped when its centre is water, shore, river, swamp, marsh, oasis,
   floodplain, lake or delta, or when any region in the cell is badlands, salt
   flat, plateau, crater, volcano, ice sheet or glacier. A ravine inside the
@@ -768,7 +768,7 @@ generated chunks; generator 48 ignores that lift and never adds the old
   row, direction and length in the cell, so a real upland-to-lowland
   transition is not missed by a single random layout roll.
 - The chosen layout is stored as a compact selector in the new `Region::ravine`
-  field on every member region, next to `FeatureMask::RAVINE`. The sampler
+  field on every member region, next to `base:ravine`. The sampler
   decodes the same selector from any member in its halo; no world-wide owner
   list is needed. [Format 6](feature-sets.md) stores one selector and its
   member indices in `FINS` and restores them before terrain sampling.

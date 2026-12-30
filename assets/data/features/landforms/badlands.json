@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:badlands",
+    "label": "Badlands",
+    "display_order": 20,
     "landform": {
         "op": "dome",
         "salt": 1111573580,

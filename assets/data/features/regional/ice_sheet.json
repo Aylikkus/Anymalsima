@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:ice_sheet",
+    "label": "Ice Sheet",
+    "display_order": 3,
     "tags": ["water", "cold"],
     "landform": {"op": "frozen_cover", "layer": "sheet", "depth_m": 16, "sphere_temperature_lt_c": -15},
     "placement": [

@@ -1,6 +1,9 @@
 {
     "schema_version": 1,
     "id": "base:desert_dunes",
+    "label": "Desert Dunes",
+    "display_order": 18,
+    "terrain_role": "dunes",
     "tags": ["land", "dry"],
     "noise_fields": [
         {

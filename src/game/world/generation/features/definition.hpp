@@ -9,7 +9,7 @@
 #include <variant>
 #include <vector>
 
-#include "world/enums.hpp"
+#include "set.hpp"
 
 namespace features {
 // Ordered placement barriers. Stage order is part of the runtime contract.
@@ -261,6 +261,9 @@ enum class DefinitionKind : uint8_t { Feature, WorldMaterials };
 
 struct Landform;
 struct Definition {
+    TerrainOp terrainRole = TerrainOp::None;
+    std::string label;
+    int displayOrder = 32767;
     std::shared_ptr<const Landform> landform;
     std::string file;
     std::string key;

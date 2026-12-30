@@ -118,13 +118,11 @@ struct Ridge {
     double widthAt(double t) const {
         return .035 + .965 * std::pow(1. - t, taper);
     }
-    FeatureMask exclusions() const {
-        auto mask = FeatureMask::BADLANDS | FeatureMask::SALT_FLATS |
-                    FeatureMask::PLATEAU | FeatureMask::CRATER |
-                    FeatureMask::VOLCANO | FeatureMask::RAVINE;
-        return exclude_snowfields
-                   ? mask | FeatureMask::ICE_SHEET | FeatureMask::GLACIER
-                   : mask;
+    TerrainOps exclusions() const {
+        auto mask = TerrainOp::Dome | TerrainOp::Pan | TerrainOp::Bench |
+                    TerrainOp::Bowl | TerrainOp::Cone | TerrainOp::Strip;
+        return exclude_snowfields ? mask | TerrainOp::Sheet | TerrainOp::IceMass
+                                  : mask;
     }
 };
 struct IceMass {
@@ -205,17 +203,13 @@ struct LocalRelief {
     std::vector<LocalLayer> layers;
 };
 struct Landform {
-    FeatureMask slot;
+    TerrainOp slot;
     std::variant<LocalRelief, PolarCap, FrozenCover, Basin, Distributary,
                  Pocket, Mosaic, IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl,
                  Bench>
         parameters;
 };
 struct LandformProgram {
-    // Resolve compatibility slots to persistent keys without scanning the
-    // catalog for every instance in a world map.
-    std::array<std::optional<Id>, NativeKeys.size()> owners{};
-
     std::vector<std::pair<Reference, LocalRelief>> local;
     IceProfile ice;
     Basin basin;

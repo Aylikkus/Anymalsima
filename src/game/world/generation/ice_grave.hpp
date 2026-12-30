@@ -81,7 +81,7 @@ inline bool selected(const World& world, int x, int z, float baselineC) {
 }
 
 inline bool flagged(const Region& region) {
-    return region.hasFeature(FeatureMask::ICE_GRAVE);
+    return region.hasOperation(TerrainOp::PolarCap);
 }
 
 namespace detail {

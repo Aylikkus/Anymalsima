@@ -293,22 +293,22 @@ std::vector<PreviewCell> baselineCells(int regions, bool sphere) {
             PreviewCell cell = atlasLandCell(0.62f);
             cell.landHeightM = 180;
             if (!sphere && x == 5 && z == 5) {
-                cell.features = uint32_t(FeatureMask::VOLCANO);
+                cell.features = TerrainOp::Cone;
                 cell.landHeightM = 420;
             }
             if (!sphere && x == 10 && z == 10) {
-                cell.features = uint32_t(FeatureMask::VOLCANO);
+                cell.features = TerrainOp::Cone;
                 cell.landHeightM = 620;
                 cell.temperatureC = -25.0f;
             }
             if (!sphere && x == 12 && z == 3) {
                 cell = atlasWaterCell(0.35f);
-                cell.features = uint32_t(FeatureMask::VOLCANO);
+                cell.features = TerrainOp::Cone;
                 cell.landHeightM = 420;
             }
             if (sphere && x == 0 && (z == 6 || z == 25)) {
                 cell.height = 0.75f;
-                cell.features = uint32_t(FeatureMask::VOLCANO);
+                cell.features = TerrainOp::Cone;
                 cell.landHeightM = 420;
             }
             cells[size_t(z) * regions + x] = cell;
@@ -797,9 +797,9 @@ TEST(feature_atlas_owner_dedup_priority_layer_and_clipping) {
     for (const auto& [x, z] :
          {std::pair{0, 0}, std::pair{1, 0}, std::pair{2, 0}, std::pair{1, 1}})
         multiCells[size_t(z) * 6 + x].features =
-            features::Set(FeatureMask::CLIFF);
+            features::Set(TerrainOp::Ridge);
     auto singleCells = atlasCells(6, 6, 6);
-    singleCells[0].features = features::Set(FeatureMask::CLIFF);
+    singleCells[0].features = features::Set(TerrainOp::Ridge);
     preview_raster::Request multi =
         atlasRequest(6, 192, multiCells, catalog.get(), context);
     multi.overheadSymbols = true;
@@ -912,6 +912,7 @@ TEST(feature_atlas_spatial_scan_and_cancellation) {
     auto lake = features::parse("lake.json", doc.dump());
     auto catalog = features::compile({lake}, &assets);
     ModPool pool;
+    auto lakeSet = pool.add({"base:lake"});
     auto context = std::make_shared<const features::Context>(
         modContext(catalog, std::move(pool.pool)));
     World world;
@@ -934,7 +935,7 @@ TEST(feature_atlas_spatial_scan_and_cancellation) {
         }
     for (const auto& [x, z] :
          {std::pair{1, 1}, std::pair{3, 2}, std::pair{7, 7}})
-        world.regions[size_t(z) * 8 + size_t(x)].addFeature(FeatureMask::LAKE);
+        world.regions[size_t(z) * 8 + size_t(x)].features = lakeSet;
 
     const auto collected =
         preview_symbols::collectFeatureSymbols(world, catalog.get());
@@ -1041,6 +1042,7 @@ TEST(feature_atlas_preview_build_stage_world_and_save_roundtrip) {
     world.generatorVersion = WorldMeta::GeneratorVersion;
     world.setShape(WorldShape::Torus);
     ModPool pool;
+    auto lakeSet = pool.add({"base:lake"});
     auto context = std::make_shared<features::Context>(
         modContext(catalogOld, std::move(pool.pool)));
     context->seed = uint32_t(world.genSettings.feature_seed);
@@ -1058,7 +1060,7 @@ TEST(feature_atlas_preview_build_stage_world_and_save_roundtrip) {
         }
     for (const auto& [x, z] :
          {std::pair{1, 1}, std::pair{3, 2}, std::pair{7, 7}})
-        world.regions[size_t(z) * 8 + size_t(x)].addFeature(FeatureMask::LAKE);
+        world.regions[size_t(z) * 8 + size_t(x)].features = lakeSet;
 
     preview_build::AtlasInput worldInput;
     worldInput.capture(&world, {});
@@ -1087,7 +1089,7 @@ TEST(feature_atlas_preview_build_stage_world_and_save_roundtrip) {
     // generation snapshot, saved map bytes, or reloaded region membership.
     World changed = world;
     auto changedContext = std::make_shared<features::Context>(
-        modContext(catalogNew, features::Pool{}));
+        modContext(catalogNew, context->pool));
     changedContext->seed = context->seed;
     changed.featureContext = changedContext;
     const Bytes oldBytes = world_map_codec::encode(world);
@@ -1095,10 +1097,14 @@ TEST(feature_atlas_preview_build_stage_world_and_save_roundtrip) {
     CHECK(oldBytes == newBytes);
     test::FloraAssets noIcons;
     auto reloaded = world_map_codec::decode(oldBytes, &noIcons);
-    CHECK(reloaded.regions[1 * 8 + 1].hasFeature(FeatureMask::LAKE));
-    CHECK(reloaded.regions[2 * 8 + 3].hasFeature(FeatureMask::LAKE));
-    CHECK(reloaded.regions[7 * 8 + 7].hasFeature(FeatureMask::LAKE));
-    CHECK(!reloaded.regions[0].hasFeature(FeatureMask::LAKE));
+    CHECK(reloaded.regions[1 * 8 + 1].hasFeature(
+        features::Reference("base:lake"), reloaded.featureContext.get()));
+    CHECK(reloaded.regions[2 * 8 + 3].hasFeature(
+        features::Reference("base:lake"), reloaded.featureContext.get()));
+    CHECK(reloaded.regions[7 * 8 + 7].hasFeature(
+        features::Reference("base:lake"), reloaded.featureContext.get()));
+    CHECK(!reloaded.regions[0].hasFeature(features::Reference("base:lake"),
+                                          reloaded.featureContext.get()));
 }
 
 TEST(feature_atlas_inspection_labels_keep_legacy_order) {
@@ -1115,26 +1121,28 @@ TEST(feature_atlas_inspection_labels_keep_legacy_order) {
         doc["id"] = id;
         return doc;
     };
-    auto lake = features::parse("lake.json", placementDoc("base:lake").dump());
+    auto doc = placementDoc("example:lagoon");
+    doc["label"] = "Lake";
+    doc["display_order"] = 5;
+    auto lake = features::parse("lake.json", doc.dump());
+    doc["id"] = "example:beach";
+    doc["label"] = "Beach";
+    doc["display_order"] = 10;
+    auto beach = features::parse("beach.json", doc.dump());
     auto extra =
         features::parse("extra.json", placementDoc("mod:extra").dump());
-    auto catalog = features::compile({extra, lake});
+    auto catalog = features::compile({extra, lake, beach});
     ModPool pool;
-    auto set = pool.add({"mod:extra"});
-    set |= uint32_t(FeatureMask::LAKE | FeatureMask::BEACH);
+    auto set = pool.add({"mod:extra", "example:lagoon", "example:beach"});
     features::Context context;
     context.catalog = catalog;
     context.pool = std::move(pool.pool);
     const auto labels = feature_labels::active(set, &context);
     CHECK(labels.size() == 3);
-    EQUAL(labels[0], std::string("Lake"), "legacy base label first");
-    EQUAL(labels[1], std::string("Beach"), "legacy bit order");
+    EQUAL(labels[0], std::string("Lake"), "lower display order first");
+    EQUAL(labels[1], std::string("Beach"), "authored display order");
     EQUAL(labels[2], std::string("mod:extra"), "mod key fallback");
-    const auto legacy = feature_labels::active(set, nullptr);
-    CHECK(legacy.size() == 2);
-    EQUAL(legacy[0], std::string("Lake"), "legacy-only lake");
-    EQUAL(legacy[1], std::string("Beach"), "legacy-only beach");
-
+    CHECK(feature_labels::active(set, nullptr).empty());
     const auto cliffBytes = FileIO::readBytes(
         std::string(ASSET_ROOT) + "/assets/data/features/landforms/cliff.json");
     Json cliffDoc = Json::parse(std::string(
@@ -1146,10 +1154,10 @@ TEST(feature_atlas_inspection_labels_keep_legacy_order) {
     features::Context replacementContext;
     replacementContext.catalog = replacement;
     features::Set cliffSet;
-    cliffSet |= uint32_t(FeatureMask::CLIFF);
+    cliffSet.operations.add(TerrainOp::Ridge);
     const auto replacementLabels =
         feature_labels::active(cliffSet, &replacementContext);
     CHECK(replacementLabels.size() == 1);
-    EQUAL(replacementLabels[0], std::string("mod:cliff"),
-          "replacement key stays readable");
+    EQUAL(replacementLabels[0], std::string("Cliff"),
+          "label follows the definition");
 }

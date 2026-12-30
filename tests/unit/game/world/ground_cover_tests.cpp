@@ -344,7 +344,7 @@ TEST(cover_cliff_lip) {
     loadTestRock(assets);
     auto world = plainsWorld(6, 6);
     world.generatorVersion = WorldMeta::TorusGeneratorVersion;
-    world.regions[7].addFeature(FeatureMask::CLIFF);
+    world.regions[7].addOperation(TerrainOp::Ridge);
     const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler sampler(data);
     SurfaceSampler lod(world, assets);
@@ -373,7 +373,7 @@ TEST(cover_cliff_floor) {
     loadTestRock(assets);
     auto world = plainsWorld(6, 6);
     world.generatorVersion = WorldMeta::TorusGeneratorVersion;
-    world.regions[7].addFeature(FeatureMask::CLIFF);
+    world.regions[7].addOperation(TerrainOp::Ridge);
     const auto data = TerrainNeighborhood::capture(world, {1, 1}, assets);
     TerrainSampler sampler(data);
     for (int z = 0; z < 384; z += 4)
@@ -748,7 +748,7 @@ TEST(cover_sphere_folds) {
     for (auto& region : world.regions) {
         region.humidity = float(region.coord.x) / world.width;
         region.temperature_c = float(region.coord.y);
-        if (region.coord.y > 8) region.addFeature(FeatureMask::DENSE_FOREST);
+        if (region.coord.y > 8) region.addOperation(TerrainOp::ForestCanopy);
     }
     for (int edge : {0, n}) {
         for (int t : {0, 64, 311, n / 2, n - 1}) {

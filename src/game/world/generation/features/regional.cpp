@@ -14,19 +14,12 @@ StandingWater::StandingWater(const World& world)
         if (auto tag = context->catalog->findTag("standing_water"))
             taggedIds = context->catalog->taggedFeatures(*tag);
 }
-bool StandingWater::tagged(const Region& region) const {
+bool StandingWater::contains(const Region& region) const {
     return std::ranges::any_of(taggedIds, [&](Id id) {
         return region.hasFeature(context->catalog->references[id],
                                  context.get());
     });
 }
-bool StandingWater::contains(const Region& region) const {
-    return region.hasFeature(FeatureMask::SWAMP | FeatureMask::MARSH |
-                             FeatureMask::OASIS | FeatureMask::LAKE |
-                             FeatureMask::DELTA) ||
-           tagged(region);
-}
-
 RegionalNoise::RegionalNoise(const World& world)
     : context(world.featureContext),
       width(world.width),
@@ -236,12 +229,12 @@ void RegionalEvaluator::collect(Region& region, Members& result) {
     const auto& refs = context->catalog->references;
     result.clear();
     for (size_t i = 0; i < refs.size(); ++i)
-        if (refs[i].flag == FeatureMask::None) {
+        if (refs[i].operation == TerrainOp::None) {
             if (membership[i]) result.push_back(refs[i].key);
         } else if (membership[i])
-            region.addFeature(refs[i].flag);
+            region.addOperation(refs[i].operation);
         else
-            region.removeFeature(refs[i].flag);
+            region.removeOperation(refs[i].operation);
 }
 
 // Work on compact sets and vegetation. Consecutive local rules share one

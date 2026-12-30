@@ -141,8 +141,8 @@ class SoilGenerator {
         double threshold = 0.04;
         if (r.land == LandType::MOUNTAINS) threshold = 0.55;
         if (r.land == LandType::PEAK) threshold = 0.75;
-        if (r.hasFeature(FeatureMask::CLIFF)) threshold = 0.82;
-        if (r.hasFeature(FeatureMask::DESERT_DUNES)) threshold = 0;
+        if (r.hasOperation(TerrainOp::Ridge)) threshold = 0.82;
+        if (r.hasOperation(TerrainOp::Dunes)) threshold = 0;
         // A carved wetland bed or rim keeps its local soil even where the
         // regional exposure field would normally leave a rocky patch.
         if (!force && exposure < threshold) return out;

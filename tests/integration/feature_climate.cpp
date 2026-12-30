@@ -21,22 +21,16 @@ bool sphereAbsentChecked = false;
 
 struct Expected {
     const char* key;
-    FeatureMask flag;
     size_t torus;
     size_t sphere;
     bool rare = false;
 };
 constexpr Expected expected[] = {
-    {"base:sea_ice", FeatureMask::SEA_ICE, 781, 297},
-    {"base:ice_sheet", FeatureMask::ICE_SHEET, 227, 155},
-    {"base:coral_reef", FeatureMask::CORAL_REEF, 1100, 394},
-    {"base:permafrost", FeatureMask::PERMAFROST, 329, 524},
-    {"base:beach", FeatureMask::BEACH, 300, 240},
-    {"base:desert_dunes", FeatureMask::DESERT_DUNES, 12, 32},
-    {"base:clearing", FeatureMask::CLEARING, 6, 142},
-    {"base:dense_forest", FeatureMask::DENSE_FOREST, 189, 443},
-    {"base:burned_area", FeatureMask::BURNED_AREA, 1, 0, true},
-    {"base:dead_zone", FeatureMask::DEAD_ZONE, 4, 0, true},
+    {"base:sea_ice", 781, 297},       {"base:ice_sheet", 227, 155},
+    {"base:coral_reef", 1100, 394},   {"base:permafrost", 329, 524},
+    {"base:beach", 300, 240},         {"base:desert_dunes", 12, 32},
+    {"base:clearing", 6, 142},        {"base:dense_forest", 189, 443},
+    {"base:burned_area", 1, 0, true}, {"base:dead_zone", 4, 0, true},
 };
 
 // Reconstruct the climate input before dune placement so a missing
@@ -79,7 +73,7 @@ void verify(const World& world, const char* stage, bool includeRare) {
         const auto& region = world.regions[i];
         const bool wet = sphere && ocean.at(i);
         auto input = region;
-        input.features = FeatureMask::None;
+        input.features = TerrainOp::None;
         input.vegetation = baseline(input, sphere, wet);
         CHECK(evaluator.evaluate(input, wet,
                                  includeRare ? features::LastStage
@@ -88,7 +82,9 @@ void verify(const World& world, const char* stage, bool includeRare) {
         for (size_t j = 0; j < ids.size(); ++j) {
             const auto& e = expected[j];
             const bool match = evaluator.contains(ids[j]);
-            EQUAL(match, region.hasFeature(e.flag),
+            EQUAL(match,
+                  region.hasFeature(catalog->references[ids[j]],
+                                    world.featureContext.get()),
                   std::string(stage) + " " + e.key + " at " +
                       std::to_string(i % 64) + "," + std::to_string(i / 64));
             hits[j] += match;
@@ -124,8 +120,9 @@ void feature_trace::capture(const World& world, const char* stage,
         CHECK(!sphereAbsentChecked);
         sphereAbsentChecked = true;
         for (size_t i = 0; i < world.regions.size(); ++i)
-            CHECK(!world.regions[i].hasFeature(FeatureMask::BURNED_AREA |
-                                               FeatureMask::DEAD_ZONE));
+            for (auto key : {"base:burned_area", "base:dead_zone"})
+                CHECK(!world.regions[i].hasFeature(features::Reference(key),
+                                                   world.featureContext.get()));
     }
 }
 

@@ -10,7 +10,7 @@ namespace feature_codec {
 // never cross the file boundary.
 struct Table {
     std::vector<features::Set> sets;
-    std::map<std::pair<uint32_t, uint32_t>, uint32_t> indices;
+    std::map<features::Set, uint32_t> indices;
     uint32_t intern(features::Set set);
 };
 Bytes snapshot(const World& world);

@@ -895,8 +895,8 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                             sampler.tileSurface(path[i].x, path[i].y);
                         bypass[i] = {path[i], floor, 0, up.depth, up.radius};
                         bypass[i].landmark =
-                            (ground[region].features & FeatureMask::BADLANDS) !=
-                                FeatureMask::None ||
+                            ground[region].features.operations.any(
+                                TerrainOp::Dome) ||
                             sampler.fineSurfaceIntersects(path[i].x, path[i].y,
                                                           1);
                         if (!gradeEdge(bypass[i], previous, false)) {
@@ -1046,8 +1046,8 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
                 for (int ox = -1; ox <= 1; ++ox) {
                     const int r =
                         regionAt(tile.x + ox * Side, tile.y + oz * Side);
-                    if (r >= 0 && (ground[r].features & FeatureMask::DELTA) !=
-                                      FeatureMask::None)
+                    if (r >= 0 && ground[r].features.operations.any(
+                                      TerrainOp::Distributary))
                         return true;
                 }
             return false;
@@ -1433,8 +1433,7 @@ bool GeneratedHydrology::buildReaches(const std::function<bool()>& cancelled,
             groundAtTile(tile);
             const auto p = topology.canonicalTile(tile.x, tile.y).canonical;
             const int region = regionAt(p.x, p.z);
-            if ((ground[region].features & FeatureMask::BADLANDS) !=
-                FeatureMask::None)
+            if (ground[region].features.operations.any(TerrainOp::Dome))
                 return true;
             const int pad = int(std::ceil(radius));
             return active->sampler.fineSurfaceIntersects(p.x - pad, p.z - pad,
@@ -1936,8 +1935,7 @@ bool GeneratedHydrology::buildCertifiedDeltas(
                         const int pad = int(std::ceil(widthAtStation));
                         const auto features =
                             ground[regionAt(canonical.x, canonical.y)].features;
-                        if ((features & FeatureMask::BADLANDS) !=
-                                FeatureMask::None ||
+                        if (features.operations.any(TerrainOp::Dome) ||
                             surveyAt(canonical).fineSurfaceIntersects(
                                 canonical.x - pad, canonical.y - pad,
                                 2 * pad + 1)) {

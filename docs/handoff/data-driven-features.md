@@ -1,5 +1,11 @@
 # Data-driven region features
 
+**Current implementation.** Operation suite 5 resolves membership, habitat
+filters, labels and save keys from the compiled JSON catalog. Native terrain
+operations have a single owner selected by the definition. Ordinary features
+share interned key sets. The historical bit order exists only in the frozen
+regression tests. See [authoring features](../modding/features.md) for the schema.
+
 **Status** — Approved design, [Gate A complete](feature-reference.md),
 [Gate B complete](feature-compiler.md), [Gate C complete](feature-sets.md),
 [Gate D complete](regional-selectors.md),
@@ -48,7 +54,7 @@ output settle discrepancies with older design notes.
 ### Gate A — inventory and differential runner
 
 1. Trace each feature from first write through later removal, relabeling,
-   geometry, every reader, preview and loading. Search for `FeatureMask`,
+   geometry, every reader, preview and loading. Search for `TerrainOp`,
    `.features`, `hasFeature`, `LandmarkKind`, material keys, salts and derived
    fields. Include implicit effects such as changing vegetation to NONE.
    Record a table per topology and supported version range with ordered stages,
@@ -67,7 +73,7 @@ output settle discrepancies with older design notes.
    digests for quick localization and durable small regressions. Require full
    field comparisons in the differential runs, including all-air chunks.
    Never compare struct padding, addresses, temporary indices or unordered
-   iteration. Translate legacy bits through a frozen key table. Separately
+   iteration. Translate keys to the frozen order in tests only. Separately
    verify actual tile numeric IDs and their resource mappings.
 4. Capture every canonical region after each observable placement barrier,
    after hydrology/relabeling and at final publication. Compare feature keys,
@@ -200,7 +206,7 @@ or efficiency, but parameterize them and demonstrate reuse under another ID.
 
 ### Gate C — feature sets, instances and persistence
 
-- Replace the fixed `FeatureMask` as runtime authority. Prototype a compact
+- Use the compiled catalog as runtime authority. Prototype a compact
   interned set handle versus an inline mask with sparse overflow. Benchmark
   memory, edits, queries and neighborhood capture on a 2048² world and dense
   mod fixtures. Retain the 64-byte `Region` limit. Avoid per-region containers.

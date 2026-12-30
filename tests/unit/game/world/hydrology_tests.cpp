@@ -769,7 +769,7 @@ TEST(hydrology_natural_reach_profiles_and_coastal_preview) {
     for (int row = 0; row < steep.height; ++row) {
         auto& ledge = steep.regions[row * steep.width + 1];
         ledge.land_height_m += 55;
-        ledge.addFeature(FeatureMask::CLIFF);
+        ledge.addOperation(TerrainOp::Ridge);
     }
     steep.hydrology = GeneratedHydrology::build(steep, {}, true, true);
     size_t steepFalls = 0;
@@ -1532,7 +1532,8 @@ TEST(hydrology_certified_delta_outlets_on_both_worlds) {
                 CHECK(sharedFace);
                 const int index =
                     outlet.mouth.y / Side * world.width + outlet.mouth.x / Side;
-                CHECK(world.regions[index].hasFeature(FeatureMask::DELTA));
+                CHECK(
+                    world.regions[index].hasOperation(TerrainOp::Distributary));
             }
         }
         EQUAL(sawBroadMouth, true,
@@ -4450,7 +4451,7 @@ TEST(hydrology_bed_fast_seam_edit_stays_dry_on_reload) {
         region = test::regionAt(330);
         region.coord = {unsigned(i % 2), unsigned(i / 2)};
         region.land = LandType::DEEP_WATER;
-        region.addFeature(FeatureMask::ICE_GRAVE);
+        region.addOperation(TerrainOp::PolarCap);
     }
     test::bindSelector(world);
     world.hydrology = GeneratedHydrology::build(world, {}, false);
@@ -5118,7 +5119,7 @@ TEST(hydrology_natural_marsh_bank_does_not_drain) {
             region.humidity = .8f;
             region.temperature_c = 18;
         }
-    world.regions[12].addFeature(FeatureMask::MARSH);
+    world.regions[12].addOperation(TerrainOp::MosaicFringe);
     test::bindSelector(world);
     world.hydrology = GeneratedHydrology::build(world);
     world.reservoirs = std::make_shared<Reservoirs>(world.hydrology);

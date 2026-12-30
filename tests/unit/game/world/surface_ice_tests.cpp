@@ -329,8 +329,8 @@ TEST(surface_ice_regional_features_supply_deep_and_sea_ice) {
         world.regions[i].land = LandType::WATER;
         world.regions[i].temperature_c = -20.f;
     }
-    world.regions[0].addFeature(FeatureMask::ICE_SHEET);
-    world.regions[1].addFeature(FeatureMask::SEA_ICE);
+    world.regions[0].addOperation(TerrainOp::Sheet);
+    world.regions[1].addOperation(TerrainOp::ThinIce);
     test::bindSelector(world);
     surface_ice::Regional regional(world);
     CHECK(regional.update(0.));

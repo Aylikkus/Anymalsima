@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:burned_area",
+    "label": "Burned Area",
+    "display_order": 17,
     "tags": ["vegetation", "disturbance"],
     "materials": {"ash": "blocks.ash"},
     "effects": [

@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:marsh",
+    "label": "Marsh",
+    "display_order": 13,
     "tags": [
         "standing_water"
     ],

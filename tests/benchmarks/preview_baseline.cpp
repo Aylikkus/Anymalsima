@@ -242,7 +242,7 @@ Site findRiverMouth(const World& world) {
             const Region& r =
                 world.regions[size_t(z) * world.width + size_t(x)];
             const bool flows = r.river.flow != RiverFlowDirection::NO ||
-                               r.hasFeature(FeatureMask::DELTA);
+                               r.hasOperation(TerrainOp::Distributary);
             if (!flows || r.land_height_m < SEA_LEVEL_Y) continue;
 
             bool sea = false;
@@ -257,7 +257,7 @@ Site findRiverMouth(const World& world) {
             if (!sea) continue;
 
             const double distance = centerDistance(world, x, z);
-            const bool delta = r.hasFeature(FeatureMask::DELTA);
+            const bool delta = r.hasOperation(TerrainOp::Distributary);
             Site& target = delta ? best : fallback;
             double& targetDistance = delta ? bestDistance : fallbackDistance;
             if (distance < targetDistance) {
@@ -272,7 +272,7 @@ Site findRiverMouth(const World& world) {
     return best.found ? best : fallback;
 }
 
-Site findFeature(const World& world, FeatureMask mask,
+Site findFeature(const World& world, TerrainOp mask,
                  const std::string& detail) {
     Site site;
     double bestDistance = std::numeric_limits<double>::max();
@@ -280,7 +280,7 @@ Site findFeature(const World& world, FeatureMask mask,
         for (int x = 0; x < world.width; ++x) {
             const Region& r =
                 world.regions[size_t(z) * world.width + size_t(x)];
-            if (!r.hasFeature(mask)) continue;
+            if (!r.hasOperation(mask)) continue;
             const double distance = centerDistance(world, x, z);
             if (distance >= bestDistance) continue;
             bestDistance = distance;
@@ -301,7 +301,7 @@ Site findDepression(const World& world) {
                 world.regions[size_t(z) * world.width + size_t(x)];
             if (r.land != LandType::DEPRESSION) continue;
             // Prefer a true dry basin over a salt pan.
-            const bool salt = r.hasFeature(FeatureMask::SALT_FLATS);
+            const bool salt = r.hasOperation(TerrainOp::Pan);
             const double distance =
                 centerDistance(world, x, z) + (salt ? 1e9 : 0.0);
             if (distance >= bestDistance) continue;
@@ -328,10 +328,10 @@ Site findPolar(const World& world) {
             site.z = z;
             std::ostringstream detail;
             detail << "polar " << r.temperature_c << " C";
-            if (r.hasFeature(FeatureMask::ICE_SHEET)) detail << " ice sheet";
-            if (r.hasFeature(FeatureMask::SEA_ICE)) detail << " sea ice";
-            if (r.hasFeature(FeatureMask::ICE_GRAVE)) detail << " ice grave";
-            if (r.hasFeature(FeatureMask::GLACIER)) detail << " glacier";
+            if (r.hasOperation(TerrainOp::Sheet)) detail << " ice sheet";
+            if (r.hasOperation(TerrainOp::ThinIce)) detail << " sea ice";
+            if (r.hasOperation(TerrainOp::PolarCap)) detail << " ice grave";
+            if (r.hasOperation(TerrainOp::IceMass)) detail << " glacier";
             site.detail = detail.str();
         }
     return site;
@@ -364,15 +364,15 @@ void writePpm(const World& world, const std::string& path) {
             red = 40 - 25 * t, green = 150 - 100 * t, blue = 220 - 80 * t;
         } else if (r.land == LandType::DEPRESSION) {
             red = 190, green = 165, blue = 115;
-        } else if (r.hasFeature(FeatureMask::ICE_SHEET) ||
-                   r.hasFeature(FeatureMask::GLACIER)) {
+        } else if (r.hasOperation(TerrainOp::Sheet) ||
+                   r.hasOperation(TerrainOp::IceMass)) {
             red = 235, green = 240, blue = 245;
-        } else if (r.hasFeature(FeatureMask::SEA_ICE)) {
+        } else if (r.hasOperation(TerrainOp::ThinIce)) {
             red = 185, green = 210, blue = 225;
-        } else if (r.hasFeature(FeatureMask::SWAMP) ||
-                   r.hasFeature(FeatureMask::MARSH)) {
+        } else if (r.hasOperation(TerrainOp::MosaicCore) ||
+                   r.hasOperation(TerrainOp::MosaicFringe)) {
             red = 45, green = 105, blue = 60;
-        } else if (r.hasFeature(FeatureMask::VOLCANO)) {
+        } else if (r.hasOperation(TerrainOp::Cone)) {
             red = 120, green = 60, blue = 45;
         } else {
             const double t =
@@ -468,36 +468,31 @@ int main(int argc, char** argv) {
 
     printSite("river mouth", findRiverMouth(world));
     printSite("dry depression", findDepression(world));
-    printSite("swamp", findFeature(world, FeatureMask::SWAMP, "swamp"));
-    printSite("marsh", findFeature(world, FeatureMask::MARSH, "marsh"));
+    printSite("swamp", findFeature(world, TerrainOp::MosaicCore, "swamp"));
+    printSite("marsh", findFeature(world, TerrainOp::MosaicFringe, "marsh"));
     printSite("polar site", findPolar(world));
-    printSite("volcano", findFeature(world, FeatureMask::VOLCANO, "volcano"));
+    printSite("volcano", findFeature(world, TerrainOp::Cone, "volcano"));
     printSite("coast with ice",
-              findFeature(world, FeatureMask::SEA_ICE, "sea ice"));
-    printSite("ice sheet",
-              findFeature(world, FeatureMask::ICE_SHEET, "ice sheet"));
-    printSite("delta", findFeature(world, FeatureMask::DELTA, "delta mouth"));
+              findFeature(world, TerrainOp::ThinIce, "sea ice"));
+    printSite("ice sheet", findFeature(world, TerrainOp::Sheet, "ice sheet"));
+    printSite("delta",
+              findFeature(world, TerrainOp::Distributary, "delta mouth"));
 
     struct Count {
         const char* name;
-        FeatureMask mask;
+        TerrainOp mask;
     };
     const Count counts[] = {
-        {"lake", FeatureMask::LAKE},
-        {"delta", FeatureMask::DELTA},
-        {"swamp", FeatureMask::SWAMP},
-        {"marsh", FeatureMask::MARSH},
-        {"depression", FeatureMask::SALT_FLATS},
-        {"volcano", FeatureMask::VOLCANO},
-        {"sea ice", FeatureMask::SEA_ICE},
-        {"ice sheet", FeatureMask::ICE_SHEET},
-        {"glacier", FeatureMask::GLACIER},
-        {"ice grave", FeatureMask::ICE_GRAVE},
+        {"lake", TerrainOp::Basin},       {"delta", TerrainOp::Distributary},
+        {"swamp", TerrainOp::MosaicCore}, {"marsh", TerrainOp::MosaicFringe},
+        {"depression", TerrainOp::Pan},   {"volcano", TerrainOp::Cone},
+        {"sea ice", TerrainOp::ThinIce},  {"ice sheet", TerrainOp::Sheet},
+        {"glacier", TerrainOp::IceMass},  {"ice grave", TerrainOp::PolarCap},
     };
     for (const auto& count : counts) {
         size_t total = 0;
         for (const Region& region : world.regions)
-            if (region.hasFeature(count.mask)) ++total;
+            if (region.hasOperation(count.mask)) ++total;
         std::cout << "count " << count.name << ' ' << total << '\n';
     }
 

@@ -32,7 +32,7 @@
             },
             {
                 "required_features": [
-                    "Desert Dunes"
+                    "base:desert_dunes"
                 ],
                 "allow_underwater": true,
                 "priority": 20,
@@ -40,7 +40,7 @@
             },
             {
                 "required_features": [
-                    "Beach"
+                    "base:beach"
                 ],
                 "allow_underwater": true,
                 "priority": 20,
@@ -221,7 +221,7 @@
             },
             {
                 "required_features": [
-                    "Delta"
+                    "base:delta"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -229,7 +229,7 @@
             },
             {
                 "required_features": [
-                    "Lake"
+                    "base:lake"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -278,7 +278,7 @@
             },
             {
                 "required_features": [
-                    "Delta"
+                    "base:delta"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -286,7 +286,7 @@
             },
             {
                 "required_features": [
-                    "Lake"
+                    "base:lake"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -426,7 +426,7 @@
             },
             {
                 "required_features": [
-                    "Delta"
+                    "base:delta"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -434,7 +434,7 @@
             },
             {
                 "required_features": [
-                    "Lake"
+                    "base:lake"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -524,7 +524,7 @@
             },
             {
                 "required_features": [
-                    "Delta"
+                    "base:delta"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -532,7 +532,7 @@
             },
             {
                 "required_features": [
-                    "Lake"
+                    "base:lake"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -590,7 +590,7 @@
             },
             {
                 "required_features": [
-                    "Delta"
+                    "base:delta"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -598,7 +598,7 @@
             },
             {
                 "required_features": [
-                    "Lake"
+                    "base:lake"
                 ],
                 "allow_underwater": true,
                 "priority": 10,
@@ -682,7 +682,7 @@
         "placement": [
             {
                 "required_features": [
-                    "Swamp"
+                    "base:swamp"
                 ],
                 "allowed_land": [
                     "Shore",
@@ -704,7 +704,7 @@
             },
             {
                 "required_features": [
-                    "Marsh"
+                    "base:marsh"
                 ],
                 "allowed_land": [
                     "Shore",

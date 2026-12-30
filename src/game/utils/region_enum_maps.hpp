@@ -42,35 +42,6 @@ struct RegionEnumMaps {
         return m;
     }
 
-    static const std::unordered_map<std::string, FeatureMask>& features() {
-        static const std::unordered_map<std::string, FeatureMask> m = {
-            {__("Lake"), FeatureMask::LAKE},
-            {__("Delta"), FeatureMask::DELTA},
-            {__("Oasis"), FeatureMask::OASIS},
-            {__("Ice Sheet"), FeatureMask::ICE_SHEET},
-            {__("Glacier"), FeatureMask::GLACIER},
-            {__("Permafrost"), FeatureMask::PERMAFROST},
-            {__("Sea Ice"), FeatureMask::SEA_ICE},
-            {__("Ravine"), FeatureMask::RAVINE},
-            {__("Cliff"), FeatureMask::CLIFF},
-            {__("Plateau"), FeatureMask::PLATEAU},
-            {__("Volcano"), FeatureMask::VOLCANO},
-            {__("Crater"), FeatureMask::CRATER},
-            {__("Swamp"), FeatureMask::SWAMP},
-            {__("Marsh"), FeatureMask::MARSH},
-            {__("Dense Forest"), FeatureMask::DENSE_FOREST},
-            {__("Clearing"), FeatureMask::CLEARING},
-            {__("Dead Zone"), FeatureMask::DEAD_ZONE},
-            {__("Burned Area"), FeatureMask::BURNED_AREA},
-            {__("Desert Dunes"), FeatureMask::DESERT_DUNES},
-            {__("Salt Flats"), FeatureMask::SALT_FLATS},
-            {__("Badlands"), FeatureMask::BADLANDS},
-            {__("Beach"), FeatureMask::BEACH},
-            {__("Coral Reef"), FeatureMask::CORAL_REEF},
-            {__("Ice Grave"), FeatureMask::ICE_GRAVE}};
-        return m;
-    }
-
     static std::vector<features::Reference> featureFilter(const Json& j,
                                                           const char* field) {
         std::vector<features::Reference> result;
@@ -80,11 +51,6 @@ struct RegionEnumMaps {
             throw std::runtime_error(std::string(field) + ": expected array");
         for (const auto& item : values) {
             auto name = item.get<std::string>();
-            auto legacy = features().find(name);
-            if (legacy != features().end()) {
-                result.emplace_back(legacy->second);
-                continue;
-            }
             auto sep = name.find(':');
             if (name.size() > 128 || sep == 0 || sep == name.npos ||
                 sep + 1 == name.size() || name.rfind(':') != sep ||
@@ -96,24 +62,6 @@ struct RegionEnumMaps {
         }
         return result;
     }
-    static const std::unordered_map<FeatureMask, std::string>&
-    featuresReverse() {
-        static const std::unordered_map<FeatureMask, std::string> m = []() {
-            std::unordered_map<FeatureMask, std::string> reverse;
-            for (const auto& [str, val] : features()) {
-                reverse[val] = str;
-            }
-            return reverse;
-        }();
-        return m;
-    }
-
-    static std::unordered_map<FeatureMask, std::string>&
-    featuresReverseLocalized() {
-        static std::unordered_map<FeatureMask, std::string> m;
-        return m;
-    }
-
     static const std::unordered_map<std::string, CrustType>& crust() {
         static const std::unordered_map<std::string, CrustType> m = {
             {__("Continental"), CrustType::CONTINENTAL},
@@ -231,7 +179,6 @@ struct RegionEnumMaps {
     // Build localized maps - call whenever locale changes
     static void buildLocalized() {
         buildLandLocalized();
-        buildFeaturesLocalized();
         buildCrustLocalized();
         buildBiomeLocalized();
         buildVegetationLocalized();
@@ -242,15 +189,6 @@ struct RegionEnumMaps {
     static void buildLandLocalized() {
         auto& reverse = landReverse();
         auto& localized = landReverseLocalized();
-        localized.clear();
-        for (const auto& [val, str] : reverse) {
-            localized[val] = i18n::tr(str);
-        }
-    }
-
-    static void buildFeaturesLocalized() {
-        auto& reverse = featuresReverse();
-        auto& localized = featuresReverseLocalized();
         localized.clear();
         for (const auto& [val, str] : reverse) {
             localized[val] = i18n::tr(str);

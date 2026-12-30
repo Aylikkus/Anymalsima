@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:plateau",
+    "label": "Plateau",
+    "display_order": 9,
     "landform": {
         "op": "bench",
         "priority": 0,

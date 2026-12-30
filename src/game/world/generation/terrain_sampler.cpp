@@ -159,7 +159,7 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     if (world.isSphere() &&
         world.generatorVersion >= WorldMeta::SphereSurfaceCoverVersion &&
         r.vegetation == VegetationType::NONE &&
-        !r.hasFeature(FeatureMask::DESERT_DUNES))
+        !r.hasOperation(TerrainOp::Dunes))
         coverRegion.vegetation = VegetationType::GRASS;
     if (world.generatorVersion >= WorldMeta::GroundCoverWaterColumnVersion) {
         target.cover = GroundCoverGenerator::select(
@@ -273,7 +273,7 @@ float TerrainNeighborhood::iceGraveWeight(double x, double z) const {
     for (int dz = -1; dz <= 1; ++dz)
         for (int dx = -1; dx <= 1; ++dx) {
             const auto& region = at(cx + dx, cz + dz).region;
-            if (!region.hasFeature(FeatureMask::ICE_GRAVE)) continue;
+            if (!region.hasOperation(TerrainOp::PolarCap)) continue;
             // `at` resolves a signed sphere neighbor through the captured
             // halo image, so the local rectangle stays in one unwrapped frame.
             const double x0 = double(cx + dx), x1 = x0 + 1;
@@ -295,7 +295,7 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
         if (data.generatorVersion >= WorldMeta::GlacierLandformVersion)
             for (const auto& entry : data.regions) {
                 const auto& r = entry.region;
-                if (r.hasFeature(FeatureMask::GLACIER))
+                if (r.hasOperation(TerrainOp::IceMass))
                     glaciers.push_back(landforms::glacierAt(
                         r.coord.x, r.coord.y, data.feature_seed,
                         data.featureContext.get()));
@@ -313,9 +313,9 @@ TerrainSampler::TerrainSampler(const TerrainNeighborhood& data,
             if (region.land_height_m >= SEA_LEVEL_Y)
                 controls.landMask |= 1u << i;
             controls.cliffs |=
-                region.hasFeature(FeatureMask::CLIFF) ||
+                region.hasOperation(TerrainOp::Ridge) ||
                 (data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
-                 region.hasFeature(FeatureMask::RAVINE));
+                 region.hasOperation(TerrainOp::Strip));
         }
     const auto axis = [&](int scale) {
         return SoilGenerator::PeriodicAxis::of(scale, data.periodX());
@@ -590,12 +590,12 @@ double TerrainSampler::cliffLift(int rx, int rz, double x, double z) const {
         const int drop = owner.land_height_m - other.land_height_m;
         if (drop <= 0) continue;
         const bool cliff =
-            !data.cliffLandmarks() && (owner.hasFeature(FeatureMask::CLIFF) ||
-                                       other.hasFeature(FeatureMask::CLIFF));
+            !data.cliffLandmarks() && (owner.hasOperation(TerrainOp::Ridge) ||
+                                       other.hasOperation(TerrainOp::Ridge));
         const bool ravine =
             data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
-            (owner.hasFeature(FeatureMask::RAVINE) ||
-             other.hasFeature(FeatureMask::RAVINE)) &&
+            (owner.hasOperation(TerrainOp::Strip) ||
+             other.hasOperation(TerrainOp::Strip)) &&
             drop >= TerrainTuning::RavineDrop;
         if (!cliff && !ravine) continue;
         const double distance = dx < 0   ? x - rx * sx
@@ -1033,8 +1033,8 @@ TerrainSampler::Heights TerrainSampler::cliffRoofAt(
         const auto& high = data.at(hx, hz).region;
         const int macroDrop = high.land_height_m - own.land_height_m;
         if (macroDrop < TerrainTuning::CliffMinDrop) continue;
-        if (!high.hasFeature(FeatureMask::CLIFF) &&
-            !own.hasFeature(FeatureMask::CLIFF))
+        if (!high.hasOperation(TerrainOp::Ridge) &&
+            !own.hasOperation(TerrainOp::Ridge))
             continue;
         const double distance = dx < 0   ? localX
                                 : dx > 0 ? double(sx) - localX
@@ -1060,8 +1060,8 @@ TerrainSampler::Heights TerrainSampler::cliffRoofAt(
             const auto& highAt = data.at(ox + dx, oz + dz).region;
             return highAt.land_height_m - low.land_height_m >=
                        TerrainTuning::CliffMinDrop &&
-                   (highAt.hasFeature(FeatureMask::CLIFF) ||
-                    low.hasFeature(FeatureMask::CLIFF));
+                   (highAt.hasOperation(TerrainOp::Ridge) ||
+                    low.hasOperation(TerrainOp::Ridge));
         };
         const bool joinStart =
             dx ? pairCliff(rx, rz - 1) : pairCliff(rx - 1, rz);
@@ -1126,7 +1126,7 @@ const TerrainSampler::CliffOwner& TerrainSampler::cliffOwner(
                               ? data.sphereRegionAt(cell.centerX, cell.centerZ)
                               : data.at(cell.centerX, cell.centerZ))
                              .region;
-    if (!center.hasFeature(FeatureMask::CLIFF))
+    if (!center.hasOperation(TerrainOp::Ridge))
         return cliffOwnerCache.insert(key, owner);
     constexpr double Region = WorldWrap::RegionSize;
     const auto& ridge = features::profiles(data.featureContext.get()).ridge;
@@ -1519,8 +1519,8 @@ bool TerrainSampler::shapeEligible(int64_t x, int64_t z) const {
                 .region;
         const bool legacyRavine =
             data.generatorVersion < WorldMeta::RavineLandmarkVersion &&
-            region.hasFeature(FeatureMask::RAVINE);
-        eligible = !region.hasFeature(FeatureMask::CLIFF) && !legacyRavine;
+            region.hasOperation(TerrainOp::Strip);
+        eligible = !region.hasOperation(TerrainOp::Ridge) && !legacyRavine;
     }
     shapeEligibleCache.insert(key, eligible);
     return eligible;
@@ -1880,7 +1880,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
         const auto& candidate = data.at(cliff.ownerRegionX, cliff.ownerRegionZ);
         if (candidate.soil.block_id) {
             Region source = candidate.region;
-            if (data.cliffLandmarks()) source.removeFeature(FeatureMask::CLIFF);
+            if (data.cliffLandmarks()) source.removeOperation(TerrainOp::Ridge);
             source.land_height_m = terrain.surface_y;
             const bool eligible = std::any_of(
                 candidate.soil_rules.begin(), candidate.soil_rules.end(),
@@ -1916,7 +1916,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                 // surrounding land.
                 Region source = candidate.region;
                 if (data.cliffLandmarks())
-                    source.removeFeature(FeatureMask::CLIFF);
+                    source.removeOperation(TerrainOp::Ridge);
                 source.land_height_m = terrain.surface_y;
                 const bool eligible = std::any_of(
                     candidate.soil_rules.begin(), candidate.soil_rules.end(),
@@ -1989,7 +1989,7 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     // otherwise they switch along the region border even when both sides
     // use the same soil (e.g. a bare beach next to a vegetated one).
     Region source = selected->region;
-    if (data.cliffLandmarks()) source.removeFeature(FeatureMask::CLIFF);
+    if (data.cliffLandmarks()) source.removeOperation(TerrainOp::Ridge);
     source.land_height_m = terrain.surface_y;
     if (data.hydrology &&
         data.hydrology->springRockAt(int(x), terrain.surface_y, int(z)))

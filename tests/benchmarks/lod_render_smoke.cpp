@@ -375,10 +375,10 @@ int main(int argc, char** argv) {
                                          ? WorldMeta::GeneratorVersion
                                          : WorldMeta::TorusGeneratorVersion;
             // Keep this fixture focused on a single summit.
-            for (auto& r : world.regions) r.features = FeatureMask::None;
+            for (auto& r : world.regions) r.features = TerrainOp::None;
             auto& anchor = world.regions[48 * world.width + 48];
             anchor.land = LandType::HILLS;
-            anchor.addFeature(FeatureMask::VOLCANO);
+            anchor.addOperation(TerrainOp::Cone);
             world.reservoirs = std::make_shared<Reservoirs>(nullptr);
             world.reservoirs->setTopology(world.topology());
         }
@@ -397,9 +397,9 @@ int main(int argc, char** argv) {
             for (auto& region : world.regions) {
                 region.land_height_m = SEA_LEVEL_Y + 32;
                 region.land = LandType::PLAINS;
-                region.features = FeatureMask::None;
+                region.features = TerrainOp::None;
             }
-            world.regions[49 * world.width + 49].addFeature(FeatureMask::CLIFF);
+            world.regions[49 * world.width + 49].addOperation(TerrainOp::Ridge);
         }
         if (natural) world.generatorVersion = WorldMeta::GeneratorVersion;
         if (riverScene) {

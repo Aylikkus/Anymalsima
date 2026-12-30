@@ -1,6 +1,8 @@
 {
     "schema_version": 1,
     "id": "base:ravine",
+    "label": "Ravine",
+    "display_order": 7,
     "landform": {
         "op": "strip",
         "salt": 1380013641,

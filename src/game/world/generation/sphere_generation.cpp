@@ -82,14 +82,14 @@ void removeWetSphereCliffs(World& world, std::span<const uint16_t> lakeCoverage,
     };
     for (Region& region : world.regions) {
         if (shouldCancel()) return;
-        if (!region.hasFeature(FeatureMask::CLIFF)) continue;
+        if (!region.hasOperation(TerrainOp::Ridge)) continue;
         const auto cell = landforms::cliffCellAt(int(region.coord.x),
                                                  int(region.coord.y), w, h);
         bool wet = false;
         for (int z = cell.startZ; z < cell.endZ && !wet; ++z)
             for (int x = cell.startX; x < cell.endX && !wet; ++x)
                 wet = wetAt(x, z);
-        if (wet) region.removeFeature(FeatureMask::CLIFF);
+        if (wet) region.removeOperation(TerrainOp::Ridge);
     }
 }
 
@@ -166,7 +166,7 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
                         if (!cluster.coversRegionCenter(x, z)) continue;
                         const Region& member =
                             world.regions[size_t(z) * size_t(w) + size_t(x)];
-                        blocked = water.tagged(member) ||
+                        blocked = water.contains(member) ||
                                   member.river.flow != RiverFlowDirection::NO ||
                                   member.land == LandType::DEEP_WATER ||
                                   member.land == LandType::WATER ||
@@ -182,9 +182,9 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
                         member.land != LandType::DEEP_WATER &&
                         member.land != LandType::WATER &&
                         member.land != LandType::SHORE;
-                    const bool clusterClimate = !member.hasFeature(
-                        FeatureMask::ICE_GRAVE | FeatureMask::ICE_SHEET |
-                        FeatureMask::GLACIER);
+                    const bool clusterClimate = !member.hasOperation(
+                        TerrainOp::PolarCap | TerrainOp::Sheet |
+                        TerrainOp::IceMass);
                     const bool riverRegion =
                         member.river.flow != RiverFlowDirection::NO;
                     if (!clusterLand || !clusterClimate || riverRegion)
@@ -193,10 +193,10 @@ void selectSphereClusterFamily(World& world, landforms::ClusterFamily family,
                     // centre the footprint reaches takes the province flag.
                     if (!cluster.coversRegionCenter(x, z)) continue;
                     if (salt) {
-                        if (!member.hasFeature(FeatureMask::BADLANDS))
-                            member.addFeature(FeatureMask::SALT_FLATS);
+                        if (!member.hasOperation(TerrainOp::Dome))
+                            member.addOperation(TerrainOp::Pan);
                     } else {
-                        member.addFeature(FeatureMask::BADLANDS);
+                        member.addOperation(TerrainOp::Dome);
                     }
                 }
         }
@@ -226,8 +226,7 @@ void resolveSphereSaltPanLevels(World& world,
         for (int rx = 0; rx < w; ++rx) {
             const size_t index = size_t(rz) * size_t(w) + size_t(rx);
             if (done[index]) continue;
-            if (!world.regions[index].hasFeature(FeatureMask::SALT_FLATS))
-                continue;
+            if (!world.regions[index].hasOperation(TerrainOp::Pan)) continue;
             const auto cluster = landforms::clusterAtSphere(
                 landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
                 world.featureContext.get());
@@ -278,7 +277,7 @@ void resolveSphereSaltPanLevels(World& world,
         if (shouldCancel()) return;
         for (int rx = 0; rx < w; ++rx) {
             Region& member = world.regions[size_t(rz) * size_t(w) + size_t(rx)];
-            if (!member.hasFeature(FeatureMask::SALT_FLATS)) continue;
+            if (!member.hasOperation(TerrainOp::Pan)) continue;
             const auto cluster = landforms::clusterAtSphere(
                 landforms::ClusterFamily::SaltFlats, rx, rz, seed, topology,
                 world.featureContext.get());
@@ -350,7 +349,7 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                 r.land_height_m = HeightProfile::heightToY(r.height);
                 r.land_height_sea_m = r.land_height_m - SEA_LEVEL_Y;
                 r.water_distance = INT_MAX;
-                r.features = FeatureMask::None;
+                r.features = TerrainOp::None;
                 r.vegetation = VegetationType::NONE;
                 r.energy = 0;
             }
@@ -632,7 +631,7 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
                 Region& r = world.regions[size_t(z) * w + x];
                 const bool iceGraveCandidate =
                     ice_grave::selected(world, x, z, r.temperature_c);
-                if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
+                if (iceGraveCandidate) r.addOperation(TerrainOp::PolarCap);
                 const bool water = ocean[size_t(z) * w + x];
                 if (water) {
                     r.vegetation = VegetationType::NONE;
@@ -761,17 +760,15 @@ void WorldGenerator::generateSphereLandmarks(
     parallelRows(0, h, shouldCancel, [&](int z) {
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
-            if (region.hasFeature(FeatureMask::BADLANDS |
-                                  FeatureMask::SALT_FLATS))
-                continue;
+            if (region.hasOperation(TerrainOp::Dome | TerrainOp::Pan)) continue;
             const auto site = landforms::reliefSiteAt(world, x, z);
             if (!site.candidate) continue;
             if (landforms::reliefOverlapsSelected(world, x, z, site.footprint,
                                                   false))
                 continue;
-            region.addFeature(site.kind == landforms::LandmarkKind::Crater
-                                  ? FeatureMask::CRATER
-                                  : FeatureMask::PLATEAU);
+            region.addOperation(site.kind == landforms::LandmarkKind::Crater
+                                    ? TerrainOp::Bowl
+                                    : TerrainOp::Bench);
         }
     });
     if (shouldCancel()) return;
@@ -785,12 +782,12 @@ void WorldGenerator::generateSphereLandmarks(
         for (int x = 0; x < w; ++x) {
             Region& region = world.regions[size_t(z) * size_t(w) + size_t(x)];
             if (!landforms::siteEligible(region) ||
-                region.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU))
+                region.hasOperation(TerrainOp::Bowl | TerrainOp::Bench))
                 continue;
             if (!landforms::volcanoSiteSelected(x, z, seed,
                                                 world.featureContext.get()))
                 continue;
-            region.addFeature(FeatureMask::VOLCANO);
+            region.addOperation(TerrainOp::Cone);
         }
     });
     if (shouldCancel()) return;
@@ -818,6 +815,7 @@ void WorldGenerator::generateSphereLandmarks(
     feature_trace::capture(world, "ravines");
     if (shouldCancel()) return;
 
+    const features::StandingWater cliffWater(world);
     // One cliff landmark per canonical 3x3-region cell, after every other
     // surface family exactly like the Torus feature pass. The canonical cell
     // containing a region is the owner; the final partial cell is clipped, so
@@ -835,11 +833,7 @@ void WorldGenerator::generateSphereLandmarks(
                 center.land == LandType::WATER ||
                 center.land == LandType::SHORE ||
                 center.river.flow != RiverFlowDirection::NO ||
-                center.hasFeature(FeatureMask::SWAMP) ||
-                center.hasFeature(FeatureMask::MARSH) ||
-                center.hasFeature(FeatureMask::OASIS) ||
-                center.hasFeature(FeatureMask::LAKE) ||
-                center.hasFeature(FeatureMask::DELTA))
+                cliffWater.contains(center))
                 continue;
             bool blocked = false;
             for (int z = cell.startZ; z < cell.endZ && !blocked; ++z)
@@ -851,11 +845,8 @@ void WorldGenerator::generateSphereLandmarks(
                               member.land == LandType::SHORE ||
                               member.land_height_m < SEA_LEVEL_Y ||
                               member.river.flow != RiverFlowDirection::NO ||
-                              member.hasFeature(
-                                  FeatureMask::SWAMP | FeatureMask::MARSH |
-                                  FeatureMask::OASIS | FeatureMask::LAKE |
-                                  FeatureMask::DELTA) ||
-                              member.hasFeature(
+                              cliffWater.contains(member) ||
+                              member.hasOperation(
                                   features::profiles(world.featureContext.get())
                                       .ridge.exclusions());
                 }
@@ -866,7 +857,7 @@ void WorldGenerator::generateSphereLandmarks(
             world
                 .regions[size_t(cell.centerZ) * size_t(w) +
                          size_t(cell.centerX)]
-                .addFeature(FeatureMask::CLIFF);
+                .addOperation(TerrainOp::Ridge);
         }
 
     feature_trace::capture(world, "cliffs");

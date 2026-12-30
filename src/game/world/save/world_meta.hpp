@@ -110,9 +110,9 @@ struct WorldMeta : ISerializable {
     // taller rims.
     static constexpr int PlateauCraterRevisionVersion = 41;
     // 42 turns a river mouth into a delta when its coastal region carries
-    // FeatureMask::DELTA: several shallow distributary channels spread from a
-    // fork inland of the shore, and the land between them is cut into a low
-    // alluvial plain.
+    // TerrainOp::Distributary: several shallow distributary channels spread
+    // from a fork inland of the shore, and the land between them is cut into a
+    // low alluvial plain.
     static constexpr int DeltaVersion = 42;
     // 43 keeps open water scarce in hot, dry regions. A desert dune region no
     // longer becomes an oasis just because its aquifer is saturated: only a

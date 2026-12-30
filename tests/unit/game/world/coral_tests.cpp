@@ -198,14 +198,14 @@ TEST(coral_natural_seed_probe) {
     const FloraSpeciesTable table(assets);
     int flagged = 0, count = 0;
     for (const auto& region : world.regions)
-        if (region.hasFeature(FeatureMask::CORAL_REEF))
+        if (region.hasOperation(TerrainOp::Reef))
             CHECK(region.land == LandType::WATER ||
                   region.land == LandType::DEEP_WATER ||
                   region.land == LandType::SHORE);
     for (int rz = 0; rz < world.height && count == 0; ++rz)
         for (int rx = 0; rx < world.width && count == 0; ++rx) {
             const auto& region = world.regions[size_t(rz) * world.width + rx];
-            if (!region.hasFeature(FeatureMask::CORAL_REEF) ||
+            if (!region.hasOperation(TerrainOp::Reef) ||
                 region.temperature_c <= 20)
                 continue;
             ++flagged;
