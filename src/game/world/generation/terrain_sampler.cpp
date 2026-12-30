@@ -2194,6 +2194,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
     // eligibility and shape lookups instead of re-sampling noise per query.
     constexpr int margin = 2;
     constexpr int pitch = Chunk::SIZE_X + margin * 2;
+    shapeHeightCache.reserve(1024);
+    shapeEligibleCache.reserve(1024);
+    cliffOwnerCache.reserve(32);
+    if (shapeField) shapeField->reserve(1024);
     std::array<Heights, pitch*(Chunk::SIZE_Z + margin * 2)> heights{};
     const int64_t originX = int64_t(chunkX) * Chunk::SIZE_X;
     const int64_t originZ = int64_t(chunkZ) * Chunk::SIZE_Z;

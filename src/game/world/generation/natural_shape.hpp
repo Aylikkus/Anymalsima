@@ -31,6 +31,12 @@ class Field {
           diagonalCorners(diagonalCorners) {}
 
     TileShape at(int64_t x, int64_t z);
+    void reserve(size_t cells) {
+        heightCache.reserve(cells);
+        rawCache.reserve(cells);
+        acceptedCache.reserve(cells);
+        eligibleCache.reserve(cells);
+    }
 
    private:
     enum class Kind : uint8_t { Cube, Straight, Outer, Inner, Diagonal };

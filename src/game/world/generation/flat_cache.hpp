@@ -68,6 +68,19 @@ class FlatCache {
         }
     }
 
+    void reserve(size_t desired) {
+        if (desired <= slots.size() || slots.size() == maximum) return;
+        size_t capacity = slots.empty() ? 2 : slots.size();
+        while (capacity < desired && capacity < maximum) capacity <<= 1;
+        if (capacity > maximum) capacity = maximum;
+        if (desired > maximum) capacity = maximum;
+        if (capacity <= slots.size()) return;
+        if (slots.empty())
+            slots.resize(capacity);
+        else
+            rehash(capacity);
+    }
+
     void clear() {
         for (auto& slot : slots) slot.used = false;
         count = 0;
