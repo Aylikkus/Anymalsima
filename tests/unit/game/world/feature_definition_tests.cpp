@@ -1988,3 +1988,52 @@ TEST(feature_landform_ridge) {
     p["max_rise_m"] = 257;
     rejects(doc.dump(), "max_rise_m");
 }
+
+TEST(feature_landform_ice) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/glacier.json");
+    auto& p = doc["landform"];
+    p["min_extent"] = p["max_extent"] = 192;
+    p["max_rise_m"] = p["min_rise_m"] = 12;
+    p["pointed_chance"] = p["mound_chance"] = 1.;
+    p["land_chance"] = 1.;
+    p["relief_bonus"] = 0.;
+    World world;
+    world.width = world.height = 5;
+    world.generatorVersion = WorldMeta::GeneratorVersion;
+    world.featureContext = features::bindContext(
+        features::compile({features::parse("ice", doc.dump())}, &assets),
+        WorldShape::Torus, 0);
+    world.genSettings.feature_seed = 0;
+    world.regions.resize(25);
+    for (unsigned z = 0; z < 5; ++z)
+        for (unsigned x = 0; x < 5; ++x) {
+            auto& r = world.regions[z * 5 + x];
+            r = test::regionAt(SEA_LEVEL_Y + 72);
+            r.coord = {x, z};
+            r.land = LandType::HILLS;
+            r.temperature_c = -5;
+        }
+    landforms::selectGlaciers(world);
+    CHECK(!world.regions[12].hasFeature(FeatureMask::GLACIER));
+    world.regions[12].temperature_c = -6;
+    landforms::selectGlaciers(world);
+    CHECK(world.regions[12].hasFeature(FeatureMask::GLACIER));
+    auto ice = landforms::glacierAt(2, 2, 0, world.featureContext.get());
+    CHECK(ice.pointed && ice.rise == 12);
+    auto halo = TerrainNeighborhood::capture(world, {3, 2}, assets);
+    TerrainSampler sampler(halo);
+    bool crosses = false;
+    for (int x = 3 * WorldWrap::RegionSize; x <= ice.centerX + ice.extent + 1;
+         ++x) {
+        const bool present = ice.heightAt(x, ice.centerZ) > 0;
+        crosses |= present;
+        EQUAL(bool(sampler.glacierAt(x, int(ice.centerZ))), present,
+              "neighbor ice extent");
+    }
+    CHECK(crosses);
+    p["max_rise_m"] = 31;
+    rejects(doc.dump(), "max_rise_m");
+}

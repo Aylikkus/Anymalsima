@@ -774,15 +774,18 @@ double LandformCluster::cellEdgeDistance(double x, double z) const {
 
 Glacier glacierAt(int rx, int rz, uint32_t featureSeed,
                   const features::Context* context) {
-    const uint32_t seed = featureSeed ^ 0x474c4143u;
+    const auto& ice = features::profiles(context).ice_mass;
+    const uint32_t seed = featureSeed ^ ice.salt;
     const auto roll = [&](unsigned salt) { return unit(rx, rz, seed ^ salt); };
-    const double extent = std::lerp(32., 1.5 * RegionSize, roll(1));
-    const bool mound = roll(2) < .55;
+    const double extent = std::lerp(ice.min_extent, ice.max_extent, roll(1));
+    const bool mound = roll(2) < ice.mound_chance;
     const double angle = std::numbers::pi * roll(7);
     const double width =
         mound ? std::lerp(.60, .92, roll(3)) : std::lerp(.15, .32, roll(3));
-    const double bend = std::lerp(.24, .50, roll(8)) * (roll(9) < .5 ? -1 : 1);
-    const int rise = 5 + int((GlacierMaxRise - 4) * roll(4));
+    const double bend = std::lerp(ice.min_bend, ice.max_bend, roll(8)) *
+                        (roll(9) < .5 ? -1 : 1);
+    const int rise =
+        ice.min_rise_m + int((ice.max_rise_m - ice.min_rise_m + 1) * roll(4));
     return {mound ? Glacier::Shape::Mound : Glacier::Shape::Ridge,
             (rx + .5) * RegionSize,
             (rz + .5) * RegionSize,
@@ -792,7 +795,7 @@ Glacier glacierAt(int rx, int rz, uint32_t featureSeed,
             std::sin(angle),
             mound ? .18 * bend : bend,
             rise,
-            rise >= 10 && roll(5) < .45,
+            rise >= 10 && roll(5) < ice.pointed_chance,
             uint32_t(roll(6) * 0xffffffffu)};
 }
 
@@ -831,6 +834,9 @@ int Glacier::heightAt(double x, double z) const {
 
 void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
     if (world.generatorVersion < WorldMeta::GlacierLandformVersion) return;
+    const auto& ice = features::profiles(world.featureContext.get()).ice_mass;
+    const double upper = std::max(
+        {ice.coast_chance, ice.sea_chance, ice.land_chance + ice.relief_bonus});
     const auto conflicts =
         FeatureMask::VOLCANO | FeatureMask::PLATEAU | FeatureMask::CRATER |
         FeatureMask::RAVINE | FeatureMask::CLIFF | FeatureMask::BADLANDS |
@@ -847,9 +853,9 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
         if (shouldCancel && shouldCancel()) return;
         for (int x = 1; x + 1 < world.width; ++x) {
             auto& owner = at(x, z);
-            if (owner.temperature_c >= -5) continue;
-            const double roll = unit(x, z, seed ^ 0x474c5345u);
-            if (roll >= .025) continue;
+            if (owner.temperature_c >= ice.temperature_lt_c) continue;
+            const double roll = unit(x, z, seed ^ ice.site_salt);
+            if (roll >= upper) continue;
             bool blocked = false;
             int low = owner.land_height_m, high = low;
             for (int dz = -1; dz <= 1; ++dz)
@@ -864,10 +870,12 @@ void selectGlaciers(World& world, const std::function<bool()>& shouldCancel) {
             // Ice collects at cold shores and below high terrain. Large
             // expanses of level pack ice only rarely carry isolated masses.
             const bool coast = low < SEA_LEVEL_Y && high >= SEA_LEVEL_Y;
-            const double relief = smooth((high - low) / 85.);
-            const double chance = coast                ? .025
-                                  : high < SEA_LEVEL_Y ? .002
-                                                       : .004 + .014 * relief;
+            const double relief = smooth((high - low) / double(ice.relief_m));
+            const double chance =
+                coast ? ice.coast_chance
+                : high < SEA_LEVEL_Y
+                    ? ice.sea_chance
+                    : ice.land_chance + ice.relief_bonus * relief;
             if (roll >= chance) continue;
             for (int nz = std::max(1, z - 3); nz <= z && !blocked; ++nz)
                 for (int nx = std::max(1, x - 3);

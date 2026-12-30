@@ -983,11 +983,13 @@ TerrainSampler::Heights TerrainSampler::heightsAt(
             // Keep the original height for sampling the underlying strata.
             const int bed = int(std::floor(normal.ground));
             // Dry depressions can lie below sea level.
-            const int base =
-                bed < SEA_LEVEL_Y && !data.depressionAt(int64_t(std::floor(x)),
+            const int base = features::profiles(data.featureContext.get())
+                                         .ice_mass.ground_to_sea &&
+                                     bed < SEA_LEVEL_Y &&
+                                     !data.depressionAt(int64_t(std::floor(x)),
                                                         int64_t(std::floor(z)))
-                    ? SEA_LEVEL_Y
-                    : bed;
+                                 ? SEA_LEVEL_Y
+                                 : bed;
             const int top = std::min(WORLD_HEIGHT_Y - 1, base + rise);
             Heights ice = normal;
             ice.ground = ice.floor = top;

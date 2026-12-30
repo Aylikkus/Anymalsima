@@ -3,5 +3,25 @@
     "id": "base:glacier",
     "materials": {
         "glacier": "blocks.ice"
+    },
+    "landform": {
+        "op": "ice_mass",
+        "salt": 1196179779,
+        "site_salt": 1196184389,
+        "temperature_lt_c": -5,
+        "coast_chance": 0.025,
+        "sea_chance": 0.002,
+        "land_chance": 0.004,
+        "relief_bonus": 0.014,
+        "relief_m": 85,
+        "min_extent": 32.0,
+        "max_extent": 192.0,
+        "mound_chance": 0.55,
+        "pointed_chance": 0.45,
+        "min_rise_m": 5,
+        "max_rise_m": 30,
+        "min_bend": 0.24,
+        "max_bend": 0.5,
+        "ground_to_sea": true
     }
 }

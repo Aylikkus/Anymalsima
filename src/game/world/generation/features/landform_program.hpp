@@ -118,12 +118,33 @@ struct Ridge {
                    : mask;
     }
 };
+struct IceMass {
+    uint32_t salt = 0x474c4143u;
+    uint32_t site_salt = 0x474c5345u;
+    int temperature_lt_c = -5;
+    double coast_chance = 0.025;
+    double sea_chance = 0.002;
+    double land_chance = 0.004;
+    double relief_bonus = 0.014;
+    int relief_m = 85;
+    double min_extent = 32.0;
+    double max_extent = 192.0;
+    double mound_chance = 0.55;
+    double pointed_chance = 0.45;
+    int min_rise_m = 5;
+    int max_rise_m = 30;
+    double min_bend = 0.24;
+    double max_bend = 0.5;
+    bool ground_to_sea = true;
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Ridge, Strip, Cone, Dome, Pan, Bowl, Bench, std::monostate>
+    std::variant<IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench,
+                 std::monostate>
         parameters;
 };
 struct LandformProgram {
+    IceMass ice_mass;
     Ridge ridge;
     Strip strip;
     Cone cone;

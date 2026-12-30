@@ -281,6 +281,7 @@ set(world_cases
     feature_landform_cone
     feature_landform_strip
     feature_landform_ridge
+    feature_landform_ice
     feature_schema
     feature_footprint_limits
     feature_set_capture

@@ -890,6 +890,35 @@ std::shared_ptr<const Landform> landform(Field field) {
 
         return std::make_shared<const Landform>(FeatureMask::CLIFF, p);
     }
+    if (op == "ice_mass") {
+        IceMass p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.site_salt = field.get("site_salt").uinteger(UINT32_MAX);
+        p.temperature_lt_c = field.get("temperature_lt_c").integer(-100, 100);
+        p.coast_chance = field.get("coast_chance").number(0, 1);
+        p.sea_chance = field.get("sea_chance").number(0, 1);
+        p.land_chance = field.get("land_chance").number(0, 1);
+        p.relief_bonus = field.get("relief_bonus").number(0, 1);
+        p.relief_m = field.get("relief_m").integer(1, 500);
+        p.min_extent = field.get("min_extent").number(32, 192);
+        p.max_extent = field.get("max_extent").number(32, 192);
+        p.mound_chance = field.get("mound_chance").number(0, 1);
+        p.pointed_chance = field.get("pointed_chance").number(0, 1);
+        p.min_rise_m = field.get("min_rise_m").integer(5, 30);
+        p.max_rise_m = field.get("max_rise_m").integer(5, 30);
+        p.min_bend = field.get("min_bend").number(0, 0.5);
+        p.max_bend = field.get("max_bend").number(0, 0.5);
+        p.ground_to_sea = field.get("ground_to_sea").boolean();
+        field.object({"op", "salt", "site_salt", "temperature_lt_c",
+                      "coast_chance", "sea_chance", "land_chance",
+                      "relief_bonus", "relief_m", "min_extent", "max_extent",
+                      "mound_chance", "pointed_chance", "min_rise_m",
+                      "max_rise_m", "min_bend", "max_bend", "ground_to_sea"});
+        if (p.min_extent > p.max_extent || p.min_rise_m > p.max_rise_m ||
+            p.min_bend > p.max_bend || p.land_chance + p.relief_bonus > 1)
+            fail(field.path, "invalid ice mass range");
+        return std::make_shared<const Landform>(FeatureMask::GLACIER, p);
+    }
     fail(field.path + ".op", "unknown landform operation");
 }
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {

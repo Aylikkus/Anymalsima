@@ -391,6 +391,8 @@ std::vector<FeatureMaterial> bindMaterials(const Definition& d,
                 error(d, "materials." + std::string(materialRoleKey(role)),
                       "required for landform");
         };
+        if (d.landform->slot == FeatureMask::GLACIER)
+            require(MaterialRole::Glacier);
         if (d.landform->slot == FeatureMask::VOLCANO) {
             require(MaterialRole::Basalt);
             require(MaterialRole::VolcanicVent);
@@ -716,6 +718,8 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     program->cone.cluster_gt = program->cone.background_gt = 1;
     program->strip.chance = 0;
     program->ridge.chance = 0;
+    program->ice_mass.coast_chance = program->ice_mass.sea_chance =
+        program->ice_mass.land_chance = program->ice_mass.relief_bonus = 0;
     std::set<FeatureMask> slots;
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
@@ -753,6 +757,9 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 break;
             case FeatureMask::CLIFF:
                 program->ridge = std::get<Ridge>(d.landform->parameters);
+                break;
+            case FeatureMask::GLACIER:
+                program->ice_mass = std::get<IceMass>(d.landform->parameters);
                 break;
             default:
                 error(d, "landform", "unsupported operation");

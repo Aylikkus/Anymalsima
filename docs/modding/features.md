@@ -561,3 +561,11 @@ of the smaller cell dimension. The taper exponent also controls the LOD
 intersection test. Rise is capped at 24–256 metres. The underside starts
 lifting at `overhang_start` along the ridge. Zero clearance gives a solid
 ridge and the maximum clearance fraction is 0.93.
+
+An `ice_mass` needs a glacier material. It selects sites strictly below
+`temperature_lt_c`. Coast, sea and land use the same roll. Inland relief
+adds up to `relief_bonus` over `relief_m` metres of elevation change.
+Extent is 32–192 tiles and rise is 5–30 metres. Mound and pointed crest
+rolls are independent, with pointed crests restricted to rises of at least
+10 metres. `ground_to_sea` fills offshore columns from the bed up to sea
+level before adding the rise. Dry depressions always start at the bed.
