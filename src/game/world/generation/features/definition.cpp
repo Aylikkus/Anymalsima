@@ -1110,6 +1110,85 @@ std::vector<WorldMaterialSlotDefinition> worldMaterialSlots(Field obj) {
     if (!snow) fail(obj.path + ".snow_deposit", "required");
     return slots;
 }
+
+std::string atlasTextureKey(Field field) {
+    auto value = field.text();
+    if (value.empty() || value.size() > 128 ||
+        value.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_.") !=
+            value.npos ||
+        value.front() == '.')
+        fail(field.path, "expected texture key");
+    return value;
+}
+
+AtlasViewDefinition atlasView(Field item, bool topDown) {
+    item.object({"texture", "style", "pivot", "min_px", "max_px"});
+    const bool texture = item.value.contains("texture");
+    const bool style = item.value.contains("style");
+    if (texture == style)
+        fail(item.path, "expected exactly one of texture or style");
+    AtlasViewDefinition view;
+    if (texture) {
+        view.source = AtlasViewSource::Texture;
+        view.texture = atlasTextureKey(item.get("texture"));
+    } else {
+        view.source = AtlasViewSource::Procedural;
+        auto styleField = item.get("style");
+        auto name = styleField.text();
+        if (name == "caldera") {
+            if (!topDown) fail(styleField.path, "caldera is top_down only");
+            view.style = ProceduralStyle::Caldera;
+        } else if (name == "mountain_profile") {
+            if (topDown) fail(styleField.path, "mountain_profile is side only");
+            view.style = ProceduralStyle::MountainProfile;
+        } else {
+            fail(styleField.path, "unknown procedural style");
+        }
+    }
+    if (item.value.contains("pivot")) {
+        auto pivot = item.get("pivot");
+        if (!pivot.value.is_array() || pivot.value.size() != 2)
+            fail(pivot.path, "expected two normalized coordinates");
+        auto coordinate = [](Field value) {
+            double n = value.number(0, 1);
+            return n;
+        };
+        view.pivotX = coordinate(pivot.at(0));
+        view.pivotY = coordinate(pivot.at(1));
+    }
+    view.minPx = item.get("min_px").integer(1, MaxAtlasWidthPx);
+    view.maxPx = item.get("max_px").integer(1, MaxAtlasWidthPx);
+    if (view.minPx > view.maxPx)
+        fail(item.path + ".max_px", "width bounds out of order");
+    return view;
+}
+
+AtlasDefinition atlasDefinition(Field item) {
+    item.object({"anchor", "priority", "layer", "top_down", "side"});
+    AtlasDefinition atlas;
+    if (item.value.contains("anchor")) {
+        auto anchor = item.get("anchor");
+        auto name = anchor.text();
+        if (name == "owner")
+            atlas.anchor = AtlasAnchor::Owner;
+        else if (name == "region")
+            atlas.anchor = AtlasAnchor::Region;
+        else
+            fail(anchor.path, "expected owner or region");
+    }
+    if (item.value.contains("priority"))
+        atlas.priority =
+            int16_t(item.get("priority").integer(INT16_MIN, INT16_MAX));
+    if (item.value.contains("layer"))
+        atlas.layer = int16_t(item.get("layer").integer(INT16_MIN, INT16_MAX));
+    if (item.value.contains("top_down"))
+        atlas.topDown = atlasView(item.get("top_down"), true);
+    if (item.value.contains("side"))
+        atlas.side = atlasView(item.get("side"), false);
+    if (!atlas.topDown && !atlas.side)
+        fail(item.path, "expected top_down or side");
+    return atlas;
+}
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
@@ -1174,7 +1253,7 @@ Definition parse(std::string file, std::string_view source) {
         }
         doc.object({"schema_version", "id", "kind", "tags", "materials",
                     "placement", "soil_effects", "effects", "noise_fields",
-                    "landform"});
+                    "landform", "atlas"});
         if (root.contains("landform"))
             d.landform = landform(doc.get("landform"));
         d.key = doc.get("id").key();
@@ -1182,6 +1261,7 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("tags")) d.tags = tags(doc.get("tags"));
         if (root.contains("materials"))
             d.materialSlots = materialSlots(doc.get("materials"));
+        if (root.contains("atlas")) d.atlas = atlasDefinition(doc.get("atlas"));
         if (root.contains("placement")) {
             auto list = doc.get("placement");
             const auto count = list.count(2);
@@ -1239,6 +1319,8 @@ Definition parse(std::string file, std::string_view source) {
                     !field.contains("seed_offset"))
                     field["seed_offset"] = {{"x", 0}, {"z", 0}};
             }
+        // Presentation art is outside generation identity and save snapshots.
+        root.erase("atlas");
         d.snapshot = root.dump();
         return d;
     } catch (const std::exception& e) {

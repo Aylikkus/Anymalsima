@@ -103,6 +103,31 @@ struct FeatureMaterial {
     uint8_t blockId;
 };
 
+struct AtlasImage {
+    int width = 0;
+    int height = 0;
+    std::vector<uint8_t> rgba;
+};
+
+struct AtlasView {
+    AtlasViewSource source = AtlasViewSource::Texture;
+    ProceduralStyle style = ProceduralStyle::None;
+    std::string texture;
+    std::shared_ptr<const AtlasImage> image;
+    double pivotX = 0.5;
+    double pivotY = 0.5;
+    int minPx = 1;
+    int maxPx = 1;
+};
+
+struct FeatureAtlas {
+    AtlasAnchor anchor = AtlasAnchor::Owner;
+    int16_t priority = 0;
+    int16_t layer = 0;
+    std::optional<AtlasView> topDown;
+    std::optional<AtlasView> side;
+};
+
 struct WorldMaterials {
     uint8_t frozenWaterBlock = 0;
     uint8_t snowDepositBlock = 0;
@@ -130,6 +155,10 @@ struct Catalog {
     std::vector<std::vector<SoilEffect>> soilEffects;
     // Indexed by feature ID; sorted by role.
     std::vector<std::vector<FeatureMaterial>> materials;
+    // Optional presentation metadata. Kept outside generation snapshots.
+    std::vector<std::optional<FeatureAtlas>> atlases;
+    // Changes with atlas metadata and decoded texture pixels.
+    uint64_t presentationRevision = 0;
     std::array<std::vector<Id>, MaterialRoleCount> roleFeatures;
     std::optional<WorldMaterials> worldMaterials;
     // Channels are ordered by channel key; operation lists are ordered by

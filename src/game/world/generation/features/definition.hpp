@@ -1,6 +1,7 @@
 #pragma once
 
 #include <bitset>
+#include <cstdint>
 #include <memory>
 #include <optional>
 #include <string>
@@ -226,6 +227,31 @@ struct MaterialSlotDefinition {
     std::string block;
 };
 
+inline constexpr int MaxAtlasWidthPx = 256;
+inline constexpr int MaxAtlasTextureSide = 512;
+
+enum class AtlasAnchor : uint8_t { Owner, Region };
+enum class AtlasViewSource : uint8_t { Texture, Procedural };
+enum class ProceduralStyle : uint8_t { None, Caldera, MountainProfile };
+
+struct AtlasViewDefinition {
+    AtlasViewSource source = AtlasViewSource::Texture;
+    ProceduralStyle style = ProceduralStyle::None;
+    std::string texture;
+    double pivotX = 0.5;
+    double pivotY = 0.5;
+    int minPx = 1;
+    int maxPx = 1;
+};
+
+struct AtlasDefinition {
+    AtlasAnchor anchor = AtlasAnchor::Owner;
+    int16_t priority = 0;
+    int16_t layer = 0;
+    std::optional<AtlasViewDefinition> topDown;
+    std::optional<AtlasViewDefinition> side;
+};
+
 struct WorldMaterialSlotDefinition {
     WorldMaterialRole role;
     std::string block;
@@ -242,6 +268,7 @@ struct Definition {
     std::vector<std::string> tags;
     std::vector<MaterialSlotDefinition> materialSlots;
     std::vector<WorldMaterialSlotDefinition> worldMaterialSlots;
+    std::optional<AtlasDefinition> atlas;
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
     std::vector<EffectDefinition> effects;

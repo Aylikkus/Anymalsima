@@ -80,6 +80,8 @@ class ResourceManager : public IAssets {
     bgfx::ProgramHandle getProgram(const std::string& key) const;
     bgfx::ProgramHandle findProgram(const std::string& key) const override;
     bgfx::TextureHandle getTexture(const std::string& key) const;
+    bool hasTexture(const std::string& key) const override;
+    TextureImage textureImage(const std::string& key) const override;
     FontAtlas& createNewAtlas(FontRole role, uint32_t size);
     FontAtlas& getCurrentAtlas(FontRole role, uint32_t size);
     FontResource& getFontResource(FontRole role, uint32_t size);

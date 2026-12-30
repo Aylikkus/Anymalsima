@@ -679,6 +679,83 @@ StageSchedule schedule(const std::vector<Definition>& definitions,
 }
 }  // namespace
 
+AtlasView compileAtlasView(const Definition& d, const AtlasViewDefinition& view,
+                           const std::string& path, const IAssets* assets) {
+    AtlasView result;
+    result.source = view.source;
+    result.style = view.style;
+    result.texture = view.texture;
+    result.pivotX = view.pivotX;
+    result.pivotY = view.pivotY;
+    result.minPx = view.minPx;
+    result.maxPx = view.maxPx;
+    if (view.source == AtlasViewSource::Texture) {
+        if (!assets)
+            error(d, path + ".texture",
+                  view.texture + ": missing texture registry");
+        if (!assets->hasTexture(view.texture))
+            error(d, path + ".texture", view.texture + ": unknown texture");
+        const TextureImage image = assets->textureImage(view.texture);
+        if (image.size.x == 0 || image.size.y == 0)
+            error(d, path + ".texture",
+                  view.texture + ": invalid texture size");
+        if (image.size.x > uint32_t(MaxAtlasTextureSide) ||
+            image.size.y > uint32_t(MaxAtlasTextureSide))
+            error(d, path + ".texture",
+                  view.texture + ": texture exceeds " +
+                      std::to_string(MaxAtlasTextureSide) + " pixels per side");
+        const size_t bytes = size_t(image.size.x) * size_t(image.size.y) * 4;
+        if (image.rgba.size() < bytes)
+            error(d, path + ".texture",
+                  view.texture + ": truncated texture pixels");
+        auto pixels = std::make_shared<AtlasImage>();
+        pixels->width = int(image.size.x);
+        pixels->height = int(image.size.y);
+        pixels->rgba.assign(image.rgba.begin(), image.rgba.begin() + bytes);
+        result.image = std::move(pixels);
+    }
+    return result;
+}
+
+uint64_t atlasRevision(const std::vector<Definition>& features,
+                       const Catalog& catalog) {
+    uint64_t hash = 14695981039346656037ull;
+    auto mix = [&](const void* data, size_t size) {
+        const auto* bytes = static_cast<const uint8_t*>(data);
+        for (size_t i = 0; i < size; ++i)
+            hash = (hash ^ bytes[i]) * 1099511628211ull;
+    };
+    auto mixNumber = [&](const auto& value) { mix(&value, sizeof(value)); };
+    bool any = false;
+    for (size_t i = 0; i < catalog.atlases.size(); ++i) {
+        if (!catalog.atlases[i]) continue;
+        any = true;
+        const auto& atlas = *catalog.atlases[i];
+        mix(features[i].key.data(), features[i].key.size());
+        mixNumber(uint8_t(atlas.anchor));
+        mixNumber(atlas.priority);
+        mixNumber(atlas.layer);
+        auto mixView = [&](const std::optional<AtlasView>& view) {
+            mixNumber(uint8_t(view ? 1 : 0));
+            if (!view) return;
+            mixNumber(uint8_t(view->source));
+            mixNumber(uint8_t(view->style));
+            mix(view->texture.data(), view->texture.size());
+            mixNumber(view->pivotX);
+            mixNumber(view->pivotY);
+            mixNumber(view->minPx);
+            mixNumber(view->maxPx);
+            mixNumber(int32_t(view->image ? view->image->width : 0));
+            mixNumber(int32_t(view->image ? view->image->height : 0));
+            if (view->image)
+                mix(view->image->rgba.data(), view->image->rgba.size());
+        };
+        mixView(atlas.topDown);
+        mixView(atlas.side);
+    }
+    return any ? hash : 0;
+}
+
 std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                                        const IAssets* assets) {
     std::vector<Definition> features;
@@ -847,6 +924,25 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
             result->roleFeatures[size_t(material.role)].push_back(Id(i));
     }
     compileEffects(features, *result, assets);
+    result->atlases.reserve(features.size());
+    for (const auto& d : features) {
+        if (!d.atlas) {
+            result->atlases.emplace_back(std::nullopt);
+            continue;
+        }
+        FeatureAtlas atlas;
+        atlas.anchor = d.atlas->anchor;
+        atlas.priority = d.atlas->priority;
+        atlas.layer = d.atlas->layer;
+        if (d.atlas->topDown)
+            atlas.topDown = compileAtlasView(d, *d.atlas->topDown,
+                                             "atlas.top_down", assets);
+        if (d.atlas->side)
+            atlas.side =
+                compileAtlasView(d, *d.atlas->side, "atlas.side", assets);
+        result->atlases.push_back(std::move(atlas));
+    }
+    result->presentationRevision = atlasRevision(features, *result);
     if (!worldMaterials.empty())
         result->worldMaterials =
             bindWorldMaterials(worldMaterials.front(), assets);

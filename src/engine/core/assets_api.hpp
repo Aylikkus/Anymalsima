@@ -19,9 +19,19 @@ struct MaterialImage {
     std::span<const uint8_t> rgba;
 };
 
+struct TextureImage {
+    Vec2u size{};
+    std::span<const uint8_t> rgba;
+};
+
 class IAssets {
    public:
     virtual Vec2u getTextureSize(const std::string& key) = 0;
+
+    // Optional CPU texture lookup for presentation art such as feature atlas
+    // icons. Borrowed pixels stay valid for the lifetime of the loaded assets.
+    virtual bool hasTexture(const std::string&) const { return false; }
+    virtual TextureImage textureImage(const std::string&) const { return {}; }
 
     virtual uint16_t getMaterialAlbedoLayer(
         const std::string& materialId) const = 0;
@@ -71,9 +81,17 @@ class IAssets {
     // Whole catalogs resolve references across files before publication.
     // Retaining this snapshot keeps its local IDs valid across replacement.
     template <typename T>
+    std::shared_ptr<const T> findCatalog() const {
+        const auto it = catalogs.find(T::TypeName);
+        if (it == catalogs.end()) return {};
+        return std::any_cast<std::shared_ptr<const T>>(it->second);
+    }
+
+    template <typename T>
     std::shared_ptr<const T> getCatalog() const {
-        return std::any_cast<std::shared_ptr<const T>>(
-            catalogs.at(T::TypeName));
+        auto catalog = findCatalog<T>();
+        if (!catalog) throw std::out_of_range(T::TypeName);
+        return catalog;
     }
 
     template <typename T>

@@ -2,6 +2,7 @@
 
 #include <fstream>
 #include <string>
+#include <unordered_map>
 
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
@@ -30,6 +31,17 @@ class FloraAssets final : public IAssets {
         registerDataType<Flora>();
         registerDataType<Tree>();
     }
+    struct FakeTexture {
+        int width = 0;
+        int height = 0;
+        std::vector<uint8_t> rgba;
+    };
+    std::unordered_map<std::string, FakeTexture> fakeTextures;
+    void addTexture(const std::string& key, int width, int height,
+                    std::vector<uint8_t> rgba = {}) {
+        if (rgba.empty()) rgba.assign(size_t(width) * size_t(height) * 4, 255);
+        fakeTextures[key] = {width, height, std::move(rgba)};
+    }
     template <typename T>
     void load(const Json& j) {
         loaders.at(T::TypeName)(*this, j);
@@ -41,7 +53,20 @@ class FloraAssets final : public IAssets {
         CHECK(input.good());
         load<T>(Json::parse(input));
     }
-    Vec2u getTextureSize(const std::string&) override { return {16, 16}; }
+    Vec2u getTextureSize(const std::string& key) override {
+        const auto it = fakeTextures.find(key);
+        if (it == fakeTextures.end()) return {16, 16};
+        return {uint32_t(it->second.width), uint32_t(it->second.height)};
+    }
+    bool hasTexture(const std::string& key) const override {
+        return fakeTextures.contains(key);
+    }
+    TextureImage textureImage(const std::string& key) const override {
+        const auto it = fakeTextures.find(key);
+        if (it == fakeTextures.end()) return {};
+        const auto& image = it->second;
+        return {{uint32_t(image.width), uint32_t(image.height)}, image.rgba};
+    }
     uint16_t getMaterialAlbedoLayer(const std::string& key) const override {
         return key.starts_with("materials.cover_") ? CoverLayer : 1;
     }
@@ -69,16 +94,16 @@ void expectThrows(F fn, const std::string& context) {
 
 // Every shipped definition the world generator and flora use.
 inline void loadAllContent(FloraAssets& a) {
-    for (const auto* file : {"materials/rocks.json", "materials/soils.json",
-                             "materials/vegetation.json",
-                             "materials/wood.json"})
+    for (const auto* file :
+         {"materials/rocks.json", "materials/soils.json",
+          "materials/vegetation.json", "materials/wood.json"})
         a.loadContent<Material>(file);
     for (const auto* file :
          {"rocks/igneous_extrusive.json", "rocks/igneous_intrusive.json",
           "rocks/metamorphic.json", "rocks/sedimentary.json"})
         a.loadContent<Rock>(file);
-    for (const auto* file : {"blocks/rocks.json", "blocks/soils.json",
-                             "blocks/trees.json"})
+    for (const auto* file :
+         {"blocks/rocks.json", "blocks/soils.json", "blocks/trees.json"})
         a.loadContent<Block>(file);
     a.loadContent<Soil>("soils/soils.json");
     a.loadContent<GroundCover>("ground_covers/ground_covers.json");

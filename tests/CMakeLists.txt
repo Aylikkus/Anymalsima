@@ -141,6 +141,7 @@ target_link_libraries(world_logic_cpu PUBLIC
 add_executable(world_logic_tests
     support/test_main.cpp
     unit/game/world/feature_definition_tests.cpp
+    unit/game/world/feature_atlas_tests.cpp
     unit/game/world/feature_regional_tests.cpp
     unit/game/world/tile_shape_tests.cpp
     unit/game/world/tile_piece_tests.cpp
@@ -276,6 +277,8 @@ foreach(target world_logic_cpu feature_trace_units feature_export feature_climat
 endforeach()
 
 set(world_cases
+    feature_atlas_schema_and_revision
+    feature_atlas_errors
     feature_landform_relief
     feature_landform_clusters
     feature_landform_cone

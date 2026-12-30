@@ -348,6 +348,17 @@ Vec2u ResourceManager::getTextureSize(const std::string& key) {
     return {it->second.width, it->second.height};
 }
 
+bool ResourceManager::hasTexture(const std::string& key) const {
+    return textures.contains(key);
+}
+
+TextureImage ResourceManager::textureImage(const std::string& key) const {
+    const auto it = textures.find(key);
+    if (it == textures.end()) return {};
+    const auto& image = it->second;
+    return {{image.width, image.height}, image.cpuData};
+}
+
 void ResourceManager::loadComputeShader(const std::string& key,
                                         const std::string& path) {
     bgfx::ShaderHandle csh = loadShaderBin(path + ".cs.bin");
