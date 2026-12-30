@@ -16,14 +16,17 @@
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/features/soil_effects.hpp"
+#include "world/generation/ice_grave.hpp"
 #include "world/generation/region.hpp"
 #include "world/generation/soil_generator.hpp"
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/hydrology/surface_ice.hpp"
 #include "world/save/feature_codec.hpp"
 #include "world/save/save_catalog.hpp"
 #include "world/save/world_map_codec.hpp"
+#include "world/weather/polar_snow.hpp"
 
 namespace {
 const std::string valid = R"({
@@ -2186,4 +2189,66 @@ TEST(feature_water_results) {
     rejects(lake.dump(), "coverage_min");
     delta["landform"]["guaranteed_min"] = 10;
     rejects(delta.dump(), "guaranteed_min");
+}
+
+TEST(feature_water_climate) {
+    const auto path =
+        std::filesystem::path(ASSET_ROOT) / "assets/data/features/regional";
+    auto cap = FileIO::readJson(path / "ice_grave.json");
+    auto sheet = FileIO::readJson(path / "ice_sheet.json");
+    auto thin = FileIO::readJson(path / "sea_ice.json");
+    cap["landform"]["temperature_lt_c"] = -20;
+    cap["landform"]["snow_m"] = 8;
+    sheet["landform"]["depth_m"] = 12;
+    thin["landform"]["depth_m"] = 2;
+    for (auto& rule : sheet["placement"]) rule["when"]["all"][1]["lt"] = -12;
+    auto catalog = features::compile({features::parse("sheet", sheet.dump()),
+                                      features::parse("thin", thin.dump()),
+                                      features::parse("cap", cap.dump())});
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        World world{};
+        world.width = world.height = 8;
+        world.setShape(shape);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.featureContext = features::bindContext(catalog, shape, 0);
+        world.regions.resize(64);
+        for (auto& r : world.regions) {
+            r.land = LandType::WATER;
+            r.temperature_c = -13;
+        }
+        CHECK(!ice_grave::selected(world, 0, 0, -20));
+        CHECK(
+            ice_grave::selected(world, 0, 0, std::nextafter(-20.f, -INFINITY)));
+        CHECK(ice_grave::selected(world, 4, 4, -21) == world.isSphere());
+        world.regions[0].temperature_c = -12;
+        world.regions[1].temperature_c = -5;
+        features::publishRegional(world, features::Stage::Regional, {},
+                                  std::vector<bool>(64, true));
+        CHECK(world.regions[0].hasFeature(FeatureMask::SEA_ICE));
+        CHECK(!world.regions[0].hasFeature(FeatureMask::ICE_SHEET));
+        CHECK(!world.regions[1].hasFeature(FeatureMask::SEA_ICE));
+        CHECK(world.regions[2].hasFeature(FeatureMask::SEA_ICE));
+        CHECK(world.regions[2].hasFeature(FeatureMask::ICE_SHEET));
+        world.regions[0].addFeature(FeatureMask::ICE_GRAVE);
+        snow::polar::Baselines snow(world);
+        EQUAL(snow.stock(64, 64, 0), 8., "custom stock");
+        surface_ice::Regional ice(world);
+        ice.update(0);
+        const auto halo = TerrainNeighborhood::baseCapture(world, {2, 0});
+        const TerrainSampler terrain(halo);
+        EQUAL(terrain.featureIceDepth(320, 64), 12, "custom sheet");
+        EQUAL(ice.featureDepthAt(320, 64), 12, "weather sheet");
+        ice.update(10);
+        EQUAL(ice.featureDepthAt(320, 64), 12,
+              "permanent after seasonal update");
+        for (auto [cover, depth] :
+             {std::pair{0, 0}, std::pair{1, 2}, std::pair{16, 12}}) {
+            EQUAL(featureIceDepthAt(
+                      0, 0, 1024, 1024, 0, [&](int, int) { return cover; },
+                      world.featureContext.get()),
+                  depth, "physical depth");
+        }
+    }
+    cap["landform"]["snow_m"] = 17;
+    rejects(cap.dump(), "snow_m");
 }

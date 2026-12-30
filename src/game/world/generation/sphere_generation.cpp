@@ -630,15 +630,10 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
             for (int x = 0; x < w; ++x) {
                 Region& r = world.regions[size_t(z) * w + x];
                 const bool iceGraveCandidate =
-                    ice_grave::candidateSphereRegion(x, z, w) &&
-                    ice_grave::eligible(r.temperature_c);
+                    ice_grave::selected(world, x, z, r.temperature_c);
                 if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
                 const bool water = ocean[size_t(z) * w + x];
                 if (water) {
-                    if (r.temperature_c < -5.f)
-                        r.addFeature(FeatureMask::SEA_ICE);
-                    if (r.temperature_c < -15.f)
-                        r.addFeature(FeatureMask::ICE_SHEET);
                     r.vegetation = VegetationType::NONE;
                     continue;
                 }

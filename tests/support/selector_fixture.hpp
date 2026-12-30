@@ -23,6 +23,7 @@ inline std::shared_ptr<const features::Catalog> selectorFixture() {
                 doc.erase("soil_effects");
                 doc.erase("effects");
                 if (!doc.contains("placement")) continue;
+                doc.erase("landform");
                 definitions.push_back(features::parse(file, doc.dump()));
             }
         }

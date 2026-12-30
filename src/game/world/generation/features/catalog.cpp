@@ -17,6 +17,9 @@
 #include "world/generation/region.hpp"
 
 namespace features {
+const IceProfile& iceProfile(const Context* context) {
+    return profiles(context).ice;
+}
 std::optional<TagId> Catalog::findTag(std::string_view key) const {
     auto it =
         std::lower_bound(tagKeys.begin(), tagKeys.end(), key,
@@ -711,6 +714,8 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     // Partial headless catalogs without any landform pass retain the
     // context-free geometry defaults. A world catalog only selects installed
     // operations.
+    program->ice.polar.enabled = false;
+    program->ice.sheet.depth_m = 0;
     program->basin.enabled = program->fan.enabled = false;
     program->pocket.enabled = program->core.enabled = program->fringe.enabled =
         false;
@@ -729,7 +734,11 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         if (!d.landform) continue;
         auto slot = d.landform->slot;
         auto& ref = result->references[i];
-        if (!d.placement.empty()) error(d, "landform", "ambiguous placement");
+        if (std::holds_alternative<FrozenCover>(d.landform->parameters)) {
+            if (d.placement.empty())
+                error(d, "placement", "frozen cover needs placement");
+        } else if (!d.placement.empty())
+            error(d, "landform", "ambiguous placement");
         if ((ref.flag != FeatureMask::None && ref.flag != slot) ||
             (ref.flag == FeatureMask::None &&
              result->findFeature(
@@ -741,6 +750,17 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         program->owners[std::countr_zero(uint32_t(slot))] = Id(i);
         if (replacement) result->landformAliases.push_back(ref);
         switch (slot) {
+            case FeatureMask::ICE_GRAVE:
+                program->ice.polar = std::get<PolarCap>(d.landform->parameters);
+                break;
+            case FeatureMask::ICE_SHEET:
+                program->ice.sheet =
+                    std::get<FrozenCover>(d.landform->parameters);
+                break;
+            case FeatureMask::SEA_ICE:
+                program->ice.thin =
+                    std::get<FrozenCover>(d.landform->parameters);
+                break;
             case FeatureMask::LAKE:
                 program->basin = std::get<Basin>(d.landform->parameters);
                 break;

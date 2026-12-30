@@ -247,7 +247,8 @@ float SurfaceSampler::seasonalTop(int x, int z) {
         return cached->second;
     const float grave = ice_grave::weightAt(world, x, z);
     const double ordinary = grave == 1.f ? 0. : polar.depth(x, z, snow->day);
-    const double depth = ordinary + (ice_grave::SnowDepth - ordinary) * grave;
+    const double depth =
+        ordinary + (ice_grave::snowDepth(world) - ordinary) * grave;
     std::optional<snow::PackRun> pack;
     if (grave == 1.f) {
         // The core adds a fixed depth to the generated land or waterline.
@@ -271,7 +272,8 @@ float SurfaceSampler::seasonalTop(int x, int z) {
         if (water.wet()) {
             if (grave > 0.f)
                 pack = snow::polar::Baselines::runAbove(
-                    water.topTile() + 1, double(ice_grave::SnowDepth) * grave);
+                    water.topTile() + 1,
+                    double(ice_grave::snowDepth(world)) * grave);
         } else {
             const auto shape = sampler.surfaceShape(x, z);
             if (ground.glacier != GlacierSurface::None || shape.code() ||

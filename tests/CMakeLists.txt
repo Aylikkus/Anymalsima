@@ -284,6 +284,7 @@ set(world_cases
     feature_landform_ice
     feature_water_wetlands
     feature_water_results
+    feature_water_climate
     feature_landform_snapshot
     feature_schema
     feature_footprint_limits

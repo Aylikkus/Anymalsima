@@ -287,9 +287,10 @@ class Baselines {
     // the blended depth rather than a pack run.
     double stock(int x, int z, int day) const {
         const float grave = ice_grave::weightAt(world, x, z);
-        if (grave == 1.f) return ice_grave::SnowDepth;
+        if (grave == 1.f) return ice_grave::snowDepth(world);
         const double ordinary = depth(x, z, day);
-        return ordinary + (double(ice_grave::SnowDepth) - ordinary) * grave;
+        return ordinary +
+               (double(ice_grave::snowDepth(world)) - ordinary) * grave;
     }
 
     std::optional<PackRun> at(int x, int z, const ColumnGenerationInput& ground,
@@ -298,17 +299,18 @@ class Baselines {
         if (grave == 1.f)
             return runAbove(ground.generatedWet ? ground.water.topTile() + 1
                                                 : ground.surface_y + 1,
-                            ice_grave::SnowDepth);
+                            ice_grave::snowDepth(world));
         if (ground.generatedWet) {
             if (grave <= 0.f || !ground.water.wet()) return std::nullopt;
             return runAbove(ground.water.topTile() + 1,
-                            double(ice_grave::SnowDepth) * grave);
+                            double(ice_grave::snowDepth(world)) * grave);
         }
         if (ground.glacier == GlacierSurface::None &&
             !ground.groundShape.code() && ground.slope >= 1 && grave <= 0.f)
             return std::nullopt;
         const double ordinary = depth(x, z, day);
-        return run(ground, ordinary + (ice_grave::SnowDepth - ordinary) * grave,
+        return run(ground,
+                   ordinary + (ice_grave::snowDepth(world) - ordinary) * grave,
                    grave);
     }
 

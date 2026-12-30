@@ -7,6 +7,7 @@
 #include <unordered_map>
 
 #include "world/chunk/chunk.hpp"
+#include "world/generation/features/ice_profile.hpp"
 #include "world/generation/ground_cover_generator.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landforms.hpp"
@@ -368,9 +369,13 @@ inline int permanentIceDepth(const Region& region) {
 // Where the continuous annual mean reaches sheet-forming temperatures, any
 // generated water can carry a sheet, including across the south-pole fold.
 inline bool sphereColdWaterIce(const SurfaceField& field, int generatorVersion,
-                               int x, int z) {
+                               int x, int z,
+                               const features::Context* context = nullptr) {
+    const auto& sheet = features::iceProfile(context).sheet;
     return generatorVersion >= WorldMeta::SphereSurfaceCoverVersion &&
-           field.temperatureC(field.directionAt(x + .5, z + .5)) < -15.;
+           sheet.depth_m > 0 &&
+           field.temperatureC(field.directionAt(x + .5, z + .5)) <
+               sheet.sphere_temperature_lt_c;
 }
 
 template <typename RegionAt>
@@ -410,7 +415,9 @@ inline int iceFeatureForWater(int depth, bool sea) {
 
 template <typename DepthAt>
 int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
-                      DepthAt depthAt) {
+                      DepthAt depthAt,
+                      const features::Context* context = nullptr) {
+    const auto& profile = features::iceProfile(context);
     constexpr double size = WorldWrap::RegionSize;
     const double fx = (x + .5) / size - .5;
     const double fz = (z + .5) / size - .5;
@@ -418,7 +425,7 @@ int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
     const std::array depth{depthAt(rx, rz), depthAt(rx + 1, rz),
                            depthAt(rx, rz + 1), depthAt(rx + 1, rz + 1)};
     if (depth[0] == depth[1] && depth[0] == depth[2] && depth[0] == depth[3])
-        return depth[0];
+        return profile.depth(depth[0]);
     const auto blend = [&](int minimum) {
         return std::lerp(std::lerp(double(depth[0] >= minimum),
                                    double(depth[1] >= minimum), fx - rx),
@@ -437,7 +444,7 @@ int featureIceDepthAt(int x, int z, int periodX, int periodZ, uint32_t seed,
             (SoilGenerator::field(x, z, 21, seed ^ 0x7861bu, periodX, periodZ) -
              .5);
     if (blend(1) < edge) return 0;
-    return blend(16) >= edge ? 16 : 1;
+    return profile.depth(blend(16) >= edge ? 16 : 1);
 }
 
 struct ColumnGenerationInput {

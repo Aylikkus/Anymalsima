@@ -4,6 +4,7 @@
 #include <cmath>
 #include <cstdint>
 
+#include "features/ice_profile.hpp"
 #include "world/consts.hpp"
 #include "world/enums.hpp"
 #include "world/generation/region.hpp"
@@ -28,20 +29,25 @@ inline constexpr int SnowDepth = 16;
 
 inline bool eligible(float baselineC) { return baselineC < ThresholdC; }
 
-inline int coreRegions(int height) { return std::max(1, height / 100); }
+inline int coreRegions(int height, int rows = 1) {
+    return std::max(1, height * rows / 100);
+}
+inline int snowDepth(const World& world) {
+    return features::iceProfile(world.featureContext.get()).polar.snow_m;
+}
 
-inline bool candidateRow(int regionZ, int height) {
+inline bool candidateRow(int regionZ, int height, int rows = 1) {
     if (height <= 0) return false;
-    const int core = coreRegions(height);
+    const int core = coreRegions(height, rows);
     return regionZ < core || regionZ >= height - core;
 }
 
 // Requested square cap width in atlas regions. A 512-region sphere asks for a
 // 39x39 cap so both poles cover roughly the same share of the world as the
 // Torus polar bands; larger worlds scale proportionally with a minimum of 3.
-inline int sphereCoreRegions(int side) {
+inline int sphereCoreRegions(int side, int width = 39) {
     if (side <= 0) return 0;
-    return std::max(3, (side * 39 + 256) / 512);
+    return std::max(3, (side * width + 256) / 512);
 }
 
 // Candidate sphere regions around both poles. The north pole is the atlas
@@ -51,17 +57,27 @@ inline int sphereCoreRegions(int side) {
 // and keep region centres inside that square around either pole. This keeps
 // the two poles the same physical size and preserves the fold symmetry across
 // all four atlas edges and corners.
-inline bool candidateSphereRegion(int regionX, int regionZ, int side) {
+inline bool candidateSphereRegion(int regionX, int regionZ, int side,
+                                  int cap = 39) {
     if (side <= 0 || regionX < 0 || regionZ < 0 || regionX >= side ||
         regionZ >= side)
         return false;
-    const int width = 2 * ((sphereCoreRegions(side) + 1) / 2);
+    const int width = 2 * ((sphereCoreRegions(side, cap) + 1) / 2);
     // Distances from the atlas centre and nearest corner in half-regions.
     const int dx = std::abs(2 * regionX + 1 - side);
     const int dz = std::abs(2 * regionZ + 1 - side);
     const int sx = side - dx;
     const int sz = side - dz;
     return (dx <= width && dz <= width) || (sx <= width && sz <= width);
+}
+
+inline bool selected(const World& world, int x, int z, float baselineC) {
+    const auto& p = features::iceProfile(world.featureContext.get()).polar;
+    return p.enabled && baselineC < p.temperature_lt_c &&
+           (world.isSphere()
+                ? candidateSphereRegion(x, z, world.width,
+                                        p.sphere_width_per_512)
+                : candidateRow(z, world.height, p.torus_rows_per_100));
 }
 
 inline bool flagged(const Region& region) {

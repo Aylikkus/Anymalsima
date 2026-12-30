@@ -1339,8 +1339,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // Eligibility is decided from the final baseline temperature,
             // once per region, before any cooling is applied at sample time.
             // The ordinary biome and features are preserved.
-            const bool iceGraveCandidate = ice_grave::candidateRow(y, h) &&
-                                           ice_grave::eligible(r.temperature_c);
+            const bool iceGraveCandidate =
+                ice_grave::selected(world, x, y, r.temperature_c);
             if (iceGraveCandidate) r.addFeature(FeatureMask::ICE_GRAVE);
 
             // =========================
@@ -1368,13 +1368,6 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             } else {
                 r.vegetation = VegetationType::RAINFOREST;
             }
-
-            // --- ICE / COLD ---
-            if (is_water(r) && r.temperature_c < -5)
-                r.addFeature(FeatureMask::SEA_ICE);
-
-            if (is_water(r) && r.temperature_c < -15)
-                r.addFeature(FeatureMask::ICE_SHEET);
 
             // Cluster selectors read neighboring centres while the next
             // pass writes flags. Only Ice Grave affects site eligibility.

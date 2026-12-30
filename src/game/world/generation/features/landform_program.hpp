@@ -2,6 +2,7 @@
 #include <cmath>
 
 #include "context.hpp"
+#include "ice_profile.hpp"
 namespace features {
 // Defaults support context-free terrain probes. Parsed profiles require
 // every field and are installed once, before publishing the world.
@@ -194,8 +195,8 @@ struct Distributary {
 };
 struct Landform {
     FeatureMask slot;
-    std::variant<Basin, Distributary, Pocket, Mosaic, IceMass, Ridge, Strip,
-                 Cone, Dome, Pan, Bowl, Bench>
+    std::variant<PolarCap, FrozenCover, Basin, Distributary, Pocket, Mosaic,
+                 IceMass, Ridge, Strip, Cone, Dome, Pan, Bowl, Bench>
         parameters;
 };
 struct LandformProgram {
@@ -203,6 +204,7 @@ struct LandformProgram {
     // catalog for every instance in a world map.
     std::array<std::optional<Id>, NativeKeys.size()> owners{};
 
+    IceProfile ice;
     Basin basin;
     Distributary fan;
     Pocket pocket;

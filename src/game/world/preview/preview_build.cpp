@@ -449,7 +449,8 @@ preview_atlas::Output buildAtlasFrame(AtlasInput& input,
                     const int feature = iceFeatureForWater(
                         iceFeatureDepth(rx, rz, regionAt), sea);
                     if (feature >= 16 ||
-                        sphereColdWaterIce(field, world.generatorVersion, x, z))
+                        sphereColdWaterIce(field, world.generatorVersion, x, z,
+                                           world.featureContext.get()))
                         cover.ice = FeatureMask::ICE_SHEET;
                     else if (feature ||
                              surface_ice::regionalThickness(

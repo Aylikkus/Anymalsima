@@ -9,8 +9,8 @@ regional blending, fertility, density, ash surface patches and pile bumps.
 [Landform definitions](#landform-operations) control relief, dry
 provinces, volcanoes, ravines, cliffs, glaciers and aquifer wetlands. Edit an existing
 definition to change its placement, effects or materials. Duplicate keys
-are rejected. Sea Ice, Ice Sheet and Ice Grave still use native
-placement.
+are rejected. The [water and climate operations](#aquifer-wetlands) cover
+lakes, deltas, permanent ice and polar caps.
 
 Regional rules run after baseline vegetation and before dry landmarks and
 the aquifer survey. Dunes can suppress vegetation before forest tests.
@@ -26,7 +26,7 @@ exclusion. The creation screen shows the key for a feature without a label.
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
 including when generating an unexplored chunk. Feature operation suite 4
-includes landform profiles. Older operation snapshots are rejected
+includes water and climate profiles. Older operation snapshots are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
 ID order.
@@ -506,7 +506,7 @@ and restart to enable creation again.
 
 ## Landform operations
 
-A feature can own one `landform` instead of a `placement` array. Copy a
+Most landforms supply their own placement. Copy a
 [shipped definition](../../assets/data/features/landforms/) and retain all
 fields. Each operation has one owner across both shapes. Replace its file to
 use a different namespaced ID. Two definitions cannot claim the same
@@ -616,3 +616,22 @@ branch rolls. After routing, `outlets_min` (0–5) filters labels only.
 Enable at least one of `mark_fork`, `mark_inlets` and `mark_mouths`.
 Older unsplit fans use the midpoint for the inlet. Torus reload repeats
 the labeling pass against reconstructed fans.
+
+### Permanent ice and polar snow
+
+The two `frozen_cover` layers each need regional placement rules. They can
+overlap. The `sheet` wins over `thin`. Both use `depth_m` (1–16 metres)
+after interpolation, so a depth edit preserves the shelf footprint. On
+Sphere the sheet also forms where the continuous temperature field over
+water falls below `sphere_temperature_lt_c`. This can include a bay whose
+region centre lies on land. Dry depressions lose both marine labels.
+
+The `polar_cap` operation compares the baseline annual mean strictly below
+`temperature_lt_c`. Both temperature limits accept −100 to 100 °C.
+`torus_rows_per_100` (1–50) scales the bands at both edges with a one-row
+minimum. `sphere_width_per_512` (1–512) scales the square polar caps.
+Sphere rounds the width to the nearest region with a minimum of three
+then rounds up to an even width around the pole vertices. Inside the cap,
+outdoor temperature reaches the world minimum, vegetation is suppressed,
+water freezes to the bed and snow reaches `snow_m` (1–16 metres). These
+effects taper over one surrounding region.

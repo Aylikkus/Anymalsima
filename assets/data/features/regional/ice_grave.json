@@ -1,0 +1,14 @@
+{
+    "schema_version": 1,
+    "id": "base:ice_grave",
+    "tags": [
+        "cold"
+    ],
+    "landform": {
+        "op": "polar_cap",
+        "temperature_lt_c": -15,
+        "torus_rows_per_100": 1,
+        "sphere_width_per_512": 39,
+        "snow_m": 16
+    }
+}

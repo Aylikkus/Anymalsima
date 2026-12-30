@@ -2,6 +2,7 @@
     "schema_version": 1,
     "id": "base:sea_ice",
     "tags": ["water", "cold"],
+    "landform": {"op": "frozen_cover", "layer": "thin", "depth_m": 1},
     "placement": [
         {
             "topology": "torus",

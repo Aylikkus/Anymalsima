@@ -715,6 +715,33 @@ EffectDefinition effect(Field item, const std::string& owner) {
 
 std::shared_ptr<const Landform> landform(Field field) {
     auto op = field.get("op").text();
+    if (op == "polar_cap") {
+        PolarCap p;
+        field.object({"op", "temperature_lt_c", "torus_rows_per_100",
+                      "sphere_width_per_512", "snow_m"});
+        p.temperature_lt_c = field.get("temperature_lt_c").number(-100, 100);
+        p.torus_rows_per_100 = field.get("torus_rows_per_100").integer(1, 50);
+        p.sphere_width_per_512 =
+            field.get("sphere_width_per_512").integer(1, 512);
+        p.snow_m = field.get("snow_m").integer(1, 16);
+        return std::make_shared<const Landform>(FeatureMask::ICE_GRAVE, p);
+    }
+    if (op == "frozen_cover") {
+        FrozenCover p;
+        auto layer = field.get("layer").text();
+        if (layer == "sheet") {
+            field.object({"op", "layer", "depth_m", "sphere_temperature_lt_c"});
+            p.sphere_temperature_lt_c =
+                field.get("sphere_temperature_lt_c").number(-100, 100);
+        } else if (layer == "thin")
+            field.object({"op", "layer", "depth_m"});
+        else
+            fail(field.path + ".layer", "expected thin or sheet");
+        p.depth_m = field.get("depth_m").integer(1, 16);
+        return std::make_shared<const Landform>(
+            layer == "sheet" ? FeatureMask::ICE_SHEET : FeatureMask::SEA_ICE,
+            p);
+    }
     if (op == "basin") {
         Basin p;
         field.object({"op", "coverage_min", "desert_temperature_gte_c",

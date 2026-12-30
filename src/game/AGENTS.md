@@ -117,9 +117,8 @@ projection can still leave derivative creases at the inner equator and octant
 lines. Sphere region generation (`generation/sphere_generation.cpp`) uses
 latitude from `direction.y`, topology-aware water-distance BFS and a
 priority-flood drainage graph, and emits oriented river polylines with a
-per-point image frame (`RIVR` v2; v1 still reads). Ice Grave is Torus-only:
-sphere worlds get ordinary cold polar biomes, sea ice, snow and buildable
-terrain. Chunk terrain sampling branches to the continuous sphere field; the
+per-point image frame (`RIVR` v2; v1 still reads). Ice Grave uses polar caps on
+Sphere and bands on Torus. Chunk terrain sampling branches to the continuous sphere field; the
 Torus coastline, landform, ramp and Ice Grave paths stay unchanged.
 
 The creation overview is topology-aware. `world/preview/preview_sphere.*`
@@ -323,9 +322,9 @@ map edges.
 
 ### Ice Grave
 
-Generator 31 selects `FeatureMask::ICE_GRAVE` on Torus candidate rows `H/100`
-at each pole whose generated annual mean is below `ice_grave::ThresholdC`
-(−15 °C). Generator 90 adds sphere worlds: candidate regions form a square cap
+The saved `polar_cap` profile selects Ice Grave before vegetation. The base
+asset selects Torus candidate rows `H/100` at each pole whose generated
+annual mean is below −15 °C. Generator 90 adds sphere worlds: candidate regions form a square cap
 around the atlas centre (north pole) and the four atlas corners (south pole),
 with a width of `ice_grave::sphereCoreRegions(side)` (39 at a 512-region world,
 matching the Torus polar-band area share, scaling with world size, rounded to
@@ -613,7 +612,7 @@ Each world is a folder `saves/<seed>_<YYYY-MM-DD_HH-MM-SS>/` (see `world/save/sa
   Camera positions and chart-relative yaw are saved in the canonical
   frame.
 - `world_map.dat`: `world_map_codec` sections `GENS`, `RGNS` v4, `RIVR`, and required
-  `FGEN`, `FSET`, `FINS` v1. Recompile the saved generation rules against
+  `FGEN`, `FSET`, `FINS` v1. FGEN requires operation suite 4. Recompile the saved generation rules against
   verified dependencies and check the shape, seed and dimensions before
   replaying hydrology. See [Gate C](../../docs/handoff/feature-sets.md). `RIVR`
   v2 appends one per-point image-frame byte for oriented sphere river paths;

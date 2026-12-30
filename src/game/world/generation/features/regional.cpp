@@ -298,14 +298,8 @@ void RegionalEvaluator::publish(World& target, Stage stage,
             size_t n = 1;
             while (n < pending.size() && !pending[n].spatial) ++n;
             if (!batch([&](size_t i, Region& r) {
-                    for (const auto& local : pending.first(n)) {
-                        // Sea ice and ice sheets remain native until Gate G.
-                        auto flag =
-                            context->catalog->references[local.writer].flag;
-                        if (flag != FeatureMask::SEA_ICE &&
-                            flag != FeatureMask::ICE_SHEET)
-                            apply(local, r, wet(i));
-                    }
+                    for (const auto& local : pending.first(n))
+                        apply(local, r, wet(i));
                 }))
                 return;
             pending = pending.subspan(n);

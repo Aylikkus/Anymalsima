@@ -142,19 +142,22 @@ int regionalFeatureDepth(const World& world, std::span<const uint8_t> features,
         const auto image = topology.canonicalTile(tileX, tileZ);
         if (sphereColdWaterIce(SurfaceField::fromWorld(world),
                                world.generatorVersion, image.canonical.x,
-                               image.canonical.z))
-            return 16;
+                               image.canonical.z, world.featureContext.get()))
+            return features::iceProfile(world.featureContext.get())
+                .sheet.depth_m;
         const int periodX = int(world.width) * WorldWrap::RegionSize;
         const int periodZ = int(world.height) * WorldWrap::RegionSize;
         return featureIceDepthAt(
             image.canonical.x, image.canonical.z, periodX, periodZ,
-            world.genSettings.feature_seed, [&](int rx, int rz) {
+            world.genSettings.feature_seed,
+            [&](int rx, int rz) {
                 const auto region = topology.canonicalRegion(rx, rz);
                 return iceFeatureForWater(
                     features[size_t(region.canonicalZ) * world.width +
                              region.canonicalX],
                     sea);
-            });
+            },
+            world.featureContext.get());
     }
     int z = tileZ;
     if (wrap.wrapsZ())
@@ -163,13 +166,15 @@ int regionalFeatureDepth(const World& world, std::span<const uint8_t> features,
         z = std::clamp(z, 0, int(world.height) * WorldWrap::RegionSize - 1);
     return featureIceDepthAt(
         wrap.wrapTile(tileX), z, wrap.tiles, wrap.depth,
-        world.genSettings.feature_seed, [&](int rx, int rz) {
+        world.genSettings.feature_seed,
+        [&](int rx, int rz) {
             const int row = wrap.wrapsZ()
                                 ? int(WorldWrap::mod(rz, world.height))
                                 : std::clamp(rz, 0, int(world.height) - 1);
             return iceFeatureForWater(
                 features[size_t(row) * world.width + wrap.wrapRegion(rx)], sea);
-        });
+        },
+        world.featureContext.get());
 }
 
 bool Regional::featureAt(int tileX, int tileZ) const {

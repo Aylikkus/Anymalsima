@@ -2256,7 +2256,10 @@ ChunkColumnInputs TerrainSampler::columns(unsigned chunkX,
                 const int ordinarySnow = ordinaryIce ? 1 : 0;
                 snow = int(
                     std::lround(ordinarySnow +
-                                (ice_grave::SnowDepth - ordinarySnow) * grave));
+                                (features::iceProfile(data.featureContext.get())
+                                     .polar.snow_m -
+                                 ordinarySnow) *
+                                    grave));
             }
             out.columns[z * Chunk::SIZE_X + x] = {
                 terrain.surface_y,
@@ -2317,8 +2320,10 @@ int TerrainSampler::featureIceDepth(int x, int z, bool sea) const {
         const auto tile = data.topology.canonicalTile(x, z).canonical;
         x = tile.x;
         z = tile.z;
-        if (sphereColdWaterIce(data.field, data.generatorVersion, x, z))
-            return 16;
+        if (sphereColdWaterIce(data.field, data.generatorVersion, x, z,
+                               data.featureContext.get()))
+            return features::iceProfile(data.featureContext.get())
+                .sheet.depth_m;
     }
     if (!iceFeatures) {
         iceFeatures.emplace();
@@ -2340,11 +2345,13 @@ int TerrainSampler::featureIceDepth(int x, int z, bool sea) const {
     }
     return featureIceDepthAt(
         x, z, data.periodX(), data.wrapsZ() ? data.periodZ() : 0,
-        data.feature_seed, [&](int rx, int rz) {
+        data.feature_seed,
+        [&](int rx, int rz) {
             const int dx = rx - cx, dz = rz - cz;
             const int depth = std::abs(dx) <= 1 && std::abs(dz) <= 1
                                   ? (*iceFeatures)[(dz + 1) * 3 + dx + 1]
                                   : permanentIceDepth(data.at(rx, rz).region);
             return iceFeatureForWater(depth, sea);
-        });
+        },
+        data.featureContext.get());
 }
