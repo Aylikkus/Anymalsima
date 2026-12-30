@@ -1,5 +1,7 @@
 #pragma once
 
+#include <functional>
+
 #include "context.hpp"
 #include "generation/perlin_noise.hpp"
 #include "world/topology/surface_field.hpp"
@@ -33,9 +35,17 @@ class RegionalEvaluator {
                             Stage through = LastStage);
     bool contains(Id id) const { return membership.at(id) != 0; }
 
+    // Read native memberships already written at this barrier and execute
+    // only additional definitions. Never replay a native effect.
+    void extend(Region& region, bool ocean, Stage stage, Members& result);
+
    private:
+    void apply(const Rule& rule, Region& region, bool ocean);
     RegionalNoise noise;
     std::shared_ptr<const Context> context;
     std::vector<uint8_t> membership;
 };
+void publishExtensions(World& world, Stage stage,
+                       const std::function<bool()>& cancelled,
+                       const std::vector<bool>& ocean = {});
 }  // namespace features

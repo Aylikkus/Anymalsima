@@ -1,7 +1,24 @@
 # Regional feature definitions (work in progress)
 
-Gate B validates content while the existing generator still determines
-placement. Changing these rules has no effect on terrain or saves yet.
+New namespaced features can add regional membership, change vegetation
+and clear earlier memberships. The 24 original features still use native
+placement. Additional rules run after the original rules at each barrier.
+A new file cannot override native placement by reusing its key.
+
+Rock and soil placement, including climate rules shared by ground cover,
+plants and trees, accepts namespaced keys in `required_features` and
+`forbidden_features`. Existing names like `"Dense Forest"` still work.
+All required entries must be present and any forbidden match blocks the
+placement. An absent namespaced key fails a requirement and passes an
+exclusion. The creation screen shows the key for a feature without a label.
+
+Format 6 worlds keep their own generation definitions. Changing or removing
+a feature affects new worlds. Existing worlds recompile the saved rules,
+including when generating an unexplored chunk. Keep block, rock, soil,
+ground cover, flora and tree definitions in their original ID order.
+Changes to those dependencies can prevent loading. Restore the original
+data if the loader reports a mismatch. Texture images and translations can
+change independently.
 
 Each file contains one object. For example, this marks temperate or warm
 plains one region from water on Torus.
@@ -130,9 +147,9 @@ letters, digits or underscores:
 ```
 
 Tags compile into immutable catalog queries for consumers that group features
-by role, such as vegetation modifiers or water exclusion. They do not affect
-placement or terrain yet. Unknown or duplicate tags in one definition are
-errors. The shipped definitions tag burned and dead regions with `disturbance`,
+by role, such as vegetation modifiers or water exclusion. On Torus, `standing_water` marks a feature as wet
+for cliff and salt-pan exclusion. It creates no liquid. Duplicate or
+malformed tags are errors. The shipped definitions tag burned and dead regions with `disturbance`,
 dense forest, clearing and the rare vegetation features with `vegetation`, and
 the marine features with `water`.
 

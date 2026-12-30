@@ -14,6 +14,7 @@
 #include "serialization/data_storage_api.hpp"
 #include "world/generation/feature_trace.hpp"
 #include "world/generation/features/context.hpp"
+#include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
@@ -100,6 +101,19 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
     const auto wetFeatures =
         pocketFeatures | FeatureMask::LAKE | FeatureMask::DELTA;
     constexpr int Side = WorldWrap::RegionSize;
+    const auto water =
+        world.featureContext
+            ? world.featureContext->catalog->findTag("standing_water")
+            : std::nullopt;
+    const auto taggedWater = [&](const Region &region) {
+        if (!water) return false;
+        const auto &catalog = *world.featureContext->catalog;
+        return std::ranges::any_of(
+            catalog.taggedFeatures(*water), [&](auto id) {
+                return region.hasFeature(catalog.references[id],
+                                         world.featureContext.get());
+            });
+    };
     constexpr int Clearance = 16;
     std::vector<int8_t> wet(world.regions.size(), -1);
     const bool continental =
@@ -114,7 +128,7 @@ bool removeWetLandmarks(World &world, std::span<const uint16_t> lakeCoverage,
         const int tx = x * Side, tz = z * Side;
         cached = region.land_height_m < SEA_LEVEL_Y ||
                  region.river.flow != RiverFlowDirection::NO ||
-                 region.hasFeature(wetFeatures) ||
+                 region.hasFeature(wetFeatures) || taggedWater(region) ||
                  (continental && world.hydrology &&
                   world.hydrology->mayHaveStandingWater(int(i))) ||
                  (!continental && !lakeCoverage.empty() &&
@@ -1567,6 +1581,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // among eligible unused sites when the feature pass left no viable crater.
     // The shared helper keeps the sphere pass on the same rule and resolves a
     // seam-crossing candidate through the atlas topology.
+    features::publishExtensions(world, features::Stage::Regional, shouldCancel);
     feature_trace::capture(world, "regional");
     landforms::selectMissingCrater(world, shouldCancel);
     feature_trace::capture(world, "fallback");
@@ -1600,6 +1615,8 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
     // is eligible; one is chosen deterministically and its selector is stored
     // on every member region. The sampler recovers the same strip from that
     // code, so a hill-and-plain transition is not missed by a fixed roll.
+    features::publishExtensions(world, features::Stage::RareVegetation,
+                                shouldCancel);
     feature_trace::capture(world, "rare_vegetation");
     landforms::selectRavines(world, shouldCancel);
     feature_trace::capture(world, "ravines");

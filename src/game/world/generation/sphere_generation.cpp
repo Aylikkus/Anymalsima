@@ -11,6 +11,7 @@
 #include "core/measurement.hpp"
 #include "core/profiling.hpp"
 #include "world/generation/feature_trace.hpp"
+#include "world/generation/features/regional.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/landforms.hpp"
@@ -672,6 +673,8 @@ World WorldGenerator::generateSphere(const WorldGenSettings& settings,
     }
     if (shouldCancel()) return {};
 
+    features::publishExtensions(world, features::Stage::Regional, shouldCancel,
+                                ocean);
     feature_trace::capture(world, "climate");
     // 5b) Shared landmark selection. This runs after the baseline biome and
     // river passes and before hydrology, exactly like the Torus feature pass.

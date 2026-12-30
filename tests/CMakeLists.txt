@@ -292,6 +292,7 @@ set(world_cases
     feature_material_errors
     feature_world_context
     feature_snapshot_defaults
+    feature_extension_barriers
     feature_context_reload
     feature_map_validation
     feature_permafrost_columns

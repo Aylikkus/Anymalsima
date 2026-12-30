@@ -77,24 +77,82 @@ VegetationType RegionalEvaluator::evaluate(Region region, bool ocean,
     // Every scheduled writer overwrites its slot before any read of it.
     for (size_t s = 0; s <= size_t(through); ++s) {
         for (const auto& rule : context->rules(Stage(s))) {
-            bool match = rule.matchesFields(region, ocean);
-            if (match && rule.prerequisite)
-                match = contains(*rule.prerequisite) != rule.exclude;
-            if (match && rule.noise)
-                match = rule.noise->range.contains(noise.sample(
-                    rule.noise->field, region.coord.x, region.coord.y));
-            if (match && rule.roll)
-                match = SoilGenerator::unit(region.coord.x, region.coord.y,
-                                            context->seed ^ rule.roll->salt) <
-                        rule.roll->below;
-            membership[rule.writer] = match;
-            if (match) {
-                for (Id cleared : rule.clearFeatures) membership[cleared] = 0;
-                if (rule.vegetationWrite)
-                    region.vegetation = *rule.vegetationWrite;
-            }
+            apply(rule, region, ocean);
         }
     }
     return region.vegetation;
+}
+
+void RegionalEvaluator::apply(const Rule& rule, Region& region, bool ocean) {
+    bool match = rule.matchesFields(region, ocean);
+    if (match && rule.prerequisite)
+        match = contains(*rule.prerequisite) != rule.exclude;
+    if (match && rule.noise)
+        match = rule.noise->range.contains(
+            noise.sample(rule.noise->field, region.coord.x, region.coord.y));
+    if (match && rule.roll)
+        match = SoilGenerator::unit(region.coord.x, region.coord.y,
+                                    context->seed ^ rule.roll->salt) <
+                rule.roll->below;
+    membership[rule.writer] = match;
+    if (match) {
+        for (Id cleared : rule.clearFeatures) membership[cleared] = 0;
+        if (rule.vegetationWrite) region.vegetation = *rule.vegetationWrite;
+    }
+}
+
+void RegionalEvaluator::extend(Region& region, bool ocean, Stage stage,
+                               Members& result) {
+    const auto& refs = context->catalog->references;
+    for (size_t i = 0; i < refs.size(); ++i)
+        membership[i] = context->pool.contains(region.features, refs[i]);
+    for (const auto& rule : context->rules(stage)) {
+        if (refs[rule.writer].flag != FeatureMask::None) continue;
+        apply(rule, region, ocean);
+        if (contains(rule.writer))
+            for (auto id : rule.clearFeatures)
+                region.removeFeature(refs[id].flag);
+    }
+    result.clear();
+    for (size_t i = 0; i < refs.size(); ++i)
+        if (membership[i] && refs[i].flag == FeatureMask::None)
+            result.push_back(refs[i].key);
+}
+
+void publishExtensions(World& world, Stage stage,
+                       const std::function<bool()>& cancelled,
+                       const std::vector<bool>& ocean) {
+    const auto& context = world.featureContext;
+    if (!context ||
+        std::ranges::none_of(context->rules(stage), [&](const Rule& rule) {
+            return context->catalog->references[rule.writer].flag ==
+                   FeatureMask::None;
+        }))
+        return;
+    // A cancelled stage never invalidates earlier preview or halo handles.
+    struct Candidate {
+        Set set;
+        VegetationType vegetation;
+    };
+    std::vector<Candidate> candidates;
+    candidates.reserve(world.regions.size());
+    RegionalEvaluator evaluator(world);
+    Builder builder;
+    Members members;
+    for (size_t i = 0; i < world.regions.size(); ++i) {
+        if (i % world.width == 0 && cancelled && cancelled()) return;
+        auto r = world.regions[i];
+        evaluator.extend(r, !ocean.empty() && ocean.at(i), stage, members);
+        r.features.overflow = builder.intern(members);
+        candidates.push_back({r.features, r.vegetation});
+    }
+    auto next =
+        std::make_shared<const Context>(context->catalog, context->shape,
+                                        context->seed, std::move(builder.pool));
+    for (size_t i = 0; i < candidates.size(); ++i) {
+        world.regions[i].features = candidates[i].set;
+        world.regions[i].vegetation = candidates[i].vegetation;
+    }
+    world.featureContext = std::move(next);
 }
 }  // namespace features

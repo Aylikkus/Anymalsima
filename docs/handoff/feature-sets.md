@@ -72,3 +72,14 @@ be replaced with a different generation snapshot.
 The first combined Release run passed 94 feature, save and landmark cases
 in 23.24 s with four workers, including lifetime release, two distinct
 salt owners, shared ravine selectors, corruption and missing sections.
+
+## 6. Publish additional memberships
+
+Step 5 landed in 605bb58. Execute additional per-region writers in schedule
+order against the native barrier, then publish a new immutable overflow
+pool. Reuse the prior binding when there are no additional writers. The
+Torus standing_water tag participates in wet landmark exclusion. The
+extension fixture uses seed 20261212, 4×4 on both shapes and 81 definitions
+in both orders. It verifies 80 simultaneous memberships, a later clear,
+preview and halo lifetime, and map round trips. The original placement
+passes stay native until Gate D.

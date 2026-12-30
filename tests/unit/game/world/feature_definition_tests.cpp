@@ -16,6 +16,8 @@
 #include "world/generation/terrain_sampler.hpp"
 #include "world/generation/world_generator.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
+#include "world/save/save_catalog.hpp"
+#include "world/save/world_map_codec.hpp"
 
 namespace {
 const std::string valid = R"({
@@ -840,4 +842,75 @@ TEST(feature_snapshot_defaults) {
     auto second = features::compile({copy, a});
     CHECK(first->snapshot == second->snapshot);
     CHECK(first->references.at(1).key == features::token("mod:shore"));
+}
+
+TEST(feature_extension_barriers) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    std::vector<features::Definition> defs;
+    for (int i = 0; i < 80; ++i) {
+        auto name = "mod:f" + std::to_string(i);
+        auto doc = Json::parse(valid);
+        doc["id"] = name;
+        auto rule = doc["placement"][0];
+        rule["when"]["all"] =
+            Json::array({{{"field", "temperature_c"}, {"gt", -1000}}});
+        doc["placement"][0] = rule;
+        rule["topology"] = "sphere";
+        doc["placement"].push_back(rule);
+        defs.push_back(features::parse(name, doc.dump()));
+    }
+    auto late = Json::parse(valid);
+    late["id"] = "mod:late";
+    auto& rule = late["placement"][0];
+    rule["stage"] = "rare_vegetation";
+    rule["when"]["all"] =
+        Json::array({{{"field", "temperature_c"}, {"gt", -1000}}});
+    rule["clears_features"] = {"mod:f0"};
+    defs.push_back(features::parse("late", late.dump()));
+    auto catalog = features::compile(defs);
+    std::ranges::reverse(defs);
+    auto shuffled = features::compile(defs);
+    auto never = [] { return false; };
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        auto settings = WorldGenSettings::fromSeed(20261212);
+        settings.width = settings.height = 4;
+        settings.setShape(shape);
+        PreviewStage retained;
+        PreviewStageSink sink;
+        sink.publish = [&](PreviewStage&& stage) {
+            if (stage.kind == PreviewStageKind::Final)
+                retained = std::move(stage);
+        };
+        auto world =
+            WorldGenerator{}.generate(settings, &assets, never, sink, catalog);
+        auto other =
+            WorldGenerator{}.generate(settings, &assets, never, {}, shuffled);
+        CHECK(retained.featureContext == world.featureContext);
+        CHECK(retained.cells.size() == 16);
+        const auto bytes = world_map_codec::encode(world);
+        CHECK(world_map_codec::encode(other) == bytes);
+        auto loaded = world_map_codec::decode(bytes);
+        CHECK(loaded.featureContext->catalog->keys == catalog->keys);
+        CHECK(world_map_codec::encode(loaded) == bytes);
+        CHECK(world.featureContext->pool.sets.size() == 2);
+        for (size_t i = 0; i < 16; ++i) {
+            const auto& r = world.regions.at(i);
+            CHECK(r.features == other.regions.at(i).features);
+            CHECK(retained.cells[i].features == r.features);
+            CHECK(loaded.regions[i].hasFeature(features::Reference("mod:f75"),
+                                               loaded.featureContext.get()));
+            for (auto& key : catalog->keys) {
+                bool expected = key == "mod:late"
+                                    ? !world.isSphere()
+                                    : key != "mod:f0" || world.isSphere();
+                CHECK(r.hasFeature(features::Reference(key),
+                                   world.featureContext.get()) == expected);
+            }
+        }
+        auto halo = TerrainNeighborhood::baseCapture(world, {0, 0});
+        world = {};
+        CHECK(halo.featureContext->pool.contains(
+            halo.at(0, 0).region.features, features::Reference("mod:f75")));
+    }
 }
