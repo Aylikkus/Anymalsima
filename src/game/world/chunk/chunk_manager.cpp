@@ -460,7 +460,7 @@ ChunkManager::ChunkManager(
       generator(gen),
       pool(pool),
       mesher(mesher),
-      layersGenerator(world.genSettings, assets),
+      layersGenerator(world.genSettings, assets, world.featureContext.get()),
       soilAssets(assets),
       soilSeed(world.genSettings.feature_seed) {
     if (world.reservoirs) {
@@ -535,8 +535,8 @@ void ChunkManager::registerChunk(const ChunkCoord& coord,
     if (!regionLayers.contains(region->coord))
         regionLayers[region->coord] = layersGenerator.get(*region);
     if (!regionSoils.contains(region->coord))
-        regionSoils[region->coord] =
-            SoilGenerator::select(*region, *soilAssets, soilSeed);
+        regionSoils[region->coord] = SoilGenerator::select(
+            *region, *soilAssets, soilSeed, terrainWorld.featureContext.get());
     const uint64_t column = (uint64_t{coord.x} << 32) | coord.z;
     if (!columnTopY.contains(column)) {
         auto [it, inserted] = regionCeilings.try_emplace(region->coord);
@@ -994,10 +994,12 @@ GroundCoverProfile ChunkManager::coverProfileAt(int64_t x, int64_t z,
     // and vegetation, while the quality comes from the column.
     return contextual ? GroundCoverGenerator::select(
                             region.region, soilId, *soilAssets,
-                            terrainWorld.genSettings.feature_seed, submerged)
+                            terrainWorld.genSettings.feature_seed, submerged,
+                            terrainWorld.featureContext.get())
                       : GroundCoverGenerator::select(
                             region.region, soilId, *soilAssets,
-                            terrainWorld.genSettings.feature_seed);
+                            terrainWorld.genSettings.feature_seed,
+                            terrainWorld.featureContext.get());
 }
 
 bool ChunkManager::floraHabitatValid(const ChunkCoord& coord,

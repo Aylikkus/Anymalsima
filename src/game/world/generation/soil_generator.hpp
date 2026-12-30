@@ -42,12 +42,13 @@ struct SoilColumn {
 
 class SoilGenerator {
    public:
-    static bool allowed(const SoilPlacement& p, const Region& r) {
-        return allowed(p, r, r.land_height_m < SEA_LEVEL_Y);
+    static bool allowed(const SoilPlacement& p, const Region& r,
+                        const features::Context* context = nullptr) {
+        return allowed(p, r, r.land_height_m < SEA_LEVEL_Y, context);
     }
 
-    static bool allowed(const SoilPlacement& p, const Region& r,
-                        bool submerged) {
+    static bool allowed(const SoilPlacement& p, const Region& r, bool submerged,
+                        const features::Context* context = nullptr) {
         const auto contains = [](const auto& values, auto value) {
             return values.empty() || std::find(values.begin(), values.end(),
                                                value) != values.end();
@@ -62,14 +63,15 @@ class SoilGenerator {
             r.temperature_c > p.temperature_range_c[1])
             return false;
         for (auto f : p.required_features)
-            if (!r.hasFeature(f)) return false;
+            if (!r.hasFeature(f, context)) return false;
         for (auto f : p.forbidden_features)
-            if (r.hasFeature(f)) return false;
+            if (r.hasFeature(f, context)) return false;
         return true;
     }
 
     static SoilProfile select(const Region& r, const IAssets& assets,
-                              uint32_t seed) {
+                              uint32_t seed,
+                              const features::Context* context = nullptr) {
         SoilProfile result;
         result.seed = seed;
         if (!assets.hasStorage<Soil>()) return result;
@@ -83,7 +85,7 @@ class SoilGenerator {
         double total = 0;
         for (const auto* s : ordered)
             for (const auto& p : s->placement)
-                if (allowed(p, r)) {
+                if (allowed(p, r, context)) {
                     if (p.priority > priority) {
                         priority = p.priority;
                         total = 0;
@@ -95,7 +97,7 @@ class SoilGenerator {
         const Soil* selected = nullptr;
         for (const auto* s : ordered) {
             for (const auto& p : s->placement) {
-                if (p.priority != priority || !allowed(p, r)) continue;
+                if (p.priority != priority || !allowed(p, r, context)) continue;
                 selected = s;
                 choice -= p.weight;
                 if (choice < 0) break;
@@ -139,8 +141,7 @@ class SoilGenerator {
         double threshold = 0.04;
         if (r.land == LandType::MOUNTAINS) threshold = 0.55;
         if (r.land == LandType::PEAK) threshold = 0.75;
-        if (r.hasFeature(FeatureMask::CLIFF))
-            threshold = 0.82;
+        if (r.hasFeature(FeatureMask::CLIFF)) threshold = 0.82;
         if (r.hasFeature(FeatureMask::DESERT_DUNES)) threshold = 0;
         // A carved wetland bed or rim keeps its local soil even where the
         // regional exposure field would normally leave a rocky patch.

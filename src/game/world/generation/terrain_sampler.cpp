@@ -114,7 +114,8 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
         assets.hasStorage<Rock>() && assets.hasStorage<Block>()) {
         // Every region keeps its rock column so contacts can blend on dry
         // land and underground, not only at marine depressions.
-        LayersGenerator layers(world.genSettings, &assets);
+        LayersGenerator layers(world.genSettings, &assets,
+                               world.featureContext.get());
         auto stack = layers.get(source, 0, true);
         if (!stack.empty())
             target.rock = {std::make_shared<const std::vector<RegionLayer>>(
@@ -130,8 +131,8 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     target.permafrost_block_id =
         namedBlock(assets, landforms::PermafrostBlockName);
     target.ash_block_id = namedBlock(assets, vegetation::AshBlockName);
-    target.soil =
-        SoilGenerator::select(r, assets, world.genSettings.feature_seed);
+    target.soil = SoilGenerator::select(
+        r, assets, world.genSettings.feature_seed, world.featureContext.get());
     if (!target.soil.soil_id) return target;
     const auto& definition = assets.getStorage<Soil>().get(target.soil.soil_id);
     target.soil_rules = definition.placement;
@@ -146,14 +147,14 @@ TerrainRegion TerrainNeighborhood::captureRegion(const World& world, int x,
     if (world.generatorVersion >= WorldMeta::GroundCoverWaterColumnVersion) {
         target.cover = GroundCoverGenerator::select(
             coverRegion, target.soil.soil_id, assets,
-            world.genSettings.feature_seed, false);
+            world.genSettings.feature_seed, false, world.featureContext.get());
         target.submerged_cover = GroundCoverGenerator::select(
             coverRegion, target.soil.soil_id, assets,
-            world.genSettings.feature_seed, true);
+            world.genSettings.feature_seed, true, world.featureContext.get());
     } else {
         target.cover = GroundCoverGenerator::select(
             coverRegion, target.soil.soil_id, assets,
-            world.genSettings.feature_seed);
+            world.genSettings.feature_seed, world.featureContext.get());
     }
     // Preserve the variant for land columns in a neighboring region.
     if (definition.topsoil_block_name)
@@ -1849,7 +1850,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
             const bool eligible = std::any_of(
                 candidate.soil_rules.begin(), candidate.soil_rules.end(),
                 [&](const auto& rule) {
-                    return SoilGenerator::allowed(rule, source, submerged);
+                    return SoilGenerator::allowed(rule, source, submerged,
+                                                  data.featureContext.get());
                 });
             if (eligible) {
                 choices[count++] = {&candidate, 1.0};
@@ -1886,7 +1888,8 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
                     [&](const auto& r) {
                         return SoilGenerator::allowed(
                             r, source,
-                            submerged && !riverSediment && !wetlandBed);
+                            submerged && !riverSediment && !wetlandBed,
+                            data.featureContext.get());
                     });
                 if (!eligible) continue;
                 choices[count++] = {&candidate, weight};

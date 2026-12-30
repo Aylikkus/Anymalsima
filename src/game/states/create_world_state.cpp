@@ -13,7 +13,7 @@
 #include "utils/enum_parser.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
-#include "world/generation/features/catalog.hpp"
+#include "world/generation/features/context.hpp"
 #include "world/generation/world_seed.hpp"
 #include "world/hydrology/generated_hydrology.hpp"
 #include "world/preview/preview_stage.hpp"
@@ -282,7 +282,7 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
 
     preview->onRegionHoverCleared.connect(
         [cell_info_text]() { cell_info_text->setText(""); });
-    preview->onRegionHovered.connect([cell_info_text](const Region &r) {
+    preview->onRegionHovered.connect([this, cell_info_text](const Region &r) {
         std::stringstream ss;
         ss << _("Height") << " " << fmt::format("{}", r.land_height_sea_m)
            << "\n";
@@ -317,8 +317,8 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
         ss << _("Features") << "\n";
 
         bool anyFeature = false;
-        for (int i = 0; i < 32; ++i) {
-            FeatureMask f = static_cast<FeatureMask>(1 << i);
+        for (auto key : features::NativeKeys) {
+            FeatureMask f = features::nativeFlag(key);
             if ((r.features & f) != FeatureMask::None) {
                 ss << " - "
                    << EnumParser<FeatureMask>::toStringLocal(
@@ -328,6 +328,17 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
             }
         }
 
+        if (world && world->featureContext && r.features.overflow) {
+            const auto &context = *world->featureContext;
+            for (const auto &key : context.catalog->keys) {
+                features::Reference ref(key);
+                if (ref.flag == FeatureMask::None &&
+                    context.pool.contains(r.features, ref)) {
+                    ss << " - " << key << "\n";
+                    anyFeature = true;
+                }
+            }
+        }
         if (!anyFeature) ss << " - " << _("None") << "\n";
 
         // for (int i = 0; i < std::min((size_t)10, r.layers.size()); i++) {

@@ -18,8 +18,8 @@ struct RockPlacement {
     std::vector<LandType> allowed_land;
     std::vector<CrustType> allowed_crust;
 
-    std::vector<FeatureMask> required_features;
-    std::vector<FeatureMask> forbidden_features;
+    std::vector<features::Reference> required_features;
+    std::vector<features::Reference> forbidden_features;
 
     bool allow_underwater = false;
     float weight = 1.0f;
@@ -60,20 +60,14 @@ inline void from_json(const Json &j, RockPlacement &p) {
         p.allowed_crust = EnumParser<CrustType>::parseArray(
             RegionEnumMaps::crust(), j["allowed_crust"]);
 
-    if (j.contains("required_features"))
-        p.required_features = EnumParser<FeatureMask>::parseArray(
-            RegionEnumMaps::features(), j["required_features"]);
-
-    if (j.contains("forbidden_features"))
-        p.forbidden_features = EnumParser<FeatureMask>::parseArray(
-            RegionEnumMaps::features(), j["forbidden_features"]);
-
+    p.required_features = RegionEnumMaps::featureFilter(j, "required_features");
+    p.forbidden_features =
+        RegionEnumMaps::featureFilter(j, "forbidden_features");
     if (j.contains("allow_underwater"))
         j.at("allow_underwater").get_to(p.allow_underwater);
 
     if (j.contains("weight")) j.at("weight").get_to(p.weight);
 }
-
 
 inline void from_json(const Json &j, RockTransform &t) {
     j.at("result").get_to(t.result);

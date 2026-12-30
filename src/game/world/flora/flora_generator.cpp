@@ -349,11 +349,11 @@ const Env& Generator::env(int64_t x, int64_t z) {
 
 bool Generator::suits(const FloraSpeciesRule& r, const Env& e) const {
     if (!e.valid) return false;
-    return floraSuits(
-        rules, r,
-        {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil, e.topsoil,
-         e.region, e.submerged, e.sea, e.frozen, e.waterDepth,
-         in.terrain->generatorVersion, e.oasisBank, e.saltFlat});
+    return floraSuits(rules, r,
+                      {e.surfaceY, e.slope, e.cover, e.coverDensity, e.soil,
+                       e.topsoil, e.region, e.submerged, e.sea, e.frozen,
+                       e.waterDepth, in.terrain->generatorVersion, e.oasisBank,
+                       e.saltFlat, in.terrain->featureContext.get()});
 }
 
 bool Generator::suits(const Candidate& c) {
@@ -663,7 +663,7 @@ bool floraSuits(const FloraSpeciesTable& table, const FloraSpeciesRule& r,
             region.biome = BiomeType::TROPICAL;
     }
     return std::any_of(r.climate.begin(), r.climate.end(), [&](auto& rule) {
-        return SoilGenerator::allowed(rule, region, e.submerged);
+        return SoilGenerator::allowed(rule, region, e.submerged, e.context);
     });
 }
 

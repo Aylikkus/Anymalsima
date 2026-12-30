@@ -145,7 +145,7 @@ class SurfaceSampler {
         std::shared_ptr<const ReservoirSnapshot> reservoirs = nullptr)
         : world(world),
           assets(assets),
-          layers(world.genSettings, &assets),
+          layers(world.genSettings, &assets, world.featureContext.get()),
           shared(std::move(shared)),
           edits(std::move(edits)),
           waterDetail(waterDetail),

@@ -6,7 +6,7 @@
 #include <variant>
 
 #include "core/geometry.hpp"
-#include "features/set.hpp"
+#include "features/context.hpp"
 #include "items/rock.hpp"
 #include "world/enums.hpp"
 
@@ -79,6 +79,11 @@ struct Region {
     // per-region allocation. World owns them in a sparse map indexed by the
     // canonical region slot; see World::entitiesFor.
 
+    bool hasFeature(features::Reference ref,
+                    const features::Context* context) const {
+        if (ref.flag != FeatureMask::None) return hasFeature(ref.flag);
+        return context && context->pool.contains(features, ref);
+    }
     bool hasFeature(FeatureMask f) const {
         return (features & f) != FeatureMask::None;
     }

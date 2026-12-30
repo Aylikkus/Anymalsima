@@ -256,7 +256,7 @@ void controlled(std::ostream& out, const IAssets& assets) {
                           2
                     : 15.f;
             for (const auto feature : rule.required_features)
-                region.addFeature(feature);
+                region.addFeature(feature.flag);
             const std::string prefix = "s" + std::to_string(+species.id) +
                                        "_r" + std::to_string(ruleIndex);
             around(prefix + "_tmin", rule.temperature_range_c[0], [&](float v) {

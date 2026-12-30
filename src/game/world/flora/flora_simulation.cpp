@@ -558,6 +558,7 @@ bool FloraSimulation::plant(const FloraSpeciesRule& rule, double x, double z,
                          ->columns[(tz % Chunk::SIZE_Z) * Chunk::SIZE_X +
                                    tx % Chunk::SIZE_X]
                          .slope;
+    site.context = world.featureContext.get();
     site.region = &world.regions[size_t(tz / 128) * world.width + tx / 128];
     site.oasisBank = landforms::oasisBankAt(world, tx, tz);
     site.saltFlat = landforms::saltFlatAt(world, tx, tz);

@@ -38,19 +38,20 @@ class GroundCoverGenerator {
 
     // Legacy region-level selection: the region's land and sea-level height
     // decide placement. Kept for older saves and fixtures.
-    static GroundCoverProfile select(const Region& r, uint8_t soilId,
-                                     const IAssets& assets, uint32_t seed) {
+    static GroundCoverProfile select(
+        const Region& r, uint8_t soilId, const IAssets& assets, uint32_t seed,
+        const features::Context* context = nullptr) {
         return selectImpl(r, soilId, assets, seed,
-                          r.land_height_m < SEA_LEVEL_Y, false);
+                          r.land_height_m < SEA_LEVEL_Y, false, context);
     }
 
     // Column-state selection: dry columns in a water region evaluate land
     // cover rules as exposed shore, while submerged columns evaluate
     // underwater rules (allow_underwater and water land types).
-    static GroundCoverProfile select(const Region& r, uint8_t soilId,
-                                     const IAssets& assets, uint32_t seed,
-                                     bool submerged) {
-        return selectImpl(r, soilId, assets, seed, submerged, true);
+    static GroundCoverProfile select(
+        const Region& r, uint8_t soilId, const IAssets& assets, uint32_t seed,
+        bool submerged, const features::Context* context = nullptr) {
+        return selectImpl(r, soilId, assets, seed, submerged, true, context);
     }
 
    private:
@@ -59,7 +60,8 @@ class GroundCoverGenerator {
     // without a topsoil variant) gets none.
     static GroundCoverProfile selectImpl(const Region& r, uint8_t soilId,
                                          const IAssets& assets, uint32_t seed,
-                                         bool submerged, bool columnState) {
+                                         bool submerged, bool columnState,
+                                         const features::Context* context) {
         GroundCoverProfile result;
         if (!soilId || !assets.hasStorage<GroundCover>() ||
             !assets.hasStorage<Soil>())
@@ -81,7 +83,7 @@ class GroundCoverGenerator {
         double total = 0;
         for (const auto* c : ordered)
             for (const auto& p : c->placement)
-                if (SoilGenerator::allowed(p, placement, submerged)) {
+                if (SoilGenerator::allowed(p, placement, submerged, context)) {
                     if (p.priority > priority) {
                         priority = p.priority;
                         total = 0;
@@ -95,7 +97,7 @@ class GroundCoverGenerator {
         for (const auto* c : ordered) {
             for (const auto& p : c->placement) {
                 if (p.priority != priority ||
-                    !SoilGenerator::allowed(p, placement, submerged))
+                    !SoilGenerator::allowed(p, placement, submerged, context))
                     continue;
                 selected = c;
                 choice -= p.weight;

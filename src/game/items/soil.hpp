@@ -23,8 +23,8 @@ struct SoilProperties {
 struct SoilPlacement {
     std::vector<LandType> allowed_land;
     std::vector<BiomeType> allowed_biomes;
-    std::vector<FeatureMask> required_features;
-    std::vector<FeatureMask> forbidden_features;
+    std::vector<features::Reference> required_features;
+    std::vector<features::Reference> forbidden_features;
     std::array<float, 2> humidity_range{0, 1};
     std::array<float, 2> temperature_range_c{-273.15f, 1000};
     bool allow_underwater = false;
@@ -102,10 +102,9 @@ inline void from_json(const Json& j, SoilPlacement& p) {
     soil_json::enums(j, "allowed_land", RegionEnumMaps::land(), p.allowed_land);
     soil_json::enums(j, "allowed_biomes", RegionEnumMaps::biome(),
                      p.allowed_biomes);
-    soil_json::enums(j, "required_features", RegionEnumMaps::features(),
-                     p.required_features);
-    soil_json::enums(j, "forbidden_features", RegionEnumMaps::features(),
-                     p.forbidden_features);
+    p.required_features = RegionEnumMaps::featureFilter(j, "required_features");
+    p.forbidden_features =
+        RegionEnumMaps::featureFilter(j, "forbidden_features");
     soil_json::range(j, "humidity_range", p.humidity_range);
     soil_json::range(j, "temperature_range_c", p.temperature_range_c);
     if (p.humidity_range[0] < 0 || p.humidity_range[1] > 1)

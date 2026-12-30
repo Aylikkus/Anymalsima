@@ -650,3 +650,24 @@ TEST(feature_set_capture) {
                                 features::Reference("base:lake")));
     CHECK(sizeof(Region) <= 64);
 }
+
+TEST(feature_key_filters) {
+    features::Builder builder;
+    features::Members members{features::token("mod:shore")};
+    Region r{};
+    r.land_height_m = SEA_LEVEL_Y;
+    r.features.overflow = builder.intern(members);
+    features::Context context{features::compile({}), WorldShape::Torus, 0,
+                              std::move(builder.pool)};
+    Json filter = {{"required_features", {"Beach", "mod:shore"}},
+                   {"forbidden_features", {"mod:absent", "Lake"}}};
+    auto soil = filter.get<SoilPlacement>();
+    auto rock = filter.get<RockPlacement>();
+    CHECK(!SoilGenerator::allowed(soil, r, false, &context));
+    r.addFeature(FeatureMask::BEACH);
+    CHECK(SoilGenerator::allowed(soil, r, false, &context));
+    CHECK(!SoilGenerator::allowed(soil, r, false));
+    CHECK(r.hasFeature(rock.required_features.at(1), &context));
+    r.addFeature(FeatureMask::LAKE);
+    CHECK(!SoilGenerator::allowed(soil, r, false, &context));
+}

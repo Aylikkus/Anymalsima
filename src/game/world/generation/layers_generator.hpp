@@ -14,8 +14,9 @@
 class LayersGenerator {
    public:
     explicit LayersGenerator(const WorldGenSettings &settings,
-                             const IAssets *assets)
-        : settings(settings), assets(assets) {}
+                             const IAssets *assets,
+                             const features::Context *context = nullptr)
+        : settings(settings), assets(assets), context(context) {}
 
     static float maxAquiferSaturation(const Region &region, int depth) {
         return waterInfluence(region) * pressureFactor(float(depth));
@@ -162,6 +163,7 @@ class LayersGenerator {
    private:
     const WorldGenSettings &settings;
     const IAssets *assets;
+    const features::Context *context;
 
     static int bandThickness(int band, uint32_t seed) {
         const double unit = SoilGenerator::unit(band, 0, seed ^ 0x62616e64u);
@@ -266,10 +268,10 @@ class LayersGenerator {
         }
 
         for (auto f : rock.placement.required_features)
-            if (!r.hasFeature(f)) return false;
+            if (!r.hasFeature(f, context)) return false;
 
         for (auto f : rock.placement.forbidden_features)
-            if (r.hasFeature(f)) return false;
+            if (r.hasFeature(f, context)) return false;
 
         return true;
     }

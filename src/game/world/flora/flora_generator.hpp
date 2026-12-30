@@ -169,6 +169,7 @@ struct FloraSite {
     bool oasisBank = false;
     // Exposed salt crust: ordinary plants and trees cannot establish here.
     bool saltFlat = false;
+    const features::Context* context = nullptr;
 };
 // Whether a species grows on a site: soil, ground cover, slope, water and
 // climate rules. Shared by generation and spreading.

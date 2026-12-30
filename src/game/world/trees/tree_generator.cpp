@@ -174,8 +174,9 @@ std::vector<TreeLandmark> placeTreeLandmarks(
                     continue;
                 if (std::none_of(r.site.climate.begin(), r.site.climate.end(),
                                  [&](const SoilPlacement& rule) {
-                                     return SoilGenerator::allowed(rule,
-                                                                   region);
+                                     return SoilGenerator::allowed(
+                                         rule, region,
+                                         world.featureContext.get());
                                  }))
                     continue;
                 // Away from the region's edges, so its own terrain
@@ -364,6 +365,7 @@ const RegionGenerator::Env& RegionGenerator::env(int64_t x, int64_t z) {
                 e.site.soil = soil.layers[0].data_id;
                 e.site.topsoil = soil.layers[0].topsoil;
             }
+            e.site.context = in.terrain->featureContext.get();
             e.site.region =
                 &in.terrain->at(int(cx / RegionTiles), int(z / RegionTiles))
                      .region;

@@ -4,7 +4,9 @@
 #include <unordered_map>
 
 #include "gettext_wrapper.hpp"
+#include "serialization/serializable_api.hpp"
 #include "world/enums.hpp"
+#include "world/generation/features/set.hpp"
 
 struct RegionEnumMaps {
     // Forward maps (string -> enum) - raw untranslated strings
@@ -69,6 +71,31 @@ struct RegionEnumMaps {
         return m;
     }
 
+    static std::vector<features::Reference> featureFilter(const Json& j,
+                                                          const char* field) {
+        std::vector<features::Reference> result;
+        if (!j.contains(field)) return result;
+        const auto& values = j.at(field);
+        if (!values.is_array())
+            throw std::runtime_error(std::string(field) + ": expected array");
+        for (const auto& item : values) {
+            auto name = item.get<std::string>();
+            auto legacy = features().find(name);
+            if (legacy != features().end()) {
+                result.emplace_back(legacy->second);
+                continue;
+            }
+            auto sep = name.find(':');
+            if (name.size() > 128 || sep == 0 || sep == name.npos ||
+                sep + 1 == name.size() || name.rfind(':') != sep ||
+                name.find_first_not_of(
+                    "abcdefghijklmnopqrstuvwxyz0123456789_:") != name.npos)
+                throw std::runtime_error(std::string(field) +
+                                         ": unknown feature " + name);
+            result.emplace_back(name);
+        }
+        return result;
+    }
     static const std::unordered_map<FeatureMask, std::string>&
     featuresReverse() {
         static const std::unordered_map<FeatureMask, std::string> m = []() {

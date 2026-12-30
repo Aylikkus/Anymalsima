@@ -434,7 +434,7 @@ void WorldGenerator::selectSphereWetlands(
                           FeatureMask::ICE_SHEET | FeatureMask::GLACIER |
                           FeatureMask::ICE_GRAVE;
     parallelRows(0, world.height, shouldCancel, [&](int z) {
-        LayersGenerator layers(settings, assets);
+        LayersGenerator layers(settings, assets, world.featureContext.get());
         for (int x = 0; x < world.width; ++x) {
             auto &region = world.regions[size_t(z) * world.width + x];
             if (region.land == LandType::DEEP_WATER ||
@@ -1326,7 +1326,7 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
         };
 
     parallelRows(0, h, shouldCancel, [&](int y) {
-        LayersGenerator lg(settings, assets);
+        LayersGenerator lg(settings, assets, world.featureContext.get());
         for (int x = 0; x < w; ++x) {
             Region &r = world.regions[idx(x, y)];
 
