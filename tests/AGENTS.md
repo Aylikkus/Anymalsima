@@ -177,9 +177,11 @@ workload generates and fills a chunk, column sampling allocates no per-column
 memory on a warm call (the first call only pre-sizes seven fixed caches), and
 512 inactive rules plus the maximum 28 additional weight channels, 7 surface
 patches and overlapping density/quality effects compile and sample without
-per-column allocations. `--report [repeats]` prints median/mean/sd/min/max and
-allocation ranges per phase; repeat at least three times and compare sequential
-runs on the same machine. `--stress-only` still loads the catalog and runs only
+per-column allocations. `--report [repeats]` prints wall and CPU
+median/mean/sd/min/max and allocation ranges per phase; repeat at least three
+times and compare sequential runs on the same machine. The candidate uses the
+same workload definitions as the reference; CPU medians help separate real
+algorithm changes from scheduler/frequency noise on the large landmark chunks. `--stress-only` still loads the catalog and runs only
 the stress cases.
 
 To build the identical source against the frozen Gate A tree without copying it
