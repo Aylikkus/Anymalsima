@@ -504,7 +504,7 @@ std::vector<WorldMaterialSlotDefinition> worldMaterialSlots(Field obj) {
 }  // namespace
 
 Definition parse(std::string file, std::string_view source) {
-    Definition d{file, "<unknown>", DefinitionKind::Feature, {}, {}, {}, {},
+    Definition d{file, "<unknown>", DefinitionKind::Feature, {}, {}, {}, {}, {},
                  {},   {}};
     try {
         // Detect repeated members before the JSON DOM overwrites them.
@@ -559,6 +559,7 @@ Definition parse(std::string file, std::string_view source) {
             d.key = doc.get("id").key();
             doc.get("schema_version").integer(1, 1);
             d.worldMaterialSlots = worldMaterialSlots(doc.get("materials"));
+            d.snapshot = root.dump();
             return d;
         }
         doc.object({"schema_version", "id", "kind", "tags", "materials",
@@ -584,6 +585,23 @@ Definition parse(std::string file, std::string_view source) {
             for (size_t i = 0; i < size; ++i)
                 d.noiseFields.push_back(noiseField(fields.at(i)));
         }
+        // Freeze defaults before the authoring schema can evolve.
+        root["kind"] = "feature";
+        for (auto& rule : root.at("placement")) {
+            if (!rule.contains("priority")) rule["priority"] = 0;
+            auto& footprint = rule["footprint"];
+            for (auto name : {"halo_regions", "radius_regions"})
+                if (!footprint.contains(name)) footprint[name] = 0;
+        }
+        if (root.contains("noise_fields"))
+            for (auto& field : root.at("noise_fields")) {
+                if (!field.contains("seed_salt")) field["seed_salt"] = 0;
+                if (field.at("sampler").get<std::string>().starts_with(
+                        "tileable") &&
+                    !field.contains("seed_offset"))
+                    field["seed_offset"] = {{"x", 0}, {"z", 0}};
+            }
+        d.snapshot = root.dump();
         return d;
     } catch (const std::exception& e) {
         throw std::runtime_error(file + " [" + d.key + "] " + e.what());

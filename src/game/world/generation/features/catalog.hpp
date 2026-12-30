@@ -7,6 +7,7 @@
 #include <string_view>
 
 #include "definition.hpp"
+#include "set.hpp"
 
 struct Region;
 class IAssets;
@@ -60,7 +61,10 @@ struct WorldMaterials {
 
 struct Catalog {
     static constexpr auto TypeName = "features";
+    std::vector<std::string> snapshot;
+    std::vector<std::pair<std::string, uint64_t>> dependencies;
     std::vector<std::string> keys;
+    std::vector<Reference> references;
     std::vector<NoiseField> noiseFields;
     // Tag names are sorted; IDs index this vector.
     std::vector<std::string> tagKeys;

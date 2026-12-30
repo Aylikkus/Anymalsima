@@ -827,3 +827,17 @@ TEST(feature_material_errors) {
                   "duplicate world materials definition") != std::string::npos);
     }
 }
+
+TEST(feature_snapshot_defaults) {
+    auto def = features::parse("original.json", valid);
+    auto copy = features::parse("renamed.json", def.snapshot);
+    CHECK(def.snapshot == copy.snapshot);
+    auto doc = Json::parse(copy.snapshot);
+    CHECK(doc.at("placement").at(0).at("footprint").at("halo_regions") == 0);
+    CHECK(doc.at("placement").at(0).at("footprint").at("radius_regions") == 0);
+    auto a = features::parse("a", replace("mod:shore", "a:shore"));
+    auto first = features::compile({a, def});
+    auto second = features::compile({copy, a});
+    CHECK(first->snapshot == second->snapshot);
+    CHECK(first->references.at(1).key == features::token("mod:shore"));
+}

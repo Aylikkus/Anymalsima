@@ -290,6 +290,7 @@ set(world_cases
     feature_material_roles
     feature_material_errors
     feature_world_context
+    feature_snapshot_defaults
     feature_context_reload
     feature_permafrost_columns
     feature_schema_errors

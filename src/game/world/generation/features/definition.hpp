@@ -163,6 +163,7 @@ struct Definition {
     std::vector<Placement> placement;
     std::vector<SoilEffectDefinition> soilEffects;
     std::vector<NoiseDefinition> noiseFields;
+    std::string snapshot;
 };
 
 Definition parse(std::string file, std::string_view source);

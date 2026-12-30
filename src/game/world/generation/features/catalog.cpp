@@ -453,11 +453,15 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
               "duplicate world materials definition");
     for (const auto& d : features) validateFootprints(d);
     auto result = std::make_shared<Catalog>();
+    std::set<Token> tokens;
     for (const auto& d : features) {
         if (!result->keys.empty() && result->keys.back() == d.key)
             error(d, "id", "duplicate feature");
         if (result->keys.size() > std::numeric_limits<Id>::max())
             error(d, "id", "feature ID capacity exceeded");
+        if (!tokens.insert(token(d.key)).second)
+            error(d, "id", "feature token collision");
+        result->references.emplace_back(d.key);
         result->keys.push_back(d.key);
     }
     std::set<std::string> uniqueTags;
@@ -486,6 +490,14 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     if (!worldMaterials.empty())
         result->worldMaterials =
             bindWorldMaterials(worldMaterials.front(), assets);
+    for (const auto& d : features) result->snapshot.push_back(d.snapshot);
+    for (const auto& d : worldMaterials) result->snapshot.push_back(d.snapshot);
+    if (assets) {
+        for (auto type :
+             {"blocks", "rocks", "soils", "ground_covers", "flora", "trees"})
+            result->dependencies.emplace_back(type,
+                                              assets->dataFingerprint(type));
+    }
     auto fields = bindFields(*result, features);
     result->torus = schedule(features, *result, fields, WorldShape::Torus);
     result->sphere =

@@ -51,6 +51,12 @@ class IAssets {
     // Borrowed CPU pixels, valid for the lifetime of the loaded assets.
     virtual MaterialImage materialImage(const std::string&) const { return {}; }
 
+    // Ordered canonical inputs, independent of source paths and file splits.
+    // Callers choose which data groups participate in a saved dependency.
+    uint64_t dataFingerprint(const std::string& type) const {
+        auto it = fingerprints.find(type);
+        return it == fingerprints.end() ? 0 : it->second;
+    }
     template <typename T>
     void registerDataType();
 
@@ -78,6 +84,7 @@ class IAssets {
 
    private:
     std::unordered_map<std::string, std::any> catalogs;
+    std::unordered_map<std::string, uint64_t> fingerprints;
 
    protected:
     std::unordered_map<std::string, std::unique_ptr<IDataStorage>> dataStorages;
@@ -89,6 +96,7 @@ template <typename T>
 void IAssets::registerDataType() {
     const std::string& typeName = T::TypeName;
     T::counter = 1;
+    fingerprints[typeName] = 14695981039346656037ull;
     dataStorages[typeName] = std::make_unique<DataStorage<T>>();
 
     loaders[typeName] = [typeName](IAssets& rm, const Json& j) {
@@ -112,6 +120,9 @@ void IAssets::registerDataType() {
                     : item.id + 1;
             storage.indexByName[item.name] = storage.items.size();
             storage.items.push_back(std::move(item));
+            auto& hash = rm.fingerprints.at(typeName);
+            for (unsigned char c : entry.dump())
+                hash = (hash ^ c) * 1099511628211ull;
         }
     };
 }

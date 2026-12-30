@@ -37,3 +37,19 @@ the new 96-key case. One lifetime assertion expected the catalog to expire
 while the retained hydrology still owned it. Check release after both
 owners are reset in the next run. Saving overflow is guarded until the
 dictionary codec lands.
+
+## 3. Resolve consumer filters
+
+Step 2 landed in ccd48fa. Step 3 (8158cfa) keeps historical English
+spellings alongside namespaced IDs. Each required entry must match,
+any forbidden match rejects. Missing namespaced keys are absent. A
+context accompanies layers, cover, soil, flora and trees. The region
+hover panel lists additional keys without requiring localization.
+
+## 4. Freeze compiler inputs
+
+Retain canonical schema-1 inputs in key order with numeric placement,
+footprint and noise defaults made explicit. Capture ordered dependency
+fingerprints as definitions enter storage. Block order matters because
+existing chunk and terrain records use numeric block IDs. Rendering assets,
+translations and the material image library are outside these hashes.
