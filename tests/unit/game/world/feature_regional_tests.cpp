@@ -626,3 +626,27 @@ TEST(feature_tag_errors) {
     doc["tags"] = many;
     rejectsTag(doc, "expected array");
 }
+
+TEST(feature_set_capture) {
+    features::Builder builder;
+    features::Members members;
+    for (int i = 0; i < 96; ++i)
+        members.push_back(features::token("test:f" + std::to_string(i)));
+    Region region{};
+    region.features.overflow = builder.intern(members);
+    std::ranges::reverse(members);
+    CHECK(builder.intern(members) == region.features.overflow);
+    region.addFeature(FeatureMask::BEACH | FeatureMask::LAKE);
+    region.removeFeature(FeatureMask::BEACH);
+    CHECK(region.hasFeature(FeatureMask::BEACH | FeatureMask::LAKE));
+    CHECK(!region.hasFeature(FeatureMask::BEACH));
+    for (int i = 0; i < 96; ++i)
+        CHECK(builder.pool.contains(
+            region.features,
+            features::Reference("test:f" + std::to_string(i))));
+    CHECK(!builder.pool.contains(region.features,
+                                 features::Reference("test:absent")));
+    CHECK(builder.pool.contains(region.features,
+                                features::Reference("base:lake")));
+    CHECK(sizeof(Region) <= 64);
+}

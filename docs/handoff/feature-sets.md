@@ -28,3 +28,12 @@ capture and independent native edits. The interned best case assumes all
 transitions known up front. Native generation has many in-place changes
 across row workers and after reload. Keeping these edits local avoids
 synchronizing a mutable set table or enumerating all possible transitions.
+
+## 2. Carry sets through native generation
+
+Step 1 landed in 7d861f4. Region stays 64 bytes and hydrology Ground stays
+16. The Release feature run (17.49 s) passed all frozen comparisons and
+the new 96-key case. One lifetime assertion expected the catalog to expire
+while the retained hydrology still owned it. Check release after both
+owners are reset in the next run. Saving overflow is guarded until the
+dictionary codec lands.

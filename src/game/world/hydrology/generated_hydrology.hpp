@@ -1,5 +1,4 @@
 #pragma once
-
 #include <algorithm>
 #include <array>
 #include <atomic>
@@ -17,6 +16,7 @@
 #include <vector>
 
 #include "serialization/binary_stream.hpp"
+#include "world/generation/features/set.hpp"
 #include "world/generation/landforms.hpp"
 #include "world/hydrology/reservoirs.hpp"
 #include "world/topology/surface_field.hpp"
@@ -310,14 +310,14 @@ class GeneratedHydrology {
     static constexpr size_t OutletLakeBudget = 16u << 20;
 
     struct Ground {
-        FeatureMask features = FeatureMask::None;
+        features::Set features;
         int16_t y = 0;
         int16_t saltLevelY = -1;
         LandType land = LandType::PLAINS;
         // Hot, dry land. Generator 43 keeps standing water out of most of it.
-        bool desert = false;
+        bool desert : 1 = false;
         // False where a desert region rejects lake water outright.
-        bool desertWater = true;
+        bool desertWater : 1 = true;
         uint16_t ravine = 0;
     };
     static_assert(sizeof(Ground) <= 16);
@@ -537,6 +537,7 @@ class GeneratedHydrology {
     bool riverSediment = false;
     bool connectCoastalBasins = false;
     bool oceanAcrossBasins = false;
+    std::shared_ptr<const features::Context> featureContext;
     uint32_t heightSeed = 0, featureSeed = 0;
     std::vector<Ground> ground;
     std::vector<RegionWater> regions;

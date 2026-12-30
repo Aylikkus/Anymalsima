@@ -75,7 +75,9 @@ void writeRegion(BinaryWriter& out, const Region& r,
     writeEnum(out, r.biome);
     writeEnum(out, r.land);
     writeEnum(out, r.vegetation);
-    writeEnum(out, r.features);
+    if (r.features.overflow)
+        throw SerializationError("unpersisted feature set");
+    writeEnum(out, r.features.native);
     writeEnum(out, r.river.flow);
     out.write(r.river.strength);
     writeEnum(out, r.crust);

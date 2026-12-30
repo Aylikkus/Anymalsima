@@ -6,14 +6,19 @@
 #include <variant>
 
 #include "core/geometry.hpp"
+#include "features/set.hpp"
 #include "items/rock.hpp"
 #include "world/enums.hpp"
 
+// Pack the flow byte beside the three byte enums in Region. The float
+// remains naturally aligned (checked below).
+#pragma pack(push, 1)
 struct RiverInfo {
     RiverFlowDirection flow = RiverFlowDirection::NO;
     float strength = 0.0f;
 };
 
+#pragma pack(pop)
 enum class RegionLayerType { Rock, Soil };
 
 struct RegionLayer {
@@ -56,12 +61,12 @@ struct Region {
     // region's macro height so every chunk of the province sees one dent.
     int landform_level_m = INT_MIN;
 
-    FeatureMask features;
-    RiverInfo river;
+    features::Set features;
 
     BiomeType biome;
     LandType land;
     VegetationType vegetation;
+    RiverInfo river;
     CrustType crust;
 
     // Chosen ravine strip code for every member region, or 0 when none. The
@@ -78,11 +83,14 @@ struct Region {
         return (features & f) != FeatureMask::None;
     }
 
-    void addFeature(FeatureMask f) { features = features | f; }
+    void addFeature(FeatureMask f) { features |= uint32_t(f); }
 
-    void removeFeature(FeatureMask f) { features = features & ~f; }
+    void removeFeature(FeatureMask f) { features &= ~uint32_t(f); }
 };
 
 // The dense region array is the largest always-resident owner. Keep its
 // accidental growth visible: entities moved out to sparse World storage.
+static_assert((offsetof(Region, river) + offsetof(RiverInfo, strength)) %
+                  alignof(float) ==
+              0);
 static_assert(sizeof(Region) <= 64, "Region is too large for a 2048^2 world");

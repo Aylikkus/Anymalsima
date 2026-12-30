@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "world/enums.hpp"
+#include "world/generation/features/set.hpp"
 #include "world/world_wrap.hpp"
 
 namespace features {
@@ -44,7 +45,7 @@ struct PreviewCell {
     float temperatureC = 0.0f;
     int32_t landHeightSeaM = 0;
     int32_t landHeightM = 0;
-    uint32_t features = 0;
+    features::Set features;
     int8_t biome = 0;
     int8_t land = 0;
     int8_t vegetation = 0;
@@ -56,7 +57,7 @@ struct PreviewCell {
 
     bool wet() const { return (flags & Wet) != 0; }
     bool hasFeature(FeatureMask feature) const {
-        return (features & uint32_t(feature)) != 0;
+        return (features & feature) != FeatureMask::None;
     }
 };
 
@@ -141,7 +142,7 @@ struct PreviewStageSink {
         if (!publish) return;
         stage.generationId = generationId;
         // Water and milestone frames do not capture a World.
-        if (featureContext) stage.featureContext = featureContext;
+        if (!stage.featureContext) stage.featureContext = featureContext;
         publish(std::move(stage));
     }
 };

@@ -616,6 +616,8 @@ TEST(feature_world_context) {
     CHECK(!original.expired());
     CHECK(retained.featureContext->catalog == original.lock());
     retained.featureContext.reset();
+    CHECK(!original.expired());  // Hydrology retains its own halo binding.
+    retained.hydrology.reset();
     CHECK(original.expired());
 }
 

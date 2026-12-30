@@ -87,6 +87,7 @@ std::shared_ptr<const GeneratedHydrology> GeneratedHydrology::build(
     result->connectCoastalBasins = connectCoastalBasins;
 
     result->heightSeed = world.genSettings.height_seed;
+    result->featureContext = world.featureContext;
     result->featureSeed = world.genSettings.feature_seed;
     result->generatorVersion = world.generatorVersion;
     result->oceanAcrossBasins =
@@ -366,6 +367,7 @@ std::array<int, 4> GeneratedHydrology::neighbors(int region) const {
 
 TerrainNeighborhood GeneratedHydrology::terrain(int region) const {
     TerrainNeighborhood data;
+    data.featureContext = featureContext;
     data.center = {unsigned(region % width), unsigned(region / width)};
     data.width = width;
     data.height = height;

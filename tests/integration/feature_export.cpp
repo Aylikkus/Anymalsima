@@ -146,12 +146,12 @@ void writeRegions(std::ostream& out, const World& w, const char* stage,
     for (size_t i = 0; i < w.regions.size(); ++i) {
         const auto& r = w.regions[i];
         CHECK(r.coord.x == i % w.width && r.coord.y == i / w.width);
-        row(out, stage, r.coord.x, r.coord.y, keys(r.features), bits(r.height),
-            bits(r.temperature), bits(r.temperature_c), bits(r.humidity),
-            bits(r.energy), r.land_height_m, r.land_height_sea_m,
-            r.water_distance, r.landform_level_m, int(r.river.flow),
-            bits(r.river.strength), int(r.biome), int(r.land),
-            int(r.vegetation), int(r.crust), r.ravine,
+        row(out, stage, r.coord.x, r.coord.y, keys(r.features.native),
+            bits(r.height), bits(r.temperature), bits(r.temperature_c),
+            bits(r.humidity), bits(r.energy), r.land_height_m,
+            r.land_height_sea_m, r.water_distance, r.landform_level_m,
+            int(r.river.flow), bits(r.river.strength), int(r.biome),
+            int(r.land), int(r.vegetation), int(r.crust), r.ravine,
             published       ? +w.previewWater.at(i)
             : lakes.empty() ? -1
                             : +lakes[i]);

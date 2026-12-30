@@ -79,7 +79,7 @@ static void configureCellSource(preview_raster::Request& request,
         cell.temperatureC = region.temperature_c;
         cell.landHeightSeaM = region.land_height_sea_m;
         cell.landHeightM = region.land_height_m;
-        cell.features = uint32_t(region.features);
+        cell.features = region.features;
         cell.biome = int8_t(region.biome);
         cell.land = int8_t(region.land);
         cell.vegetation = int8_t(region.vegetation);

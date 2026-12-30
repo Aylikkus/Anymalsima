@@ -4,6 +4,7 @@
 #include <span>
 
 #include "catalog.hpp"
+#include "set.hpp"
 
 namespace features {
 // One binding per world. The schedule and its local IDs always come from
@@ -12,6 +13,7 @@ struct Context {
     std::shared_ptr<const Catalog> catalog;
     WorldShape shape;
     uint32_t seed;
+    Pool pool;
 
     std::span<const Rule> rules(Stage stage) const {
         const auto index = size_t(stage);

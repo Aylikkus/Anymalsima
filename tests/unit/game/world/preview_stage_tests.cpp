@@ -38,8 +38,7 @@ void compareRegionToCell(const Region& region, const PreviewCell& cell,
           cellContext(index, "land height"));
     EQUAL(cell.landHeightM, region.land_height_m,
           cellContext(index, "land height metres"));
-    EQUAL(cell.features, uint32_t(region.features),
-          cellContext(index, "features"));
+    CHECK(cell.features == region.features);
     EQUAL(cell.biome, int8_t(region.biome), cellContext(index, "biome"));
     EQUAL(cell.land, int8_t(region.land), cellContext(index, "land"));
     EQUAL(cell.vegetation, int8_t(region.vegetation),
