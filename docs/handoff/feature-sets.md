@@ -128,3 +128,33 @@ edits independent even on a cache miss, stays within the dense Region
 budget and won both query sweeps and dense capture. The extra membership
 payload costs 16 MiB per 2048² array before struct packing. These are
 synthetic storage workloads. End-to-end performance budgets remain Gate I.
+
+## 9. Verify the format change against Gate A
+
+Commit d9b10f9 shares the standing-water exclusion across both shapes.
+Commit ecdcf17 contains the production benchmark above. At f23ab90 the
+sphere reload test checks the restored topology and generator directly.
+
+The [independent comparison](feature-reference.md) took 386.76 s with
+657680 KiB peak RSS. Each reference repeat matched the frozen digest and
+all ten negative controls were detected for each case. A final export
+against the retained Gate A records took 97.46 s. All 96 streams matched
+byte for byte, including reload and fresh terrain next to saved edits.
+No expected fingerprints changed.
+
+| Shape | Cases | Placement stages summed over cases | Regions | Chunks | Columns | Tiles |
+|---|---|---:|---:|---:|---:|---:|
+| Torus | T8, T64, T96_42, T96_39, T64_flora, T513_4, T1 | 120 | 28741 | 106 | 27136 | 434176 |
+| Sphere | S8, S64, S128_2, S64_fold, S1 | 85 | 24641 | 99 | 25344 | 405504 |
+
+The Gate A feature coverage and its gaps still apply. Gate D begins
+migration of the 24 native features. Format 6 has no format 5 importer.
+Verification was headless. Interactive hover text and travel across
+a saved boundary were not checked in the app.
+
+The final standalone Release run passed 1182 of 1182 tests in 105.06 s
+with `ctest --test-dir build -j4 --no-tests=error --output-on-failure`.
+During concurrent exports the diffuse scene test failed once and passed
+20 isolated repeats. Overlapping suites and relinking also produced a
+sphere worker timeout and three launch failures. All passed in the
+standalone run.

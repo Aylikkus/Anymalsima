@@ -1,6 +1,8 @@
 # Data-driven region features
 
-**Status** — Approved design, [Gate A complete](feature-reference.md) and [Gate B complete](feature-compiler.md). Gate C is next. This is a handoff for the
+**Status** — Approved design, [Gate A complete](feature-reference.md),
+[Gate B complete](feature-compiler.md) and [Gate C complete](feature-sets.md).
+Gate D is next. This is a handoff for the
 implementing agent. Work through the gates in order. Record the commit, cases,
 coverage counts, timings and outstanding gaps for each completed slice.
 
