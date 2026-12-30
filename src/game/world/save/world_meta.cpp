@@ -79,22 +79,22 @@ Json WorldMeta::serialize() const {
 
 void WorldMeta::deserialize(const Json& j) {
     if (!j.is_object()) throw std::runtime_error("world.json is not an object");
-    const auto version = [&](const char* key) {
+    const auto integer = [&](const char* key, int minimum) {
         const auto& v = j.at(key);
-        if (!v.is_number_integer() || v < 1 ||
+        if (!v.is_number_integer() || v < minimum ||
             v > std::numeric_limits<int>::max())
             throw std::runtime_error(std::string("invalid world ") + key);
         return v.get<int>();
     };
-    formatVersion = version("formatVersion");
-    generatorVersion = version("generatorVersion");
+    formatVersion = integer("formatVersion", 1);
+    generatorVersion = integer("generatorVersion", 1);
     const auto text = j.at("seed").get<std::string>();
     const auto end = text.data() + text.size();
     auto result = std::from_chars(text.data(), end, seed);
     if (result.ec != std::errc{} || result.ptr != end)
         throw std::runtime_error("invalid world seed");
-    width = version("width");
-    height = version("height");
+    width = integer("width", 0);
+    height = integer("height", 0);
 
     shape = readShape(j.at("shape"));
     projectionVersion = readProjectionVersion(j.at("projectionVersion"));
