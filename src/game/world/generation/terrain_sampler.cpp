@@ -2,6 +2,7 @@
 
 #include <limits>
 
+#include "features/landform_program.hpp"
 #include "world/generation/features/soil_effects.hpp"
 #include "world/generation/ice_grave.hpp"
 #include "world/generation/layers_generator.hpp"
@@ -1763,7 +1764,9 @@ SoilColumn TerrainSampler::soilColumn(int64_t x, int64_t z,
     if (volcano.present) {
         const double relative = double(terrain.surface_y - volcano.baseY) /
                                 std::max(1, volcano.rimY - volcano.baseY);
-        if (volcano.crater || relative >= 0.5) {
+        if (volcano.crater ||
+            relative >= features::profiles(data.featureContext.get())
+                            .cone.basalt_fraction) {
             SoilColumn rock;
             if (volcano.basaltBlock) {
                 rock.layers[0] = {RegionLayerType::Soil,

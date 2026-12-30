@@ -533,3 +533,15 @@ The dome half axes span 3–10 regions, clipped at sphere edges. Lift is
 0–30 metres. Ribs and erosion are amplitudes up to 3.2 and 4.8 metres.
 Shore fade spans 0.1–7 regions. Edge fade is a radius fraction from 0.05
 to 1. Warp is capped at 0.06 for pans and 0.14 for domes.
+
+A `cone` uses a six-region province roll and separate strict greater-than
+thresholds inside and outside active provinces. Torus consumes its ordered
+random stream. Sphere hashes the canonical site with `site_salt`. Radius
+is 32–190 tiles and the vent radius is 2–8. Low, medium and high rises
+stay within 45–75, 130–190 and 240–320 metres. Overlap takes the higher
+surface. Flank power is 2.2–6. The summit depth fraction (0.01–0.3) gives
+a bowl 8–26 metres deep. Lava is 1–7 metres deep, with `fill_bowl`
+extending it beyond the vent. Turning off `vent_heat` omits the thermal
+vent block. Lava retains its own heat. Supply basalt and volcanic vent
+material roles. `basalt_fraction` is the relative rise above which bare
+rock replaces flank soil.

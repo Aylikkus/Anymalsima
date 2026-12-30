@@ -1471,7 +1471,10 @@ void WorldGenerator::generateFeatures(const WorldGenSettings &settings,
             // background, instead of an independent 2% roll in every region.
             const bool clustered = landforms::volcanoProvinceActive(
                 x, y, settings.feature_seed, world.featureContext.get());
-            const double chance = clustered ? 0.88 : 0.9995;
+            const auto &cone =
+                features::profiles(world.featureContext.get()).cone;
+            const double chance =
+                clustered ? cone.cluster_gt : cone.background_gt;
             if (volcano > chance && landforms::siteEligible(r) &&
                 !r.hasFeature(FeatureMask::CRATER | FeatureMask::PLATEAU)) {
                 r.addFeature(FeatureMask::VOLCANO);

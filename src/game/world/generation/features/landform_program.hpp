@@ -49,11 +49,36 @@ struct Dome {
     double erosion = 4.8;
     double shore_span = 2.65;
 };
+struct Cone {
+    uint32_t salt = 0x564f4c43u;
+    uint32_t province_salt = 0x564f5052u;
+    uint32_t site_salt = 0x564c4353u;
+    double province_chance = 0.012;
+    double cluster_gt = 0.88;
+    double background_gt = 0.9995;
+    double min_radius = 170.0;
+    double max_radius = 190.0;
+    double min_vent = 6.0;
+    double max_vent = 8.0;
+    int low_m = 45;
+    int low_max_m = 75;
+    int medium_m = 130;
+    int medium_max_m = 190;
+    int high_m = 240;
+    int high_max_m = 320;
+    double flank_power = 2.2;
+    double bowl_fraction = 0.09;
+    int lava_m = 4;
+    double basalt_fraction = 0.5;
+    bool fill_bowl = true;
+    bool vent_heat = true;
+};
 struct Landform {
     FeatureMask slot;
-    std::variant<Dome, Pan, Bowl, Bench, std::monostate> parameters;
+    std::variant<Cone, Dome, Pan, Bowl, Bench, std::monostate> parameters;
 };
 struct LandformProgram {
+    Cone cone;
     Dome dome;
     Pan pan;
     Bowl bowl;

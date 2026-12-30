@@ -385,6 +385,19 @@ std::vector<FeatureMaterial> bindMaterials(const Definition& d,
             validateFeatureMaterial(d, path, slot.block, slot.role, assets);
         materials.push_back({slot.role, id});
     }
+    if (d.landform) {
+        auto require = [&](MaterialRole role) {
+            if (!seen[size_t(role)])
+                error(d, "materials." + std::string(materialRoleKey(role)),
+                      "required for landform");
+        };
+        if (d.landform->slot == FeatureMask::VOLCANO) {
+            require(MaterialRole::Basalt);
+            require(MaterialRole::VolcanicVent);
+        }
+        if (d.landform->slot == FeatureMask::SALT_FLATS)
+            require(MaterialRole::SaltCrust);
+    }
     std::ranges::sort(materials, {}, &FeatureMaterial::role);
     return materials;
 }
@@ -700,6 +713,7 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
     program->bowl.fallback = false;
     program->pan.chance = program->pan.depression_chance =
         program->dome.chance = 0;
+    program->cone.cluster_gt = program->cone.background_gt = 1;
     std::set<FeatureMask> slots;
     for (size_t i = 0; i < features.size(); ++i) {
         const auto& d = features[i];
@@ -728,6 +742,9 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
                 break;
             case FeatureMask::BADLANDS:
                 program->dome = std::get<Dome>(d.landform->parameters);
+                break;
+            case FeatureMask::VOLCANO:
+                program->cone = std::get<Cone>(d.landform->parameters);
                 break;
             default:
                 error(d, "landform", "unsupported operation");

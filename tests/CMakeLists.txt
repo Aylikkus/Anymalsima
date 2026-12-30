@@ -278,6 +278,7 @@ endforeach()
 set(world_cases
     feature_landform_relief
     feature_landform_clusters
+    feature_landform_cone
     feature_schema
     feature_footprint_limits
     feature_set_capture

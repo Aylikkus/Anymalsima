@@ -790,6 +790,59 @@ std::shared_ptr<const Landform> landform(Field field) {
             fail(field.path, "invalid dome range");
         return std::make_shared<const Landform>(FeatureMask::BADLANDS, p);
     }
+    if (op == "cone") {
+        Cone p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.province_salt = field.get("province_salt").uinteger(UINT32_MAX);
+        p.site_salt = field.get("site_salt").uinteger(UINT32_MAX);
+        p.province_chance = field.get("province_chance").number(0, 1);
+        p.cluster_gt = field.get("cluster_gt").number(0, 1);
+        p.background_gt = field.get("background_gt").number(0, 1);
+        p.min_radius = field.get("min_radius").number(32, 190);
+        p.max_radius = field.get("max_radius").number(32, 190);
+        p.min_vent = field.get("min_vent").number(2, 8);
+        p.max_vent = field.get("max_vent").number(2, 8);
+        p.low_m = field.get("low_m").integer(45, 75);
+        p.low_max_m = field.get("low_max_m").integer(45, 75);
+        p.medium_m = field.get("medium_m").integer(130, 190);
+        p.medium_max_m = field.get("medium_max_m").integer(130, 190);
+        p.high_m = field.get("high_m").integer(240, 320);
+        p.high_max_m = field.get("high_max_m").integer(240, 320);
+        p.flank_power = field.get("flank_power").number(2.2, 6);
+        p.bowl_fraction = field.get("bowl_fraction").number(0.01, 0.3);
+        p.lava_m = field.get("lava_m").integer(1, 7);
+        p.basalt_fraction = field.get("basalt_fraction").number(0, 1);
+        p.fill_bowl = field.get("fill_bowl").boolean();
+        p.vent_heat = field.get("vent_heat").boolean();
+        field.object({"op",
+                      "salt",
+                      "province_salt",
+                      "site_salt",
+                      "province_chance",
+                      "cluster_gt",
+                      "background_gt",
+                      "min_radius",
+                      "max_radius",
+                      "min_vent",
+                      "max_vent",
+                      "low_m",
+                      "low_max_m",
+                      "medium_m",
+                      "medium_max_m",
+                      "high_m",
+                      "high_max_m",
+                      "flank_power",
+                      "bowl_fraction",
+                      "lava_m",
+                      "basalt_fraction",
+                      "fill_bowl",
+                      "vent_heat"});
+        if (p.min_radius > p.max_radius || p.min_vent > p.max_vent ||
+            p.low_m > p.low_max_m || p.medium_m > p.medium_max_m ||
+            p.high_m > p.high_max_m)
+            fail(field.path, "invalid cone range");
+        return std::make_shared<const Landform>(FeatureMask::VOLCANO, p);
+    }
     fail(field.path + ".op", "unknown landform operation");
 }
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {

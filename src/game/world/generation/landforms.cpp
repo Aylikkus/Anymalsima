@@ -18,9 +18,7 @@
 namespace landforms {
 namespace {
 
-constexpr uint32_t VolcanoSalt = 0x564f4c43u;        // "VOLC"
-constexpr uint32_t VolcanoSelectSalt = 0x564c4353u;  // "VLCS"
-constexpr uint32_t CliffSelectSalt = 0x434c4946u;    // "CLIF"
+constexpr uint32_t CliffSelectSalt = 0x434c4946u;  // "CLIF"
 constexpr double RegionSize = WorldWrap::RegionSize;
 
 int64_t floorDiv(int64_t value, int divisor) {
@@ -104,37 +102,44 @@ bool volcanoOwnerGeometry(int regionX, int regionZ, int baseY,
                           uint32_t featureSeed, VolcanoOwner& out,
                           const features::Context* context) {
     const int64_t rx = regionX, rz = regionZ;
-    const uint32_t salt = featureSeed ^ VolcanoSalt;
+    const auto& cone = features::profiles(context).cone;
+    const uint32_t salt = featureSeed ^ cone.salt;
     // A wide stratovolcano spans its centre region and the surrounding ring.
-    const double radius = std::lerp(170.0, 190.0, unit(rx, rz, salt));
+    const double radius =
+        std::lerp(cone.min_radius, cone.max_radius, unit(rx, rz, salt));
     // Keep the summit near the region centre so the surrounding ring shares
     // the same broad edifice.
     const double jitterX = (unit(rx, rz, salt ^ 0x1d2eu) * 2 - 1) * 2.0;
     const double jitterZ = (unit(rx, rz, salt ^ 0x7a11u) * 2 - 1) * 2.0;
     const double centerX = (rx + .5) * RegionSize + jitterX;
     const double centerZ = (rz + .5) * RegionSize + jitterZ;
-    const double ventRadius = std::lerp(6.0, 8.0, unit(rx, rz, salt ^ 0x33c1u));
+    const double ventRadius =
+        std::lerp(cone.min_vent, cone.max_vent, unit(rx, rz, salt ^ 0x33c1u));
 
     const VolcanoSize size =
         volcanoSizeAt(int(rx), int(rz), featureSeed, context);
     const double variation = unit(rx, rz, salt ^ 0x3f2du);
     const double desired =
-        size == VolcanoSize::Low      ? std::lerp(45.0, 75.0, variation)
-        : size == VolcanoSize::Medium ? std::lerp(130.0, 190.0, variation)
-                                      : std::lerp(240.0, 320.0, variation);
+        size == VolcanoSize::Low
+            ? std::lerp(double(cone.low_m), double(cone.low_max_m), variation)
+        : size == VolcanoSize::Medium
+            ? std::lerp(double(cone.medium_m), double(cone.medium_max_m),
+                        variation)
+            : std::lerp(double(cone.high_m), double(cone.high_max_m),
+                        variation);
     const int ceiling = HeightProfile::PeakY - 4;
     int peakY = std::min(ceiling, baseY + int(std::lround(desired)));
-    const int minimum = size == VolcanoSize::Low      ? 45
-                        : size == VolcanoSize::Medium ? 130
-                                                      : 240;
+    const int minimum = size == VolcanoSize::Low      ? cone.low_m
+                        : size == VolcanoSize::Medium ? cone.medium_m
+                                                      : cone.high_m;
     if (peakY < baseY + minimum) peakY = std::min(ceiling, baseY + minimum);
     if (peakY <= baseY) peakY = std::min(ceiling, baseY + 32);
 
-    const int bowlDepth =
-        int(std::lround(std::clamp(double(peakY - baseY) * .09, 8.0, 26.0)));
+    const int bowlDepth = int(std::lround(
+        std::clamp(double(peakY - baseY) * cone.bowl_fraction, 8.0, 26.0)));
     const int bedY = peakY - bowlDepth;
     // A shallow crater pool, below the lowest rim and only a few metres deep.
-    const int lavaY = bedY + 4;
+    const int lavaY = bedY + cone.lava_m;
 
     out.key = (uint64_t(rx) << 32) | uint32_t(rz);
     out.region = {unsigned(rx), unsigned(rz)};
@@ -164,7 +169,8 @@ VolcanoOwner makeOwner(const TerrainRegion& region, uint32_t featureSeed,
     VolcanoOwner owner;
     if (!ownerAt(region.region, featureSeed, owner, context)) return {};
     owner.basaltBlock = region.basalt_block_id;
-    owner.ventBlock = region.volcanic_vent_block_id;
+    if (features::profiles(context).cone.vent_heat)
+        owner.ventBlock = region.volcanic_vent_block_id;
     return owner;
 }
 
@@ -878,8 +884,8 @@ bool volcanoProvinceActive(int regionX, int regionZ, uint32_t featureSeed,
                            const features::Context* context) {
     const double province =
         unit(regionX / VolcanoProvinceSize, regionZ / VolcanoProvinceSize,
-             featureSeed ^ 0x564f5052u);
-    return province < 0.012;
+             featureSeed ^ features::profiles(context).cone.province_salt);
+    return province < features::profiles(context).cone.province_chance;
 }
 
 VolcanoSize volcanoSizeAt(int regionX, int regionZ, uint32_t featureSeed,
@@ -910,8 +916,9 @@ bool volcanoSiteSelected(int64_t regionX, int64_t regionZ, uint32_t featureSeed,
     // a seam-crossing site makes the same decision.
     const bool clustered =
         volcanoProvinceActive(int(regionX), int(regionZ), featureSeed, context);
-    const double chance = clustered ? .88 : .9995;
-    return unit(regionX, regionZ, featureSeed ^ VolcanoSelectSalt) > chance;
+    const auto& cone = features::profiles(context).cone;
+    const double chance = clustered ? cone.cluster_gt : cone.background_gt;
+    return unit(regionX, regionZ, featureSeed ^ cone.site_salt) > chance;
 }
 
 bool siteEligible(const Region& region) {
@@ -1206,7 +1213,10 @@ void excludeVolcanoesOnRelief(World& world) {
 }
 
 void VolcanoField::build(const TerrainNeighborhood& data) {
-    fillBowl = data.generatorVersion >= WorldMeta::CraterPoolVersion;
+    const auto& cone = features::profiles(data.featureContext.get()).cone;
+    flankPower_ = cone.flank_power;
+    fillBowl =
+        cone.fill_bowl && data.generatorVersion >= WorldMeta::CraterPoolVersion;
     count_ = 0;
     topology_ = data.topology;
     periodX_ = data.periodX();
@@ -1272,6 +1282,27 @@ const VolcanoOwner* VolcanoField::nearest(double x, double z,
     return best;
 }
 
+namespace {
+double coneRise(const VolcanoOwner& owner, double d, double power) {
+    double rise = 0;
+    if (d <= owner.ventRadius) {
+        rise = owner.bedY - owner.baseY;
+    } else if (d <= owner.rimInner) {
+        const double t = smooth((d - owner.ventRadius) /
+                                (owner.rimInner - owner.ventRadius));
+        rise = (owner.bedY - owner.baseY) + (owner.peakY - owner.bedY) * t;
+    } else if (d <= owner.rimOuter) {
+        rise = owner.peakY - owner.baseY;
+    } else {
+        // Concave flank: a broad, nearly level apron below a steeper
+        // upper cone, like a stratovolcano rising out of the land.
+        const double t =
+            (owner.outerRadius - d) / (owner.outerRadius - owner.rimOuter);
+        rise = (owner.peakY - owner.baseY) * std::pow(t, power);
+    }
+    return rise;
+}
+}  // namespace
 VolcanoSample VolcanoField::at(double x, double z) const {
     VolcanoSample result;
     double d = 0;
@@ -1288,27 +1319,8 @@ VolcanoSample VolcanoField::at(double x, double z) const {
     result.basaltBlock = owner->basaltBlock;
     result.ventBlock = owner->ventBlock;
 
-    double rise = 0;
-    if (d <= owner->ventRadius) {
-        rise = owner->bedY - owner->baseY;
-        result.floorY = owner->bedY;
-    } else if (d <= owner->rimInner) {
-        const double t = smooth((d - owner->ventRadius) /
-                                (owner->rimInner - owner->ventRadius));
-        const int floorRise = owner->bedY - owner->baseY;
-        rise = floorRise + (owner->peakY - owner->bedY) * t;
-        result.floorY = int(std::lround(owner->baseY + rise));
-    } else if (d <= owner->rimOuter) {
-        rise = owner->peakY - owner->baseY;
-        result.floorY = owner->peakY;
-    } else {
-        // Concave flank: a broad, nearly level apron below a steeper upper
-        // cone, like a stratovolcano rising out of the surrounding land.
-        const double t =
-            (owner->outerRadius - d) / (owner->outerRadius - owner->rimOuter);
-        rise = (owner->peakY - owner->baseY) * std::pow(t, flankPower_);
-        result.floorY = int(std::lround(owner->baseY + rise));
-    }
+    const double rise = coneRise(*owner, d, flankPower_);
+    result.floorY = int(std::lround(owner->baseY + rise));
     // Tile surfaces floor the continuous height. Rounded preview heights
     // would leave a dry stair where the rim is just below the molten top.
     if ((result.vent || (fillBowl && result.crater)) &&
@@ -1335,22 +1347,7 @@ double VolcanoField::shape(double x, double z, double terrain) const {
             volcanoChartDelta(topology_, owner, x, z, periodX_, periodZ_)
                 .distance;
         if (d >= owner.outerRadius) continue;
-        double rise = 0;
-        if (d <= owner.ventRadius) {
-            rise = owner.bedY - owner.baseY;
-        } else if (d <= owner.rimInner) {
-            const double t = smooth((d - owner.ventRadius) /
-                                    (owner.rimInner - owner.ventRadius));
-            rise = (owner.bedY - owner.baseY) + (owner.peakY - owner.bedY) * t;
-        } else if (d <= owner.rimOuter) {
-            rise = owner.peakY - owner.baseY;
-        } else {
-            // Concave flank: a broad, nearly level apron below a steeper
-            // upper cone, like a stratovolcano rising out of the land.
-            const double t =
-                (owner.outerRadius - d) / (owner.outerRadius - owner.rimOuter);
-            rise = (owner.peakY - owner.baseY) * std::pow(t, flankPower_);
-        }
+        const double rise = coneRise(owner, d, flankPower_);
         const double absolute = owner.baseY + rise;
         const double local = terrain + rise;
         const double anchor =

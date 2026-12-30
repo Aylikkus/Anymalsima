@@ -4,5 +4,30 @@
     "materials": {
         "basalt": "blocks.basalt",
         "volcanic_vent": "blocks.volcanic_vent"
+    },
+    "landform": {
+        "op": "cone",
+        "salt": 1448037443,
+        "province_salt": 1448038482,
+        "site_salt": 1447838547,
+        "province_chance": 0.012,
+        "cluster_gt": 0.88,
+        "background_gt": 0.9995,
+        "min_radius": 170.0,
+        "max_radius": 190.0,
+        "min_vent": 6.0,
+        "max_vent": 8.0,
+        "low_m": 45,
+        "low_max_m": 75,
+        "medium_m": 130,
+        "medium_max_m": 190,
+        "high_m": 240,
+        "high_max_m": 320,
+        "flank_power": 2.2,
+        "bowl_fraction": 0.09,
+        "lava_m": 4,
+        "basalt_fraction": 0.5,
+        "fill_bowl": true,
+        "vent_heat": true
     }
 }

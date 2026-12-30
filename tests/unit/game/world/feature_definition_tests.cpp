@@ -1863,3 +1863,58 @@ TEST(feature_landform_clusters) {
     p["max_half"] = 10.1;
     rejects(doc.dump(), "max_half");
 }
+
+TEST(feature_landform_cone) {
+    test::FloraAssets assets;
+    test::loadFeatureContent(assets);
+    auto doc = FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                                "assets/data/features/landforms/volcano.json");
+    auto& p = doc["landform"];
+    p["min_radius"] = p["max_radius"] = 80;
+    p["min_vent"] = p["max_vent"] = 5;
+    p["lava_m"] = 2;
+    p["vent_heat"] = false;
+    p["salt"] = 45;
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        World world;
+        world.width = world.height = 8;
+        world.setShape(shape);
+        world.generatorVersion = WorldMeta::GeneratorVersion;
+        world.genSettings.feature_seed = 42;
+        world.featureContext = features::bindContext(
+            features::compile({features::parse("cone", doc.dump())}, &assets),
+            shape, 42);
+        world.regions.resize(64);
+        for (unsigned z = 0; z < 8; ++z)
+            for (unsigned x = 0; x < 8; ++x) {
+                auto& r = world.regions[z * 8 + x];
+                r = test::regionAt(SEA_LEVEL_Y + 76);
+                r.coord = {x, z};
+                r.crust = CrustType::CONTINENTAL;
+                r.land = LandType::PLAINS;
+                r.water_distance = 10;
+            }
+        auto& region = world.regions[27];
+        region.addFeature(FeatureMask::VOLCANO);
+        landforms::VolcanoOwner owner;
+        CHECK(landforms::volcanoOwnerForCell(
+            3, 3, region.land_height_m, 42, owner, world.featureContext.get()));
+        EQUAL(owner.outerRadius, 80., "cone bound");
+        EQUAL(owner.lavaY, owner.bedY + 2, "pool depth");
+        auto halo = TerrainNeighborhood::capture(world, {3, 3}, assets);
+        landforms::VolcanoField field;
+        field.build(halo);
+        int x = std::lround(owner.centerX), z = std::lround(owner.centerZ);
+        auto sample = field.at(x, z);
+        CHECK(sample.ventCenter && !sample.ventBlock &&
+              sample.lavaTopY == owner.lavaY);
+        for (int dx = -82; dx <= 82; dx++) {
+            EQUAL(field.dryAt(x + dx, z), landforms::dryAt(world, x + dx, z),
+                  "global summit");
+            CHECK(field.at(x + dx, z).present ==
+                  (std::hypot(x + dx - owner.centerX, z - owner.centerZ) < 80));
+        }
+    }
+    p["max_radius"] = 191;
+    rejects(doc.dump(), "max_radius");
+}
