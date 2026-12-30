@@ -6,6 +6,7 @@
 #include <limits>
 #include <numbers>
 
+#include "features/landform_program.hpp"
 #include "world/generation/height_profile.hpp"
 #include "world/generation/landmark_topology.hpp"
 #include "world/generation/soil_generator.hpp"
@@ -222,7 +223,7 @@ bool landmarkKind(const Region& region, int generatorVersion,
     return true;
 }
 
-uint32_t landmarkSalt(LandmarkKind kind) {
+uint32_t landmarkSalt(LandmarkKind kind, const features::LandformProgram& p) {
     switch (kind) {
         case LandmarkKind::Oasis:
             return 0x4f415349u;  // OASI
@@ -231,9 +232,9 @@ uint32_t landmarkSalt(LandmarkKind kind) {
         case LandmarkKind::Marsh:
             return 0x4d415253u;  // MARS
         case LandmarkKind::Plateau:
-            return 0x504c4154u;  // PLAT
+            return p.bench.salt;  // PLAT
         case LandmarkKind::Crater:
-            return 0x43524154u;  // CRAT
+            return p.bowl.salt;  // CRAT
         case LandmarkKind::Badlands:
             return 0x4241444cu;  // BADL
         case LandmarkKind::SaltFlats:
@@ -244,7 +245,8 @@ uint32_t landmarkSalt(LandmarkKind kind) {
     return 0;
 }
 
-double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion) {
+double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion,
+                      const features::LandformProgram& p) {
     switch (kind) {
         case LandmarkKind::Oasis:
             return std::lerp(30.0, 36.0, roll);
@@ -257,14 +259,16 @@ double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion) {
                 // largest: the same 3x3 square a volcano may occupy. The
                 // small noisy rim inset keeps even the smallest plateau at a
                 // one-region footprint.
-                return std::lerp(RegionSize * .61, RegionSize * 1.5, roll);
+                return std::lerp(RegionSize * p.bench.min_radius,
+                                 RegionSize * p.bench.max_radius, roll);
             }
             return std::lerp(46.0, 52.0, roll);
         case LandmarkKind::Crater:
             if (generatorVersion >= WorldMeta::PlateauCraterRevisionVersion) {
                 // Craters use the full range from a small bowl to a 3x3
                 // region footprint.
-                return std::lerp(RegionSize * .10, RegionSize * 1.5, roll);
+                return std::lerp(RegionSize * p.bowl.min_radius,
+                                 RegionSize * p.bowl.max_radius, roll);
             }
             return std::lerp(46.0, 52.0, roll);
         default:
@@ -274,7 +278,8 @@ double landmarkRadius(LandmarkKind kind, double roll, int generatorVersion) {
 
 bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
                      int height, int generatorVersion, LandmarkOwner& out,
-                     const SurfaceTopology* topology = nullptr) {
+                     const SurfaceTopology* topology = nullptr,
+                     const features::Context* context = nullptr) {
     LandmarkKind kind;
     if (!landmarkKind(region, generatorVersion, kind)) return false;
     const bool sphere = topology && topology->isSphere();
@@ -325,9 +330,10 @@ bool landmarkOwnerAt(const Region& region, uint32_t featureSeed, int width,
             kind = LandmarkKind::SaltFlats;
     }
 
-    const uint32_t salt = featureSeed ^ landmarkSalt(kind);
+    const uint32_t salt =
+        featureSeed ^ landmarkSalt(kind, features::profiles(context));
     const auto footprint =
-        landmarkFootprint(kind, rx, rz, featureSeed, generatorVersion);
+        landmarkFootprint(kind, rx, rz, featureSeed, generatorVersion, context);
     out.key = (uint64_t(rx) << 32) | uint32_t(rz);
     out.region = region.coord;
     out.kind = kind;
@@ -478,8 +484,10 @@ bool cliffSiteSelected(int64_t cellStartX, int64_t cellStartZ,
 
 LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
                                     int64_t regionZ, uint32_t featureSeed,
-                                    int generatorVersion) {
-    const uint32_t salt = featureSeed ^ landmarkSalt(kind);
+                                    int generatorVersion,
+                                    const features::Context* context) {
+    const uint32_t salt =
+        featureSeed ^ landmarkSalt(kind, features::profiles(context));
     const double jitterX =
         (unit(regionX, regionZ, salt ^ 0x1a31u) * 2 - 1) * 6.0;
     const double jitterZ =
@@ -488,7 +496,7 @@ LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
     out.centerX = (regionX + .5) * RegionSize + jitterX;
     out.centerZ = (regionZ + .5) * RegionSize + jitterZ;
     out.radius = landmarkRadius(kind, unit(regionX, regionZ, salt ^ 0x3c59u),
-                                generatorVersion);
+                                generatorVersion, features::profiles(context));
     // Most footprints stay inside their owner region so a five-region halo
     // always contains every owner that can reach a sampled column. Plateaus
     // and craters in new worlds may span the full 3x3 region square; a
@@ -902,11 +910,6 @@ bool siteEligible(const Region& region) {
 }
 
 namespace {
-constexpr double ReliefPlateauChance = .005;
-constexpr double ReliefCraterChance = .005;
-constexpr uint32_t ReliefCraterSalt = 0x43524154u;   // "CRAT"
-constexpr uint32_t ReliefPlateauSalt = 0x504c4154u;  // "PLAT"
-
 bool reliefLand(const Region& region) {
     return region.land == LandType::PLAINS || region.land == LandType::HILLS;
 }
@@ -974,22 +977,22 @@ ReliefSite reliefSiteAt(const World& world, int64_t regionX, int64_t regionZ) {
         keyX = image.canonicalX;
         keyZ = image.canonicalZ;
     }
+    const auto& p = features::profiles(world.featureContext.get());
     const bool crater =
         reliefLand(*region) &&
-        SoilGenerator::unit(keyX, keyZ, seed ^ ReliefCraterSalt) <
-            ReliefCraterChance;
+        SoilGenerator::unit(keyX, keyZ, seed ^ p.bowl.salt) < p.bowl.chance;
     const bool plateau =
-        region->land == LandType::HILLS && region->height > .58f &&
-        region->height < .70f &&
-        SoilGenerator::unit(keyX, keyZ, seed ^ ReliefPlateauSalt) <
-            ReliefPlateauChance;
+        region->land == LandType::HILLS && region->height > p.bench.height_gt &&
+        region->height < p.bench.height_lt &&
+        SoilGenerator::unit(keyX, keyZ, seed ^ p.bench.salt) < p.bench.chance;
     if (!crater && !plateau) return site;
     // A crater wins over a plateau when both rolls pass, matching the
     // landmark ordering used by the terrain sampler.
     site.kind = crater ? LandmarkKind::Crater : LandmarkKind::Plateau;
     if (riverInLandmarkSquare(world, keyX, keyZ)) return site;
     site.footprint = landmarkFootprint(site.kind, keyX, keyZ, seed,
-                                       WorldMeta::GeneratorVersion);
+                                       WorldMeta::GeneratorVersion,
+                                       world.featureContext.get());
     site.candidate = true;
     return site;
 }
@@ -1029,9 +1032,9 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                         otherKind = LandmarkKind::Plateau;
                     else
                         continue;
-                    other = landmarkFootprint(otherKind, image.canonicalX,
-                                              image.canonicalZ, seed,
-                                              world.generatorVersion);
+                    other = landmarkFootprint(
+                        otherKind, image.canonicalX, image.canonicalZ, seed,
+                        world.generatorVersion, world.featureContext.get());
                 } else {
                     const auto candidate =
                         reliefSiteAt(world, image.canonicalX, image.canonicalZ);
@@ -1070,7 +1073,8 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                 else
                     continue;
                 other = landmarkFootprint(otherKind, nx, ny, seed,
-                                          world.generatorVersion);
+                                          world.generatorVersion,
+                                          world.featureContext.get());
             } else {
                 const auto candidate = reliefSiteAt(world, nx, ny);
                 if (!candidate.candidate) continue;
@@ -1088,8 +1092,8 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
 
 double reliefCraterRoll(int64_t regionX, int64_t regionZ,
                         uint32_t featureSeed) {
-    return SoilGenerator::unit(regionX, regionZ,
-                               featureSeed ^ ReliefCraterSalt);
+    return SoilGenerator::unit(
+        regionX, regionZ, featureSeed ^ features::profiles(nullptr).bowl.salt);
 }
 
 bool selectMissingCrater(World& world,
@@ -1097,6 +1101,8 @@ bool selectMissingCrater(World& world,
     const int w = world.width, h = world.height;
     if (w <= 0 || h <= 0 || world.regions.size() != size_t(w) * size_t(h))
         return false;
+    const auto& bowl = features::profiles(world.featureContext.get()).bowl;
+    if (!bowl.fallback) return false;
     const FeatureMask conflicts =
         FeatureMask::BADLANDS | FeatureMask::SALT_FLATS | FeatureMask::VOLCANO |
         FeatureMask::OASIS | FeatureMask::SWAMP | FeatureMask::MARSH;
@@ -1124,11 +1130,12 @@ bool selectMissingCrater(World& world,
             if (!craterLand(region) ||
                 region.hasFeature(conflicts | FeatureMask::PLATEAU))
                 continue;
-            const double roll = reliefCraterRoll(x, z, seed);
+            const double roll = SoilGenerator::unit(x, z, seed ^ bowl.salt);
             if (roll >= bestRoll || riverInLandmarkSquare(world, x, z))
                 continue;
             const auto footprint = landmarkFootprint(
-                LandmarkKind::Crater, x, z, seed, world.generatorVersion);
+                LandmarkKind::Crater, x, z, seed, world.generatorVersion,
+                world.featureContext.get());
             if (reliefOverlapsSelected(world, x, z, footprint, true)) continue;
             best = &region;
             bestRoll = roll;
@@ -1159,9 +1166,9 @@ void excludeVolcanoesOnRelief(World& world) {
                 const auto kind = other.hasFeature(FeatureMask::CRATER)
                                       ? LandmarkKind::Crater
                                       : LandmarkKind::Plateau;
-                const auto relief =
-                    landmarkFootprint(kind, image.canonicalX, image.canonicalZ,
-                                      seed, world.generatorVersion);
+                const auto relief = landmarkFootprint(
+                    kind, image.canonicalX, image.canonicalZ, seed,
+                    world.generatorVersion, world.featureContext.get());
                 if (seam::ownerDistance(
                         topology, relief.centerX, relief.centerZ, cone.centerX,
                         cone.centerZ) < cone.outerRadius + relief.radius)
@@ -1833,6 +1840,8 @@ double RavineField::shape(double x, double z, double terrain) const {
 }
 
 void LandmarkField::build(const TerrainNeighborhood& data) {
+    program_ =
+        data.featureContext ? data.featureContext->catalog->landforms : nullptr;
     owners_.clear();
     regionOwners_.clear();
     hasWaterDistance_ = false;
@@ -1889,7 +1898,7 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
             LandmarkOwner owner;
             if (!landmarkOwnerAt(captured.region, data.feature_seed, data.width,
                                  data.height, data.generatorVersion, owner,
-                                 &data.topology))
+                                 &data.topology, data.featureContext.get()))
                 continue;
             if (data.topology.isSphere() &&
                 (data.generatorVersion < WorldMeta::SphereLandmarksVersion ||
@@ -2063,6 +2072,8 @@ void LandmarkField::build(const TerrainNeighborhood& data) {
 }
 
 void LandmarkField::buildWater(const World& world) {
+    program_ = world.featureContext ? world.featureContext->catalog->landforms
+                                    : nullptr;
     owners_.clear();
     regionOwners_.clear();
     hasWaterDistance_ = false;
@@ -2086,7 +2097,7 @@ void LandmarkField::buildWater(const World& world) {
         LandmarkOwner owner;
         if (!landmarkOwnerAt(region, world.genSettings.feature_seed,
                              world.width, world.height, world.generatorVersion,
-                             owner, &topology_) ||
+                             owner, &topology_, world.featureContext.get()) ||
             !owner.pocketCount)
             continue;
         if (world.isSphere() &&
@@ -2634,8 +2645,11 @@ double LandmarkField::shapeWeight(const LandmarkOwner& owner, double x,
         // ceiling bounds stay valid.
         const double broad = landmarkNoise(x, z, 56, owner.seed ^ 0x2f43u) - .5;
         const double fine = landmarkNoise(x, z, 19, owner.seed ^ 0x6b1du) - .5;
-        const double inner = owner.radius * .65;
-        const double warp = (broad * .5 + fine * .2 + .35) * owner.radius * .25;
+        const auto& bench =
+            (program_ ? *program_ : features::profiles(nullptr)).bench;
+        const double inner = owner.radius * bench.core;
+        const double warp =
+            (broad * .5 + fine * .2 + .35) * owner.radius * bench.warp;
         const double edge = std::max(inner + 4.0, owner.radius - warp);
         if (distance <= inner) return 1.0;
         return smooth((edge - distance) / std::max(4.0, edge - inner));
@@ -2962,7 +2976,9 @@ double LandmarkField::shape(double x, double z, double terrain,
             break;
         }
         case LandmarkKind::Plateau: {
-            const double level = owner->baseY + 6.0;
+            const auto& bench =
+                (program_ ? *program_ : features::profiles(nullptr)).bench;
+            const double level = owner->baseY + double(bench.rise_m);
             const double residual = (noise(64, 0x2a77u) - .5) * .6;
             target = level + residual;
             // The interior stays level; the last fifth rises or falls into
@@ -2983,7 +2999,10 @@ double LandmarkField::shape(double x, double z, double terrain,
                 topology_.isSphere()
                     ? landmarkNoise(x, z, 8, owner->seed ^ 0x8e31u)
                     : unit(int64_t(x), int64_t(z), owner->seed ^ 0x8e31u);
-            const double depth = std::lerp(10.0, 16.0, depthRoll);
+            const auto& bowl =
+                (program_ ? *program_ : features::profiles(nullptr)).bowl;
+            const double depth = std::lerp(double(bowl.min_depth_m),
+                                           double(bowl.max_depth_m), depthRoll);
             const double floor =
                 std::max(double(SEA_LEVEL_Y + 2), owner->baseY - depth);
             // Craters are shallow landmarks, not tall cones: the rim stands
@@ -2991,11 +3010,11 @@ double LandmarkField::shape(double x, double z, double terrain,
             const double rimTop =
                 owner->baseY +
                 (generatorVersion_ >= WorldMeta::PlateauCraterRevisionVersion
-                     ? 4.0
+                     ? double(bowl.rim_m)
                      : 7.0);
-            const double inner = radius * .46;
-            const double rimInner = radius * .58;
-            const double rimOuter = radius * .72;
+            const double inner = radius * bowl.floor_fraction;
+            const double rimInner = radius * bowl.rim_start;
+            const double rimOuter = radius * bowl.rim_end;
             const double ripple = (noise(13, 0x3b41u) - .5) * 1.6;
             if (d < inner)
                 target = floor + ripple;
@@ -3356,7 +3375,7 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 LandmarkOwner landmark;
                 if (!landmarkOwnerAt(*region, seed, world.width, world.height,
                                      world.generatorVersion, landmark,
-                                     &topology) ||
+                                     &topology, world.featureContext.get()) ||
                     !sphereLandmarkFamilyEnabled(landmark.kind,
                                                  world.generatorVersion))
                     continue;
@@ -3408,7 +3427,8 @@ int regionCeiling(const World& world, int regionX, int regionZ, bool enabled) {
                 LandmarkOwner landmark;
                 if (landmarkOwnerAt(*region, world.genSettings.feature_seed,
                                     world.width, world.height,
-                                    world.generatorVersion, landmark)) {
+                                    world.generatorVersion, landmark, nullptr,
+                                    world.featureContext.get())) {
                     const double cx =
                         targetX +
                         WorldWrap::deltaf(landmark.centerX, targetX, periodX);
@@ -3517,7 +3537,8 @@ bool oasisBankAt(const World& world, double x, double z) {
             LandmarkOwner owner;
             if (!landmarkOwnerAt(world.regions[size_t(oz) * world.width + ox],
                                  world.genSettings.feature_seed, world.width,
-                                 world.height, world.generatorVersion, owner) ||
+                                 world.height, world.generatorVersion, owner,
+                                 nullptr, world.featureContext.get()) ||
                 owner.kind != LandmarkKind::Oasis)
                 continue;
             if (!owner.pocketCount) {
@@ -3570,7 +3591,8 @@ bool saltFlatAt(const World& world, double x, double z) {
             LandmarkOwner owner;
             if (!landmarkOwnerAt(*region, world.genSettings.feature_seed,
                                  world.width, world.height,
-                                 world.generatorVersion, owner, &topology) ||
+                                 world.generatorVersion, owner, &topology,
+                                 world.featureContext.get()) ||
                 owner.kind != LandmarkKind::SaltFlats)
                 return false;
             if (owner.clusterShape.active)
@@ -3614,7 +3636,8 @@ bool saltFlatAt(const World& world, double x, double z) {
             LandmarkOwner owner;
             if (!landmarkOwnerAt(world.regions[size_t(oz) * world.width + ox],
                                  world.genSettings.feature_seed, world.width,
-                                 world.height, world.generatorVersion, owner) ||
+                                 world.height, world.generatorVersion, owner,
+                                 nullptr, world.featureContext.get()) ||
                 owner.kind != LandmarkKind::SaltFlats)
                 continue;
             if (owner.clusterShape.active) {

@@ -1,0 +1,16 @@
+{
+    "schema_version": 1,
+    "id": "base:plateau",
+    "landform": {
+        "op": "bench",
+        "salt": 1347174740,
+        "chance": 0.005,
+        "height_gt": 0.58,
+        "height_lt": 0.7,
+        "min_radius": 0.61,
+        "max_radius": 1.5,
+        "rise_m": 6,
+        "core": 0.65,
+        "warp": 0.25
+    }
+}

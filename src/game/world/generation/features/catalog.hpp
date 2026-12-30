@@ -108,7 +108,9 @@ struct WorldMaterials {
     uint8_t snowDepositBlock = 0;
 };
 
+struct LandformProgram;
 struct Catalog {
+    std::shared_ptr<const LandformProgram> landforms;
     static constexpr auto TypeName = "features";
     std::vector<std::string> snapshot;
     std::vector<std::pair<std::string, uint64_t>> dependencies;

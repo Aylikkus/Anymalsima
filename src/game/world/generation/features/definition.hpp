@@ -233,7 +233,9 @@ struct WorldMaterialSlotDefinition {
 
 enum class DefinitionKind : uint8_t { Feature, WorldMaterials };
 
+struct Landform;
 struct Definition {
+    std::shared_ptr<const Landform> landform;
     std::string file;
     std::string key;
     DefinitionKind kind = DefinitionKind::Feature;

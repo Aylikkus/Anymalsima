@@ -9,6 +9,7 @@
 #include <set>
 #include <stdexcept>
 
+#include "landform_program.hpp"
 #include "serialization/serializable_api.hpp"
 #include "spatial.hpp"
 
@@ -45,6 +46,10 @@ struct Field {
         return value.size();
     }
 
+    bool boolean() const {
+        if (!value.is_boolean()) fail(path, "expected boolean");
+        return value.get<bool>();
+    }
     std::string text() const {
         if (!value.is_string()) fail(path, "expected string");
         return value.get<std::string>();
@@ -707,6 +712,50 @@ EffectDefinition effect(Field item, const std::string& owner) {
     return e;
 }
 
+std::shared_ptr<const Landform> landform(Field field) {
+    auto op = field.get("op").text();
+    if (op == "bench") {
+        Bench p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.height_gt = field.get("height_gt").number(0, 1);
+        p.height_lt = field.get("height_lt").number(0, 1);
+        p.min_radius = field.get("min_radius").number(0.61, 1.5);
+        p.max_radius = field.get("max_radius").number(0.61, 1.5);
+        p.rise_m = field.get("rise_m").integer(0, 6);
+        p.core = field.get("core").number(0, 1);
+        p.warp = field.get("warp").number(0, 0.25);
+        field.object({"op", "salt", "chance", "height_gt", "height_lt",
+                      "min_radius", "max_radius", "rise_m", "core", "warp"});
+        if (p.height_gt >= p.height_lt || p.min_radius > p.max_radius ||
+            p.core > .9)
+            fail(field.path, "invalid bench range");
+        return std::make_shared<const Landform>(FeatureMask::PLATEAU, p);
+    }
+    if (op == "bowl") {
+        Bowl p;
+        p.salt = field.get("salt").uinteger(UINT32_MAX);
+        p.chance = field.get("chance").number(0, 1);
+        p.fallback = field.get("fallback").boolean();
+        p.min_radius = field.get("min_radius").number(0.1, 1.5);
+        p.max_radius = field.get("max_radius").number(0.1, 1.5);
+        p.min_depth_m = field.get("min_depth_m").integer(1, 16);
+        p.max_depth_m = field.get("max_depth_m").integer(1, 16);
+        p.rim_m = field.get("rim_m").integer(0, 4);
+        p.floor_fraction = field.get("floor_fraction").number(0, 1);
+        p.rim_start = field.get("rim_start").number(0, 1);
+        p.rim_end = field.get("rim_end").number(0, 1);
+        field.object({"op", "salt", "chance", "fallback", "min_radius",
+                      "max_radius", "min_depth_m", "max_depth_m", "rim_m",
+                      "floor_fraction", "rim_start", "rim_end"});
+        if (p.min_radius > p.max_radius || p.min_depth_m > p.max_depth_m ||
+            !(p.floor_fraction < p.rim_start && p.rim_start < p.rim_end &&
+              p.rim_end < 1))
+            fail(field.path, "invalid bowl range");
+        return std::make_shared<const Landform>(FeatureMask::CRATER, p);
+    }
+    fail(field.path + ".op", "unknown landform operation");
+}
 std::vector<EffectDefinition> effects(Field list, const std::string& owner) {
     std::vector<EffectDefinition> result;
     const auto count = list.count(MaxEffects);
@@ -813,7 +862,10 @@ Definition parse(std::string file, std::string_view source) {
             return d;
         }
         doc.object({"schema_version", "id", "kind", "tags", "materials",
-                    "placement", "soil_effects", "effects", "noise_fields"});
+                    "placement", "soil_effects", "effects", "noise_fields",
+                    "landform"});
+        if (root.contains("landform"))
+            d.landform = landform(doc.get("landform"));
         d.key = doc.get("id").key();
         doc.get("schema_version").integer(1, 1);
         if (root.contains("tags")) d.tags = tags(doc.get("tags"));
@@ -835,7 +887,7 @@ Definition parse(std::string file, std::string_view source) {
         if (root.contains("effects"))
             d.effects = effects(doc.get("effects"), d.key);
         if (!root.contains("placement") && d.materialSlots.empty() &&
-            d.soilEffects.empty() && d.effects.empty())
+            d.soilEffects.empty() && d.effects.empty() && !d.landform)
             fail("$.placement", "required");
         if (root.contains("noise_fields")) {
             auto fields = doc.get("noise_fields");

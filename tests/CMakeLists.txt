@@ -276,6 +276,7 @@ foreach(target world_logic_cpu feature_trace_units feature_export feature_climat
 endforeach()
 
 set(world_cases
+    feature_landform_relief
     feature_schema
     feature_footprint_limits
     feature_set_capture

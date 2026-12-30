@@ -12,6 +12,7 @@
 #include "world/generation/features/catalog.hpp"
 #include "world/generation/features/context.hpp"
 #include "world/generation/features/definition.hpp"
+#include "world/generation/features/landform_program.hpp"
 #include "world/generation/features/load.hpp"
 #include "world/generation/features/regional.hpp"
 #include "world/generation/features/soil_effects.hpp"
@@ -1803,4 +1804,34 @@ TEST(feature_effect_mod_world) {
         }
     }
     CHECK(surfaced);
+}
+
+TEST(feature_landform_relief) {
+    auto source = FileIO::readBytes(std::filesystem::path(ASSET_ROOT) /
+                                    "assets/data/features/landforms/crater.json");
+    auto doc = Json::parse(source);
+    doc["id"] = "mod:impact";
+    doc["landform"]["fallback"] = false;
+    doc["landform"]["min_radius"] = 1.;
+    doc["landform"]["max_radius"] = 1.;
+    doc["landform"]["chance"] = 1.;
+    auto d = features::parse("impact.json", doc.dump());
+    World world;
+    world.width = world.height = 1;
+    world.regions.resize(1);
+    world.regions.front().land = LandType::PLAINS;
+    world.featureContext =
+        features::bindContext(features::compile({d}), WorldShape::Torus, 0);
+    CHECK(!landforms::selectMissingCrater(world, {}));
+    auto site = landforms::reliefSiteAt(world, 0, 0);
+    CHECK(site.candidate);
+    EQUAL(site.footprint.radius, double(WorldWrap::RegionSize),
+          "custom radius");
+    CHECK(world.featureContext->catalog->references.front().flag ==
+          FeatureMask::CRATER);
+    doc["landform"]["max_radius"] = 1.51;
+    rejects(doc.dump(), "max_radius");
+    doc["landform"]["max_radius"] = 1.;
+    doc["landform"]["rim_end"] = .58;
+    rejects(doc.dump(), "invalid bowl range");
 }

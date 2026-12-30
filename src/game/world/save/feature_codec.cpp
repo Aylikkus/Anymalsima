@@ -11,18 +11,25 @@
 namespace feature_codec {
 namespace {
 using namespace features;
-constexpr uint32_t OperationsVersion = 2;
+constexpr uint32_t OperationsVersion = 3;
 constexpr size_t MaxDefinition = 1 << 20;
 
 void check(bool ok, const char* message) {
     if (!ok) throw SerializationError(message);
 }
+std::string_view slotKey(const Catalog& catalog, FeatureMask flag) {
+    for (size_t i = 0; i < catalog.references.size(); ++i)
+        if (catalog.references[i].flag == flag) return catalog.keys[i];
+    return NativeKeys[std::countr_zero(uint32_t(flag))];
+}
 std::vector<std::string> dictionary(const Catalog& catalog) {
     std::vector<std::string> keys;
     for (auto name : NativeKeys)
-        if (!name.empty()) keys.emplace_back(name);
-    for (const auto& key : catalog.keys)
-        if (nativeFlag(key) == FeatureMask::None) keys.push_back(key);
+        if (!name.empty())
+            keys.emplace_back(slotKey(catalog, nativeFlag(name)));
+    for (size_t i = 0; i < catalog.keys.size(); ++i)
+        if (catalog.references[i].flag == FeatureMask::None)
+            keys.push_back(catalog.keys[i]);
     std::ranges::sort(keys);
     return keys;
 }
@@ -137,7 +144,8 @@ Bytes memberships(const World& world, const Table& table) {
             size_t i = std::countr_zero(bits);
             check(i < NativeKeys.size() && !NativeKeys[i].empty(),
                   "retired or unknown region feature");
-            members.push_back(ids.at(token(NativeKeys[i])));
+            members.push_back(
+                ids.at(token(slotKey(*catalog, FeatureMask(1u << i)))));
         }
         if (set.overflow) {
             check(context && set.overflow < context->pool.sets.size(),
@@ -167,7 +175,10 @@ Table restore(World& world, ByteView snapshot, ByteView memberships,
     for (const auto& name : keys) {
         check(in.readString(128) == name,
               "duplicate or incompatible feature key");
-        refs.emplace_back(name);
+        if (auto id = catalog->findFeature(name))
+            refs.push_back(catalog->references[*id]);
+        else
+            refs.emplace_back(name);
     }
     Builder builder;
     Table table;

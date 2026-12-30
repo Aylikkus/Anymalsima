@@ -1,6 +1,7 @@
 #include "catalog.hpp"
 
 #include <algorithm>
+#include <bit>
 #include <limits>
 #include <map>
 #include <set>
@@ -11,6 +12,7 @@
 #include "core/assets_api.hpp"
 #include "items/block.hpp"
 #include "items/material.hpp"
+#include "landform_program.hpp"
 #include "spatial.hpp"
 #include "world/generation/region.hpp"
 
@@ -690,6 +692,33 @@ std::shared_ptr<const Catalog> compile(std::vector<Definition> definitions,
         result->references.emplace_back(d.key);
         result->keys.push_back(d.key);
     }
+    auto program = std::make_shared<LandformProgram>();
+    std::set<FeatureMask> slots;
+    for (size_t i = 0; i < features.size(); ++i) {
+        const auto& d = features[i];
+        if (!d.landform) continue;
+        auto slot = d.landform->slot;
+        auto& ref = result->references[i];
+        if (!d.placement.empty()) error(d, "landform", "ambiguous placement");
+        if ((ref.flag != FeatureMask::None && ref.flag != slot) ||
+            (ref.flag == FeatureMask::None &&
+             result->findFeature(
+                 NativeKeys[std::countr_zero(uint32_t(slot))])) ||
+            !slots.insert(slot).second)
+            error(d, "landform", "conflicting landform owner");
+        ref.flag = slot;
+        switch (slot) {
+            case FeatureMask::PLATEAU:
+                program->bench = std::get<Bench>(d.landform->parameters);
+                break;
+            case FeatureMask::CRATER:
+                program->bowl = std::get<Bowl>(d.landform->parameters);
+                break;
+            default:
+                error(d, "landform", "unsupported operation");
+        }
+    }
+    if (!slots.empty()) result->landforms = std::move(program);
     std::set<std::string> uniqueTags;
     for (const auto& d : features)
         for (const auto& tag : d.tags) uniqueTags.insert(tag);

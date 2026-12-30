@@ -11,6 +11,9 @@
 #include "world/topology/surface_field.hpp"
 #include "world/topology/surface_topology.hpp"
 
+namespace features {
+struct LandformProgram;
+}
 struct TerrainNeighborhood;
 class TerrainSampler;
 class World;
@@ -283,7 +286,8 @@ struct LandmarkFootprint {
 
 LandmarkFootprint landmarkFootprint(LandmarkKind kind, int64_t regionX,
                                     int64_t regionZ, uint32_t featureSeed,
-                                    int generatorVersion);
+                                    int generatorVersion,
+                                    const features::Context* context = nullptr);
 
 struct LandmarkPocket {
     double x = 0;
@@ -461,6 +465,7 @@ struct LandmarkSample {
 // owner, so detailed chunks, distant patches, unloaded queries and the
 // reservoir ledger share one footprint and level.
 class LandmarkField {
+    std::shared_ptr<const features::LandformProgram> program_;
     friend struct FeatureGeometryProbe;
 
    public:

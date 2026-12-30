@@ -1,0 +1,18 @@
+{
+    "schema_version": 1,
+    "id": "base:crater",
+    "landform": {
+        "op": "bowl",
+        "salt": 1129464148,
+        "chance": 0.005,
+        "fallback": true,
+        "min_radius": 0.1,
+        "max_radius": 1.5,
+        "min_depth_m": 10,
+        "max_depth_m": 16,
+        "rim_m": 4,
+        "floor_fraction": 0.46,
+        "rim_start": 0.58,
+        "rim_end": 0.72
+    }
+}

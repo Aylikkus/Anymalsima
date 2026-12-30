@@ -25,8 +25,7 @@ exclusion. The creation screen shows the key for a feature without a label.
 
 Format 6 worlds keep their own generation definitions. Changing or removing
 a feature affects new worlds. Existing worlds recompile the saved rules,
-including when generating an unexplored chunk. Feature operation suite 2 adds
-ordered effects and material-role identities; older suite-1 maps are rejected
+including when generating an unexplored chunk. Feature operation suite 3 includes landform profiles. Older maps are rejected
 before loading or writing instead of silently regenerating differently. Keep
 block, rock, soil, ground cover, flora and tree definitions in their original
 ID order.
@@ -503,3 +502,24 @@ If a feature file is missing or fails validation, Generate displays the
 loading error. Load World remains available for worlds whose saved rules
 and required dependencies are intact. Fix the source and manifest, rebuild
 and restart to enable creation again.
+
+## Landform operations
+
+A feature can own one `landform` instead of a `placement` array. Copy a
+[shipped definition](../../assets/data/features/landforms/) and retain all
+fields. Each operation has one owner across both shapes. Replace its file to
+use a different namespaced ID. Two definitions cannot claim the same
+operation. Its regional membership also drives the existing terrain, habitat
+and map consumers. The operation runs at its fixed generation stage. You
+can add tags, materials and ordered effects. Salts are unsigned 32-bit
+integers. Chances are fractions from zero to one.
+
+- `bench` selects hills strictly between two normalized height limits.
+  Radius is 0.61–1.5 regions, rise is 0–6 metres, core is at most 90% of
+  the radius and the edge warp factor is at most 0.25.
+- `bowl` selects plains and hills. Radius is 0.1–1.5 regions, depth is
+  1–16 metres and rim height is 0–4 metres. Floor, rim start and rim end
+  are increasing fractions below one. A bowl wins a same-site tie.
+  Overlapping candidates use the lower canonical key. With `fallback`
+  enabled, the lowest eligible original roll supplies a missing bowl even
+  when chance is zero. Molten pools belong to volcanic summits.
