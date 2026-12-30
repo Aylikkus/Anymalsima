@@ -3,6 +3,7 @@
     "id": "base:crater",
     "landform": {
         "op": "bowl",
+        "priority": 0,
         "salt": 1129464148,
         "chance": 0.005,
         "fallback": true,

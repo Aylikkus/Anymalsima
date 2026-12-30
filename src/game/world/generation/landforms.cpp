@@ -1015,9 +1015,10 @@ ReliefSite reliefSiteAt(const World& world, int64_t regionX, int64_t regionZ) {
         region->height < p.bench.height_lt &&
         SoilGenerator::unit(keyX, keyZ, seed ^ p.bench.salt) < p.bench.chance;
     if (!crater && !plateau) return site;
-    // A crater wins over a plateau when both rolls pass, matching the
-    // landmark ordering used by the terrain sampler.
-    site.kind = crater ? LandmarkKind::Crater : LandmarkKind::Plateau;
+    // At equal priority the original bowl wins simultaneous rolls.
+    site.kind = crater && (!plateau || p.bowl.priority >= p.bench.priority)
+                    ? LandmarkKind::Crater
+                    : LandmarkKind::Plateau;
     if (riverInLandmarkSquare(world, keyX, keyZ)) return site;
     site.footprint = landmarkFootprint(site.kind, keyX, keyZ, seed,
                                        WorldMeta::GeneratorVersion,
@@ -1033,6 +1034,23 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
         world.regions.size() != size_t(world.width) * size_t(world.height))
         return false;
     const uint32_t seed = uint32_t(world.genSettings.feature_seed);
+    // The fallback checks every finalized neighbour, regardless of priority.
+    // For ordinary candidates compare only the immutable original rolls.
+    const auto& p = features::profiles(world.featureContext.get());
+    const bool ranked = !checkSelected && p.bench.priority != p.bowl.priority;
+    const auto priority = [&](LandmarkKind kind) {
+        return kind == LandmarkKind::Crater ? p.bowl.priority
+                                            : p.bench.priority;
+    };
+    const int rank =
+        ranked ? priority(reliefSiteAt(world, regionX, regionZ).kind) : 0;
+    const auto beatsSelf = [&](const ReliefSite& other, uint64_t otherKey,
+                               uint64_t key) {
+        if (!other.candidate) return false;
+        if (ranked && priority(other.kind) != rank)
+            return priority(other.kind) > rank;
+        return otherKey < key;
+    };
     if (world.isSphere()) {
         const SurfaceTopology topology = world.topology();
         const auto center = topology.canonicalRegion(regionX, regionZ);
@@ -1046,9 +1064,7 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                     (uint64_t(uint32_t(image.canonicalX)) << 32) |
                     uint32_t(image.canonicalZ);
                 if (otherKey == key) continue;
-                // Only a higher-priority (lower key) site can suppress this
-                // one, so each pair is decided once.
-                if (!checkSelected && otherKey > key) continue;
+                if (!checkSelected && !ranked && otherKey > key) continue;
                 LandmarkKind otherKind = LandmarkKind::Plateau;
                 LandmarkFootprint other;
                 const Region* otherRegion = canonicalRegionAt(
@@ -1067,7 +1083,7 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                 } else {
                     const auto candidate =
                         reliefSiteAt(world, image.canonicalX, image.canonicalZ);
-                    if (!candidate.candidate) continue;
+                    if (!beatsSelf(candidate, otherKey, key)) continue;
                     other = candidate.footprint;
                 }
                 const double gap =
@@ -1090,7 +1106,7 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
             const uint64_t otherKey =
                 (uint64_t(uint32_t(nx)) << 32) | uint32_t(ny);
             if (otherKey == key) continue;
-            if (!checkSelected && otherKey > key) continue;
+            if (!checkSelected && !ranked && otherKey > key) continue;
             LandmarkKind otherKind = LandmarkKind::Plateau;
             LandmarkFootprint other;
             if (checkSelected) {
@@ -1106,7 +1122,7 @@ bool reliefOverlapsSelected(const World& world, int64_t regionX,
                                           world.featureContext.get());
             } else {
                 const auto candidate = reliefSiteAt(world, nx, ny);
-                if (!candidate.candidate) continue;
+                if (!beatsSelf(candidate, otherKey, key)) continue;
                 other = candidate.footprint;
             }
             const double gapX = std::abs(

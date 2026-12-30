@@ -716,6 +716,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     auto op = field.get("op").text();
     if (op == "bench") {
         Bench p;
+        p.priority = field.get("priority").integer(-32768, 32767);
         p.salt = field.get("salt").uinteger(UINT32_MAX);
         p.chance = field.get("chance").number(0, 1);
         p.height_gt = field.get("height_gt").number(0, 1);
@@ -725,8 +726,9 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.rise_m = field.get("rise_m").integer(0, 6);
         p.core = field.get("core").number(0, 1);
         p.warp = field.get("warp").number(0, 0.25);
-        field.object({"op", "salt", "chance", "height_gt", "height_lt",
-                      "min_radius", "max_radius", "rise_m", "core", "warp"});
+        field.object({"op", "priority", "salt", "chance", "height_gt",
+                      "height_lt", "min_radius", "max_radius", "rise_m", "core",
+                      "warp"});
         if (p.height_gt >= p.height_lt || p.min_radius > p.max_radius ||
             p.core > .9)
             fail(field.path, "invalid bench range");
@@ -734,6 +736,7 @@ std::shared_ptr<const Landform> landform(Field field) {
     }
     if (op == "bowl") {
         Bowl p;
+        p.priority = field.get("priority").integer(-32768, 32767);
         p.salt = field.get("salt").uinteger(UINT32_MAX);
         p.chance = field.get("chance").number(0, 1);
         p.fallback = field.get("fallback").boolean();
@@ -745,9 +748,9 @@ std::shared_ptr<const Landform> landform(Field field) {
         p.floor_fraction = field.get("floor_fraction").number(0, 1);
         p.rim_start = field.get("rim_start").number(0, 1);
         p.rim_end = field.get("rim_end").number(0, 1);
-        field.object({"op", "salt", "chance", "fallback", "min_radius",
-                      "max_radius", "min_depth_m", "max_depth_m", "rim_m",
-                      "floor_fraction", "rim_start", "rim_end"});
+        field.object({"op", "priority", "salt", "chance", "fallback",
+                      "min_radius", "max_radius", "min_depth_m", "max_depth_m",
+                      "rim_m", "floor_fraction", "rim_start", "rim_end"});
         if (p.min_radius > p.max_radius || p.min_depth_m > p.max_depth_m ||
             !(p.floor_fraction < p.rim_start && p.rim_start < p.rim_end &&
               p.rim_end < 1))

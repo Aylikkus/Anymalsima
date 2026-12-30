@@ -1831,6 +1831,34 @@ TEST(feature_landform_relief) {
           "custom radius");
     CHECK(world.featureContext->catalog->references.front().flag ==
           FeatureMask::CRATER);
+    auto bench =
+        FileIO::readJson(std::filesystem::path(ASSET_ROOT) /
+                         "assets/data/features/landforms/plateau.json");
+    bench["landform"]["chance"] = 1.;
+    bench["landform"]["priority"] = 1;
+    for (auto shape : {WorldShape::Torus, WorldShape::SphereOctahedral}) {
+        world.width = world.height = 8;
+        world.setShape(shape);
+        world.regions.resize(64);
+        for (auto& region : world.regions) region.land = LandType::WATER;
+        world.regions[2 * 8 + 2].land = LandType::PLAINS;
+        auto& hill = world.regions[2 * 8 + 3];
+        hill.land = LandType::HILLS;
+        hill.height = .62f;
+        world.featureContext = features::bindContext(
+            features::compile({d, features::parse("bench", bench.dump())}),
+            shape, 0);
+        auto bowlSite = landforms::reliefSiteAt(world, 2, 2);
+        auto benchSite = landforms::reliefSiteAt(world, 3, 2);
+        CHECK(bowlSite.candidate &&
+              bowlSite.kind == landforms::LandmarkKind::Crater);
+        CHECK(benchSite.candidate &&
+              benchSite.kind == landforms::LandmarkKind::Plateau);
+        CHECK(landforms::reliefOverlapsSelected(world, 2, 2, bowlSite.footprint,
+                                                false));
+        CHECK(!landforms::reliefOverlapsSelected(world, 3, 2,
+                                                 benchSite.footprint, false));
+    }
     doc["landform"]["max_radius"] = 1.51;
     rejects(doc.dump(), "max_radius");
     doc["landform"]["max_radius"] = 1.;

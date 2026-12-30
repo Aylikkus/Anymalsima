@@ -520,8 +520,9 @@ integers. Chances are fractions from zero to one.
   the radius and the edge warp factor is at most 0.25.
 - `bowl` selects plains and hills. Radius is 0.1–1.5 regions, depth is
   1–16 metres and rim height is 0–4 metres. Floor, rim start and rim end
-  are increasing fractions below one. A bowl wins a same-site tie.
-  Overlapping candidates use the lower canonical key. With `fallback`
+  are increasing fractions below one. Higher `priority` wins where
+  candidates overlap (−32768 to 32767). At equal priority a bowl wins a
+  same-site tie and distinct sites use the lower canonical key. With `fallback`
   enabled, the lowest eligible original roll supplies a missing bowl even
   when chance is zero. Molten pools belong to volcanic summits.
 

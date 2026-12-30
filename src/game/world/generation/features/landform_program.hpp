@@ -7,6 +7,7 @@ namespace features {
 // every field and are installed once, before publishing the world.
 
 struct Bench {
+    int priority = 0;
     uint32_t salt = 0x504c4154u;
     double chance = 0.005;
     float height_gt = 0.58f;
@@ -18,6 +19,7 @@ struct Bench {
     double warp = 0.25;
 };
 struct Bowl {
+    int priority = 0;
     uint32_t salt = 0x43524154u;
     double chance = 0.005;
     bool fallback = true;

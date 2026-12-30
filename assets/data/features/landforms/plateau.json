@@ -3,6 +3,7 @@
     "id": "base:plateau",
     "landform": {
         "op": "bench",
+        "priority": 0,
         "salt": 1347174740,
         "chance": 0.005,
         "height_gt": 0.58,
