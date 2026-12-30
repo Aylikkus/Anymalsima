@@ -1214,6 +1214,74 @@ void drawSimpleMountainSide(Image& image, std::vector<uint8_t>& occupied,
     }
 }
 
+void drawTextureSymbol(Image& image, std::vector<uint8_t>& occupied,
+                       const Request& request,
+                       const preview_symbols::SymbolView& view, double anchorX,
+                       double anchorY, double projectedWidth, bool topDown) {
+    if (!view.image || view.image->width <= 0 || view.image->height <= 0)
+        return;
+    const auto& source = *view.image;
+    const double width =
+        std::clamp(projectedWidth, double(view.minPx), double(view.maxPx));
+    const double height = width * double(source.height) / double(source.width);
+    const double left = anchorX - view.pivotX * width;
+    const double top = anchorY - view.pivotY * height;
+    if (request.planetSymbols) {
+        const double rx = std::max(std::abs(left - anchorX),
+                                   std::abs(left + width - anchorX));
+        const double ry =
+            std::max(std::abs(top - anchorY), std::abs(top + height - anchorY));
+        if (!planetClear(image, request, occupied, anchorX, anchorY,
+                         std::max(rx, ry) + 1.0))
+            return;
+    } else if (topDown) {
+        const int x0 = int(std::floor(left));
+        const int y0 = int(std::floor(top));
+        const int x1 = int(std::ceil(left + width)) - 1;
+        const int y1 = int(std::ceil(top + height)) - 1;
+        if (!bboxFits(image, occupied, x0, y0, x1, y1, true)) return;
+    } else {
+        const double half = width * 0.5;
+        const int baseX0 = int(std::floor(anchorX - half * 0.45));
+        const int baseX1 = int(std::ceil(anchorX + half * 0.45));
+        const int baseY0 = int(std::floor(anchorY - 1.0));
+        const int baseY1 = int(std::ceil(anchorY + 1.0));
+        if (!bboxFits(image, occupied, baseX0, baseY0, baseX1, baseY1, true))
+            return;
+    }
+    const int minX = std::max(0, int(std::floor(left)));
+    const int maxX =
+        std::min(image.width - 1, int(std::ceil(left + width)) - 1);
+    const int minY = std::max(0, int(std::floor(top)));
+    const int maxY =
+        std::min(image.height - 1, int(std::ceil(top + height)) - 1);
+    for (int y = minY; y <= maxY; ++y) {
+        for (int x = minX; x <= maxX; ++x) {
+            int red = 0, green = 0, blue = 0, alpha = 0;
+            for (double dz : {.125, .375, .625, .875})
+                for (double dx : {.125, .375, .625, .875}) {
+                    const int sx =
+                        int(std::floor((x + dx - left) * source.width / width));
+                    const int sy = int(
+                        std::floor((y + dz - top) * source.height / height));
+                    if (sx < 0 || sy < 0 || sx >= source.width ||
+                        sy >= source.height)
+                        continue;
+                    const auto* pixel =
+                        &source.rgba[(size_t(sy) * source.width + sx) * 4];
+                    red += pixel[0] * pixel[3];
+                    green += pixel[1] * pixel[3];
+                    blue += pixel[2] * pixel[3];
+                    alpha += pixel[3];
+                }
+            if (!alpha) continue;
+            blendPixel(image, &occupied, x, y,
+                       {red / alpha, green / alpha, blue / alpha, 255},
+                       float(alpha) / (16.f * 255.f));
+        }
+    }
+}
+
 void drawFeatureSymbols(Image& image, const Request& request,
                         const Projection& projection,
                         std::vector<uint8_t>& occupied) {
@@ -1399,6 +1467,11 @@ void drawFeatureSymbols(Image& image, const Request& request,
                         continue;
                     drawVolcanoOverhead(image, occupied, cx, cy, radius, cell,
                                         false);
+                    continue;
+                }
+                if (view.style == preview_symbols::SymbolStyle::Texture) {
+                    drawTextureSymbol(image, occupied, request, view, baseX,
+                                      baseY, projectedWidth, topDown);
                     continue;
                 }
                 if (view.style ==

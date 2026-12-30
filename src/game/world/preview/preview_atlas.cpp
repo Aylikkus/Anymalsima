@@ -63,7 +63,8 @@ void Streamer::clear() {
     stats_ = {};
 }
 
-bool Streamer::request(uint64_t generation, int width, int height) {
+bool Streamer::request(uint64_t generation, int width, int height,
+                       uint64_t presentationRevision) {
     if (width <= 0 || height <= 0) return false;
     if (generation != this->generation()) {
         // A new run must join the old builder before its inputs disappear.
@@ -72,24 +73,30 @@ bool Streamer::request(uint64_t generation, int width, int height) {
 
     std::lock_guard lock(mutex_);
     if (result_ && result_->generation == generation &&
+        result_->presentationRevision == presentationRevision &&
         result_->width == width && result_->height == height)
         return false;
     if (inFlightActive_ && inFlight_.generation == generation &&
+        inFlight_.presentationRevision == presentationRevision &&
         inFlight_.pixelWidth == width && inFlight_.pixelHeight == height)
         return false;
     if (hasPending_ && pending_.generation == generation &&
+        pending_.presentationRevision == presentationRevision &&
         pending_.pixelWidth == width && pending_.pixelHeight == height)
         return false;
     if (hasFailure_ && failedGeneration_ == generation &&
+        failedPresentationRevision_ == presentationRevision &&
         failedWidth_ == width && failedHeight_ == height)
         return false;
     hasFailure_ = false;
 
     Input input;
     input.generation = generation;
+    input.presentationRevision = presentationRevision;
     input.pixelWidth = width;
     input.pixelHeight = height;
-    if (result_ && result_->generation == generation) {
+    if (result_ && result_->generation == generation &&
+        result_->presentationRevision == presentationRevision) {
         input.symbols = result_->symbols;
         input.landmarks = result_->landmarks;
     }
@@ -254,6 +261,7 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
     }
     auto result = std::make_shared<Result>();
     result->generation = input.generation;
+    result->presentationRevision = input.presentationRevision;
     result->width = input.pixelWidth;
     result->height = input.pixelHeight;
     result->serial = ++serialClock_;
@@ -274,6 +282,7 @@ bool Streamer::publishLocked(const Input& input, uint64_t revision,
 void Streamer::recordFailureLocked(const Input& input) {
     hasFailure_ = true;
     failedGeneration_ = input.generation;
+    failedPresentationRevision_ = input.presentationRevision;
     failedWidth_ = input.pixelWidth;
     failedHeight_ = input.pixelHeight;
     ++stats_.failed;

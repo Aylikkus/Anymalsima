@@ -11,6 +11,7 @@
 #include "gameplay_state.hpp"
 #include "gettext_wrapper.hpp"
 #include "utils/enum_parser.hpp"
+#include "utils/feature_labels.hpp"
 #include "utils/region_enum_maps.hpp"
 #include "widgets/world_preview.hpp"
 #include "world/generation/features/context.hpp"
@@ -323,30 +324,12 @@ CreateWorldState::CreateWorldState(Game &game, UIContext &context)
 
         ss << _("Features") << "\n";
 
-        bool anyFeature = false;
-        for (auto key : features::NativeKeys) {
-            FeatureMask f = features::nativeFlag(key);
-            if ((r.features & f) != FeatureMask::None) {
-                ss << " - "
-                   << EnumParser<FeatureMask>::toStringLocal(
-                          RegionEnumMaps::featuresReverseLocalized(), f)
-                   << "\n";
-                anyFeature = true;
-            }
-        }
-
-        if (world && world->featureContext && r.features.overflow) {
-            const auto &context = *world->featureContext;
-            for (const auto &key : context.catalog->keys) {
-                features::Reference ref(key);
-                if (ref.flag == FeatureMask::None &&
-                    context.pool.contains(r.features, ref)) {
-                    ss << " - " << key << "\n";
-                    anyFeature = true;
-                }
-            }
-        }
-        if (!anyFeature) ss << " - " << _("None") << "\n";
+        const auto labels =
+            feature_labels::active(r.features, world && world->featureContext
+                                                   ? world->featureContext.get()
+                                                   : nullptr);
+        for (const auto &label : labels) ss << " - " << label << "\n";
+        if (labels.empty()) ss << " - " << _("None") << "\n";
 
         // for (int i = 0; i < std::min((size_t)10, r.layers.size()); i++) {
         //     const auto &l = r.layers[i];

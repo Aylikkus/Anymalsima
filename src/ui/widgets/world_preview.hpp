@@ -181,6 +181,7 @@ class WorldPreview : public BaseWidget {
     uint64_t regionalBackdropSource = ~uint64_t(0);
     uint64_t rasterTextureSource = ~uint64_t(0);
     uint64_t rasterTextureGeneration = 0;
+    uint64_t rasterPresentationRevision = 0;
 
     // The fixed site neighborhood rebuilds a coarse-to-fine raster in place.
     preview_site::Streamer site;

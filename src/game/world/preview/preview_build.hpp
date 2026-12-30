@@ -8,7 +8,22 @@
 #include "world/preview/preview_trees.hpp"
 #include "world/world.hpp"
 
+class IAssets;
+namespace features {
+struct Catalog;
+struct Context;
+}  // namespace features
+
 namespace preview_build {
+
+// Installed presentation metadata for atlas icons, falling back to the
+// generation context when assets are not available.
+const features::Catalog* presentationCatalog(
+    const IAssets* assets,
+    const std::shared_ptr<const features::Context>& featureContext);
+uint64_t presentationRevision(
+    const IAssets* assets,
+    const std::shared_ptr<const features::Context>& featureContext);
 
 // Bind the seed and catalog together on the owner thread. A worker may
 // use a provisional stage or the completed world, never both at once.

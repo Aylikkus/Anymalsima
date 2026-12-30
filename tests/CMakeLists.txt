@@ -280,6 +280,12 @@ set(world_cases
     feature_atlas_schema_and_revision
     feature_atlas_errors
     feature_atlas_base_raster_parity
+    feature_atlas_texture_sprite_orientation_and_alpha
+    feature_atlas_single_view_ownerless_clamp_and_styles
+    feature_atlas_owner_dedup_priority_layer_and_clipping
+    feature_atlas_spatial_scan_and_cancellation
+    feature_atlas_preview_build_stage_world_and_save_roundtrip
+    feature_atlas_inspection_labels_keep_legacy_order
     feature_landform_relief
     feature_landform_clusters
     feature_landform_cone
@@ -743,6 +749,7 @@ foreach(case preview_transform_fit_roundtrip
              preview_raster_honours_worker_cancellation
              preview_spatial_symbols_match_the_full_symbol_pass
              preview_atlas_publishes_latest_and_reuses_symbols
+             preview_atlas_rebuilds_on_presentation_revision
              preview_atlas_coalesces_rapid_size_changes
              preview_atlas_failed_target_stays_terminal
              preview_atlas_cancels_slow_worker_and_drops_late_frames

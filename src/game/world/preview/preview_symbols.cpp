@@ -515,6 +515,7 @@ std::vector<FeatureSymbol> collectFeatureSymbols(
     const SurfaceTopology topology =
         sphere ? SurfaceTopology::forSphere(world.width * WorldWrap::RegionSize)
                : SurfaceTopology::forTorus(world.wrap());
+    if (cancelled && cancelled()) return result;
     for (size_t feature = 0; feature < presentation->atlases.size();
          ++feature) {
         const auto& atlas = presentation->atlases[feature];
@@ -525,7 +526,7 @@ std::vector<FeatureSymbol> collectFeatureSymbols(
                 ref = generation->references[*id];
         std::unordered_set<uint64_t> seen;
         for (int rz = 0; rz < world.height; ++rz) {
-            if (cancelled && (rz & 7) == 0 && cancelled()) return result;
+            if (cancelled && cancelled()) return result;
             for (int rx = 0; rx < world.width; ++rx) {
                 const Region& region =
                     world.regions[size_t(rz) * world.width + size_t(rx)];
@@ -570,7 +571,7 @@ std::vector<FeatureSymbol> scanFeatureSymbols(
         if (wrap.wrapsZ()) return int(WorldWrap::mod(raw, regionsZ));
         return raw < 0 || raw >= regionsZ ? -1 : raw;
     };
-    uint64_t processed = 0;
+    if (cancelled && cancelled()) return result;
     for (size_t feature = 0; feature < presentation->atlases.size();
          ++feature) {
         const auto& atlas = presentation->atlases[feature];
@@ -582,11 +583,10 @@ std::vector<FeatureSymbol> scanFeatureSymbols(
                 ref = generation->references[*id];
         std::unordered_set<uint64_t> seen;
         for (int rz = firstZ; rz <= lastZ; ++rz) {
+            if (cancelled && cancelled()) return result;
             const int cz = canonicalZ(rz);
             if (cz < 0) continue;
             for (int rx = firstX; rx <= lastX; ++rx) {
-                if (cancelled && (++processed & 255u) == 0 && cancelled())
-                    return result;
                 const int cx = canonicalX(rx);
                 if (cx < 0) continue;
                 const PreviewCell cell = cellAt(cx, cz);

@@ -49,7 +49,7 @@ static bool previewSphere(const RegionalInput& input) {
                        : (input.world && input.world->isSphere());
 }
 
-static const features::Catalog* presentationCatalog(
+const features::Catalog* presentationCatalog(
     const IAssets* assets,
     const std::shared_ptr<const features::Context>& featureContext) {
     if (assets) {
@@ -61,6 +61,13 @@ static const features::Catalog* presentationCatalog(
         if (auto catalog = assets->findCatalog<features::Catalog>())
             return catalog.get();
     return nullptr;
+}
+
+uint64_t presentationRevision(
+    const IAssets* assets,
+    const std::shared_ptr<const features::Context>& featureContext) {
+    const auto* catalog = presentationCatalog(assets, featureContext);
+    return catalog ? catalog->presentationRevision : 0;
 }
 
 static void configureCellSource(preview_raster::Request& request,

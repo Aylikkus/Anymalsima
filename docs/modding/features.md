@@ -505,6 +505,95 @@ loading error. Load World remains available for worlds whose saved rules
 and required dependencies are intact. Fix the source and manifest, rebuild
 and restart to enable creation again.
 
+## Atlas icons
+
+Every feature may declare an optional top-level `atlas` object with one or
+both map presentations. Icons are cosmetic: they never alter placement,
+terrain, saved memberships or dependency fingerprints, and adding a symbol
+does not change the surface palette, ice cracks, wetland decoration,
+refinement or symbol suppression. Base definitions without an `atlas` object
+have no icon.
+
+```json
+"atlas": {
+  "anchor": "owner",
+  "priority": 20,
+  "layer": 0,
+  "top_down": {
+    "texture": "features.frozen_crater_top",
+    "pivot": [0.5, 0.5],
+    "min_px": 6,
+    "max_px": 30
+  },
+  "side": {
+    "style": "mountain_profile",
+    "pivot": [0.5, 0.66],
+    "min_px": 11,
+    "max_px": 30
+  }
+}
+```
+
+`top_down` draws overhead and on the planet composition; `side` draws the
+illustrated regional/profile map. Omitted views draw nothing there and never
+substitute the other orientation. At least one view is required.
+
+- `anchor` is `owner` (default) or `region`. `owner` uses the real generated
+  owner where one exists: volcano summit (`peakY`), three-by-three cliff cell,
+  badlands or salt-flat cluster, or glacier site. Features without a typed
+  owner anchor at the canonical region centre. `region` always uses the
+  canonical region centre. A multi-region feature or attribute of one owner
+  contributes one mark per canonical instance.
+- `priority` and `layer` are signed 16-bit integers (default 0). Marks sort by
+  ascending `layer`, descending `priority`, descending relief peak, ascending
+  world X and Z, ascending stable feature key, then ascending owner key.
+  Earlier marks claim occupied pixels. Base volcano icons therefore keep
+  descending peak then ascending X/Z order.
+- `pivot` is an array of two finite normalized coordinates from the upper
+  left (`0..1`, default `[0.5, 0.5]`). For textures it is the point in the
+  image placed on the world anchor. Procedural styles keep their intrinsic
+  anchor (caldera `[0.5, 0.5]`, mountain profile `[0.5, 0.66]`); another pivot
+  shifts the art relative to the anchor.
+- `min_px` and `max_px` are required integers from 1 through 256 with
+  `min_px <= max_px`. They clamp the projected icon width in pixels. Texture
+  icons preserve the source image's aspect ratio; procedural side profiles
+  also use the owner relief in metres.
+
+A view has exactly one source. `texture` names a PNG key from
+`assets/definitions.json` (place transparent images under
+`assets/textures/features/`; the manifest key drops the `textures.` prefix,
+for example `features.my_icon`). Textures are decoded once from the manifest,
+limited to 512 pixels per side, copied into immutable catalog-owned RGBA
+pixels and sampled without disk or GPU access per symbol. `style` selects a
+reusable procedural operation:
+
+- `caldera` is a `top_down`-only overhead caldera with the existing palette,
+  snow patch, dimensions, occlusion and planetary-zoom sizing.
+- `mountain_profile` is a `side`-only illustrated mountain profile with the
+  existing palette, snowline, dimensions and base-footprint rule. In the
+  non-illustrated side pass it keeps the existing simple ridge silhouette.
+
+The shipped [volcano definition](../../assets/data/features/landforms/volcano.json)
+selects both procedural styles. Any feature ID can select either style or a
+texture.
+
+Catalog validation rejects unknown fields, duplicate keys, missing views,
+both or neither source, wrong orientation styles, malformed texture keys,
+pivots outside `[0,1]`, unordered or out-of-range widths, unknown or
+oversized textures and truncated pixels, with the file, stable ID and field
+path. `assets/definitions.json` must list every new texture: run
+`python3 generate_assets.py` after adding or moving one, then rebuild the app
+to refresh copied assets.
+
+Atlas metadata and pixels are deliberately outside the canonical generation
+snapshot (`FGEN`). Changing or removing an icon affects new previews only;
+existing worlds keep their saved placement and terrain rules. Loading a save
+uses the currently installed presentation catalog when available and falls
+back to no icon when a cosmetic asset or feature presentation is missing, so
+a missing icon never invalidates usable terrain. Base feature labels keep
+their localized legacy names and ordering in the region inspection panel;
+mod IDs fall back to their readable namespaced key.
+
 ## Landform operations
 
 Most landforms supply their own placement. Copy a

@@ -477,3 +477,43 @@ TEST(preview_feature_snapshot) {
     EQUAL(atlas.featureSeed, UINT32_MAX, "milestone keeps seed");
     CHECK(!atlas.world && !regional.world);
 }
+
+TEST(preview_atlas_rebuilds_on_presentation_revision) {
+    Streamer atlas;
+    atlas.configure(Config{false, 8u << 20});
+    std::vector<Input> builds;
+    atlas.setBuilder([&](const Input& input, const std::function<bool()>&) {
+        builds.push_back(input);
+        Output output;
+        output.success = true;
+        output.symbols =
+            input.symbols ? input.symbols : std::make_shared<Data>();
+        output.image = std::make_shared<preview_raster::Image>(
+            solidImage(input.pixelWidth, input.pixelHeight, 70));
+        return output;
+    });
+    CHECK(atlas.request(5, 64, 64, 11));
+    CHECK(atlas.pump(1) == 1);
+    CHECK(builds.size() == 1);
+    CHECK(builds.back().presentationRevision == 11);
+    CHECK(!atlas.request(5, 64, 64, 11));
+    CHECK(atlas.pump(1) == 0);
+    const auto first = atlas.result();
+    CHECK(first && first->matches(5, 64, 64, 11));
+    CHECK(!first->matches(5, 64, 64, 12));
+
+    CHECK(atlas.request(5, 64, 64, 12));
+    CHECK(atlas.pump(1) == 1);
+    CHECK(builds.size() == 2);
+    CHECK(builds.back().presentationRevision == 12);
+    CHECK(!builds.back().symbols);
+    const auto second = atlas.result();
+    CHECK(second && second->presentationRevision == 12);
+    CHECK(second->symbols != first->symbols);
+
+    CHECK(atlas.request(5, 96, 96, 12));
+    CHECK(atlas.pump(1) == 1);
+    CHECK(builds.size() == 3);
+    CHECK(builds.back().symbols == second->symbols);
+    CHECK(atlas.result()->matches(5, 96, 96, 12));
+}

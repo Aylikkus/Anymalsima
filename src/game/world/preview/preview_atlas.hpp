@@ -34,6 +34,7 @@ struct Config {
 
 struct Input {
     uint64_t generation = 0;
+    uint64_t presentationRevision = 0;
     int pixelWidth = 0;
     int pixelHeight = 0;
     // Reused when the generation is unchanged and a previous result holds the
@@ -60,6 +61,7 @@ using Builder =
 
 struct Result {
     uint64_t generation = 0;
+    uint64_t presentationRevision = 0;
     int width = 0;
     int height = 0;
     uint64_t serial = 0;
@@ -70,10 +72,11 @@ struct Result {
     std::vector<uint8_t> planetRgba;
     std::vector<uint8_t> planetReliefRgba;
 
-    bool matches(uint64_t source, int requestedWidth,
-                 int requestedHeight) const {
-        return generation == source && width == requestedWidth &&
-               height == requestedHeight && image && !image->empty();
+    bool matches(uint64_t source, int requestedWidth, int requestedHeight,
+                 uint64_t presentation = 0) const {
+        return generation == source && presentationRevision == presentation &&
+               width == requestedWidth && height == requestedHeight && image &&
+               !image->empty();
     }
 };
 
@@ -109,7 +112,8 @@ class Streamer {
 
     // Requests one frame. Reuses published symbols for the same generation.
     // Returns true when this installed a new target.
-    bool request(uint64_t generation, int width, int height);
+    bool request(uint64_t generation, int width, int height,
+                 uint64_t presentationRevision = 0);
 
     // Runs pending work synchronously on the calling thread. Tests and owners
     // that opt out of async use this.
@@ -150,6 +154,7 @@ class Streamer {
     uint64_t serialClock_ = 0;
     bool hasFailure_ = false;
     uint64_t failedGeneration_ = 0;
+    uint64_t failedPresentationRevision_ = 0;
     int failedWidth_ = 0;
     int failedHeight_ = 0;
     Stats stats_{};

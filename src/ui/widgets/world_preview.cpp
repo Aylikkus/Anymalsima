@@ -1045,14 +1045,21 @@ void WorldPreview::ensureAtlas(const UIContext& context, int width,
         });
         atlasSourceId = rasterSourceId;
     }
-    atlas.request(rasterSourceId, width, height);
+    const std::shared_ptr<const features::Context>& featureContext =
+        world ? world->featureContext
+              : (stage ? stage->featureContext
+                       : std::shared_ptr<const features::Context>{});
+    rasterPresentationRevision =
+        preview_build::presentationRevision(context.assets, featureContext);
+    atlas.request(rasterSourceId, width, height, rasterPresentationRevision);
 }
 
 void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
     uint64_t serial = 0;
     const auto result = atlas.result(&serial);
     if (!result ||
-        !result->matches(rasterSourceId, requestedWidth, requestedHeight))
+        !result->matches(rasterSourceId, requestedWidth, requestedHeight,
+                         rasterPresentationRevision))
         return;
     if (result->symbols) {
         symbolData = result->symbols;
@@ -1144,10 +1151,12 @@ void WorldPreview::uploadRaster(int requestedWidth, int requestedHeight) {
 
 const preview_symbols::Data* WorldPreview::worldSymbols(
     const UIContext& context) {
-    (void)context;
     if (!world) return nullptr;
     const auto result = atlas.result();
-    if (!result || result->generation != rasterSourceId || !result->symbols)
+    const uint64_t revision = preview_build::presentationRevision(
+        context.assets, world->featureContext);
+    if (!result || result->generation != rasterSourceId ||
+        result->presentationRevision != revision || !result->symbols)
         return nullptr;
     if (symbolData != result->symbols) {
         symbolData = result->symbols;
